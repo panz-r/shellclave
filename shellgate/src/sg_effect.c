@@ -13034,7 +13034,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_value(
   size_t count = fields[selected].length, skip = model->operand_prefix.length;
   size_t sentinel = model->unresolved_prefix.length;
   bool measured = count != SIZE_MAX;
-  if ((!measured && clause->kind != SG_EFFECT_COMMAND_ARG_NO_BYTE &&
+  if ((!measured && !scalar_byte_property(clause->kind) &&
        clause->kind != SG_EFFECT_COMMAND_DESTINATION_IS) ||
       skip > count || (skip == count && !scalar_byte_property(clause->kind)))
     return false;
@@ -13076,12 +13076,25 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_value(
   if (!field->opaque)
     property =
         modeled_operand_value_property(clause, field->data + skip, count);
-  else if (clause->kind == SG_EFFECT_COMMAND_ARG_BYTE_COUNT)
-    property = count >= clause->minimum_operand_bytes &&
-                       count <= clause->maximum_operand_bytes
-                   ? FACT_YES
-                   : FACT_NO;
-  else if (clause->kind == SG_EFFECT_COMMAND_ARG_NO_BYTE) {
+  else if (clause->kind == SG_EFFECT_COMMAND_ARG_BYTE_COUNT) {
+    if (measured)
+      property = count >= clause->minimum_operand_bytes &&
+                         count <= clause->maximum_operand_bytes
+                     ? FACT_YES
+                     : FACT_NO;
+    else {
+      /* Certified disjoint affixes supply a lower bound even though the
+       * actual unknown middle contributes no measured bytes. */
+      size_t leading =
+          field->prefix_length > skip ? field->prefix_length - skip : 0u;
+      size_t lower = leading + field->suffix_length;
+      if (lower > clause->maximum_operand_bytes)
+        property = FACT_NO;
+      else if (clause->maximum_operand_bytes == SIZE_MAX &&
+               lower >= clause->minimum_operand_bytes)
+        property = FACT_YES;
+    }
+  } else if (clause->kind == SG_EFFECT_COMMAND_ARG_NO_BYTE) {
     /* Actual affixes exclude or establish a forbidden payload byte only
      * within their known positions, after the independently proved prefix
      * removal. The unobserved middle never gets a fabricated character. */

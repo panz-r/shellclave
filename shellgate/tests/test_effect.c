@@ -17246,6 +17246,18 @@ static void test_label_bounds_actual_argv_bytes(void) {
   rule.first.owner_policy = label;
   model.operand_prefix = (sg_effect_operand_bytes_t){0};
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "read -r v && label \"long$v\"", &shape_limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "read -r v && label \"abc$v\"", &shape_limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  model.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("header=");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "read -r v && label \"header=long$v\"", &shape_limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "read -r v && label \"header=$v\"", &shape_limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  model.operand_prefix = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   shell_dep_limits_t unset_limits = SHELL_DEP_LIMITS_DEFAULT;
   unset_limits.capture_launch_env = true;
   check_with_limits(gate, "unset -v value && label \"$value\"", &unset_limits,
