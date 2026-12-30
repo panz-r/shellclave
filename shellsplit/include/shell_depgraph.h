@@ -3956,7 +3956,9 @@ typedef struct {
   bool unequal;
 } shell_dep_scalar_comparison_t;
 
-/* A passive comparison of two plain scalar references. The right reference
+/* A passive comparison of two plain scalar or latest-child references.
+ * A NULL operand name and zero width represents the current $! role.
+ * The right reference
  * must be fully quoted so its value is not interpreted as a Bash pattern.
  * The borrowed names identify operands, not their current bytes or the
  * outcome; conditional and enclosing pipeline inversions are separate. */

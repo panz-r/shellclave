@@ -4749,6 +4749,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) void flow_wait_request_candidates(
       }
       flow_job_propagate(dep, graph, schedule, &state);
       free(histories);
+      if (captures && !state.saved)
+        memcpy(captures[i], state.last, graph->point_count);
       uint8_t owner = (state.saved ? state.saved : state.last)[invocation];
       if (owner && owner != SHELL_FLOW_NO_OWNER) {
         selected.owners[i] = (uint8_t)(owner - 1u);
@@ -4839,21 +4841,25 @@ bool shell_flow_wait_fresh_result_region(const shell_dep_graph_t *dep,
   return true;
 }
 
-static SHELL_NONNULL(1, 3) bool flow_wait_same_scalar(
+static SHELL_NONNULL(3) bool flow_wait_same_scalar(
     const char *name, size_t length, const shell_dep_wait_scalar_t *role) {
-  return role->name && length == role->length &&
+  return name && role->name && length == role->length &&
          !memcmp(name, role->name, length);
 }
 
-static SHELL_NONNULL(1, 2, 4) unsigned flow_wait_operand_candidates(
+static SHELL_NONNULL(1, 2) unsigned flow_wait_operand_candidates(
     const shell_flow_wait_result_candidates_t *candidates,
     uint8_t captures[2][SHELL_FLOW_MAX_POINTS], uint16_t at, const char *name,
     size_t length) {
   unsigned result = 0;
-  for (unsigned k = 0; k < candidates->request.named_count; ++k)
+  unsigned count =
+      candidates->request.last_pid ? 1u : candidates->request.named_count;
+  for (unsigned k = 0; k < count; ++k) {
+    const shell_dep_wait_scalar_t *role = &candidates->request.named[k];
     if (captures[k][at] == candidates->owners[k] + 1u &&
-        flow_wait_same_scalar(name, length, &candidates->request.named[k]))
+        ((!name && !role->name) || flow_wait_same_scalar(name, length, role)))
       result |= 1u << k;
+  }
   return result;
 }
 

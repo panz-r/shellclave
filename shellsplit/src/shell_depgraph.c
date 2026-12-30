@@ -28728,6 +28728,21 @@ bool shell_dep_scalar_string_test_name(const shell_dep_cmd_t *cmd,
   return true;
 }
 
+/* A latest-child reference is a separate immutable operand role at
+ * this predicate, not a named scalar or proof of its bytes. */
+static SHELL_NONNULL(3, 4) bool dep_conditional_comparison_scalar(
+    const char *word, size_t width, const char **name, size_t *length,
+    bool quoted_only) {
+  if (word && (shell_word_special_reference(word, width, "!", true) ||
+               (!quoted_only &&
+                shell_word_special_reference(word, width, "!", false)))) {
+    *name = NULL;
+    *length = 0u;
+    return true;
+  }
+  return dep_conditional_scalar(word, width, name, length, quoted_only);
+}
+
 bool shell_dep_scalar_string_comparison(const shell_dep_cmd_t *cmd,
                                         shell_dep_scalar_comparison_t *out) {
   if (!cmd->conditional_unresolved || cmd->conditional_arithmetic_unresolved ||
@@ -28741,12 +28756,12 @@ bool shell_dep_scalar_string_comparison(const shell_dep_cmd_t *cmd,
     return false;
   shell_dep_scalar_comparison_t roles = {
       .unequal = pred == SHELL_CONDITIONAL_STRING_NOT_EQUAL};
-  if (!dep_conditional_scalar(cmd->conditional_operands[0],
-                              cmd->conditional_operand_lengths[0], &roles.left,
-                              &roles.left_length, false) ||
-      !dep_conditional_scalar(cmd->conditional_operands[1],
-                              cmd->conditional_operand_lengths[1], &roles.right,
-                              &roles.right_length, true))
+  if (!dep_conditional_comparison_scalar(
+          cmd->conditional_operands[0], cmd->conditional_operand_lengths[0],
+          &roles.left, &roles.left_length, false) ||
+      !dep_conditional_comparison_scalar(
+          cmd->conditional_operands[1], cmd->conditional_operand_lengths[1],
+          &roles.right, &roles.right_length, true))
     return false;
   *out = roles;
   return true;
