@@ -3660,6 +3660,15 @@ bool shell_dep_printf_literal_assignment(
     const shell_dep_graph_t *graph, uint32_t owner,
     shell_dep_printf_literal_assignment_t *out) SHELL_NONNULL(1, 3);
 
+/* Optional bounded materialization of the same conditional -v request,
+ * including repeated format cycles and significant trailing newlines.
+ * All argv must be static; NUL, unsupported formats and overflow refuse.
+ * On false all outputs remain unchanged. No storage binding is asserted. */
+bool shell_dep_printf_literal_assignment_bytes(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_printf_assignment_request_t *request, char *bytes,
+    size_t capacity, size_t *length) SHELL_NONNULL(1, 3, 4, 6);
+
 typedef enum {
   SHELL_DEP_EXIT_TRAP_UNPROVED = 0,
   SHELL_DEP_EXIT_TRAP_DEFAULT,

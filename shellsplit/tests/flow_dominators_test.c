@@ -6426,6 +6426,46 @@ static void printf_assignment_can_bind_independent_scalar_values(void) {
                                                   &known));
 }
 
+static void literal_printf_assignment_preserves_exact_bytes(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source, *expected;
+  } cases[] = {
+      {"printf -v target 'red\\n'", "red\n"},
+      {"printf -v target -- '-%s' red", "-red"},
+      {"builtin printf -v target '%s\\n' a b", "a\nb\n"},
+      {"printf -v target '%s:%s\\n' a b c", "a:b\nc:\n"},
+      {"printf -v target '%b' 'é\\n'", "é\n"},
+      {"printf -v target '%b' 'a\\c' tail", "a"},
+      {"printf -v target ''", ""},
+      {"printf -v target '%s' \"$data\"", NULL},
+      {"printf -v target 'a\\x00b'", NULL},
+      {"printf -v target '%d' 1", NULL},
+      {"printf -v target '%b' 'a\\c' \"$data\"", NULL},
+  };
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    CHECK(shellsplit_test_dep_graph_parse(cases[j].source,
+                                          strlen(cases[j].source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    char bytes[256] = {0};
+    size_t length = 999u;
+    shell_dep_printf_assignment_request_t req = {.name_length = 777u};
+    CHECK(shell_dep_printf_literal_assignment_bytes(&dep, 0u, &req, bytes,
+                                                    sizeof bytes, &length) ==
+          (cases[j].expected != NULL));
+    if (!cases[j].expected) {
+      CHECK(length == 999u && req.name_length == 777u);
+      continue;
+    }
+    CHECK(length == strlen(cases[j].expected) &&
+          !memcmp(bytes, cases[j].expected, length) && req.name_length == 6u &&
+          !memcmp(req.name, "target", 6u));
+    if (length)
+      CHECK(!shell_dep_printf_literal_assignment_bytes(&dep, 0u, &req, bytes,
+                                                       length - 1u, &length));
+  }
+}
+
 static void literal_printf_assignment_has_no_stdout_extent(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -22845,6 +22885,7 @@ int main(void) {
   literal_printf_extent_keeps_the_final_newline_run();
   literal_stdout_extent_recognizes_exact_echo_fields();
   printf_assignment_can_bind_independent_scalar_values();
+  literal_printf_assignment_preserves_exact_bytes();
   literal_printf_assignment_has_no_stdout_extent();
   printf_assignment_request_is_independent_of_quoted_string_data();
   literal_printf_first_line_uses_the_same_escaped_bytes();

@@ -35385,9 +35385,15 @@ static SHELL_NONNULL(1, 2, 5) bool dep_printf_replay_cycles(
     for (unsigned j = 0; j <= recipe->separators; ++j) {
       if (bytes) {
         uint16_t end = bytes->end[j];
-        if (!dep_read_record_prefix(bytes->bytes + from, end - from,
-                                    args->read_record))
+        if (args->record_recipe) {
+          for (uint16_t pos = from; pos < end; ++pos)
+            if (!dep_printf_literal_emit(&text,
+                                         (unsigned char)bytes->bytes[pos]))
+              return false;
+        } else if (!dep_read_record_prefix(bytes->bytes + from, end - from,
+                                           args->read_record)) {
           return false;
+        }
         from = end;
       } else {
         dep_printf_append_run(&text, &runs[j]);
@@ -35396,11 +35402,12 @@ static SHELL_NONNULL(1, 2, 5) bool dep_printf_replay_cycles(
           !dep_printf_literal_operand(&text, runs[j].conversion))
         return false;
       if (text.literal_stopped)
-        return !bytes || (dep_printf_record_unread_static(args) &&
-                          !args->read_record->utf8_bytes);
+        return !bytes ||
+               (dep_printf_record_unread_static(args) &&
+                (!args->read_record || !args->read_record->utf8_bytes));
     }
   } while (args->next < args->command->token_count);
-  return !bytes || !args->read_record->utf8_bytes;
+  return !bytes || !args->read_record || !args->read_record->utf8_bytes;
 }
 
 /* Decode the finite literal recipe once. Replay summary fragments, not the
@@ -35854,6 +35861,52 @@ static SHELL_NONNULL(1, 3) bool dep_printf_record_cycles(
     return false;
   bytes.end[recipe.separators] = bytes.used;
   return dep_printf_replay_cycles(runs, args, NULL, NULL, &recipe);
+}
+
+/* Materialize only a bounded literal scalar when a caller needs the actual
+ * bytes, not just its extent. The byte recipe and format replay are shared
+ * with counted read framing, but never treat a NUL as a shell scalar byte. */
+bool shell_dep_printf_literal_assignment_bytes(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_printf_assignment_request_t *request, char *bytes,
+    size_t capacity, size_t *length) {
+  const shell_dep_cmd_t *cmd =
+      dep_stdout_builtin_request(graph, owner, "printf");
+  uint32_t at;
+  dep_token_t identifier;
+  bool after_options;
+  if (!cmd ||
+      !dep_printf_assignment_target(cmd, &at, &identifier, &after_options))
+    return false;
+  dep_token_t format = {cmd->tokens[at], cmd->token_lens[at]};
+  if (shell_source_argument_has_dynamic_syntax(format.start, format.len))
+    return false;
+  dep_printf_record_recipe_t output = {0};
+  dep_printf_literal_args_t args = {.command = cmd,
+                                    .next = at + 1u,
+                                    .character_mode =
+                                        graph->entry_character_mode,
+                                    .record_recipe = &output};
+  /* All actual argv fields must be certified, even those skipped by an
+   * output escape that ends formatting early. */
+  if (!dep_printf_record_unread_static(&args))
+    return false;
+  bool exact;
+  if (cmd->token_count - args.next > 1u) {
+    exact = dep_printf_record_cycles(&format, after_options, &args);
+  } else {
+    shell_dep_text_extent_t trigger = {0};
+    exact = dep_printf_format_scan(&format, after_options, NULL, &trigger, NULL,
+                                   &args) == DEP_PRINTF_DATA_FORMAT &&
+            args.next == cmd->token_count;
+  }
+  if (!exact || output.used > capacity || memchr(output.bytes, 0, output.used))
+    return false;
+  memcpy(bytes, output.bytes, output.used);
+  *length = output.used;
+  *request =
+      (shell_dep_printf_assignment_request_t){identifier.start, identifier.len};
+  return true;
 }
 
 /* UTF-8 bytes may cross operand boundaries. Stream supported output into
