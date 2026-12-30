@@ -5589,6 +5589,7 @@ bool shell_flow_literal_scalar_catalog_build_limited(
   catalog->getopts_terminal_failures = (shell_flow_owner_set_t){0};
   catalog->fresh_getopts = (shell_flow_owner_set_t){0};
   memset(catalog->getopts_optarg, 0, sizeof catalog->getopts_optarg);
+  memset(catalog->getopts_optind, 0, sizeof catalog->getopts_optind);
   catalog->nullish_observers = (shell_flow_owner_set_t){0};
   catalog->multi_read_success = (shell_flow_owner_set_t){0};
   catalog->multi_read_assigned_failures = (shell_flow_owner_set_t){0};
@@ -5869,6 +5870,22 @@ bool shell_flow_literal_scalar_catalog_build_limited(
             }
             catalog->getopts_optarg[doc] = value;
           }
+          if (!shell_flow_owner_contains(&cursor_excluded, doc)) {
+            unsigned index = (unsigned)option.next.argument + 1u;
+            char decimal[3];
+            size_t digits = 0u;
+            if (index >= 10u)
+              decimal[digits++] = (char)('0' + index / 10u);
+            decimal[digits++] = (char)('0' + index % 10u);
+            uint8_t value = flow_catalog_pending_auxiliary(
+                catalog, decimal, digits, remaining, &keys, &used,
+                &key_capacity, count, dep->node_count);
+            if (value == SHELL_FLOW_NO_OWNER) {
+              free(keys);
+              return false;
+            }
+            catalog->getopts_optind[doc] = value;
+          }
           if (option.raw_return == SHELL_DEP_RETURN_FAILURE)
             shell_flow_owner_insert(&catalog->getopts_terminal_failures, doc);
         } else
@@ -6001,6 +6018,9 @@ bool shell_flow_literal_scalar_catalog_build_limited(
       uint8_t value = catalog->getopts_optarg[owner];
       if (value && value <= SHELL_DEP_MAX_NODES)
         catalog->getopts_optarg[owner] = representatives[value - 1u];
+      value = catalog->getopts_optind[owner];
+      if (value && value <= SHELL_DEP_MAX_NODES)
+        catalog->getopts_optind[owner] = representatives[value - 1u];
     }
     if (unique) {
       flow_literal_value_key_t *compact = realloc(keys, unique * sizeof *keys);
@@ -6143,6 +6163,7 @@ bool shell_flow_literal_scalar_catalog_build_limited(
         shell_dep_getopts_ordinary_target(&dep->nodes[owner].cmd, &name,
                                           &width)) {
       flow_catalog_add_target_name(catalog, "OPTARG", 6u);
+      flow_catalog_add_target_name(catalog, "OPTIND", 6u);
       break;
     }
   }
@@ -6634,13 +6655,16 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
           SHELL_DEP_GETOPTS_SCALAR_REPLACE;
   if (getopts_writer && exact_writer) {
     /* The ordinary target and implicit OPTARG are independent writes.
-     * Even a failing parser attempt cannot borrow stale OPTARG bytes. */
+     * Even a failing parser attempt cannot borrow stale OPTARG or OPTIND
+     * bytes. A temporary cursor cannot publish parent output. */
     if (state->saved && state->length == 6u &&
-        !memcmp(state->name, "OPTARG", 6u))
+        (!memcmp(state->name, "OPTARG", 6u) ||
+         !memcmp(state->name, "OPTIND", 6u)))
       saved = SHELL_FLOW_NO_OWNER;
     for (unsigned j = 0; j < state->copy_count; ++j)
       if (state->copy[j].length == 6u &&
-          !memcmp(state->copy[j].name, "OPTARG", 6u))
+          (!memcmp(state->copy[j].name, "OPTARG", 6u) ||
+           !memcmp(state->copy[j].name, "OPTIND", 6u)))
         copy[j] = SHELL_FLOW_NO_OWNER;
   }
   bool assigned_read_failure =
@@ -6686,6 +6710,16 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
   if (state->saved && getopts_writer && !state->protected_name &&
       point->kind == (result_failure ? SHELL_FLOW_RETURN_FAILURE
                                      : SHELL_FLOW_RETURN_SUCCESS)) {
+    uint8_t index = state->literal_catalog->getopts_optind[point->owner];
+    if (index) {
+      if (!(attributes & 1u) && state->length == 6u &&
+          !memcmp(state->name, "OPTIND", 6u))
+        saved = index;
+      for (unsigned j = 0; j < state->copy_count; ++j)
+        if (!(attributes & (2u << j)) && state->copy[j].length == 6u &&
+            !memcmp(state->copy[j].name, "OPTIND", 6u))
+          copy[j] = index;
+    }
     uint8_t argument = state->literal_catalog->getopts_optarg[point->owner];
     if (argument) {
       if (!(attributes & 1u) && state->length == 6u &&

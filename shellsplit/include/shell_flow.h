@@ -1573,6 +1573,9 @@ typedef struct {
   /* Implicit OPTARG gets one value-class token per actual certified fresh
    * parser outcome, never source bytes invented for a second destination. */
   uint8_t getopts_optarg[SHELL_DEP_MAX_NODES];
+  /* The independently selected parent parser's decimal OPTIND output.
+   * Temporary invocation-local cursor stores never publish this lane. */
+  uint8_t getopts_optind[SHELL_DEP_MAX_NODES];
   shell_dep_printf_scalar_ref_t copies[SHELL_DEP_MAX_NODES];
   shell_dep_scalar_equality_witness_t equalities[SHELL_DEP_MAX_NODES];
   shell_dep_scalar_comparison_t peer_equalities[SHELL_DEP_MAX_NODES];

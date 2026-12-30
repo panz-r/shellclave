@@ -15266,6 +15266,23 @@ static void test_literal_getopts_continuation_observes_selected_option(void) {
         "OPTIND=1 && getopts a:b: choice -a on -b off && getopts a:b: choice "
         "-a on -b off && logtool discard \"$OPTARG\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.path = "/project/2";
+  rule.first.path_length = sizeof("/project/2") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "OPTIND=1 && getopts ab choice -ab && getopts ab choice -ab && logtool "
+        "discard \"$OPTIND\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "OPTIND=1 && getopts ab choice -ab && logtool discard \"$OPTIND\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "OPTIND=1 getopts a choice -a && logtool discard \"$OPTIND\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path = "/project/3";
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "OPTIND=1 && getopts a: choice -a on && logtool discard \"$OPTIND\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(shape);
 }
