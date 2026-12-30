@@ -3830,6 +3830,11 @@ bool shell_dep_literal_builtin_preserves_scalar(const shell_dep_cmd_t *cmd,
                                                 const char *name, size_t length)
     SHELL_NONNULL(1, 2);
 
+/* Existing ordered local descriptor setup with no scalar mutation.
+ * Certifies setup transparency, not successful setup or raw invocation. */
+bool shell_dep_literal_setup_preserves_scalars(const shell_dep_cmd_t *cmd)
+    SHELL_NONNULL(1);
+
 typedef struct {
   size_t bytes; /* Supplied raw bytes before the first LF, excluding it. */
   bool newline;

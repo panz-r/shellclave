@@ -5265,7 +5265,9 @@ typedef struct {
    * head followed by every literal argv field in order, omitting exactly
    * the designated whole quoted snapshot operand. Its position is one-based
    * after the head. Without this contract, the snapshot must be the sole
-   * argument. Neither form proves unsupported expansions yield one field. */
+   * argument. Neither form proves unsupported expansions yield one field.
+   * Certified local descriptor setup is separate: its failure does not
+   * invoke the restore executor or clear the modeled service mutation. */
   const st_policy_t *snapshot_restore_skeleton;
   uint8_t snapshot_restore_scalar_slot;
   bool snapshot_restore_on_invocation;

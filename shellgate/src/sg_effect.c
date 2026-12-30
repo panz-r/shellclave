@@ -28731,9 +28731,11 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t
  * cannot expand to extra arguments. An authored slot is measured after
  * the effective direct head, before any unsupported expansion. */
 static SHELL_NONNULL(1, 2) bool read_recovery_same_operand(
-    const shell_dep_cmd_t *cmd, const char *name, size_t length,
-    unsigned slot) {
-  if (!cmd->effective_command_known || cmd->has_redirections ||
+    const shell_dep_cmd_t *cmd, const char *name, size_t length, unsigned slot,
+    bool allow_setup) {
+  if (!cmd->effective_command_known ||
+      (cmd->has_redirections &&
+       !(allow_setup && shell_dep_literal_setup_preserves_scalars(cmd))) ||
       cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
       cmd->effective_command_token >= cmd->token_count)
     return false;
@@ -28786,11 +28788,19 @@ static SHELL_NONNULL(1, 2, 4) bool same_read_recovery_reached(
     if (point->kind == SHELL_FLOW_ROUTE ||
         point->kind == SHELL_FLOW_STATUS_CASE)
       continue;
+    /* A fallible but scalar-preserving setup must not discharge the
+     * recovery. Follow its success to the actual handler and its failure
+     * to any fallback through the same continuation graph. */
+    if (point->kind == SHELL_FLOW_FILE_SETUP &&
+        shell_flow_owner_contains(handlers, point->owner) &&
+        shell_dep_literal_setup_preserves_scalars(
+            &graph->nodes[point->owner].cmd))
+      continue;
     bool complete = false;
     if (point->kind == SHELL_FLOW_INVOKE &&
         shell_flow_owner_contains(handlers, point->owner)) {
       const shell_dep_cmd_t *cmd = &graph->nodes[point->owner].cmd;
-      complete = read_recovery_same_operand(cmd, name, length, slot);
+      complete = read_recovery_same_operand(cmd, name, length, slot, true);
     }
     if (point->kind == SHELL_FLOW_PREDICATE) {
       const shell_dep_cmd_t *cmd = &graph->nodes[point->owner].cmd;
@@ -28861,6 +28871,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint8_t
     const shell_flow_point_t *point = &flow->points[at];
     switch ((shell_flow_point_kind_t)point->kind) {
     case SHELL_FLOW_FILE_SETUP:
+      if (!shell_flow_owner_contains(handlers, point->owner) ||
+          !shell_dep_literal_setup_preserves_scalars(
+              &graph->nodes[point->owner].cmd))
+        shell_flow_point_insert(&barriers, at);
+      break;
     case SHELL_FLOW_INVOKE:
     case SHELL_FLOW_RETURN_SUCCESS:
     case SHELL_FLOW_SCOPE_ENTRY:
@@ -28901,7 +28916,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint8_t
         !shell_dep_read_plain_target(
             &graph->nodes[flow->points[source].owner].cmd, &name, &length) ||
         !read_recovery_same_operand(&graph->nodes[owner].cmd, name, length,
-                                    rule->read_recovery_scalar_argument))
+                                    rule->read_recovery_scalar_argument, true))
       return owner;
   }
   return SHELL_FLOW_NO_OWNER;
@@ -41568,7 +41583,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool snapshot_restore_operand(
   if (arg >= cmd->token_count ||
       !shell_word_quoted_named_parameter(cmd->tokens[arg], cmd->token_lens[arg],
                                          name, width) ||
-      !read_recovery_same_operand(cmd, *name, *width, slot))
+      !read_recovery_same_operand(cmd, *name, *width, slot, true))
     return false;
   if (!slot)
     return true;

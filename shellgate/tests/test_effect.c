@@ -12262,6 +12262,16 @@ static void test_declared_read_recovery_is_required_on_assigned_failure(void) {
   check(gate,
         "read -r item <list || { [[ -n \"$item\" ]] || ingest \"$item\"; }",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(
+      gate,
+      "read -r item <list || { ingest \"$item\" >report || ingest \"$item\"; }",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "read -r item <list || ingest \"$item\" >report",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "read -r item <list || { ingest \"$item\" >\"$report\" || ingest "
+        "\"$item\"; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.read_recovery_scalar_argument = 3;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "read -r item <list || ingest --queue replies \"$item\"",
@@ -14189,6 +14199,17 @@ static void test_declared_getter_restores_the_original_scalar(void) {
   check(gate, "old=$(get_mode); set_mode test; rehearse; set_mode \"$old\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, different_guarantees[1].id);
   rule.snapshot_getter_returns_success = false;
+  check(gate,
+        "old=$(get_mode) || exit; set_mode test; "
+        "set_mode \"$old\" >receipt || set_mode \"$old\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "old=$(get_mode) || exit; set_mode test; set_mode \"$old\" >receipt",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "old=$(get_mode) || exit; set_mode test; "
+        "set_mode \"$old\" >\"$receipt\" || set_mode \"$old\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.snapshot_getter = NULL;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
