@@ -1481,16 +1481,33 @@ bool shell_flow_fixed_errexit_graph_build(const shell_dep_graph_t *graph,
          shell_flow_program_emit_fixed_errexit(&shape, out);
 }
 
+bool shell_flow_capture_entry_graph_build(
+    const shell_dep_graph_t *graph,
+    const shell_dep_capture_assignment_index_t *captures,
+    const shell_flow_owner_set_t *successful, shell_flow_graph_t *out) {
+  control_shape_t shape = {0};
+  out->point_count = 0;
+  if (graph->entry_fixed_errexit ||
+      !shell_flow_program_from_depgraph(graph, &shape, false, false, NULL,
+                                        captures))
+    return false;
+  uint8_t head = shape.head;
+  if (successful && head &&
+      shape.stages[head - 1u].kind == CONTROL_CAPTURE_ASSIGNMENT &&
+      shell_flow_owner_contains(successful, head - 1u)) {
+    /* Only the first root capture starts in the pristine parent state,
+     * so its ordinary destination is not subject to earlier setup,
+     * declaration or other current-shell assignability changes. */
+    shape.stages[head - 1u].flags &= (uint8_t)~CONTROL_RETURNS_FAILURE;
+  }
+  return shell_flow_program_emit(&shape, out);
+}
+
 bool shell_flow_capture_graph_build(
     const shell_dep_graph_t *graph,
     const shell_dep_capture_assignment_index_t *captures,
     shell_flow_graph_t *out) {
-  control_shape_t shape = {0};
-  out->point_count = 0;
-  return !graph->entry_fixed_errexit &&
-         shell_flow_program_from_depgraph(graph, &shape, false, false, NULL,
-                                          captures) &&
-         shell_flow_program_emit(&shape, out);
+  return shell_flow_capture_entry_graph_build(graph, captures, NULL, out);
 }
 
 bool shell_flow_launch_environment_graph_build(const shell_dep_graph_t *graph,

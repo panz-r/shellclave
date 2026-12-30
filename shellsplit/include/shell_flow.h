@@ -789,6 +789,16 @@ typedef struct {
   uint8_t bits[(SHELL_DEP_MAX_NODES + 7u) / 8u];
 } shell_flow_owner_set_t;
 
+/* A caller-proved successful producer can remove the failed-store route
+ * only when its admitted store is the pristine first root operation. An
+ * indicated but non-entry capture keeps both outcomes. This makes no
+ * inference of successful return from the captured executable's name. */
+bool shell_flow_capture_entry_graph_build(
+    const shell_dep_graph_t *graph,
+    const shell_dep_capture_assignment_index_t *captures,
+    const shell_flow_owner_set_t *successful, shell_flow_graph_t *out)
+    SHELL_NONNULL(1, 2, 4);
+
 /* Build the parent continuation and retain one bit per async launch
  * lexically enclosed by a represented compound setup. The owner set is
  * separate from both graphs and is defined only on success. A marked
