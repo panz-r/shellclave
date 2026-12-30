@@ -3523,6 +3523,18 @@ reached_composed_positional(unsigned index, const char **value, size_t *length,
     *c->limited = true;
   if (exact)
     return SHELL_WORD_SCALAR_SET;
+  if (!*c->limited && c->frame.count != UINT8_MAX && index <= c->frame.count &&
+      c->frame.owner == SHELL_FLOW_NO_OWNER) {
+    if (!shell_reached_positional_field_extent_limited(
+            c->dep, c->flow, c->schedule,
+            c->view->frames_ready ? c->view->frames : NULL, c->owner, index,
+            length, &exact, c->remaining, reached_replacement_named_lookup, c))
+      *c->limited = true;
+    if (exact) {
+      *value = *length ? NULL : "";
+      return *length ? SHELL_WORD_SCALAR_SET_BYTE_COUNT : SHELL_WORD_SCALAR_SET;
+    }
+  }
   return c->frame.count != UINT8_MAX && index <= c->frame.count
              ? SHELL_WORD_SCALAR_SET_OPAQUE
              : SHELL_WORD_SCALAR_UNKNOWN;

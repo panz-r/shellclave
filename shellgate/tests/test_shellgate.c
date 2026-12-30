@@ -2715,6 +2715,40 @@ TEST(conditional_nameref_contract) {
   sg_gate_free(gate);
 }
 
+TEST(reached_positional_shape_command_policy) {
+  sg_gate_t *gate = gate_with_rules(
+      (const char *[]){"probe", "set -- *", "label audit", "label 4"}, 4);
+  ASSERT(gate != NULL);
+  ASSERT_SG_OK(sg_gate_set_stop_mode(gate, SG_EVAL_ALL));
+  ASSERT_SG_OK(sg_gate_set_reject_mask(gate, 0));
+  sg_result_t result;
+  ASSERT_SG_OK(eval_cmd(gate,
+                        "if probe; then set -- one; else set -- two; fi; "
+                        "label \"${1:+audit}\"",
+                        &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW);
+  ASSERT_SG_OK(eval_cmd(gate,
+                        "if probe; then set -- ''; else set -- two; fi; "
+                        "label \"${1:+audit}\"",
+                        &result));
+  ASSERT(result.verdict != SG_VERDICT_ALLOW);
+  ASSERT_SG_OK(sg_gate_set_entry_character_mode(
+      gate, SHELL_DEP_ENTRY_CHARACTERS_C_POSIX));
+  ASSERT_SG_OK(eval_cmd(gate,
+                        "if probe; then set -- $'\\303\\251\\303\\251'; "
+                        "else set -- abcd; fi; label \"${#1}\"",
+                        &result));
+  ASSERT(result.verdict == SG_VERDICT_ALLOW);
+  ASSERT_SG_OK(
+      sg_gate_set_entry_character_mode(gate, SHELL_DEP_ENTRY_CHARACTERS_UTF8));
+  ASSERT_SG_OK(eval_cmd(gate,
+                        "if probe; then set -- $'\\303\\251\\303\\251'; "
+                        "else set -- abcd; fi; label \"${#1}\"",
+                        &result));
+  ASSERT(result.verdict != SG_VERDICT_ALLOW);
+  sg_gate_free(gate);
+}
+
 TEST(conditional_positional_contract) {
   sg_gate_t *gate = gate_with_rules((const char *[]){"printf *"}, 1);
   ASSERT(gate != NULL);
@@ -9619,6 +9653,7 @@ int main(int argc, char **argv) {
   RUN(conditional_ordering_contract);
   RUN(conditional_option_contract);
   RUN(conditional_nameref_contract);
+  RUN(reached_positional_shape_command_policy);
   RUN(conditional_positional_contract);
   RUN(conditional_question_pattern_contract);
   RUN(conditional_single_star_question_pattern_contract);
