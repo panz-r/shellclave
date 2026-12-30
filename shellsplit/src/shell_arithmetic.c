@@ -3,6 +3,7 @@
 #include "shell_builtin_internal.h"
 #include "shell_conditional_internal.h"
 #include "shell_source_internal.h"
+#include "shell_word_internal.h"
 
 typedef struct {
   const char *source;
@@ -2140,10 +2141,20 @@ static SHELL_NONNULL(1, 3) void length_comparison_space(const char *source,
 
 static SHELL_NONNULL(1, 3, 4) bool length_comparison_scalar(
     const char *source, size_t length, size_t *at,
-    shell_arithmetic_length_comparison_t *test) {
+    shell_arithmetic_length_comparison_t *test, bool positional) {
   if (length - *at < 5u || memcmp(source + *at, "${#", 3u))
     return false;
   size_t from = *at + 3u, end = from;
+  if (positional) {
+    while (end < length && shell_ascii_digit((unsigned char)source[end]))
+      ++end;
+    if (end == length || source[end] != '}' ||
+        !shell_word_positional_length_reference(source + *at, end + 1u - *at,
+                                                &test->positional_index))
+      return false;
+    *at = end + 1u;
+    return true;
+  }
   if (!shell_ascii_alpha((unsigned char)source[end]) && source[end] != '_')
     return false;
   while (end < length &&
@@ -2174,11 +2185,19 @@ static SHELL_NONNULL(1, 3, 4) bool length_comparison_bound(
   return true;
 }
 
+typedef enum {
+  ARITH_COMPARE_NAMED_LENGTH,
+  ARITH_COMPARE_POSITIONAL_LENGTH,
+  ARITH_COMPARE_INCOMING_STATUS
+} arithmetic_comparison_source_t;
+
 static SHELL_NONNULL(1, 3, 4) bool comparison_source_operand(
     const char *source, size_t length, size_t *at,
-    shell_arithmetic_length_comparison_t *test, bool incoming_status) {
-  if (!incoming_status)
-    return length_comparison_scalar(source, length, at, test);
+    shell_arithmetic_length_comparison_t *test,
+    arithmetic_comparison_source_t kind) {
+  if (kind != ARITH_COMPARE_INCOMING_STATUS)
+    return length_comparison_scalar(source, length, at, test,
+                                    kind == ARITH_COMPARE_POSITIONAL_LENGTH);
   size_t remaining = length - *at;
   if (remaining >= 2u && !memcmp(source + *at, "$?", 2u)) {
     *at += 2u;
@@ -2220,8 +2239,8 @@ static SHELL_NONNULL(1, 3) bool comparison_close_groups(const char *source,
  * parentheses. Operand group parsing cannot consume an operator outside
  * its matching parentheses or reinterpret an arithmetic side effect. */
 static SHELL_NONNULL(1, 7) bool arithmetic_bounded_comparison_body(
-    const char *source, size_t length, bool incoming_status, size_t at,
-    unsigned outer_groups, bool negated,
+    const char *source, size_t length, arithmetic_comparison_source_t kind,
+    size_t at, unsigned outer_groups, bool negated,
     shell_arithmetic_length_comparison_t *out) {
   unsigned left_groups = comparison_open_groups(source, length, &at);
   if (at == length)
@@ -2229,8 +2248,7 @@ static SHELL_NONNULL(1, 7) bool arithmetic_bounded_comparison_body(
   shell_arithmetic_length_comparison_t test = {
       .length_on_left = source[at] == '$', .negated = negated};
   if (!(test.length_on_left
-            ? comparison_source_operand(source, length, &at, &test,
-                                        incoming_status)
+            ? comparison_source_operand(source, length, &at, &test, kind)
             : length_comparison_bound(source, length, &at, &test)) ||
       !comparison_close_groups(source, length, &at, left_groups) ||
       at == length)
@@ -2261,8 +2279,7 @@ static SHELL_NONNULL(1, 7) bool arithmetic_bounded_comparison_body(
   unsigned right_groups = comparison_open_groups(source, length, &at);
   if (!(test.length_on_left
             ? length_comparison_bound(source, length, &at, &test)
-            : comparison_source_operand(source, length, &at, &test,
-                                        incoming_status)) ||
+            : comparison_source_operand(source, length, &at, &test, kind)) ||
       !comparison_close_groups(source, length, &at, right_groups) ||
       !comparison_close_groups(source, length, &at, outer_groups) ||
       at != length)
@@ -2272,7 +2289,7 @@ static SHELL_NONNULL(1, 7) bool arithmetic_bounded_comparison_body(
 }
 
 static SHELL_NONNULL(1, 4) bool arithmetic_bounded_comparison(
-    const char *source, size_t length, bool incoming_status,
+    const char *source, size_t length, arithmetic_comparison_source_t kind,
     shell_arithmetic_length_comparison_t *out) {
   if (!length || length > 256u || !shell_source_work_charge(length))
     return false;
@@ -2306,9 +2323,8 @@ static SHELL_NONNULL(1, 4) bool arithmetic_bounded_comparison(
   do {
     if (!shell_source_work_charge(length))
       return false;
-    if (arithmetic_bounded_comparison_body(source, length, incoming_status,
-                                           position[depth], depth,
-                                           negative[depth], out))
+    if (arithmetic_bounded_comparison_body(
+            source, length, kind, position[depth], depth, negative[depth], out))
       return true;
   } while (depth--);
   return false;
@@ -2317,14 +2333,23 @@ static SHELL_NONNULL(1, 4) bool arithmetic_bounded_comparison(
 bool shell_arithmetic_length_comparison(
     const char *source, size_t length,
     shell_arithmetic_length_comparison_t *out) {
-  return arithmetic_bounded_comparison(source, length, false, out);
+  return arithmetic_bounded_comparison(source, length,
+                                       ARITH_COMPARE_NAMED_LENGTH, out);
+}
+
+bool shell_arithmetic_positional_length_comparison(
+    const char *source, size_t length,
+    shell_arithmetic_length_comparison_t *out) {
+  return arithmetic_bounded_comparison(source, length,
+                                       ARITH_COMPARE_POSITIONAL_LENGTH, out);
 }
 
 bool shell_arithmetic_status_comparison(const char *source, size_t length,
                                         uint8_t *status, bool *unequal) {
   shell_arithmetic_length_comparison_t test;
   bool equal_on_true;
-  if (!arithmetic_bounded_comparison(source, length, true, &test) ||
+  if (!arithmetic_bounded_comparison(source, length,
+                                     ARITH_COMPARE_INCOMING_STATUS, &test) ||
       !shell_status_byte_singleton(test.comparison, test.length_on_left,
                                    test.limit, status, &equal_on_true))
     return false;
@@ -2339,6 +2364,7 @@ shell_arithmetic_result_t shell_arithmetic_analyze_command(const char *source,
   bool unequal;
   if (memchr(source, '$', length) &&
       (shell_arithmetic_length_comparison(source, length, &test) ||
+       shell_arithmetic_positional_length_comparison(source, length, &test) ||
        shell_arithmetic_status_comparison(source, length, &status, &unequal)))
     return (shell_arithmetic_result_t){.supported = true};
   return shell_arithmetic_analyze(source, length);

@@ -29,6 +29,7 @@ typedef struct {
   const char *name;
   size_t name_length;
   uint64_t limit;
+  unsigned positional_index;
   shell_numeric_comparison_t comparison;
   bool length_on_left;
   bool negated;
@@ -38,6 +39,10 @@ typedef struct {
  * and a nonnegative literal integer. This cannot interpret the scalar's
  * contents as arithmetic text. Not admission for arithmetic word expansion. */
 bool shell_arithmetic_length_comparison(
+    const char *source, size_t length,
+    shell_arithmetic_length_comparison_t *out) SHELL_NONNULL(1, 3);
+
+bool shell_arithmetic_positional_length_comparison(
     const char *source, size_t length,
     shell_arithmetic_length_comparison_t *out) SHELL_NONNULL(1, 3);
 

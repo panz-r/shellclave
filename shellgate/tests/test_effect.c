@@ -20180,6 +20180,11 @@ test_byte_policy_respects_attested_character_guard_reachability(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "set -- 'éé'; [[ ${#1} -le 3 ]] && label 'éé'",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "set -- 'éé'; (( ${#1} <= 3 )) && label 'éé'",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "set -- 'éé'; (( !(3 < ${#1}) )) && label 'éé'",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+
   check_with_limits(gate, "set -- 'éé'; [[ 3 -lt ${#1} ]] && label 'éé'",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   /* A borrowed graph with no locale premise keeps the conservative route. */
@@ -20201,6 +20206,11 @@ test_byte_policy_respects_attested_character_guard_reachability(void) {
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "set -- 'éé'; [[ ${#1} -le 3 ]] && label 'éé'",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "set -- 'éé'; (( ${#1} <= 3 )) && label 'éé'",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "set -- 'éé'; (( !(3 < ${#1}) )) && label 'éé'",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+
   check_with_limits(gate, "set -- 'éé'; [[ 3 -lt ${#1} ]] && label 'éé'",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate,

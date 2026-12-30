@@ -32288,6 +32288,24 @@ bool shell_dep_positional_string_test(const shell_dep_cmd_t *cmd,
 bool shell_dep_positional_length_test(const shell_dep_cmd_t *cmd,
                                       shell_dep_scalar_length_test_t *out,
                                       unsigned *index) {
+  if (cmd->kind == SHELL_COMMAND_ARITHMETIC) {
+    shell_arithmetic_length_comparison_t arithmetic;
+    if (!cmd->arithmetic_expression ||
+        !shell_arithmetic_positional_length_comparison(
+            cmd->arithmetic_expression, cmd->arithmetic_expression_length,
+            &arithmetic))
+      return false;
+    *index = arithmetic.positional_index;
+    *out = (shell_dep_scalar_length_test_t){
+        .limit = arithmetic.limit,
+        .length_on_left = arithmetic.length_on_left,
+        .negated = arithmetic.negated,
+        .predicate =
+            (shell_conditional_predicate_t)(SHELL_CONDITIONAL_NUMERIC_EQUAL +
+                                            arithmetic.comparison -
+                                            SHELL_NUMERIC_EQUAL)};
+    return true;
+  }
   shell_conditional_predicate_t predicate = cmd->conditional_predicate;
   if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
       cmd->conditional_operand_count != 2u ||
