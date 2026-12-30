@@ -3948,8 +3948,7 @@ static bool flow_positional_field_impl(
                     } else {
                       shell_flow_positional_frame_t prior =
                           frames[point->owner];
-                      if (prior.owner == SHELL_FLOW_NO_OWNER)
-                        return true;
+
                       char actual[SHELL_REACHED_VECTOR_CAPACITY],
                           field[SHELL_REACHED_VECTOR_CAPACITY];
                       size_t width = 0u;
@@ -3958,12 +3957,23 @@ static bool flow_positional_field_impl(
                         size_t length;
                         bool limited = false;
                         unsigned source = stride && !j ? prior_count : 1u;
-                        if (!reached_positional_scalar_bytes(
-                                dep, prior, source, field, &length, remaining,
-                                &limited)) {
-                          if (limited)
+                        if (prior.owner != SHELL_FLOW_NO_OWNER) {
+                          if (!reached_positional_scalar_bytes(
+                                  dep, prior, source, field, &length, remaining,
+                                  &limited)) {
+                            if (limited)
+                              return false;
+                            return true;
+                          }
+                        } else {
+                          bool known;
+                          if (!flow_positional_field_impl(
+                                  dep, flow, schedule, frames, point->owner,
+                                  source, field, sizeof field, &length, &known,
+                                  remaining, depth + 1u))
                             return false;
-                          return true;
+                          if (!known)
+                            return true;
                         }
                         if (length > sizeof actual - width)
                           return true;
@@ -3998,13 +4008,23 @@ static bool flow_positional_field_impl(
                         shell_flow_positional_frame_t prior =
                             frames[point->owner];
                         bool limited = false;
-                        if (prior.owner == SHELL_FLOW_NO_OWNER ||
-                            !reached_positional_scalar_bytes(
-                                dep, prior, selected + 1u, actual, &width,
-                                remaining, &limited)) {
-                          if (limited)
+                        if (prior.owner != SHELL_FLOW_NO_OWNER) {
+                          if (!reached_positional_scalar_bytes(
+                                  dep, prior, selected + 1u, actual, &width,
+                                  remaining, &limited)) {
+                            if (limited)
+                              return false;
+                            return true;
+                          }
+                        } else {
+                          bool known;
+                          if (!flow_positional_field_impl(
+                                  dep, flow, schedule, frames, point->owner,
+                                  selected + 1u, actual, sizeof actual, &width,
+                                  &known, remaining, depth + 1u))
                             return false;
-                          return true;
+                          if (!known)
+                            return true;
                         }
                       }
                       if (width > sizeof actual - prefix - suffix)

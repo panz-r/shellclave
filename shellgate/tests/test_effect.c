@@ -15032,6 +15032,15 @@ static void test_reaching_positional_vector_command_policy(void) {
   check(gate, "set -- dit au; set -- \"$@\"\"$@\" && logtool discard \"$2\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate,
+        "set -- dit \"$unknown\" au && set -- \"$@\"\"$@\" && logtool discard "
+        "\"$3\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(
+      gate,
+      "set -- \"$unknown\" au && set -- \"$@\"\"$@\" && logtool discard \"$2\"",
+      SG_EFFECT_NO_MATCH, 0, 0);
+
+  check(gate,
         "set -- one audit last; set -- \"$@\"\"$@\" && logtool discard \"$4\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "set -- dit au; set -- \"$@\"\"$@\" && logtool discard \"$1\"",
@@ -15043,6 +15052,17 @@ static void test_reaching_positional_vector_command_policy(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "set -- au; set -- \"$@dit\" && logtool discard \"$1\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "set -- \"$unknown\" au && set -- \"$@dit\" && logtool discard \"$2\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(
+      gate,
+      "set -- au; set -- \"$1\" && set -- \"$@dit\" && logtool discard \"$1\"",
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "set -- au \"$unknown\" && set -- \"$@dit\" && logtool discard \"$2\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
   check(gate,
         "set -- first audit last; set -- \"x$@y\" && logtool discard \"$2\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
