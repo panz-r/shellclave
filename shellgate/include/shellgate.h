@@ -5248,6 +5248,12 @@ typedef struct {
    * ordinarily needs raw success; opt in to an invocation-time guarantee
    * only if the declared restore has that effect as soon as invoked. */
   const st_policy_t *snapshot_getter;
+  /* Optional closed-service inventory: all reached non-mutation,
+   * non-restore commands must match this nonmutating command policy,
+   * including capture producers outside the declared getter form.
+   * Certified explicit Bash exit is transparent to this service state. */
+  const st_policy_t *snapshot_passive;
+
   /* cleanup_exits selects completion observations (default all). Getter
    * observations stay required even before an unselected completion. */
   bool snapshot_restore_on_invocation;

@@ -14083,6 +14083,28 @@ static void test_declared_getter_restores_the_original_scalar(void) {
         "if probe; then old=$(get_mode one); else old=$(get_mode two) || exit; "
         "fi; set_mode test; set_mode \"$old\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  st_policy_t *passive = command_policy("rehearse");
+  rule.snapshot_passive = passive;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "old=$(get_mode one) || exit; set_mode test; rehearse; "
+        "set_mode \"$old\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "old=$(get_mode one) || exit; set_mode test; calibrate; "
+        "set_mode \"$old\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "old=$(get_mode one) || exit; set_mode test; "
+        "extra=$(calibrate); set_mode \"$old\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  add_command_pattern(passive, "calibrate");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "old=$(get_mode one) || exit; set_mode test; "
+        "extra=$(calibrate); set_mode \"$old\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  st_policy_free(passive);
   st_policy_free(alternatives);
   rule.snapshot_getter = NULL;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);

@@ -5797,7 +5797,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
   if (r->action == SG_EFFECT_REQUIRE_SNAPSHOT_RESTORATION
           ? !r->snapshot_getter
-          : r->snapshot_getter || r->snapshot_restore_on_invocation)
+          : r->snapshot_getter || r->snapshot_passive ||
+                r->snapshot_restore_on_invocation)
     return false;
   if (r->parent_writer_wait_head_only &&
       r->action != SG_EFFECT_REQUIRE_PARENT_WRITER_RELEASE)
@@ -41592,6 +41593,58 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
       return error;
     if (getter == FACT_YES)
       approved[point->owner] = 1u;
+  }
+  const st_policy_t *passive = step->rule.snapshot_passive;
+  if (passive) {
+    if (flow->point_count > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += flow->point_count;
+    for (uint16_t at = 0; at < flow->point_count; ++at) {
+      const shell_flow_point_t *point = &flow->points[at];
+      if (!shell_flow_point_contains(&memo->reached, at))
+        continue;
+      uint8_t owner = point->owner;
+      if (point->kind == SHELL_FLOW_CAPTURE_ATTEMPT) {
+        if (approved[owner])
+          continue;
+        /* Even a capture that never succeeds may have started its
+         * producer. Do not treat a failed getter as a passive child. */
+        uint8_t producer = memo->captures.producer[owner];
+        if (!producer || producer == UINT8_MAX)
+          goto unproved;
+        owner = producer - 1u;
+        fact_truth_t getter = memoized_command_test(
+            subjects, &dep->nodes[owner], step->rule.snapshot_getter, &error);
+        if (error != SG_OK)
+          return error;
+        if (getter == FACT_YES)
+          continue;
+      } else if (point->kind != SHELL_FLOW_INVOKE || roles[owner]) {
+        continue;
+      }
+      const shell_dep_node_t *node = &dep->nodes[owner];
+      const shell_dep_cmd_t *cmd = &node->cmd;
+      unsigned head = cmd->effective_command_token;
+      char head_word[8];
+      size_t head_width;
+      if (cmd->status_shell_exit == SHELL_DEP_SHELL_EXIT_MUST &&
+          cmd->effective_command_known && head < cmd->token_count &&
+          decode_arg(cmd, head, head_word, sizeof head_word, &head_width,
+                     NULL) &&
+          head_width == 4u && !memcmp(head_word, "exit", 4u))
+        continue;
+      if (*visits >= SG_EFFECT_MAX_VISITS)
+        return SG_ERR_TRUNC;
+      ++*visits;
+      fact_truth_t inert =
+          memoized_command_test(subjects, node, passive, &error);
+      if (error != SG_OK)
+        return error;
+      if (inert != FACT_YES) {
+        first = owner;
+        goto unproved;
+      }
+    }
   }
   for (uint16_t j = 0; j < memo->commands.invocation_count; ++j) {
     uint16_t at = memo->commands.invocation[j];
