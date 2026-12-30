@@ -4977,6 +4977,30 @@ static void test_effective_launch_environment(void) {
   check_with_limits(gate, "a=on || b=off; VERIFY=$b publish_fixture", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
   check_with_limits(gate,
+                    "a=o; b=n; export VERIFY=off && printf -v VERIFY '%s%s' "
+                    "\"$a\" \"$b\" && publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "a=o; b=ff; export VERIFY=on && printf -v VERIFY '%s' "
+                    "\"$a$b\" && publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "seed=on; export VERIFY=off && printf -v VERIFY '%s' "
+                    "\"$seed\" && publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "seed=off; export VERIFY=on && printf -v VERIFY '%s' "
+                    "\"$seed\" && publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "a=o; export VERIFY=on && printf -v VERIFY '%s%s' \"$a\" "
+                    "\"$unknown\" && publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "a=o; b=n; export VERIFY=on && printf -v other '%s%s' "
+                    "\"$a\" \"$b\" && publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
                     "a=o; b=n; printf -v item '%s%s' \"$a\" \"$b\" && "
                     "VERIFY=$item publish_fixture",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);

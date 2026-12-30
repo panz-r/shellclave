@@ -5832,19 +5832,31 @@ bool shell_flow_literal_scalar_document_copy_bytes(
     const shell_flow_literal_scalar_catalog_t *catalog, uint8_t document,
     const char **bytes, size_t *length, uint32_t *remaining, bool *limited) {
   *limited = false;
-  if (document >= dep->node_count ||
-      dep->nodes[document].type != SHELL_NODE_DOC)
+  if (document >= dep->node_count)
     return false;
   const char *name;
   size_t width;
-  if (!shell_dep_job_copy_document(&dep->nodes[document].doc, &name, &width) ||
-      !flow_catalog_charge(flow->point_count, remaining, limited))
+  bool builtin = dep->nodes[document].type == SHELL_NODE_CMD;
+  if (builtin) {
+    const shell_dep_printf_scalar_ref_t *copy = &catalog->copies[document];
+    if (!copy->name || !catalog->writes[document].name)
+      return false;
+    name = copy->name;
+    width = copy->length;
+  } else if (dep->nodes[document].type != SHELL_NODE_DOC ||
+             !shell_dep_job_copy_document(&dep->nodes[document].doc, &name,
+                                          &width))
+    return false;
+  if (!flow_catalog_charge(flow->point_count, remaining, limited))
     return false;
   uint16_t selected = SHELL_FLOW_NO_POINT;
   for (uint16_t at = 0; at < flow->point_count; ++at) {
     const shell_flow_point_t *point = &flow->points[at];
-    if (point->kind != SHELL_FLOW_JOB_CAPTURE ||
-        point->job_capture_document != document)
+    bool matches =
+        builtin ? point->kind == SHELL_FLOW_INVOKE && point->owner == document
+                : point->kind == SHELL_FLOW_JOB_CAPTURE &&
+                      point->job_capture_document == document;
+    if (!matches)
       continue;
     if (selected != SHELL_FLOW_NO_POINT)
       return false;
@@ -8274,6 +8286,17 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
           flow_literal_read_bytes(dep, owner, &write, bytes, sizeof bytes,
                                   &written))
         actions[owner] = flow_env_intern_value(bytes, written, exact, table);
+      else if (document_value &&
+               shell_dep_printf_passive_assignment_request(dep, owner,
+                                                           &write) &&
+               write.name_length == length &&
+               !memcmp(write.name, name, length)) {
+        const char *actual;
+        if (document_value(owner, owner, UINT32_MAX, &actual, &written,
+                           context) &&
+            actual && written <= sizeof bytes && !memchr(actual, 0, written))
+          actions[owner] = flow_env_intern_value(actual, written, exact, table);
+      }
       continue;
     }
     if (action == SHELL_FLOW_ENV_PRESENT) {

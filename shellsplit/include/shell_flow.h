@@ -1612,8 +1612,9 @@ bool shell_flow_literal_scalar_catalog_bytes(
     const char **bytes, size_t *length) SHELL_NONNULL(1, 3, 4);
 
 /* Borrow a direct copy's incoming source bytes at its actual successful
- * store point. No byte class is allocated for the alias. The caller
- * supplies the additional work budget and observes whether it was hit. */
+ * store point or certified pre-printf invocation. No byte class is allocated
+ * for the alias. The caller supplies the additional work budget and observes
+ * whether it was hit. */
 bool shell_flow_literal_scalar_document_copy_bytes(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_schedule_t *schedule,
@@ -2183,7 +2184,8 @@ void shell_flow_env_bound_value_index_build(
     shell_flow_env_value_index_t *out) SHELL_NONNULL(1, 2, 3, 5, 7, 10);
 
 /* Borrow an actual selected store's materialized bytes in the same graph.
- * A standalone store supplies its document and UINT32_MAX operand. An
+ * A standalone store supplies its document (or actual printf writer owner)
+ * and UINT32_MAX operand. An
  * export supplies SHELL_FLOW_NO_OWNER document and its actual operand
  * index. Neither request implies export membership or a successful return. */
 typedef bool (*shell_flow_env_document_value_fn)(
