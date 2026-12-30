@@ -4311,10 +4311,15 @@ static SHELL_NONNULL(1, 2, 3) bool flow_pristine_name_clobbered(
     opaque = !shell_dep_job_analysis_preserves_scalar(
         &dep->nodes[point->owner].cmd, name, length);
   if (point->kind == SHELL_FLOW_INVOKE && opaque) {
+    const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
+    uint16_t operation = shell_dep_env_operation(cmd->status_env);
     shell_dep_wait_result_request_t request;
-    if (shell_dep_wait_parent_result_request(&dep->nodes[point->owner].cmd,
-                                             &request))
-      opaque = false; /* A certified result write installs no attributes. */
+    if (operation == SHELL_DEP_ENV_EXPORT ||
+        operation == SHELL_DEP_ENV_REMOVE_EXPORT ||
+        operation == SHELL_DEP_ENV_UNSET ||
+        shell_dep_wait_parent_result_request(cmd, &request))
+      opaque =
+          false; /* These certified writes install no converting attributes. */
   }
   if (point->kind == SHELL_FLOW_FILE_SETUP)
     opaque = !shell_dep_literal_setup_preserves_scalars(

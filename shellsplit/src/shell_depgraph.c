@@ -16532,6 +16532,18 @@ bool shell_dep_job_analysis_preserves_scalar(const shell_dep_cmd_t *cmd,
     return false;
   unsigned head = cmd->effective_command_token;
   const dep_token_t target = {cmd->tokens[head], cmd->token_lens[head]};
+  uint16_t operation = shell_dep_env_operation(cmd->status_env);
+  if (operation == SHELL_DEP_ENV_EXPORT ||
+      operation == SHELL_DEP_ENV_REMOVE_EXPORT ||
+      operation == SHELL_DEP_ENV_UNSET) {
+    uint32_t operand =
+        shell_dep_env_matching_operand(cmd, operation, name, length);
+    /* Bare export or attribute removal does not replace a set scalar.
+     * Each admitted ordinary assignment/unset affects only its own name,
+     * even if a later operand causes a partially successful list. */
+    return operand == cmd->token_count || (operation != SHELL_DEP_ENV_UNSET &&
+                                           cmd->token_lens[operand] == length);
+  }
   /* Assignment output can fail without changing its only possible
    * destination. The scoped mutation proof does not need a return byte. */
   if (dep_builtin_return_wrapper(cmd->effective_command_wrapper) &&
