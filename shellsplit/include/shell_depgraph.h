@@ -1396,6 +1396,8 @@ typedef struct {
    * other edge is a miss or one certified terminal wildcard fallback.
    * Zero leaves a more general selector unpartitioned. */
   uint16_t case_status_literal;
+  /* Optional second distinct exact status before the terminal wildcard. */
+  uint16_t case_status_secondary;
   bool case_selection_approximate;
   /* Joining completions discarded a known directory or exceeded the route
    * correlation bound. The graph retains conservative effects. */

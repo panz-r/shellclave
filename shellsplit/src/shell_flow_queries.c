@@ -742,6 +742,16 @@ uint8_t shell_flow_status_case_producer(const shell_dep_graph_t *depgraph,
   /* One certified literal setup belongs to the case itself. Its success
    * preserves the incoming byte; the failing path cannot see this point. */
   uint16_t begin = reverse->offsets[at], end = reverse->offsets[at + 1u];
+  while (end == begin + 1u) {
+    uint16_t prior = reverse->predecessors[begin];
+    const shell_flow_point_t *guard = &flow->points[prior];
+    if (guard->kind != SHELL_FLOW_STATUS_CASE || guard->owner != point->owner ||
+        guard->successor[0] != at)
+      break;
+    at = prior;
+    begin = reverse->offsets[at];
+    end = reverse->offsets[at + 1u];
+  }
   if (end == begin + 1u) {
     uint16_t candidate = reverse->predecessors[begin];
     const shell_flow_point_t *setup = &flow->points[candidate];

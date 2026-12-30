@@ -457,7 +457,7 @@ typedef struct {
 } shell_flow_status_guard_index_t;
 
 /* Build from the same graph and reverse index as the single-guard query.
- * At most one guard per represented case in the current projection. */
+ * Every guard is backed by a distinct nonempty body in that same case. */
 void shell_flow_status_guard_index_build(const shell_dep_graph_t *dep,
                                          const shell_flow_graph_t *flow,
                                          const shell_flow_reverse_t *reverse,

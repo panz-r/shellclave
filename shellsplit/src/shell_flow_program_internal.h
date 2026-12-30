@@ -99,6 +99,7 @@ typedef struct {
   };
   uint8_t case_optional_prefix;
   uint16_t case_status_literal; /* Nonzero byte plus one. */
+  uint16_t case_status_secondary;
 } control_stage_t;
 
 /* The emitter consumes control semantics, not depgraph edge encodings.

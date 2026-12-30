@@ -12,6 +12,12 @@ static bool control_status_case_pair(control_stage_t recipe) {
          recipe.case_bodies == 2u && !(recipe.flags & CONTROL_EMPTY_CASE);
 }
 
+static bool control_status_case_chain(control_stage_t recipe) {
+  return recipe.kind == CONTROL_CASE && recipe.case_status_literal &&
+         recipe.case_status_secondary && recipe.case_bodies == 3u &&
+         !(recipe.flags & CONTROL_EMPTY_CASE);
+}
+
 _Static_assert(SHELL_FLOW_MAX_POINTS <= UINT16_MAX, "flow point IDs");
 _Static_assert(SHELL_DEP_MAX_NODES < SHELL_FLOW_NO_OWNER, "flow owner IDs");
 
@@ -554,19 +560,26 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
           control_link(out, stage + (leaf ? (leaf - 1u) / 2u : 0u), success);
           ++leaf;
         }
+        bool status_chain = control_status_case_chain(recipe);
         bool status_pair = control_status_case_pair(recipe);
-        if (status_pair) {
-          uint8_t miss = shape->case_next_body[body - 1u];
-          /* Preserve the semantic edge numbering consumed by status
-           * interpretation: miss first, exact match second. */
-          control_link(out, stage, b->base[miss - 1u]);
+        if (status_pair || status_chain) {
+          uint8_t second = shape->case_next_body[body - 1u];
+          /* Preserve miss-first ordering. In the chain the miss visits
+           * another guard without replacing the original raw status. */
+          control_link(out, stage,
+                       status_chain ? stage + 1u : b->base[second - 1u]);
           control_link(out, stage, b->base[body - 1u]);
+          if (status_chain) {
+            uint8_t otherwise = shape->case_next_body[second - 1u];
+            control_link(out, stage + 1u, b->base[otherwise - 1u]);
+            control_link(out, stage + 1u, b->base[second - 1u]);
+          }
         }
         for (; body; body = shape->case_next_body[body - 1u]) {
           if (!remaining || ++scheduled > shape->stage_count)
             return false;
           --remaining;
-          if (!status_pair)
+          if (!status_pair && !status_chain)
             control_link(out, stage + (leaf ? (leaf - 1u) / 2u : 0u),
                          b->base[body - 1u]);
           ++leaf;
@@ -593,7 +606,7 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         }
         if (remaining)
           return false;
-        for (unsigned child = 1; child < internal; ++child)
+        for (unsigned child = 1; !status_chain && child < internal; ++child)
           control_link(out, stage + (child - 1u) / 2u, stage + child);
         if (completion_slot)
           goto next_job;
@@ -873,6 +886,7 @@ static SHELL_NONNULL(1,
             .owner = (uint8_t)i, .kind = SHELL_FLOW_FILE_SETUP};
       bool status_case =
           control_status_case_pair(recipe) ||
+          control_status_case_chain(recipe) ||
           (recipe.kind == CONTROL_CASE && recipe.case_status_literal &&
            recipe.case_bodies == 1u && (recipe.flags & CONTROL_EMPTY_CASE));
       out->points[used++] = (shell_flow_point_t){
@@ -887,8 +901,15 @@ static SHELL_NONNULL(1,
       /* Each extra route is backed by a distinct nonempty direct body.
        * Bodies belong to only one group, so this stays within the point bound.
        */
-      for (unsigned routed = 2; routed < outcomes; ++routed)
-        out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
+      for (unsigned routed = 2; routed < outcomes; ++routed) {
+        shell_flow_point_t router = {.owner = (uint8_t)i};
+        if (control_status_case_chain(recipe)) {
+          router.kind = SHELL_FLOW_STATUS_CASE;
+          router.case_status_value =
+              (uint8_t)(recipe.case_status_secondary - 1u);
+        }
+        out->points[used++] = router;
+      }
       continue;
     }
     out->points[used++] =
