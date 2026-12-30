@@ -1680,6 +1680,8 @@ typedef enum {
    * retained graph. This does not assert forwarding, I/O, or actual identity.
    * With scope_path_at_command_cwd, path is relative to the wrapper
    * launch directory. A retained file keeps its original open anchor.
+   * Retained graphs request capture_launch_env for export-derived target or
+   * data values, just as for declared logical argument models.
    */
   SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_LACKS_FILE_IN_TREE,
   /* REQUIRE or proof-only DENY_IF: the wrapper's selected final standard

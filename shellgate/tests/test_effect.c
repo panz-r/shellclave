@@ -17327,6 +17327,37 @@ test_printf_assignment_destination_is_a_request_not_a_binding(void) {
         "name=scratch; a=m; b=n; printf \"-v$name\" '%s%s%s' \"$a\" \"$b\" "
         "\"$unknown\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_ARITH) == SG_OK);
+  check(gate, "name=scratch; a=abcd; printf \"-v$name\" '%s' \"${a:1:3}\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "name=scratch; a=abcde; printf \"-v$name\" '%s' \"${a:1}\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "a=; printf -v scratch '%s' \"${a:-ok}\"", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "a=; printf -v scratch '%s' \"${a:-long}\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "a=xon; b=x; printf -v scratch '%s%s' \"${a#x}\" \"$b\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "a=xon; b=xx; printf -v scratch '%s%s' \"${a#x}\" \"$b\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  shell_dep_limits_t export_limits = SHELL_DEP_LIMITS_DEFAULT;
+  export_limits.capture_launch_env = true;
+  check_with_limits(gate,
+                    "a=scra; b=tch; export name=$a$b && printf \"-v$name\" red",
+                    &export_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "a=out; b=side; export name=$a$b && printf \"-v$name\" red",
+                    &export_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "a=m; b=n; export data=$a$b && printf -v scratch '%s' \"$data\"",
+      &export_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "a=mm; b=nn; export data=$a$b && printf -v scratch '%s' \"$data\"",
+      &export_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "export name=scratch; printf \"-v$name\" red",
+                    &export_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    rule.id);
   check(gate, "a=é; b=x; printf -v scratch '%s%s' \"$a\" \"$b\"",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "a=é; b=é; printf -v scratch '%s%s' \"$a\" \"$b\"",

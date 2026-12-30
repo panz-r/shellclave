@@ -9400,6 +9400,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         protected_parameter_kind(step->rule.first.kind) ||
         protected_parameter_kind(step->rule.second.kind) ||
         step->rule.first.operand_model || step->rule.second.operand_model ||
+        step->rule.first.kind == SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT ||
         completion_environment || pipe_inherited ||
         aggregate_launch_completion_rule(&step->rule) ||
         aggregate_launch_prior_rule(&step->rule) ||

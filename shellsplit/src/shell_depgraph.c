@@ -36190,8 +36190,8 @@ static SHELL_NONNULL(1, 3, 4) size_t dep_printf_assignment_scalar_references(
     const char *word = cmd->tokens[j];
     size_t word_length = cmd->token_lens[j];
     shell_word_reference_set_t set;
-    if (shell_word_collect_quoted_references(word, word_length, &set) !=
-        SHELL_WORD_REFERENCES_COMPLETE)
+    if (shell_word_collect_passive_quoted_read_references(
+            word, word_length, &set) != SHELL_WORD_REFERENCES_COMPLETE)
       continue;
     for (unsigned k = 0; k < set.count && count < SHELL_DEP_PRINTF_MAX_SCALARS;
          ++k) {

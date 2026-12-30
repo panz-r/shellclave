@@ -989,6 +989,38 @@ shell_word_collect_quoted_references(const char *text, size_t length,
                           : SHELL_WORD_REFERENCES_COMPLETE;
 }
 
+static SHELL_NONNULL(1, 4) void visit_passive_quoted_read_fragment(
+    const char *text, size_t length, bool quoted, void *context) {
+  named_reference_scan_t *scan = context;
+  if (!quoted) {
+    scan->unproved = true;
+    return;
+  }
+  passive_assignment_fragment(text, length, quoted, context);
+}
+
+/* This is read incidence of a complete passive argv word, unlike the
+ * raw-source-origin collector. A literal fallback may read a name while
+ * contributing none of its bytes; the actual renderer selects that later. */
+shell_word_references_status_t
+shell_word_collect_passive_quoted_read_references(
+    const char *text, size_t length, shell_word_reference_set_t *out) {
+  out->count = 0u;
+  if (length > UINT16_MAX)
+    return SHELL_WORD_REFERENCES_UNPROVED;
+  reference_collection_t collect = {text, out, false};
+  named_reference_scan_t scan = {collect_origin_reference, &collect, false};
+  if (!shell_builtin_visit_word_mode(text, length, origin_ignore_literal,
+                                     visit_passive_quoted_read_fragment, &scan,
+                                     SHELL_WORD_VISIT_TEST_TRANSFORMS |
+                                         SHELL_WORD_VISIT_REJECT_EMPTY_PROCESS,
+                                     NULL) ||
+      scan.unproved)
+    return SHELL_WORD_REFERENCES_UNPROVED;
+  return collect.overflow ? SHELL_WORD_REFERENCES_OVERFLOW
+                          : SHELL_WORD_REFERENCES_COMPLETE;
+}
+
 static SHELL_NONNULL(1, 4) void visit_assignment_copy_fragment(const char *text,
                                                                size_t length,
                                                                bool quoted,
