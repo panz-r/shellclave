@@ -28403,13 +28403,15 @@ bool shell_dep_scalar_string_comparison(const shell_dep_cmd_t *cmd,
 bool shell_dep_exact_status_guard(const shell_dep_cmd_t *cmd, uint8_t *value,
                                   bool *equal_on_success) {
   if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
-      cmd->conditional_operand_count != 2u || !cmd->conditional_unresolved ||
+      cmd->conditional_operand_count != 2u ||
       cmd->conditional_arithmetic_unresolved ||
       cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN ||
       cmd->status_pipeline)
     return false;
   shell_conditional_predicate_t pred = cmd->conditional_predicate;
-  if (pred != SHELL_CONDITIONAL_STRING_EQUAL &&
+  const bool numeric = pred == SHELL_CONDITIONAL_NUMERIC_EQUAL ||
+                       pred == SHELL_CONDITIONAL_NUMERIC_NOT_EQUAL;
+  if (!numeric && pred != SHELL_CONDITIONAL_STRING_EQUAL &&
       pred != SHELL_CONDITIONAL_STRING_NOT_EQUAL)
     return false;
   unsigned literal_side = 1u;
@@ -28420,16 +28422,33 @@ bool shell_dep_exact_status_guard(const shell_dep_cmd_t *cmd, uint8_t *value,
       return false;
     literal_side = 0u;
   }
-  dep_case_status_decimal_t decimal = {0};
-  if (!shell_source_visit_static_argument(
-          cmd->conditional_operands[literal_side],
-          cmd->conditional_operand_lengths[literal_side], dep_case_status_byte,
-          &decimal) ||
-      !decimal.digits)
-    return false;
-  *value = (uint8_t)decimal.value;
-  *equal_on_success = ((pred == SHELL_CONDITIONAL_STRING_EQUAL) !=
-                       cmd->conditional_negated) != cmd->pipeline_negated;
+  const char *literal = cmd->conditional_operands[literal_side];
+  size_t width = cmd->conditional_operand_lengths[literal_side];
+  if (numeric) {
+    /* The incoming byte expands to canonical decimal, never arithmetic
+     * source. The other side must already be a pure exact byte constant. */
+    if (shell_conditional_word_dynamic(literal, width))
+      return false;
+    shell_arithmetic_scalar_result_t constant =
+        shell_conditional_arithmetic_operand(literal, width, NULL, 0, false,
+                                             NULL, NULL);
+    if (!constant.result.supported || !constant.result.known ||
+        constant.unresolved || constant.references || constant.mutation ||
+        constant.result.value < 0 || constant.result.value > UINT8_MAX)
+      return false;
+    *value = (uint8_t)constant.result.value;
+  } else {
+    dep_case_status_decimal_t decimal = {0};
+    if (!shell_source_visit_static_argument(literal, width,
+                                            dep_case_status_byte, &decimal) ||
+        !decimal.digits)
+      return false;
+    *value = (uint8_t)decimal.value;
+  }
+  bool equal = pred == SHELL_CONDITIONAL_STRING_EQUAL ||
+               pred == SHELL_CONDITIONAL_NUMERIC_EQUAL;
+  *equal_on_success =
+      (equal != cmd->conditional_negated) != cmd->pipeline_negated;
   return true;
 }
 

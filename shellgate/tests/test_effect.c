@@ -14916,6 +14916,12 @@ static void test_absent_status_is_not_generic_failure(void) {
         0, 0);
   check(gate, "lookup key; [[ $? != 1 ]] && create key", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
+  check(gate, "lookup key; [[ $? -eq 1 ]] && create key", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "lookup key; [[ 0x1 -ne \"$?\" ]] || create key",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "lookup key; [[ $? -ne 1 ]] && create key", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
   check(gate, "lookup key; [[ $? == 2 ]] && create key", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
   check(gate, "lookup key; case $? in 1) create key;; esac <input >report",
