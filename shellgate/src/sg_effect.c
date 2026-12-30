@@ -28745,7 +28745,9 @@ static SHELL_NONNULL(1, 2) bool read_recovery_same_operand(
   if (!cmd->effective_command_known ||
       (cmd->has_redirections &&
        !(allow_setup && shell_dep_literal_setup_preserves_scalars(cmd))) ||
-      cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
+      (cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT &&
+       !(cmd->effective_command_wrapper == SHELL_DEP_COMMAND_SEARCH &&
+         cmd->status_search_return)) ||
       cmd->effective_command_token >= cmd->token_count)
     return false;
   unsigned first = cmd->effective_command_token + 1u;

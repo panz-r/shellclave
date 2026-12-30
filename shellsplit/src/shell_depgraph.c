@@ -16531,6 +16531,13 @@ bool shell_dep_literal_setup_preserves_scalars(const shell_dep_cmd_t *cmd) {
   if (!cmd->status_file_redirections || cmd->status_persistent_parent_setup ||
       cmd->status_pipeline || !cmd->effective_command_known)
     return false;
+  /* The published external command-search return shape already certifies
+   * the retained arguments as passive and the file setup as literal.
+   * In particular, a reserved command prefix does not make the target
+   * a parent-shell scalar mutation. */
+  if (cmd->status_search_return &&
+      cmd->effective_command_wrapper == SHELL_DEP_COMMAND_SEARCH)
+    return true;
   if (!dep_direct_external(cmd)) {
     if (!cmd->status_builtin_return ||
         !dep_builtin_return_wrapper(cmd->effective_command_wrapper) ||
