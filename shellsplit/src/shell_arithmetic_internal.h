@@ -31,6 +31,7 @@ typedef struct {
   uint64_t limit;
   shell_numeric_comparison_t comparison;
   bool length_on_left;
+  bool negated;
 } shell_arithmetic_length_comparison_t;
 
 /* A single bounded comparison between a plain scalar's length expansion

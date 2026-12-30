@@ -29886,6 +29886,7 @@ bool shell_dep_scalar_length_test(const shell_dep_cmd_t *cmd,
         .name_length = arithmetic.name_length,
         .limit = arithmetic.limit,
         .length_on_left = arithmetic.length_on_left,
+        .negated = arithmetic.negated,
         .predicate =
             (shell_conditional_predicate_t)(SHELL_CONDITIONAL_NUMERIC_EQUAL +
                                             arithmetic.comparison -

@@ -2200,6 +2200,24 @@ static SHELL_NONNULL(1, 4) bool arithmetic_bounded_comparison(
   length_comparison_space(source, length, &at);
   if (at == length)
     return false;
+  unsigned groups = 0;
+  bool negated = false;
+  while (at < length) {
+    size_t open = at;
+    bool invert = source[open] == '!';
+    if (invert) {
+      ++open;
+      length_comparison_space(source, length, &open);
+    }
+    if (open == length || source[open] != '(')
+      break;
+    at = open + 1u;
+    length_comparison_space(source, length, &at);
+    ++groups;
+    negated ^= invert;
+  }
+  if (at == length)
+    return false;
   shell_arithmetic_length_comparison_t test = {.length_on_left =
                                                    source[at] == '$'};
   if (!(test.length_on_left
@@ -2239,6 +2257,12 @@ static SHELL_NONNULL(1, 4) bool arithmetic_bounded_comparison(
                                         incoming_status)))
     return false;
   length_comparison_space(source, length, &at);
+  for (unsigned j = 0; j < groups; ++j) {
+    if (at == length || source[at++] != ')')
+      return false;
+    length_comparison_space(source, length, &at);
+  }
+  test.negated = negated;
   if (at != length)
     return false;
   *out = test;
@@ -2259,7 +2283,7 @@ bool shell_arithmetic_status_comparison(const char *source, size_t length,
       !shell_status_byte_singleton(test.comparison, test.length_on_left,
                                    test.limit, status, &equal_on_true))
     return false;
-  *unequal = !equal_on_true;
+  *unequal = equal_on_true == test.negated;
   return true;
 }
 
