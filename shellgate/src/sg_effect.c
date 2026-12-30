@@ -10265,6 +10265,7 @@ typedef struct {
   const char *name;
   size_t name_length;
   uint8_t documents[SHELL_DEP_MAX_NODES];
+  uint8_t byte_counts[SHELL_DEP_MAX_NODES];
   shell_flow_owner_set_t unset, set_opaque, set_nonempty, nullish, set_empty;
   uint8_t decoded_document;
   const char *value;
@@ -13361,7 +13362,7 @@ static SHELL_NONNULL(1, 2, 3, 6) entry_scalar_argument_t *entry_scalar_row(
   shell_flow_literal_scalar_binding_scoped(
       graph, memo->flow, memo->phases, memo->schedule, memo->catalog, name,
       width, memo->launch_setup, row->documents, &row->unset, &row->set_opaque,
-      &row->set_nonempty, &row->nullish, &row->set_empty);
+      &row->set_nonempty, &row->nullish, &row->set_empty, row->byte_counts);
   return row;
 }
 
@@ -13392,6 +13393,11 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) shell_word_scalar_binding_t
     return SHELL_WORD_SCALAR_EMPTY_OR_UNSET;
   if (shell_flow_owner_contains(&row->unset, owner))
     return SHELL_WORD_SCALAR_UNSET;
+  if (row->byte_counts[owner]) {
+    *value = NULL;
+    *length = row->byte_counts[owner];
+    return SHELL_WORD_SCALAR_SET_BYTE_COUNT;
+  }
   if (shell_flow_owner_contains(&row->set_nonempty, owner))
     return SHELL_WORD_SCALAR_SET_NONEMPTY;
   if (shell_flow_owner_contains(&row->set_opaque, owner))

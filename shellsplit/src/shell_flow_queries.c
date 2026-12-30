@@ -6735,7 +6735,8 @@ void shell_flow_literal_scalar_binding_scoped(
     size_t length, const shell_flow_owner_set_t *enclosing_setup,
     uint8_t documents[SHELL_DEP_MAX_NODES], shell_flow_owner_set_t *unset,
     shell_flow_owner_set_t *set_opaque, shell_flow_owner_set_t *set_nonempty,
-    shell_flow_owner_set_t *nullish, shell_flow_owner_set_t *set_empty) {
+    shell_flow_owner_set_t *nullish, shell_flow_owner_set_t *set_empty,
+    uint8_t byte_counts[SHELL_DEP_MAX_NODES]) {
   if (unset)
     *unset = (shell_flow_owner_set_t){0};
   if (set_opaque)
@@ -6746,6 +6747,8 @@ void shell_flow_literal_scalar_binding_scoped(
     *nullish = (shell_flow_owner_set_t){0};
   if (set_empty)
     *set_empty = (shell_flow_owner_set_t){0};
+  if (byte_counts)
+    memset(byte_counts, 0, SHELL_DEP_MAX_NODES);
   if (!shell_flow_literal_scalar_catalog_has_target(catalog, name, length)) {
     memset(documents, SHELL_FLOW_NO_OWNER, SHELL_DEP_MAX_NODES);
     return;
@@ -6835,6 +6838,8 @@ void shell_flow_literal_scalar_binding_scoped(
       documents[owner] = SHELL_FLOW_NO_OWNER;
     } else if (documents[owner] == FLOW_SCALAR_SET_NONEMPTY_TOKEN ||
                flow_scalar_byte_count_token(documents[owner])) {
+      if (byte_counts && flow_scalar_byte_count_token(documents[owner]))
+        byte_counts[owner] = documents[owner] - FLOW_SCALAR_BYTE_COUNT_BASE;
       if (set_nonempty)
         shell_flow_owner_insert(set_nonempty, owner);
       documents[owner] = SHELL_FLOW_NO_OWNER;
@@ -6858,7 +6863,7 @@ void shell_flow_literal_scalar_origin_scoped(
     uint8_t documents[SHELL_DEP_MAX_NODES]) {
   shell_flow_literal_scalar_binding_scoped(
       dep, flow, commands, schedule, catalog, name, length, enclosing_setup,
-      documents, NULL, NULL, NULL, NULL, NULL);
+      documents, NULL, NULL, NULL, NULL, NULL, NULL);
 }
 
 void shell_flow_literal_scalar_origin_with_catalog(

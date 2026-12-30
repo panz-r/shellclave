@@ -1685,7 +1685,8 @@ void shell_flow_literal_scalar_binding_scoped(
     size_t length, const shell_flow_owner_set_t *enclosing_setup,
     uint8_t sources[SHELL_DEP_MAX_NODES], shell_flow_owner_set_t *unset,
     shell_flow_owner_set_t *set_opaque, shell_flow_owner_set_t *set_nonempty,
-    shell_flow_owner_set_t *nullish, shell_flow_owner_set_t *set_empty)
+    shell_flow_owner_set_t *nullish, shell_flow_owner_set_t *set_empty,
+    uint8_t byte_counts[SHELL_DEP_MAX_NODES])
     SHELL_NONNULL(1, 2, 3, 4, 5, 6, 9);
 /* At each invocation, prove the selected scalar's value was copied from
  * the supplied ordinary protected name, directly or through a bounded chain
