@@ -5955,6 +5955,33 @@ static void composed_scalar_catalog_charges_before_named_traversal(void) {
   shell_flow_literal_scalar_catalog_destroy(&catalog);
 }
 
+static void composed_export_catalog_borrows_only_the_selected_operand(void) {
+  static shell_dep_graph_t dep;
+  static const char source[] =
+      "a=o; b=n; export value=${a}ff value=$a$b && consume";
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        &limits, &dep) == SHELL_DEP_OK);
+  shell_flow_graph_t graph;
+  CHECK(shell_flow_graph_build(&dep, &graph));
+  shell_flow_literal_scalar_catalog_t catalog = {0};
+  shell_flow_literal_scalar_catalog_build(&dep, &graph, &catalog);
+  uint8_t owner = SHELL_FLOW_NO_OWNER;
+  for (uint8_t j = 0; j < dep.node_count; ++j)
+    if (catalog.export_head[j])
+      owner = j;
+  CHECK(owner != SHELL_FLOW_NO_OWNER);
+  const char *bytes;
+  size_t width;
+  CHECK(!shell_flow_literal_scalar_catalog_export_operand_bytes(
+      &dep, &catalog, owner, 1u, &bytes, &width));
+  CHECK(shell_flow_literal_scalar_catalog_export_operand_bytes(
+      &dep, &catalog, owner, 2u, &bytes, &width));
+  CHECK(width == 2u && !memcmp(bytes, "on", 2u));
+  shell_flow_literal_scalar_catalog_destroy(&catalog);
+}
+
 static void scalar_export_assignment_documents_share_literal_classes(void) {
   static shell_dep_graph_t dep;
   static const char source[] = "export alpha=red beta=blue alpha=green && "
@@ -23820,6 +23847,7 @@ int main(void) {
   scalar_copy_origin_is_not_byte_equality();
   scalar_export_copy_uses_incoming_values_and_original_names();
   composed_scalar_catalog_charges_before_named_traversal();
+  composed_export_catalog_borrows_only_the_selected_operand();
   scalar_export_assignment_documents_share_literal_classes();
   literal_value_catalog_is_shared_across_named_queries();
   later_scalar_copy_retains_one_fallible_store();

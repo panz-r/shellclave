@@ -21565,7 +21565,8 @@ static bool env_bound_scalar_value(const char *name, size_t length,
   return true;
 }
 
-static bool env_bound_scalar_document_value(uint8_t document,
+static bool env_bound_scalar_document_value(uint8_t owner, uint8_t document,
+                                            uint32_t operand,
                                             const char **value,
                                             size_t *value_length,
                                             void *context) {
@@ -21574,6 +21575,10 @@ static bool env_bound_scalar_document_value(uint8_t document,
   if (!scalar ||
       !prepare_scalar_catalog(query->flow->graph, scalar, query->error))
     return false;
+  if (document == SHELL_FLOW_NO_OWNER)
+    return shell_flow_literal_scalar_catalog_export_operand_bytes(
+        query->flow->graph, scalar->catalog, owner, operand, value,
+        value_length);
   if (shell_flow_literal_scalar_catalog_bytes(scalar->catalog, document, value,
                                               value_length))
     return true;

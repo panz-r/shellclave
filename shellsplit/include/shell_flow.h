@@ -1613,6 +1613,14 @@ bool shell_flow_literal_scalar_document_copy_bytes(
     const char **bytes, size_t *length, uint32_t *remaining, bool *limited)
     SHELL_NONNULL(1, 2, 4, 6, 7, 8, 9);
 
+/* Borrow the selected final assignment operand of the actual export
+ * invocation. Duplicate earlier operands do not supply the final value. */
+bool shell_flow_literal_scalar_catalog_export_operand_bytes(
+    const shell_dep_graph_t *dep,
+    const shell_flow_literal_scalar_catalog_t *catalog, uint8_t owner,
+    uint32_t operand, const char **bytes, size_t *length)
+    SHELL_NONNULL(1, 2, 5, 6);
+
 /* False means this projection has no modeled producer for the name;
  * avoid scheduling a reaching-value query for such a scalar. */
 bool shell_flow_literal_scalar_catalog_has_target(
@@ -2166,13 +2174,13 @@ void shell_flow_env_bound_value_index_build(
     shell_flow_env_scalar_value_fn lookup, void *context, bool exec_entry,
     shell_flow_env_value_index_t *out) SHELL_NONNULL(1, 2, 3, 5, 7, 10);
 
-/* Optional demand projection of an actual successful store's materialized
- * assignment document in the same graph catalog. It supplies bytes only;
- * export membership and raw success still come from the environment flow. */
-typedef bool (*shell_flow_env_document_value_fn)(uint8_t document,
-                                                 const char **value,
-                                                 size_t *value_length,
-                                                 void *context);
+/* Borrow an actual selected store's materialized bytes in the same graph.
+ * A standalone store supplies its document and UINT32_MAX operand. An
+ * export supplies SHELL_FLOW_NO_OWNER document and its actual operand
+ * index. Neither request implies export membership or a successful return. */
+typedef bool (*shell_flow_env_document_value_fn)(
+    uint8_t owner, uint8_t document, uint32_t operand, const char **value,
+    size_t *value_length, void *context);
 void shell_flow_env_bound_value_index_build_with_documents(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands,

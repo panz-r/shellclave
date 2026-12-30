@@ -5086,6 +5086,29 @@ static SHELL_NONNULL(1, 2, 4) uint8_t flow_scalar_export_document(
   return SHELL_FLOW_NO_OWNER;
 }
 
+bool shell_flow_literal_scalar_catalog_export_operand_bytes(
+    const shell_dep_graph_t *dep,
+    const shell_flow_literal_scalar_catalog_t *catalog, uint8_t owner,
+    uint32_t operand, const char **bytes, size_t *length) {
+  if (owner >= dep->node_count || dep->nodes[owner].type != SHELL_NODE_CMD ||
+      !catalog->export_head[owner])
+    return false;
+  const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+  if (operand >= cmd->token_count)
+    return false;
+  for (uint8_t link = catalog->export_head[owner]; link;
+       link = catalog->export_next[link - 1u]) {
+    uint8_t id = link - 1u;
+    const shell_dep_doc_t *doc = &dep->nodes[id].doc;
+    if (doc->name == cmd->tokens[operand] &&
+        flow_scalar_export_document(dep, catalog, owner, doc->name,
+                                    doc->name_len) == id)
+      return shell_flow_literal_scalar_catalog_bytes(catalog, id, bytes,
+                                                     length);
+  }
+  return false;
+}
+
 static SHELL_NONNULL(1, 2, 4) void flow_scalar_export_literal(
     const shell_dep_graph_t *dep, const flow_job_state_t *state, uint8_t owner,
     const char *name, size_t length, bool attributes, uint8_t *saved) {
@@ -7701,7 +7724,8 @@ static SHELL_NONNULL(1, 5, 6) uint8_t flow_env_declare_literal(
     const shell_dep_cmd_t *cmd, uint8_t owner, uint32_t i, size_t name_length,
     shell_flow_env_value_index_t *out, uint8_t table[256],
     shell_flow_env_scalar_value_fn lookup, void *context,
-    shell_dep_entry_character_mode_t characters) {
+    shell_dep_entry_character_mode_t characters,
+    shell_flow_env_document_value_fn document_value) {
   size_t start = name_length + 1u;
   char bytes[SHELL_FLOW_ENV_LITERAL_BYTES];
   size_t length;
@@ -7711,6 +7735,12 @@ static SHELL_NONNULL(1, 5, 6) uint8_t flow_env_declare_literal(
   if (shell_dep_doc_write_exact_scalar_value(&value, bytes, sizeof bytes,
                                              &length))
     return flow_env_intern_value(bytes, length, out, table);
+  const char *actual;
+  if (document_value &&
+      document_value(owner, SHELL_FLOW_NO_OWNER, i, &actual, &length,
+                     context) &&
+      actual && length <= sizeof bytes && !memchr(actual, 0, length))
+    return flow_env_intern_value(actual, length, out, table);
   flow_env_assignment_lookup_t query = {lookup, context, owner};
   if (lookup && shell_word_write_bound_assignment_value(
                     value.value, value.value_len, flow_env_assignment_value,
@@ -7775,8 +7805,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 7) bool flow_env_scalar_stores(
       value = flow_env_intern_value(bytes, written, exact, table);
     else if (exact && !captured && document_value) {
       const char *actual;
-      if (document_value(target, &actual, &written, context) && actual &&
-          written <= sizeof bytes && !memchr(actual, 0, written))
+      if (document_value(point->owner, target, UINT32_MAX, &actual, &written,
+                         context) &&
+          actual && written <= sizeof bytes && !memchr(actual, 0, written))
         value = flow_env_intern_value(actual, written, exact, table);
     }
     actions[point->owner] = value;
@@ -8027,7 +8058,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
                                                                  : NULL;
       actions[owner] = flow_env_declare_literal(
           cmd, owner, export_operand[owner], length, exact, table, selected,
-          context, dep->entry_character_mode);
+          context, dep->entry_character_mode, selected ? document_value : NULL);
     }
   }
   if (exact || generates)
