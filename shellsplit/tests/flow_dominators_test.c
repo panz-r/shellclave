@@ -4910,6 +4910,8 @@ static void entry_scalar_origin_is_shared_until_any_possible_write(void) {
       {"label=abc; maybe; :; show \"$label\"", true},
       {"label=abc; printf -v label data; show \"$label\"", false},
       {"label=abc; maybe && printf -v label data; show \"$label\"", false},
+      {"label=abc; >report; show \"$label\"", true},
+      {"label=abc; >report || show \"$label\"", true},
       {"label=abc; show \"$label\" >report", false},
       {"label=abc; if maybe; then printf -v label data; fi; show \"$label\"",
        false},

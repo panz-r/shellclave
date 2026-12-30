@@ -3826,11 +3826,13 @@ void shell_flow_entry_scalar_index_build(
                            (node->cmd.group_kinds & SHELL_GROUP_SUBSHELL)) ||
                           (node->type == SHELL_NODE_GROUP &&
                            node->group.kind == SHELL_GROUP_SUBSHELL));
+    bool can_change_on_setup = point->kind == SHELL_FLOW_FILE_SETUP &&
+                               !(node && node->type == SHELL_NODE_CMD &&
+                                 node->cmd.status_redirect_only);
     if (child ||
         flow_job_clobbers_scalar(dep, point, doc->name, doc->name_len) ||
         point->kind == SHELL_FLOW_SCOPE_ENTRY ||
-        point->kind == SHELL_FLOW_SCOPE_RESTORE ||
-        point->kind == SHELL_FLOW_FILE_SETUP ||
+        point->kind == SHELL_FLOW_SCOPE_RESTORE || can_change_on_setup ||
         point->kind == SHELL_FLOW_TEMP_OPTIND_SETUP ||
         point->kind == SHELL_FLOW_PIPELINE_STATUS)
       shell_flow_point_insert(&barriers, at);

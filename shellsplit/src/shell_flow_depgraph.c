@@ -63,6 +63,12 @@ static SHELL_NONNULL(1, 2, 3) uint8_t
   while (next) {
     const shell_dep_node_t *node = &dep->nodes[next - 1u];
     const control_stage_t *stage = &model->stages[next - 1u];
+    /* The certified redirect-only recipe retains fallible FD setup
+     * but contains neither an assignment nor an executable argv. */
+    if (node->type == SHELL_NODE_CMD && stage->kind == CONTROL_REDIRECT_ONLY) {
+      next = model->next[next - 1u];
+      continue;
+    }
     if (node->type != SHELL_NODE_CMD || stage->kind != CONTROL_RETURN ||
         (stage->flags & CONTROL_SETUP) || !node->cmd.status_builtin_return ||
         !shell_dep_literal_command_preserves_scalar(&node->cmd, doc->name,
