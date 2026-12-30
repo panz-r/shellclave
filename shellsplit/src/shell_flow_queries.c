@@ -5412,6 +5412,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) bool flow_getopts_progress_limited(
   return true;
 }
 
+static SHELL_NONNULL(1) size_t
+    flow_getopts_cursor_decimal(char decimal[3],
+                                shell_dep_getopts_cursor_t next) {
+  unsigned index = (unsigned)next.argument + 1u;
+  size_t digits = 0u;
+  if (index >= 10u)
+    decimal[digits++] = (char)('0' + index / 10u);
+  decimal[digits++] = (char)('0' + index % 10u);
+  return digits;
+}
+
 static SHELL_NONNULL(1) uint8_t
     flow_getopts_optarg_token(const shell_dep_getopts_fresh_result_t *result) {
   if (!result->optarg_present)
@@ -5590,6 +5601,7 @@ bool shell_flow_literal_scalar_catalog_build_limited(
   catalog->fresh_getopts = (shell_flow_owner_set_t){0};
   memset(catalog->getopts_optarg, 0, sizeof catalog->getopts_optarg);
   memset(catalog->getopts_optind, 0, sizeof catalog->getopts_optind);
+  catalog->getopts_parent_cursor = (shell_flow_owner_set_t){0};
   catalog->nullish_observers = (shell_flow_owner_set_t){0};
   catalog->multi_read_success = (shell_flow_owner_set_t){0};
   catalog->multi_read_assigned_failures = (shell_flow_owner_set_t){0};
@@ -5811,6 +5823,17 @@ bool shell_flow_literal_scalar_catalog_build_limited(
                                      remaining))
     return false;
   catalog->fresh_getopts = fresh_options;
+  for (uint8_t owner = shell_flow_owner_next(&selected, 0u);
+       owner != SHELL_FLOW_NO_OWNER;
+       owner = shell_flow_owner_next(&selected, (uint8_t)(owner + 1u))) {
+    const char *name;
+    size_t width;
+    if (dep->nodes[owner].type == SHELL_NODE_CMD &&
+        !shell_flow_owner_contains(&cursor_excluded, owner) &&
+        shell_dep_getopts_ordinary_target(&dep->nodes[owner].cmd, &name,
+                                          &width))
+      shell_flow_owner_insert(&catalog->getopts_parent_cursor, owner);
+  }
   unsigned key_capacity = count;
   flow_literal_value_key_t *keys = count ? malloc(count * sizeof(*keys)) : NULL;
   if (keys) {
@@ -5870,13 +5893,9 @@ bool shell_flow_literal_scalar_catalog_build_limited(
             }
             catalog->getopts_optarg[doc] = value;
           }
-          if (!shell_flow_owner_contains(&cursor_excluded, doc)) {
-            unsigned index = (unsigned)option.next.argument + 1u;
+          if (shell_flow_owner_contains(&catalog->getopts_parent_cursor, doc)) {
             char decimal[3];
-            size_t digits = 0u;
-            if (index >= 10u)
-              decimal[digits++] = (char)('0' + index / 10u);
-            decimal[digits++] = (char)('0' + index % 10u);
+            size_t digits = flow_getopts_cursor_decimal(decimal, option.next);
             uint8_t value = flow_catalog_pending_auxiliary(
                 catalog, decimal, digits, remaining, &keys, &used,
                 &key_capacity, count, dep->node_count);
@@ -7846,8 +7865,13 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
         shell_flow_owner_contains(&catalog->fresh_getopts, point->owner) &&
         catalog->writes[point->owner].name &&
         (!catalog->materialized_slot[point->owner] ||
-         catalog->getopts_optarg[point->owner] == FLOW_SCALAR_SET_OPAQUE_TOKEN))
-      candidates += 2u; /* Selected option plus its optional exact OPTARG. */
+         catalog->getopts_optarg[point->owner] ==
+             FLOW_SCALAR_SET_OPAQUE_TOKEN ||
+         (shell_flow_owner_contains(&catalog->getopts_parent_cursor,
+                                    point->owner) &&
+          !catalog->getopts_optind[point->owner])))
+      candidates +=
+          3u; /* Option and its two independent implicit scalar stores. */
     for (uint8_t link = flow_composed_first(dep, point, catalog); link;
          link = flow_composed_next(point, link, catalog)) {
       uint8_t id = link - 1u;
@@ -7917,7 +7941,10 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
         catalog->writes[point->owner].name &&
         (!catalog->materialized_slot[point->owner] ||
          catalog->getopts_optarg[point->owner] ==
-             FLOW_SCALAR_SET_OPAQUE_TOKEN)) {
+             FLOW_SCALAR_SET_OPAQUE_TOKEN ||
+         (shell_flow_owner_contains(&catalog->getopts_parent_cursor,
+                                    point->owner) &&
+          !catalog->getopts_optind[point->owner]))) {
       const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
       for (uint32_t token = cmd->effective_command_token + 1u;
            token < cmd->token_count; ++token)
@@ -7941,6 +7968,14 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
           catalog->getopts_optarg[point->owner] = flow_catalog_intern_auxiliary(
               dep, catalog, result.optarg_bytes, result.optarg_length, &used,
               capacity, remaining, &limited);
+        if (shell_flow_owner_contains(&catalog->getopts_parent_cursor,
+                                      point->owner)) {
+          char decimal[3];
+          size_t digits = flow_getopts_cursor_decimal(decimal, result.next);
+          catalog->getopts_optind[point->owner] = flow_catalog_intern_auxiliary(
+              dep, catalog, decimal, digits, &used, capacity, remaining,
+              &limited);
+        }
         if (result.raw_return == SHELL_DEP_RETURN_FAILURE)
           shell_flow_owner_insert(&catalog->getopts_terminal_failures,
                                   point->owner);

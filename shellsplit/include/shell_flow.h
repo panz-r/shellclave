@@ -1576,6 +1576,7 @@ typedef struct {
   /* The independently selected parent parser's decimal OPTIND output.
    * Temporary invocation-local cursor stores never publish this lane. */
   uint8_t getopts_optind[SHELL_DEP_MAX_NODES];
+  shell_flow_owner_set_t getopts_parent_cursor;
   shell_dep_printf_scalar_ref_t copies[SHELL_DEP_MAX_NODES];
   shell_dep_scalar_equality_witness_t equalities[SHELL_DEP_MAX_NODES];
   shell_dep_scalar_comparison_t peer_equalities[SHELL_DEP_MAX_NODES];
