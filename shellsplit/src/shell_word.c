@@ -826,10 +826,10 @@ static SHELL_NONNULL(1, 3, 4,
   shell_word_scalar_binding_t binding;
   if (word->positional &&
       positional_decimal_span(source + 3u, length - 4u, &index)) {
-    if (word->positional(index, &bytes, &size, word->context) !=
-        SHELL_WORD_SCALAR_SET)
+    binding = word->positional(index, &bytes, &size, word->context);
+    if (binding != SHELL_WORD_SCALAR_SET &&
+        binding != SHELL_WORD_SCALAR_SET_BYTE_COUNT)
       return false;
-    binding = SHELL_WORD_SCALAR_SET;
   } else {
     size_t width;
     size_t end =

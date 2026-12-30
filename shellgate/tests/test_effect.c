@@ -15398,11 +15398,21 @@ static void test_reaching_positional_vector_command_policy(void) {
             gate, SHELL_DEP_ENTRY_CHARACTERS_UTF8) == SG_OK);
   check_with_limits(gate, "set -- $'\\303\\251abc'; logtool discard \"${#1}\"",
                     &length_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "if probe; then set -- $'\\303\\251\\303\\251'; "
+                    "else set -- abcd; fi; logtool discard \"${#1}\"",
+                    &length_limits, SG_EFFECT_NO_MATCH, 0, 0);
+
   length_limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
   CHECK(sg_gate_set_entry_character_mode(
             gate, SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) == SG_OK);
   check_with_limits(gate, "set -- $'\\303\\251abc'; logtool discard \"${#1}\"",
                     &length_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then set -- $'\\303\\251\\303\\251'; "
+                    "else set -- abcd; fi; logtool discard \"${#1}\"",
+                    &length_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+
   CHECK(sg_gate_set_entry_character_mode(
             gate, SHELL_DEP_ENTRY_CHARACTERS_EITHER) == SG_OK);
   rule.first.path = "/project/2";
