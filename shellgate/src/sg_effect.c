@@ -12758,7 +12758,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_byte_count(
   effect_argv_cursor_t cursor = {0};
   char scratch[EFFECT_ARGV_CAPACITY];
   st_argv_shape_field_t fields[ST_MAX_CMD_TOKENS];
-  size_t used = 0u, opaque_encoded = 0u, opaque_index = SIZE_MAX;
+  size_t used = 0u, opaque_encoded = 0u, opaque_fields = 0u;
   for (uint32_t i = 0; i < cmd->token_count; ++i) {
     const shell_dep_word_value_t *argument =
         shell_command_argument_value(node, subjects->arguments, i);
@@ -12771,7 +12771,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_byte_count(
       if (!decode_arg(cmd, i, scratch, sizeof scratch, &width, argument) &&
           !bound_effect_field(cmd, i, scratch, sizeof scratch, &query, &actual,
                               &width)) {
-        if (!i || opaque_index != SIZE_MAX || used >= ST_MAX_CMD_TOKENS)
+        if (!i || used >= ST_MAX_CMD_TOKENS)
           return false;
         if (cmd->token_lens[i] > SG_EFFECT_MAX_VISITS - *scalar->visits) {
           *error = SG_ERR_TRUNC;
@@ -12790,8 +12790,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_byte_count(
         if (width > EFFECT_ARGV_CAPACITY ||
             digits + 2u > EFFECT_ARGV_CAPACITY - width)
           return false;
-        opaque_encoded = width + digits + 2u;
-        opaque_index = used;
+        if (width + digits + 2u > EFFECT_ARGV_CAPACITY - opaque_encoded)
+          return false;
+        opaque_encoded += width + digits + 2u;
+        ++opaque_fields;
         fields[used++] = (st_argv_shape_field_t){NULL, width, true};
         continue;
       }
@@ -12813,11 +12815,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_byte_count(
                                                field.payload_length, false};
     }
   }
-  if (opaque_index == SIZE_MAX || opaque_index != model->argument ||
+  size_t selected = operand_slot_for_width(model, used);
+  if (!opaque_fields || !selected || selected >= used ||
       opaque_encoded > EFFECT_ARGV_CAPACITY - cursor.used ||
       !st_policy_proves_argv_shape(model->shape_policy, fields, used))
     return false;
-  size_t count = fields[opaque_index].length;
+  size_t count = fields[selected].length;
   bool violation = count < clause->minimum_operand_bytes ||
                    count > clause->maximum_operand_bytes;
   if (violation && clause->owner_policy &&
@@ -12825,7 +12828,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_byte_count(
       !st_policy_proves_argv_shape(clause->owner_policy, fields, used))
     return false;
   if (slot)
-    *slot = (uint32_t)opaque_index;
+    *slot = (uint32_t)selected;
   *proof = violation ? FACT_YES : FACT_NO;
   return true;
 }

@@ -16780,6 +16780,7 @@ static void test_label_bounds_actual_argv_bytes(void) {
                         SHELL_FEAT_PROCESS_SUB)) == SG_OK);
   st_policy_t *label = command_policy("label *");
   add_command_pattern(label, "label * tail");
+  add_command_pattern(label, "label * * tail");
   sg_effect_operand_model_t model = {
       .shape_policy = label,
       .command = OPERAND_TEXT("label"),
@@ -16968,6 +16969,18 @@ static void test_label_bounds_actual_argv_bytes(void) {
   check_with_limits(
       gate, "v=abcd; if probe; then v=wxyz; fi; label \"$v\" \"$unknown\"",
       &length_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "v=abcd; if probe; then v=wxyz; fi; w=x$v && label \"$v\" \"$w\" tail",
+      &length_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "v=ab; if probe; then v=xy; fi; w=x$v && label \"$v\" \"$w\" tail",
+      &length_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "v=ab; if probe; then v=xy; fi; label long \"$v\" tail",
+                    &length_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "v=ab; if probe; then v=xy; fi; label ok \"$v\" tail",
+                    &length_limits, SG_EFFECT_NO_MATCH, 0, 0);
   length_limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
   CHECK(sg_gate_set_entry_character_mode(
             gate, SHELL_DEP_ENTRY_CHARACTERS_UTF8) == SG_OK);
