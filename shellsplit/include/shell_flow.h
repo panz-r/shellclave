@@ -1587,7 +1587,10 @@ typedef struct {
   /* Sparse actual target occurrences from one decoded finite read record.
    * Entries carry scalar value-class/presence tokens, not launch IDs. */
   uint16_t read_fact_start[SHELL_DEP_MAX_NODES], read_fact_count;
-  uint8_t read_fact_width[SHELL_DEP_MAX_NODES];
+  uint8_t read_fact_width[SHELL_DEP_MAX_NODES], read_value_count;
+  /* IDs above the actual graph node census are catalog-only byte classes,
+   * never source occurrences or ownership facts. The legacy graph-only
+   * byte decoder must not receive them. */
   void *read_facts;
   /* Complete census of admitted direct copy operands, independent of
    * whether their current bytes can be resolved. */

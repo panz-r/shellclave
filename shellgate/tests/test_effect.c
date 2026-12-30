@@ -5324,6 +5324,52 @@ static void test_effective_launch_environment(void) {
                     "IFS=: read -r first second third <<< 'x::z' && "
                     "VERIFY=${second:-on} publish_fixture",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "IFS=: read -r first second <<< 'on:on' && VERIFY=$second "
+                    "publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "IFS=: read -r first second <<< 'off:off' && "
+                    "VERIFY=$second publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "IFS=: read -r first second <<< 'off:on' && VERIFY=$second "
+                    "publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "IFS=: read -r first second <<< 'on:off' && VERIFY=$second "
+                    "publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(
+      gate,
+      "IFS=: read -r same same <<< 'off:on' && VERIFY=$same publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  char repeated_read[4096];
+  size_t repeated_used = 0u;
+  for (unsigned row = 0; row < 3u; ++row) {
+    repeated_used += (size_t)snprintf(repeated_read + repeated_used,
+                                      sizeof repeated_read - repeated_used,
+                                      "IFS=: read -r first");
+    for (unsigned j = 0; j < 40u; ++j)
+      repeated_used +=
+          (size_t)snprintf(repeated_read + repeated_used,
+                           sizeof repeated_read - repeated_used, " x");
+    repeated_used +=
+        (size_t)snprintf(repeated_read + repeated_used,
+                         sizeof repeated_read - repeated_used, " final <<< 'p");
+    for (unsigned j = 0; j < 40u; ++j)
+      repeated_used +=
+          (size_t)snprintf(repeated_read + repeated_used,
+                           sizeof repeated_read - repeated_used, ":x");
+    repeated_used +=
+        (size_t)snprintf(repeated_read + repeated_used,
+                         sizeof repeated_read - repeated_used, ":on' && ");
+    CHECK(repeated_used < sizeof repeated_read);
+  }
+  CHECK(strlen("VERIFY=$final publish_fixture") <
+        sizeof repeated_read - repeated_used);
+  strcpy(repeated_read + repeated_used, "VERIFY=$final publish_fixture");
+  check_with_limits(gate, repeated_read, &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(
       gate,
       "IFS= read -r first second <<< on && VERIFY=${second-on} publish_fixture",

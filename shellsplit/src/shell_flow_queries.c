@@ -4956,10 +4956,69 @@ typedef struct {
   uint8_t target_token, value;
 } flow_read_target_fact_t;
 
+/* Intern auxiliary values before canonical sorting without assigning
+ * them a graph owner. */
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7) uint8_t
+    flow_catalog_pending_auxiliary(shell_flow_literal_scalar_catalog_t *catalog,
+                                   const char *bytes, size_t length,
+                                   uint32_t *remaining,
+                                   flow_literal_value_key_t **keys,
+                                   unsigned *used, unsigned *key_capacity,
+                                   unsigned base_count, unsigned actual_nodes) {
+  uint8_t value = !length ? FLOW_SCALAR_SET_EMPTY_TOKEN
+                  : length <= FLOW_SCALAR_BYTE_COUNT_MAX
+                      ? (uint8_t)(FLOW_SCALAR_BYTE_COUNT_BASE + length)
+                      : FLOW_SCALAR_SET_NONEMPTY_TOKEN;
+  /* Reuse an already retained identical byte class before spending one
+   * of the bounded extra catalog IDs. Repeated target fields must not
+   * exhaust the budget for later distinct values. Debit the comparison
+   * walk, which is bounded by the existing scalar token universe. */
+  if (value > SHELL_DEP_MAX_NODES && length) {
+    if (*used > *remaining)
+      return SHELL_FLOW_NO_OWNER;
+    *remaining -= *used;
+    for (unsigned j = 0; j < *used; ++j) {
+      const flow_literal_value_key_t *entry = &(*keys)[j];
+      if (entry->length == length && !memcmp(entry->bytes, bytes, length)) {
+        value = entry->document + 1u;
+        break;
+      }
+    }
+  }
+  if (value > SHELL_DEP_MAX_NODES && length &&
+      actual_nodes + catalog->read_value_count < SHELL_DEP_MAX_NODES) {
+    unsigned key = actual_nodes + catalog->read_value_count;
+    unsigned needed_keys = base_count + catalog->read_value_count + 1u;
+    if (needed_keys > *key_capacity) {
+      unsigned expanded = *key_capacity * 2u;
+      if (expanded < needed_keys)
+        expanded = needed_keys;
+      unsigned limit = base_count + SHELL_DEP_MAX_NODES - actual_nodes;
+      if (expanded > limit)
+        expanded = limit;
+      flow_literal_value_key_t *more = realloc(*keys, expanded * sizeof *more);
+      if (more) {
+        *keys = more;
+        *key_capacity = expanded;
+      }
+    }
+    if (needed_keys <= *key_capacity) {
+      flow_literal_value_key_t *entry = &(*keys)[(*used)++];
+      entry->document = (uint8_t)key;
+      entry->length = length;
+      memcpy(entry->bytes, bytes, length);
+      catalog->read_value_count++;
+      value = (uint8_t)(key + 1u);
+    }
+  }
+  return value;
+}
+
 static SHELL_NONNULL(1, 3, 4, 5) bool flow_catalog_read_facts(
     shell_flow_literal_scalar_catalog_t *catalog, uint8_t owner,
     const shell_dep_read_literal_fields_t *fields, unsigned *capacity,
-    uint32_t *remaining) {
+    uint32_t *remaining, flow_literal_value_key_t **keys, unsigned *used,
+    unsigned *key_capacity, unsigned base_count, unsigned actual_nodes) {
   if (fields->count > *remaining)
     return false;
   *remaining -= fields->count;
@@ -4980,10 +5039,11 @@ static SHELL_NONNULL(1, 3, 4, 5) bool flow_catalog_read_facts(
   catalog->read_fact_width[owner] = fields->count;
   for (unsigned j = 0; j < fields->count; ++j) {
     const shell_dep_read_literal_field_t *field = &fields->fields[j];
-    uint8_t value = !field->length ? FLOW_SCALAR_SET_EMPTY_TOKEN
-                    : field->length <= FLOW_SCALAR_BYTE_COUNT_MAX
-                        ? (uint8_t)(FLOW_SCALAR_BYTE_COUNT_BASE + field->length)
-                        : FLOW_SCALAR_SET_NONEMPTY_TOKEN;
+    uint8_t value = flow_catalog_pending_auxiliary(
+        catalog, fields->bytes + field->offset, field->length, remaining, keys,
+        used, key_capacity, base_count, actual_nodes);
+    if (value == SHELL_FLOW_NO_OWNER)
+      return false;
     facts[catalog->read_fact_count++] =
         (flow_read_target_fact_t){field->target_token, value};
   }
@@ -5011,7 +5071,9 @@ static SHELL_NONNULL(1, 2, 4) uint8_t
                                          cmd->token_lens[token], actual,
                                          sizeof actual, &width) &&
         width == length && !memcmp(actual, name, length))
-      return fact->value;
+      return fact->value <= SHELL_DEP_MAX_NODES
+                 ? catalog->representatives[fact->value - 1u]
+                 : fact->value;
   }
   return SHELL_FLOW_NO_OWNER;
 }
@@ -5022,6 +5084,7 @@ bool shell_flow_literal_scalar_catalog_build_limited(
   catalog->materialized = NULL;
   catalog->read_facts = NULL;
   catalog->read_fact_count = 0u;
+  catalog->read_value_count = 0u;
   memset(catalog->read_fact_start, 0, sizeof catalog->read_fact_start);
   memset(catalog->read_fact_width, 0, sizeof catalog->read_fact_width);
   unsigned read_capacity = 0u;
@@ -5225,6 +5288,7 @@ bool shell_flow_literal_scalar_catalog_build_limited(
     shell_flow_getopts_fresh_batches(dep, flow, &reached, &fresh_options);
   }
   catalog->fresh_getopts = fresh_options;
+  unsigned key_capacity = count;
   flow_literal_value_key_t *keys = count ? malloc(count * sizeof(*keys)) : NULL;
   if (keys) {
     unsigned used = 0;
@@ -5259,7 +5323,7 @@ bool shell_flow_literal_scalar_catalog_build_limited(
               dep, doc, &writes[doc], keys[used].bytes, sizeof keys[used].bytes,
               &length);
       }
-      bool read_projected = false;
+      bool read_projected = false, primary_recorded = false;
       if (!exact &&
           (shell_flow_owner_contains(&read_candidates, doc) ||
            shell_flow_owner_contains(&read_failure_candidates, doc))) {
@@ -5273,15 +5337,21 @@ bool shell_flow_literal_scalar_catalog_build_limited(
                  ? shell_flow_owner_contains(&read_candidates, doc)
                  : shell_flow_owner_contains(&read_failure_candidates, doc))) {
           read_projected = true;
-          if (!flow_catalog_read_facts(catalog, doc, &frame, &read_capacity,
-                                       remaining)) {
-            free(keys);
-            return false;
-          }
           shell_dep_read_literal_value_t primary;
           exact = shell_dep_read_literal_fields_primary(
               cmd, &frame, &primary, keys[used].bytes, sizeof keys[used].bytes,
               &length);
+          if (exact) {
+            keys[used].document = doc;
+            keys[used++].length = (uint16_t)length;
+            primary_recorded = true;
+          }
+          if (!flow_catalog_read_facts(catalog, doc, &frame, &read_capacity,
+                                       remaining, &keys, &used, &key_capacity,
+                                       count, dep->node_count)) {
+            free(keys);
+            return false;
+          }
           if (exact) {
             writes[doc] = (shell_dep_printf_assignment_request_t){
                 primary.name, primary.name_length};
@@ -5354,8 +5424,10 @@ bool shell_flow_literal_scalar_catalog_build_limited(
         }
         continue;
       }
-      keys[used].document = doc;
-      keys[used++].length = (uint16_t)length;
+      if (!primary_recorded) {
+        keys[used].document = doc;
+        keys[used++].length = (uint16_t)length;
+      }
     }
     qsort(keys, used, sizeof(*keys), flow_literal_value_compare);
     unsigned unique = 0;
@@ -6810,7 +6882,9 @@ flow_catalog_binding_at(const char *name, size_t width, const char **bytes,
   free(histories);
   bool clean = state.last[query->at] && !(attributes[query->at] & 1u);
   uint8_t token =
-      clean && saved[query->at] && saved[query->at] <= query->dep->node_count
+      clean && saved[query->at] &&
+              saved[query->at] <=
+                  query->dep->node_count + query->catalog->read_value_count
           ? saved[query->at] - 1u
       : clean && (saved[query->at] == FLOW_SCALAR_UNSET_TOKEN ||
                   saved[query->at] == FLOW_SCALAR_SET_OPAQUE_TOKEN ||
@@ -7079,7 +7153,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
   }
   if (!candidates)
     return true;
-  for (uint8_t id = 0; id < dep->node_count; ++id)
+  for (uint8_t id = 0; id < dep->node_count + catalog->read_value_count; ++id)
     if (catalog->materialized_slot[id] > used)
       used = catalog->materialized_slot[id];
   shell_flow_point_set_t reached;
@@ -7089,8 +7163,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
   if (!schedule.acyclic)
     return true;
   unsigned capacity = used + candidates;
-  if (capacity > dep->node_count)
-    capacity = dep->node_count;
+  if (capacity > dep->node_count + catalog->read_value_count)
+    capacity = dep->node_count + catalog->read_value_count;
   flow_literal_value_key_t *keys =
       realloc(catalog->materialized, capacity * sizeof *keys);
   if (!keys)
@@ -7336,16 +7410,18 @@ void shell_flow_literal_scalar_binding_scoped(
     const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
     bool clean = !(attributes[at] & 1u) && !cmd->status_pipeline &&
                  !(cmd->group_kinds & SHELL_GROUP_SUBSHELL);
-    uint8_t doc = clean && saved[at] && saved[at] <= dep->node_count
-                      ? saved[at] - 1u
-                  : clean && (saved[at] == FLOW_SCALAR_UNSET_TOKEN ||
-                              saved[at] == FLOW_SCALAR_SET_OPAQUE_TOKEN ||
-                              saved[at] == FLOW_SCALAR_SET_NONEMPTY_TOKEN ||
-                              saved[at] == FLOW_SCALAR_NULLISH_TOKEN ||
-                              saved[at] == FLOW_SCALAR_SET_EMPTY_TOKEN ||
-                              flow_scalar_byte_count_token(saved[at]))
-                      ? saved[at]
-                      : SHELL_FLOW_NO_OWNER;
+    uint8_t doc =
+        clean && saved[at] &&
+                saved[at] <= dep->node_count + catalog->read_value_count
+            ? saved[at] - 1u
+        : clean && (saved[at] == FLOW_SCALAR_UNSET_TOKEN ||
+                    saved[at] == FLOW_SCALAR_SET_OPAQUE_TOKEN ||
+                    saved[at] == FLOW_SCALAR_SET_NONEMPTY_TOKEN ||
+                    saved[at] == FLOW_SCALAR_NULLISH_TOKEN ||
+                    saved[at] == FLOW_SCALAR_SET_EMPTY_TOKEN ||
+                    flow_scalar_byte_count_token(saved[at]))
+            ? saved[at]
+            : SHELL_FLOW_NO_OWNER;
     flow_scalar_observe_value(catalog, owner, doc, documents, &seen);
   }
   /* The same sparse launch cohort walk used for inherited environment
@@ -7357,7 +7433,8 @@ void shell_flow_literal_scalar_binding_scoped(
     if (!state.last[at])
       continue;
     uint8_t doc =
-        !(attributes[at] & 1u) && saved[at] && saved[at] <= dep->node_count
+        !(attributes[at] & 1u) && saved[at] &&
+                saved[at] <= dep->node_count + catalog->read_value_count
             ? saved[at] - 1u
         : !(attributes[at] & 1u) &&
                 (saved[at] == FLOW_SCALAR_UNSET_TOKEN ||
@@ -7499,6 +7576,12 @@ void shell_flow_literal_scalar_origin_index(
   shell_flow_literal_scalar_catalog_build(dep, flow, &catalog);
   shell_flow_literal_scalar_origin_with_catalog(
       dep, flow, commands, schedule, &catalog, name, length, documents);
+  /* A graph-only caller cannot resolve a catalog-owned additional byte
+   * class after the borrowed catalog is destroyed. Preserve the old
+   * graph source contract; with-catalog clients can read the class. */
+  for (uint8_t owner = 0; owner < dep->node_count; ++owner)
+    if (documents[owner] >= dep->node_count)
+      documents[owner] = SHELL_FLOW_NO_OWNER;
   shell_flow_literal_scalar_catalog_destroy(&catalog);
 }
 
