@@ -5510,6 +5510,29 @@ static void literal_printf_extent_keeps_the_final_newline_run(void) {
   }
 }
 
+static void printf_assignment_can_bind_independent_scalar_values(void) {
+  static shell_dep_graph_t dep;
+  static const char source[] = "printf \"-v$name\" '%s:%s' \"$data\" \"$name\"";
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  const shell_dep_printf_scalar_t values[] = {{"name", "scratch", 4u, 7u},
+                                              {"data", "éé", 4u, 4u}};
+  shell_dep_printf_literal_assignment_t out;
+  bool known;
+  CHECK(shell_dep_printf_bound_assignment_values(&dep, 0u, values, 2u, &out,
+                                                 &known));
+  CHECK(known && out.name_length == 7u && !memcmp(out.name, "scratch", 7u));
+  CHECK(out.rendered.bytes == 12u);
+  CHECK(shell_dep_printf_bound_assignment_values(&dep, 0u, values, 1u, &out,
+                                                 &known));
+  CHECK(!known);
+  CHECK(!shell_dep_printf_bound_assignment_values(&dep, 0u, values + 1u, 1u,
+                                                  &out, &known));
+  shell_dep_printf_scalar_t ambiguous[] = {values[0], values[0]};
+  CHECK(!shell_dep_printf_bound_assignment_values(&dep, 0u, ambiguous, 2u, &out,
+                                                  &known));
+}
+
 static void literal_printf_assignment_has_no_stdout_extent(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -21841,6 +21864,7 @@ int main(void) {
   read_literal_process_separates_setup_and_private_writer();
   literal_printf_extent_keeps_the_final_newline_run();
   literal_stdout_extent_recognizes_exact_echo_fields();
+  printf_assignment_can_bind_independent_scalar_values();
   literal_printf_assignment_has_no_stdout_extent();
   printf_assignment_request_is_independent_of_quoted_string_data();
   literal_printf_first_line_uses_the_same_escaped_bytes();

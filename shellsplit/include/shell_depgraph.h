@@ -3649,6 +3649,21 @@ bool shell_dep_printf_bound_assignment_evidence(
     size_t name_length, const char *value, size_t value_length,
     shell_dep_printf_literal_assignment_t *out, bool *extent_known)
     SHELL_NONNULL(1, 3, 5, 7, 8);
+enum { SHELL_DEP_PRINTF_MAX_SCALARS = 2 };
+
+typedef struct {
+  const char *name, *value;
+  size_t name_length, value_length;
+} shell_dep_printf_scalar_t;
+
+/* As for single-scalar evidence, except independent target and data names
+ * may have distinct certified values. Duplicate names are not admitted. */
+bool shell_dep_printf_bound_assignment_values(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    const shell_dep_printf_scalar_t *scalars, size_t count,
+    shell_dep_printf_literal_assignment_t *out, bool *extent_known)
+    SHELL_NONNULL(1, 3, 5, 6);
+
 /* Select the plain scalar needed by the supported -v shape. A dynamic
  * destination takes priority over payload precision; a literal destination
  * accepts one common name across whole quoted data fields. */
