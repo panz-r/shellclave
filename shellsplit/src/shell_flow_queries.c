@@ -736,8 +736,7 @@ uint8_t shell_flow_status_case_producer(const shell_dep_graph_t *depgraph,
                                         const shell_flow_reverse_t *reverse,
                                         uint16_t at) {
   const shell_flow_point_t *point = &flow->points[at];
-  if (point->kind != SHELL_FLOW_STATUS_CASE ||
-      depgraph->nodes[point->owner].group.parent != UINT32_MAX)
+  if (point->kind != SHELL_FLOW_STATUS_CASE)
     return SHELL_FLOW_NO_OWNER;
 
   /* One certified literal setup belongs to the case itself. Its success
@@ -761,7 +760,11 @@ uint8_t shell_flow_status_case_producer(const shell_dep_graph_t *depgraph,
         (owner != SHELL_FLOW_NO_OWNER && raw->owner != owner))
       return SHELL_FLOW_NO_OWNER;
     const shell_dep_cmd_t *cmd = &depgraph->nodes[raw->owner].cmd;
-    if (cmd->group_depth || cmd->pipeline_negated || cmd->status_pipeline)
+    /* A compound boundary may reinterpret the raw return, including
+     * an enclosing negation. An immediately adjacent same-list producer
+     * has not crossed such a boundary. */
+    if (flow->owner_parent[raw->owner] != flow->owner_parent[point->owner] ||
+        cmd->pipeline_negated || cmd->status_pipeline)
       return SHELL_FLOW_NO_OWNER;
     owner = raw->owner;
   }

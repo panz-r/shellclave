@@ -530,7 +530,8 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
   if (g->sair_source || g->status != SHELL_DEP_STATUS_OK)
     return false;
   model->owner_count = (uint8_t)g->node_count;
-  uint8_t stage[SHELL_DEP_MAX_NODES] = {0}, parent[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t stage[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t *parent = model->owner_parent;
   uint8_t members[SHELL_DEP_MAX_NODES] = {0},
           incoming[SHELL_DEP_MAX_NODES] = {0};
   bool has_groups = false;

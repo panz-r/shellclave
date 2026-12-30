@@ -923,6 +923,7 @@ static SHELL_NONNULL(1,
   if (!control_lists(&build, SHELL_FLOW_EXIT_SUCCESS_ID,
                      SHELL_FLOW_EXIT_FAILURE_ID))
     return false;
+  memcpy(out->owner_parent, shape->owner_parent, sizeof out->owner_parent);
   out->point_count = used;
   for (uint32_t owner = 0; owner < shape->owner_count; ++owner) {
     uint8_t head = shape->pipeline_head[owner];

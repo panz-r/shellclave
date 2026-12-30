@@ -122,6 +122,8 @@ typedef struct {
   /* Source owners of admitted pipeline stages, including passive ones. */
   uint8_t pipeline_head[SHELL_DEP_MAX_NODES];
   shell_flow_owner_set_t pipeline_tail;
+  /* Immediate lexical scope, from the same census used for control links. */
+  uint8_t owner_parent[SHELL_DEP_MAX_NODES];
   uint8_t next[SHELL_DEP_MAX_NODES];
   uint8_t connector[SHELL_DEP_MAX_NODES];
   uint8_t body[SHELL_DEP_MAX_NODES], case_next_body[SHELL_DEP_MAX_NODES];

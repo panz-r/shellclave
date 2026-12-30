@@ -14839,6 +14839,11 @@ static void test_absent_status_is_not_generic_failure(void) {
   check(gate,
         "lookup key; case $? in '1') create key;; *) other;; esac >report",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "{ lookup key; case $? in 1) create key;; *) other;; esac; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "{ ! { lookup key; }; case $? in 1) create key;; *) other;; esac; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "lookup key; case $? in 1) create key;; esac <input >report",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate,

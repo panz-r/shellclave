@@ -114,6 +114,9 @@ typedef struct {
   shell_flow_point_t points[SHELL_FLOW_MAX_POINTS];
   /* Per-owner nibble: aggregate test context, then command test context. */
   uint8_t tested_context[(SHELL_DEP_MAX_NODES + 1u) / 2u];
+  /* Immediate represented lexical group owner plus one, or zero at root.
+   * Copied from the same normalized ownership used to emit continuations. */
+  uint8_t owner_parent[SHELL_DEP_MAX_NODES];
 } shell_flow_graph_t;
 
 typedef enum {
@@ -429,8 +432,8 @@ void shell_flow_reverse_build(const shell_flow_graph_t *graph,
 /* Identify the shell invocation whose unmodified raw status is read by
  * one SHELL_FLOW_STATUS_CASE point. The exact CFG and incoming index must
  * have been built for depgraph. The result is a source owner or NO_OWNER
- * if every incoming edge cannot be tied to the same ordinary top-level
- * producer. The observer's own certified literal setup may precede the
+ * if every incoming edge cannot be tied to the same ordinary producer in
+ * the observer's direct list. A certified literal setup may precede the
  * observation on its success edge only. Inversion, setup failures and other
  * compound/pipeline continuations do not qualify. This binds the status byte,
  * not the producer's semantics
