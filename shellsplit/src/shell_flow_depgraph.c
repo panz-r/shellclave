@@ -1009,10 +1009,13 @@ bool shell_flow_program_from_depgraph(
       control_scalar_name_t copy;
       char bytes[CONTROL_LITERAL_ENTRY_SCALAR_BYTES];
       size_t written;
+      unsigned positional;
       if (control_literal_entry_scalar(&from->doc, bytes, &written) ||
           control_entry_scalar_copy(&from->doc, &copy) ||
-          !shell_word_passive_assignment_value(from->doc.value,
-                                               from->doc.value_len))
+          (!shell_word_passive_assignment_value(from->doc.value,
+                                                from->doc.value_len) &&
+           !shell_word_positional_assignment_reference(
+               from->doc.value, from->doc.value_len, &positional)))
         continue;
     }
     if (passive_store_document[edge->to])

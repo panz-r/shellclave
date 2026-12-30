@@ -2557,7 +2557,9 @@ bool shell_flow_positional_frames_limited(
         owner < dep->node_count && dep->nodes[owner].type == SHELL_NODE_CMD
             ? &dep->nodes[owner].cmd
             : NULL;
-    if (cmd && point->kind == SHELL_FLOW_INVOKE) {
+    if (cmd && (point->kind == SHELL_FLOW_INVOKE ||
+                point->kind == SHELL_FLOW_JOB_CAPTURE ||
+                point->kind == SHELL_FLOW_ENTRY_SCALAR_STORE)) {
       if (shell_flow_owner_contains(&seen, owner)) {
         flow_positional_merge(dep, &frames[owner], frame, remaining, &limited);
       } else {
@@ -9575,8 +9577,12 @@ static SHELL_NONNULL(1, 3) const shell_dep_doc_t *flow_composed_document(
     return NULL;
   if (shell_dep_job_copy_document(doc, &name, &width))
     return flow_catalog_may_unset_name(dep, catalog, name, width) ? doc : NULL;
-  return shell_word_passive_assignment_value(doc->value, doc->value_len) ? doc
-                                                                         : NULL;
+  unsigned positional;
+  return (shell_word_passive_assignment_value(doc->value, doc->value_len) ||
+          shell_word_positional_assignment_reference(doc->value, doc->value_len,
+                                                     &positional))
+             ? doc
+             : NULL;
 }
 
 /* Return only actual selected final export writes and ordinary successful
@@ -9828,6 +9834,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
   catalog->materialized = keys;
   unsigned budget = 2u * dep->node_count;
   bool limited = false;
+  shell_flow_positional_frame_t positional[SHELL_DEP_MAX_NODES];
+  bool positional_ready = false;
   for (uint16_t j = 0; j < schedule.order.count && budget && !limited; ++j) {
     uint16_t at = schedule.order.points[j];
     const shell_flow_point_t *point = &flow->points[at];
@@ -9991,6 +9999,24 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
       }
       char bytes[sizeof(((flow_literal_value_key_t *)0)->bytes)];
       size_t written;
+      unsigned index;
+      if (shell_word_positional_assignment_reference(doc->value, doc->value_len,
+                                                     &index)) {
+        if (!positional_ready) {
+          if (!shell_flow_positional_frames_limited(dep, flow, &schedule,
+                                                    positional, remaining))
+            return false;
+          positional_ready = true;
+        }
+        char actual[SHELL_REACHED_VECTOR_CAPACITY];
+        if (reached_positional_scalar_bytes(dep, positional[point->owner],
+                                            index, actual, &written, remaining,
+                                            &limited) &&
+            written <= sizeof bytes) {
+          flow_catalog_intern_composed(catalog, id, actual, written, &used);
+        }
+        continue;
+      }
       shell_word_reference_set_t contributors;
       shell_word_references_status_t rendered =
           shell_word_collect_completed_binding_references(

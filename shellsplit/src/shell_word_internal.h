@@ -109,6 +109,12 @@ unsigned char shell_word_special_reference(const char *text, size_t length,
                                            const char *names, bool quoted)
     SHELL_NONNULL(1, 3);
 
+/* An isolated protected assignment scalar is a data read, not a named
+ * variable source. Index zero is the count request, never Bash $0. */
+bool shell_word_positional_assignment_reference(const char *text, size_t length,
+                                                unsigned *index)
+    SHELL_NONNULL(1, 3);
+
 /* A single whole quoted decimal positional reference, excluding $0 and
  * indices beyond the bounded graph's possible argument count. Leading zeroes
  * in a braced number do not change the decimal index. */
