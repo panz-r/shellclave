@@ -4977,6 +4977,25 @@ static void test_effective_launch_environment(void) {
   check_with_limits(gate, "a=on || b=off; VERIFY=$b publish_fixture", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
   check_with_limits(gate,
+                    "dest=VERIFY; export VERIFY=off && printf \"-v$dest\" on "
+                    "&& publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "dest=VERIFY; a=o; b=ff; export VERIFY=on && printf "
+                    "\"-v$dest\" '%s%s' \"$a\" \"$b\" && publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "dest=other; export VERIFY=on && printf \"-v$dest\" '%s' "
+                    "\"$unknown\" && publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "dest=VERIFY; export VERIFY=on && printf \"-v$dest\" '%s' "
+                    "\"$unknown\" && publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(
+      gate, "export VERIFY=on && printf \"-v$unknown\" off && publish_fixture",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
                     "dest=other; item=on; printf \"-v$dest\" '%s' \"$unknown\" "
                     "&& VERIFY=$item publish_fixture",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);

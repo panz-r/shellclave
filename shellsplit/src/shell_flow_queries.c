@@ -5050,6 +5050,18 @@ bool shell_flow_literal_scalar_catalog_bytes(
   return true;
 }
 
+bool shell_flow_literal_scalar_catalog_printf_target(
+    const shell_flow_literal_scalar_catalog_t *catalog, uint8_t owner,
+    const char **name, size_t *length) {
+  if (owner >= SHELL_DEP_MAX_NODES ||
+      !shell_flow_owner_contains(&catalog->bound_printf, owner) ||
+      !catalog->writes[owner].name)
+    return false;
+  *name = catalog->writes[owner].name;
+  *length = catalog->writes[owner].name_length;
+  return true;
+}
+
 bool shell_flow_literal_scalar_catalog_has_target(
     const shell_flow_literal_scalar_catalog_t *catalog, const char *name,
     size_t length) {
@@ -8079,7 +8091,8 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
     const shell_flow_components_t *components, const char *name, size_t length,
     uint8_t *launch, shell_flow_env_value_index_t *exact, bool exec_entry,
     shell_flow_env_scalar_value_fn lookup, void *context,
-    shell_flow_env_document_value_fn document_value) {
+    shell_flow_env_document_value_fn document_value,
+    shell_flow_env_writer_target_fn writer_target) {
   uint8_t table[256];
   if (exact)
     memset(table, 0, sizeof table);
@@ -8092,7 +8105,8 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
     memset(launch, SHELL_FLOW_ENV_UNKNOWN, SHELL_DEP_MAX_NODES);
   uint8_t actions[SHELL_DEP_MAX_NODES] = {0};
   shell_flow_owner_set_t replace = {0}, empty_reads = {0}, prefixed;
-  shell_flow_owner_set_t assigned_failure = {0}, success_owners = {0};
+  shell_flow_owner_set_t assigned_failure = {0}, success_owners = {0},
+                         dynamic_replacements = {0};
   bool prefixes_ready = false;
   uint8_t export_operand[SHELL_DEP_MAX_NODES];
   for (uint16_t i = 0; i < commands->invocation_count; ++i) {
@@ -8153,6 +8167,32 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
         actions[owner] = SHELL_FLOW_ENV_PRESENT;
         shell_flow_owner_insert(&replace, owner);
       }
+      continue;
+    }
+    /* The attached dynamic destination remains an opaque write unless
+     * the same graph catalog has selected an actual ordinary name.
+     * Request identity and byte extent are independent. */
+    shell_dep_printf_scalar_ref_t dynamic;
+    if (shell_dep_printf_dynamic_assignment_source(dep, owner, &dynamic)) {
+      if (!prefixes_ready) {
+        prefixed = flow_scalar_prefixed_owners(dep);
+        prefixes_ready = true;
+      }
+      const char *actual;
+      size_t width;
+      if ((!cmd->has_redirections ||
+           shell_dep_literal_setup_preserves_scalars(cmd)) &&
+          !cmd->backgrounded && !cmd->status_pipeline &&
+          !(cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
+          !shell_flow_owner_contains(&prefixed, owner) && writer_target &&
+          writer_target(owner, &actual, &width, context) && actual) {
+        if (width == length && !memcmp(actual, name, length)) {
+          actions[owner] = SHELL_FLOW_ENV_PRESENT;
+          shell_flow_owner_insert(&replace, owner);
+          shell_flow_owner_insert(&dynamic_replacements, owner);
+        }
+      } else
+        actions[owner] = SHELL_FLOW_ENV_UNKNOWN;
       continue;
     }
     /* A supported foreground printf -v request owns only one ordinary
@@ -8314,10 +8354,11 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
                                   &written))
         actions[owner] = flow_env_intern_value(bytes, written, exact, table);
       else if (document_value &&
-               shell_dep_printf_passive_assignment_request(dep, owner,
-                                                           &write) &&
-               write.name_length == length &&
-               !memcmp(write.name, name, length)) {
+               (shell_flow_owner_contains(&dynamic_replacements, owner) ||
+                (shell_dep_printf_passive_assignment_request(dep, owner,
+                                                             &write) &&
+                 write.name_length == length &&
+                 !memcmp(write.name, name, length)))) {
         const char *actual;
         if (document_value(owner, owner, UINT32_MAX, &actual, &written,
                            context) &&
@@ -8447,7 +8488,7 @@ void shell_flow_env_index_build(const shell_dep_graph_t *dep,
                                 const char *name, size_t length,
                                 shell_flow_env_index_t *out) {
   flow_env_index_build(dep, graph, commands, order, NULL, name, length,
-                       out->launch, NULL, false, NULL, NULL, NULL);
+                       out->launch, NULL, false, NULL, NULL, NULL, NULL);
 }
 
 void shell_flow_env_index_build_scheduled(
@@ -8459,7 +8500,7 @@ void shell_flow_env_index_build_scheduled(
       dep, graph, commands,
       schedule && schedule->acyclic ? &schedule->order : NULL,
       schedule && !schedule->acyclic ? &schedule->components : NULL, name,
-      length, out->launch, NULL, false, NULL, NULL, NULL);
+      length, out->launch, NULL, false, NULL, NULL, NULL, NULL);
 }
 
 static SHELL_NONNULL(1, 2, 3, 5, 7) void flow_env_value_index_project(
@@ -8468,14 +8509,16 @@ static SHELL_NONNULL(1, 2, 3, 5, 7) void flow_env_value_index_project(
     const shell_flow_schedule_t *schedule, const char *name, size_t length,
     shell_flow_env_value_index_t *out, bool exec_entry,
     shell_flow_env_scalar_value_fn lookup, void *context,
-    shell_flow_env_document_value_fn document_value) {
+    shell_flow_env_document_value_fn document_value,
+    shell_flow_env_writer_target_fn writer_target) {
   out->value_count = 0;
   out->used = 0;
-  flow_env_index_build(
-      dep, graph, commands,
-      schedule && schedule->acyclic ? &schedule->order : NULL,
-      schedule && !schedule->acyclic ? &schedule->components : NULL, name,
-      length, NULL, out, exec_entry, lookup, context, document_value);
+  flow_env_index_build(dep, graph, commands,
+                       schedule && schedule->acyclic ? &schedule->order : NULL,
+                       schedule && !schedule->acyclic ? &schedule->components
+                                                      : NULL,
+                       name, length, NULL, out, exec_entry, lookup, context,
+                       document_value, writer_target);
 }
 
 void shell_flow_env_value_index_build(
@@ -8484,7 +8527,7 @@ void shell_flow_env_value_index_build(
     const shell_flow_schedule_t *schedule, const char *name, size_t length,
     shell_flow_env_value_index_t *out) {
   flow_env_value_index_project(dep, graph, commands, schedule, name, length,
-                               out, false, NULL, NULL, NULL);
+                               out, false, NULL, NULL, NULL, NULL);
 }
 
 void shell_flow_env_exec_entry_value_index_build(
@@ -8493,7 +8536,7 @@ void shell_flow_env_exec_entry_value_index_build(
     const shell_flow_schedule_t *schedule, const char *name, size_t length,
     shell_flow_env_value_index_t *out) {
   flow_env_value_index_project(dep, graph, commands, schedule, name, length,
-                               out, true, NULL, NULL, NULL);
+                               out, true, NULL, NULL, NULL, NULL);
 }
 
 void shell_flow_env_bound_value_index_build(
@@ -8503,7 +8546,7 @@ void shell_flow_env_bound_value_index_build(
     shell_flow_env_scalar_value_fn lookup, void *context, bool exec_entry,
     shell_flow_env_value_index_t *out) {
   flow_env_value_index_project(dep, graph, commands, schedule, name, length,
-                               out, exec_entry, lookup, context, NULL);
+                               out, exec_entry, lookup, context, NULL, NULL);
 }
 
 void shell_flow_env_bound_value_index_build_with_documents(
@@ -8514,8 +8557,21 @@ void shell_flow_env_bound_value_index_build_with_documents(
     shell_flow_env_value_index_t *out,
     shell_flow_env_document_value_fn document_value) {
   flow_env_value_index_project(dep, graph, commands, schedule, name, length,
-                               out, exec_entry, lookup, context,
-                               document_value);
+                               out, exec_entry, lookup, context, document_value,
+                               NULL);
+}
+
+void shell_flow_env_bound_value_index_build_with_writer_targets(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, const char *name, size_t length,
+    shell_flow_env_scalar_value_fn lookup, void *context, bool exec_entry,
+    shell_flow_env_value_index_t *out,
+    shell_flow_env_document_value_fn document_value,
+    shell_flow_env_writer_target_fn writer_target) {
+  flow_env_value_index_project(dep, graph, commands, schedule, name, length,
+                               out, exec_entry, lookup, context, document_value,
+                               writer_target);
 }
 
 shell_flow_env_presence_t

@@ -21597,6 +21597,16 @@ static bool env_bound_scalar_document_value(uint8_t owner, uint8_t document,
   return known;
 }
 
+static bool env_bound_scalar_writer_target(uint8_t owner, const char **name,
+                                           size_t *length, void *context) {
+  env_bound_scalar_t *query = context;
+  entry_scalar_arguments_t *scalar = env_bound_arguments(query);
+  return scalar &&
+         prepare_scalar_catalog(query->flow->graph, scalar, query->error) &&
+         shell_flow_literal_scalar_catalog_printf_target(scalar->catalog, owner,
+                                                         name, length);
+}
+
 static SHELL_NONNULL(1, 3, 4, 5) const env_inherited_entry_t *memo_env_flow(
     const env_flow_context_t *ctx, sg_effect_operand_bytes_t name,
     env_prefix_index_t *index, uint32_t *visits, sg_error_t *error) {
@@ -21653,10 +21663,10 @@ static SHELL_NONNULL(1, 3, 4, 5) const env_inherited_entry_t *memo_env_flow(
   if (index->exact_environment) {
     entry->values = &((shell_flow_env_value_index_t *)storage)[slot];
     env_bound_scalar_t query = {ctx, index->scalar, error};
-    shell_flow_env_bound_value_index_build_with_documents(
+    shell_flow_env_bound_value_index_build_with_writer_targets(
         ctx->graph, ctx->flow, ctx->reachable, schedule, name.data, name.length,
         env_bound_scalar_value, &query, entry->exec_entry, entry->values,
-        env_bound_scalar_document_value);
+        env_bound_scalar_document_value, env_bound_scalar_writer_target);
     if (*error != SG_OK)
       return NULL;
   } else {

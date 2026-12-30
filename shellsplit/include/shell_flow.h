@@ -1630,6 +1630,12 @@ bool shell_flow_literal_scalar_catalog_export_operand_bytes(
     uint32_t operand, const char **bytes, size_t *length)
     SHELL_NONNULL(1, 2, 5, 6);
 
+/* Actual approved printf writer request from the same reaching catalog;
+ * its payload can remain opaque. The name borrows immutable bytes. */
+bool shell_flow_literal_scalar_catalog_printf_target(
+    const shell_flow_literal_scalar_catalog_t *catalog, uint8_t owner,
+    const char **name, size_t *length) SHELL_NONNULL(1, 3, 4);
+
 /* False means this projection has no modeled producer for the name;
  * avoid scheduling a reaching-value query for such a scalar. */
 bool shell_flow_literal_scalar_catalog_has_target(
@@ -2199,6 +2205,21 @@ void shell_flow_env_bound_value_index_build_with_documents(
     shell_flow_env_value_index_t *out,
     shell_flow_env_document_value_fn document_value)
     SHELL_NONNULL(1, 2, 3, 5, 7, 10);
+
+/* Optional actual ordinary writer name at this graph's invocation.
+ * A false result does not prove that any name is out of the write set. */
+typedef bool (*shell_flow_env_writer_target_fn)(uint8_t owner,
+                                                const char **name,
+                                                size_t *length, void *context);
+void shell_flow_env_bound_value_index_build_with_writer_targets(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, const char *name, size_t length,
+    shell_flow_env_scalar_value_fn lookup, void *context, bool exec_entry,
+    shell_flow_env_value_index_t *out,
+    shell_flow_env_document_value_fn document_value,
+    shell_flow_env_writer_target_fn writer_target)
+    SHELL_NONNULL(1, 2, 3, 5, 7, 10, 11);
 
 shell_flow_env_presence_t
 shell_flow_env_value_presence(const shell_flow_env_value_index_t *index,
