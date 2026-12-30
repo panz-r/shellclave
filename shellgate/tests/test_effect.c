@@ -59722,6 +59722,30 @@ static void test_declared_last_setting_set(void) {
   check_with_limits(gate,
                     "read -r v && transport_fixture peer --profile \"str$v\"",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  CHECK(sg_gate_set_reject_mask(
+            gate, SG_REJECT_MASK_DEFAULT &
+                      ~(SHELL_FEAT_CONDITIONALS | SHELL_FEAT_ARITH)) == SG_OK);
+  limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  CHECK(sg_gate_set_entry_character_mode(
+            gate, SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) == SG_OK);
+  check_with_limits(gate,
+                    "read -r v && [[ ${#v} -eq 1 ]] && transport_fixture peer "
+                    "--profile \"${v}-xxxx\"",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "read -r v && [[ ${#v} -eq 1 ]] && transport_fixture peer "
+                    "--profile \"${v}trict\"",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+  CHECK(sg_gate_set_entry_character_mode(
+            gate, SHELL_DEP_ENTRY_CHARACTERS_UTF8) == SG_OK);
+  check_with_limits(gate,
+                    "read -r v && [[ ${#v} -eq 1 ]] && transport_fixture peer "
+                    "--profile \"${v}-xxxx\"",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_EITHER;
+  CHECK(sg_gate_set_entry_character_mode(
+            gate, SHELL_DEP_ENTRY_CHARACTERS_EITHER) == SG_OK);
   rule.first.operand_model = &model;
   rule.first.kind = SG_EFFECT_COMMAND_LAST_SETTING_IN_SET;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);

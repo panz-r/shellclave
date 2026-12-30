@@ -13297,6 +13297,15 @@ static SHELL_NONNULL(1) fact_truth_t
                                                        : prefix.length;
   if (shared && memcmp(field->prefix, prefix.data, shared))
     return FACT_NO;
+  if (field->length != SIZE_MAX && field->suffix_length) {
+    size_t suffix_start = field->length - field->suffix_length;
+    if (prefix.length > suffix_start &&
+        memcmp(field->suffix, prefix.data + suffix_start,
+               prefix.length - suffix_start))
+      return FACT_NO;
+    if (field->prefix_length == suffix_start)
+      return FACT_YES; /* The measured affixes cover the whole actual field. */
+  }
   return field->prefix_length >= prefix.length ? FACT_YES : FACT_UNKNOWN;
 }
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
