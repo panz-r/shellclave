@@ -17778,8 +17778,9 @@ bool shell_dep_job_analysis_preserves_scalar(const shell_dep_cmd_t *cmd,
   if (!cmd->effective_command_known ||
       cmd->effective_command_token >= cmd->token_count)
     return false;
-  unsigned first_positional;
+  unsigned first_positional, fixed, vectors, slices;
   if (shell_dep_literal_positional_set(cmd, &first_positional) ||
+      shell_dep_positional_set_shape(cmd, &fixed, &vectors, &slices) ||
       shell_dep_literal_positional_shift(cmd, &first_positional))
     return true; /* Certified positional edits do not replace named scalars. */
   unsigned head = cmd->effective_command_token;
@@ -17904,6 +17905,9 @@ bool shell_dep_literal_builtin_preserves_scalar(const shell_dep_cmd_t *cmd,
     return !cmd->has_redirections || cmd->status_file_redirections;
   if (cmd->has_redirections)
     return false;
+  unsigned fixed, vectors, slices;
+  if (shell_dep_positional_set_shape(cmd, &fixed, &vectors, &slices))
+    return true; /* Admitted passive argument reads do not write named state. */
   if (!dep_token_static_equals(&target, ":") &&
       !dep_token_static_equals(&target, "true") &&
       !dep_token_static_equals(&target, "false"))
