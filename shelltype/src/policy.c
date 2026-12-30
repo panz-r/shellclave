@@ -2913,7 +2913,9 @@ static SHELL_NONNULL(1, 2) bool policy_argv_shape_walk(
                 (depth && fields[depth - 1u].opaque)
                     ? st_arg_context_shape_mask(
                           fields[depth - 1u].length, fields[depth - 1u].prefix,
-                          fields[depth - 1u].prefix_length)
+                          fields[depth - 1u].prefix_length,
+                          fields[depth - 1u].suffix,
+                          fields[depth - 1u].suffix_length)
                     : (uint8_t)(UINT8_C(1) << first);
             eligible = universal;
             const char *text = field->data ? field->data : "";

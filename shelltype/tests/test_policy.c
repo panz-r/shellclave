@@ -2880,6 +2880,28 @@ static int policy_test_positive_opaque_field_shape(void) {
       {.opaque = true, .length = 2, .prefix = "x", .prefix_length = 1},
       {.data = "2", .length = 1}};
   ASSERT(!st_policy_may_match_argv_shape(policy, not_signal, 3));
+  const st_argv_shape_field_t suffix_not_signal[] = {
+      {.data = "signal", .length = 6},
+      {.opaque = true, .length = 2, .suffix = "x", .suffix_length = 1},
+      {.data = "2", .length = 1}};
+  const st_argv_shape_field_t suffix_number[] = {
+      {.data = "context", .length = 7},
+      {.opaque = true, .length = 4, .suffix = "x", .suffix_length = 1},
+      {.data = "2", .length = 1}};
+  ASSERT(!st_policy_may_match_argv_shape(policy, suffix_not_signal, 3));
+  ASSERT(st_policy_proves_argv_shape(policy, suffix_number, 3));
+  ASSERT_OK(test_st_policy_add(policy, "longcontext * #lopt"));
+  const st_argv_shape_field_t suffix_not_long[] = {
+      {.data = "longcontext", .length = 11},
+      {.opaque = true, .length = SIZE_MAX, .suffix = "=x", .suffix_length = 2},
+      {.data = "--foo=bar", .length = 9}};
+  const st_argv_shape_field_t suffix_possible_long[] = {
+      {.data = "longcontext", .length = 11},
+      {.opaque = true, .length = SIZE_MAX, .suffix = "-x", .suffix_length = 2},
+      {.data = "--foo=bar", .length = 9}};
+  ASSERT(!st_policy_may_match_argv_shape(policy, suffix_not_long, 3));
+  ASSERT(st_policy_may_match_argv_shape(policy, suffix_possible_long, 3));
+
   ASSERT_OK(test_st_policy_add(policy, "opaque --label={*}"));
   const st_argv_shape_field_t label_prefix[] = {
       {.data = "opaque", .length = 6},

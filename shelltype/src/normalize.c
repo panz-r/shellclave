@@ -2257,16 +2257,19 @@ st_arg_context_t st_arg_context_after(const char *text, size_t length) {
 /* Contexts are derived from the same fixed spellings as concrete
  * classification. A measured opaque predecessor excludes only impossible
  * lengths; NONE remains a conservative possibility for any width. */
-static SHELL_NONNULL(1) bool context_word_possible(const char *word,
-                                                   size_t width,
-                                                   const char *prefix,
-                                                   size_t prefix_length) {
+static SHELL_NONNULL(1) bool context_word_possible(
+    const char *word, size_t width, const char *prefix, size_t prefix_length,
+    const char *suffix, size_t suffix_length) {
   size_t length = strlen(word);
   return (width == SIZE_MAX || width == length) && prefix_length <= length &&
-         (!prefix_length || !memcmp(word, prefix, prefix_length));
+         (!prefix_length || !memcmp(word, prefix, prefix_length)) &&
+         suffix_length <= length - prefix_length &&
+         (!suffix_length ||
+          !memcmp(word + length - suffix_length, suffix, suffix_length));
 }
 uint8_t st_arg_context_shape_mask(size_t width, const char *prefix,
-                                  size_t prefix_length) {
+                                  size_t prefix_length, const char *suffix,
+                                  size_t suffix_length) {
   uint8_t mask = UINT8_C(1) << ST_ARG_CONTEXT_NONE;
   bool long_option = width == SIZE_MAX || width >= 3u;
   for (size_t j = 0; long_option && j < prefix_length; ++j) {
@@ -2274,13 +2277,21 @@ uint8_t st_arg_context_shape_mask(size_t width, const char *prefix,
     long_option =
         j < 2u ? byte == '-' : (shell_ascii_alnum(byte) || byte == '-');
   }
+  for (size_t j = 0; long_option && j < suffix_length; ++j) {
+    unsigned char byte = (unsigned char)suffix[j];
+    bool initial = width != SIZE_MAX && width - suffix_length + j < 2u;
+    long_option =
+        initial ? byte == '-' : (shell_ascii_alnum(byte) || byte == '-');
+  }
   if (long_option)
     mask |= UINT8_C(1) << ST_ARG_CONTEXT_LONG_OPTION;
   for (const char *const *word = signal_context_words; *word; ++word)
-    if (context_word_possible(*word, width, prefix, prefix_length))
+    if (context_word_possible(*word, width, prefix, prefix_length, suffix,
+                              suffix_length))
       mask |= UINT8_C(1) << ST_ARG_CONTEXT_SIGNAL;
   for (const char *const *word = regex_context_words; *word; ++word)
-    if (context_word_possible(*word, width, prefix, prefix_length))
+    if (context_word_possible(*word, width, prefix, prefix_length, suffix,
+                              suffix_length))
       mask |= UINT8_C(1) << ST_ARG_CONTEXT_REGEX;
   return mask;
 }
