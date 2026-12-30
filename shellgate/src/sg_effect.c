@@ -25847,7 +25847,7 @@ static SHELL_NONNULL(1, 3, 4) fact_truth_t
       memo->width[owner] = cycle.fields <= SHELL_DEP_MAX_TOKENS
                                ? (uint8_t)cycle.fields
                                : UINT8_MAX;
-      shape = cycle.missing ? FACT_NO : FACT_YES;
+      shape = cycle.missing || cycle.stopped ? FACT_NO : FACT_YES;
     }
     memo->shape[owner] = (uint8_t)shape + 1u;
   }

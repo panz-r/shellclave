@@ -5727,7 +5727,7 @@ static void printf_string_cycle_counts_supplied_fields(void) {
       {"printf '%c' x y z", 1, 3, 0},
       {"printf '%s=%c' a b c", 2, 3, 1},
       {"printf '%c'", 1, 0, 1},
-      {"printf '%s=%b' a b", 0, 0, 0},
+      {"printf '%s=%b' a b", 2, 2, 0},
       {"printf '%s=%s%' a b", 0, 0, 0},
       {"printf -v value '%s=%s' a b", 0, 0, 0},
       {"/usr/bin/printf '%s=%s' a b", 0, 0, 0},
@@ -5738,7 +5738,7 @@ static void printf_string_cycle_counts_supplied_fields(void) {
                                           NULL, &dep) == SHELL_DEP_OK);
     CHECK(shell_dep_graph_validate(&dep).valid);
     CHECK(dep.nodes[0].type == SHELL_NODE_CMD);
-    shell_dep_printf_string_cycle_t cycle = {999, 999, 999};
+    shell_dep_printf_string_cycle_t cycle = {999, 999, 999, false};
     bool known = shell_dep_printf_string_cycle(&dep, 0, &cycle);
     if (known != (cases[t].width > 0))
       fprintf(stderr, "cycle coverage mismatch: %s (%u)\n", source, known);

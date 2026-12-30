@@ -4295,7 +4295,8 @@ typedef enum {
   SG_EFFECT_REQUIRE_WAIT_LAUNCH_SOURCE,
 
   /* A selected Bash printf stdout producer feeding a selected consumer
-   * directly must supply every slot of each fixed-width string cycle.
+   * directly must supply every slot of each fixed-width string cycle
+   * without a bare %b value stopping the formatter early.
    * Both clauses are COMMAND full-argv selectors. The authored width
    * must match the supported format. It does not check escaping of
    * record delimiters, stream completion, or external implementations. */

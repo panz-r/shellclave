@@ -3706,16 +3706,18 @@ bool shell_dep_printf_capture_replay(
     shell_dep_printf_capture_replay_t *out) SHELL_NONNULL(1, 2, 4);
 
 typedef struct {
-  uint32_t fields; /* Bare %s or %c conversions per repeatable format cycle. */
+  uint32_t
+      fields; /* Bare %s, %c or %b conversions per repeatable format cycle. */
   uint32_t supplied; /* Exactly one effective field per counted operand. */
   uint32_t missing;  /* In the last cycle, including an initial empty call. */
+  bool stopped;      /* A supplied bare %b operand can stop the whole cycle. */
 } shell_dep_printf_string_cycle_t;
 
 /* A certified Bash printf stdout form and an exact positive-width cycle
- * of bare %s or %c slots with fixed format text, including %% and covered
- * escapes. Optional -- is not data. Output is unchanged on unsupported
- * shape. This accounts only for defaulted arguments, not whether values
- * contain record delimiters, what bytes are written, or runtime I/O. */
+ * of bare %s, %c or %b slots with fixed format text, including %% and
+ * covered escapes. Optional -- is not data. Every reached %b operand must
+ * establish whether it stops output. Missing fields count implicit args
+ * separately. This does not inspect record delimiters or runtime I/O. */
 bool shell_dep_printf_string_cycle(const shell_dep_graph_t *graph,
                                    uint32_t owner,
                                    shell_dep_printf_string_cycle_t *out)

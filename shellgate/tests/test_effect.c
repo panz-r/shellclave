@@ -14604,8 +14604,16 @@ static void test_printf_cycle_preserves_supplied_pairs(void) {
         0, 0);
   check(gate, "printf '%s=%c\\n' a 1 b | settings_import", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
-  check(gate, "printf '%s=%b\\n' a 1 b | settings_import", SG_EFFECT_UNKNOWN,
+  check(gate, "printf '%s=%b\\n' a 1 b | settings_import", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
+  check(gate, "printf '%s=%b\\n' a 1 b '2\\n' | settings_import",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "printf '%s=%b\\n' a 1 b '2\\c' | settings_import",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "printf '%s=%b\\n' a 1 b '2\\\\c' | settings_import",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "printf '%s=%b\\n' a \"$value\" | settings_import",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_effect_rule_t widths[] = {rule, rule};
   widths[1].id++;
   widths[1].printf_cycle_width = 1u;

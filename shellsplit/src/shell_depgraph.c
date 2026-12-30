@@ -33780,6 +33780,13 @@ typedef struct {
   bool too_wide;
 } dep_printf_literal_args_t;
 
+typedef struct {
+  uint32_t strings, text;
+  /* Only the first retained-argv span can have supplied escaped operands
+   * when a format is wider than that span. Later positions default. */
+  uint8_t escaped[(SHELL_DEP_MAX_TOKENS + 7u) / 8u];
+} dep_printf_cycle_width_t;
+
 /* Static literals and these conversions only consume data. In particular
  * there are no variable assignments or option operands in this subset. */
 typedef struct {
@@ -33789,7 +33796,8 @@ typedef struct {
   unsigned char modifier;
   bool leading_dash, only_dashes;
   bool other_conversion;
-  size_t string_fields, character_fields;
+  size_t string_fields, character_fields, escaped_fields;
+  dep_printf_cycle_width_t *cycle;
   shell_dep_text_extent_t *literal_extent;
   shell_dep_text_first_line_t *literal_first_line;
   dep_printf_literal_args_t *literal_args;
@@ -34157,7 +34165,12 @@ static SHELL_NONNULL(3) bool dep_loop_printf_format_byte(unsigned char byte,
       ++format->string_fields;
     else if (byte == 'c')
       ++format->character_fields;
-    else if (byte != '%')
+    else if (byte == 'b') {
+      size_t slot = format->string_fields + format->character_fields +
+                    format->escaped_fields++;
+      if (format->cycle && slot < SHELL_DEP_MAX_TOKENS)
+        format->cycle->escaped[slot / 8u] |= (uint8_t)(1u << (slot % 8u));
+    } else if (byte != '%')
       format->other_conversion = true;
   }
   if (!format->literal_stopped &&
@@ -34178,17 +34191,16 @@ typedef enum {
   DEP_PRINTF_END_OPTIONS,
 } dep_printf_format_kind_t;
 
-typedef struct {
-  uint32_t strings, text;
-} dep_printf_cycle_width_t;
-
 static SHELL_NONNULL(1) dep_printf_format_kind_t
     dep_printf_format_scan(const dep_token_t *word, bool after_options,
                            dep_printf_cycle_width_t *fields,
                            shell_dep_text_extent_t *extent,
                            shell_dep_text_first_line_t *first,
                            dep_printf_literal_args_t *data) {
+  if (fields)
+    *fields = (dep_printf_cycle_width_t){0};
   dep_printf_format_t format = {.only_dashes = true,
+                                .cycle = fields,
                                 .literal_extent = extent,
                                 .literal_first_line = first,
                                 .literal_args = data};
@@ -34217,11 +34229,11 @@ static SHELL_NONNULL(1) dep_printf_format_kind_t
     return DEP_PRINTF_INVALID_FORMAT;
   if (after_options || !format.leading_dash) {
     if (fields) {
-      size_t text = format.string_fields + format.character_fields;
-      *fields = (dep_printf_cycle_width_t){0};
+      size_t text = format.string_fields + format.character_fields +
+                    format.escaped_fields;
       if (!format.other_conversion && text <= UINT32_MAX) {
         fields->text = (uint32_t)text;
-        if (!format.character_fields)
+        if (!format.character_fields && !format.escaped_fields)
           fields->strings = (uint32_t)text;
       }
     }
@@ -34995,18 +35007,28 @@ bool shell_dep_printf_string_cycle(const shell_dep_graph_t *graph,
     return false;
   uint32_t fields = width.text;
   unsigned supplied = cmd->token_count - first - 1u;
+  bool stopped = false;
   for (uint32_t i = first + 1u; i < cmd->token_count; ++i) {
     dep_token_t data = {cmd->tokens[i], cmd->token_lens[i]};
     if (!shell_builtin_visit_origin_word(data.start, data.len,
                                          dep_single_argument_byte,
                                          dep_single_argument_dynamic, NULL))
       return false;
+    uint32_t slot = (i - first - 1u) % fields;
+    if (!stopped && (width.escaped[slot / 8u] & (1u << (slot % 8u)))) {
+      shell_builtin_printf_escape_t escape = {0};
+      if (!shell_source_visit_static_argument(
+              data.start, data.len, shell_builtin_printf_escape_byte, &escape))
+        return false;
+      stopped = escape.stop;
+    }
   }
   uint32_t partial = supplied % fields;
   *out = (shell_dep_printf_string_cycle_t){
       .fields = fields,
       .supplied = supplied,
       .missing = !supplied || partial ? fields - partial : 0,
+      .stopped = stopped,
   };
   return true;
 }
