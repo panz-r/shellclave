@@ -251,6 +251,12 @@ bool shell_test_scalar_numeric(const shell_test_value_t *words, size_t count,
                                shell_dep_scalar_numeric_test_t *out,
                                unsigned *operand) SHELL_NONNULL(1, 4);
 
+bool shell_test_positional_numeric(const shell_test_value_t *words,
+                                   size_t count, bool bracket,
+                                   shell_dep_scalar_numeric_test_t *out,
+                                   unsigned *operand, unsigned *index)
+    SHELL_NONNULL(1, 4, 6);
+
 /* A counted integer comparison of the character count of one quoted
  * ordinary scalar. The bound is Bash test's signed decimal grammar, not
  * the arithmetic grammar used by [[ or ((. */

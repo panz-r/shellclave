@@ -3680,6 +3680,43 @@ bool shell_test_scalar_numeric(const shell_test_value_t *words, size_t count,
   return false;
 }
 
+bool shell_test_positional_numeric(const shell_test_value_t *words,
+                                   size_t count, bool bracket,
+                                   shell_dep_scalar_numeric_test_t *out,
+                                   unsigned *operand, unsigned *index) {
+  unsigned first;
+  shell_numeric_comparison_t comparison;
+  if (!test_scalar_numeric_shape(words, count, bracket, &first, &comparison))
+    return false;
+  for (unsigned side = 0; side < 2u; ++side) {
+    unsigned at = first + 2u * side;
+    const shell_test_value_t *word = &words[at];
+    if (!word->source || !shell_word_quoted_positional_reference(
+                             word->source, word->length, index))
+      continue;
+    const shell_test_value_t *bound = &words[first + 2u * (side ^ 1u)];
+    shell_test_number_t number = {0};
+    size_t decoded;
+    if (!bound->source ||
+        !shell_word_visit_static_argument(bound->source, bound->length,
+                                          test_bound_digit, &number,
+                                          &decoded) ||
+        !number.digits || number.invalid)
+      return false;
+    *out = (shell_dep_scalar_numeric_test_t){
+        .bound = shell_test_number_value(number),
+        .predicate =
+            (shell_conditional_predicate_t)(SHELL_CONDITIONAL_NUMERIC_EQUAL +
+                                            comparison - SHELL_NUMERIC_EQUAL),
+        .scalar_on_left = side == 0u,
+        .negated = first != 0u};
+    if (operand)
+      *operand = at;
+    return true;
+  }
+  return false;
+}
+
 static bool test_scalar_length_mode(const shell_test_value_t *words,
                                     size_t count, bool bracket,
                                     shell_dep_scalar_length_test_t *out,
@@ -3819,8 +3856,14 @@ unsigned shell_test_literal_return(const shell_test_program_t *program,
       (!program->words[operand].known ||
        (numeric.peer && !program->words[operand + 2u].known)))
     return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
-  shell_dep_scalar_length_test_t length;
   unsigned positional_index;
+  if (program->word_count && !program->admission_error &&
+      shell_test_positional_numeric(program->words, program->word_count,
+                                    program->bracket, &numeric, &operand,
+                                    &positional_index) &&
+      !program->words[operand].known)
+    return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
+  shell_dep_scalar_length_test_t length;
   if (program->word_count && !program->admission_error &&
       (shell_test_scalar_length(program->words, program->word_count,
                                 program->bracket, &length, &operand) ||

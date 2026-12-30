@@ -201,6 +201,8 @@ static SHELL_NONNULL(1, 2) bool control_scalar_guard_stage(
                                              &set_on_success) ||
           shell_dep_positional_string_test(&dep->nodes[next - 1u].cmd,
                                            &positional_string) ||
+          shell_dep_positional_numeric_test(&dep->nodes[next - 1u].cmd,
+                                            &numeric, &index) ||
           shell_dep_scalar_string_test(&dep->nodes[next - 1u].cmd, &string) ||
           (shell_dep_scalar_string_comparison(&dep->nodes[next - 1u].cmd,
                                               &pair) &&
@@ -1813,6 +1815,16 @@ static bool control_positional_string_path(const char *bytes, size_t length,
   return true;
 }
 
+static bool control_positional_numeric_path(const char *bytes, size_t length,
+                                            size_t *value, void *context) {
+  uint8_t selected =
+      shell_dep_bound_scalar_numeric_return(context, bytes, length);
+  if (selected != SHELL_STATUS_SUCCESS && selected != SHELL_STATUS_FAILURE)
+    return false;
+  *value = selected;
+  return true;
+}
+
 /* Positional count guards query only the selected reached fields. Byte
  * and character bounds stay distinct; a missing or opaque input cannot
  * remove a possible raw return. The original emitter still owns inversion. */
@@ -1826,6 +1838,7 @@ static SHELL_NONNULL(1, 2, 3) unsigned control_refine_positional_returns(
     unsigned index;
     bool set_on_success;
     shell_dep_positional_string_test_t string;
+    shell_dep_scalar_numeric_test_t numeric;
     if ((stage->kind == CONTROL_PREDICATE || stage->kind == CONTROL_RETURN) &&
         shell_flow_returning_mask(stage->flags) == SHELL_STATUS_EITHER &&
         control_scalar_guard_stage(dep, shape, owner + 1u) &&
@@ -1833,7 +1846,9 @@ static SHELL_NONNULL(1, 2, 3) unsigned control_refine_positional_returns(
                                           &index) ||
          shell_dep_positional_presence_test(&dep->nodes[owner].cmd, &index,
                                             &set_on_success) ||
-         shell_dep_positional_string_test(&dep->nodes[owner].cmd, &string)))
+         shell_dep_positional_string_test(&dep->nodes[owner].cmd, &string) ||
+         shell_dep_positional_numeric_test(&dep->nodes[owner].cmd, &numeric,
+                                           &index)))
       shell_flow_owner_insert(&guards, owner);
   }
   if (shell_flow_owner_next(&guards, 0u) == SHELL_FLOW_NO_OWNER)
@@ -1867,6 +1882,26 @@ static SHELL_NONNULL(1, 2, 3) unsigned control_refine_positional_returns(
       stage->flags = (uint8_t)(stage->flags & ~(CONTROL_RETURNS_SUCCESS |
                                                 CONTROL_RETURNS_FAILURE)) |
                      shell_flow_returning_flags(selected);
+      result |= CONTROL_GUARDS_CHANGED;
+      continue;
+    }
+    shell_dep_scalar_numeric_test_t numeric;
+    if (shell_dep_positional_numeric_test(&dep->nodes[owner].cmd, &numeric,
+                                          &index)) {
+      size_t verdict;
+      bool known;
+      if (!shell_reached_positional_field_project_limited(
+              dep, flow, &schedule, frames, owner, index, &verdict, &known,
+              &remaining, control_positional_numeric_path, &numeric, NULL,
+              NULL) ||
+          !known) {
+        result |= CONTROL_GUARDS_UNRESOLVED;
+        continue;
+      }
+      control_stage_t *stage = &shape->stages[owner];
+      stage->flags = (uint8_t)(stage->flags & ~(CONTROL_RETURNS_SUCCESS |
+                                                CONTROL_RETURNS_FAILURE)) |
+                     shell_flow_returning_flags((uint8_t)verdict);
       result |= CONTROL_GUARDS_CHANGED;
       continue;
     }
