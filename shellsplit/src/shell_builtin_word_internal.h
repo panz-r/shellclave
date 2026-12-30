@@ -1528,6 +1528,29 @@ static inline SHELL_NONNULL(1) bool shell_builtin_test_scalar_transform(
   return shell_scalar_selection_data(&operand, &bytes, decoded);
 }
 
+/* Exactly one decimal positional parameter and a nonmutating literal
+ * selection. This is enabled only by the positional value composer;
+ * ordinary named-variable consumers must not change their grammar. */
+static inline SHELL_NONNULL(1) bool shell_builtin_positional_transform(
+    const char *word, size_t length) {
+  size_t start;
+  if (!shell_scalar_transform_head(word, length, &start))
+    return false;
+  size_t end = length - 1u, at = start;
+  while (at < end && shell_ascii_digit((unsigned char)word[at])) {
+    if (!shell_source_work_charge(1))
+      return false;
+    ++at;
+  }
+  if (at == start || at == end)
+    return false;
+  if (word[at] == ':')
+    ++at;
+  if (at == end || (word[at] != '-' && word[at] != '+'))
+    return false;
+  return shell_scalar_literal_selection_operand(word + at + 1u, end - at - 1u);
+}
+
 typedef struct {
   shell_source_byte_visitor_t literal;
   void *context;
@@ -1548,6 +1571,7 @@ enum {
   SHELL_WORD_VISIT_REJECT_EMPTY_PROCESS = 4u,
   /* Assignment RHS only: no field splitting or pathname expansion. */
   SHELL_WORD_VISIT_ASSIGNMENT_TRANSFORMS = 8u,
+  SHELL_WORD_VISIT_POSITIONAL_TRANSFORMS = 16u,
 };
 
 static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_mode(
@@ -1640,13 +1664,20 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_mode(
           return false;
       } else {
         if (!shell_source_skip_variable_expansion(word, length, position,
-                                                  &after) ||
-            (!shell_builtin_parameter_is_scalar(word + position,
-                                                after - position) &&
-             !((((mode & SHELL_WORD_VISIT_TEST_TRANSFORMS) && quote == '"') ||
-                (mode & SHELL_WORD_VISIT_ASSIGNMENT_TRANSFORMS)) &&
-               shell_builtin_test_scalar_transform(word + position,
-                                                   after - position))))
+                                                  &after))
+          return false;
+        bool scalar = shell_builtin_parameter_is_scalar(word + position,
+                                                        after - position);
+        if (!scalar &&
+            (((mode & SHELL_WORD_VISIT_TEST_TRANSFORMS) && quote == '"') ||
+             (mode & SHELL_WORD_VISIT_ASSIGNMENT_TRANSFORMS)))
+          scalar = shell_builtin_test_scalar_transform(word + position,
+                                                       after - position);
+        if (!scalar && (mode & SHELL_WORD_VISIT_POSITIONAL_TRANSFORMS) &&
+            quote == '"')
+          scalar = shell_builtin_positional_transform(word + position,
+                                                      after - position);
+        if (!scalar)
           return false;
       }
       if (shell_source_resource_error() != SHELL_OK)

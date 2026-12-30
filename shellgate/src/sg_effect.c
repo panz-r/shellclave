@@ -13012,15 +13012,26 @@ compose_ordinary_binding(const char *name, size_t width, const char **value,
                                             composition->query);
 }
 
-static bool compose_positional_binding(unsigned index, const char **value,
-                                       size_t *length, void *context) {
+static shell_word_scalar_binding_t
+compose_positional_binding(unsigned index, const char **value, size_t *length,
+                           void *context) {
   bound_positional_composition_t *composition = context;
   *value = composition->value;
-  return index ? bound_positional_index(composition->query, index,
-                                        composition->value,
-                                        sizeof composition->value, length)
-               : bound_positional_count(composition->query, composition->value,
-                                        sizeof composition->value, length);
+  if (!index)
+    return bound_positional_count(composition->query, composition->value,
+                                  sizeof composition->value, length)
+               ? SHELL_WORD_SCALAR_SET
+               : SHELL_WORD_SCALAR_UNKNOWN;
+  const shell_flow_positional_frame_t *frame =
+      bound_positional_reaching(composition->query);
+  if (frame && frame->count != UINT8_MAX && index > frame->count)
+    return SHELL_WORD_SCALAR_UNSET;
+  if (bound_positional_index(composition->query, index, composition->value,
+                             sizeof composition->value, length))
+    return SHELL_WORD_SCALAR_SET;
+  return frame && frame->count != UINT8_MAX && index <= frame->count
+             ? SHELL_WORD_SCALAR_SET_OPAQUE
+             : SHELL_WORD_SCALAR_UNKNOWN;
 }
 
 /* A single unresolved lexical token can contribute one exact field only

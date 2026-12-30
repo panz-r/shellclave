@@ -572,6 +572,37 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_word_scalar_binding_t
              : SHELL_WORD_SCALAR_UNKNOWN;
 }
 
+static SHELL_NONNULL(1, 2, 4, 5) shell_word_scalar_binding_t
+    bound_parameter_binding(bound_quoted_word_t *word, const char *name,
+                            size_t width, const char **value, size_t *count) {
+  unsigned index;
+  if (word->positional && positional_decimal_span(name, width, &index))
+    return word->positional(index, value, count, word->context);
+  return bound_scalar_binding(word, name, width, value, count);
+}
+
+static SHELL_NONNULL(1, 2, 5) size_t
+    bound_parameter_name_end(const bound_quoted_word_t *word,
+                             const char *source, size_t end, size_t start,
+                             size_t *width) {
+  if (word->positional && start < end &&
+      shell_ascii_digit((unsigned char)source[start])) {
+    *width = 0u;
+    size_t at = start;
+    while (at < end && shell_ascii_digit((unsigned char)source[at])) {
+      if (!shell_source_work_charge(1))
+        return start;
+      ++at;
+    }
+    unsigned index;
+    if (!positional_decimal_span(source + start, at - start, &index))
+      return start;
+    *width = at - start;
+    return at;
+  }
+  return shell_scalar_transform_name_end(source, end, start, width);
+}
+
 static SHELL_NONNULL(1, 3, 4, 5) bool bound_quoted_selection(
     const char *source, size_t length, bound_quoted_word_t *word,
     const char **value, size_t *count) {
@@ -579,9 +610,8 @@ static SHELL_NONNULL(1, 3, 4, 5) bool bound_quoted_selection(
   if (!shell_scalar_transform_head(source, length, &start))
     return false;
   size_t end = length - 1u;
-  size_t op = shell_scalar_transform_name_end(source, end, start, &width);
-  if (!width || width != op - start || op == end ||
-      !shell_word_scalar_name(source + start, width))
+  size_t op = bound_parameter_name_end(word, source, end, start, &width);
+  if (!width || width != op - start || op == end)
     return false;
   bool colon = source[op] == ':';
   op += colon;
@@ -592,7 +622,7 @@ static SHELL_NONNULL(1, 3, 4, 5) bool bound_quoted_selection(
   if (!shell_scalar_literal_selection_operand(alternative, alternative_length))
     return false;
   shell_word_scalar_binding_t binding =
-      bound_scalar_binding(word, source + start, width, value, count);
+      bound_parameter_binding(word, source + start, width, value, count);
   if (binding == SHELL_WORD_SCALAR_SET_BYTE_COUNT && word->measure &&
       source[op] == '-') {
     /* The known nonempty value wins either default form. Retain the
@@ -624,7 +654,7 @@ static SHELL_NONNULL(1, 3, 4, 5) bool bound_quoted_selection(
     if (!present) {
       *value = alternative;
       *count = alternative_length;
-    } else
+    } else if (!shell_ascii_digit((unsigned char)source[start]))
       bound_scalar_contributes(word, source + start, width);
   } else {
     *value = alternative;
@@ -667,7 +697,8 @@ static SHELL_NONNULL(1, 3, 4,
   shell_word_scalar_binding_t binding;
   if (word->positional &&
       positional_decimal_span(source + 3u, length - 4u, &index)) {
-    if (!word->positional(index, &bytes, &size, word->context))
+    if (word->positional(index, &bytes, &size, word->context) !=
+        SHELL_WORD_SCALAR_SET)
       return false;
     binding = SHELL_WORD_SCALAR_SET;
   } else {
@@ -1026,10 +1057,12 @@ static SHELL_NONNULL(1, 4) void bound_quoted_fragment(const char *source,
       }
     } else if (word->positional &&
                shell_word_special_reference(source, length, "#", false)) {
-      known = word->positional(0u, &value, &count, word->context);
+      known = word->positional(0u, &value, &count, word->context) ==
+              SHELL_WORD_SCALAR_SET;
     } else if (word->positional &&
                positional_reference_fragment(source, length, &index)) {
-      known = word->positional(index, &value, &count, word->context);
+      known = word->positional(index, &value, &count, word->context) ==
+              SHELL_WORD_SCALAR_SET;
     } else if (shell_source_dollar_arithmetic_open(source, length, 0, NULL)) {
       /* The same pure constant arithmetic proof used in parameter
        * operands emits signed decimal data, never reinterpreted syntax.
@@ -1081,6 +1114,8 @@ static SHELL_NONNULL(1, 9, 11) bool write_bound_scalar_word(
     return false;
   unsigned mode =
       SHELL_WORD_VISIT_TEST_TRANSFORMS | SHELL_WORD_VISIT_REJECT_EMPTY_PROCESS;
+  if (positional)
+    mode |= SHELL_WORD_VISIT_POSITIONAL_TRANSFORMS;
   if (assignment)
     mode |= SHELL_WORD_VISIT_UNQUOTED_DYNAMIC |
             SHELL_WORD_VISIT_ASSIGNMENT_TRANSFORMS;
