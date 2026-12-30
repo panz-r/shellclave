@@ -14766,8 +14766,23 @@ static bool dep_optind_unset_request(dep_builtin_argv_t argv) {
   if (dep_token_static_equals(&word, "--") &&
       !dep_builtin_take_word(&argv, &word))
     return false;
-  return dep_token_static_equals(&word, "OPTIND") &&
-         !dep_builtin_take_word(&argv, &word);
+  bool reset = false;
+  do {
+    if (dep_token_static_equals(&word, "OPTIND")) {
+      reset = true;
+      continue;
+    }
+    reset = false; /* Do not borrow the proof across a later unset. */
+    dep_static_word_t decoded;
+    if (!dep_static_word(&word, &decoded) ||
+        decoded.length > sizeof(decoded.head) ||
+        !shell_wait_result_plain_name(decoded.head, decoded.length))
+      return false;
+  } while (dep_builtin_take_word(&argv, &word));
+  /* Require the reset as the last variable operation. Other literal
+   * names may be bound indirectly; do not assume they are independent.
+   * Only the successful raw return certifies the final reset. */
+  return reset;
 }
 
 static SHELL_NONNULL(1, 2, 4) uint8_t dep_static_builtin_argv_return(

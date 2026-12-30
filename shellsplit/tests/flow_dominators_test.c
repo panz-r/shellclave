@@ -10990,6 +10990,8 @@ static void temporary_getopts_setup_is_not_a_persistent_cursor_store(void) {
 }
 
 static void getopts_usage_routes(void) {
+  literal_builtin_route("unset", "unset -v scratch OPTIND && follow",
+                        SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
   literal_builtin_route("getopts", "getopts && no_launch",
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
   literal_builtin_route("getopts", "( builtin getopts -- a; exit )",
