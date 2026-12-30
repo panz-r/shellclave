@@ -10270,8 +10270,8 @@ typedef struct {
   const shell_flow_schedule_t *schedule;
   uint32_t *visits;
   shell_flow_literal_scalar_catalog_t *catalog;
-  bool catalog_ready, capture_checked;
-  void (*prepare_main)(void *context);
+  bool catalog_ready, capture_checked, capture_building;
+  sg_error_t (*prepare_main)(void *context);
   void *main_context;
   entry_scalar_argument_t slot[2];
   unsigned recent;
@@ -10413,7 +10413,8 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
   if (*saved != EFFECT_SUBJECT_UNTESTED)
     return (fact_truth_t)*saved;
   fact_truth_t truth = command_test(node, policy, error, index);
-  if (*error == SG_OK)
+  if (*error == SG_OK && !(truth == FACT_UNKNOWN && index->entry_scalar &&
+                           index->entry_scalar->capture_building))
     *saved = (uint8_t)truth;
   return truth;
 }
@@ -12612,8 +12613,11 @@ static bool effect_bound_scalar_lookup(const char *name, size_t length,
                                        void *context) {
   effect_bound_scalar_lookup_t *query = context;
   entry_scalar_arguments_t *memo = query->subjects->entry_scalar;
-  if (!memo->flow && memo->prepare_main)
-    memo->prepare_main(memo->main_context);
+  if (!memo->flow && memo->prepare_main) {
+    *query->error = memo->prepare_main(memo->main_context);
+    if (*query->error != SG_OK)
+      return false;
+  }
   if (!memo->flow)
     return false;
   const entry_scalar_argument_t *scalar = entry_scalar_argument(
@@ -42010,22 +42014,28 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
   memo->value[0].name = memo->value[1].name = NULL;
   memo->copy_checked = (shell_flow_point_set_t){0};
   shell_flow_owner_set_t successful = {0};
+  scalar->capture_building = true;
   if (success_policy)
     for (uint32_t j = 0; j < dep->node_count; ++j) {
       uint8_t producer = memo->captures.producer[j];
       if (!producer || producer == UINT8_MAX)
         continue;
-      if (*visits >= SG_EFFECT_MAX_VISITS)
+      if (*visits >= SG_EFFECT_MAX_VISITS) {
+        scalar->capture_building = false;
         return SG_ERR_TRUNC;
+      }
       ++*visits;
       sg_error_t error = SG_OK;
       fact_truth_t subject = memoized_command_test(
           subjects, &dep->nodes[producer - 1u], success_policy, &error);
-      if (error != SG_OK)
+      if (error != SG_OK) {
+        scalar->capture_building = false;
         return error;
+      }
       if (subject == FACT_YES)
         shell_flow_owner_insert(&successful, (uint8_t)j);
     }
+  scalar->capture_building = false;
   memo->available = shell_flow_capture_entry_graph_build(
       dep, &memo->captures, success_policy ? &successful : NULL, &memo->graph);
   if (!memo->available)
@@ -42076,6 +42086,24 @@ static SHELL_NONNULL(1, 2) sg_error_t
     scalar->schedule = &memo->schedule;
   }
   return error;
+}
+
+typedef struct {
+  lazy_scalar_main_t main;
+  snapshot_restore_memo_t **snapshot;
+  command_subject_index_t *subjects;
+  uint32_t *visits;
+} lazy_scalar_entry_t;
+
+/* The default capture projection is a shared alternative for the same
+ * reaching-value query. Never borrow the rule-specific getter guarantee. */
+static sg_error_t prepare_scalar_entry(void *context) {
+  lazy_scalar_entry_t *entry = context;
+  prepare_scalar_main(&entry->main);
+  if (entry->main.scalar->flow || entry->main.scalar->capture_building)
+    return SG_OK;
+  return prepare_entry_scalar_capture(entry->main.dep, entry->snapshot,
+                                      entry->subjects, entry->visits);
 }
 
 static SHELL_NONNULL(1, 2, 3, 5) const uint32_t *snapshot_restore_origins(
@@ -46534,10 +46562,13 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
   cleanup_index.reverse_ready = false;
   cleanup_index.last_cut_ready = false;
   cleanup_index.completion_ready = false;
-  lazy_scalar_main_t main_scalar = {
-      graph,     &entry_scalar,  &flow,    &reached,         &commands,
-      &schedule, &model_checked, &modeled, &commands_indexed};
-  entry_scalar.prepare_main = prepare_scalar_main;
+  lazy_scalar_entry_t main_scalar = {
+      .main = {graph, &entry_scalar, &flow, &reached, &commands, &schedule,
+               &model_checked, &modeled, &commands_indexed},
+      .snapshot = snapshot_restore,
+      .subjects = &subjects,
+      .visits = &visits};
+  entry_scalar.prepare_main = prepare_scalar_entry;
   entry_scalar.main_context = &main_scalar;
   for (size_t p = 0; p < plan->count; ++p) {
     const sg_effect_step_t *step = &plan->steps[p];
