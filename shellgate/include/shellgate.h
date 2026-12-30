@@ -5148,6 +5148,10 @@ typedef struct {
    * A missing or opaque field cannot certify a completion cut. */
   uint64_t background_completion_literal_argv;
   uint8_t prior_status_byte; /* SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS only. */
+  /* A later possible invocation selected by the same producer policy
+   * invalidates the older observation on that route. Otherwise any
+   * qualifying prior observation is sufficient. */
+  bool prior_status_latest;
   /* 1..SHELL_DEP_MAX_TOKENS for REQUIRE_COMPLETE_PRINTF_CYCLES only. */
   uint8_t printf_cycle_width;
   /* One-based position after the resolved head for the approved literal

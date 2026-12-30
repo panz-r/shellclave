@@ -5883,7 +5883,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                 r->printf_cycle_width > SHELL_DEP_MAX_TOKENS
           : r->printf_cycle_width != 0u)
     return false;
-  if (r->prior_status_byte && r->action != SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS)
+  if ((r->prior_status_byte || r->prior_status_latest) &&
+      r->action != SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS)
     return false;
   if (r->pipe_environment_include_inherited && !pipe_env_precedence_rule(r) &&
       !pipe_key_inherited_rule(r))
@@ -8202,7 +8203,9 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   switch (rule->action) {
   case SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS:
     return SG_FLOW_PRIOR |
-           (!rule->prior_status_byte ? SG_FLOW_UNARY_COMMAND : 0u);
+           ((!rule->prior_status_byte || rule->prior_status_latest)
+                ? SG_FLOW_UNARY_COMMAND
+                : 0u);
   case SG_EFFECT_REQUIRE_PRIOR_RETURN:
   case SG_EFFECT_REQUIRE_PRIOR_FAILURE:
   case SG_EFFECT_REQUIRE_PRIOR_SUCCESS:
@@ -28489,6 +28492,7 @@ typedef struct {
   uint8_t byte;
   shell_flow_status_guard_index_t guards;
   bool guards_ready;
+  bool latest;
 } prior_exact_status_memo_t;
 
 typedef struct {
@@ -29718,7 +29722,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11) sg_error_t
     if (charge > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += charge;
-    if (memo->producer != producer || memo->byte != byte) {
+    bool latest = step->rule.prior_status_latest;
+    if (memo->producer != producer || memo->byte != byte ||
+        memo->latest != latest) {
       if (!memo->guards_ready) {
         if (!*reverse_ready) {
           if (flow->point_count > SG_EFFECT_MAX_VISITS - *visits)
@@ -29760,9 +29766,45 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11) sg_error_t
       }
       shell_flow_point_set_t roots = {0};
       shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
+      if (latest) {
+        shell_flow_owner_set_t selected = {0};
+        bool omitted = !commands;
+        for (uint32_t j = 0; commands && j < graph->node_count; ++j) {
+          const shell_dep_node_t *node = &graph->nodes[j];
+          if (node->type != SHELL_NODE_CMD ||
+              node->cmd.kind != SHELL_COMMAND_SIMPLE ||
+              !node->cmd.token_count || node->cmd.execution_excluded)
+            continue;
+          shell_flow_invocation_status_t represented =
+              shell_flow_command_invocation_status(commands, (uint8_t)j);
+          if (represented == SHELL_FLOW_INVOCATION_UNREACHED)
+            continue;
+          fact_truth_t source =
+              memoized_command_test(subjects, node, producer, &query.error);
+          if (query.error != SG_OK)
+            return query.error;
+          if (source == FACT_NO)
+            continue;
+          if (represented == SHELL_FLOW_INVOCATION_UNMODELED) {
+            omitted = true;
+            break;
+          }
+          shell_flow_owner_insert(&selected, (uint8_t)j);
+        }
+        if (omitted) {
+          cuts = (shell_flow_edge_cuts_t){0};
+        } else {
+          for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+            uint16_t at = commands->invocation[j];
+            if (shell_flow_owner_contains(&selected, flow->points[at].owner))
+              shell_flow_insert_successors(flow, at, &roots);
+          }
+        }
+      }
       shell_flow_forward_edge_cut_index(flow, &roots, &cuts, &memo->uncovered);
       memo->producer = producer;
       memo->byte = byte;
+      memo->latest = latest;
     }
     for (uint16_t at = 0; at < flow->point_count; ++at) {
       const shell_flow_point_t *point = &flow->points[at];
