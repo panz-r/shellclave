@@ -52,9 +52,10 @@ typedef enum {
    * represents a different incoming status, successor 1 an equal status.
    * Neither determines the case's own return status. */
   SHELL_FLOW_STATUS_CASE,
-  /* Successful store of the current shell's last job handle into a
-   * plain scalar. The failed assignment never reaches this point. It
-   * is not a command invocation or return. */
+  /* Successful fallible store of a plain scalar (last job handle, direct
+   * scalar copy, or exact literal after the entry prefix). The failed
+   * assignment never reaches this point. Not a command invocation.
+   * The original document, not the point kind, identifies the value. */
   SHELL_FLOW_JOB_CAPTURE,
   /* Successful store restarting the current shell option parser. */
   SHELL_FLOW_OPTIND_RESET,

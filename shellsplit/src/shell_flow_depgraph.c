@@ -1565,9 +1565,15 @@ bool shell_flow_program_from_depgraph(
     }
   }
   unsigned prefix_stores = 0;
+  shell_flow_owner_set_t prefix_owners = {0};
   control_prefix_scalar_index_t stores = {.dep = g};
   uint8_t at = model->head;
   for (; at; at = model->next[at - 1u]) {
+    /* The pristine entry prefix stops at the first tested connector.
+     * A following literal assignment is still a valid fallible store
+     * on that route, not a reason to reject the whole control graph. */
+    if (at != model->head && model->connector[at - 1u] != CONTROL_SEQUENCE)
+      break;
     control_stage_t *stage = &model->stages[at - 1u];
     if (stage->kind == CONTROL_JOB_CAPTURE && stage->job_capture_document &&
         g->nodes[at - 1u].cmd.status_job_handle_copy &&
@@ -1575,8 +1581,7 @@ bool shell_flow_program_from_depgraph(
       const shell_dep_doc_t *target =
           &g->nodes[stage->job_capture_document - 1u].doc;
       control_scalar_name_t source;
-      if (!control_entry_scalar_copy(target, &source) ||
-          (at != model->head && model->connector[at - 1u] != CONTROL_SEQUENCE))
+      if (!control_entry_scalar_copy(target, &source))
         break;
       uint32_t earlier = control_prefix_scalar_lookup(&stores, &source);
       if (!earlier)
@@ -1588,8 +1593,7 @@ bool shell_flow_program_from_depgraph(
     }
     if (stage->kind != CONTROL_ENTRY_SCALAR_STORE)
       break;
-    if (++prefix_stores > entry_scalar_stores || !stage->job_capture_document ||
-        (at != model->head && model->connector[at - 1u] != CONTROL_SEQUENCE))
+    if (++prefix_stores > entry_scalar_stores || !stage->job_capture_document)
       return false;
     if (!stage->entry_value_document) {
       const shell_dep_doc_t *target =
@@ -1602,11 +1606,29 @@ bool shell_flow_program_from_depgraph(
         return false;
       stage->entry_value_document = stores.literal[earlier - 1u];
     }
+    shell_flow_owner_insert(&prefix_owners, (uint8_t)(at - 1u));
     control_prefix_scalar_record(&stores, stage->job_capture_document,
                                  stage->entry_value_document);
   }
-  if (prefix_stores != entry_scalar_stores)
-    return false;
+  if (prefix_stores != entry_scalar_stores) {
+    /* Only the uninterrupted pristine prefix has infallible stores.
+     * Other exact literal requests reuse the existing fallible scalar
+     * save topology. No dynamic copy is promoted to literal here. */
+    for (uint32_t j = 0; j < g->node_count; ++j) {
+      control_stage_t *stage = &model->stages[j];
+      if (stage->kind != CONTROL_ENTRY_SCALAR_STORE ||
+          shell_flow_owner_contains(&prefix_owners, (uint8_t)j))
+        continue;
+      if (!stage->entry_value_document ||
+          stage->entry_value_document != stage->job_capture_document)
+        return false;
+      stage->kind = CONTROL_JOB_CAPTURE;
+      stage->flags = CONTROL_RETURNS_SUCCESS | CONTROL_RETURNS_FAILURE;
+      ++prefix_stores;
+    }
+    if (prefix_stores != entry_scalar_stores)
+      return false;
+  }
   control_entry_scalar_guard(g, model, &stores, at);
   control_fresh_initial_capture_save(g, model);
   return true;
