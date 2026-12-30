@@ -14149,6 +14149,13 @@ static void test_declared_maintenance_waits_for_selected_worker_pair(void) {
         "alpha & a=$!; beta & if b=$!; then heavy & "
         "wait -- \"$a\" \"$unknown\"; publish; fi",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "alpha & a=$!; heavy & wait -- \"$a\"; publish",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "heavy & alpha & wait \"$!\"; publish", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "alpha & a=$!; heavy & wait \"$!\"; publish", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "alpha & a=$!; heavy & wait -- \"$unknown\"; publish",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(alpha);
   st_policy_free(beta);

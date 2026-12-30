@@ -34004,22 +34004,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
           uint8_t launch = 0u;
           if (shell_flow_point_contains(&waits->saved_success, at))
             launch = waits->named_launch[point->owner];
-          else if (point->kind == SHELL_FLOW_RETURN_FAILURE) {
-            /* The request selects at most this task even when wait itself
-             * reports failure. This charges its possible duration without
-             * claiming that a failed wait retired the child. */
-            shell_dep_wait_termination_t shape =
-                shell_dep_wait_termination(&graph->nodes[point->owner].cmd);
-            if (shape == SHELL_DEP_WAIT_SAVED_TERMINATION)
-              launch = waits->named_launch[point->owner];
-            else if (shape == SHELL_DEP_WAIT_LAST_TERMINATION) {
-              error = prepare_direct_wait_owners(graph, parent, visits);
-              if (error != SG_OK)
-                return error;
-              uint8_t owner = parent->direct_wait.owner[point->owner];
-              if (owner != SHELL_FLOW_NO_OWNER)
-                launch = (uint8_t)(owner + 1u);
-            }
+          if (!launch && (point->kind == SHELL_FLOW_RETURN_SUCCESS ||
+                          point->kind == SHELL_FLOW_RETURN_FAILURE)) {
+            /* The selected source limits potential waiting even on a
+             * non-forced request or raw failure. The common owner cache
+             * does not claim that such a return retired the process. */
+            uint8_t owner;
+            error = prepare_selected_wait_owner(graph, parent, point->owner,
+                                                visits, &owner);
+            if (error != SG_OK)
+              return error;
+            if (owner != SHELL_FLOW_NO_OWNER)
+              launch = (uint8_t)(owner + 1u);
           }
           if (launch &&
               parent->launch_point[launch - 1u] != SHELL_FLOW_NO_POINT)
