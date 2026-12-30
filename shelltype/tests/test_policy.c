@@ -2912,6 +2912,28 @@ static int policy_test_positive_opaque_field_shape(void) {
        .suffix_length = 4}};
   ASSERT(st_policy_proves_argv_shape(policy, known_suffix, 2));
   ASSERT(!st_policy_may_match_argv_shape(policy, wrong_suffix_ending, 2));
+  const st_argv_shape_field_t cross_suffix[] = {
+      {.data = "suffix", .length = 6},
+      {.opaque = true, .length = 13, .suffix = "ZZx.txt", .suffix_length = 7}};
+  const st_argv_shape_field_t compatible_cross_suffix[] = {
+      {.data = "suffix", .length = 6},
+      {.opaque = true, .length = 13, .suffix = "l=x.txt", .suffix_length = 7}};
+  const st_argv_shape_field_t cross_prefix[] = {{.data = "suffix", .length = 6},
+                                                {.opaque = true,
+                                                 .length = 13,
+                                                 .prefix = "--label=xX",
+                                                 .prefix_length = 10}};
+  const st_argv_shape_field_t compatible_cross_prefix[] = {
+      {.data = "suffix", .length = 6},
+      {.opaque = true,
+       .length = 13,
+       .prefix = "--label=x.",
+       .prefix_length = 10}};
+  ASSERT(!st_policy_may_match_argv_shape(policy, cross_suffix, 2));
+  ASSERT(st_policy_may_match_argv_shape(policy, compatible_cross_suffix, 2));
+  ASSERT(!st_policy_may_match_argv_shape(policy, cross_prefix, 2));
+  ASSERT(st_policy_may_match_argv_shape(policy, compatible_cross_prefix, 2));
+
   st_policy_free(policy);
   st_policy_ctx_release(ctx);
   return 1;

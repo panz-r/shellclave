@@ -2764,6 +2764,21 @@ static SHELL_NONNULL(1, 2) bool compound_shape_candidate(
        memcmp(field->suffix + field->suffix_length - trailing,
               candidate->text + candidate->text_length - trailing, trailing)))
     return false;
+  /* A measured field also fixes the positions of its opposite affixes.
+   * Their overlap with the required prefix/suffix can exclude the edge even
+   * when the corresponding same-end actual affix is shorter. */
+  if (field->length != SIZE_MAX) {
+    size_t actual_suffix_start = field->length - field->suffix_length;
+    size_t required_suffix_start = field->length - suffix;
+    if ((prefix > actual_suffix_start &&
+         memcmp(field->suffix, candidate->text + actual_suffix_start,
+                prefix - actual_suffix_start)) ||
+        (field->prefix_length > required_suffix_start &&
+         memcmp(field->prefix + required_suffix_start,
+                candidate->text + candidate->text_length - suffix,
+                field->prefix_length - required_suffix_start)))
+      return false;
+  }
   return !universal ||
          (field->prefix_length >= prefix && field->suffix_length >= suffix &&
           candidate->compound_capture_type == ST_TYPE_ANY && symbol == 1u &&
