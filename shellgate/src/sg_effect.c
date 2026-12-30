@@ -12966,6 +12966,26 @@ static SHELL_NONNULL(1, 3, 5) bool bound_positional_index(
       setter->tokens[at], setter->token_lens[at], scratch, capacity, width);
 }
 
+static SHELL_NONNULL(1, 3) bool bound_positional_extent(
+    effect_bound_scalar_lookup_t *query, unsigned index, size_t *width) {
+  const shell_flow_positional_frame_t *frame = bound_positional_reaching(query);
+  if (!frame || frame->count == UINT8_MAX || index > frame->count ||
+      frame->owner != SHELL_FLOW_NO_OWNER)
+    return false;
+  entry_scalar_arguments_t *memo = query->subjects->entry_scalar;
+  uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
+  bool known;
+  if (!shell_reached_positional_field_extent_limited(
+          query->subjects->graph, memo->flow, memo->schedule, memo->positional,
+          query->owner, index, width, &known, &remaining,
+          effect_replacement_named_lookup, query)) {
+    *query->error = SG_ERR_TRUNC;
+    return false;
+  }
+  *memo->visits = SG_EFFECT_MAX_VISITS - remaining;
+  return known;
+}
+
 static SHELL_NONNULL(1, 3, 5) bool bound_positional_join_frame(
     effect_bound_scalar_lookup_t *query, shell_flow_positional_frame_t frame,
     char *scratch, size_t capacity, size_t *width) {
@@ -13317,6 +13337,11 @@ static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
             cmd->tokens[i], cmd->token_lens[i],
             effect_bound_scalar_binding_lookup, &query,
             subjects->graph->entry_character_mode, false, &width);
+        unsigned index;
+        if (!measured && *error == SG_OK &&
+            shell_word_quoted_positional_reference(cmd->tokens[i],
+                                                   cmd->token_lens[i], &index))
+          measured = bound_positional_extent(&query, index, &width);
         if (*error != SG_OK)
           return false;
         if (!measured) {

@@ -4129,7 +4129,7 @@ static bool flow_positional_field_impl(
                           if (!flow_positional_field_impl(
                                   dep, flow, schedule, frames, point->owner,
                                   source, field, sizeof field, &length, &known,
-                                  remaining, depth + 1u, false, lookup,
+                                  remaining, depth + 1u, measure, lookup,
                                   lookup_context))
                             return false;
                           if (!known)
@@ -4182,8 +4182,8 @@ static bool flow_positional_field_impl(
                           if (!flow_positional_field_impl(
                                   dep, flow, schedule, frames, point->owner,
                                   selected + 1u, actual, sizeof actual, &width,
-                                  &known, remaining, depth + 1u, false, lookup,
-                                  lookup_context))
+                                  &known, remaining, depth + 1u, measure,
+                                  lookup, lookup_context))
                             return false;
                           if (!known)
                             return true;
@@ -4439,6 +4439,18 @@ bool shell_reached_positional_field_with_bindings_limited(
   return flow_positional_field_impl(dep, flow, schedule, frames, owner, index,
                                     destination, capacity, written, known,
                                     remaining, 0u, false, lookup, context);
+}
+
+bool shell_reached_positional_field_extent_limited(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner, unsigned index,
+    size_t *written, bool *known, uint32_t *remaining,
+    shell_reached_positional_named_lookup_fn lookup, void *context) {
+  char scratch[SHELL_REACHED_VECTOR_CAPACITY];
+  return flow_positional_field_impl(dep, flow, schedule, frames, owner, index,
+                                    scratch, sizeof scratch, written, known,
+                                    remaining, 0u, true, lookup, context);
 }
 
 bool shell_flow_positional_field_limited(const shell_dep_graph_t *dep,
@@ -10145,10 +10157,10 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
                                                : FLOW_SCALAR_SET_OPAQUE_TOKEN;
             if (index && frame.owner == SHELL_FLOW_NO_OWNER) {
               bool measured;
-              if (!flow_positional_field_impl(
+              if (!shell_reached_positional_field_extent_limited(
                       dep, flow, &schedule, positional, point->owner, index,
-                      actual, sizeof actual, &written, &measured, remaining, 0u,
-                      true, flow_catalog_replacement_binding, &query))
+                      &written, &measured, remaining,
+                      flow_catalog_replacement_binding, &query))
                 return false;
               if (measured && written && written <= FLOW_SCALAR_BYTE_COUNT_MAX)
                 catalog->representatives[id] =
