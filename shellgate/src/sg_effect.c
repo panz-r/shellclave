@@ -18138,6 +18138,17 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
             select_explicit_setting(&selection, NULL, 0, SETTING_UNPROVED);
             continue;
           }
+          /* An opaque occurrence might be the forbidden whole marker, but
+           * a definitely forbidden later occurrence remains a violation
+           * when no stop or value-consuming role can intervene. */
+          if (!pending_profile && absent_marker && !short_grammar &&
+              !stop_at_operand &&
+              opaque_setting_controls_disjoint(
+                  actual, groups, stop,
+                  clause->operand_model->window_stop_at_double_dash, 0u)) {
+            selection.last = SETTING_UNPROVED;
+            continue;
+          }
           /* An authored stop-on-operand grammar still scans a certified
            * long option. It cannot consume another field when every
            * installed setting and value-taking control is excluded. */

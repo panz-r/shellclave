@@ -60314,6 +60314,23 @@ static void test_declared_marker_absence(void) {
   check_with_limits(gate,
                     "read -r v && marker_fixture peer \"item$v\" --no-verify",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  st_policy_t *opaque_shape =
+      command_policy("marker_fixture peer * --no-verify");
+  add_command_pattern(opaque_shape, "marker_fixture peer *");
+  model.shape_policy = opaque_shape;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "read -r v && marker_fixture peer \"$v\" --no-verify",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "read -r v && marker_fixture peer \"$v\"", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  model.window_stop_at_double_dash = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "read -r v && marker_fixture peer \"$v\" --no-verify",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  model.window_stop_at_double_dash = false;
+  model.shape_policy = shape;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(opaque_shape);
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "marker_fixture peer --no-verify", SG_EFFECT_MATCH,
