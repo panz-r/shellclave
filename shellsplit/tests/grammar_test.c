@@ -7571,6 +7571,8 @@ tokenizer_test_current_shell_metaprogramming_semantic_contract(void) {
       "wait -np --",
       "wait -np bad/name -- 123",
       "wait -np winner -- ''",
+      "wait -n -p winner \"$!\"",
+      "wait -n -p winner \"$!\" \"$pid\"",
       "wait -n -p winner -- \"$pid\"",
       "wait -n -p winner -- \"$a\" \"$b\"",
       "wait -np winner -- \"$!\"",

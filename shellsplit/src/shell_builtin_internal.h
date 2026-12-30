@@ -340,6 +340,10 @@ static inline SHELL_NONNULL(3) shell_wait_result_state_t
   case SHELL_WAIT_RESULT_BOUNDARY:
     if (shell_wait_option_word(raw, length).kind == SHELL_WAIT_WORD_END_OPTIONS)
       return SHELL_WAIT_RESULT_FIRST_SELECTOR;
+    /* Direct quoted $! is necessarily one non-option field. That first
+     * operand ends option processing even without an explicit --. */
+    if (shell_word_special_reference(raw, length, "!", true))
+      return SHELL_WAIT_RESULT_LAST;
     break;
   case SHELL_WAIT_RESULT_FIRST_SELECTOR:
   case SHELL_WAIT_RESULT_EMPTY:
