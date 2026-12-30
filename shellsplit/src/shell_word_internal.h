@@ -109,6 +109,13 @@ unsigned char shell_word_special_reference(const char *text, size_t length,
                                            const char *names, bool quoted)
     SHELL_NONNULL(1, 3);
 
+/* A single whole quoted decimal positional reference, excluding $0 and
+ * indices beyond the bounded graph's possible argument count. Leading zeroes
+ * in a braced number do not change the decimal index. */
+bool shell_word_quoted_positional_reference(const char *text, size_t length,
+                                            unsigned *index)
+    SHELL_NONNULL(1, 3);
+
 /* A whole bare or double-quoted word whose only fragment is a command
  * substitution or arithmetic expansion. Inactive quotes, conditional
  * parameter alternatives and composed fragments are not evidence. This

@@ -266,6 +266,41 @@ unsigned char shell_word_special_reference(const char *text, size_t length,
   return name && strchr(names, name) ? name : 0;
 }
 
+static SHELL_NONNULL(1, 3) bool positional_decimal_span(const char *name,
+                                                        size_t width,
+                                                        unsigned *index) {
+  if (!width)
+    return false;
+  unsigned result = 0u;
+  for (size_t j = 0; j < width; ++j) {
+    if (!shell_ascii_digit((unsigned char)name[j]))
+      return false;
+    unsigned digit = (unsigned)(name[j] - '0');
+    if (result > (SHELL_DEP_MAX_TOKENS - digit) / 10u)
+      return false;
+    result = result * 10u + digit;
+  }
+  if (!result)
+    return false;
+  *index = result;
+  return true;
+}
+
+static SHELL_NONNULL(1, 3) bool positional_reference_fragment(const char *text,
+                                                              size_t length,
+                                                              unsigned *index) {
+  const char *name;
+  size_t width;
+  return shell_source_word_parameter_name(text, length, &name, &width) &&
+         positional_decimal_span(name, width, index);
+}
+
+bool shell_word_quoted_positional_reference(const char *text, size_t length,
+                                            unsigned *index) {
+  return length >= 4u && text[0] == '"' && text[length - 1u] == '"' &&
+         positional_reference_fragment(text + 1u, length - 2u, index);
+}
+
 bool shell_word_bare_named_parameter(const char *text, size_t length,
                                      const char **name, size_t *name_length) {
   return named_parameter_fragment(text, length, name, name_length);

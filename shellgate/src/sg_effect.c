@@ -12770,14 +12770,22 @@ static SHELL_NONNULL(1, 4, 6) bool bound_positional_index(
       setter->tokens[at], setter->token_lens[at], scratch, capacity, width);
 }
 
-/* A singleton "$@" contributes one field, even when it is empty. */
+/* An isolated quoted indexed reference contributes one actual field when
+ * that index exists. Missing positions can depend on nounset: remain
+ * unresolved rather than assuming an empty argument. */
 static SHELL_NONNULL(1, 3, 5, 6) bool bound_positional_field(
     const shell_dep_cmd_t *cmd, unsigned token, char *scratch, size_t capacity,
     effect_bound_scalar_lookup_t *query, size_t *width) {
-  if (shell_expand_positional_word(cmd->tokens[token], cmd->token_lens[token]) !=
-      SHELL_POSITIONAL_WORD_VECTOR)
+  unsigned index;
+  bool vector = shell_expand_positional_word(cmd->tokens[token],
+                                             cmd->token_lens[token]) ==
+                SHELL_POSITIONAL_WORD_VECTOR;
+  if (vector)
+    index = 1u;
+  else if (!shell_word_quoted_positional_reference(
+               cmd->tokens[token], cmd->token_lens[token], &index))
     return false;
-  return bound_positional_index(query, 1u, true, scratch, capacity, width);
+  return bound_positional_index(query, index, vector, scratch, capacity, width);
 }
 
 /* A single unresolved lexical token can contribute one exact field only
