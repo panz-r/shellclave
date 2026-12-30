@@ -71,6 +71,10 @@ bool shell_dep_literal_positional_shift(const shell_dep_cmd_t *cmd,
  * whole "$@" occurrences; slices counts bounded vector slices and affixed
  * vector words. Actual incoming count is a separate CFG fact. */
 /* Indexed positional character counts are not ordinary named bindings. */
+/* Compare an independently certified length count in the guard's units. */
+uint8_t
+shell_dep_scalar_length_count_return(const shell_dep_scalar_length_test_t *test,
+                                     uint64_t count) SHELL_NONNULL(1);
 bool shell_dep_positional_length_test(const shell_dep_cmd_t *cmd,
                                       shell_dep_scalar_length_test_t *out,
                                       unsigned *index) SHELL_NONNULL(1, 2, 3);

@@ -2,6 +2,7 @@
 #include "shell_builtin_internal.h"
 #include "shell_depgraph_internal.h"
 #include "shell_flow_program_internal.h"
+#include "shell_reached_positional_internal.h"
 #include "shell_source_internal.h"
 #include <stdlib.h>
 
@@ -1811,18 +1812,28 @@ static SHELL_NONNULL(1, 2, 3) unsigned control_refine_positional_returns(
                                           &index) ||
         !shell_flow_positional_field_with_frames_limited(
             dep, flow, &schedule, frames, owner, index, bytes, sizeof bytes,
-            &written, &known, &remaining) ||
-        !known ||
-        !shell_dep_scalar_length_outcomes(&test, bytes, written, &outcomes)) {
+            &written, &known, &remaining)) {
       result |= CONTROL_GUARDS_UNRESOLVED;
       continue;
     }
-    uint8_t selected =
-        dep->entry_character_mode == SHELL_DEP_ENTRY_CHARACTERS_C_POSIX
-            ? outcomes.c_posix
-        : dep->entry_character_mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8
-            ? outcomes.utf8
-            : outcomes.c_posix | outcomes.utf8;
+    uint8_t selected = SHELL_STATUS_EITHER;
+    if (known &&
+        shell_dep_scalar_length_outcomes(&test, bytes, written, &outcomes)) {
+      selected = dep->entry_character_mode == SHELL_DEP_ENTRY_CHARACTERS_C_POSIX
+                     ? outcomes.c_posix
+                 : dep->entry_character_mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8
+                     ? outcomes.utf8
+                     : outcomes.c_posix | outcomes.utf8;
+    } else if (dep->entry_character_mode ==
+               SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) {
+      /* A shared byte count is a character count only in the attested C
+       * mode. Do not recover synthetic bytes or assume UTF-8 agreement. */
+      if (shell_reached_positional_field_extent_limited(
+              dep, flow, &schedule, frames, owner, index, &written, &known,
+              &remaining, NULL, NULL) &&
+          known)
+        selected = shell_dep_scalar_length_count_return(&test, written);
+    }
     if (selected != SHELL_STATUS_SUCCESS && selected != SHELL_STATUS_FAILURE) {
       result |= CONTROL_GUARDS_UNRESOLVED;
       continue;

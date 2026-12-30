@@ -32265,6 +32265,12 @@ static SHELL_NONNULL(1) uint8_t
   return yes != test->negated ? SHELL_STATUS_SUCCESS : SHELL_STATUS_FAILURE;
 }
 
+uint8_t
+shell_dep_scalar_length_count_return(const shell_dep_scalar_length_test_t *test,
+                                     uint64_t count) {
+  return dep_scalar_length_outcome(test, count);
+}
+
 uint8_t shell_dep_scalar_length_empty_return(
     const shell_dep_scalar_length_test_t *test) {
   shell_dep_scalar_length_test_t raw = *test;
