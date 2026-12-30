@@ -16124,6 +16124,24 @@ static void test_wait_source_is_same_shell_launch(void) {
         "render other & if a=$!; then render misc & b=$! && "
         "wait -n -p done -- \"$a\" \"$b\"; fi",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "render project & if a=$!; then render other & b=$! && "
+        "wait -- \"$a\" \"$b\"; fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "render project & if a=$!; then render other & b=$! && "
+        "wait -n -- \"$a\" \"$b\"; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "render project & a=$! && b=\"$a\" && wait -- \"$a\" \"$b\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "render project & a=$! && wait -- \"$a\" \"$b\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "render other & a=$! && wait -- \"$a\" \"$b\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "render other & a=$! && wait -- \"$b\" \"$a\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "render other & a=$! && wait -n -- \"$a\" \"$b\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   st_policy_t *both = command_policy("render project");
   add_command_pattern(both, "render other");
   rule.second.owner_policy = both;
@@ -16131,6 +16149,10 @@ static void test_wait_source_is_same_shell_launch(void) {
   check(gate,
         "render project & if a=$!; then render other & b=$! && "
         "wait -n -p done -- \"$a\" \"$b\"; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "render project & if a=$!; then render other & b=$! && "
+        "wait -- \"$a\" \"$b\"; fi",
         SG_EFFECT_NO_MATCH, 0, 0);
   rule.second.owner_policy = producer;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);

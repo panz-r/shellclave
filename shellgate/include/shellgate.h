@@ -4294,7 +4294,7 @@ typedef enum {
 
   /* Require every possible child of each selected wait request to have
    * an exact modeled parent-shell launch that matches the producer policy.
-   * Covers one source or a complete pair of named next-job candidates.
+   * Covers one source or a complete ordered or next-job pair.
    * Both clauses are COMMAND: the first selects the resolved wait head
    * alone, the second tests each candidate's full launch argv. This does
    * not establish child status, completion, or runtime PID uniqueness. */

@@ -31338,7 +31338,7 @@ typedef struct {
   shell_flow_owner_set_t enclosing_setup, candidate_launches, reached_launches;
   shell_flow_owner_set_t checked_roles, possible_writers, possible_readers;
   shell_flow_owner_set_t unjoined_launches, optimistically_unjoined_launches;
-  shell_flow_owner_set_t checked_wait_pairs;
+  shell_flow_owner_set_t checked_wait_pairs, next_wait_pairs;
   bool wait_pair_invocations_ready;
   uint16_t wait_pair_invocation[SHELL_DEP_MAX_NODES];
   uint8_t wait_pair_owner[2][SHELL_DEP_MAX_NODES];
@@ -33554,7 +33554,8 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
   cache->commands_ready = false;
   cache->lock_partition[0].ready = cache->lock_partition[1].ready = false;
   cache->wait_phases_ready = cache->outstanding_waits_ready = false;
-  cache->checked_wait_pairs = (shell_flow_owner_set_t){0};
+  cache->checked_wait_pairs = cache->next_wait_pairs =
+      (shell_flow_owner_set_t){0};
   cache->wait_pair_invocations_ready = false;
   cache->direct_wait_ready = false;
   cache->ordered = cache->reverse_indexed = false;
@@ -33599,9 +33600,9 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
     parent->wait_pair_owner[0][owner] = parent->wait_pair_owner[1][owner] = 0u;
     parent->wait_pair_latest[owner] = 0u;
     shell_dep_wait_result_request_t request;
-    if (shell_dep_wait_parent_result_request(&graph->nodes[owner].cmd,
-                                             &request) &&
-        request.named_count == 2u) {
+    bool next_job;
+    if (shell_dep_wait_parent_pair_request(&graph->nodes[owner].cmd, &request,
+                                           &next_job)) {
       uint32_t charge = 43u * parent->graph.point_count;
       if (charge > SG_EFFECT_MAX_VISITS - *visits)
         return SG_ERR_TRUNC;
@@ -33621,15 +33622,15 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
       ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
       uint16_t at = parent->wait_pair_invocation[owner];
       shell_flow_wait_result_candidates_t result;
-      if (at &&
-          shell_flow_wait_result_candidate_owners(
-              graph, &parent->graph, &parent->commands, &parent->schedule.value,
-              at, &result) &&
-          result.owners[0] != SHELL_FLOW_NO_OWNER &&
-          result.owners[1] != SHELL_FLOW_NO_OWNER) {
-        parent->wait_pair_owner[0][owner] = result.owners[0] + 1u;
-        parent->wait_pair_owner[1][owner] = result.owners[1] + 1u;
+      if (at && shell_flow_wait_pair_owners(
+                    graph, &parent->graph, &parent->commands,
+                    &parent->schedule.value, at, &result, &next_job)) {
+        for (unsigned j = 0; j < 2u; ++j)
+          if (result.owners[j] != SHELL_FLOW_NO_OWNER)
+            parent->wait_pair_owner[j][owner] = result.owners[j] + 1u;
         parent->wait_pair_latest[owner] = result.latest_mask;
+        if (next_job)
+          shell_flow_owner_insert(&parent->next_wait_pairs, owner);
       }
     }
   }
@@ -35151,19 +35152,26 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
                                          pair, NULL);
       if (error != SG_OK)
         return error;
-      if (pair[0] && pair[1]) {
+      if (pair[0] || pair[1]) {
         fact_truth_t left =
-            memoized_command_test(subjects, &graph->nodes[pair[0] - 1u],
-                                  step->rule.second.owner_policy, &error);
+            pair[0]
+                ? memoized_command_test(subjects, &graph->nodes[pair[0] - 1u],
+                                        step->rule.second.owner_policy, &error)
+                : FACT_UNKNOWN;
         if (error != SG_OK)
           return error;
         fact_truth_t right =
-            memoized_command_test(subjects, &graph->nodes[pair[1] - 1u],
-                                  step->rule.second.owner_policy, &error);
-        /* We do not know which eligible child Bash would select. An
-         * admitted one cannot lend its verdict to another candidate. */
-        met = left == right ? left : FACT_UNKNOWN;
-        launch = right == FACT_NO ? pair[1] - 1u : pair[0] - 1u;
+            pair[1]
+                ? memoized_command_test(subjects, &graph->nodes[pair[1] - 1u],
+                                        step->rule.second.owner_policy, &error)
+                : FACT_UNKNOWN;
+        /* Next-job selection may choose either candidate. An ordered
+         * wait, in contrast, requests both operands; a single excluded
+         * source makes the complete request violate its policy. */
+        met = shell_flow_owner_contains(&parent->next_wait_pairs, owner)
+                  ? (left == right ? left : FACT_UNKNOWN)
+                  : (left < right ? left : right);
+        launch = right == FACT_NO || !pair[0] ? pair[1] - 1u : pair[0] - 1u;
       }
     }
     if (error != SG_OK)
