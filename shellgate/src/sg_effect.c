@@ -4,6 +4,7 @@
 #include "shell_flow.h"
 #include "shell_netstring.h"
 #include "shell_processor.h"
+#include "shell_status_internal.h"
 #include "shell_word_internal.h"
 
 #include <stdlib.h>
@@ -28787,12 +28788,9 @@ static SHELL_NONNULL(1, 2, 4) bool same_read_recovery_reached(
     if (point->kind != SHELL_FLOW_INVOKE)
       continue;
     const shell_dep_cmd_t *cmd = &graph->nodes[point->owner].cmd;
-    shell_dep_scalar_string_test_t test;
-    shell_dep_scalar_comparison_t comparison;
     if (shell_dep_literal_builtin_preserves_scalar(cmd, name, length) ||
         (cmd->has_redirections &&
-         (shell_dep_scalar_string_test(cmd, &test) ||
-          shell_dep_scalar_string_comparison(cmd, &comparison)) &&
+         shell_dep_flow_passive_scalar_predicate(cmd) &&
          shell_dep_literal_setup_preserves_scalars(cmd)))
       shell_flow_owner_insert(&transparent, point->owner);
   }
@@ -28864,11 +28862,24 @@ static SHELL_NONNULL(1, 2, 4) bool same_read_recovery_reached(
         shell_flow_owner_contains(&transparent, point->owner)) {
       shell_dep_scalar_string_test_t test;
       const shell_dep_cmd_t *cmd = &graph->nodes[point->owner].cmd;
-      if (shell_dep_scalar_string_test(cmd, &test) &&
+      bool empty =
+          shell_dep_scalar_string_test(cmd, &test) &&
           test.name_length == length && !memcmp(test.name, name, length) &&
           test.empty_return == (point->kind == SHELL_FLOW_RETURN_SUCCESS
                                     ? SHELL_DEP_RETURN_SUCCESS
-                                    : SHELL_DEP_RETURN_FAILURE)) {
+                                    : SHELL_DEP_RETURN_FAILURE);
+      shell_dep_scalar_length_test_t length_test;
+      if (shell_dep_scalar_length_test(cmd, &length_test) &&
+          length_test.name_length == length &&
+          !memcmp(length_test.name, name, length)) {
+        uint8_t raw = shell_dep_scalar_length_empty_return(&length_test);
+        if (raw && length_test.negated)
+          raw = shell_status_invert(raw);
+        empty |= raw == (point->kind == SHELL_FLOW_RETURN_SUCCESS
+                             ? SHELL_STATUS_SUCCESS
+                             : SHELL_STATUS_FAILURE);
+      }
+      if (empty) {
         /* Raw builtin return ports precede list negation. A failed
          * redirection setup has no tested result and cannot enter here. */
         for (uint8_t e = 0; e < point->successor_count; ++e)

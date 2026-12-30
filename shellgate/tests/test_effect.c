@@ -12456,6 +12456,22 @@ test_recovery_origin_does_not_confuse_setup_and_assigned_failure(void) {
       gate,
       "read -r item || { test -z \"$item\" >\"$opaque\" || ingest \"$item\"; }",
       SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "read -r item || { [ \"${#item}\" -eq 0 ] || ingest \"$item\"; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "read -r item || { test ! \"${#item}\" -eq 0 && ingest \"$item\"; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "read -r item || { [ \"${#item}\" -ge 2 ] && ingest \"$item\"; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "read -r item || { [ \"${#other}\" -eq 0 ] || ingest \"$item\"; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "read -r item || { [ \"${#item}\" -eq 0 ] >log || ingest \"$item\"; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "read -r item || { [ \"${#item}\" -ne 0 ] >log && ingest \"$item\"; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "read -r item <list || ingest \"$item\"", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
   check(gate, "false | true", SG_EFFECT_NO_MATCH, 0, 0);
