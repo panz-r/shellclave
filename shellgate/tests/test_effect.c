@@ -15573,6 +15573,19 @@ static void test_literal_getopts_continuation_observes_selected_option(void) {
         "logtool discard \"$choice\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate,
+        "OPTIND=1 && set -- -ab \"$unknown\" && getopts ab choice && getopts "
+        "ab choice && logtool discard \"$choice\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "OPTIND=1 && set -- -a -b \"$unknown\" && getopts ab choice && getopts "
+        "ab choice && logtool discard \"$choice\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "OPTIND=1 && set -- -ab \"$unknown\" && getopts ab choice && set -- "
+        "-ac \"$unknown\" && getopts ab choice && logtool discard \"$choice\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
+  check(gate,
         "OPTIND=1 && if probe; then getopts ab left -ab; else getopts ab right "
         "'-ab'; fi && getopts ab choice -ab && logtool discard \"$choice\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);

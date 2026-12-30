@@ -6795,6 +6795,65 @@ static bool flow_getopts_actual_data_read(unsigned index, char *bytes,
   return known;
 }
 
+static bool
+flow_getopts_actual_batch_field(const shell_dep_getopts_literal_batch_t *view,
+                                bool mixed, flow_getopts_actual_data_t *actual,
+                                unsigned index, char *bytes, size_t capacity,
+                                size_t *written) {
+  if (mixed)
+    return flow_getopts_actual_data_read(index, bytes, capacity, written,
+                                         actual);
+  unsigned token = view->first + index;
+  uint64_t cost = (uint64_t)view->data->token_lens[token] + 1u;
+  if (cost > *actual->remaining) {
+    actual->limited = true;
+    return false;
+  }
+  *actual->remaining -= (uint32_t)cost;
+  return shell_word_write_static_argument(view->data->tokens[token],
+                                          view->data->token_lens[token], bytes,
+                                          capacity, written);
+}
+
+static bool flow_getopts_actual_cursor_compatible(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames,
+    const shell_dep_getopts_literal_batch_t *batches,
+    const shell_flow_owner_set_t *mixed, uint8_t previous, uint8_t next,
+    shell_dep_getopts_cursor_t cursor, uint32_t *remaining, bool *limited) {
+  bool left = shell_flow_owner_contains(mixed, previous),
+       right = shell_flow_owner_contains(mixed, next);
+  if (!left && !right)
+    return shell_dep_getopts_literal_cursor_compatible(
+        &batches[previous], &batches[next], cursor, remaining, limited);
+  if ((!left && !batches[previous].data) || (!right && !batches[next].data) ||
+      !cursor.offset)
+    return false;
+  unsigned compared = cursor.argument + (cursor.offset > 1u);
+  unsigned left_count = left ? frames[previous].count : batches[previous].count;
+  unsigned right_count = right ? frames[next].count : batches[next].count;
+  if (compared > left_count || compared > right_count)
+    return false;
+  flow_getopts_actual_data_t l = {dep,       flow,     schedule, frames,
+                                  remaining, previous, false},
+                             r = {dep,       flow, schedule, frames,
+                                  remaining, next, false};
+  for (unsigned j = 0; j < compared; ++j) {
+    char a[8192], b[8192];
+    size_t an, bn;
+    if (!flow_getopts_actual_batch_field(&batches[previous], left, &l, j, a,
+                                         sizeof a, &an) ||
+        !flow_getopts_actual_batch_field(&batches[next], right, &r, j, b,
+                                         sizeof b, &bn) ||
+        an != bn || memcmp(a, b, an)) {
+      *limited = l.limited || r.limited;
+      return false;
+    }
+  }
+  return true;
+}
+
 typedef struct {
   uint8_t owner, pending_return;
   shell_dep_getopts_cursor_t cursor;
@@ -6825,6 +6884,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) bool flow_getopts_progress_limited(
     return false;
   *remaining -= charge;
   shell_dep_getopts_literal_batch_t batches[SHELL_DEP_MAX_NODES] = {0};
+  shell_flow_owner_set_t mixed = {0};
   uint8_t forms[SHELL_DEP_MAX_NODES] = {0};
   bool limited = false;
   for (uint8_t owner = 0; owner < dep->node_count; ++owner) {
@@ -6843,8 +6903,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) bool flow_getopts_progress_limited(
                 positional[owner].owner != SHELL_FLOW_NO_OWNER
             ? &dep->nodes[positional[owner].owner].cmd
             : NULL;
-    if (form == SHELL_DEP_GETOPTS_POSITIONAL && !setter)
+    if (form == SHELL_DEP_GETOPTS_POSITIONAL && !setter) {
+      if (positional[owner].count != UINT8_MAX)
+        shell_flow_owner_insert(&mixed, owner);
       continue;
+    }
     (void)shell_dep_getopts_literal_batch(cmd, setter,
                                           positional[owner].skipped,
                                           &batches[owner], remaining, &limited);
@@ -6877,13 +6940,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) bool flow_getopts_progress_limited(
     case SHELL_FLOW_INVOKE:
       if (parser) {
         shell_dep_getopts_cursor_t cursor = {0u, 0u};
-        if (batches[owner].data) {
+        bool mixed_batch = shell_flow_owner_contains(&mixed, owner);
+        if (batches[owner].data || mixed_batch) {
           if (shell_flow_owner_contains(fresh, owner))
             cursor = initial;
           else if (state.owner != SHELL_FLOW_NO_OWNER &&
-                   shell_dep_getopts_literal_cursor_compatible(
-                       &batches[state.owner], &batches[owner], state.cursor,
-                       remaining, &limited))
+                   flow_getopts_actual_cursor_compatible(
+                       dep, flow, schedule, positional, batches, &mixed,
+                       state.owner, owner, state.cursor, remaining, &limited))
             cursor = state.cursor;
         }
         if (shell_flow_owner_contains(&seen, owner)) {
@@ -6895,6 +6959,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) bool flow_getopts_progress_limited(
         }
         state = unknown;
         if (cursor.offset) {
+          if (mixed_batch) {
+            flow_getopts_actual_data_t actual = {
+                dep, flow, schedule, positional, remaining, owner, false};
+            shell_dep_getopts_fresh_result_t result;
+            if (shell_dep_getopts_reached_result_at(
+                    cmd, positional[owner].count, flow_getopts_actual_data_read,
+                    &actual, cursor, &result))
+              state = (flow_getopts_progress_t){owner, result.raw_return,
+                                                result.next};
+            if (actual.limited)
+              return false;
+            break;
+          }
           const shell_dep_getopts_literal_batch_t *view = &batches[owner];
           for (unsigned t = view->first; t < view->data->token_count; ++t) {
             uint64_t cost = (uint64_t)view->data->token_lens[t] + 1u;
@@ -6962,9 +7039,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) bool flow_getopts_progress_limited(
       else if (incoming[to].owner != state.owner &&
                (incoming[to].owner == SHELL_FLOW_NO_OWNER ||
                 state.owner == SHELL_FLOW_NO_OWNER ||
-                !shell_dep_getopts_literal_cursor_compatible(
-                    &batches[incoming[to].owner], &batches[state.owner],
-                    state.cursor, remaining, &limited)))
+                !flow_getopts_actual_cursor_compatible(
+                    dep, flow, schedule, positional, batches, &mixed,
+                    incoming[to].owner, state.owner, state.cursor, remaining,
+                    &limited)))
         incoming[to] = unknown;
       if (limited)
         return false;
@@ -7447,9 +7525,23 @@ bool shell_flow_literal_scalar_catalog_build_limited(
                           SHELL_DEP_GETOPTS_POSITIONAL
                   ? &dep->nodes[positional[doc].owner].cmd
                   : NULL;
-          exact = shell_dep_getopts_literal_result_at(
-              &dep->nodes[doc].cmd, setter, positional[doc].skipped,
-              progress[doc], &option);
+          if (!setter && needs_positional &&
+              positional[doc].count != UINT8_MAX &&
+              shell_dep_getopts_form(&dep->nodes[doc].cmd) ==
+                  SHELL_DEP_GETOPTS_POSITIONAL) {
+            flow_getopts_actual_data_t actual = {
+                dep, flow, &cursor_schedule, positional, remaining, doc, false};
+            exact = shell_dep_getopts_reached_result_at(
+                &dep->nodes[doc].cmd, positional[doc].count,
+                flow_getopts_actual_data_read, &actual, progress[doc], &option);
+            if (actual.limited) {
+              free(keys);
+              return false;
+            }
+          } else
+            exact = shell_dep_getopts_literal_result_at(
+                &dep->nodes[doc].cmd, setter, positional[doc].skipped,
+                progress[doc], &option);
         }
         if (exact) {
           writes[doc] = option.target;
