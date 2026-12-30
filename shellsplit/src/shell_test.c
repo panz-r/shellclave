@@ -3365,6 +3365,54 @@ bool shell_test_counted_string_equality_words(const shell_test_value_t *words,
   return true;
 }
 
+bool shell_test_positional_string(const shell_test_value_t *words, size_t count,
+                                  bool bracket, unsigned *index,
+                                  unsigned *operand, unsigned *literal,
+                                  bool *equal_on_success) {
+  if (!count || count > 5u ||
+      (bracket && !test_source_equals(&words[count - 1u], "]")))
+    return false;
+  size_t end = count - bracket;
+  unsigned first = end > 1u && test_source_equals(&words[0], "!") ? 1u : 0u;
+  size_t arity = end - first;
+  if (arity == 1u || arity == 2u) {
+    unsigned at = first;
+    bool empty = false;
+    if (arity == 2u) {
+      empty = test_source_equals(&words[first], "-z");
+      if (!empty && !test_source_equals(&words[first], "-n"))
+        return false;
+      ++at;
+    }
+    if (!words[at].source || !shell_word_quoted_positional_reference(
+                                 words[at].source, words[at].length, index))
+      return false;
+    *operand = at;
+    *literal = UINT_MAX;
+    *equal_on_success = empty != !!first;
+    return true;
+  }
+  unsigned operands[2];
+  if (!shell_test_counted_string_equality_words(words, count, bracket, operands,
+                                                equal_on_success))
+    return false;
+  for (unsigned side = 0; side < 2u; ++side) {
+    const shell_test_value_t *word = &words[operands[side]];
+    const shell_test_value_t *other = &words[operands[side ^ 1u]];
+    size_t width;
+    if (word->source && other->source &&
+        shell_word_quoted_positional_reference(word->source, word->length,
+                                               index) &&
+        shell_word_visit_static_argument(other->source, other->length, NULL,
+                                         NULL, &width)) {
+      *operand = operands[side];
+      *literal = operands[side ^ 1u];
+      return true;
+    }
+  }
+  return false;
+}
+
 bool shell_test_scalar_string_recipe(const shell_test_value_t *words,
                                      size_t count, bool bracket,
                                      shell_test_scalar_string_recipe_t *out) {
@@ -3740,6 +3788,14 @@ unsigned shell_test_literal_return(const shell_test_program_t *program,
         program->words, program->word_count, program->bracket);
     return contradiction ? contradiction : SHELL_TEST_FALSE | SHELL_TEST_TRUE;
   }
+  unsigned positional, literal;
+  bool equal_on_success;
+  if (program->word_count && !program->admission_error &&
+      shell_test_positional_string(program->words, program->word_count,
+                                   program->bracket, &positional, &operand,
+                                   &literal, &equal_on_success) &&
+      !program->words[operand].known)
+    return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
   shell_dep_scalar_comparison_t comparison;
   unsigned operands[2];
   if (program->word_count && !program->admission_error &&

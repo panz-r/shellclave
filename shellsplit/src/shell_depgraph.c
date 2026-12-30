@@ -32258,6 +32258,21 @@ bool shell_dep_positional_presence_test(const shell_dep_cmd_t *cmd,
 
 bool shell_dep_positional_string_test(const shell_dep_cmd_t *cmd,
                                       shell_dep_positional_string_test_t *out) {
+  if (cmd->kind == SHELL_COMMAND_SIMPLE) {
+    shell_test_value_t words[5];
+    unsigned count, index, operand, literal;
+    bool bracket, equal;
+    if (!dep_retained_scalar_test_words(cmd, words, &count, &bracket) ||
+        !shell_test_positional_string(words, count, bracket, &index, &operand,
+                                      &literal, &equal))
+      return false;
+    *out = (shell_dep_positional_string_test_t){
+        .index = index,
+        .literal = literal == UINT_MAX ? "" : words[literal].source,
+        .literal_length = literal == UINT_MAX ? 0u : words[literal].length,
+        .equal_on_success = equal};
+    return true;
+  }
   if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
       cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN)
     return false;
