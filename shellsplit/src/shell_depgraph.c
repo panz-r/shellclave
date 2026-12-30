@@ -17032,6 +17032,47 @@ bool shell_dep_literal_positional_shift(const shell_dep_cmd_t *cmd,
   return true;
 }
 
+bool shell_dep_positional_set_shape(const shell_dep_cmd_t *cmd, unsigned *fixed,
+                                    unsigned *vectors) {
+  unsigned head = cmd->effective_command_token;
+  if (!cmd->effective_command_known || cmd->kind != SHELL_COMMAND_SIMPLE ||
+      !dep_builtin_return_wrapper(cmd->effective_command_wrapper) ||
+      cmd->backgrounded || cmd->status_pipeline || cmd->has_redirections ||
+      (cmd->group_kinds & SHELL_GROUP_SUBSHELL) ||
+      head + 1u >= cmd->token_count ||
+      !dep_token_static_equals(
+          &(dep_token_t){cmd->tokens[head], cmd->token_lens[head]}, "set") ||
+      !dep_token_static_equals(
+          &(dep_token_t){cmd->tokens[head + 1u], cmd->token_lens[head + 1u]},
+          "--"))
+    return false;
+  unsigned first = head + 2u;
+  unsigned lists = 0u;
+  for (unsigned j = first; j < cmd->token_count; ++j) {
+    const char *word = cmd->tokens[j];
+    size_t width = cmd->token_lens[j], decoded;
+    if (shell_expand_positional_word(word, width) ==
+        SHELL_POSITIONAL_WORD_VECTOR) {
+      ++lists;
+      continue;
+    }
+    unsigned index;
+    shell_word_positional_slice_t slice;
+    if (!shell_word_visit_static_argument(word, width, NULL, NULL, &decoded) &&
+        !shell_word_passive_quoted_scalar_argument(word, width) &&
+        !shell_word_quoted_positional_reference(word, width, &index) &&
+        !shell_word_special_reference(word, width, "#", true) &&
+        shell_expand_positional_word(word, width) !=
+            SHELL_POSITIONAL_WORD_JOINED &&
+        !(shell_word_quoted_positional_slice(word, width, &slice) &&
+          slice.joined))
+      return false;
+  }
+  *fixed = cmd->token_count - first - lists;
+  *vectors = lists;
+  return true;
+}
+
 bool shell_dep_literal_positional_set(const shell_dep_cmd_t *cmd,
                                       unsigned *first) {
   unsigned head = cmd->effective_command_token;

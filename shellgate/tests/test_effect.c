@@ -15091,6 +15091,14 @@ static void test_reaching_positional_vector_command_policy(void) {
   rule.first.path = "/project/2";
   rule.first.path_length = sizeof("/project/2") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "set -- \"$unknown\" '' && logtool discard \"$#\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "set -- \"$unknown\" a b && shift && logtool discard \"$#\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "set -- $unknown '' && logtool discard \"$#\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "set -- '' audit; logtool discard \"$#\"", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
   check(gate, "set -- x y; shift && logtool discard \"${#}\"",
@@ -15105,6 +15113,14 @@ static void test_reaching_positional_vector_command_policy(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate,
         "if probe; then set -- a b; else set -- c; fi; logtool discard \"$#\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path = "/project/4";
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "set -- a b; set -- pre \"$@\" post && logtool discard \"$#\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "set -- a b; set -- \"$@\" \"$@\" && logtool discard \"$#\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "set -- a b; set -- $@ $@ && logtool discard \"$#\"",
         SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.path = "/project/0";
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
@@ -15219,6 +15235,11 @@ static void test_reaching_positional_vector_command_policy(void) {
         SG_VERDICT_DENY, rule.id);
   rule.first.path = "/project/audit";
   rule.first.path_length = sizeof("/project/audit") - 1u;
+  rule.first.path = "/project/audit";
+  rule.first.path_length = sizeof("/project/audit") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "set -- discard audit; set -- \"$@\" && logtool \"$@\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.first.kind = SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL;
   rule.first.path = NULL;
   rule.first.path_length = 0u;

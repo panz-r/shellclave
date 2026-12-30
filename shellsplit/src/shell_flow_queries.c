@@ -2508,6 +2508,9 @@ bool shell_flow_positional_frames_limited(
     return true;
   bool limited = false;
   shell_flow_owner_set_t setters = {0}, seen = {0};
+  uint8_t setter_counts[SHELL_DEP_MAX_NODES];
+  uint8_t setter_vectors[SHELL_DEP_MAX_NODES] = {0};
+  memset(setter_counts, UINT8_MAX, sizeof setter_counts);
   for (uint8_t owner = 0; owner < dep->node_count; ++owner) {
     if (dep->nodes[owner].type != SHELL_NODE_CMD)
       continue;
@@ -2523,9 +2526,14 @@ bool shell_flow_positional_frames_limited(
         return false;
       *remaining -= (uint32_t)cost;
     }
-    unsigned first;
-    if (shell_dep_literal_positional_set(cmd, &first))
+    unsigned first, count, vectors;
+    if (shell_dep_literal_positional_set(cmd, &first)) {
       shell_flow_owner_insert(&setters, owner);
+      setter_counts[owner] = (uint8_t)(cmd->token_count - first);
+    } else if (shell_dep_positional_set_shape(cmd, &count, &vectors)) {
+      setter_counts[owner] = (uint8_t)count;
+      setter_vectors[owner] = (uint8_t)vectors;
+    }
   }
   shell_flow_point_set_t reached = {0};
   shell_flow_positional_frame_t incoming[SHELL_FLOW_MAX_POINTS];
@@ -2554,14 +2562,34 @@ bool shell_flow_positional_frames_limited(
     bool shifting = cmd && shell_dep_literal_positional_shift(cmd, &shift);
     switch (point->kind) {
     case SHELL_FLOW_INVOKE:
-      if (!flow_positional_invocation_preserves(cmd, shifting))
+      /* A protected vector in a certified set -- borrows the incoming
+       * count/frame before the successful replacement. No other mutator
+       * or failed request may carry that observation through. */
+      if (!(cmd && setter_vectors[owner]) &&
+          !flow_positional_invocation_preserves(cmd, shifting))
+        frame = unknown;
+      break;
+    case SHELL_FLOW_RETURN_FAILURE:
+      if (cmd && setter_vectors[owner])
         frame = unknown;
       break;
     case SHELL_FLOW_RETURN_SUCCESS:
-      if (cmd && shell_flow_owner_contains(&setters, owner)) {
-        unsigned first = cmd->effective_command_token + 2u;
-        frame = (shell_flow_positional_frame_t){
-            owner, 0u, (uint8_t)(cmd->token_count - first)};
+      if (cmd && setter_counts[owner] != UINT8_MAX) {
+        unsigned vectors = setter_vectors[owner], fixed = setter_counts[owner];
+        if (!vectors) {
+          frame = (shell_flow_positional_frame_t){
+              shell_flow_owner_contains(&setters, owner) ? owner
+                                                         : SHELL_FLOW_NO_OWNER,
+              0u, (uint8_t)fixed};
+        } else if (vectors == 1u && !fixed) {
+          /* Exactly set -- "$@" is the identity on the actual frame. */
+        } else if (frame.count == UINT8_MAX ||
+                   fixed + vectors * frame.count > SHELL_DEP_MAX_TOKENS)
+          frame = unknown;
+        else
+          frame = (shell_flow_positional_frame_t){
+              SHELL_FLOW_NO_OWNER, 0u,
+              (uint8_t)(fixed + vectors * frame.count)};
       } else if (shifting && frame.count != UINT8_MAX) {
         if (shift > frame.count)
           frame = unknown;
