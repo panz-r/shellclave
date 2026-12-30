@@ -8297,6 +8297,9 @@ static void direct_status_case_producer(void) {
     const char *producer;
   } cases[] = {
       {"lookup; case $? in 1) create;; esac", "lookup"},
+      {"lookup key; case $? in '1') create key;; esac", "lookup"},
+      {"lookup; case \"$?\" in \"17\") create;; esac", "lookup"},
+      {"lookup; case $? in $'\\061') create;; esac", "lookup"},
       {"true; case $? in 0) create;; esac", "true"},
       {"lookup >trace; case $? in 1) create;; esac", NULL},
       {"! lookup; case $? in 1) create;; esac", NULL},

@@ -26679,34 +26679,49 @@ static SHELL_NONNULL(1) bool dep_case_incoming_status(const char *text,
          shell_word_special_reference(text, length, "?", true);
 }
 
-/* Retain the match constant from the tokenizer's existing arm span.
- * Leading zeroes, alternatives, quoted spellings, and other patterns are
- * left to the general case matcher. Bash renders $? as canonical decimal. */
+typedef struct {
+  unsigned value, digits;
+} dep_case_status_decimal_t;
+
+static SHELL_NONNULL(2) bool dep_case_status_byte(unsigned char byte,
+                                                  void *context) {
+  dep_case_status_decimal_t *decimal = context;
+  if (!shell_ascii_digit(byte) || (decimal->digits && !decimal->value))
+    return false;
+  ++decimal->digits;
+  decimal->value = decimal->value * 10u + (unsigned)(byte - '0');
+  return decimal->value <= UINT8_MAX;
+}
+
+/* Case compares the actual bytes of its pattern. Quote removal and inert
+ * escapes can spell the same canonical decimal value. Active patterns,
+ * alternatives and leading zeroes do not name one Bash status byte. */
+static SHELL_NONNULL(1, 2) uint16_t
+    dep_case_status_literal_arm(const char *source,
+                                const shell_case_clause_t *arm) {
+  size_t first = arm->patterns_start, end = arm->body_start;
+  if (end <= first || source[--end] != ')')
+    return 0;
+  while (end > first && shell_ascii_in(" 	", (unsigned char)source[end - 1u]))
+    --end;
+  dep_case_status_decimal_t decimal = {0};
+  return end > first &&
+                 shell_source_visit_static_argument(source + first, end - first,
+                                                    dep_case_status_byte,
+                                                    &decimal) &&
+                 decimal.digits
+             ? (uint16_t)(decimal.value + 1u)
+             : 0u;
+}
+
 static SHELL_NONNULL(1, 2, 3) uint16_t
     dep_single_case_status_literal(const char *source,
                                    const shell_parse_result_t *parsed,
                                    const shell_group_t *group) {
-  if (group->case_clause_count != 1)
-    return 0;
-  const shell_case_clause_t *arm =
-      &parsed->case_clauses[group->case_first_clause];
-  size_t pattern = arm->patterns_start, end = arm->body_start;
-  if (pattern >= end || source[pattern] < '0' || source[pattern] > '9')
-    return 0;
-  unsigned status = (unsigned)(source[pattern] - '0');
-  if (status) {
-    for (++pattern;
-         pattern < end && source[pattern] >= '0' && source[pattern] <= '9';
-         ++pattern) {
-      status = status * 10u + (unsigned)(source[pattern] - '0');
-      if (status > UINT8_MAX)
-        return 0;
-    }
-  } else
-    ++pattern;
-  pattern = shell_source_skip_inline_continuations(source, end, pattern);
-  return pattern + 1u == end && source[pattern] == ')' ? (uint16_t)(status + 1u)
-                                                       : 0;
+  return group->case_clause_count == 1u
+             ? dep_case_status_literal_arm(
+                   source, &parsed->case_clauses[group->case_first_clause])
+             : 0u;
 }
 
 static SHELL_NONNULL(1) bool dep_case_status_scalar(const dep_token_t *word) {

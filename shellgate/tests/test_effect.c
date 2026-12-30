@@ -14828,6 +14828,8 @@ static void test_absent_status_is_not_generic_failure(void) {
       .action = SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS,
   };
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "lookup key; case $? in '1') create key;; esac",
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "lookup key; case $? in 1) create key;; esac", SG_EFFECT_NO_MATCH,
         0, 0);
   check(gate, "lookup key; case $? in 1) create key;; esac <input >report",
