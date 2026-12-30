@@ -4178,7 +4178,7 @@ static void exit_visit_count_range_handles_branching_and_cycles(void) {
 static void parent_launch_cohorts_match_pair_connectivity(void) {
   enum { N = 14 };
   uint32_t rng = 0xc36d0a7eu;
-  for (unsigned trial = 0u; trial < 400u; ++trial) {
+  for (unsigned trial = 0u; trial < 800u; ++trial) {
     shell_flow_graph_t graph = {.point_count = N};
     bool path[N][N] = {{false}}, pair[N][N] = {{false}};
     for (uint16_t at = 0u; at + 1u < N; ++at) {
@@ -4188,7 +4188,10 @@ static void parent_launch_cohorts_match_pair_connectivity(void) {
           (next_random(&rng) & 1u) ? SHELL_FLOW_ASYNC_LAUNCH : SHELL_FLOW_ROUTE;
       point->successor_count = (uint8_t)(next_random(&rng) % 3u);
       for (uint8_t e = 0u; e < point->successor_count; ++e) {
-        uint16_t to = (uint16_t)(at + 1u + next_random(&rng) % (N - at - 1u));
+        uint16_t to =
+            (uint16_t)(trial < 400u
+                           ? at + 1u + next_random(&rng) % (N - at - 1u)
+                           : next_random(&rng) % N);
         point->successor[e] = to;
         path[at][to] = true;
       }

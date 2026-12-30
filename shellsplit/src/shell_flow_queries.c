@@ -3730,12 +3730,79 @@ static SHELL_NONNULL(1, 2, 3) void flow_launch_cohort_join(uint8_t *parent,
   --*components;
 }
 
+/* On a cyclic topology an arrival at an already seen live point only
+ * connects its representative to the one already propagated. No outgoing
+ * edge needs to be revisited: both representatives now name one component. */
+static SHELL_NONNULL(1, 2, 3, 5) unsigned flow_cyclic_launch_cohorts(
+    const shell_flow_graph_t *flow, const shell_flow_schedule_t *schedule,
+    const shell_flow_owner_set_t *selected, const shell_flow_point_set_t *cuts,
+    uint8_t cohort[SHELL_DEP_MAX_NODES]) {
+  uint16_t root[SHELL_DEP_MAX_NODES], todo[SHELL_FLOW_MAX_POINTS];
+  uint8_t incoming[SHELL_FLOW_MAX_POINTS];
+  memset(incoming, SHELL_FLOW_NO_OWNER, flow->point_count);
+  uint8_t rank[SHELL_DEP_MAX_NODES] = {0};
+  uint16_t count = 0u;
+  shell_flow_point_set_t reached = {0}, live;
+  shell_flow_owner_set_t seen = {0};
+  for (uint16_t at = 0u; at < flow->point_count; ++at) {
+    if (schedule->components.component[at] == SHELL_FLOW_NO_POINT)
+      continue;
+    shell_flow_point_insert(&reached, at);
+    const shell_flow_point_t *point = &flow->points[at];
+    if (point->kind != SHELL_FLOW_ASYNC_LAUNCH ||
+        !shell_flow_owner_contains(selected, point->owner))
+      continue;
+    if (shell_flow_owner_contains(&seen, point->owner))
+      return 0u;
+    shell_flow_owner_insert(&seen, point->owner);
+    incoming[at] = cohort[point->owner] = point->owner;
+    root[count] = todo[count] = at;
+    ++count;
+  }
+  if (!count || memcmp(&seen, selected, sizeof seen))
+    return 0u;
+  shell_flow_reverse_t reverse;
+  shell_flow_reverse_build_within(flow, &reached, &reverse);
+  if (cuts) {
+    const shell_flow_edge_cuts_t edges = {.edge = {*cuts, *cuts}};
+    shell_flow_reverse_edge_cut_index(flow, &reverse, root, count, &edges,
+                                      &live);
+  } else {
+    shell_flow_reverse_index(flow, &reverse, root, count, &live);
+  }
+  uint16_t end = count;
+  unsigned components = count;
+  for (uint16_t i = 0; i < end; ++i) {
+    uint16_t at = todo[i];
+    if (cuts && shell_flow_point_contains(cuts, at))
+      continue;
+    shell_flow_adjacency_t next = shell_flow_outgoing(flow, at);
+    for (uint16_t j = 0u; j < next.count; ++j) {
+      uint16_t to = next.points[j];
+      if (!shell_flow_point_contains(&live, to))
+        continue;
+      if (incoming[to] == SHELL_FLOW_NO_OWNER) {
+        incoming[to] = incoming[at];
+        todo[end++] = to;
+      } else {
+        flow_launch_cohort_join(cohort, rank, &components, incoming[to],
+                                incoming[at]);
+      }
+    }
+  }
+  for (uint16_t i = 0; i < count; ++i) {
+    uint8_t owner = flow->points[root[i]].owner;
+    cohort[owner] = flow_launch_cohort_root(cohort, owner);
+  }
+  return components;
+}
+
 unsigned shell_flow_parent_launch_cohorts(
     const shell_flow_graph_t *flow, const shell_flow_schedule_t *schedule,
     const shell_flow_owner_set_t *selected, const shell_flow_point_set_t *cuts,
     uint8_t cohort[SHELL_DEP_MAX_NODES]) {
   if (!schedule->acyclic)
-    return 0u;
+    return flow_cyclic_launch_cohorts(flow, schedule, selected, cuts, cohort);
   shell_flow_point_set_t live = {0};
   uint8_t incoming[SHELL_FLOW_MAX_POINTS];
   memset(incoming, SHELL_FLOW_NO_OWNER, flow->point_count);

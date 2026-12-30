@@ -33819,7 +33819,7 @@ enum { EFFECT_LOCK_EDGES = 7u * SHELL_DEP_MAX_NODES };
 _Static_assert(EFFECT_LOCK_EDGES < UINT16_MAX, "lock edge index width");
 
 typedef struct {
-  uint16_t next, epoch;
+  uint16_t next;
   uint8_t from, to, owner, cohort;
 } effect_lock_edge_t;
 
@@ -33830,9 +33830,8 @@ typedef struct {
 
 static SHELL_NONNULL(1) void lock_order_edge(effect_lock_graph_t *order,
                                              uint8_t from, uint8_t to,
-                                             uint8_t owner, uint16_t epoch) {
-  order->edges[order->used++] =
-      (effect_lock_edge_t){0, epoch, from, to, owner, 0};
+                                             uint8_t owner) {
+  order->edges[order->used++] = (effect_lock_edge_t){0, from, to, owner, 0};
 }
 
 static SHELL_NONNULL(1, 2) int lock_epoch_compare(const void *first,
@@ -33840,8 +33839,6 @@ static SHELL_NONNULL(1, 2) int lock_epoch_compare(const void *first,
   const effect_lock_edge_t *a = first, *b = second;
   if (a->cohort != b->cohort)
     return (int)a->cohort - (int)b->cohort;
-  if (a->epoch != b->epoch)
-    return (int)a->epoch - (int)b->epoch;
   return (int)a->owner - (int)b->owner;
 }
 
@@ -33943,7 +33940,6 @@ static SHELL_NONNULL(1) uint8_t
     if (split) {
       end = begin + 1u;
       while (end < order->used &&
-             order->edges[end].epoch == order->edges[begin].epoch &&
              order->edges[end].cohort == order->edges[begin].cohort)
         ++end;
     }
@@ -33962,8 +33958,7 @@ static SHELL_NONNULL(1) uint8_t
  * an expansion or missing field prevents proof of the complete sequence. */
 static SHELL_NONNULL(1, 3, 5, 6) bool read_lock_order(
     const unsigned char *argv, size_t length, const sg_effect_rule_t *rule,
-    uint8_t owner, route_keys_t *keys, effect_lock_graph_t *order,
-    uint16_t epoch) {
+    uint8_t owner, route_keys_t *keys, effect_lock_graph_t *order) {
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, argv, length);
   shell_netstring_view_t field;
@@ -33985,85 +33980,33 @@ static SHELL_NONNULL(1, 3, 5, 6) bool read_lock_order(
     sequence[collected++] = (uint8_t)(key - 1u);
   }
   for (unsigned i = 1; i < collected; ++i)
-    lock_order_edge(order, sequence[i - 1u], sequence[i], owner, epoch);
+    lock_order_edge(order, sequence[i - 1u], sequence[i], owner);
   return true;
 }
 
-/* Small known launch cohorts can be partitioned by pair reachability.
- * Each connected component may mix routes conservatively, but no two
- * launches across components can share any parent walk. Unknown search
- * outcomes are treated exactly like possible co-occurrence. */
-static SHELL_NONNULL(1, 2, 5) bool lock_order_partition_cohorts(
+/* Partition only the selected reached launches, with an optional cut
+ * at every certified successful wait-all. No pair table or separate epoch
+ * interpretation is needed for either acyclic or cyclic parent flow. */
+static SHELL_NONNULL(1, 2, 4) bool lock_order_partition_cohorts(
     const background_parent_cache_t *parent, effect_lock_graph_t *order,
-    bool has_epochs, const shell_flow_point_set_t *cuts, uint32_t *visits) {
-  if (parent->schedule.value.acyclic) {
-    uint32_t work = 5u * parent->graph.point_count;
-    if (work > SG_EFFECT_MAX_VISITS - *visits)
-      return false;
-    *visits += work;
-    shell_flow_owner_set_t selected = {0};
-    for (uint16_t j = 0; j < order->used; ++j)
-      shell_flow_owner_insert(&selected, order->edges[j].owner);
-    uint8_t cohorts[SHELL_DEP_MAX_NODES];
-#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
-    shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_LOCK_COHORT_PAIR);
-#endif
-    if (shell_flow_parent_launch_cohorts(&parent->graph,
-                                         &parent->schedule.value, &selected,
-                                         cuts, cohorts) < 2u)
-      return false;
-    for (uint16_t j = 0; j < order->used; ++j) {
-      effect_lock_edge_t *edge = &order->edges[j];
-      edge->cohort = cohorts[edge->owner];
-      if (!has_epochs)
-        edge->epoch = 0u;
-    }
-    return true;
-  }
-  enum { LIMIT = 6 };
-  uint8_t owners[SHELL_DEP_MAX_NODES] = {0}, group[LIMIT], launch[LIMIT];
-  unsigned count = 0u;
-  for (uint16_t j = 0; j < order->used; ++j) {
-    uint8_t owner = order->edges[j].owner;
-    if (owners[owner])
-      continue;
-    if (count == LIMIT)
-      return false;
-    launch[count] = owner;
-    group[count] = (uint8_t)count;
-    owners[owner] = (uint8_t)(++count);
-  }
-  for (unsigned left = 0; left < count; ++left)
-    for (unsigned right = left + 1u; right < count; ++right) {
-      if (group[left] == group[right])
-        continue;
-      shell_flow_owner_set_t one = {0}, two = {0};
-      shell_flow_owner_insert(&one, launch[left]);
-      shell_flow_owner_insert(&two, launch[right]);
-      uint8_t witness[2];
-#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
-      shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_LOCK_COHORT_PAIR);
-#endif
-      if (background_walk_pair(parent, &one, &two, NULL, visits, witness,
-                               SG_EFFECT_MAX_VISITS) !=
-          SHELL_FLOW_PAIR_ABSENT) {
-        uint8_t from = group[right], to = group[left];
-        for (unsigned j = 0; j < count; ++j)
-          if (group[j] == from)
-            group[j] = to;
-      }
-    }
-  bool split = false;
-  for (unsigned j = 1u; j < count; ++j)
-    split |= group[j] != group[0];
-  if (!split)
+    const shell_flow_point_set_t *cuts, uint32_t *visits) {
+  uint32_t work =
+      (parent->schedule.value.acyclic ? 5u : 10u) * parent->graph.point_count;
+  if (work > SG_EFFECT_MAX_VISITS - *visits)
     return false;
-  for (uint16_t j = 0; j < order->used; ++j) {
-    effect_lock_edge_t *edge = &order->edges[j];
-    edge->cohort = group[owners[edge->owner] - 1u];
-    if (!has_epochs)
-      edge->epoch = 0u;
-  }
+  *visits += work;
+  shell_flow_owner_set_t selected = {0};
+  for (uint16_t j = 0; j < order->used; ++j)
+    shell_flow_owner_insert(&selected, order->edges[j].owner);
+  uint8_t cohorts[SHELL_DEP_MAX_NODES];
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_LOCK_COHORT_PAIR);
+#endif
+  if (shell_flow_parent_launch_cohorts(&parent->graph, &parent->schedule.value,
+                                       &selected, cuts, cohorts) < 2u)
+    return false;
+  for (uint16_t j = 0; j < order->used; ++j)
+    order->edges[j].cohort = cohorts[order->edges[j].owner];
   return true;
 }
 
@@ -34118,7 +34061,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     if (error != SG_OK)
       return error;
     if (form != FACT_YES || !read_lock_order(argv, cursor.used, &step->rule,
-                                             owner, &keys, &order, 0u)) {
+                                             owner, &keys, &order)) {
       if (unknown == SHELL_FLOW_NO_OWNER)
         unknown = owner;
     }
@@ -34148,23 +34091,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
 #endif
       shell_flow_wait_termination_index_build(graph, &parent->graph,
                                               &parent->commands, &waits);
-      if (parent->schedule.value.acyclic) {
-        cuts = &waits.all_success;
-      } else {
-        uint16_t origins[SHELL_FLOW_MAX_POINTS];
-        shell_flow_barrier_origin_index(&parent->graph, &parent->schedule.value,
-                                        SHELL_FLOW_ENTRY_ID, &waits.all_success,
-                                        origins);
-        split = true;
-        for (uint16_t j = 0u; j < order.used; ++j) {
-          effect_lock_edge_t *edge = &order.edges[j];
-          edge->epoch = origins[parent->launch_point[edge->owner]];
-          split &= edge->epoch != SHELL_FLOW_MIXED_ORIGIN;
-        }
-      }
+      cuts = &waits.all_success;
     }
     if (modeled && unknown == SHELL_FLOW_NO_OWNER && order.used > 1u &&
-        lock_order_partition_cohorts(parent, &order, split, cuts, visits))
+        lock_order_partition_cohorts(parent, &order, cuts, visits))
       split = true;
     if (split) {
       charge += order.used * (64u - (unsigned)shell_clz64(order.used));
