@@ -7053,6 +7053,11 @@ static SHELL_NONNULL(1, 2) void flow_catalog_add_printf_contributors(
 }
 
 typedef struct {
+  uint8_t token[SHELL_DEP_MAX_TOKENS], offset[SHELL_DEP_MAX_TOKENS], count;
+  bool ready, valid;
+} flow_getopts_data_plan_t;
+
+typedef struct {
   const shell_dep_graph_t *dep;
   const shell_flow_graph_t *flow;
   const shell_flow_schedule_t *schedule;
@@ -7062,6 +7067,7 @@ typedef struct {
   bool limited;
   shell_reached_positional_named_lookup_fn lookup;
   void *lookup_context;
+  flow_getopts_data_plan_t plan;
 } flow_getopts_actual_data_t;
 
 typedef enum {
@@ -7145,46 +7151,70 @@ static bool flow_getopts_position_read(flow_getopts_actual_data_t *actual,
   return known;
 }
 
-static bool flow_getopts_selected_word(flow_getopts_actual_data_t *actual,
-                                       unsigned index, unsigned *selected,
-                                       unsigned *offset,
-                                       flow_getopts_data_word_t *out) {
+/* One bounded logical-coordinate map per actually queried parser batch.
+ * Traversed-prefix checks and later OPTARG reads reuse the same plan.
+ * Neither per-source graph storage nor a value table is allocated. */
+static bool flow_getopts_actual_plan(flow_getopts_actual_data_t *actual) {
+  flow_getopts_data_plan_t *plan = &actual->plan;
+  if (plan->ready)
+    return plan->valid;
+  plan->ready = true;
   const shell_dep_cmd_t *cmd = &actual->dep->nodes[actual->owner].cmd;
-  shell_flow_positional_frame_t frame = actual->frames[actual->owner];
+  unsigned count = actual->frames[actual->owner].count;
   if (shell_dep_getopts_form(cmd) == SHELL_DEP_GETOPTS_EXPLICIT) {
-    unsigned expanded = flow_getopts_explicit_count(cmd, frame);
-    if (expanded == UINT8_MAX)
+    unsigned first, fixed, vectors;
+    if (!shell_dep_getopts_explicit_vector_data(cmd, &first, &fixed, &vectors))
       return false;
-    if (expanded) {
-      unsigned first, fixed, vectors;
-      if (!shell_dep_getopts_explicit_vector_data(cmd, &first, &fixed,
-                                                  &vectors))
+    for (unsigned token = first; token < cmd->token_count; ++token) {
+      uint64_t cost = (uint64_t)cmd->token_lens[token] + 1u;
+      if (cost > *actual->remaining) {
+        actual->limited = true;
         return false;
-      for (unsigned token = first; token < cmd->token_count; ++token) {
-        uint64_t cost = (uint64_t)cmd->token_lens[token] + 1u;
-        if (cost > *actual->remaining) {
-          actual->limited = true;
-          return false;
-        }
-        *actual->remaining -= (uint32_t)cost;
-        flow_getopts_data_word_t word;
-        if (!flow_getopts_data_word(cmd, token, frame.count, &word))
-          return false;
-        if (index >= word.fields) {
-          index -= word.fields;
-          continue;
-        }
-        *selected = token;
-        *offset = index;
-        *out = word;
-        return true;
       }
-      return false;
+      *actual->remaining -= (uint32_t)cost;
+      flow_getopts_data_word_t word;
+      if (!flow_getopts_data_word(cmd, token, count, &word) ||
+          word.fields > (unsigned)SHELL_DEP_MAX_TOKENS - plan->count)
+        return false;
+      for (unsigned j = 0; j < word.fields; ++j) {
+        plan->token[plan->count] = (uint8_t)token;
+        plan->offset[plan->count++] = (uint8_t)j;
+      }
     }
   }
-  *selected = SHELL_FLOW_NO_OWNER;
-  *offset = index;
+  if (!plan->count) {
+    /* Either an implicit parser or an entirely empty explicit vector. */
+    if (count == UINT8_MAX)
+      return false;
+    for (unsigned j = 0; j < count; ++j) {
+      plan->token[j] = SHELL_FLOW_NO_OWNER;
+      plan->offset[j] = (uint8_t)j;
+    }
+    plan->count = (uint8_t)count;
+  }
+  plan->valid = true;
   return true;
+}
+
+static bool flow_getopts_selected_word(flow_getopts_actual_data_t *actual,
+                                       unsigned selected, unsigned *token,
+                                       unsigned *index,
+                                       flow_getopts_data_word_t *word) {
+  if (!flow_getopts_actual_plan(actual) || selected >= actual->plan.count)
+    return false;
+  *token = actual->plan.token[selected];
+  *index = actual->plan.offset[selected];
+  if (*token == SHELL_FLOW_NO_OWNER)
+    return true;
+  const shell_dep_cmd_t *cmd = &actual->dep->nodes[actual->owner].cmd;
+  uint64_t cost = (uint64_t)cmd->token_lens[*token] + 1u;
+  if (cost > *actual->remaining) {
+    actual->limited = true;
+    return false;
+  }
+  *actual->remaining -= (uint32_t)cost;
+  return flow_getopts_data_word(cmd, *token,
+                                actual->frames[actual->owner].count, word);
 }
 
 static bool flow_getopts_actual_data_read(unsigned selected, char *bytes,
@@ -7290,10 +7320,11 @@ static bool flow_getopts_actual_cursor_compatible(
       frames[previous].identity == frames[next].identity &&
       frames[previous].identity_skipped == frames[next].identity_skipped)
     return true;
-  flow_getopts_actual_data_t l = {dep,      flow,  schedule, frames, remaining,
-                                  previous, false, NULL,     NULL},
+  flow_getopts_actual_data_t l = {dep,       flow,         schedule, frames,
+                                  remaining, previous,     false,    NULL,
+                                  NULL,      {.count = 0u}},
                              r = {dep,  flow,  schedule, frames, remaining,
-                                  next, false, NULL,     NULL};
+                                  next, false, NULL,     NULL,   {.count = 0u}};
   for (unsigned j = 0; j < compared; ++j) {
     char a[8192], b[8192];
     size_t an, bn;
@@ -7420,7 +7451,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) bool flow_getopts_progress_limited(
           if (mixed_batch) {
             flow_getopts_actual_data_t actual = {
                 dep,   flow,  schedule, positional, remaining,
-                owner, false, NULL,     NULL};
+                owner, false, NULL,     NULL,       {.count = 0u}};
             shell_dep_getopts_fresh_result_t result;
             if (shell_dep_getopts_reached_result_at(
                     cmd, flow_getopts_actual_count(cmd, positional[owner]),
@@ -7975,7 +8006,7 @@ bool shell_flow_literal_scalar_catalog_build_limited(
             shell_flow_owner_contains(&fresh_options, doc)) {
           flow_getopts_actual_data_t actual = {
               dep,  flow, &cursor_schedule, positional, remaining, doc, false,
-              NULL, NULL};
+              NULL, NULL, {.count = 0u}};
           exact = shell_dep_getopts_reached_result_at(
               &dep->nodes[doc].cmd, actual_count, flow_getopts_actual_data_read,
               &actual, (shell_dep_getopts_cursor_t){0u, 1u}, &option);
@@ -7994,7 +8025,7 @@ bool shell_flow_literal_scalar_catalog_build_limited(
           if (!setter && actual_count != UINT8_MAX) {
             flow_getopts_actual_data_t actual = {
                 dep,  flow, &cursor_schedule, positional, remaining, doc, false,
-                NULL, NULL};
+                NULL, NULL, {.count = 0u}};
             exact = shell_dep_getopts_reached_result_at(
                 &dep->nodes[doc].cmd, actual_count,
                 flow_getopts_actual_data_read, &actual, progress[doc], &option);
@@ -10150,7 +10181,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
               &schedule, positional,
               remaining, point->owner,
               false,     flow_catalog_replacement_binding,
-              &query};
+              &query,    {.count = 0u}};
           shell_dep_getopts_fresh_result_t selected;
           bool exact = shell_dep_getopts_reached_result_at(
               cmd, count, flow_getopts_actual_data_read, &actual,

@@ -15765,6 +15765,18 @@ static void test_literal_getopts_continuation_observes_selected_option(void) {
         "OPTIND=1 && set -- -b && getopts ab choice -a \"$@\" && getopts ab "
         "choice -c \"$@\" && logtool discard \"$choice\"",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "OPTIND=1 && set -- -a x -a y -b && "
+        "getopts a:b choice \"$@\" tail && getopts a:b choice \"$@\" tail && "
+        "getopts a:b choice \"$@\" tail && logtool discard \"$choice\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "OPTIND=1 && set -- -a x -a y -b && "
+        "getopts a:b choice \"$@\" tail && getopts a:b choice \"$@\" tail && "
+        "set -- -a x -a w -b && getopts a:b choice \"$@\" tail && "
+        "logtool discard \"$choice\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
 
   check(gate,
         "OPTIND=1 && set -- -a \"$unknown\" -b && getopts a:b choice && "
