@@ -20446,6 +20446,8 @@ TEST(literal_inline_read_value_preserves_data_and_separates_eof) {
     const char *source, *expected;
     bool complete;
   } cases[] = {
+      {"IFS= read item <<< 'é\\ x'", "é x", true},
+      {"IFS= read -d : item <<< 'é\\:x:'", "é:x", true},
       {"IFS= read -r item <<< ' a b '", " a b ", true},
       {"IFS='' read -r -d : item <<< 'a:b'", "a", true},
       {"IFS= read -d : item <<< 'a\\:b:'", "a:b", true},
@@ -20484,6 +20486,9 @@ TEST(literal_process_read_value_uses_the_same_record_stream) {
     bool complete;
   } cases[] = {
       {"IFS= read -r item < <(printf ' a b \\n')", " a b ", true},
+      {"IFS= read item < <(printf '%s\\n' 'é\\ x')", "é x", true},
+      {"IFS= read -d : item < <(printf '%s' 'é\\:x:')", "é:x", true},
+      {"IFS= read item < <(printf '\\377\\n')", NULL, false},
       {"IFS= read -r item < <(echo é)", "é", true},
       {"IFS= read -d : item < <(printf '%s%s' 'a\\' ':b:')", "a:b", true},
       {"IFS= read -N 7 item < <(printf 'ab')", "ab", false},

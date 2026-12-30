@@ -15217,9 +15217,17 @@ static SHELL_NONNULL(1, 3) bool dep_read_record_prefix(const char *data,
         record->first.terminated = true;
         continue;
       }
+      /* With no character count and an ASCII delimiter, valid UTF-8
+       * fragments preserve the same bytes in both admitted locales. The
+       * decoder still excludes an incomplete or invalid encoded character;
+       * counted reads must retain an explicit locale attestation. */
+      bool consensus_text =
+          record->character_mode == SHELL_DEP_ENTRY_CHARACTERS_EITHER &&
+          !record->count && record->delimiter <= 127u;
       if (record->utf8_bytes ||
           (byte > 127u &&
-           record->character_mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8)) {
+           (record->character_mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8 ||
+            consensus_text))) {
         record->utf8[record->utf8_bytes++] = (char)byte;
         const size_t width =
             shell_scalar_utf8_width(record->utf8, record->utf8_bytes);
