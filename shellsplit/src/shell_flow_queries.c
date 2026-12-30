@@ -4955,6 +4955,7 @@ bool shell_flow_literal_scalar_catalog_build_limited(
   catalog->assigned_read_failures = (shell_flow_owner_set_t){0};
   catalog->nullish_observers = (shell_flow_owner_set_t){0};
   catalog->multi_read_success = (shell_flow_owner_set_t){0};
+  catalog->multi_read_assigned_failures = (shell_flow_owner_set_t){0};
   catalog->bound_printf = (shell_flow_owner_set_t){0};
   memset(catalog->copies, 0, sizeof catalog->copies);
   memset(catalog->equalities, 0, sizeof catalog->equalities);
@@ -4965,7 +4966,7 @@ bool shell_flow_literal_scalar_catalog_build_limited(
   shell_flow_owner_set_t selected = {0}, captured = {0}, targets = {0};
   shell_flow_owner_set_t export_success = {0}, export_targets = {0},
                          failure_candidates = {0}, unset_success = {0};
-  shell_flow_owner_set_t read_candidates = {0};
+  shell_flow_owner_set_t read_candidates = {0}, read_failure_candidates = {0};
   memset(representatives, SHELL_FLOW_NO_OWNER, SHELL_DEP_MAX_NODES);
   unsigned count = 0;
   for (uint16_t at = 0; at < flow->point_count; ++at) {
@@ -5000,8 +5001,12 @@ bool shell_flow_literal_scalar_catalog_build_limited(
       const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
       unsigned framing = shell_flow_read_process_framing(flow, point->owner);
       bool failure = point->kind == SHELL_FLOW_RETURN_FAILURE;
+      shell_dep_read_target_index_t read_targets;
+      bool multiple = failure &&
+                      shell_dep_read_static_target_index(cmd, &read_targets) &&
+                      read_targets.count > 1u;
       bool assigned =
-          failure && cmd->read_plain_target_argument &&
+          failure && (cmd->read_plain_target_argument || multiple) &&
           (cmd->read_outcomes & SHELL_DEP_READ_ASSIGNED_FAILURE) &&
           !(cmd->read_outcomes &
             (SHELL_DEP_READ_UNASSIGNED_FAILURE | SHELL_DEP_READ_UNPROVED)) &&
@@ -5018,6 +5023,8 @@ bool shell_flow_literal_scalar_catalog_build_limited(
           !shell_flow_owner_contains(&prefixed, point->owner)) {
         if (!failure && (cmd->read_outcomes & SHELL_DEP_READ_SUCCESS))
           shell_flow_owner_insert(&read_candidates, point->owner);
+        if (multiple && assigned)
+          shell_flow_owner_insert(&read_failure_candidates, point->owner);
         uint16_t operation = shell_dep_env_operation(cmd->status_env);
         if (!failure && operation == SHELL_DEP_ENV_UNSET)
           shell_flow_owner_insert(&unset_success, point->owner);
@@ -5247,15 +5254,21 @@ bool shell_flow_literal_scalar_catalog_build_limited(
   /* Actual selected static destination occurrences share the same target
    * census. A noncontiguous spelling makes the census conservative, not
    * the actual selected-name query opaque. */
-  for (uint8_t owner = shell_flow_owner_next(&read_candidates, 0u);
+  shell_flow_owner_set_t read_owners = read_candidates;
+  for (unsigned j = 0; j < sizeof(read_owners.bits); ++j)
+    read_owners.bits[j] |= read_failure_candidates.bits[j];
+  for (uint8_t owner = shell_flow_owner_next(&read_owners, 0u);
        owner != SHELL_FLOW_NO_OWNER;
-       owner = shell_flow_owner_next(&read_candidates, (uint8_t)(owner + 1u))) {
+       owner = shell_flow_owner_next(&read_owners, (uint8_t)(owner + 1u))) {
     const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
     shell_dep_read_target_index_t targets;
     if (!shell_dep_read_static_target_index(cmd, &targets) ||
         targets.count < 2u)
       continue;
-    shell_flow_owner_insert(&catalog->multi_read_success, owner);
+    if (shell_flow_owner_contains(&read_candidates, owner))
+      shell_flow_owner_insert(&catalog->multi_read_success, owner);
+    if (shell_flow_owner_contains(&read_failure_candidates, owner))
+      shell_flow_owner_insert(&catalog->multi_read_assigned_failures, owner);
     for (uint16_t j = 0; j < targets.count; ++j) {
       uint8_t token = targets.tokens[j];
       const char *name = cmd->tokens[token];
@@ -5696,8 +5709,19 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
   bool exact_writer = write && write->name && point->kind == SHELL_FLOW_INVOKE;
   bool exact_writer_setup =
       write && write->name && point->kind == SHELL_FLOW_FILE_SETUP;
+  /* The selected finite local read's physical setup has the same
+   * admission as a single exact writer. It cannot itself perform a
+   * parent scalar store, including on the independent failed-open edge. */
+  bool multi_read_setup =
+      state->literal_catalog && point->kind == SHELL_FLOW_FILE_SETUP &&
+      (shell_flow_owner_contains(&state->literal_catalog->multi_read_success,
+                                 point->owner) ||
+       shell_flow_owner_contains(
+           &state->literal_catalog->multi_read_assigned_failures,
+           point->owner));
   uint16_t attributes = state->attributes ? state->attributes[at] : 0u;
-  if (state->attributes && !exact_writer && !exact_writer_setup) {
+  if (state->attributes && !exact_writer && !exact_writer_setup &&
+      !multi_read_setup) {
     if (flow_pristine_name_clobbered(dep, point, state->name, state->length))
       attributes |= 1u;
     for (unsigned j = 0; j < state->copy_count; ++j)
@@ -5844,7 +5868,7 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
       if (shell_dep_doc_env_name_equals(doc, state->copy[j].name,
                                         state->copy[j].length))
         copy[j] = (attributes & (2u << j)) ? SHELL_FLOW_NO_OWNER : transferred;
-  } else if (!exact_writer && !exact_writer_setup) {
+  } else if (!exact_writer && !exact_writer_setup && !multi_read_setup) {
     bool opaque_scope =
         state->literal_values && flow_literal_scalar_scope_barrier(dep, point);
     if (state->saved &&
@@ -5868,9 +5892,13 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
             opaque_scope || (attributes & (2u << j)), copy[j]);
   }
   if (state->saved && state->literal_catalog && !state->protected_name &&
-      point->kind == SHELL_FLOW_RETURN_SUCCESS &&
-      shell_flow_owner_contains(&state->literal_catalog->multi_read_success,
-                                point->owner)) {
+      ((point->kind == SHELL_FLOW_RETURN_SUCCESS &&
+        shell_flow_owner_contains(&state->literal_catalog->multi_read_success,
+                                  point->owner)) ||
+       (point->kind == SHELL_FLOW_RETURN_FAILURE &&
+        shell_flow_owner_contains(
+            &state->literal_catalog->multi_read_assigned_failures,
+            point->owner)))) {
     const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
     shell_dep_read_scalar_effect_t effect =
         shell_dep_read_scalar_effect(cmd, state->name, state->length);
