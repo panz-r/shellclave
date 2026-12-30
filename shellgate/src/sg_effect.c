@@ -18126,6 +18126,20 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
                                  : SETTING_UNPROVED);
             continue;
           }
+          /* An operand-stopping grammar may not skip the same field.
+           * For a non-stopping scan, an actual non-option which excludes every
+           * authored control is ordinary data, not an unknown selection. */
+          if (!pending_profile && non_option && !stop_at_operand &&
+              !whole_marker && !absent_marker &&
+              (separate_value && !hybrid
+                   ? shape_field_equality(actual, prefix) == FACT_NO
+                   : shape_field_prefix(actual, prefix) == FACT_NO) &&
+              (!short_option.length ||
+               shape_field_prefix(actual, short_option) == FACT_NO) &&
+              opaque_setting_controls_disjoint(
+                  actual, groups, stop,
+                  clause->operand_model->window_stop_at_double_dash, 0u))
+            continue;
           /* An independently known non-option can end an operand-stopped
            * scan, but cannot end a pending value's consumption. */
           opaque_stop = stop_at_operand && !expect_value && !pending_profile &&
