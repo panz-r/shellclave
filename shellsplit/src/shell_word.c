@@ -1104,6 +1104,58 @@ bool shell_word_passive_literal_prefix(const char *text, size_t length,
 }
 
 typedef struct {
+  char *out;
+  size_t used, capacity, next;
+} passive_suffix_t;
+static bool passive_suffix_byte(unsigned char byte, void *context) {
+  passive_suffix_t *suffix = context;
+  if (!byte)
+    return false;
+  if (suffix->capacity) {
+    suffix->out[suffix->next++] = (char)byte;
+    if (suffix->next == suffix->capacity)
+      suffix->next = 0u;
+    if (suffix->used < suffix->capacity)
+      ++suffix->used;
+  }
+  return true;
+}
+static void passive_suffix_reset(const char *source, size_t length, bool quoted,
+                                 void *context) {
+  (void)source;
+  (void)length;
+  (void)quoted;
+  passive_suffix_t *suffix = context;
+  suffix->used = suffix->next = 0u;
+}
+static SHELL_NONNULL(1) void reverse_suffix_bytes(char *bytes, size_t count) {
+  for (size_t j = 0; j < count / 2u; ++j) {
+    char saved = bytes[j];
+    bytes[j] = bytes[count - 1u - j];
+    bytes[count - 1u - j] = saved;
+  }
+}
+bool shell_word_passive_literal_suffix(const char *text, size_t length,
+                                       char *destination, size_t capacity,
+                                       size_t *written) {
+  passive_suffix_t suffix = {.out = destination, .capacity = capacity};
+  if (!shell_word_passive_quoted_scalar_argument(text, length) ||
+      !shell_builtin_visit_word_mode(text, length, passive_suffix_byte,
+                                     passive_suffix_reset, &suffix,
+                                     SHELL_WORD_VISIT_TEST_TRANSFORMS |
+                                         SHELL_WORD_VISIT_REJECT_EMPTY_PROCESS,
+                                     NULL))
+    return false;
+  if (suffix.used == capacity && suffix.next) {
+    reverse_suffix_bytes(destination, suffix.next);
+    reverse_suffix_bytes(destination + suffix.next, capacity - suffix.next);
+    reverse_suffix_bytes(destination, capacity);
+  }
+  *written = suffix.used;
+  return true;
+}
+
+typedef struct {
   const char *name;
   size_t length;
   bool matched;

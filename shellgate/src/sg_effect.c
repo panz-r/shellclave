@@ -12851,6 +12851,24 @@ static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
             prefix_used += prefix;
           }
         }
+        available = sizeof shape->prefixes - prefix_used;
+        if (available &&
+            cmd->token_lens[i] <= SG_EFFECT_MAX_VISITS - *scalar->visits) {
+          size_t suffix;
+          *scalar->visits += cmd->token_lens[i];
+          if (shell_word_passive_literal_suffix(
+                  cmd->tokens[i], cmd->token_lens[i],
+                  shape->prefixes + prefix_used,
+                  available < SG_EFFECT_MAX_OPERAND_TEXT
+                      ? available
+                      : SG_EFFECT_MAX_OPERAND_TEXT,
+                  &suffix) &&
+              suffix <= width - fact.prefix_length) {
+            fact.suffix = shape->prefixes + prefix_used;
+            fact.suffix_length = suffix;
+            prefix_used += suffix;
+          }
+        }
         fields[used++] = fact;
         continue;
       }

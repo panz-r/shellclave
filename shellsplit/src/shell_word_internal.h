@@ -275,6 +275,11 @@ bool shell_word_measure_completed_binding_value(
 bool shell_word_passive_literal_prefix(const char *text, size_t length,
                                        char *destination, size_t capacity,
                                        size_t *written) SHELL_NONNULL(1, 3, 5);
+/* Bounded final source-literal bytes after the last passive expansion.
+ * Returns a suffix of the actual field, never an invented capture. */
+bool shell_word_passive_literal_suffix(const char *text, size_t length,
+                                       char *destination, size_t capacity,
+                                       size_t *written) SHELL_NONNULL(1, 3, 5);
 
 shell_word_references_status_t shell_word_collect_completed_binding_references(
     const char *text, size_t length, shell_word_scalar_binding_lookup_fn lookup,

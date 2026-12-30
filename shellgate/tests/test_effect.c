@@ -2512,6 +2512,12 @@ static void test_reaching_scalar_command_policy_prior_success(void) {
   check_with_limits(gate,
                     "v=abcde; if probe; then v=vwxyz; fi; deploy \"produ$v\"",
                     &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "v=abcdef; if probe; then v=uvwxyz; fi; deploy \"${v}xxxx\"",
+      &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "v=abcdef; if probe; then v=uvwxyz; fi; deploy \"${v}tion\"",
+      &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   add_command_pattern(deploy, "deploy * release");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,
@@ -17171,6 +17177,15 @@ static void test_label_bounds_actual_argv_bytes(void) {
   check_with_limits(gate,
                     "v=abcd; if probe; then v=wxyz; fi; label \"--label=$v\"",
                     &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  st_policy_t *suffix_shape = command_policy("label --label={*}.txt");
+  member.first.owner_policy = suffix_shape;
+  CHECK(sg_gate_set_effect_rules(gate, &member, 1) == SG_OK);
+  check_with_limits(gate,
+                    "v=abc; if probe; then v=xyz; fi; label \"--label=$v.txt\"",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, member.id);
+  check_with_limits(gate,
+                    "v=abc; if probe; then v=xyz; fi; label \"--label=$v.log\"",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
   model.shape_policy = label;
   rule.first.owner_policy = label;
   model.operand_prefix = (sg_effect_operand_bytes_t){0};
@@ -17855,6 +17870,7 @@ static void test_label_bounds_actual_argv_bytes(void) {
   rule.first.minimum_operand_bytes = 4;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
+  st_policy_free(suffix_shape);
   st_policy_free(affix_shape);
   st_policy_free(label);
 }
