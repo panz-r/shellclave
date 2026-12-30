@@ -1805,10 +1805,11 @@ typedef enum {
    * tab stripping, not physical source indentation. Unknown or replaced
    * input cannot establish the property; no actual read is asserted. */
   SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX,
-  /* A selected scanner's fd-0 pathname-open occurrence, separate from a
-   * lexical pathname or file identity. For two such roles, JOIN_OPEN_ORIGIN
-   * works with REQUIRE_NO_SHARED_KEY_ROUTE or DENY_IF_SHARED_KEY_ROUTE.
-   * Neither the route nor the retained descriptor asserts actual reads. */
+  /* A selected scanner's fd-0 pathname or literal heredoc-open occurrence,
+   * separate from a lexical pathname or literal heredoc or file identity. For
+   * two such roles, JOIN_OPEN_ORIGIN works with REQUIRE_NO_SHARED_KEY_ROUTE or
+   * DENY_IF_SHARED_KEY_ROUTE. Neither the route nor the retained descriptor
+   * asserts actual reads. */
   SG_EFFECT_COMMAND_STDIN_OPEN_ORIGIN,
   /* Same original fd-0 identity; the authored policy selects the exact
    * effective head without authorizing any particular expanded argv. */

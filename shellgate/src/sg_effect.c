@@ -44288,10 +44288,12 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
       origin = shell_dep_auxiliary_launch_open_origin(
           &node->cmd,
           selector->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST);
-    else if (node->cmd.launch_stdin_routes == SHELL_DEP_LAUNCH_STDIN_FILE)
+    else if (node->cmd.launch_stdin_routes == SHELL_DEP_LAUNCH_STDIN_FILE ||
+             node->cmd.launch_stdin_routes == SHELL_DEP_LAUNCH_STDIN_DOCUMENT)
       origin = node->cmd.launch_stdin_origin_document;
-    /* The same biased original-open document names both projections.
-     * Never intern a lexical spelling or infer equality of separate opens. */
+    /* The same biased origin document names both projections. A retained
+     * literal input also has its own occurrence; identical bytes do not
+     * merge that input with the queue or with another literal document. */
     return origin ? origin : UINT16_MAX;
   }
   if (route_binding_kind(selector->kind) ||

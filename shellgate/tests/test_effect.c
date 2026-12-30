@@ -12857,6 +12857,14 @@ static void test_scans_require_independent_stdin_opens(void) {
                     SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "exec 3<data || exit; scan <&3; scan <&3", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_HEREDOC) == SG_OK);
+  check_with_limits(gate, "scan <data; scan <<'END'\nrow\nEND\n", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "scan <<'A'\nrow\nA\nscan <<'B'\nrow\nB\n", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "scan <<'END'\nrow\nEND\nscan", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.join = SG_EFFECT_JOIN_FILE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
