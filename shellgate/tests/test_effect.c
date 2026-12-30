@@ -8066,6 +8066,20 @@ static void test_pipe_effective_option_keys(void) {
   check(gate, "render_fixture --layout=compact >out | ingest_fixture -Cpacked",
         SG_EFFECT_NO_MATCH, 0, 0);
 
+  producer.window_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t shape_limits = SHELL_DEP_LIMITS_DEFAULT;
+  shape_limits.capture_launch_env = true;
+  check_with_limits(gate,
+                    "read -r v && render_fixture --label \"$v\" "
+                    "--layout=compact | ingest_fixture -Ccompact",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "read -r v && render_fixture --label \"$v\" "
+                    "--layout=compact | ingest_fixture -Cpacked",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  producer.window_value_options = (sg_effect_operand_bytes_t){0};
   sg_effect_rule_t inherited_option = rule;
   inherited_option.id += 106u;
   inherited_option.first.environment_precedence = "OUT_LAYOUT";

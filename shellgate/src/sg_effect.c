@@ -43537,8 +43537,38 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) setting_evidence_t
                         sg_effect_operand_bytes_t *key_directory) {
   const sg_effect_operand_model_t *model = clause->operand_model;
   effect_argv_cursor_t cursor = {0};
-  if (frame_modeled_argv(node, model, storage, subjects, argv, &cursor,
-                         error) != EFFECT_ARGV_EXACT ||
+  effect_argv_scope_t scope =
+      frame_modeled_argv(node, model, storage, subjects, argv, &cursor, error);
+  if (scope == EFFECT_ARGV_INEXACT && *error == SG_OK &&
+      !helper_last_setting_kind(clause->kind)) {
+    effect_measured_shape_t shape;
+    if (!build_measured_effect_shape(node, subjects, error, &shape) ||
+        !st_policy_proves_argv_shape(model->shape_policy, shape.fields,
+                                     shape.used) ||
+        model->argument > shape.used)
+      return SETTING_UNPROVED;
+    sg_effect_clause_t grammar = *clause;
+    grammar.kind = option_key_direct_grammar(model);
+    setting_origin_view_t measured = {.node = node,
+                                      .arguments = subjects->arguments,
+                                      .graph = subjects->graph,
+                                      .shape = &shape,
+                                      .first = model->argument};
+    sg_effect_operand_bytes_t selected = {0};
+    setting_evidence_t evidence = scan_setting_lanes(
+        &grammar, shape.known, shape.known_used,
+        (const sg_installed_operand_model_t *)model, measured, &selected);
+    if (evidence != SETTING_MATCH)
+      return evidence;
+    if (!selected.data || selected.length > EFFECT_ARGV_CAPACITY)
+      return SETTING_UNPROVED;
+    /* The shape is ephemeral. Return the exact key in the caller's
+     * scratch arena, never a pointer into this stack frame. */
+    memcpy(argv, selected.data, selected.length);
+    *key = (sg_effect_operand_bytes_t){(const char *)argv, selected.length};
+    return SETTING_MATCH;
+  }
+  if (scope != EFFECT_ARGV_EXACT ||
       framed_command_test(node, model->shape_policy, argv, cursor.used,
                           subjects, error) != FACT_YES ||
       *error != SG_OK)
