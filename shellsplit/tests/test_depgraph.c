@@ -20707,6 +20707,41 @@ TEST(literal_read_unsplit_allows_passive_temporary_ifs) {
   pass_count++;
 }
 
+TEST(read_retains_exact_whitespace_ifs_on_actual_input_routes) {
+  static const struct {
+    const char *script;
+    unsigned shape;
+  } cases[] = {
+      {"IFS=; read -r item <<< data", 8u},
+      {"IFS=' '; read -r item <<< data", 9u},
+      {"IFS=$'\\t\\n'; read -r item <<< data", 14u},
+      {"printf -v IFS '' && read -r item <<< data", 8u},
+      {"printf -v IFS $' \\t' && read -r item <<< data", 11u},
+      {"printf -v IFS '%s' ':' && read -r item <<< data", 0u},
+      {"IFS=:; read -r item <<< data", 0u},
+      {"IFS=; IFS+=' '; read -r item <<< data", 0u},
+      {"if probe; then IFS=; else IFS=' '; fi; read -r item <<< data", 0u},
+      {"if probe; then IFS=; else IFS=; fi; read -r item <<< data", 8u},
+      {"IFS=; read -r IFS <<< data; read -r item <<< data", 0u},
+  };
+  shell_dep_graph_t graph;
+  for (unsigned j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    ASSERT(parse(cases[j].script, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = -1;
+    for (unsigned k = 0; k < graph.node_count; ++k)
+      if (graph.nodes[k].type == SHELL_NODE_CMD &&
+          graph.nodes[k].cmd.read_outcomes)
+        owner = (int)k;
+    ASSERT(owner >= 0);
+    if (graph.nodes[owner].cmd.read_ifs_shape != cases[j].shape)
+      fprintf(stderr, "IFS shape for %s: %u != %u\n", cases[j].script,
+              graph.nodes[owner].cmd.read_ifs_shape, cases[j].shape);
+    ASSERT(graph.nodes[owner].cmd.read_ifs_shape == cases[j].shape);
+  }
+  pass_count++;
+}
+
 TEST(literal_read_frame_retains_ordered_target_slices) {
   const char *source = "IFS=' :' read -r a b c <<< ' a::b c: '";
   shell_dep_graph_t graph;
@@ -43526,6 +43561,7 @@ int main(int argc, char **argv) {
   RUN(literal_read_utf8_ifs_splits_complete_characters_not_prefix_bytes);
   RUN(literal_read_unknown_locale_requires_consensus_for_every_target);
   RUN(literal_read_unsplit_allows_passive_temporary_ifs);
+  RUN(read_retains_exact_whitespace_ifs_on_actual_input_routes);
   RUN(literal_read_frame_retains_ordered_target_slices);
   RUN(literal_read_capacity_applies_after_ifs_trimming);
   RUN(read_target_proof_excludes_split_or_restored_destinations);

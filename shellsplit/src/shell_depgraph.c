@@ -5365,7 +5365,9 @@ enum {
 enum {
   DEP_IFS_DIGITS = 0x3ff,
   DEP_IFS_CERTAIN_SHIFT = 10,
-  DEP_IFS_SELF = 1 << 20
+  DEP_IFS_SELF = 1 << 20,
+  DEP_IFS_WHITESPACE_SHIFT = 21,
+  DEP_IFS_WHITESPACE_MASK = 15u << DEP_IFS_WHITESPACE_SHIFT
 };
 
 enum {
@@ -8898,7 +8900,8 @@ typedef enum {
 
 typedef struct {
   uint32_t digits;
-  bool value, format;
+  bool value, format, nonwhite;
+  uint8_t whitespace;
 } dep_ifs_value_scan_t;
 
 static SHELL_NONNULL(3) bool dep_ifs_value_byte(unsigned char byte,
@@ -8911,6 +8914,20 @@ static SHELL_NONNULL(3) bool dep_ifs_value_byte(unsigned char byte,
   }
   if (byte >= '0' && byte <= '9')
     scan->digits |= 1u << (byte - '0');
+  switch (byte) {
+  case ' ':
+    scan->whitespace |= 1u;
+    break;
+  case '\t':
+    scan->whitespace |= 2u;
+    break;
+  case '\n':
+    scan->whitespace |= 4u;
+    break;
+  default:
+    scan->nonwhite = true;
+    break;
+  }
   scan->format |= byte == '%' || byte == '\\';
   return true;
 }
@@ -8919,10 +8936,18 @@ static uint32_t dep_ifs_known(uint32_t digits) {
   return digits | (digits << DEP_IFS_CERTAIN_SHIFT);
 }
 
+static SHELL_NONNULL(1) uint32_t
+    dep_ifs_known_assignment(const dep_ifs_value_scan_t *scan) {
+  uint32_t shape = scan->nonwhite
+                       ? 0u
+                       : ((8u | scan->whitespace) << DEP_IFS_WHITESPACE_SHIFT);
+  return dep_ifs_known(scan->digits) | shape;
+}
+
 static SHELL_NONNULL(1) void dep_ifs_note(dep_named_mutations_t *mutations,
                                           uint32_t value, bool append) {
   if (append && mutations->ifs_write)
-    mutations->ifs |= value;
+    mutations->ifs = (mutations->ifs | value) & ~DEP_IFS_WHITESPACE_MASK;
   else {
     mutations->ifs = value;
     mutations->ifs_append = append;
@@ -8965,7 +8990,8 @@ static SHELL_NONNULL(1, 2) bool dep_ifs_note_assignment(
       !shell_source_argument_has_dynamic_syntax(word->start, word->len) &&
       shell_process_visit_word_value(word->start, word->len, dep_ifs_value_byte,
                                      &scan, &ignored) == SHELL_PROCESS_OK;
-  dep_ifs_note(mutations, known ? dep_ifs_known(scan.digits) : DEP_IFS_DIGITS,
+  dep_ifs_note(mutations,
+               known ? dep_ifs_known_assignment(&scan) : DEP_IFS_DIGITS,
                assignment.append);
   return true;
 }
@@ -9524,7 +9550,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_prepare_named_mutations(
                            word->start, word->len, dep_ifs_value_byte, &scan,
                            &ignored) == SHELL_PROCESS_OK &&
                        !scan.format;
-          uint32_t value = known ? dep_ifs_known(scan.digits) : DEP_IFS_DIGITS;
+          uint32_t value =
+              known ? dep_ifs_known_assignment(&scan) : DEP_IFS_DIGITS;
           if (roles & SHELL_BUILTIN_ROLE_FORMAT) {
             target_ifs_write = true;
             target_ifs = value;
@@ -10626,7 +10653,11 @@ static uint32_t dep_ifs_join(uint32_t left, uint32_t right) {
   uint32_t possible = (left | right) & DEP_IFS_DIGITS;
   uint32_t certain = (left & right) &
                      ((DEP_IFS_DIGITS << DEP_IFS_CERTAIN_SHIFT) | DEP_IFS_SELF);
-  return possible | certain;
+  uint32_t shape =
+      (left & DEP_IFS_WHITESPACE_MASK) == (right & DEP_IFS_WHITESPACE_MASK)
+          ? left & DEP_IFS_WHITESPACE_MASK
+          : 0u;
+  return possible | certain | shape;
 }
 
 static SHELL_NONNULL(1, 2) uint32_t
@@ -12231,7 +12262,7 @@ static SHELL_NONNULL(1, 2, 3) bool dep_ifs_apply(
   uint32_t value =
       mutations->ifs_write ? mutations->ifs : dep_ifs_get(state, journal);
   if (mutations->ifs_write && mutations->ifs_append)
-    value |= dep_ifs_get(state, journal);
+    value = (value | dep_ifs_get(state, journal)) & ~DEP_IFS_WHITESPACE_MASK;
   if (mutations->ifs_maybe_unset)
     value = dep_ifs_join(value, 0);
   return dep_ifs_store(state, journal, value);
@@ -23274,7 +23305,8 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7, 8) bool dep_publish_read_inputs(
              .read;
     if (!plan->active)
       continue;
-    uint8_t outcomes = 0, origin = 0;
+    uint8_t outcomes = 0, origin = 0, ifs_shape = 0;
+    bool ifs_observed = false;
     bool different = false, local = true;
     /* The only candidate is a proved-local one-stage process setup.
      * Later aliases or replacement redirects still have to agree with the
@@ -23326,6 +23358,14 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7, 8) bool dep_publish_read_inputs(
         if (!(result.input & (UINT64_C(1) << selection)))
           continue;
         state = observations.inputs[selection];
+        uint8_t shape = (uint8_t)((dep_ifs_get(&state, &workspace->journal) &
+                                   DEP_IFS_WHITESPACE_MASK) >>
+                                  DEP_IFS_WHITESPACE_SHIFT);
+        if (!ifs_observed)
+          ifs_shape = shape;
+        else if (ifs_shape != shape)
+          ifs_shape = 0;
+        ifs_observed = true;
         dep_fd_ref_t display;
         dep_fd_ref_t physical = dep_read_descriptor(
             plan, &state, selection, &workspace->journal, &display);
@@ -23447,6 +23487,8 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7, 8) bool dep_publish_read_inputs(
     }
     shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
     cmd->read_outcomes = outcomes;
+    if (ifs_observed && !(outcomes & SHELL_DEP_READ_UNPROVED))
+      cmd->read_ifs_shape = ifs_shape;
     if (process_matches && observed_process &&
         !(outcomes & SHELL_DEP_READ_UNPROVED))
       cmd->read_input_local_process_source =
@@ -26098,6 +26140,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.stdout_pipe_stderr_separate = false;
       node->cmd.read_input_origin_document = node->cmd.read_outcomes = 0;
       node->cmd.read_input_origin_local = false;
+      node->cmd.read_ifs_shape = 0u;
       node->cmd.read_input_local_process_source = 0;
       node->cmd.read_plain_target_argument = 0;
       node->cmd.status_last_job_capture = false;
@@ -43297,6 +43340,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.execution_excluded = false;
     node->cmd.read_input_origin_document = node->cmd.read_outcomes = 0;
     node->cmd.read_input_origin_local = false;
+    node->cmd.read_ifs_shape = 0u;
     node->cmd.read_input_local_process_source = 0;
     node->cmd.read_plain_target_argument = 0;
     node->cmd.cwd_offset = *range_cwd_offset;
@@ -43372,6 +43416,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       node->cmd.stdout_pipe_stderr_separate = false;
       node->cmd.read_input_origin_document = node->cmd.read_outcomes = 0;
       node->cmd.read_input_origin_local = false;
+      node->cmd.read_ifs_shape = 0u;
       node->cmd.read_input_local_process_source = 0;
       node->cmd.read_plain_target_argument = 0;
       node->cmd.status_last_job_capture = false;
@@ -45639,6 +45684,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       node->cmd.stdout_pipe_stderr_separate = false;
       node->cmd.read_input_origin_document = node->cmd.read_outcomes = 0;
       node->cmd.read_input_origin_local = false;
+      node->cmd.read_ifs_shape = 0u;
       node->cmd.read_input_local_process_source = 0;
       node->cmd.read_plain_target_argument = 0;
       node->cmd.status_last_job_capture = false;
@@ -61616,6 +61662,14 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                            g->nodes[read_process - 1u].type != SHELL_NODE_CMD))
         dep_validation_error(
             &r, "CMD node %u: inconsistent read process input evidence", i);
+      if (n->cmd.read_ifs_shape) {
+        unsigned shape = n->cmd.read_ifs_shape;
+        bool valid_shape = shape >= 8u && shape <= 15u;
+        if (!valid_shape || !n->cmd.read_outcomes ||
+            (n->cmd.read_outcomes & SHELL_DEP_READ_UNPROVED))
+          dep_validation_error(&r, "CMD node %u: inconsistent read IFS shape",
+                               i);
+      }
       if ((n->cmd.read_outcomes & ~SHELL_DEP_READ_ALL) ||
           (n->cmd.read_input_origin_local &&
            (!read_origin || read_origin > g->node_count ||
