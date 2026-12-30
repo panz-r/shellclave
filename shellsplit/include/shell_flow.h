@@ -2446,6 +2446,18 @@ bool shell_flow_positional_frames_limited(
     shell_flow_positional_frame_t frames[SHELL_DEP_MAX_NODES],
     uint32_t *remaining) SHELL_NONNULL(1, 2, 3, 4, 5);
 
+/* Demand one present indexed field at the selected invocation. A backward
+ * bounded traversal retains only requested positional indices. On differing
+ * whole vectors, all actual stores must still supply identical decoded bytes
+ * at the requested position (including shifts). Missing positions, cycles,
+ * opaque mutations and conflicts leave known false. False returns a work
+ * budget exhaustion; output bytes are unpublished unless known is true. */
+bool shell_flow_positional_field_limited(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule, uint8_t owner, unsigned index,
+    char *destination, size_t capacity, size_t *written, bool *known,
+    uint32_t *remaining) SHELL_NONNULL(1, 2, 3, 6, 8, 9, 10);
+
 /* Identify getopts batches reached only with a fresh cursor. Resets on
  * alternate paths can jointly cover a merge. Supply the full reached set.
  * One forward closure uses O(points + owners) temporary space. */

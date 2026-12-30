@@ -2607,6 +2607,136 @@ void shell_flow_positional_frames(
                                              &remaining);
 }
 
+typedef struct {
+  const char *bytes;
+  size_t length, at;
+  bool same;
+} positional_field_comparison_t;
+
+static bool positional_field_byte(unsigned char byte, size_t offset,
+                                  void *context) {
+  (void)offset;
+  positional_field_comparison_t *comparison = context;
+  if (comparison->at == comparison->length ||
+      (unsigned char)comparison->bytes[comparison->at] != byte) {
+    comparison->same = false;
+    return false;
+  }
+  ++comparison->at;
+  return true;
+}
+
+bool shell_flow_positional_field_limited(const shell_dep_graph_t *dep,
+                                         const shell_flow_graph_t *flow,
+                                         const shell_flow_schedule_t *schedule,
+                                         uint8_t owner, unsigned index,
+                                         char *destination, size_t capacity,
+                                         size_t *written, bool *known,
+                                         uint32_t *remaining) {
+  *known = false;
+  *written = 0u;
+  if (!schedule->acyclic || !index || index > SHELL_DEP_MAX_TOKENS)
+    return true;
+  uint32_t base_charge = 3u * flow->point_count;
+  if (base_charge > *remaining)
+    return false;
+  *remaining -= base_charge;
+  _Static_assert(SHELL_DEP_MAX_TOKENS < 64u,
+                 "one demand mask covers the bounded positional indices");
+  const uint64_t valid = (UINT64_C(1) << SHELL_DEP_MAX_TOKENS) - 1u;
+  uint64_t demand[SHELL_FLOW_MAX_POINTS] = {0};
+  bool candidate = false, observed = false;
+  size_t extent = 0u;
+  for (uint16_t j = schedule->order.count; j; --j) {
+    uint16_t at = schedule->order.points[j - 1u];
+    const shell_flow_point_t *point = &flow->points[at];
+    uint64_t needed = 0u;
+    for (uint8_t e = 0; e < point->successor_count; ++e)
+      needed |= demand[point->successor[e]];
+    const shell_dep_cmd_t *cmd =
+        point->owner < dep->node_count &&
+                dep->nodes[point->owner].type == SHELL_NODE_CMD
+            ? &dep->nodes[point->owner].cmd
+            : NULL;
+    if (needed) {
+      unsigned shift, first;
+      bool shifting = cmd && shell_dep_literal_positional_shift(cmd, &shift);
+      switch (point->kind) {
+      case SHELL_FLOW_INVOKE:
+        if (!flow_positional_invocation_preserves(cmd, shifting))
+          return true;
+        break;
+      case SHELL_FLOW_RETURN_SUCCESS:
+        if (shifting) {
+          if (shift >= SHELL_DEP_MAX_TOKENS || (needed & ~(valid >> shift)))
+            return true;
+          needed <<= shift;
+        } else if (cmd && flow_positional_mutator(cmd)) {
+          for (unsigned t = cmd->effective_command_token + 1u;
+               t < cmd->token_count; ++t) {
+            uint64_t cost = (uint64_t)cmd->token_lens[t] + 1u;
+            if (cost > *remaining)
+              return false;
+            *remaining -= (uint32_t)cost;
+          }
+          if (!shell_dep_literal_positional_set(cmd, &first))
+            return true;
+          while (needed) {
+            unsigned selected = shell_ctz64(needed);
+            needed &= needed - 1u;
+            if (selected >= cmd->token_count - first)
+              return true;
+            unsigned token = first + selected;
+            uint64_t cost = (uint64_t)cmd->token_lens[token] + 1u;
+            if (cost > *remaining)
+              return false;
+            *remaining -= (uint32_t)cost;
+            if (!candidate) {
+              if (!shell_word_write_static_argument(
+                      cmd->tokens[token], cmd->token_lens[token], destination,
+                      capacity, &extent))
+                return true;
+              candidate = true;
+            } else {
+              positional_field_comparison_t comparison = {destination, extent,
+                                                          0u, true};
+              size_t decoded;
+              if (!shell_word_visit_static_argument(
+                      cmd->tokens[token], cmd->token_lens[token],
+                      positional_field_byte, &comparison, &decoded) ||
+                  !comparison.same || decoded != extent)
+                return true;
+            }
+          }
+        }
+        break;
+      case SHELL_FLOW_FILE_SETUP:
+        if (!cmd || !shell_dep_literal_setup_preserves_scalars(cmd))
+          return true;
+        break;
+      case SHELL_FLOW_SCOPE_ENTRY:
+      case SHELL_FLOW_SCOPE_RESTORE:
+      case SHELL_FLOW_PIPELINE_STATUS:
+        return true;
+      default:
+        break;
+      }
+    }
+    /* The query is at invocation entry, before that invocation can mutate
+     * the positional frame. Every reached occurrence of its owner agrees. */
+    if (cmd && point->kind == SHELL_FLOW_INVOKE && point->owner == owner) {
+      observed = true;
+      needed |= UINT64_C(1) << (index - 1u);
+    }
+    demand[at] = needed;
+  }
+  if (observed && candidate && !demand[SHELL_FLOW_ENTRY_ID]) {
+    *known = true;
+    *written = extent;
+  }
+  return true;
+}
+
 void shell_flow_getopts_fresh_batches(const shell_dep_graph_t *dep,
                                       const shell_flow_graph_t *flow,
                                       const shell_flow_point_set_t *reached,

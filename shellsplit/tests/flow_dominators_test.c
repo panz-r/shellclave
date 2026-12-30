@@ -10075,6 +10075,31 @@ static void direct_status_case_producer(void) {
   }
 }
 
+static void positional_vector_views(void) {
+  static shell_dep_graph_t dep;
+  const char source[] = "set -- a b; use \"$@\"";
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  shell_flow_graph_t flow;
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  shell_flow_positional_frame_t frames[SHELL_DEP_MAX_NODES];
+  CHECK(shell_flow_graph_build(&dep, &flow));
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_schedule_build(&flow, &reached, &schedule);
+  shell_flow_positional_frames(&dep, &flow, &schedule, frames);
+  const uint8_t owner = 1u;
+  CHECK(frames[owner].count == 2);
+  uint32_t remaining = UINT32_MAX;
+  bool known;
+  char bytes[8];
+  size_t width;
+  CHECK(shell_flow_positional_field_limited(&dep, &flow, &schedule, owner, 2,
+                                            bytes, sizeof bytes, &width, &known,
+                                            &remaining));
+  CHECK(known && width == 1 && bytes[0] == 'b');
+}
+
 static void literal_reaching_positional_frames(void) {
   static const struct {
     const char *script;
@@ -24133,6 +24158,7 @@ int main(void) {
   case_incoming_status_dispatch();
   exact_incoming_status_edge();
   direct_status_case_producer();
+  positional_vector_views();
   literal_reaching_positional_frames();
   entry_positional_suffix();
   excluded_case_commands();
