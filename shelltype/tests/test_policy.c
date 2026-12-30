@@ -3046,6 +3046,32 @@ static int policy_test_positive_opaque_field_shape(void) {
   ASSERT(st_policy_proves_argv_shape(policy, covered_number, 2));
   ASSERT(!st_policy_may_match_argv_shape(policy, covered_non_number, 2));
   ASSERT(!st_policy_proves_argv_shape(policy, partial_number, 2));
+  ASSERT_OK(test_st_policy_add(policy, "typed_compound --count={#n}"));
+  const st_argv_shape_field_t covered_compound[] = {
+      {.data = "typed_compound", .length = 14},
+      {.opaque = true,
+       .length = 10,
+       .prefix = "--count=4",
+       .prefix_length = 9,
+       .suffix = "2",
+       .suffix_length = 1}};
+  const st_argv_shape_field_t covered_bad_compound[] = {
+      {.data = "typed_compound", .length = 14},
+      {.opaque = true,
+       .length = 10,
+       .prefix = "--count=x",
+       .prefix_length = 9,
+       .suffix = "y",
+       .suffix_length = 1}};
+  const st_argv_shape_field_t partial_compound[] = {
+      {.data = "typed_compound", .length = 14},
+      {.opaque = true,
+       .length = 10,
+       .prefix = "--count=4",
+       .prefix_length = 9}};
+  ASSERT(st_policy_proves_argv_shape(policy, covered_compound, 2));
+  ASSERT(!st_policy_may_match_argv_shape(policy, covered_bad_compound, 2));
+  ASSERT(!st_policy_proves_argv_shape(policy, partial_compound, 2));
 
   st_policy_free(policy);
   st_policy_ctx_release(ctx);

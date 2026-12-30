@@ -2955,13 +2955,19 @@ static SHELL_NONNULL(1, 2) bool policy_argv_shape_walk(
           } else
             eligible = !universal ||
                        (candidate->type == ST_TYPE_ANY && !candidate->text);
-        } else if (candidate->compound)
-          eligible = field->opaque
-                         ? compound_shape_candidate(candidate, field, universal)
-                         : compound_child_matches(
-                               candidate, field->data ? field->data : "",
-                               field->length);
-        else
+        } else if (candidate->compound) {
+          if (covered && field->length <= ST_MAX_TOKEN_LEN) {
+            char scratch[ST_MAX_TOKEN_LEN];
+            eligible = compound_child_matches(
+                candidate, complete_shape_bytes(field, scratch), field->length);
+          } else
+            eligible =
+                field->opaque
+                    ? compound_shape_candidate(candidate, field, universal)
+                    : compound_child_matches(candidate,
+                                             field->data ? field->data : "",
+                                             field->length);
+        } else
           eligible =
               field->opaque
                   ? ((!universal || covered) &&
