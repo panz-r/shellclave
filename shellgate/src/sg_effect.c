@@ -41454,11 +41454,12 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_lifo_restore(
     shell_flow_project_owners(flow, phase.points, phase.count,
                               &checkpoint_owners, &exits);
   }
-  uint32_t sparse_charge =
-      flow->point_count * (schedule->value.acyclic ? 16u : 16u * 64u);
-  if (sparse_charge > SG_EFFECT_MAX_VISITS - *visits)
+  /* Charge graph propagation independently from possibly dense state sets. */
+  uint32_t propagation =
+      flow->point_count * (schedule->value.acyclic ? 2u : 2u * 64u);
+  if (propagation > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
-  *visits += sparse_charge;
+  *visits += propagation;
   uint8_t sparse[SHELL_FLOW_MAX_POINTS] = {0};
   for (unsigned lane = 0; lane < 3u; ++lane) {
     reached_command_phase_t points = reached_command_phase(
@@ -41469,8 +41470,14 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_lifo_restore(
       sparse[phase] = events.owner[lane][flow->points[phase].owner];
     }
   }
-  uint16_t at = shell_flow_stack_violation(flow, &schedule->value,
-                                           SHELL_FLOW_ENTRY_ID, sparse, &exits);
+  uint32_t transitions;
+  bool exhausted;
+  uint16_t at = shell_flow_stack_violation_metered(
+      flow, &schedule->value, SHELL_FLOW_ENTRY_ID, sparse, &exits,
+      SG_EFFECT_MAX_VISITS - *visits, &transitions, &exhausted);
+  *visits += transitions;
+  if (exhausted)
+    return SG_ERR_TRUNC;
   if (at == SHELL_FLOW_NO_POINT)
     return SG_OK;
   witness = flow->points[at].owner;

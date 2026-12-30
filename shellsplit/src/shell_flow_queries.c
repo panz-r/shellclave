@@ -7322,6 +7322,8 @@ enum { FLOW_STACK_CAP = 62u, FLOW_STACK_POP = 64u };
 typedef struct {
   const uint8_t *events;
   uint32_t root, used;
+  uint32_t units, limit;
+  bool exhausted;
   uint16_t packed[FLOW_STACK_CAP]; /* Parent ID in high byte, top key low. */
   shell_avl_node_t table[FLOW_STACK_CAP];
 } flow_retained_stack_t;
@@ -7344,6 +7346,11 @@ static uint64_t flow_stack_transition(void *context, uint16_t at,
     return invalid;
   uint64_t out = 0u;
   while (incoming) {
+    if (stack->units >= stack->limit) {
+      stack->exhausted = true;
+      return invalid;
+    }
+    ++stack->units;
     unsigned state = shell_ctz64(incoming);
     incoming &= incoming - 1u;
     if (event > FLOW_STACK_POP) {
@@ -7367,15 +7374,16 @@ static uint64_t flow_stack_transition(void *context, uint16_t at,
   return out;
 }
 
-uint16_t shell_flow_stack_violation(const shell_flow_graph_t *graph,
-                                    const shell_flow_schedule_t *schedule,
-                                    uint16_t start, const uint8_t *events,
-                                    const shell_flow_point_set_t *observe) {
+uint16_t shell_flow_stack_violation_metered(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    uint16_t start, const uint8_t *events,
+    const shell_flow_point_set_t *observe, uint32_t limit, uint32_t *units,
+    bool *exhausted) {
   uint64_t seeds[SHELL_FLOW_MAX_POINTS] = {0};
   uint64_t emitted[SHELL_FLOW_MAX_POINTS];
   seeds[start] = 1u; /* Empty stack shares the ordinary state-zero bit. */
-  flow_retained_stack_t stack = {.events = events};
-  return label_barrier_observed(
+  flow_retained_stack_t stack = {.events = events, .limit = limit};
+  uint16_t at = label_barrier_observed(
       graph, schedule, seeds,
       (flow_forward_observations_t){.uniform_mask = UINT64_C(1) << 63u,
                                     .selected_mask = ~UINT64_C(1),
@@ -7384,6 +7392,19 @@ uint16_t shell_flow_stack_violation(const shell_flow_graph_t *graph,
                             .transfer_context = &stack,
                             .emitted = emitted},
       1u);
+  *units = stack.units;
+  *exhausted = stack.exhausted;
+  return at;
+}
+
+uint16_t shell_flow_stack_violation(const shell_flow_graph_t *graph,
+                                    const shell_flow_schedule_t *schedule,
+                                    uint16_t start, const uint8_t *events,
+                                    const shell_flow_point_set_t *observe) {
+  uint32_t units;
+  bool exhausted;
+  return shell_flow_stack_violation_metered(
+      graph, schedule, start, events, observe, UINT32_MAX, &units, &exhausted);
 }
 
 uint16_t shell_flow_sparse_owner_mask_barrier(

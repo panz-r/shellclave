@@ -4255,6 +4255,16 @@ static void retained_stack_transfer_handles_back_edges(void) {
   CHECK(!schedule.acyclic);
   CHECK(shell_flow_stack_violation(&graph, &schedule, 0, events, &exits) ==
         SHELL_FLOW_NO_POINT);
+  uint32_t units;
+  bool exhausted;
+  CHECK(shell_flow_stack_violation_metered(&graph, &schedule, 0, events, &exits,
+                                           1, &units,
+                                           &exhausted) != SHELL_FLOW_NO_POINT);
+  CHECK(units == 1 && exhausted);
+  CHECK(shell_flow_stack_violation_metered(&graph, &schedule, 0, events, &exits,
+                                           16, &units,
+                                           &exhausted) == SHELL_FLOW_NO_POINT);
+  CHECK(units >= 2 && units <= 16 && !exhausted);
   events[2] = 64 + 8;
   CHECK(shell_flow_stack_violation(&graph, &schedule, 0, events, &exits) == 2);
   events[2] = 64 + 7;

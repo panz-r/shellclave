@@ -3176,6 +3176,14 @@ uint16_t shell_flow_state_violation(const shell_flow_graph_t *graph,
  * At most 62 distinct reached nonempty stacks are interned. An unmodeled
  * key, capacity exhaustion or unequal pop yields a conservative witness;
  * selected checkpoints require the empty stack on every incoming route. */
+/* As below, but meter actual nonempty stack-state transitions. A limit
+ * exhaustion is an incomplete proof, distinct from a modeled violation. */
+uint16_t shell_flow_stack_violation_metered(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    uint16_t start, const uint8_t *events,
+    const shell_flow_point_set_t *observe, uint32_t limit, uint32_t *units,
+    bool *exhausted) SHELL_NONNULL(1, 2, 4, 5, 7, 8);
+
 uint16_t shell_flow_stack_violation(const shell_flow_graph_t *graph,
                                     const shell_flow_schedule_t *schedule,
                                     uint16_t start, const uint8_t *events,
