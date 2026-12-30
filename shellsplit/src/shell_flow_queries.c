@@ -4572,6 +4572,14 @@ static SHELL_NONNULL(1, 3, 4, 6) bool flow_literal_read_bytes(
     const shell_dep_graph_t *dep, uint8_t owner,
     shell_dep_printf_assignment_request_t *write, char *bytes, size_t capacity,
     size_t *length) {
+  const char *empty_target;
+  size_t empty_width;
+  if (shell_dep_read_zero_count_target(dep, owner, &empty_target,
+                                       &empty_width)) {
+    *write = (shell_dep_printf_assignment_request_t){empty_target, empty_width};
+    *length = 0u;
+    return true;
+  }
   shell_dep_read_literal_value_t read;
   const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
   bool known = cmd->read_input_origin_local
@@ -4804,7 +4812,8 @@ void shell_flow_literal_scalar_catalog_build(
       }
       if (!exact && dep->nodes[doc].type == SHELL_NODE_CMD &&
           !shell_flow_owner_contains(&captured, doc) &&
-          (dep->nodes[doc].cmd.read_input_origin_local ||
+          (dep->nodes[doc].cmd.read_plain_target_argument ||
+           dep->nodes[doc].cmd.read_input_origin_local ||
            shell_flow_read_process_framing(flow, doc) ==
                SHELL_FLOW_READ_FRAMING_COMPLETE))
         exact =

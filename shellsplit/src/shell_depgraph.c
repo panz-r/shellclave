@@ -15165,7 +15165,7 @@ typedef struct {
   uint32_t count, characters;
   char utf8[4];
   uint8_t utf8_bytes;
-  bool ignore_delimiter, ignore_nul_in_text;
+  bool ignore_delimiter, ignore_nul_in_text, count_selected;
   bool raw, escaped;
   char *output; /* Optional bounded exact payload sink. */
   size_t capacity;
@@ -15301,9 +15301,11 @@ static SHELL_NONNULL(1, 3) const shell_dep_cmd_t *dep_read_plain_command(
       continue;
     }
     if (count_operand) {
-      if (shell_builtin_read_number_value(&roles.number, false, true) !=
-          SHELL_READ_VALUE_NONZERO)
+      unsigned value =
+          shell_builtin_read_number_value(&roles.number, false, true);
+      if (value != SHELL_READ_VALUE_NONZERO && value != SHELL_READ_VALUE_ZERO)
         return NULL;
+      record->count_selected = true;
       record->count = (uint32_t)roles.number.whole;
       count_operand = false;
       continue;
@@ -15337,9 +15339,11 @@ static SHELL_NONNULL(1, 3) const shell_dep_cmd_t *dep_read_plain_command(
     } else if (roles.operand_kind == SHELL_READ_NUMBER) {
       record->ignore_delimiter |= roles.exact_count;
       if (roles.attached_static) {
-        if (shell_builtin_read_number_value(&roles.payload, false, true) !=
-            SHELL_READ_VALUE_NONZERO)
+        unsigned value =
+            shell_builtin_read_number_value(&roles.payload, false, true);
+        if (value != SHELL_READ_VALUE_NONZERO && value != SHELL_READ_VALUE_ZERO)
           return NULL;
+        record->count_selected = true;
         record->count = (uint32_t)roles.payload.whole;
       } else {
         count_operand = true;
@@ -15362,10 +15366,25 @@ static SHELL_NONNULL(1, 3) const shell_dep_cmd_t *dep_read_plain_command(
   return !fd_operand && !delimiter_operand && !count_operand ? cmd : NULL;
 }
 
+/* A selected zero character count stores an empty scalar on the raw
+ * success lane without consuming input. Keep it separate from a finite
+ * input frame or the timeout-zero readiness probe. */
+bool shell_dep_read_zero_count_target(const shell_dep_graph_t *graph,
+                                      uint32_t owner, const char **name,
+                                      size_t *length) {
+  if (owner >= graph->node_count || graph->status != SHELL_DEP_STATUS_OK)
+    return false;
+  dep_read_record_t record = {0};
+  const shell_dep_cmd_t *cmd = dep_read_plain_command(graph, owner, &record);
+  return cmd && record.count_selected && !record.count &&
+         shell_dep_read_plain_target(cmd, name, length);
+}
+
 static SHELL_NONNULL(1, 3) bool dep_read_local_inline_record(
     const shell_dep_graph_t *graph, uint32_t owner, dep_read_record_t *record) {
   const shell_dep_cmd_t *cmd = dep_read_plain_command(graph, owner, record);
-  if (!cmd || !cmd->read_input_origin_local)
+  if (!cmd || !cmd->read_input_origin_local ||
+      (record->count_selected && !record->count))
     return false;
   uint32_t origin = cmd->read_input_origin_document - 1u;
   const shell_dep_doc_t *doc = &graph->nodes[origin].doc;
@@ -36442,7 +36461,8 @@ static SHELL_NONNULL(1, 3) bool dep_read_printf_record_stream(
 static SHELL_NONNULL(1, 3) bool dep_read_local_process_record(
     const shell_dep_graph_t *graph, uint32_t owner, dep_read_record_t *record) {
   const shell_dep_cmd_t *cmd = dep_read_plain_command(graph, owner, record);
-  if (!cmd || !cmd->read_input_local_process_source)
+  if (!cmd || !cmd->read_input_local_process_source ||
+      (record->count_selected && !record->count))
     return false;
   uint32_t producer = cmd->read_input_local_process_source - 1u;
   bool high_delimiter =
