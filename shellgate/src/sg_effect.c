@@ -13345,27 +13345,39 @@ static SHELL_NONNULL(1, 2) void copy_measured_shape(
 /* Keep exact adjacent fields even when one member of a certified positional
  * vector is opaque. Each member has its own actual logical coordinate; a
  * whole-field wildcard can cover an opaque member, never its guessed bytes. */
-static bool append_partial_positional_span(effect_bound_scalar_lookup_t *query,
-                                           effect_measured_shape_t *shape,
-                                           effect_argv_cursor_t *cursor,
-                                           size_t *used, size_t *opaque_encoded,
-                                           size_t *opaque_fields, uint8_t token,
-                                           shell_flow_positional_frame_t span) {
-  if (span.count == UINT8_MAX || span.count > ST_MAX_CMD_TOKENS - *used)
+static bool append_partial_positional_span(
+    effect_bound_scalar_lookup_t *query, effect_measured_shape_t *shape,
+    effect_argv_cursor_t *cursor, size_t *used, size_t *opaque_encoded,
+    size_t *opaque_fields, uint8_t token, shell_flow_positional_frame_t span,
+    const shell_word_positional_affix_t *affix, size_t *prefix_used) {
+  if (span.count == UINT8_MAX)
+    return false;
+  unsigned fields_count = !span.count && affix ? 1u : span.count;
+  if (fields_count > ST_MAX_CMD_TOKENS - *used)
     return false;
   char scratch[EFFECT_ARGV_CAPACITY];
-  for (unsigned j = 0; j < span.count; ++j) {
+  for (unsigned j = 0; j < fields_count; ++j) {
     unsigned index = span.skipped + j + 1u;
-    size_t width;
-    bool exact =
-        bound_positional_index(query, index, scratch, sizeof scratch, &width);
+    size_t width = 0u;
+    bool exact = !span.count || bound_positional_index(query, index, scratch,
+                                                       sizeof scratch, &width);
     if (*query->error != SG_OK)
       return false;
     bool measured = exact || bound_positional_extent(query, index, &width);
     if (*query->error != SG_OK)
       return false;
+    size_t prefix = affix && !j ? affix->prefix_length : 0u;
+    size_t suffix = affix && j + 1u == fields_count ? affix->suffix_length : 0u;
+    if (measured && width > sizeof scratch - prefix - suffix)
+      return false;
     st_argv_shape_field_t fact = {0};
     if (exact || (measured && !width)) {
+      if (prefix || suffix) {
+        memmove(scratch + prefix, scratch, width);
+        memcpy(scratch, affix->prefix, prefix);
+        memcpy(scratch + prefix + width, affix->suffix, suffix);
+        width += prefix + suffix;
+      }
       size_t before = cursor->used;
       if (!append_effect_word(shape->known, cursor, NULL, scratch, width))
         return false;
@@ -13381,7 +13393,23 @@ static bool append_partial_positional_span(effect_bound_scalar_lookup_t *query,
       fact.length = field.payload_length;
     } else {
       fact.opaque = true;
+      if (measured)
+        width += prefix + suffix;
       fact.length = measured ? width : SIZE_MAX;
+      if (prefix + suffix > sizeof shape->prefixes - *prefix_used)
+        return false;
+      if (prefix) {
+        fact.prefix = shape->prefixes + *prefix_used;
+        fact.prefix_length = prefix;
+        memcpy(shape->prefixes + *prefix_used, affix->prefix, prefix);
+        *prefix_used += prefix;
+      }
+      if (suffix) {
+        fact.suffix = shape->prefixes + *prefix_used;
+        fact.suffix_length = suffix;
+        memcpy(shape->prefixes + *prefix_used, affix->suffix, suffix);
+        *prefix_used += suffix;
+      }
       if (measured) {
         size_t digits = 1u;
         for (size_t n = width; n >= 10u; n /= 10u)
@@ -13446,7 +13474,10 @@ static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
       bool sliced = shell_word_quoted_positional_slice(
                         cmd->tokens[i], cmd->token_lens[i], &slice) &&
                     !slice.joined;
-      if (whole || sliced) {
+      shell_word_positional_affix_t affix;
+      bool affixed = shell_word_positional_affixes(cmd->tokens[i],
+                                                   cmd->token_lens[i], &affix);
+      if (whole || sliced || affixed) {
         const shell_flow_positional_frame_t *frame =
             bound_positional_reaching(&query);
         if (!frame)
@@ -13454,9 +13485,9 @@ static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
         shell_flow_positional_frame_t span = {.owner = SHELL_FLOW_NO_OWNER,
                                               .count = frame->count};
         if ((sliced && !shell_reached_positional_slice_frame(&span, slice)) ||
-            !append_partial_positional_span(&query, shape, &cursor, &used,
-                                            &opaque_encoded, &opaque_fields,
-                                            (uint8_t)i, span))
+            !append_partial_positional_span(
+                &query, shape, &cursor, &used, &opaque_encoded, &opaque_fields,
+                (uint8_t)i, span, affixed ? &affix : NULL, &prefix_used))
           return false;
         continue;
       }
