@@ -12019,6 +12019,25 @@ static void test_parent_writer_and_all_aliases_release_before_force_wait(void) {
                     "exec 3>channel && exec 3>&- && wait -fn -p id -- \"$a\" "
                     "\"$other\"; fi; fi",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "alpha & if a=$!; then beta & if b=$!; then "
+      "exec 3>channel && exec 3>&- && wait -f -- \"$a\" \"$b\"; fi; fi",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "alpha & if a=$!; then beta & if b=$!; then "
+                    "exec 3>channel && wait -f -- \"$a\" \"$b\"; fi; fi",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "alpha & if a=$!; then beta & if b=$!; then "
+      "exec 3>channel && exec 3>&- && wait -fn -- \"$a\" \"$b\"; fi; fi",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "alpha & if a=$!; then beta & if b=$!; then "
+      "exec 3>channel && exec 3>&- && wait -f -- \"$a\" \"$other\"; fi; fi",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(head);
   st_policy_free(wait);

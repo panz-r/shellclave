@@ -34734,8 +34734,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
 static SHELL_NONNULL(1) bool selective_forced_pair_request(
     const shell_dep_cmd_t *cmd) {
   shell_dep_wait_result_request_t request;
-  return shell_dep_wait_parent_result_request(cmd, &request) &&
-         request.named_count == 2u && request.force;
+  bool next_job;
+  return shell_dep_wait_parent_pair_request(cmd, &request, &next_job) &&
+         request.force;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
@@ -34858,11 +34859,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
         return error;
       if (launch == SHELL_FLOW_NO_OWNER &&
           selective_forced_pair_request(&graph->nodes[owner].cmd)) {
-        error = prepare_outstanding_waits(graph, parent, visits);
+        uint8_t pair[2];
+        error = prepare_selected_wait_pair(graph, parent, owner, visits, pair,
+                                           NULL);
         if (error != SG_OK)
           return error;
-        if (parent->outstanding_waits.pair_launch[0][owner] &&
-            parent->outstanding_waits.pair_launch[1][owner])
+        if (pair[0] && pair[1])
           continue;
       }
       if (launch == SHELL_FLOW_NO_OWNER) {
