@@ -7307,17 +7307,16 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
         continue;
       }
     }
-    /* The certified own inline/process input has no unmodeled parent
-     * expression effects. Its one plain read destination can change even
-     * on assigned failure, but unrelated export attributes do not change. */
+    /* The retained read-role certificate fixes one writable ordinary
+     * destination and excludes dynamic option/data writes. A certified
+     * physical setup or inherited input may still supply unknown bytes.
+     * Only the independent literal-frame helper can certify a value. */
     const char *read_name;
     size_t read_width;
-    shell_dep_text_first_record_t record;
     if (!cmd->backgrounded && !cmd->status_pipeline &&
         !(cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
         shell_dep_read_plain_target(cmd, &read_name, &read_width) &&
-        ((cmd->read_input_origin_local &&
-          shell_dep_read_local_inline_record(dep, owner, &record)) ||
+        (!cmd->has_redirections || cmd->status_file_redirections ||
          shell_flow_read_process_framing(graph, owner) !=
              SHELL_FLOW_READ_FRAMING_UNKNOWN)) {
       if (!prefixes_ready) {

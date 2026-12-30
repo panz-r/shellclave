@@ -18338,6 +18338,14 @@ static void env_own_read_updates_only_exact_target_on_raw_success(void) {
     const char *script, *value;
     bool opaque, absent;
   } cases[] = {
+      {"export TRACK=old && read -r TRACK <file && build", NULL, true, false},
+      {"export TRACK=old && read -r OTHER <file && build", "old", false, false},
+      {"export TRACK=old && read -r -u 0 OTHER <file && build", "old", false,
+       false},
+      {"export TRACK=old && read -r OTHER && build", "old", false, false},
+      {"export TRACK=old && { read -r OTHER <file || build; }", "old", false,
+       false},
+      {"unset TRACK && read -r TRACK <file && build", NULL, false, true},
       {"export TRACK=old && IFS= read -r TRACK <<< new && build", "new", false,
        false},
       {"export TRACK=old && IFS= read -r TRACK < <(printf 'new\\n') && build",

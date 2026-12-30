@@ -4956,6 +4956,18 @@ static void test_effective_launch_environment(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 60100);
   check_with_limits(
+      gate, "export VERIFY=on && read -r VERIFY <file && publish_fixture",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(
+      gate, "export VERIFY=on && read -r OTHER <file && publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "export VERIFY=on && { read -r OTHER <file || publish_fixture; }",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export VERIFY=on && read -r OTHER && publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
       gate,
       "export VERIFY=on && IFS= read -r VERIFY <<< off && publish_fixture",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
