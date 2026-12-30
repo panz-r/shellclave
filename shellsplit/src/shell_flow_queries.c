@@ -2875,6 +2875,131 @@ bool shell_reached_positional_join(const shell_dep_graph_t *dep,
   return true;
 }
 
+struct shell_reached_name_row {
+  char *name;
+  size_t width;
+  uint8_t documents[SHELL_DEP_MAX_NODES], byte_counts[SHELL_DEP_MAX_NODES];
+  shell_flow_owner_set_t unset, set_opaque, set_nonempty, nullish, set_empty;
+};
+
+shell_word_scalar_binding_t shell_reached_named_binding(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule,
+    shell_reached_positional_arguments_t *view, const char *name, size_t width,
+    uint8_t owner, const char **value, size_t *length, uint32_t *remaining,
+    bool *limited) {
+  if (!view->literal_catalog) {
+    uint32_t charge = dep->edge_count + 4u * flow->point_count;
+    if (charge > *remaining) {
+      *limited = true;
+      return SHELL_WORD_SCALAR_UNKNOWN;
+    }
+    *remaining -= charge;
+    view->literal_catalog = calloc(1u, sizeof(*view->literal_catalog));
+    if (!view->literal_catalog)
+      return SHELL_WORD_SCALAR_UNKNOWN;
+    if (!shell_flow_literal_scalar_catalog_build_limited(
+            dep, flow, view->literal_catalog, remaining)) {
+      *limited = true;
+      return SHELL_WORD_SCALAR_UNKNOWN;
+    }
+  }
+  if (!shell_flow_literal_scalar_catalog_has_target(view->literal_catalog, name,
+                                                    width))
+    return SHELL_WORD_SCALAR_UNKNOWN;
+  struct shell_reached_name_row *row = NULL;
+  for (unsigned j = 0; j < 2u; ++j) {
+    struct shell_reached_name_row *candidate = view->named[j];
+    if (candidate && candidate->name && candidate->width == width &&
+        !memcmp(candidate->name, name, width)) {
+      view->recent = j;
+      row = candidate;
+      break;
+    }
+  }
+  if (!row) {
+    uint32_t charge = 8u * flow->point_count;
+    if (charge > *remaining) {
+      *limited = true;
+      return SHELL_WORD_SCALAR_UNKNOWN;
+    }
+    *remaining -= charge;
+    view->recent ^= 1u;
+    row = view->named[view->recent];
+    if (!row) {
+      row = calloc(1u, sizeof(*row));
+      if (!row)
+        return SHELL_WORD_SCALAR_UNKNOWN;
+      view->named[view->recent] = row;
+    }
+    if (width > *remaining) {
+      *limited = true;
+      return SHELL_WORD_SCALAR_UNKNOWN;
+    }
+    *remaining -= (uint32_t)width;
+    char *owned_name = malloc(width ? width : 1u);
+    if (!owned_name)
+      return SHELL_WORD_SCALAR_UNKNOWN;
+    memcpy(owned_name, name, width);
+    free(row->name);
+    row->name = owned_name;
+    row->width = width;
+    shell_flow_literal_scalar_binding_scoped(
+        dep, flow, commands, schedule, view->literal_catalog, name, width, NULL,
+        row->documents, &row->unset, &row->set_opaque, &row->set_nonempty,
+        &row->nullish, &row->set_empty, row->byte_counts);
+  }
+  if (shell_flow_owner_contains(&row->set_empty, owner)) {
+    *value = "";
+    *length = 0u;
+    return SHELL_WORD_SCALAR_SET;
+  }
+  if (shell_flow_owner_contains(&row->nullish, owner))
+    return SHELL_WORD_SCALAR_EMPTY_OR_UNSET;
+  if (shell_flow_owner_contains(&row->unset, owner))
+    return SHELL_WORD_SCALAR_UNSET;
+  if (row->byte_counts[owner]) {
+    *value = NULL;
+    *length = row->byte_counts[owner];
+    return SHELL_WORD_SCALAR_SET_BYTE_COUNT;
+  }
+  if (shell_flow_owner_contains(&row->set_nonempty, owner))
+    return SHELL_WORD_SCALAR_SET_NONEMPTY;
+  if (shell_flow_owner_contains(&row->set_opaque, owner))
+    return SHELL_WORD_SCALAR_SET_OPAQUE;
+  return shell_flow_literal_scalar_catalog_bytes(
+             view->literal_catalog, row->documents[owner], value, length)
+             ? SHELL_WORD_SCALAR_SET
+             : SHELL_WORD_SCALAR_UNKNOWN;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9, 10, 11) bool reached_ifs_join(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, uint8_t owner,
+    shell_flow_positional_frame_t frame,
+    shell_reached_positional_arguments_t *view, char *scratch, size_t *written,
+    uint32_t *remaining, bool *limited) {
+  if (frame.owner == SHELL_FLOW_NO_OWNER)
+    return false;
+  const char *separator;
+  size_t length, width;
+  shell_word_scalar_binding_t binding = shell_reached_named_binding(
+      dep, flow, commands, schedule, view, "IFS", 3u, owner, &separator,
+      &length, remaining, limited);
+  if (binding == SHELL_WORD_SCALAR_UNSET) {
+    separator = " ";
+    width = 1u;
+  } else if (binding != SHELL_WORD_SCALAR_SET ||
+             !shell_word_positional_join_width(
+                 separator, length, dep->entry_character_mode, &width))
+    return false;
+  return shell_reached_positional_join(dep, frame, separator, width, scratch,
+                                       SHELL_REACHED_VECTOR_CAPACITY, written,
+                                       remaining, limited);
+}
+
 bool shell_reached_positional_prepare(
     const shell_dep_graph_t *dep, const shell_command_arguments_t *arguments,
     shell_reached_positional_arguments_t *out, uint32_t *remaining) {
@@ -2918,7 +3043,8 @@ bool shell_reached_positional_prepare(
   if (!schedule.acyclic)
     return true;
   out->ready = true;
-  bool limited = false;
+  bool limited = false, commands_ready = false;
+  shell_flow_command_index_t commands;
   for (uint8_t owner = shell_flow_owner_next(&selected, 0u);
        owner != SHELL_FLOW_NO_OWNER;
        owner = shell_flow_owner_next(&selected, (uint8_t)(owner + 1u))) {
@@ -2952,6 +3078,18 @@ bool shell_reached_positional_prepare(
                   dep, &flow, &schedule, owner, index, scratch, sizeof scratch,
                   &written, &exact, remaining))
             return false;
+        }
+        if (!exact && !limited &&
+            reached_positional_scalar(cmd, token, &index) &&
+            index == SHELL_WORD_POSITIONAL_JOINED_REQUEST && frame.count > 1u &&
+            frame.count != UINT8_MAX) {
+          if (!commands_ready) {
+            shell_flow_command_index_build(&flow, &reached, &commands);
+            commands_ready = true;
+          }
+          exact =
+              reached_ifs_join(dep, &flow, &commands, &schedule, owner, frame,
+                               out, scratch, &written, remaining, &limited);
         }
         if (exact) {
           const shell_dep_word_value_t *value = reached_scalar_materialize(
@@ -2993,6 +3131,15 @@ void shell_reached_positional_destroy(
       view->scalars[owner] = entry->next;
       free(entry);
     }
+  for (unsigned j = 0; j < 2u; ++j) {
+    if (view->named[j])
+      free(view->named[j]->name);
+    free(view->named[j]);
+  }
+  if (view->literal_catalog) {
+    shell_flow_literal_scalar_catalog_destroy(view->literal_catalog);
+    free(view->literal_catalog);
+  }
   shell_reached_vector_destroy(&view->cache);
 }
 

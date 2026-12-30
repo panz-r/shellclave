@@ -10298,6 +10298,8 @@ typedef struct {
   const shell_flow_schedule_t *schedule;
   uint32_t *visits;
   shell_flow_literal_scalar_catalog_t *catalog;
+  shell_flow_literal_scalar_catalog_t *owned_catalog;
+  bool catalog_borrowed;
   const shell_flow_owner_set_t *launch_setup;
   bool catalog_ready, capture_checked, capture_building;
   uint32_t catalog_generation;
@@ -14207,6 +14209,19 @@ static SHELL_NONNULL(1, 2, 3) bool prepare_scalar_catalog(
     const shell_dep_graph_t *graph, entry_scalar_arguments_t *memo,
     sg_error_t *error) {
   if (!memo->catalog_ready) {
+    const shell_command_arguments_t *upstream = memo->upstream_arguments;
+    if (memo->ordinary_flow == memo->flow && upstream &&
+        upstream->reached == shell_reached_positional_lookup) {
+      const shell_reached_positional_arguments_t *view =
+          upstream->reached_context;
+      if (view->ready && view->dep == graph && view->literal_catalog &&
+          !memo->capture_building) {
+        memo->catalog = view->literal_catalog;
+        memo->catalog_ready = memo->catalog_borrowed = true;
+        ++memo->catalog_generation;
+        return true;
+      }
+    }
     uint32_t cost = graph->edge_count + 4u * memo->flow->point_count;
     if (cost > SG_EFFECT_MAX_VISITS - *memo->visits) {
       *error = SG_ERR_TRUNC;
@@ -45034,8 +45049,10 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
     scalar->flow = NULL;
     scalar->phases = NULL;
     scalar->schedule = NULL;
-    if (scalar->catalog_ready)
+    if (scalar->catalog_ready && !scalar->catalog_borrowed)
       shell_flow_literal_scalar_catalog_destroy(scalar->catalog);
+    scalar->catalog = scalar->owned_catalog;
+    scalar->catalog_borrowed = false;
     scalar->catalog_ready = false;
     scalar->capture_checked = false;
     scalar->slot[0].name = scalar->slot[1].name = NULL;
@@ -49595,7 +49612,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
   shell_flow_exit_trap_index_t exit_trap;
   bool exit_trap_ready = false;
   entry_scalar_arguments_t entry_scalar = {.visits = &visits,
-                                           .catalog = scalar_catalog};
+                                           .catalog = scalar_catalog,
+                                           .owned_catalog = scalar_catalog};
   env_prefix.scalar = &entry_scalar;
   command_subject_index_t subjects = {.graph = graph,
                                       .entry_scalar = &entry_scalar,

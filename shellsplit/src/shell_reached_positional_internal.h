@@ -28,6 +28,11 @@ typedef struct {
   const shell_dep_word_value_t *values[SHELL_DEP_MAX_NODES];
   shell_reached_scalar_argument_t *scalars[SHELL_DEP_MAX_NODES];
   shell_reached_vector_cache_t cache;
+  /* Optional ordinary reaching named-value catalog, only needed by a
+   * selected multi-field join. Effects may borrow this same catalog. */
+  shell_flow_literal_scalar_catalog_t *literal_catalog;
+  struct shell_reached_name_row *named[2];
+  unsigned recent;
 } shell_reached_positional_arguments_t;
 
 /* Prepare ordinary CFG facts only when an unresolved whole quoted vector
@@ -46,6 +51,16 @@ bool shell_reached_positional_join(const shell_dep_graph_t *dep,
                                    size_t capacity, size_t *written,
                                    uint32_t *remaining, bool *limited)
     SHELL_NONNULL(1, 5, 7, 8, 9);
+/* Shared demand-owned named value lookup for command and effect policy.
+ * The view and supplied CFG describe the same ordinary parent region.
+ * A two-row cache avoids retaining a dense name-by-occurrence table. */
+shell_word_scalar_binding_t shell_reached_named_binding(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule,
+    shell_reached_positional_arguments_t *view, const char *name, size_t width,
+    uint8_t owner, const char **value, size_t *length, uint32_t *remaining,
+    bool *limited) SHELL_NONNULL(1, 2, 3, 4, 5, 6, 9, 10, 11, 12);
 void shell_reached_positional_destroy(
     shell_reached_positional_arguments_t *view) SHELL_NONNULL(1);
 const shell_dep_word_value_t *
