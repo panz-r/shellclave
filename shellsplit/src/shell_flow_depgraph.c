@@ -668,8 +668,8 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         node->execution_ordinal ||
         node->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)
       continue;
-    shell_dep_text_first_line_t line;
-    if (!shell_dep_read_local_process_line(g, i, &line))
+    shell_dep_text_first_record_t record;
+    if (!shell_dep_read_local_process_record(g, i, &record))
       continue;
     uint8_t writer = node->cmd.read_input_local_process_source - 1u;
     if (process_reader[writer])

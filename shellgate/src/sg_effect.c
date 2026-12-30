@@ -28900,11 +28900,9 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t
         continue;
       if (step->rule.read_recovery_assume_inline_delivery) {
         shell_dep_text_first_record_t first;
-        shell_dep_text_first_line_t line;
-        if ((shell_dep_read_local_inline_record(graph, owner, &first) &&
-             (first.terminated || !first.bytes)) ||
-            (shell_dep_read_local_process_line(graph, owner, &line) &&
-             (line.newline || !line.bytes)))
+        if ((shell_dep_read_local_inline_record(graph, owner, &first) ||
+             shell_dep_read_local_process_record(graph, owner, &first)) &&
+            (first.terminated || !first.bytes))
           continue;
       }
       if (status != SHELL_FLOW_INVOCATION_REACHED) {

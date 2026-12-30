@@ -34011,7 +34011,7 @@ static SHELL_NONNULL(2) const shell_dep_printf_scalar_t *dep_printf_find_scalar(
 typedef struct {
   const shell_dep_cmd_t *command;
   uint32_t next;
-  uint8_t character_mode;
+  uint8_t character_mode, first_delimiter;
   const dep_printf_scalar_set_t *scalars;
   dep_printf_literal_run_t *runs; /* Optional format recipe, never argv. */
   unsigned separators, run_limit;
@@ -34037,6 +34037,7 @@ typedef struct {
   size_t string_fields, character_fields, escaped_fields;
   dep_printf_cycle_width_t *cycle;
   shell_dep_text_extent_t *literal_extent;
+  uint8_t first_delimiter; /* Zero selects LF. */
   shell_dep_text_first_line_t *literal_first_line;
   dep_printf_literal_args_t *literal_args;
   unsigned char literal_conversion;
@@ -34061,7 +34062,8 @@ static SHELL_NONNULL(1) bool dep_printf_literal_emit(
     dep_text_extent_append(format->literal_extent, byte);
   shell_dep_text_first_line_t *first = format->literal_first_line;
   if (first && !first->newline) {
-    first->newline = byte == '\n';
+    first->newline =
+        byte == (format->first_delimiter ? format->first_delimiter : '\n');
     first->bytes += !first->newline;
   }
   return true;
@@ -34441,6 +34443,8 @@ static SHELL_NONNULL(1) dep_printf_format_kind_t
                                 .cycle = fields,
                                 .literal_extent = extent,
                                 .literal_first_line = first,
+                                .first_delimiter =
+                                    data ? data->first_delimiter : 0u,
                                 .literal_args = data};
   size_t decoded;
   if (!shell_word_visit_static_value(word->start, word->len,
@@ -34717,6 +34721,7 @@ static SHELL_NONNULL(1, 3) bool dep_printf_literal_cycles(
   dep_printf_literal_run_t runs[SHELL_DEP_MAX_TOKENS];
   runs[0] = (dep_printf_literal_run_t){0};
   dep_printf_literal_args_t recipe = {.runs = runs,
+                                      .first_delimiter = args->first_delimiter,
                                       .run_limit = SHELL_DEP_MAX_TOKENS};
   if (dep_printf_format_scan(format, after_options, NULL, &runs[0].extent,
                              &runs[0].first,
@@ -34732,6 +34737,7 @@ static SHELL_NONNULL(1, 3) bool dep_printf_literal_cycles(
     return false; /* No consuming directive to anchor repeated output. */
   dep_printf_format_t output = {.literal_extent = extent,
                                 .literal_first_line = first,
+                                .first_delimiter = args->first_delimiter,
                                 .literal_args = args};
   do {
     for (unsigned j = 0; j < recipe.separators; ++j) {
@@ -34749,10 +34755,12 @@ static SHELL_NONNULL(1, 3) bool dep_printf_literal_cycles(
 static SHELL_NONNULL(1) bool dep_printf_literal_shape_at(
     const shell_dep_cmd_t *cmd, uint32_t at, bool after_options,
     uint8_t character_mode, const dep_printf_scalar_set_t *scalars,
-    shell_dep_text_extent_t *extent, shell_dep_text_first_line_t *first) {
+    shell_dep_text_extent_t *extent, shell_dep_text_first_line_t *first,
+    uint8_t delimiter) {
   dep_printf_literal_args_t args = {.command = cmd,
                                     .next = at + 1u,
                                     .character_mode = character_mode,
+                                    .first_delimiter = delimiter,
                                     .scalars = scalars};
   dep_token_t format = {cmd->tokens[at], cmd->token_lens[at]};
   if (shell_source_argument_has_dynamic_syntax(format.start, format.len))
@@ -34767,14 +34775,15 @@ static SHELL_NONNULL(1) bool dep_printf_literal_shape_at(
 
 static SHELL_NONNULL(1) bool dep_printf_literal_shape(
     const shell_dep_graph_t *graph, uint32_t owner,
-    shell_dep_text_extent_t *extent, shell_dep_text_first_line_t *first) {
+    shell_dep_text_extent_t *extent, shell_dep_text_first_line_t *first,
+    uint8_t delimiter) {
   uint32_t at;
   bool after_options;
   const shell_dep_cmd_t *cmd =
       dep_printf_request(graph, owner, &at, &after_options);
   return cmd && dep_printf_literal_shape_at(cmd, at, after_options,
                                             graph->entry_character_mode, NULL,
-                                            extent, first);
+                                            extent, first, delimiter);
 }
 
 static SHELL_NONNULL(1, 4) bool dep_printf_plain_target_name(
@@ -34870,7 +34879,7 @@ static SHELL_NONNULL(1, 7, 8) bool dep_printf_assignment_evidence_at(
     bool *extent_known) {
   shell_dep_text_extent_t rendered = {0};
   bool exact = dep_printf_literal_shape_at(
-      cmd, at, after_options, character_mode, scalars, &rendered, NULL);
+      cmd, at, after_options, character_mode, scalars, &rendered, NULL, 0u);
   if (!exact) {
     /* With bare %s, an unresolved whole quoted scalar contributes exactly
      * one data field and cannot become a format or another destination. */
@@ -35075,7 +35084,7 @@ bool shell_dep_printf_literal_extent(const shell_dep_graph_t *graph,
                                      uint32_t owner,
                                      shell_dep_text_extent_t *out) {
   shell_dep_text_extent_t literal = {0};
-  if (!dep_printf_literal_shape(graph, owner, &literal, NULL))
+  if (!dep_printf_literal_shape(graph, owner, &literal, NULL, 0u))
     return false;
   *out = literal;
   return true;
@@ -35085,7 +35094,7 @@ bool shell_dep_printf_literal_first_line(const shell_dep_graph_t *graph,
                                          uint32_t owner,
                                          shell_dep_text_first_line_t *out) {
   shell_dep_text_first_line_t line = {0};
-  if (!dep_printf_literal_shape(graph, owner, NULL, &line))
+  if (!dep_printf_literal_shape(graph, owner, NULL, &line, 0u))
     return false;
   *out = line;
   return true;
@@ -35113,13 +35122,15 @@ static SHELL_NONNULL(3) bool dep_echo_literal_byte(unsigned char byte,
  * including when either field is explicitly empty. */
 static SHELL_NONNULL(1) bool dep_echo_literal_shape(
     const shell_dep_graph_t *graph, uint32_t owner,
-    shell_dep_text_extent_t *extent, shell_dep_text_first_line_t *first) {
+    shell_dep_text_extent_t *extent, shell_dep_text_first_line_t *first,
+    uint8_t delimiter) {
   const shell_dep_cmd_t *cmd = dep_stdout_builtin_request(graph, owner, "echo");
   if (!cmd)
     return false;
-  dep_echo_literal_t echo = {
-      .text = {.literal_extent = extent, .literal_first_line = first},
-      .first_operand = true};
+  dep_echo_literal_t echo = {.text = {.literal_extent = extent,
+                                      .literal_first_line = first,
+                                      .first_delimiter = delimiter},
+                             .first_operand = true};
   size_t decoded;
   for (uint32_t j = cmd->effective_command_token + 1u; j < cmd->token_count;
        ++j) {
@@ -35140,27 +35151,50 @@ bool shell_dep_literal_stdout_extent(const shell_dep_graph_t *graph,
   if (shell_dep_printf_literal_extent(graph, owner, out))
     return true;
   shell_dep_text_extent_t literal = {0};
-  if (!dep_echo_literal_shape(graph, owner, &literal, NULL))
+  if (!dep_echo_literal_shape(graph, owner, &literal, NULL, 0u))
     return false;
   *out = literal;
+  return true;
+}
+
+static SHELL_NONNULL(1, 3) bool dep_read_local_process_record(
+    const shell_dep_graph_t *graph, uint32_t owner, dep_read_record_t *record) {
+  const shell_dep_cmd_t *cmd =
+      dep_read_plain_raw_command(graph, owner, &record->delimiter);
+  if (!cmd || !cmd->read_input_local_process_source)
+    return false;
+  uint32_t producer = cmd->read_input_local_process_source - 1u;
+  shell_dep_text_first_line_t first = {0};
+  if (!dep_printf_literal_shape(graph, producer, NULL, &first,
+                                record->delimiter)) {
+    first = (shell_dep_text_first_line_t){0};
+    if (!dep_echo_literal_shape(graph, producer, NULL, &first,
+                                record->delimiter))
+      return false;
+  }
+  record->first = (shell_dep_text_first_record_t){first.bytes, first.newline};
+  return true;
+}
+
+bool shell_dep_read_local_process_record(const shell_dep_graph_t *graph,
+                                         uint32_t owner,
+                                         shell_dep_text_first_record_t *out) {
+  dep_read_record_t record = {0};
+  if (!dep_read_local_process_record(graph, owner, &record))
+    return false;
+  *out = record.first;
   return true;
 }
 
 bool shell_dep_read_local_process_line(const shell_dep_graph_t *graph,
                                        uint32_t owner,
                                        shell_dep_text_first_line_t *out) {
-  uint8_t delimiter;
-  const shell_dep_cmd_t *cmd =
-      dep_read_plain_raw_command(graph, owner, &delimiter);
-  if (!cmd || !cmd->read_input_local_process_source || delimiter != '\n')
+  dep_read_record_t record = {0};
+  if (!dep_read_local_process_record(graph, owner, &record) ||
+      record.delimiter != '\n')
     return false;
-  uint32_t producer = cmd->read_input_local_process_source - 1u;
-  if (shell_dep_printf_literal_first_line(graph, producer, out))
-    return true;
-  shell_dep_text_first_line_t line = {0};
-  if (!dep_echo_literal_shape(graph, producer, NULL, &line))
-    return false;
-  *out = line;
+  *out = (shell_dep_text_first_line_t){record.first.bytes,
+                                       record.first.terminated};
   return true;
 }
 
