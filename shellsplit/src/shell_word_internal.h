@@ -185,10 +185,11 @@ typedef bool (*shell_word_scalar_lookup_fn)(const char *name, size_t length,
  * directly quoted named scalars or admitted literal default/alternate
  * selections from known set scalars. The existing word walker supplies
  * literal decoded bytes and rejects active glob, brace, tilde, unquoted
- * expansion and command substitution. Character counts use the same fixed
- * entry character mode as the shared predicate analysis. The callback provides
- * actual value bytes, never source syntax; repeated fragments are concatenated
- * in order. False leaves destination scratch unpublished and sets no length. */
+ * expansion and command substitution. Character counts and constant-index
+ * substrings use the same fixed entry character mode as the shared predicate
+ * analysis. The callback provides actual value bytes, never source syntax;
+ * repeated fragments are concatenated in order. False leaves destination
+ * scratch unpublished and sets no length. */
 bool shell_word_write_bound_quoted_argument(
     const char *text, size_t length, shell_word_scalar_lookup_fn lookup,
     void *context, shell_dep_entry_character_mode_t characters,

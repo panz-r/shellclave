@@ -8,6 +8,7 @@
 #include "shell_source_admission_internal.h"
 #include "shell_source_internal.h"
 #include "shell_test_grammar_internal.h"
+#include "shell_test_internal.h"
 #include "shell_word_decode_internal.h"
 #include "shell_word_internal.h"
 #include <stdlib.h>
@@ -422,6 +423,54 @@ static SHELL_NONNULL(1, 3, 4,
   return true;
 }
 
+/* Resolve a quoted constant-index substring with the shared scalar slice
+ * semantics. In the either-character-mode contract both output bytes and
+ * totality must agree. Malformed UTF-8 remains unknown unless C is fixed. */
+static SHELL_NONNULL(1, 3, 4, 5) bool bound_quoted_substring(
+    const char *source, size_t length, bound_quoted_word_t *word,
+    const char **value, size_t *count) {
+  size_t start, width;
+  if (!shell_scalar_transform_head(source, length, &start))
+    return false;
+  size_t end = length - 1u;
+  size_t op = shell_scalar_transform_name_end(source, end, start, &width);
+  if (!width || width != op - start || op == end || source[op] != ':' ||
+      op + 1u == end || strchr("-+=?", source[op + 1u]))
+    return false;
+  size_t offset, limit;
+  bool negative, bounded, negative_limit;
+  if (!shell_scalar_constant_substring(source, end, op + 1u, &offset, &negative,
+                                       &bounded, &limit, &negative_limit) ||
+      !word->lookup(source + start, width, value, count, word->context))
+    return false;
+  size_t first = 0, last = 0;
+  if (word->characters != SHELL_DEP_ENTRY_CHARACTERS_UTF8 &&
+      !shell_scalar_slice_indices(offset, negative, bounded, limit,
+                                  negative_limit, *count, &first, &last))
+    return false;
+  if (word->characters != SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) {
+    shell_scalar_character_bounds_t bounds;
+    size_t lo, hi, ufirst, ulast;
+    if (!shell_scalar_character_bounds(*value, *count, &bounds) ||
+        !bounds.utf8_valid ||
+        !shell_scalar_slice_indices(offset, negative, bounded, limit,
+                                    negative_limit, bounds.lower, &lo, &hi) ||
+        !shell_scalar_utf8_slice(*value, *count, &bounds, lo, hi, &ufirst,
+                                 &ulast))
+      return false;
+    if (word->characters == SHELL_DEP_ENTRY_CHARACTERS_UTF8) {
+      first = ufirst;
+      last = ulast;
+    } else if (last - first != ulast - ufirst ||
+               !shell_test_span_equal(*value + first, *value + ufirst,
+                                      last - first))
+      return false;
+  }
+  *value += first;
+  *count = last - first;
+  return true;
+}
+
 static SHELL_NONNULL(1, 4) void bound_quoted_fragment(const char *source,
                                                       size_t length,
                                                       bool quoted,
@@ -438,7 +487,8 @@ static SHELL_NONNULL(1, 4) void bound_quoted_fragment(const char *source,
       value = decimal;
       known = bound_quoted_length(source, length, word, decimal, &count);
     } else
-      known = bound_quoted_selection(source, length, word, &value, &count);
+      known = bound_quoted_selection(source, length, word, &value, &count) ||
+              bound_quoted_substring(source, length, word, &value, &count);
   }
   if (!known || count > word->capacity - word->used ||
       memchr(value, 0, count)) {

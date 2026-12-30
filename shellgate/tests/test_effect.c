@@ -15772,6 +15772,30 @@ static void test_label_bounds_actual_argv_bytes(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(sg_gate_set_entry_character_mode(
             gate, SHELL_DEP_ENTRY_CHARACTERS_EITHER) == SG_OK);
+  check(gate, "v=abcdef; label \"${v:2:3}\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "v=abcdef; label \"${v:2:4}\"", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "v=abcdef; label \"${v: -3}\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "v=abcdef; label \"${v:1:-1}\"", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "v=abcdef; label \"${v:5:-3}\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "v=abc; label \"${v:9}\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "v=éabc; label \"${v:1:3}\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "v=éabc; label \"${v: -3}\"", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_entry_character_mode(
+            gate, SHELL_DEP_ENTRY_CHARACTERS_UTF8) == SG_OK);
+  length_limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+  check_with_limits(gate, "v=éabc; label \"${v:0:3}\"", &length_limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  CHECK(sg_gate_set_entry_character_mode(
+            gate, SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) == SG_OK);
+  length_limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  check_with_limits(gate, "v=éabc; label \"${v:0:3}\"", &length_limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_entry_character_mode(
+            gate, SHELL_DEP_ENTRY_CHARACTERS_EITHER) == SG_OK);
   check(gate, "label 'éa'", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "label 'éé'", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "label $'\\xc3\\xa9\\xc3\\xa9'", SG_EFFECT_MATCH, SG_VERDICT_DENY,
