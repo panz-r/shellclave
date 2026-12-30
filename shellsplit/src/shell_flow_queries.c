@@ -4005,6 +4005,34 @@ bool shell_flow_positional_field_with_frames_limited(
                 forwarded |= UINT64_C(1) << (source_index - 1u);
               continue;
             }
+            if (shell_word_special_reference(
+                    cmd->tokens[token], cmd->token_lens[token], "#", true)) {
+              if (!frames) {
+                if (!shell_flow_positional_frames_limited(
+                        dep, flow, schedule, owned_frames, remaining))
+                  return false;
+                frames = owned_frames;
+              }
+              char digits[SHELL_REACHED_VECTOR_CAPACITY];
+              size_t width;
+              bool limited = false;
+              if (!reached_positional_scalar_bytes(dep, frames[point->owner],
+                                                   0u, digits, &width,
+                                                   remaining, &limited)) {
+                if (limited)
+                  return false;
+                return true;
+              }
+              if (!candidate) {
+                if (width > capacity)
+                  return true;
+                memcpy(destination, digits, width);
+                extent = width;
+                candidate = true;
+              } else if (width != extent || memcmp(destination, digits, width))
+                return true;
+              continue;
+            }
             if (!candidate) {
               if (!shell_word_write_static_argument(
                       cmd->tokens[token], cmd->token_lens[token], destination,
