@@ -61123,6 +61123,57 @@ static void test_lowered_scalar_copy_origin(void) {
   st_policy_free(shape);
 }
 
+static void test_ordinary_scalar_copy_origin(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_IF) == SG_OK);
+  st_policy_t *shape = command_policy("ordinary_origin *");
+  sg_effect_operand_model_t model = {.shape_policy = shape,
+                                     .command = OPERAND_TEXT("ordinary_origin"),
+                                     .argument = 1u};
+  sg_effect_rule_t rule = {
+      .id = 60629,
+      .action = SG_EFFECT_DENY_IF,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER,
+                .protected_parameter = "secret",
+                .protected_parameter_length = 6,
+                .owner_policy = shape,
+                .operand_model = &model}};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "secret=red; inspect; copy=\"$secret\" && ordinary_origin \"$copy\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "secret=red; copy=\"$secret\"; ordinary_origin pre:\"$copy\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "secret=red; inspect; seed=\"$secret\" && copy=\"$seed\" && "
+        "ordinary_origin \"$copy\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "secret=red; inspect; printf -v copy '%s' \"$secret\" && "
+        "ordinary_origin \"$copy\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "secret=red; copy=red; ordinary_origin \"$copy\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "secret=red; copy=\"$secret\"; inspect; copy=red && ordinary_origin "
+        "\"$copy\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "secret=red; copy=red; if inspect; then copy=\"$secret\"; fi; "
+        "ordinary_origin \"$copy\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "secret=red; copy=red; ordinary_origin \"$copy\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+}
+
 static void test_default_origin_history_demand(void) {
   static const char source[] =
       "for run in one; do PRIVATE_LABEL=same; COPY=$PRIVATE_LABEL; "
@@ -75706,6 +75757,7 @@ int main(void) {
   test_protected_diagnostic_origin();
   test_declared_argument_origin_tail();
   test_lowered_scalar_copy_origin();
+  test_ordinary_scalar_copy_origin();
   test_default_origin_history_demand();
   test_retained_slice_tail_view();
   test_dynamic_for_list_origin();

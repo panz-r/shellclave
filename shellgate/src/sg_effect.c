@@ -10265,6 +10265,12 @@ typedef struct {
 } entry_scalar_argument_t;
 
 typedef struct {
+  const char *name, *protected_name;
+  size_t width, protected_width;
+  shell_flow_owner_set_t owners;
+} entry_scalar_copy_origin_t;
+
+typedef struct {
   const shell_flow_graph_t *flow;
   const shell_flow_command_index_t *phases;
   const shell_flow_schedule_t *schedule;
@@ -10274,7 +10280,8 @@ typedef struct {
   sg_error_t (*prepare_main)(void *context);
   void *main_context;
   entry_scalar_argument_t slot[2];
-  unsigned recent;
+  entry_scalar_copy_origin_t copy_origin[2];
+  unsigned recent, origin_recent;
 } entry_scalar_arguments_t;
 
 static SHELL_NONNULL(1, 2, 3, 6) const entry_scalar_argument_t
@@ -13279,6 +13286,22 @@ static SHELL_NONNULL(1, 2) const
   return row->value ? row : NULL;
 }
 
+static SHELL_NONNULL(1, 2, 3) bool prepare_scalar_catalog(
+    const shell_dep_graph_t *graph, entry_scalar_arguments_t *memo,
+    sg_error_t *error) {
+  if (!memo->catalog_ready) {
+    uint32_t cost = graph->edge_count + 4u * memo->flow->point_count;
+    if (cost > SG_EFFECT_MAX_VISITS - *memo->visits) {
+      *error = SG_ERR_TRUNC;
+      return false;
+    }
+    *memo->visits += cost;
+    shell_flow_literal_scalar_catalog_build(graph, memo->flow, memo->catalog);
+    memo->catalog_ready = true;
+  }
+  return true;
+}
+
 static SHELL_NONNULL(1, 2, 3, 6) const entry_scalar_argument_t
     *entry_scalar_argument(const shell_dep_graph_t *graph,
                            entry_scalar_arguments_t *memo, const char *name,
@@ -13294,16 +13317,8 @@ static SHELL_NONNULL(1, 2, 3, 6) const entry_scalar_argument_t
       return entry_scalar_argument_value(memo->catalog, row, owner);
     }
   }
-  if (!memo->catalog_ready) {
-    uint32_t cost = graph->edge_count + 4u * memo->flow->point_count;
-    if (cost > SG_EFFECT_MAX_VISITS - *memo->visits) {
-      *error = SG_ERR_TRUNC;
-      return NULL;
-    }
-    *memo->visits += cost;
-    shell_flow_literal_scalar_catalog_build(graph, memo->flow, memo->catalog);
-    memo->catalog_ready = true;
-  }
+  if (!prepare_scalar_catalog(graph, memo, error))
+    return NULL;
   if (!shell_flow_literal_scalar_catalog_has_target(memo->catalog, name, width))
     return NULL;
   uint32_t charge = 8u * memo->flow->point_count;
@@ -15887,6 +15902,80 @@ static SHELL_NONNULL(1) bool origin_has_pathname_match(
                   : 1u);
 }
 
+/* Ordinary CFG copies and lowered occurrence journals prove different
+ * source domains. Reuse the entry projection and its admitted copy census;
+ * do not infer origin from a shared byte class or charge thousands of
+ * irrelevant protected names a route traversal. */
+static SHELL_NONNULL(1, 2, 3, 5, 6) bool ordinary_copy_origin(
+    command_subject_index_t *subjects, const sg_effect_clause_t *clause,
+    const char *name, size_t width, const shell_dep_node_t *node,
+    sg_error_t *error) {
+  entry_scalar_arguments_t *memo = subjects->entry_scalar;
+  if (!memo || subjects->graph->sair_source)
+    return false;
+  if (!memo->flow && memo->prepare_main) {
+    *error = memo->prepare_main(memo->main_context);
+    if (*error != SG_OK)
+      return false;
+  }
+  if (!memo->flow || !prepare_scalar_catalog(subjects->graph, memo, error) ||
+      !shell_flow_literal_scalar_catalog_has_target(memo->catalog, name,
+                                                    width) ||
+      !shell_flow_literal_scalar_catalog_has_copy_source(
+          memo->catalog, clause->protected_parameter,
+          clause->protected_parameter_length))
+    return false;
+  unsigned slot = memo->origin_recent;
+  for (unsigned j = 0; j < 2; ++j, slot ^= 1u) {
+    entry_scalar_copy_origin_t *row = &memo->copy_origin[slot];
+    if (row->name && row->width == width && !memcmp(row->name, name, width) &&
+        row->protected_width == clause->protected_parameter_length &&
+        !memcmp(row->protected_name, clause->protected_parameter,
+                row->protected_width)) {
+      memo->origin_recent = slot;
+      return shell_flow_owner_contains(
+          &row->owners, (uint8_t)(node - subjects->graph->nodes));
+    }
+  }
+  uint32_t charge = 8u * memo->flow->point_count;
+  if (charge > SG_EFFECT_MAX_VISITS - *memo->visits) {
+    *error = SG_ERR_TRUNC;
+    return false;
+  }
+  *memo->visits += charge;
+  memo->origin_recent ^= 1u;
+  entry_scalar_copy_origin_t *row = &memo->copy_origin[memo->origin_recent];
+  row->name = name;
+  row->width = width;
+  row->protected_name = clause->protected_parameter;
+  row->protected_width = clause->protected_parameter_length;
+  shell_flow_scalar_copy_origin_with_catalog(
+      subjects->graph, memo->flow, memo->phases, memo->schedule, memo->catalog,
+      name, width, row->protected_name, row->protected_width, &row->owners);
+  return shell_flow_owner_contains(&row->owners,
+                                   (uint8_t)(node - subjects->graph->nodes));
+}
+
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7) bool ordinary_word_copy_origin(
+    origin_word_entry_t *entry, const char *word, size_t word_length,
+    const shell_dep_node_t *node, const sg_effect_clause_t *clause,
+    command_subject_index_t *subjects, sg_error_t *error) {
+  if (subjects->graph->sair_source)
+    return false;
+  classify_origin_references(entry, word, word_length);
+  if (entry->status != SHELL_WORD_REFERENCES_COMPLETE)
+    return false;
+  for (unsigned j = 0; j < entry->set.count; ++j) {
+    shell_word_reference_span_t ref = entry->set.spans[j];
+    if (ordinary_copy_origin(subjects, clause, word + ref.offset, ref.length,
+                             node, error))
+      return true;
+    if (*error != SG_OK)
+      break;
+  }
+  return false;
+}
+
 /* Match the parser word that contributed the selected field, not the
  * apparent equality of its bytes to a secret. A bare named scalar can
  * contribute multiple exact fields; every field of that complete simple
@@ -15908,11 +15997,16 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
       return FACT_YES;
     if (prove_nonliteral)
       return FACT_NO;
-    if (protected_parameter_kind(clause->kind) &&
-        shell_word_quoted_scalar_uses(
-            node->cmd.tokens[token], node->cmd.token_lens[token],
-            clause->protected_parameter, clause->protected_parameter_length))
-      return FACT_NO;
+    if (protected_parameter_kind(clause->kind)) {
+      const char *word = node->cmd.tokens[token];
+      size_t width = node->cmd.token_lens[token];
+      if (shell_word_quoted_scalar_uses(word, width,
+                                        clause->protected_parameter,
+                                        clause->protected_parameter_length) ||
+          ordinary_word_copy_origin(origin_word_entry(subjects, node, token),
+                                    word, width, node, clause, subjects, error))
+        return FACT_NO;
+    }
     return FACT_UNKNOWN;
   }
   size_t word_length = node->cmd.token_lens[token];
@@ -15962,6 +16056,9 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
           clause->protected_parameter_length);
       return entry->inherited & protected_bit ? FACT_NO : FACT_UNKNOWN;
     }
+    if (ordinary_word_copy_origin(entry, word, word_length, node, clause,
+                                  subjects, error))
+      return FACT_NO;
     if (reference == SOURCE_REFERENCE_OVERFLOW && *error == SG_OK &&
         shell_word_quoted_scalar_uses(word, word_length,
                                       clause->protected_parameter,
@@ -41948,6 +42045,7 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
     scalar->catalog_ready = false;
     scalar->capture_checked = false;
     scalar->slot[0].name = scalar->slot[1].name = NULL;
+    scalar->copy_origin[0].name = scalar->copy_origin[1].name = NULL;
   }
   if (!memo->checked)
     shell_dep_capture_assignment_index_build(dep, &memo->captures);
@@ -48026,8 +48124,9 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
                           const shell_dep_graph_t *graph,
                           sg_effect_result_t *out,
                           const shell_command_arguments_t *arguments) {
-  /* No argument expansion view means the effect evaluator cannot prove an
-   * exact dynamic field, even when the retained graph owns a scalar journal. */
+  /* A lowered scalar journal still needs its occurrence argument view.
+   * Ordinary reaching values and copy provenance may be proved directly
+   * from the shared control-flow projection. */
   /* CASE marks retained exact dispatch observations, not missing coverage. */
   document_key_context_t keys = {.attempted = plan->count < 2u};
   scalar_origin_context_t context;
