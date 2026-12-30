@@ -46,6 +46,7 @@ void sg_test_set_aggregate_path_field_limit(unsigned limit);
 /* Count lexical named-profile path projections, not policy evaluations. */
 size_t sg_test_profile_path_projections(void);
 size_t sg_test_effect_argv_frame_hits(void);
+size_t sg_test_effect_shape_hits(void);
 size_t sg_test_background_reset_schedule_builds(void);
 size_t sg_test_decimal_saved_queries(void);
 size_t sg_test_background_pending_sweeps(void);

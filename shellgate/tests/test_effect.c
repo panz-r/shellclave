@@ -17312,6 +17312,18 @@ static void test_label_bounds_actual_argv_bytes(void) {
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   model.operand_prefix = (sg_effect_operand_bytes_t){0};
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_rule_t shape_rules[] = {rule, rule};
+  shape_rules[1].id++;
+  shape_rules[1].first.maximum_operand_bytes = 4u;
+  CHECK(sg_gate_set_effect_rules(gate, shape_rules, 2) == SG_OK);
+  size_t shape_hits = sg_test_effect_shape_hits();
+  check_with_limits(gate, "v=abc; if probe; then v=xyz; fi; label \"$v\"",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_effect_shape_hits() > shape_hits);
+  check_with_limits(gate,
+                    "v=abc; if probe; then v=xyz; fi; label \"$v\"; label long",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   shell_dep_limits_t unset_limits = SHELL_DEP_LIMITS_DEFAULT;
   unset_limits.capture_launch_env = true;
   check_with_limits(gate, "unset -v value && label \"$value\"", &unset_limits,

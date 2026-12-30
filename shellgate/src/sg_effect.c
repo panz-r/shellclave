@@ -10247,20 +10247,30 @@ typedef struct {
   effect_argv_frame_t frame[SHELL_DEP_MAX_NODES];
   unsigned char bytes[];
 } effect_argv_cache_t;
+typedef struct effect_measured_shape effect_measured_shape_t;
 typedef struct {
   effect_argv_cache_t *arena;
   bool attempted;
+  /* A single demand-owned recent shape. It is separate from exact
+   * netargv and certified on the same immutable ordinary-scalar catalog. */
+  effect_measured_shape_t *shape;
+  const shell_flow_graph_t *shape_flow;
+  uint32_t shape_generation;
+  uint8_t shape_owner;
+  bool shape_attempted;
 } effect_argv_cache_status_t;
 _Static_assert(EFFECT_ARGV_CACHE_MAX <= UINT16_MAX,
                "an argv cache offset fits its index");
 
 #ifdef SHELLGATE_TEST_ALLOCATOR
 #include "test_sg_failures.h"
-static _Thread_local size_t test_effect_argv_frame_hits;
+static _Thread_local size_t test_effect_argv_frame_hits, test_effect_shape_hits;
 
 size_t sg_test_effect_argv_frame_hits(void) {
   return test_effect_argv_frame_hits;
 }
+size_t sg_test_effect_shape_hits(void) { return test_effect_shape_hits; }
+
 #endif
 
 typedef struct {
@@ -10288,6 +10298,7 @@ typedef struct {
   shell_flow_literal_scalar_catalog_t *catalog;
   const shell_flow_owner_set_t *launch_setup;
   bool catalog_ready, capture_checked, capture_building;
+  uint32_t catalog_generation;
   sg_error_t (*prepare_main)(void *context);
   void *main_context;
   entry_scalar_argument_t slot[2];
@@ -12773,13 +12784,13 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
 /* Borrow one actual complete logical shape, including exact field bytes
  * on both sides of any measured opaque field. The shape is policy-neutral
  * and its known bytes live in the caller's nonmoving scratch frame. */
-typedef struct {
+struct effect_measured_shape {
   unsigned char known[EFFECT_ARGV_CAPACITY];
   st_argv_shape_field_t fields[ST_MAX_CMD_TOKENS];
   uint8_t tokens[ST_MAX_CMD_TOKENS], source_fields[ST_MAX_CMD_TOKENS];
-  size_t used;
+  size_t used, known_used, affix_used;
   char prefixes[4u * SG_EFFECT_MAX_OPERAND_TEXT];
-} effect_measured_shape_t;
+};
 
 static SHELL_NONNULL(1, 2, 4) fact_truth_t
     shape_option_window_tail(const sg_effect_operand_model_t *model,
@@ -12814,6 +12825,33 @@ static SHELL_NONNULL(1, 3) bool actual_opaque_scalar_word(
          word.seen_opaque && !word.rejected;
 }
 
+/* Copy only reached field records and actual arena bytes. Borrowed
+ * members are rebased onto the caller's short-lived shape, so a nested
+ * demand or later eviction cannot change an active observation. */
+static SHELL_NONNULL(1, 2) void copy_measured_shape(
+    effect_measured_shape_t *out, const effect_measured_shape_t *source) {
+  out->used = source->used;
+  out->known_used = source->known_used;
+  out->affix_used = source->affix_used;
+  memcpy(out->known, source->known, source->known_used);
+  memcpy(out->prefixes, source->prefixes, source->affix_used);
+  memcpy(out->tokens, source->tokens, source->used);
+  memcpy(out->source_fields, source->source_fields, source->used);
+  for (size_t j = 0; j < source->used; ++j) {
+    st_argv_shape_field_t field = source->fields[j];
+    if (field.data)
+      field.data =
+          (const char *)out->known + (field.data - (const char *)source->known);
+    field.prefix = field.prefix_length
+                       ? out->prefixes + (field.prefix - source->prefixes)
+                       : NULL;
+    field.suffix = field.suffix_length
+                       ? out->prefixes + (field.suffix - source->prefixes)
+                       : NULL;
+    out->fields[j] = field;
+  }
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
     const shell_dep_node_t *node, command_subject_index_t *subjects,
     sg_error_t *error, effect_measured_shape_t *shape) {
@@ -12821,6 +12859,17 @@ static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
   entry_scalar_arguments_t *scalar = subjects->entry_scalar;
   if (!scalar || !direct_operand_owner(cmd) || cmd->token_count < 2u)
     return false;
+  effect_argv_cache_status_t *cache = subjects->argv_cache;
+  uint8_t owner = (uint8_t)(node - subjects->graph->nodes);
+  if (cache->shape && scalar->catalog_ready && !scalar->capture_building &&
+      cache->shape_owner == owner && cache->shape_flow == scalar->flow &&
+      cache->shape_generation == scalar->catalog_generation) {
+    copy_measured_shape(shape, cache->shape);
+#ifdef SHELLGATE_TEST_ALLOCATOR
+    ++test_effect_shape_hits;
+#endif
+    return true;
+  }
   effect_bound_scalar_lookup_t query = {
       subjects, (uint8_t)(node - subjects->graph->nodes), error};
   unsigned char *known = shape->known;
@@ -12937,6 +12986,20 @@ static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
   if (!opaque_fields || opaque_encoded > EFFECT_ARGV_CAPACITY - cursor.used)
     return false;
   shape->used = used;
+  shape->known_used = cursor.used;
+  shape->affix_used = prefix_used;
+  if (scalar->catalog_ready && !scalar->capture_building) {
+    if (!cache->shape_attempted) {
+      cache->shape_attempted = true;
+      cache->shape = malloc(sizeof(*cache->shape));
+    }
+    if (cache->shape) {
+      copy_measured_shape(cache->shape, shape);
+      cache->shape_owner = owner;
+      cache->shape_flow = scalar->flow;
+      cache->shape_generation = scalar->catalog_generation;
+    }
+  }
   return true;
 }
 
@@ -13816,6 +13879,7 @@ static SHELL_NONNULL(1, 2, 3) bool prepare_scalar_catalog(
         graph, memo->flow, memo->catalog, &remaining);
     *memo->visits = SG_EFFECT_MAX_VISITS - remaining;
     memo->catalog_ready = true;
+    ++memo->catalog_generation;
     if (!complete) {
       *error = SG_ERR_TRUNC;
       return false;
@@ -50084,7 +50148,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       plan->umask_cover_violations ? malloc(sizeof(*covers)) : NULL;
   if (plan->umask_cover_violations && !covers)
     return SG_ERR_MEMORY;
-  effect_argv_cache_status_t argv_cache = {.attempted = plan->count < 2u};
+  effect_argv_cache_status_t argv_cache = {.attempted = plan->count < 2u,
+                                           .shape_attempted = plan->count < 2u};
   background_reset_schedule_t reset_schedule = {0};
   snapshot_restore_memo_t *snapshot_restore = NULL;
   shell_flow_literal_scalar_catalog_t scalar_catalog = {0};
@@ -50103,6 +50168,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   free(reset_schedule.frontiers);
   free(reset_schedule.key_census);
   free(reset_schedule.key_projection);
+  free(argv_cache.shape);
   free(argv_cache.arena);
   free(covers);
   free(limit_rows.relation_extra);
