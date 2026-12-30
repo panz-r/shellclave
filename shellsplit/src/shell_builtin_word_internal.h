@@ -1555,6 +1555,12 @@ static inline SHELL_NONNULL(1) bool shell_builtin_positional_transform(
     return shell_scalar_constant_substring(word, end, at, &index, &negative,
                                            &bounded, &limit, &negative_limit);
   }
+  if (!colon && (word[at] == '#' || word[at] == '%')) {
+    char op = word[at++];
+    if (at < end && word[at] == op)
+      ++at;
+    return shell_scalar_trim_pattern(word + at, end - at);
+  }
   if (word[at] != '-' && word[at] != '+')
     return false;
   return shell_scalar_literal_selection_operand(word + at + 1u, end - at - 1u);

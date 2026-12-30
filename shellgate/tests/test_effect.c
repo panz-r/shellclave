@@ -15051,6 +15051,12 @@ static void test_reaching_positional_vector_command_policy(void) {
   check(gate, "set -- preotherpost; logtool discard \"${1:3:5}\"",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "set --; logtool discard \"${1:0}\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "set -- preaudit; logtool discard \"${1#pre}\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "set -- audit.post; logtool discard \"${1%%.*}\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "set -- preother; logtool discard \"${1#pre}\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.path = "/project/4";
   rule.first.path_length = sizeof("/project/4") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);

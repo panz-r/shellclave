@@ -670,9 +670,11 @@ static SHELL_NONNULL(1, 2, 4, 5) bool bound_completed_scalar(
     bound_quoted_word_t *word, const char *name, size_t width,
     const char **value, size_t *length) {
   shell_word_scalar_binding_t binding =
-      bound_scalar_binding(word, name, width, value, length);
+      bound_parameter_binding(word, name, width, value, length);
   if (binding == SHELL_WORD_SCALAR_SET)
     return true;
+  if (shell_ascii_digit((unsigned char)name[0]))
+    return false;
   if ((binding != SHELL_WORD_SCALAR_UNSET &&
        binding != SHELL_WORD_SCALAR_EMPTY_OR_UNSET) ||
       !word->completed)
@@ -830,7 +832,7 @@ static SHELL_NONNULL(1, 3, 4, 5) bool bound_quoted_trim(
   if (!shell_scalar_transform_head(source, length, &start))
     return false;
   size_t end = length - 1u;
-  size_t op = shell_scalar_transform_name_end(source, end, start, &width);
+  size_t op = bound_parameter_name_end(word, source, end, start, &width);
   if (!width || width != op - start || op == end ||
       (source[op] != '#' && source[op] != '%'))
     return false;
@@ -866,7 +868,7 @@ static SHELL_NONNULL(1, 3, 4, 5) bool bound_quoted_trim(
   }
   *value = byte_value;
   *count = byte_count;
-  if (*count)
+  if (*count && !shell_ascii_digit((unsigned char)source[start]))
     bound_scalar_contributes(word, source + start, width);
   return true;
 }
