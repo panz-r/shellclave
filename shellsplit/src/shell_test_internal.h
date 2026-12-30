@@ -229,6 +229,10 @@ bool shell_test_positional_presence(const shell_test_value_t *words,
                                     const char **name, size_t *length,
                                     bool *set_on_success)
     SHELL_NONNULL(1, 4, 5, 6);
+bool shell_test_positional_pair(const shell_test_value_t *words, size_t count,
+                                bool bracket, unsigned indices[2],
+                                unsigned operands[2], bool *equal_on_success)
+    SHELL_NONNULL(1, 4, 5, 6);
 bool shell_test_positional_string(const shell_test_value_t *words, size_t count,
                                   bool bracket, unsigned *index,
                                   unsigned *operand, unsigned *literal,

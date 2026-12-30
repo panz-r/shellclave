@@ -3365,6 +3365,21 @@ bool shell_test_counted_string_equality_words(const shell_test_value_t *words,
   return true;
 }
 
+bool shell_test_positional_pair(const shell_test_value_t *words, size_t count,
+                                bool bracket, unsigned indices[2],
+                                unsigned operands[2], bool *equal_on_success) {
+  if (!shell_test_counted_string_equality_words(words, count, bracket, operands,
+                                                equal_on_success))
+    return false;
+  for (unsigned side = 0; side < 2u; ++side) {
+    const shell_test_value_t *word = &words[operands[side]];
+    if (!word->source || !shell_word_quoted_positional_reference(
+                             word->source, word->length, &indices[side]))
+      return false;
+  }
+  return true;
+}
+
 bool shell_test_positional_string(const shell_test_value_t *words, size_t count,
                                   bool bracket, unsigned *index,
                                   unsigned *operand, unsigned *literal,
@@ -3872,6 +3887,15 @@ unsigned shell_test_literal_return(const shell_test_program_t *program,
   if (program->word_count && !program->admission_error &&
       shell_test_scalar_comparison(program->words, program->word_count,
                                    program->bracket, &comparison, operands) &&
+      (!program->words[operands[0]].known ||
+       !program->words[operands[1]].known))
+    return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
+  unsigned indices[2];
+  bool positional_equal;
+  if (program->word_count && !program->admission_error &&
+      shell_test_positional_pair(program->words, program->word_count,
+                                 program->bracket, indices, operands,
+                                 &positional_equal) &&
       (!program->words[operands[0]].known ||
        !program->words[operands[1]].known))
     return SHELL_TEST_FALSE | SHELL_TEST_TRUE;

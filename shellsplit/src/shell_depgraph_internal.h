@@ -97,6 +97,10 @@ uint8_t shell_dep_bound_positional_numeric_pair_return(
 bool shell_dep_positional_numeric_test(const shell_dep_cmd_t *cmd,
                                        shell_dep_scalar_numeric_test_t *out,
                                        unsigned *index) SHELL_NONNULL(1, 2, 3);
+bool shell_dep_positional_string_pair(const shell_dep_cmd_t *cmd,
+                                      unsigned indices[2],
+                                      bool *equal_on_success)
+    SHELL_NONNULL(1, 2, 3);
 bool shell_dep_positional_string_test(const shell_dep_cmd_t *cmd,
                                       shell_dep_positional_string_test_t *out)
     SHELL_NONNULL(1, 2);

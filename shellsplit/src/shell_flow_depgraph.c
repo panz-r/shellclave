@@ -201,6 +201,9 @@ static SHELL_NONNULL(1, 2) bool control_scalar_guard_stage(
                                              &set_on_success) ||
           shell_dep_positional_string_test(&dep->nodes[next - 1u].cmd,
                                            &positional_string) ||
+          shell_dep_positional_string_pair(&dep->nodes[next - 1u].cmd,
+                                           positional_indices,
+                                           &set_on_success) ||
           shell_dep_positional_numeric_test(&dep->nodes[next - 1u].cmd,
                                             &numeric, &index) ||
           shell_dep_positional_numeric_pair(&dep->nodes[next - 1u].cmd,
@@ -1889,6 +1892,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) unsigned control_refine_positional_returns(
          shell_dep_positional_presence_test(&dep->nodes[owner].cmd, &index,
                                             &set_on_success) ||
          shell_dep_positional_string_test(&dep->nodes[owner].cmd, &string) ||
+         shell_dep_positional_string_pair(
+             &dep->nodes[owner].cmd, positional_indices, &set_on_success) ||
          shell_dep_positional_numeric_test(&dep->nodes[owner].cmd, &numeric,
                                            &index) ||
          shell_dep_positional_numeric_pair(&dep->nodes[owner].cmd, &numeric,
@@ -1968,6 +1973,44 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) unsigned control_refine_positional_returns(
         result |= CONTROL_GUARDS_UNRESOLVED;
         continue;
       }
+      control_stage_t *stage = &shape->stages[owner];
+      stage->flags = (uint8_t)(stage->flags & ~(CONTROL_RETURNS_SUCCESS |
+                                                CONTROL_RETURNS_FAILURE)) |
+                     shell_flow_returning_flags(selected);
+      result |= CONTROL_GUARDS_CHANGED;
+      continue;
+    }
+    unsigned indices[2];
+    bool equal_on_success;
+    if (shell_dep_positional_string_pair(&dep->nodes[owner].cmd, indices,
+                                         &equal_on_success)) {
+      bool equal;
+      if (indices[0] == indices[1] &&
+          indices[0] <= shell_flow_positional_minimum(frames[owner])) {
+        /* Two reads of the same selected actual field have one identity,
+         * even when its byte value is not available. */
+        equal = true;
+      } else {
+        char left[8192], right[8192];
+        size_t ln, rn;
+        bool known;
+        if (!shell_reached_positional_field_with_bindings_limited(
+                dep, flow, &schedule, frames, owner, indices[0], left,
+                sizeof left, &ln, &known, &remaining,
+                control_positional_named_lookup, &bindings) ||
+            !known ||
+            !shell_reached_positional_field_with_bindings_limited(
+                dep, flow, &schedule, frames, owner, indices[1], right,
+                sizeof right, &rn, &known, &remaining,
+                control_positional_named_lookup, &bindings) ||
+            !known) {
+          result |= CONTROL_GUARDS_UNRESOLVED;
+          continue;
+        }
+        equal = ln == rn && !memcmp(left, right, ln);
+      }
+      uint8_t selected = equal == equal_on_success ? SHELL_STATUS_SUCCESS
+                                                   : SHELL_STATUS_FAILURE;
       control_stage_t *stage = &shape->stages[owner];
       stage->flags = (uint8_t)(stage->flags & ~(CONTROL_RETURNS_SUCCESS |
                                                 CONTROL_RETURNS_FAILURE)) |

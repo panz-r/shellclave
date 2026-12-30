@@ -31023,7 +31023,8 @@ bool shell_dep_flow_passive_scalar_predicate(const shell_dep_cmd_t *cmd) {
   bool success;
   unsigned positional_index, positional_indices[2];
   shell_dep_positional_string_test_t positional_string;
-  return shell_dep_positional_numeric_pair(cmd, &numeric, positional_indices) ||
+  return shell_dep_positional_string_pair(cmd, positional_indices, &success) ||
+         shell_dep_positional_numeric_pair(cmd, &numeric, positional_indices) ||
          shell_dep_positional_numeric_test(cmd, &numeric, &positional_index) ||
          shell_dep_positional_string_test(cmd, &positional_string) ||
          shell_dep_positional_presence_test(cmd, &positional_index, &success) ||
@@ -32291,6 +32292,37 @@ bool shell_dep_positional_numeric_test(const shell_dep_cmd_t *cmd,
   bool bracket;
   return dep_retained_scalar_test_words(cmd, words, &count, &bracket) &&
          shell_test_positional_numeric(words, count, bracket, out, NULL, index);
+}
+
+bool shell_dep_positional_string_pair(const shell_dep_cmd_t *cmd,
+                                      unsigned indices[2],
+                                      bool *equal_on_success) {
+  if (cmd->kind == SHELL_COMMAND_SIMPLE) {
+    shell_test_value_t words[5];
+    unsigned count, operands[2];
+    bool bracket;
+    return dep_retained_scalar_test_words(cmd, words, &count, &bracket) &&
+           shell_test_positional_pair(words, count, bracket, indices, operands,
+                                      equal_on_success);
+  }
+  shell_conditional_predicate_t pred = cmd->conditional_predicate;
+  if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
+      cmd->conditional_operand_count != 2u ||
+      cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN ||
+      (pred != SHELL_CONDITIONAL_STRING_EQUAL &&
+       pred != SHELL_CONDITIONAL_STRING_NOT_EQUAL))
+    return false;
+  if (!shell_word_positional_assignment_reference(
+          cmd->conditional_operands[0], cmd->conditional_operand_lengths[0],
+          &indices[0]) ||
+      !indices[0] ||
+      !shell_word_quoted_positional_reference(
+          cmd->conditional_operands[1], cmd->conditional_operand_lengths[1],
+          &indices[1]))
+    return false; /* An unquoted RHS can instead be an active pattern. */
+  *equal_on_success =
+      (pred == SHELL_CONDITIONAL_STRING_EQUAL) != cmd->conditional_negated;
+  return true;
 }
 
 bool shell_dep_positional_string_test(const shell_dep_cmd_t *cmd,
