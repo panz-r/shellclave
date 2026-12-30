@@ -1349,10 +1349,15 @@ typedef enum {
   /* In an acyclic declared schedule, join only the latest modeled launch.
    * Cyclic schedule queries conservatively charge an all-join instead. */
   SHELL_FLOW_TIME_JOIN_LATEST,
+  /* On a DAG, units is the earlier exact launch point. The caller must
+   * prove that instance on every route to the join. Cyclic/invalid
+   * requests conservatively charge an all-join. */
+  SHELL_FLOW_TIME_JOIN_NAMED,
+
 } shell_flow_time_kind_t;
 
 typedef struct {
-  uint32_t units; /* Duration of a foreground task or independent launch. */
+  uint32_t units; /* Declared duration, or exact named launch point. */
   shell_flow_time_kind_t kind;
 } shell_flow_time_event_t;
 

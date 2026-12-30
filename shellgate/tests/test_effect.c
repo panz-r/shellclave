@@ -13695,12 +13695,28 @@ test_declared_maintenance_time_composes_parent_forks_and_waits(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "reindex & compact & if wait -f; then publish; fi",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
-  check(gate, "reindex & compact & wait -f \"$!\"; publish", SG_EFFECT_UNKNOWN,
-        SG_VERDICT_DENY, rule.id);
+  check(gate, "reindex & compact & wait -f \"$!\"; publish", SG_EFFECT_NO_MATCH,
+        0, 0);
   check(gate,
         "reindex & if pid=$!; then compact & if wait -f -- \"$pid\"; "
         "then publish; fi; fi",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  expanded[0].units = 1u;
+  expanded[1].units = 10u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "reindex & if pid=$!; then compact & if wait -f -- \"$pid\"; "
+        "then publish; fi; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "reindex & compact & if wait -f; then publish; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "reindex & compact & if wait -f \"$!\"; then publish; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "reindex & if pid=$!; then compact & wait -f -- \"$pid\"; publish; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "reindex & compact & wait -f; publish", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(publish);
   st_policy_free(compact);

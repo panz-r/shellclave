@@ -3439,6 +3439,8 @@ static flow_time_prefix_t flow_time_step(flow_time_prefix_t now,
       now.worker = now.latest;
     break;
   }
+  case SHELL_FLOW_TIME_JOIN_NAMED: /* Fallback without a proved earlier point.
+                                    */
   case SHELL_FLOW_TIME_JOIN_ALL:
     if (now.worker > now.parent)
       now.parent = now.worker;
@@ -3483,9 +3485,26 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_flow_time_bound_t
   flow_time_prefix_t incoming[SHELL_FLOW_MAX_POINTS];
   memset(incoming, 0, graph->point_count * sizeof(*incoming));
   shell_flow_time_bound_t bound = {0, SHELL_FLOW_NO_POINT};
+  shell_flow_point_set_t projected_launches = {0};
   for (uint16_t i = 0; i < order->count; ++i) {
     uint16_t at = order->points[i];
-    flow_time_prefix_t now = flow_time_step(incoming[at], events[at]);
+    shell_flow_time_event_t event = events[at];
+    flow_time_prefix_t now = incoming[at];
+    if (event.kind == SHELL_FLOW_TIME_JOIN_NAMED &&
+        event.units < graph->point_count &&
+        shell_flow_point_contains(&projected_launches, (uint16_t)event.units)) {
+      /* The retained parent upper bound at this exact source yields its
+       * completion bound. Reuse the already retained incoming row; no per-owner
+       * clocks or copies of the schedule are required. */
+      uint64_t completion = flow_time_add(incoming[event.units].parent,
+                                          events[event.units].units);
+      if (completion > now.parent)
+        now.parent = completion;
+    } else {
+      now = flow_time_step(now, event);
+    }
+    if (event.kind == SHELL_FLOW_TIME_LAUNCH)
+      shell_flow_point_insert(&projected_launches, at);
     flow_time_observe(observed, &bound, at, now, parent_only);
     /* Each max-plus transfer commutes with the lane-wise maximum. */
     shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
@@ -3526,7 +3545,8 @@ static SHELL_NONNULL(1, 4) flow_time_prefix_t
         longest = event.units;
     }
     join |= event.kind == SHELL_FLOW_TIME_JOIN_ALL ||
-            event.kind == SHELL_FLOW_TIME_JOIN_LATEST;
+            event.kind == SHELL_FLOW_TIME_JOIN_LATEST ||
+            event.kind == SHELL_FLOW_TIME_JOIN_NAMED;
   }
   if (join && longest)
     prefix.parent = UINT64_MAX;

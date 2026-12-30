@@ -33794,6 +33794,32 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
       } else if (join) {
         events[at].kind =
             exact_last ? SHELL_FLOW_TIME_JOIN_LATEST : SHELL_FLOW_TIME_JOIN_ALL;
+        if (!exact_last && schedule->acyclic && parent->complete_launch_index) {
+          uint8_t launch = 0u;
+          if (shell_flow_point_contains(&waits->saved_success, at))
+            launch = waits->named_launch[point->owner];
+          else if (point->kind == SHELL_FLOW_RETURN_FAILURE) {
+            /* The request selects at most this task even when wait itself
+             * reports failure. This charges its possible duration without
+             * claiming that a failed wait retired the child. */
+            shell_dep_wait_termination_t shape =
+                shell_dep_wait_termination(&graph->nodes[point->owner].cmd);
+            if (shape == SHELL_DEP_WAIT_SAVED_TERMINATION)
+              launch = waits->named_launch[point->owner];
+            else if (shape == SHELL_DEP_WAIT_LAST_TERMINATION) {
+              error = prepare_direct_wait_owners(graph, parent, visits);
+              if (error != SG_OK)
+                return error;
+              uint8_t owner = parent->direct_wait.owner[point->owner];
+              if (owner != SHELL_FLOW_NO_OWNER)
+                launch = (uint8_t)(owner + 1u);
+            }
+          }
+          if (launch &&
+              parent->launch_point[launch - 1u] != SHELL_FLOW_NO_POINT)
+            events[at] = (shell_flow_time_event_t){
+                parent->launch_point[launch - 1u], SHELL_FLOW_TIME_JOIN_NAMED};
+        }
       }
     }
     if (witness == SHELL_FLOW_NO_OWNER) {
