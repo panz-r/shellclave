@@ -28400,14 +28400,50 @@ bool shell_dep_scalar_string_comparison(const shell_dep_cmd_t *cmd,
   return true;
 }
 
+bool shell_dep_exact_status_guard(const shell_dep_cmd_t *cmd, uint8_t *value,
+                                  bool *equal_on_success) {
+  if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
+      cmd->conditional_operand_count != 2u || !cmd->conditional_unresolved ||
+      cmd->conditional_arithmetic_unresolved ||
+      cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN ||
+      cmd->status_pipeline)
+    return false;
+  shell_conditional_predicate_t pred = cmd->conditional_predicate;
+  if (pred != SHELL_CONDITIONAL_STRING_EQUAL &&
+      pred != SHELL_CONDITIONAL_STRING_NOT_EQUAL)
+    return false;
+  unsigned literal_side = 1u;
+  if (!dep_case_incoming_status(cmd->conditional_operands[0],
+                                cmd->conditional_operand_lengths[0])) {
+    if (!dep_case_incoming_status(cmd->conditional_operands[1],
+                                  cmd->conditional_operand_lengths[1]))
+      return false;
+    literal_side = 0u;
+  }
+  dep_case_status_decimal_t decimal = {0};
+  if (!shell_source_visit_static_argument(
+          cmd->conditional_operands[literal_side],
+          cmd->conditional_operand_lengths[literal_side], dep_case_status_byte,
+          &decimal) ||
+      !decimal.digits)
+    return false;
+  *value = (uint8_t)decimal.value;
+  *equal_on_success = ((pred == SHELL_CONDITIONAL_STRING_EQUAL) !=
+                       cmd->conditional_negated) != cmd->pipeline_negated;
+  return true;
+}
+
 bool shell_dep_flow_passive_scalar_predicate(const shell_dep_cmd_t *cmd) {
   const char *name;
   size_t length;
   shell_dep_scalar_comparison_t comparison;
   shell_dep_scalar_length_test_t length_test;
+  uint8_t status;
+  bool success;
   return shell_dep_scalar_string_test_name(cmd, &name, &length) ||
          shell_dep_scalar_string_comparison(cmd, &comparison) ||
-         shell_dep_scalar_length_test(cmd, &length_test);
+         shell_dep_scalar_length_test(cmd, &length_test) ||
+         shell_dep_exact_status_guard(cmd, &status, &success);
 }
 
 bool shell_dep_read_empty_ifs_value(const char *text, size_t length) {

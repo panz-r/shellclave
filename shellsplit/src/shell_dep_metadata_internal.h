@@ -377,6 +377,12 @@ uint8_t shell_dep_bound_scalar_string_return(const shell_dep_cmd_t *cmd,
                                              const char *value, size_t length)
     SHELL_NONNULL(1, 2, 3);
 
+/* Exact equality on one incoming status byte; reports which Boolean
+ * continuation witnesses equality after both Bash inversions. */
+bool shell_dep_exact_status_guard(const shell_dep_cmd_t *cmd, uint8_t *value,
+                                  bool *equal_on_success)
+    SHELL_NONNULL(1, 2, 3);
+
 /* Narrow source Boolean coverage for a simple unresolved scalar string
  * predicate, independently of its runtime truth. */
 bool shell_dep_flow_passive_scalar_predicate(const shell_dep_cmd_t *cmd)

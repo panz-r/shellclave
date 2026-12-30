@@ -29734,7 +29734,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t eval_prior_exact_status(
         if (query.error != SG_OK)
           return query.error;
         if (source == FACT_YES)
-          shell_flow_point_insert(&cuts.edge[1], guard->point);
+          shell_flow_point_insert(&cuts.edge[guard->matching_edge],
+                                  guard->point);
         link = guard->next;
       }
       shell_flow_point_set_t roots = {0};

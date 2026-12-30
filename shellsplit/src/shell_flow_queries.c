@@ -731,13 +731,12 @@ shell_flow_entry_positional_invocation(const shell_flow_graph_t *flow) {
              : SHELL_FLOW_NO_POINT;
 }
 
-uint8_t shell_flow_status_case_producer(const shell_dep_graph_t *depgraph,
-                                        const shell_flow_graph_t *flow,
-                                        const shell_flow_reverse_t *reverse,
-                                        uint16_t at) {
+static SHELL_NONNULL(1, 2, 3) uint8_t
+    flow_direct_status_producer(const shell_dep_graph_t *depgraph,
+                                const shell_flow_graph_t *flow,
+                                const shell_flow_reverse_t *reverse,
+                                uint16_t at) {
   const shell_flow_point_t *point = &flow->points[at];
-  if (point->kind != SHELL_FLOW_STATUS_CASE)
-    return SHELL_FLOW_NO_OWNER;
 
   /* One certified literal setup belongs to the case itself. Its success
    * preserves the incoming byte; the failing path cannot see this point. */
@@ -781,6 +780,15 @@ uint8_t shell_flow_status_case_producer(const shell_dep_graph_t *depgraph,
   return owner;
 }
 
+uint8_t shell_flow_status_case_producer(const shell_dep_graph_t *depgraph,
+                                        const shell_flow_graph_t *flow,
+                                        const shell_flow_reverse_t *reverse,
+                                        uint16_t at) {
+  return flow->points[at].kind == SHELL_FLOW_STATUS_CASE
+             ? flow_direct_status_producer(depgraph, flow, reverse, at)
+             : SHELL_FLOW_NO_OWNER;
+}
+
 void shell_flow_status_guard_index_build(const shell_dep_graph_t *dep,
                                          const shell_flow_graph_t *flow,
                                          const shell_flow_reverse_t *reverse,
@@ -789,14 +797,25 @@ void shell_flow_status_guard_index_build(const shell_dep_graph_t *dep,
   uint8_t used = 0;
   for (uint16_t at = flow->point_count; at--;) {
     const shell_flow_point_t *point = &flow->points[at];
-    if (point->kind != SHELL_FLOW_STATUS_CASE)
+    uint8_t byte, edge;
+    if (point->kind == SHELL_FLOW_STATUS_CASE) {
+      byte = point->case_status_value;
+      edge = 1u;
+    } else if (point->kind == SHELL_FLOW_PREDICATE &&
+               point->successor_count == 2u) {
+      bool equal_on_success;
+      if (!shell_dep_exact_status_guard(&dep->nodes[point->owner].cmd, &byte,
+                                        &equal_on_success))
+        continue;
+      edge = equal_on_success ? 0u : 1u;
+    } else {
       continue;
-    uint8_t producer = shell_flow_status_case_producer(dep, flow, reverse, at);
+    }
+    uint8_t producer = flow_direct_status_producer(dep, flow, reverse, at);
     if (producer == SHELL_FLOW_NO_OWNER)
       continue;
-    uint8_t byte = point->case_status_value;
     out->guard[used] =
-        (shell_flow_status_guard_t){at, producer, out->head[byte]};
+        (shell_flow_status_guard_t){at, producer, out->head[byte], edge};
     out->head[byte] = ++used;
   }
 }

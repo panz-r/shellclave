@@ -448,7 +448,7 @@ uint8_t shell_flow_status_case_producer(const shell_dep_graph_t *depgraph,
  * are in increasing control-point order within each byte's list. */
 typedef struct {
   uint16_t point;
-  uint8_t producer, next;
+  uint8_t producer, next, matching_edge;
 } shell_flow_status_guard_t;
 
 typedef struct {
