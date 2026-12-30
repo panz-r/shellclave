@@ -1584,6 +1584,11 @@ typedef struct {
   bool target_overflow;
   shell_flow_owner_set_t unset_writers, nullish_observers, multi_read_success,
       multi_read_assigned_failures, multi_read_unsplit;
+  /* Sparse actual target occurrences from one decoded finite read record.
+   * Entries carry scalar value-class/presence tokens, not launch IDs. */
+  uint16_t read_fact_start[SHELL_DEP_MAX_NODES], read_fact_count;
+  uint8_t read_fact_width[SHELL_DEP_MAX_NODES];
+  void *read_facts;
   /* Complete census of admitted direct copy operands, independent of
    * whether their current bytes can be resolved. */
   shell_dep_printf_scalar_ref_t copy_source[SHELL_DEP_MAX_NODES];

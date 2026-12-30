@@ -5312,6 +5312,18 @@ static void test_effective_launch_environment(void) {
                     "IFS=: read -r first second <<< 'off:on' && VERIFY=$first "
                     "publish_fixture",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "IFS=: read -r first second <<< 'x:' && "
+                    "VERIFY=${second:-on} publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "IFS=: read -r first second <<< 'x:y' && "
+                    "VERIFY=${second:+on} publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "IFS=: read -r first second third <<< 'x::z' && "
+                    "VERIFY=${second:-on} publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(
       gate,
       "IFS= read -r first second <<< on && VERIFY=${second-on} publish_fixture",

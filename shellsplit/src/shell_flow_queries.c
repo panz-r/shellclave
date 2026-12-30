@@ -4952,10 +4952,79 @@ static SHELL_NONNULL(1, 2) void flow_catalog_add_target_name(
       (shell_dep_printf_scalar_ref_t){name, width};
 }
 
+typedef struct {
+  uint8_t target_token, value;
+} flow_read_target_fact_t;
+
+static SHELL_NONNULL(1, 3, 4, 5) bool flow_catalog_read_facts(
+    shell_flow_literal_scalar_catalog_t *catalog, uint8_t owner,
+    const shell_dep_read_literal_fields_t *fields, unsigned *capacity,
+    uint32_t *remaining) {
+  if (fields->count > *remaining)
+    return false;
+  *remaining -= fields->count;
+  unsigned needed = catalog->read_fact_count + fields->count;
+  if (needed > *capacity) {
+    unsigned expanded = *capacity ? 2u * *capacity : 8u;
+    if (expanded < needed)
+      expanded = needed;
+    flow_read_target_fact_t *facts =
+        realloc(catalog->read_facts, expanded * sizeof *facts);
+    if (!facts)
+      return true; /* Optional exact shape facts; unchanged fallback is safe. */
+    catalog->read_facts = facts;
+    *capacity = expanded;
+  }
+  flow_read_target_fact_t *facts = catalog->read_facts;
+  catalog->read_fact_start[owner] = catalog->read_fact_count + 1u;
+  catalog->read_fact_width[owner] = fields->count;
+  for (unsigned j = 0; j < fields->count; ++j) {
+    const shell_dep_read_literal_field_t *field = &fields->fields[j];
+    uint8_t value = !field->length ? FLOW_SCALAR_SET_EMPTY_TOKEN
+                    : field->length <= FLOW_SCALAR_BYTE_COUNT_MAX
+                        ? (uint8_t)(FLOW_SCALAR_BYTE_COUNT_BASE + field->length)
+                        : FLOW_SCALAR_SET_NONEMPTY_TOKEN;
+    facts[catalog->read_fact_count++] =
+        (flow_read_target_fact_t){field->target_token, value};
+  }
+  return true;
+}
+
+/* A later same-name target wins, independently of whether that name was
+ * the first field. Only actual decoded target spellings participate. */
+static SHELL_NONNULL(1, 2, 4) uint8_t
+    flow_read_target_fact(const shell_flow_literal_scalar_catalog_t *catalog,
+                          const shell_dep_cmd_t *cmd, uint8_t owner,
+                          const char *name, size_t length) {
+  unsigned start = catalog->read_fact_start[owner];
+  if (!start)
+    return SHELL_FLOW_NO_OWNER;
+  const flow_read_target_fact_t *facts = catalog->read_facts;
+  for (unsigned j = catalog->read_fact_width[owner]; j; --j) {
+    const flow_read_target_fact_t *fact = &facts[start + j - 2u];
+    uint8_t token = fact->target_token;
+    if (token >= cmd->token_count)
+      continue;
+    char actual[SHELL_SCALAR_OPERAND_BYTES];
+    size_t width;
+    if (shell_word_write_static_argument(cmd->tokens[token],
+                                         cmd->token_lens[token], actual,
+                                         sizeof actual, &width) &&
+        width == length && !memcmp(actual, name, length))
+      return fact->value;
+  }
+  return SHELL_FLOW_NO_OWNER;
+}
+
 bool shell_flow_literal_scalar_catalog_build_limited(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     shell_flow_literal_scalar_catalog_t *catalog, uint32_t *remaining) {
   catalog->materialized = NULL;
+  catalog->read_facts = NULL;
+  catalog->read_fact_count = 0u;
+  memset(catalog->read_fact_start, 0, sizeof catalog->read_fact_start);
+  memset(catalog->read_fact_width, 0, sizeof catalog->read_fact_width);
+  unsigned read_capacity = 0u;
   catalog->target_count = 0u;
   catalog->target_overflow = false;
   catalog->copy_source_count = 0u;
@@ -5190,7 +5259,38 @@ bool shell_flow_literal_scalar_catalog_build_limited(
               dep, doc, &writes[doc], keys[used].bytes, sizeof keys[used].bytes,
               &length);
       }
-      if (!exact && dep->nodes[doc].type == SHELL_NODE_CMD &&
+      bool read_projected = false;
+      if (!exact &&
+          (shell_flow_owner_contains(&read_candidates, doc) ||
+           shell_flow_owner_contains(&read_failure_candidates, doc))) {
+        const shell_dep_cmd_t *cmd = &dep->nodes[doc].cmd;
+        shell_dep_read_target_index_t targets;
+        shell_dep_read_literal_fields_t frame;
+        if (shell_dep_read_static_target_index(cmd, &targets) &&
+            targets.count > 1u &&
+            shell_dep_read_local_literal_fields(dep, doc, &frame) &&
+            (frame.complete
+                 ? shell_flow_owner_contains(&read_candidates, doc)
+                 : shell_flow_owner_contains(&read_failure_candidates, doc))) {
+          read_projected = true;
+          if (!flow_catalog_read_facts(catalog, doc, &frame, &read_capacity,
+                                       remaining)) {
+            free(keys);
+            return false;
+          }
+          shell_dep_read_literal_value_t primary;
+          exact = shell_dep_read_literal_fields_primary(
+              cmd, &frame, &primary, keys[used].bytes, sizeof keys[used].bytes,
+              &length);
+          if (exact) {
+            writes[doc] = (shell_dep_printf_assignment_request_t){
+                primary.name, primary.name_length};
+            if (!frame.complete)
+              shell_flow_owner_insert(&catalog->assigned_read_failures, doc);
+          }
+        }
+      }
+      if (!exact && !read_projected && dep->nodes[doc].type == SHELL_NODE_CMD &&
           !shell_flow_owner_contains(&captured, doc) &&
           (dep->nodes[doc].cmd.read_plain_target_argument ||
            shell_dep_read_implicit_reply_effect(&dep->nodes[doc].cmd) ==
@@ -5201,7 +5301,8 @@ bool shell_flow_literal_scalar_catalog_build_limited(
         exact =
             flow_literal_read_bytes(dep, doc, &writes[doc], keys[used].bytes,
                                     sizeof keys[used].bytes, &length);
-      if (!exact && shell_flow_owner_contains(&failure_candidates, doc) &&
+      if (!exact && !read_projected &&
+          shell_flow_owner_contains(&failure_candidates, doc) &&
           flow_literal_read_assigned_failure_bytes(
               dep, doc, &writes[doc], keys[used].bytes, sizeof keys[used].bytes,
               &length)) {
@@ -5444,6 +5545,8 @@ void shell_flow_literal_scalar_catalog_build(
 
 void shell_flow_literal_scalar_catalog_destroy(
     shell_flow_literal_scalar_catalog_t *catalog) {
+  free(catalog->read_facts);
+  catalog->read_facts = NULL;
   free(catalog->contributors);
   catalog->contributors = NULL;
   free(catalog->materialized);
@@ -6079,12 +6182,16 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
     if (!(attributes & 1u)) {
       if (effect == SHELL_DEP_READ_SCALAR_REPLACE &&
           !(rendered && state->length == write->name_length &&
-            !memcmp(state->name, write->name, state->length)))
-        saved = unsplit && shell_dep_read_later_target(cmd, state->name,
-                                                       state->length)
+            !memcmp(state->name, write->name, state->length))) {
+        uint8_t fact =
+            flow_read_target_fact(state->literal_catalog, cmd, point->owner,
+                                  state->name, state->length);
+        saved = fact != SHELL_FLOW_NO_OWNER ? fact
+                : unsplit && shell_dep_read_later_target(cmd, state->name,
+                                                         state->length)
                     ? FLOW_SCALAR_SET_EMPTY_TOKEN
                     : FLOW_SCALAR_SET_OPAQUE_TOKEN;
-      else if (effect == SHELL_DEP_READ_SCALAR_EMPTY)
+      } else if (effect == SHELL_DEP_READ_SCALAR_EMPTY)
         saved = FLOW_SCALAR_SET_EMPTY_TOKEN;
     }
     for (unsigned j = 0; j < state->copy_count; ++j) {
@@ -6093,13 +6200,18 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
       if (!(attributes & (2u << j))) {
         if (effect == SHELL_DEP_READ_SCALAR_REPLACE &&
             !(rendered && state->copy[j].length == write->name_length &&
-              !memcmp(state->copy[j].name, write->name, state->copy[j].length)))
+              !memcmp(state->copy[j].name, write->name,
+                      state->copy[j].length))) {
+          uint8_t fact =
+              flow_read_target_fact(state->literal_catalog, cmd, point->owner,
+                                    state->copy[j].name, state->copy[j].length);
           copy[j] =
-              unsplit && shell_dep_read_later_target(cmd, state->copy[j].name,
-                                                     state->copy[j].length)
+              fact != SHELL_FLOW_NO_OWNER ? fact
+              : unsplit && shell_dep_read_later_target(cmd, state->copy[j].name,
+                                                       state->copy[j].length)
                   ? FLOW_SCALAR_SET_EMPTY_TOKEN
                   : FLOW_SCALAR_SET_OPAQUE_TOKEN;
-        else if (effect == SHELL_DEP_READ_SCALAR_EMPTY)
+        } else if (effect == SHELL_DEP_READ_SCALAR_EMPTY)
           copy[j] = FLOW_SCALAR_SET_EMPTY_TOKEN;
       }
     }
