@@ -85,9 +85,18 @@ static SHELL_NONNULL(1, 2, 3) uint8_t
       next = model->next[next - 1u];
       continue;
     }
+    if (node->type == SHELL_NODE_CMD && stage->kind == CONTROL_RETURN) {
+      shell_dep_scalar_length_test_t length;
+      shell_dep_scalar_string_test_t string;
+      shell_dep_scalar_comparison_t pair;
+      if (shell_dep_scalar_length_test(&node->cmd, &length) ||
+          shell_dep_scalar_string_test(&node->cmd, &string) ||
+          shell_dep_scalar_string_comparison(&node->cmd, &pair))
+        break;
+    }
     if (node->type != SHELL_NODE_CMD || stage->kind != CONTROL_RETURN ||
-        (stage->flags & CONTROL_SETUP) || !node->cmd.status_builtin_return ||
-        !shell_dep_literal_command_preserves_scalar(&node->cmd, doc->name,
+        (stage->flags & CONTROL_SETUP) ||
+        !shell_dep_literal_builtin_preserves_scalar(&node->cmd, doc->name,
                                                     doc->name_len))
       break;
     next = model->next[next - 1u];
@@ -197,6 +206,42 @@ static SHELL_NONNULL(1, 2) bool control_scalar_guard_stage(
            pair.left && pair.right));
 }
 
+/* Find a candidate observer independent of its scalar name. This scan
+ * certifies no state: the ordinary preservation walk must separately
+ * reach exactly this observer for the selected prefix document. */
+static SHELL_NONNULL(1, 2) uint8_t
+    control_candidate_scalar_guard(const shell_dep_graph_t *dep,
+                                   const control_shape_t *model, uint8_t next) {
+  while (next) {
+    const control_stage_t *stage = &model->stages[next - 1u];
+    if (control_scalar_guard_stage(dep, model, next))
+      return next;
+    if (stage->kind == CONTROL_IF && !(stage->flags & CONTROL_SETUP)) {
+      next = model->body[next - 1u];
+      if (!next || control_scalar_guard_stage(dep, model, next))
+        return next;
+      /* The later exact walk independently handles the same if head. */
+      continue;
+    }
+    if (stage->kind != CONTROL_RETURN && stage->kind != CONTROL_REDIRECT_ONLY)
+      break;
+    next = model->next[next - 1u];
+  }
+  return 0u;
+}
+
+static SHELL_NONNULL(1, 2, 3) uint8_t
+    control_scalar_reaches_observer(const shell_dep_graph_t *dep,
+                                    const control_shape_t *model,
+                                    const shell_dep_doc_t *doc, uint8_t start) {
+  uint8_t next = control_scalar_first_observer(dep, model, doc, start);
+  if (next && model->stages[next - 1u].kind == CONTROL_IF &&
+      !(model->stages[next - 1u].flags & CONTROL_SETUP))
+    next =
+        control_scalar_first_observer(dep, model, doc, model->body[next - 1u]);
+  return next;
+}
+
 /* Follow the normalized list through transparent operations, not a second
  * scalar-state pass. Both admitted locale outcomes must agree before the
  * default length comparison can exclude a route. */
@@ -205,19 +250,19 @@ static SHELL_NONNULL(1, 2, 3) void control_entry_scalar_guard(
     control_prefix_scalar_index_t *stores, uint8_t next) {
   if (!model->head || !stores->used)
     return;
-  uint8_t from = model->head - 1u;
   if (!next || model->connector[next - 1u] == CONTROL_ON_FAILURE)
     return;
 
-  uint8_t observation = next;
-  if (model->stages[observation - 1u].kind == CONTROL_IF &&
-      !(model->stages[observation - 1u].flags & CONTROL_SETUP))
-    observation = model->body[observation - 1u];
-  const shell_dep_doc_t *first =
-      &dep->nodes[model->stages[from].job_capture_document - 1u].doc;
-  control_scalar_name_t key = {first->name, first->name_len};
-  if (control_scalar_guard_stage(dep, model, observation))
-    (void)control_guard_scalar_name(&dep->nodes[observation - 1u].cmd, &key);
+  uint8_t direct = next;
+  if (model->stages[direct - 1u].kind == CONTROL_IF &&
+      !(model->stages[direct - 1u].flags & CONTROL_SETUP))
+    direct = model->body[direct - 1u];
+  uint8_t observation = control_candidate_scalar_guard(dep, model, next);
+  if (!observation)
+    return;
+  control_scalar_name_t key;
+  if (!control_guard_scalar_name(&dep->nodes[observation - 1u].cmd, &key))
+    return;
   uint32_t selected_store = control_prefix_scalar_lookup(stores, &key);
   if (!selected_store)
     return;
@@ -229,16 +274,13 @@ static SHELL_NONNULL(1, 2, 3) void control_entry_scalar_guard(
   size_t length;
   if (!control_literal_entry_scalar(literal, value, &length))
     return;
-  next = control_scalar_first_observer(dep, model, doc, next);
-  /* Opening setup, a later elif, or an opaque intervening statement does
-   * not qualify as the first predicate. */
-  if (next && model->stages[next - 1u].kind == CONTROL_IF &&
-      !(model->stages[next - 1u].flags & CONTROL_SETUP))
-    next =
-        control_scalar_first_observer(dep, model, doc, model->body[next - 1u]);
+  uint8_t start = next;
+  next = control_scalar_reaches_observer(dep, model, doc, start);
   /* Pure adjacent guards leave the whole prefix intact. A skipped
    * command may preserve only the selected name; don't switch afterward. */
-  bool can_switch = next == observation;
+  if (next != observation)
+    return;
+  bool can_switch = next == direct;
   while (control_scalar_guard_stage(dep, model, next)) {
     const shell_dep_node_t *node = &dep->nodes[next - 1u];
     if (node->type != SHELL_NODE_CMD)
@@ -257,7 +299,7 @@ static SHELL_NONNULL(1, 2, 3) void control_entry_scalar_guard(
     }
     uint8_t selected =
         shell_dep_bound_scalar_string_return(cmd, doc, value, length);
-    if (!selected && can_switch) {
+    if (!selected) {
       shell_dep_scalar_comparison_t pair;
       if (shell_dep_scalar_string_comparison(cmd, &pair) && pair.left &&
           pair.right &&
@@ -266,9 +308,17 @@ static SHELL_NONNULL(1, 2, 3) void control_entry_scalar_guard(
         uint32_t slot = control_prefix_scalar_lookup(stores, &other);
         char right[CONTROL_LITERAL_ENTRY_SCALAR_BYTES];
         size_t right_length;
-        if (!slot || !control_literal_entry_scalar(
-                         &dep->nodes[stores->literal[slot - 1u] - 1u].doc,
-                         right, &right_length))
+        /* An intervening command could preserve the selected left value
+         * but change the right. Reuse the same name-sensitive walk from
+         * the prefix for the other value, rather than borrowing that proof. */
+        if (!slot ||
+            (!can_switch &&
+             control_scalar_reaches_observer(
+                 dep, model, &dep->nodes[stores->document[slot - 1u] - 1u].doc,
+                 start) != next) ||
+            !control_literal_entry_scalar(
+                &dep->nodes[stores->literal[slot - 1u] - 1u].doc, right,
+                &right_length))
           return;
         bool equal = length == right_length && !memcmp(value, right, length);
         bool invert = pair.unequal;

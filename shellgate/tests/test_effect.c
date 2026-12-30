@@ -15736,6 +15736,16 @@ test_byte_policy_respects_attested_character_guard_reachability(void) {
   check(gate,
         "a=red; b=blue; printf -v b red; [ \"$a\" = \"$b\" ] && label 'éé'",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "a=red; b=blue; printf -v other changed; [ \"$a\" = \"$b\" ] && label "
+        "'éé'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "a=red; b=blue; printf '%s' log; [[ $a == \"$b\" ]] && label 'éé'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "a=red; b=blue; printf -v a blue; [[ $a == \"$b\" ]] && label 'éé'",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
   limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
   CHECK(sg_gate_set_entry_character_mode(
@@ -15814,6 +15824,18 @@ test_byte_policy_respects_attested_character_guard_reachability(void) {
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate,
                     "value=éé; ! [ \"${#value}\" -gt 3 ] >log && label 'éé'",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "other=ok; value=éé; printf '%s' log; "
+                    "[ \"${#value}\" -le 3 ] && label 'éé'",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "other=ok; value=éé; printf -v other changed; "
+                    "[ \"${#value}\" -le 3 ] && label 'éé'",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "other=ok; value=éé; printf -v value a; "
+                    "[ \"${#value}\" -le 3 ] && label 'éé'",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, bound, &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate,
