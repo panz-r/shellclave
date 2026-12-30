@@ -13980,6 +13980,14 @@ static void test_declared_getter_restores_the_original_scalar(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "old=$(get_mode) || exit; set_mode test; set_mode \"$old\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.cleanup_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "old=$(get_mode) || exit; set_mode test; set_mode \"$old\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "old=$(get_mode) || exit; set_mode test; set_mode \"$old\"; true",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "set_mode test; old=$(get_mode) || exit; set_mode \"$old\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.snapshot_getter = NULL;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

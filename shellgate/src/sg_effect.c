@@ -6554,6 +6554,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
         !open_budget_action(r->action) && !route_exclusion_action(r->action) &&
         r->action != SG_EFFECT_REQUIRE_BACKGROUND_JOIN_AT_COMPLETION &&
         r->action != SG_EFFECT_REQUIRE_LIFO_RESTORE &&
+        r->action != SG_EFFECT_REQUIRE_SNAPSHOT_RESTORATION &&
         r->action != SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT &&
         !(background_output_action(r->action) &&
           r->background_use_parent_routes)) ||
@@ -41600,7 +41601,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
       if (roles[flow->points[at].owner] == SHELL_FLOW_REVERSIBLE_RESTORE)
         events[at] = SHELL_FLOW_REVERSIBLE_RESTORE;
     }
-  uint16_t roots[3], nroots = shell_flow_completion_roots(flow, roots);
+  uint16_t roots[3];
+  uint16_t nroots = select_flow_exit_roots(flow,
+                                           step->rule.cleanup_exits
+                                               ? step->rule.cleanup_exits
+                                               : SG_EFFECT_CLEANUP_EXIT_ALL,
+                                           roots);
   for (uint16_t j = 0; j < nroots; ++j)
     shell_flow_point_insert(&observed, roots[j]);
   uint32_t charge = flow->point_count * (memo->schedule.acyclic ? 2u : 7u);

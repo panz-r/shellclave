@@ -5243,6 +5243,8 @@ typedef struct {
    * ordinarily needs raw success; opt in to an invocation-time guarantee
    * only if the declared restore has that effect as soon as invoked. */
   const st_policy_t *snapshot_getter;
+  /* cleanup_exits selects completion observations (default all). Getter
+   * observations stay required even before an unselected completion. */
   bool snapshot_restore_on_invocation;
   const st_policy_t *restore_checkpoint;
   sg_effect_protocol_phase_t restore_checkpoint_phase;
