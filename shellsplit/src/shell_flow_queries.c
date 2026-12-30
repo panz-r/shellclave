@@ -4522,9 +4522,14 @@ static SHELL_NONNULL(1, 3, 4, 6) bool flow_literal_read_bytes(
     shell_dep_printf_assignment_request_t *write, char *bytes, size_t capacity,
     size_t *length) {
   shell_dep_read_literal_value_t read;
-  if (!shell_dep_read_local_inline_value(dep, owner, &read, bytes, capacity,
-                                         length) ||
-      !read.complete)
+  const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+  bool known = cmd->read_input_origin_local
+                   ? shell_dep_read_local_inline_value(dep, owner, &read, bytes,
+                                                       capacity, length)
+                   : cmd->read_input_local_process_source &&
+                         shell_dep_read_local_process_value(
+                             dep, owner, &read, bytes, capacity, length);
+  if (!known || !read.complete)
     return false;
   *write = (shell_dep_printf_assignment_request_t){read.name, read.name_length};
   return true;
@@ -4589,7 +4594,9 @@ void shell_flow_literal_scalar_catalog_build(
       if (!cmd->status_pipeline && !cmd->backgrounded &&
           (!cmd->has_redirections ||
            shell_dep_literal_setup_preserves_scalars(cmd) ||
-           (cmd->status_file_redirections && cmd->read_input_origin_local)) &&
+           (cmd->status_file_redirections && cmd->read_input_origin_local) ||
+           shell_flow_read_process_framing(flow, point->owner) ==
+               SHELL_FLOW_READ_FRAMING_COMPLETE) &&
           !(cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
           !shell_flow_owner_contains(&prefixed, point->owner))
         doc = point->owner;
@@ -4623,7 +4630,9 @@ void shell_flow_literal_scalar_catalog_build(
       }
       if (!exact && dep->nodes[doc].type == SHELL_NODE_CMD &&
           !shell_flow_owner_contains(&captured, doc) &&
-          dep->nodes[doc].cmd.read_input_origin_local)
+          (dep->nodes[doc].cmd.read_input_origin_local ||
+           shell_flow_read_process_framing(flow, doc) ==
+               SHELL_FLOW_READ_FRAMING_COMPLETE))
         exact =
             flow_literal_read_bytes(dep, doc, &writes[doc], keys[used].bytes,
                                     sizeof keys[used].bytes, &length);
