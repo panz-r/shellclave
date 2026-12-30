@@ -41278,9 +41278,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                 DEP_DUP_PARSED &&
             copy.kind == DEP_FD_OP_DUP && copy.access == DEP_FD_ACCESS_READ &&
             (copy.fd == 0 || (copy.fd >= 3 && shell_dep_setup_fd(copy.fd))) &&
-            copy.fd != copy.target_fd && copy.target_fd >= 3 &&
-            shell_dep_setup_fd(copy.target_fd)) {
-          stdin_copy_fd = (uint8_t)copy.target_fd;
+            (copy.target_fd >= 3 && shell_dep_setup_fd(copy.target_fd)
+                 ? copy.fd != copy.target_fd
+                 : copy.fd == 0 && copy.target_fd == 0)) {
+          stdin_copy_fd = copy.target_fd ? (uint8_t)copy.target_fd : UINT8_MAX;
           input_copy_target = (uint8_t)copy.fd;
         } else {
           stdin_copy_candidate = false;
@@ -59568,9 +59569,10 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       if ((!copy && copy_target) ||
           (copy_target &&
            (copy_target < 3u || !shell_dep_setup_fd(copy_target) ||
-            copy_target == copy)) ||
+            copy_target == copy || copy == UINT8_MAX)) ||
           (copy &&
-           (copy < 3 || !shell_dep_setup_fd(copy) || !n->cmd.has_redirections ||
+           ((copy != UINT8_MAX && (copy < 3 || !shell_dep_setup_fd(copy))) ||
+            !n->cmd.has_redirections ||
             (n->cmd.group_kinds & ~(SHELL_GROUP_BRACE | SHELL_GROUP_IF)) ||
             n->cmd.backgrounded || n->execution_ordinal ||
             n->cmd.kind != SHELL_COMMAND_SIMPLE || n->cmd.status_pipeline ||

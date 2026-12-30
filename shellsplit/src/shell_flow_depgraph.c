@@ -1196,7 +1196,9 @@ bool shell_flow_program_from_depgraph(
         e->flags == SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP &&
         control_incoming_input_copy(&from->cmd) &&
         e->target_fd == from->cmd.status_input_copy_target &&
-        e->source_fd == from->cmd.status_stdin_copy_fd)
+        e->source_fd == (from->cmd.status_stdin_copy_fd == UINT8_MAX
+                             ? 0u
+                             : from->cmd.status_stdin_copy_fd))
       continue;
     /* The source certificate covers these self observations. A move can
      * publish both a duplication and a close, but neither adds a point. */
