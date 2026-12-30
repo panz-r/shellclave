@@ -13203,6 +13203,24 @@ static void test_wait_result_consumer_requires_the_right_producer(void) {
       "if [[ $a != \"$b\" ]]; then if wait -fn -p id \"$a\" \"$b\"; then "
       "if [[ $id == \"$a\" ]]; then inspect B; else inspect B; fi; fi; fi; fi",
       SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[1].id);
+  check(gate,
+        "make A & a=$!; make B & if b=$!; then "
+        "if [ \"$a\" != \"$b\" ]; then if wait -fn -p id \"$a\" \"$b\"; then "
+        "if test \"$id\" = \"$a\"; then inspect A; else inspect B; fi; fi; fi; "
+        "fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "make A & a=$!; make B & if b=$!; then "
+        "if test \"$a\" != \"$b\"; then if wait -fn -p id \"$a\" \"$b\"; then "
+        "if ! [ \"$id\" != \"$a\" ]; then inspect B; else inspect B; fi; fi; "
+        "fi; fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[1].id);
+  check(gate,
+        "make A & a=$!; make B & if b=$!; then "
+        "if [ \"$a\" != \"$b\" ]; then if wait -fn -p id \"$a\" \"$b\"; then "
+        "if test \"$id\" = \"$a\" >log; then inspect A; else inspect B; fi; "
+        "fi; fi; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rules[1].id);
   sg_gate_free(gate);
   st_policy_free(inspect_a);
   st_policy_free(inspect_b);

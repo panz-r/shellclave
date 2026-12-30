@@ -4950,7 +4950,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void flow_wait_predicate_aliases(
       candidates->request.last_pid ? 1u : candidates->request.named_count;
   for (uint16_t at = 0; at < graph->point_count; ++at) {
     const shell_flow_point_t *point = &graph->points[at];
-    if (point->kind != SHELL_FLOW_PREDICATE)
+    if (point->kind != SHELL_FLOW_PREDICATE &&
+        point->kind != SHELL_FLOW_RETURN_SUCCESS &&
+        point->kind != SHELL_FLOW_RETURN_FAILURE)
+      continue;
+    if (point->owner >= dep->node_count ||
+        dep->nodes[point->owner].type != SHELL_NODE_CMD)
       continue;
     shell_dep_scalar_comparison_t comparison;
     if (!shell_dep_scalar_string_comparison(&dep->nodes[point->owner].cmd,
@@ -5062,7 +5067,11 @@ bool shell_flow_wait_result_routes(
       after = SHELL_FLOW_WAIT_UNQUALIFIED;
     unsigned equal_candidates = 0;
     bool invert = false, guard = false;
-    if (point->kind == SHELL_FLOW_PREDICATE) {
+    bool raw_comparison = point->kind == SHELL_FLOW_RETURN_SUCCESS ||
+                          point->kind == SHELL_FLOW_RETURN_FAILURE;
+    if ((point->kind == SHELL_FLOW_PREDICATE || raw_comparison) &&
+        point->owner < dep->node_count &&
+        dep->nodes[point->owner].type == SHELL_NODE_CMD) {
       const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
       shell_dep_scalar_comparison_t comparison;
       if (shell_dep_scalar_string_comparison(cmd, &comparison)) {
@@ -5085,14 +5094,22 @@ bool shell_flow_wait_result_routes(
         if (equal_candidates && count == 2u &&
             candidates->owners[0] == candidates->owners[1])
           equal_candidates = selected;
-        invert = comparison.unequal ^ cmd->conditional_negated ^
-                 cmd->pipeline_negated;
+        invert = comparison.unequal ^
+                 (!raw_comparison &&
+                  (cmd->conditional_negated ^ cmd->pipeline_negated));
       }
     }
     for (uint8_t e = 0; e < point->successor_count; ++e) {
       unsigned edge = after, relation = distinct[at];
       if (guard || equal_candidates) {
-        uint8_t status = shell_flow_predicate_edge_status(point, e);
+        /* Ordinary test/[ raw returns precede command negation and cannot
+         * be reached through setup failure. Conditional predicates use
+         * their existing source-aware edge status mapping. */
+        uint8_t status = raw_comparison
+                             ? (point->kind == SHELL_FLOW_RETURN_SUCCESS
+                                    ? SHELL_STATUS_SUCCESS
+                                    : SHELL_STATUS_FAILURE)
+                             : shell_flow_predicate_edge_status(point, e);
         uint8_t unequal = invert ? SHELL_STATUS_SUCCESS : SHELL_STATUS_FAILURE;
         if (status == unequal) {
           /* These are the two original, individually stable capture values
