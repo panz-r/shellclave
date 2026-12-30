@@ -1570,6 +1570,9 @@ typedef struct {
   shell_flow_owner_set_t bound_printf;
   shell_flow_owner_set_t assigned_read_failures, getopts_terminal_failures,
       fresh_getopts; /* Exact values on raw failure only. */
+  /* Implicit OPTARG gets one value-class token per actual certified fresh
+   * parser outcome, never source bytes invented for a second destination. */
+  uint8_t getopts_optarg[SHELL_DEP_MAX_NODES];
   shell_dep_printf_scalar_ref_t copies[SHELL_DEP_MAX_NODES];
   shell_dep_scalar_equality_witness_t equalities[SHELL_DEP_MAX_NODES];
   shell_dep_scalar_comparison_t peer_equalities[SHELL_DEP_MAX_NODES];

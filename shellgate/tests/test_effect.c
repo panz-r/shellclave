@@ -4971,6 +4971,30 @@ static void test_effective_launch_environment(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 60100);
   check_with_limits(gate,
+                    "OPTARG=on; OPTIND=1 && getopts a choice -a && "
+                    "VERIFY=$OPTARG publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "OPTARG=on; OPTIND=1 && getopts a choice -a && "
+                    "VERIFY=${OPTARG-on} publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "OPTIND=1 && getopts a: choice -a \"$unknown\" && "
+                    "VERIFY=${OPTARG+on} publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "OPTIND=1 && getopts :a choice -z && VERIFY=${OPTARG+on} publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "OPTIND=1 && getopts a choice -z && VERIFY=${OPTARG-on} publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "OPTIND=1 && { getopts a choice -- || VERIFY=${OPTARG-on} "
+                    "publish_fixture; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
                     "value=; OPTIND=1 && getopts a: choice -a \"$value\" && "
                     "VERIFY=on${choice#a} publish_fixture",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);

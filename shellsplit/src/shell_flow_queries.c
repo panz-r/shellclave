@@ -4925,6 +4925,12 @@ static SHELL_NONNULL(1, 2) void flow_catalog_add_printf_contributors(
   flow_catalog_add_contributor_set(dep, catalog, owner, &set);
 }
 
+static SHELL_NONNULL(1) uint8_t
+    flow_getopts_optarg_token(const shell_dep_getopts_fresh_result_t *result) {
+  return result->optarg_present ? FLOW_SCALAR_SET_OPAQUE_TOKEN
+                                : FLOW_SCALAR_UNSET_TOKEN;
+}
+
 static SHELL_NONNULL(1, 2) void flow_catalog_add_target_name(
     shell_flow_literal_scalar_catalog_t *catalog, const char *name,
     size_t width) {
@@ -4955,6 +4961,7 @@ bool shell_flow_literal_scalar_catalog_build_limited(
   catalog->assigned_read_failures = (shell_flow_owner_set_t){0};
   catalog->getopts_terminal_failures = (shell_flow_owner_set_t){0};
   catalog->fresh_getopts = (shell_flow_owner_set_t){0};
+  memset(catalog->getopts_optarg, 0, sizeof catalog->getopts_optarg);
   catalog->nullish_observers = (shell_flow_owner_set_t){0};
   catalog->multi_read_success = (shell_flow_owner_set_t){0};
   catalog->multi_read_assigned_failures = (shell_flow_owner_set_t){0};
@@ -5150,6 +5157,7 @@ bool shell_flow_literal_scalar_catalog_build_limited(
                  option.raw_return == SHELL_DEP_RETURN_FAILURE);
         if (exact) {
           writes[doc] = option.target;
+          catalog->getopts_optarg[doc] = flow_getopts_optarg_token(&option);
           keys[used].bytes[0] = (char)option.option;
           length = 1u;
           if (option.raw_return == SHELL_DEP_RETURN_FAILURE)
@@ -5344,6 +5352,17 @@ bool shell_flow_literal_scalar_catalog_build_limited(
   }
   for (unsigned j = 0; j < sizeof(ambiguous_ifs.bits); ++j)
     catalog->multi_read_empty_ifs.bits[j] &= (uint8_t)~ambiguous_ifs.bits[j];
+  for (uint8_t owner = 0; owner < dep->node_count; ++owner) {
+    const char *name;
+    size_t width;
+    if (catalog->writes[owner].name &&
+        dep->nodes[owner].type == SHELL_NODE_CMD &&
+        shell_dep_getopts_ordinary_target(&dep->nodes[owner].cmd, &name,
+                                          &width)) {
+      flow_catalog_add_target_name(catalog, "OPTARG", 6u);
+      break;
+    }
+  }
   catalog->unset_writers = unset_success;
   for (uint8_t owner = shell_flow_owner_next(&unset_success, 0u);
        owner != SHELL_FLOW_NO_OWNER;
@@ -5878,6 +5897,20 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
       if (state->copy[j].length == write->name_length &&
           !memcmp(state->copy[j].name, write->name, write->name_length))
         copy[j] = attributes & (2u << j) ? SHELL_FLOW_NO_OWNER : value;
+  }
+  if (state->saved && getopts_writer && !state->protected_name &&
+      point->kind == (result_failure ? SHELL_FLOW_RETURN_FAILURE
+                                     : SHELL_FLOW_RETURN_SUCCESS)) {
+    uint8_t argument = state->literal_catalog->getopts_optarg[point->owner];
+    if (argument) {
+      if (!(attributes & 1u) && state->length == 6u &&
+          !memcmp(state->name, "OPTARG", 6u))
+        saved = argument;
+      for (unsigned j = 0; j < state->copy_count; ++j)
+        if (!(attributes & (2u << j)) && state->copy[j].length == 6u &&
+            !memcmp(state->copy[j].name, "OPTARG", 6u))
+          copy[j] = argument;
+    }
   }
   if (state->saved && state->literal_catalog &&
       point->kind == SHELL_FLOW_RETURN_SUCCESS &&
@@ -6956,6 +6989,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
           !memcmp(result.target.name, catalog->writes[point->owner].name,
                   result.target.name_length)) {
         char option = (char)result.option;
+        catalog->getopts_optarg[point->owner] =
+            flow_getopts_optarg_token(&result);
         flow_catalog_intern_composed(catalog, point->owner, &option, 1u, &used);
         if (result.raw_return == SHELL_DEP_RETURN_FAILURE)
           shell_flow_owner_insert(&catalog->getopts_terminal_failures,
