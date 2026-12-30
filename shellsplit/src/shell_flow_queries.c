@@ -7056,11 +7056,31 @@ static uint32_t flow_env_exact_join(uint32_t left, uint32_t right) {
   return left;
 }
 
+/* A certified successful scalar assignment changes its value, not its
+ * export attribute in the admitted ordinary shell. An absent binding
+ * remains absent. Unknown membership retains both possible worlds;
+ * every still-exported world has the newly assigned bytes (or opacity). */
+static uint32_t flow_env_replace_value(uint32_t before, uint8_t value) {
+  if (!before || before == SHELL_FLOW_ENV_ABSENT)
+    return before;
+  if (before == SHELL_FLOW_ENV_UNKNOWN)
+    return value == SHELL_FLOW_ENV_PRESENT
+               ? SHELL_FLOW_ENV_UNKNOWN
+               : value | (SHELL_FLOW_ENV_ABSENT << 8);
+  return value | (flow_env_has(before, SHELL_FLOW_ENV_ABSENT)
+                      ? SHELL_FLOW_ENV_ABSENT << 8
+                      : 0u);
+}
+
 /* Zero is the unreached meet identity, not proof of absence. Invocation
  * can start an opaque transition; a successful return assigns a constant
  * for the matching scalar only. Reaching an open cannot commit a change. */
 static inline uint32_t flow_env_after(const shell_flow_point_t *point,
                                       const uint8_t *actions, uint32_t before) {
+  if ((point->kind == SHELL_FLOW_ENTRY_SCALAR_STORE ||
+       point->kind == SHELL_FLOW_JOB_CAPTURE) &&
+      actions[point->owner])
+    return flow_env_replace_value(before, actions[point->owner]);
   if (point->kind == SHELL_FLOW_INVOKE) {
     uint8_t action = actions[point->owner];
     if (action == FLOW_ENV_EXPORT_NAME) {
@@ -7103,8 +7123,35 @@ static inline SHELL_NONNULL(1, 3, 4) void flow_env_step(
   }
 }
 
-/* Only the selected operand of a certified export reaches this projection.
- * At most one value per owner is interned; the table is at most half full. */
+/* Share the bounded interned value pool across explicit exports and
+ * actual scalar writes. A capacity miss loses bytes, not membership. */
+static SHELL_NONNULL(1, 3, 4) uint8_t
+    flow_env_intern_value(const char *bytes, size_t length,
+                          shell_flow_env_value_index_t *out,
+                          uint8_t table[256]) {
+  uint32_t hash = UINT32_C(2166136261);
+  for (size_t j = 0; j < length; ++j)
+    hash = (hash ^ (unsigned char)bytes[j]) * UINT32_C(16777619);
+  uint8_t pos = (uint8_t)(hash ^ (hash >> 16));
+  for (; table[pos]; ++pos) {
+    unsigned id = table[pos] - FLOW_ENV_EXACT;
+    if (out->length[id] == length &&
+        !memcmp(out->values + out->offset[id], bytes, length))
+      return table[pos];
+  }
+  if (out->value_count == SHELL_DEP_MAX_NODES ||
+      length > SHELL_FLOW_ENV_VALUE_BYTES - out->used)
+    return SHELL_FLOW_ENV_PRESENT;
+  unsigned id = out->value_count++;
+  out->offset[id] = out->used;
+  out->length[id] = (uint16_t)length;
+  memcpy(out->values + out->used, bytes, length);
+  out->used += (uint16_t)length;
+  return table[pos] = (uint8_t)(id + FLOW_ENV_EXACT);
+}
+
+/* Only the selected operand of a certified export reaches this
+ * projection. Decoding still uses assignment rather than argument rules. */
 static SHELL_NONNULL(1, 4, 5) uint8_t
     flow_env_declare_literal(const shell_dep_cmd_t *cmd, uint32_t i,
                              size_t name_length,
@@ -7117,24 +7164,46 @@ static SHELL_NONNULL(1, 4, 5) uint8_t
                                            cmd->token_lens[i] - start, bytes,
                                            sizeof bytes, &length))
     return SHELL_FLOW_ENV_PRESENT;
-  uint32_t hash = UINT32_C(2166136261);
-  for (size_t j = 0; j < length; ++j)
-    hash = (hash ^ (unsigned char)bytes[j]) * UINT32_C(16777619);
-  uint8_t pos = (uint8_t)(hash ^ (hash >> 16));
-  for (; table[pos]; ++pos) {
-    unsigned id = table[pos] - FLOW_ENV_EXACT;
-    if (out->length[id] == length &&
-        !memcmp(out->values + out->offset[id], bytes, length))
-      return table[pos];
+  return flow_env_intern_value(bytes, length, out, table);
+}
+
+/* Plain writes are represented by dedicated successful store points.
+ * Their failures bypass the store, rather than inheriting the new value.
+ * Only reached occurrences consume space in the existing value pool. */
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7) bool flow_env_scalar_stores(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const char *name, size_t length, uint8_t actions[SHELL_DEP_MAX_NODES],
+    shell_flow_env_value_index_t *exact, uint8_t table[256]) {
+  shell_flow_point_set_t reached;
+  bool ready = false, generates = false;
+  for (uint16_t at = 0; at < graph->point_count; ++at) {
+    const shell_flow_point_t *point = &graph->points[at];
+    if ((point->kind != SHELL_FLOW_ENTRY_SCALAR_STORE &&
+         point->kind != SHELL_FLOW_JOB_CAPTURE) ||
+        !flow_job_capture_matches(dep, point, name, length))
+      continue;
+    if (!ready) {
+      shell_flow_forward_index(graph, SHELL_FLOW_ENTRY_ID, &reached);
+      ready = true;
+    }
+    if (!shell_flow_point_contains(&reached, at))
+      continue;
+    uint8_t target = point->kind == SHELL_FLOW_ENTRY_SCALAR_STORE
+                         ? point->entry_scalar_document
+                         : point->job_capture_document;
+    if (point->kind == SHELL_FLOW_ENTRY_SCALAR_STORE &&
+        graph->entry_scalar_alias_value[point->owner])
+      target = graph->entry_scalar_alias_value[point->owner] - 1u;
+    char bytes[SHELL_FLOW_ENV_LITERAL_BYTES];
+    size_t written;
+    uint8_t value = SHELL_FLOW_ENV_PRESENT;
+    if (shell_dep_doc_write_exact_scalar_value(&dep->nodes[target].doc, bytes,
+                                               sizeof bytes, &written))
+      value = flow_env_intern_value(bytes, written, exact, table);
+    actions[point->owner] = value;
+    generates = true;
   }
-  if (length > SHELL_FLOW_ENV_VALUE_BYTES - out->used)
-    return SHELL_FLOW_ENV_PRESENT;
-  unsigned id = out->value_count++;
-  out->offset[id] = out->used;
-  out->length[id] = (uint16_t)length;
-  memcpy(out->values + out->used, bytes, length);
-  out->used += (uint16_t)length;
-  return table[pos] = (uint8_t)(id + FLOW_ENV_EXACT);
+  return generates;
 }
 
 static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
@@ -7219,6 +7288,9 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
                                                 length, exact, table);
     }
   }
+  if (exact)
+    generates |=
+        flow_env_scalar_stores(dep, graph, name, length, actions, exact, table);
   if (!generates)
     return;
   uint32_t incoming[SHELL_FLOW_MAX_POINTS] = {0};
@@ -7229,7 +7301,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
                     exact != NULL);
   } else {
     flow_scheduled_work_t work;
-    flow_scheduled_work_start(&work, graph->point_count, SHELL_FLOW_ENTRY_ID,
+    flow_scheduled_work_start(&work, SHELL_FLOW_MAX_POINTS, SHELL_FLOW_ENTRY_ID,
                               components);
     uint16_t at;
     while ((at = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT)

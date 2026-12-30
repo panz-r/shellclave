@@ -18157,6 +18157,69 @@ static shell_flow_env_presence_t last_export(const char *source,
   return (shell_flow_env_presence_t)worklist.launch[flow.points[at].owner];
 }
 
+static void env_scalar_store_replaces_exported_value(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *script, *first, *second;
+    bool absent;
+  } cases[] = {
+      {"export TRACK=old && TRACK=new && build", "new", NULL, false},
+      {"export TRACK=old && { TRACK=new || build; }", "old", NULL, false},
+      {"export TRACK=old && { TRACK=new; build; }", "old", "new", false},
+      {"unset TRACK && TRACK=new && build", NULL, NULL, true},
+      {"export TRACK=old && OTHER=new && build", "old", NULL, false},
+      {"TRACK=local; build", "local", NULL, true},
+      {"TRACK=local; COPY=\"$TRACK\"; build", "local", NULL, true},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    const char *source = cases[j].script;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          &limits, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    shell_flow_graph_t flow;
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t phases;
+    shell_flow_schedule_t schedule;
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&flow, &reached, &phases);
+    shell_flow_schedule_build(&flow, &reached, &schedule);
+    uint8_t owner =
+        flow.points[phases.invocation[phases.invocation_count - 1u]].owner;
+    shell_flow_env_value_index_t exact, worklist;
+    const char *name = j == 6u ? "COPY" : "TRACK";
+    shell_flow_env_value_index_build(&dep, &flow, &phases, &schedule, name,
+                                     strlen(name), &exact);
+    shell_flow_env_value_index_build(&dep, &flow, &phases, NULL, name,
+                                     strlen(name), &worklist);
+    shell_flow_env_alternatives_t values =
+        shell_flow_env_value_alternatives(&exact, owner);
+    shell_flow_env_alternatives_t other =
+        shell_flow_env_value_alternatives(&worklist, owner);
+    CHECK(!values.opaque_value && values.may_be_absent == cases[j].absent);
+    CHECK(values.count == !!cases[j].first + !!cases[j].second);
+    CHECK(values.count == other.count &&
+          values.may_be_absent == other.may_be_absent &&
+          values.opaque_value == other.opaque_value);
+    bool first = !cases[j].first, second = !cases[j].second;
+    for (unsigned k = 0; k < values.count; ++k) {
+      shell_flow_env_literal_t v = values.literals[k];
+      first |= cases[j].first && strlen(cases[j].first) == v.length &&
+               !memcmp(cases[j].first, v.data, v.length);
+      second |= cases[j].second && strlen(cases[j].second) == v.length &&
+                !memcmp(cases[j].second, v.data, v.length);
+      bool match = false;
+      for (unsigned i = 0; i < other.count; ++i)
+        match |= other.literals[i].length == v.length &&
+                 !memcmp(other.literals[i].data, v.data, v.length);
+      CHECK(match);
+    }
+    CHECK(first && second);
+  }
+}
+
 /* Only the back edge is synthetic. Reuse actual parsed command metadata
  * and setup/return phases. This tests the flow tier, not loop admission. */
 static void launch_back_edge(const shell_dep_graph_t *dep,
@@ -23173,6 +23236,7 @@ int main(void) {
   conflict_inner_start();
   rebound_input_preserves_open_attempt();
   rebound_input_alias_keeps_bytes();
+  env_scalar_store_replaces_exported_value();
   env_setter_routes();
   env_cycle_join();
   env_cycle_reset();
