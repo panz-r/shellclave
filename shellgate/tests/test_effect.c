@@ -13525,8 +13525,16 @@ static void test_declared_worker_lock_order_detects_transitive_cycles(void) {
         rule.id);
   rule.lock_order_credit_wait_all = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shellsplit_test_source_scan_reset();
+  check(gate, "pair a b & wait -f || exit; pair b c & wait", SG_EFFECT_NO_MATCH,
+        0, 0);
+  CHECK(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_LOCK_EPOCH_INDEX) ==
+        0u);
+  shellsplit_test_source_scan_reset();
   check(gate, "pair a b & wait -f || exit; pair b a & wait", SG_EFFECT_NO_MATCH,
         0, 0);
+  CHECK(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_LOCK_EPOCH_INDEX) !=
+        0u);
   check(gate, "pair a b & wait -f; pair b a & wait", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
   check(gate, "pair a b & wait; pair b a & wait", SG_EFFECT_UNKNOWN,

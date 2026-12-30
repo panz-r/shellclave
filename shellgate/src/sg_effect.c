@@ -34057,24 +34057,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   effect_lock_graph_t order = {.used = 0};
   uint8_t unknown = SHELL_FLOW_NO_OWNER;
   bool modeled = parent->available && parent->complete_launch_index;
-  uint16_t origins[SHELL_FLOW_MAX_POINTS];
-  bool split = modeled && step->rule.lock_order_credit_wait_all;
-  if (split) {
-    error = background_parent_commands(parent, visits);
-    if (error != SG_OK)
-      return error;
-    uint32_t charge = 5u * parent->graph.point_count;
-    if (charge > SG_EFFECT_MAX_VISITS - *visits)
-      return SG_ERR_TRUNC;
-    *visits += charge;
-    shell_flow_wait_termination_index_t waits;
-    shell_flow_wait_termination_index_build(graph, &parent->graph,
-                                            &parent->commands, &waits);
-    ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
-    shell_flow_barrier_origin_index(&parent->graph, &parent->schedule.value,
-                                    SHELL_FLOW_ENTRY_ID, &waits.all_success,
-                                    origins);
-  }
+  bool split = false;
   const shell_flow_owner_set_t *candidates =
       modeled ? &parent->reached_launches : &parent->candidate_launches;
   for (uint8_t owner = shell_flow_owner_next(candidates, 0);
@@ -34110,11 +34093,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
             : FACT_UNKNOWN;
     if (error != SG_OK)
       return error;
-    uint16_t epoch = split ? origins[parent->launch_point[owner]] : 0;
-    if (epoch == SHELL_FLOW_MIXED_ORIGIN)
-      split = false;
     if (form != FACT_YES || !read_lock_order(argv, cursor.used, &step->rule,
-                                             owner, &keys, &order, epoch)) {
+                                             owner, &keys, &order, 0u)) {
       if (unknown == SHELL_FLOW_NO_OWNER)
         unknown = owner;
     }
@@ -34127,6 +34107,32 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   /* Acyclic global orders are safe on every subset. Only refine a
    * genuine residual cycle, borrowing the original edge keys in place. */
   if (witness != SHELL_FLOW_NO_OWNER) {
+    if (modeled && step->rule.lock_order_credit_wait_all) {
+      error = background_parent_commands(parent, visits);
+      if (error != SG_OK)
+        return error;
+      uint32_t work = 5u * parent->graph.point_count;
+      if (work > SG_EFFECT_MAX_VISITS - *visits)
+        return SG_ERR_TRUNC;
+      *visits += work;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+      shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_LOCK_EPOCH_INDEX);
+#endif
+      shell_flow_wait_termination_index_t waits;
+      shell_flow_wait_termination_index_build(graph, &parent->graph,
+                                              &parent->commands, &waits);
+      ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
+      uint16_t origins[SHELL_FLOW_MAX_POINTS];
+      shell_flow_barrier_origin_index(&parent->graph, &parent->schedule.value,
+                                      SHELL_FLOW_ENTRY_ID, &waits.all_success,
+                                      origins);
+      split = true;
+      for (uint16_t j = 0u; j < order.used; ++j) {
+        effect_lock_edge_t *edge = &order.edges[j];
+        edge->epoch = origins[parent->launch_point[edge->owner]];
+        split &= edge->epoch != SHELL_FLOW_MIXED_ORIGIN;
+      }
+    }
     if (modeled && unknown == SHELL_FLOW_NO_OWNER && order.used > 1u &&
         lock_order_partition_cohorts(parent, &order, split, visits))
       split = true;
