@@ -475,6 +475,12 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         if (setup) {
           control_link(out, stage, ++invoke);
           control_link(out, stage, failure);
+          if (recipe.kind == CONTROL_RETURN &&
+              (recipe.flags & CONTROL_TEMP_OPTIND_WITH_FILE)) {
+            control_link(out, invoke, invoke + 1u);
+            control_link(out, invoke, failure);
+            ++invoke;
+          }
         }
         if (recipe.kind == CONTROL_REPLACE) {
           uint16_t handoff = invoke + 1u, failed = invoke + 2u;
@@ -821,13 +827,19 @@ static SHELL_NONNULL(1,
       out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
     build.base[i] = used;
     bool setup = recipe.flags & CONTROL_SETUP;
-    if (setup && recipe.kind < CONTROL_LIST && recipe.kind != CONTROL_PIPELINE)
+    if (setup && recipe.kind < CONTROL_LIST &&
+        recipe.kind != CONTROL_PIPELINE) {
+      if (recipe.kind == CONTROL_RETURN &&
+          (recipe.flags & CONTROL_TEMP_OPTIND_WITH_FILE))
+        out->points[used++] = (shell_flow_point_t){
+            .owner = (uint8_t)i, .kind = SHELL_FLOW_FILE_SETUP};
       out->points[used++] = (shell_flow_point_t){
           .owner = (uint8_t)i,
           .kind = recipe.kind == CONTROL_RETURN &&
                           (recipe.flags & CONTROL_TEMP_OPTIND_SETUP)
                       ? SHELL_FLOW_TEMP_OPTIND_SETUP
                       : SHELL_FLOW_FILE_SETUP};
+    }
     if (recipe.kind == CONTROL_ASYNC_LAUNCH) {
       out->points[used++] = (shell_flow_point_t){
           .owner = (uint8_t)i, .kind = SHELL_FLOW_ASYNC_LAUNCH};

@@ -79,6 +79,9 @@ enum {
   /* Ordinary return recipe only: fallible temporary Bash cursor binding,
    * distinct from a file setup or a persistent scalar store. */
   CONTROL_TEMP_OPTIND_SETUP = CONTROL_AGGREGATE,
+  /* A RETURN has two ordered setup phases: literal file setup, then
+   * the separate temporary cursor binding. Reuse an unused return bit. */
+  CONTROL_TEMP_OPTIND_WITH_FILE = CONTROL_SCALAR_READ,
   /* Subshell recipe only: a transfer in its body needs restore ports. */
   CONTROL_SCOPE_RESTORE = CONTROL_EMPTY_CASE,
 };

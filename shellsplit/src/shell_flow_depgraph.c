@@ -1108,16 +1108,18 @@ bool shell_flow_program_from_depgraph(
         from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
         to->type == SHELL_NODE_CMD &&
         model->stages[e->to].kind == CONTROL_RETURN &&
-        !to->cmd.has_redirections &&
+        (!to->cmd.has_redirections ||
+         shell_dep_literal_setup_preserves_scalars(&to->cmd)) &&
         shell_dep_optind_reset_document(&from->doc)) {
       shell_dep_getopts_form_t form = shell_dep_getopts_form(&to->cmd);
       if (form != SHELL_DEP_GETOPTS_EXPLICIT &&
           form != SHELL_DEP_GETOPTS_POSITIONAL)
         return false;
       control_stage_t *owner = &model->stages[e->to];
+      if (owner->flags & CONTROL_TEMP_OPTIND_SETUP)
+        return false; /* A duplicate cursor prefix is not collapsed. */
       if (owner->flags & CONTROL_SETUP)
-        return false; /* One exact prefix only; duplicate setup is not
-                         collapsed. */
+        owner->flags |= CONTROL_TEMP_OPTIND_WITH_FILE;
       owner->flags |= CONTROL_SETUP | CONTROL_TEMP_OPTIND_SETUP;
       continue;
     }

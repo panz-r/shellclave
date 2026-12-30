@@ -16542,7 +16542,7 @@ bool shell_dep_literal_setup_preserves_scalars(const shell_dep_cmd_t *cmd) {
     if (getopts == SHELL_DEP_GETOPTS_EXPLICIT ||
         getopts == SHELL_DEP_GETOPTS_POSITIONAL ||
         getopts == SHELL_DEP_GETOPTS_REJECTED_BEFORE_SCAN)
-      return dep_pipeline_literal_arguments(cmd);
+      return true; /* Its exact data-phase recipe excludes active expansion. */
     unsigned target = cmd->effective_command_token;
     if (cmd->token_count != target + 1u)
       return false;

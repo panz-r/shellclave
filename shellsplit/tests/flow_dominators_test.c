@@ -10925,6 +10925,44 @@ static void optind_restart_has_its_own_successful_store_point(void) {
   }
 }
 
+static void temporary_getopts_with_redirection_retains_both_setup_ports(void) {
+  static shell_dep_graph_t dep;
+  const char source[] =
+      "OPTIND=1 getopts q choice -q >log; getopts q choice -q";
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  shell_flow_graph_t graph;
+  CHECK(shell_flow_graph_build(&dep, &graph));
+  shell_flow_point_set_t reached;
+  shell_flow_owner_set_t fresh;
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_getopts_fresh_batches(&dep, &graph, &reached, &fresh);
+  uint16_t file = SHELL_FLOW_NO_POINT, temporary = SHELL_FLOW_NO_POINT;
+  unsigned invocations = 0u;
+  for (uint16_t at = 0; at < graph.point_count; ++at) {
+    const shell_flow_point_t *point = &graph.points[at];
+    if (point->kind == SHELL_FLOW_FILE_SETUP)
+      file = at;
+    if (point->kind == SHELL_FLOW_TEMP_OPTIND_SETUP)
+      temporary = at;
+    if (point->kind == SHELL_FLOW_INVOKE) {
+      CHECK(shell_flow_owner_contains(&fresh, point->owner) ==
+            (invocations == 0u));
+      ++invocations;
+    }
+  }
+  CHECK(file != SHELL_FLOW_NO_POINT && temporary == file + 1u);
+  CHECK(graph.points[file].successor_count == 2u &&
+        graph.points[file].successor[0] == temporary);
+  CHECK(graph.points[temporary].successor_count == 2u &&
+        graph.points[temporary].successor[0] == temporary + 1u &&
+        graph.points[temporary + 1u].kind == SHELL_FLOW_INVOKE);
+  CHECK(graph.points[file].successor[1] ==
+        graph.points[temporary].successor[1]);
+  CHECK(invocations == 2u);
+}
+
 static void temporary_getopts_setup_is_not_a_persistent_cursor_store(void) {
   static shell_dep_graph_t dep;
   const char source[] = "OPTIND=1 getopts q choice -q; getopts q choice -q";
@@ -22499,6 +22537,7 @@ int main(void) {
   occurrence_planes();
   fixed_builtin_points();
   getopts_usage_routes();
+  temporary_getopts_with_redirection_retains_both_setup_ports();
   temporary_getopts_setup_is_not_a_persistent_cursor_store();
   saved_capture_source_survives_later_register_replacement();
   single_persistent_aux_copy_has_fallible_setup_before_raw_return();
