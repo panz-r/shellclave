@@ -938,6 +938,8 @@ static inline uint8_t shell_builtin_read_target_dynamic(uint8_t shapes) {
 typedef struct {
   size_t position;
   bool option, valid, operand, array, readline, end, raw;
+  bool delimiter, delimiter_single_byte;
+  uint8_t delimiter_byte;
   bool attached_static, attached_dynamic, unresolved;
   unsigned operand_kind;
   /* Read projection omits scalar fragments; process paths contribute '/'.
@@ -997,6 +999,10 @@ static inline SHELL_NONNULL(2) bool shell_builtin_read_option_byte(
   if (scan->operand) {
     /* Operand bytes are never option letters. Static payload proves that an
      * attached operand cannot disappear even if its quoted expansions do. */
+    if (scan->delimiter) {
+      scan->delimiter_single_byte = !scan->attached_static;
+      scan->delimiter_byte = byte;
+    }
     scan->attached_static = true;
     shell_builtin_read_number_byte(byte, &scan->payload);
     return true;
@@ -1008,6 +1014,10 @@ static inline SHELL_NONNULL(2) bool shell_builtin_read_option_byte(
     scan->operand_kind = SHELL_READ_DATA;
     break;
   case 'd':
+    scan->delimiter = true;
+    scan->operand = true;
+    scan->operand_kind = SHELL_READ_DATA;
+    break;
   case 'i':
   case 'p':
     scan->operand = true;

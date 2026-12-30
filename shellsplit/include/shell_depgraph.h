@@ -3789,8 +3789,21 @@ typedef struct {
   bool newline;
 } shell_dep_text_first_line_t;
 
+typedef struct {
+  size_t bytes; /* Raw bytes before the first effective delimiter. */
+  bool terminated;
+} shell_dep_text_first_record_t;
+
+/* A certified raw read of its own newly opened literal inline input.
+ * The default LF or an explicitly admitted single ASCII delimiter frames
+ * the first record; bytes are before IFS processing and depend on delivery. */
+bool shell_dep_read_local_inline_record(const shell_dep_graph_t *graph,
+                                        uint32_t owner,
+                                        shell_dep_text_first_record_t *out)
+    SHELL_NONNULL(1, 3);
+
 /* A certified, single-target Bash read -r of its own newly opened literal
- * inline input on the default descriptor. Report its first framed line,
+ * inline input with LF framing. Report its first framed line,
  * before IFS processing, conditional on setup and delivery. A group or
  * inherited open may already have been read; its origin is not a cursor.
  * Never describes a pathname's contents or an actual read status. Use an

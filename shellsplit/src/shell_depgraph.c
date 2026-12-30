@@ -15013,20 +15013,33 @@ bool shell_dep_read_plain_target(const shell_dep_cmd_t *cmd, const char **name,
   return true;
 }
 
-static SHELL_NONNULL(1, 3) bool dep_read_line_prefix(const char *data,
-                                                     size_t length,
-                                                     void *context) {
-  shell_dep_text_first_line_t *line = context;
-  if (!line->newline) {
-    const char *lf = memchr(data, '\n', length);
-    line->bytes += lf ? (size_t)(lf - data) : length;
-    line->newline = lf != NULL;
+typedef struct {
+  shell_dep_text_first_record_t first;
+  uint8_t delimiter;
+} dep_read_record_t;
+
+static SHELL_NONNULL(1, 3) bool dep_read_record_prefix(const char *data,
+                                                       size_t length,
+                                                       void *context) {
+  dep_read_record_t *record = context;
+  if (!record->first.terminated) {
+    const char *end = memchr(data, record->delimiter, length);
+    record->first.bytes += end ? (size_t)(end - data) : length;
+    record->first.terminated = end != NULL;
   }
   return true;
 }
 
-static SHELL_NONNULL(1) const shell_dep_cmd_t *dep_read_plain_raw_command(
-    const shell_dep_graph_t *graph, uint32_t owner) {
+static SHELL_NONNULL(3) bool dep_read_delimiter_byte(unsigned char byte,
+                                                     size_t position,
+                                                     void *context) {
+  (void)position;
+  *(uint8_t *)context = byte;
+  return true;
+}
+
+static SHELL_NONNULL(1, 3) const shell_dep_cmd_t *dep_read_plain_raw_command(
+    const shell_dep_graph_t *graph, uint32_t owner, uint8_t *delimiter) {
   const shell_dep_node_t *node = &graph->nodes[owner];
   if (node->type != SHELL_NODE_CMD)
     return NULL;
@@ -15039,7 +15052,8 @@ static SHELL_NONNULL(1) const shell_dep_cmd_t *dep_read_plain_raw_command(
       cmd->effective_command_token + cmd->read_plain_target_argument;
   if (cmd->token_count != target + 1u)
     return NULL;
-  bool raw = false, fd_operand = false;
+  *delimiter = '\n';
+  bool raw = false, fd_operand = false, delimiter_operand = false;
   for (unsigned at = cmd->effective_command_token + 1u; at < target; ++at) {
     const char *word = cmd->tokens[at];
     uint32_t width = cmd->token_lens[at];
@@ -15048,6 +15062,15 @@ static SHELL_NONNULL(1) const shell_dep_cmd_t *dep_read_plain_raw_command(
         roles.unresolved || roles.attached_dynamic || roles.parameter ||
         roles.process_path)
       return NULL;
+    if (delimiter_operand) {
+      size_t decoded;
+      if (!shell_word_visit_static_argument(
+              word, width, dep_read_delimiter_byte, delimiter, &decoded) ||
+          decoded != 1u || !*delimiter || *delimiter > 127u)
+        return NULL;
+      delimiter_operand = false;
+      continue;
+    }
     if (fd_operand) {
       if (shell_builtin_read_number_value(&roles.number, false, true) ==
           SHELL_READ_VALUE_INVALID)
@@ -15063,7 +15086,15 @@ static SHELL_NONNULL(1) const shell_dep_cmd_t *dep_read_plain_raw_command(
     if (!roles.option || !roles.valid || roles.readline || roles.position < 2u)
       return NULL;
     raw |= roles.raw;
-    if (roles.operand) {
+    if (roles.delimiter) {
+      if (roles.attached_static) {
+        if (!roles.delimiter_single_byte || !roles.delimiter_byte ||
+            roles.delimiter_byte > 127u)
+          return NULL;
+        *delimiter = roles.delimiter_byte;
+      }
+      delimiter_operand = !roles.attached_static;
+    } else if (roles.operand) {
       if (roles.operand_kind != SHELL_READ_FD)
         return NULL;
       if (roles.attached_static) {
@@ -15077,23 +15108,41 @@ static SHELL_NONNULL(1) const shell_dep_cmd_t *dep_read_plain_raw_command(
   }
   /* The read plan still owns which literal open supplied this invocation;
    * a numeric option is not itself proof of a descriptor binding. */
-  return raw && !fd_operand ? cmd : NULL;
+  return raw && !fd_operand && !delimiter_operand ? cmd : NULL;
 }
 
-bool shell_dep_read_local_inline_line(const shell_dep_graph_t *graph,
-                                      uint32_t owner,
-                                      shell_dep_text_first_line_t *out) {
-  const shell_dep_cmd_t *cmd = dep_read_plain_raw_command(graph, owner);
+static SHELL_NONNULL(1, 3) bool dep_read_local_inline_record(
+    const shell_dep_graph_t *graph, uint32_t owner, dep_read_record_t *record) {
+  const shell_dep_cmd_t *cmd =
+      dep_read_plain_raw_command(graph, owner, &record->delimiter);
   if (!cmd || !cmd->read_input_origin_local)
     return false;
   uint32_t origin = cmd->read_input_origin_document - 1u;
   const shell_dep_doc_t *doc = &graph->nodes[origin].doc;
   if (doc->kind != SHELL_DOC_HEREDOC && doc->kind != SHELL_DOC_HERESTRING)
     return false;
-  shell_dep_text_first_line_t line = {0};
-  if (!shell_dep_doc_visit_literal_input(doc, dep_read_line_prefix, &line))
+  return shell_dep_doc_visit_literal_input(doc, dep_read_record_prefix, record);
+}
+
+bool shell_dep_read_local_inline_record(const shell_dep_graph_t *graph,
+                                        uint32_t owner,
+                                        shell_dep_text_first_record_t *out) {
+  dep_read_record_t record = {0};
+  if (!dep_read_local_inline_record(graph, owner, &record))
     return false;
-  *out = line;
+  *out = record.first;
+  return true;
+}
+
+bool shell_dep_read_local_inline_line(const shell_dep_graph_t *graph,
+                                      uint32_t owner,
+                                      shell_dep_text_first_line_t *out) {
+  dep_read_record_t record = {0};
+  if (!dep_read_local_inline_record(graph, owner, &record) ||
+      record.delimiter != '\n')
+    return false;
+  *out = (shell_dep_text_first_line_t){record.first.bytes,
+                                       record.first.terminated};
   return true;
 }
 
@@ -35100,8 +35149,10 @@ bool shell_dep_literal_stdout_extent(const shell_dep_graph_t *graph,
 bool shell_dep_read_local_process_line(const shell_dep_graph_t *graph,
                                        uint32_t owner,
                                        shell_dep_text_first_line_t *out) {
-  const shell_dep_cmd_t *cmd = dep_read_plain_raw_command(graph, owner);
-  if (!cmd || !cmd->read_input_local_process_source)
+  uint8_t delimiter;
+  const shell_dep_cmd_t *cmd =
+      dep_read_plain_raw_command(graph, owner, &delimiter);
+  if (!cmd || !cmd->read_input_local_process_source || delimiter != '\n')
     return false;
   uint32_t producer = cmd->read_input_local_process_source - 1u;
   if (shell_dep_printf_literal_first_line(graph, producer, out))
