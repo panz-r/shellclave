@@ -34845,36 +34845,63 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_printf_attached_scalar_target(
   return *format < cmd->token_count;
 }
 
-bool shell_dep_printf_assignment_scalar_reference(
-    const shell_dep_graph_t *graph, uint32_t owner, const char **name,
-    size_t *length) {
+static SHELL_NONNULL(1, 3, 4) size_t dep_printf_assignment_scalar_references(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_printf_scalar_ref_t out[SHELL_DEP_PRINTF_MAX_SCALARS],
+    bool *destination_first) {
+  *destination_first = false;
   const shell_dep_cmd_t *cmd =
       dep_stdout_builtin_request(graph, owner, "printf");
   if (!cmd)
-    return false;
+    return 0;
   uint32_t format;
   dep_token_t identifier;
   bool end;
-  if (!dep_printf_assignment_target(cmd, &format, &identifier, &end))
-    return dep_printf_attached_scalar_target(cmd, name, length, &format, &end);
-  const char *selected = NULL;
-  size_t selected_length = 0;
-  for (uint32_t j = format + 1u; j < cmd->token_count; ++j) {
-    const char *read;
+  size_t count = 0;
+  if (!dep_printf_assignment_target(cmd, &format, &identifier, &end)) {
+    if (!dep_printf_attached_scalar_target(cmd, &out[0].name, &out[0].length,
+                                           &format, &end))
+      return 0;
+    count = 1u;
+    *destination_first = true;
+  }
+  for (uint32_t j = format + 1u;
+       j < cmd->token_count && count < SHELL_DEP_PRINTF_MAX_SCALARS; ++j) {
+    const char *name;
     size_t width;
     if (!shell_word_quoted_named_parameter(cmd->tokens[j], cmd->token_lens[j],
-                                           &read, &width))
+                                           &name, &width))
       continue;
-    if (selected && (width != selected_length || memcmp(read, selected, width)))
-      return false;
-    selected = read;
-    selected_length = width;
+    size_t i = 0;
+    while (i < count &&
+           (out[i].length != width || memcmp(out[i].name, name, width)))
+      ++i;
+    if (i == count)
+      out[count++] = (shell_dep_printf_scalar_ref_t){name, width};
   }
-  if (!selected)
+  return count;
+}
+
+bool shell_dep_printf_assignment_scalar_reference(
+    const shell_dep_graph_t *graph, uint32_t owner, const char **name,
+    size_t *length) {
+  shell_dep_printf_scalar_ref_t refs[SHELL_DEP_PRINTF_MAX_SCALARS];
+  bool destination_first;
+  size_t count = dep_printf_assignment_scalar_references(graph, owner, refs,
+                                                         &destination_first);
+  if (!count || (count > 1u && !destination_first))
     return false;
-  *name = selected;
-  *length = selected_length;
+  *name = refs[0].name;
+  *length = refs[0].length;
   return true;
+}
+
+size_t shell_dep_printf_assignment_scalar_references(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_printf_scalar_ref_t out[SHELL_DEP_PRINTF_MAX_SCALARS]) {
+  bool destination_first;
+  return dep_printf_assignment_scalar_references(graph, owner, out,
+                                                 &destination_first);
 }
 
 bool shell_dep_printf_bound_assignment_values(

@@ -3670,6 +3670,18 @@ bool shell_dep_printf_bound_assignment_values(
 bool shell_dep_printf_assignment_scalar_reference(
     const shell_dep_graph_t *graph, uint32_t owner, const char **name,
     size_t *length) SHELL_NONNULL(1, 3, 4);
+typedef struct {
+  const char *name;
+  size_t length;
+} shell_dep_printf_scalar_ref_t;
+
+/* Fetch the first bounded distinct set of references, with a dynamic
+ * destination first. The renderer still validates every actual read, so
+ * omitted names cannot turn an unknown extent into a known one. */
+size_t shell_dep_printf_assignment_scalar_references(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_printf_scalar_ref_t out[SHELL_DEP_PRINTF_MAX_SCALARS])
+    SHELL_NONNULL(1, 3);
 
 /* Conditional stdout extent for a covered Bash printf with literal text,
  * %%, escapes, and repeated finite cycles of literal bare %s fields.

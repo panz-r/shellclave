@@ -14805,24 +14805,35 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
       shell_dep_printf_literal_assignment_t assignment;
       bool extent_known;
       status = PRINTF_ASSIGNMENT_SCANNED;
-      const entry_scalar_argument_t *scalar = NULL;
-      const char *name;
-      size_t name_length;
-      if (entry_scalar->flow && shell_dep_printf_assignment_scalar_reference(
-                                    graph, owner, &name, &name_length)) {
-        scalar = entry_scalar_argument(graph, entry_scalar, name, name_length,
-                                       &error);
+      shell_dep_printf_scalar_ref_t references[SHELL_DEP_PRINTF_MAX_SCALARS];
+      size_t references_count =
+          entry_scalar->flow ? shell_dep_printf_assignment_scalar_references(
+                                   graph, owner, references)
+                             : 0u;
+      shell_dep_printf_scalar_t selected[SHELL_DEP_PRINTF_MAX_SCALARS];
+      size_t count = 0;
+      _Static_assert(SHELL_DEP_PRINTF_MAX_SCALARS <=
+                         sizeof entry_scalar->slot /
+                             sizeof entry_scalar->slot[0],
+                     "all values for a request survive the memo lookups");
+      for (size_t j = 0; j < references_count; ++j) {
+        const shell_dep_printf_scalar_ref_t *ref = &references[j];
+        const entry_scalar_argument_t *scalar = entry_scalar_argument(
+            graph, entry_scalar, ref->name, ref->length, &error);
         if (error != SG_OK)
           return error;
+        if (scalar && shell_flow_owner_contains(&scalar->projection.live,
+                                                (uint8_t)owner)) {
+          selected[count++] = (shell_dep_printf_scalar_t){
+              .name = scalar->document->name,
+              .value = scalar->value,
+              .name_length = scalar->document->name_len,
+              .value_length = scalar->length};
+        }
       }
-      bool observed = false;
-      if (scalar &&
-          shell_flow_owner_contains(&scalar->projection.live, (uint8_t)owner)) {
-        const shell_dep_doc_t *doc = scalar->document;
-        observed = shell_dep_printf_bound_assignment_evidence(
-            graph, owner, doc->name, doc->name_len, scalar->value,
-            scalar->length, &assignment, &extent_known);
-      }
+      bool observed = count && shell_dep_printf_bound_assignment_values(
+                                   graph, owner, selected, count, &assignment,
+                                   &extent_known);
       if (!observed)
         observed = shell_dep_printf_assignment_evidence(
             graph, owner, &assignment, &extent_known);
