@@ -2586,6 +2586,17 @@ bool shell_flow_positional_frames_limited(
           for (unsigned token = cmd->effective_command_token + 2u;
                exact && token < cmd->token_count; ++token) {
             shell_word_positional_slice_t slice;
+            shell_word_positional_affix_t affix;
+            if (shell_word_positional_affixes(cmd->tokens[token],
+                                              cmd->token_lens[token], &affix)) {
+              if (!*remaining)
+                return false;
+              --*remaining;
+              exact = frame.count != UINT8_MAX;
+              if (exact)
+                count += frame.count ? frame.count : 1u;
+              continue;
+            }
             if (!shell_word_quoted_positional_slice(
                     cmd->tokens[token], cmd->token_lens[token], &slice) ||
                 slice.joined)
@@ -3825,6 +3836,10 @@ bool shell_flow_positional_field_with_frames_limited(
                 bool list = shell_expand_positional_word(
                                 cmd->tokens[token], cmd->token_lens[token]) ==
                             SHELL_POSITIONAL_WORD_VECTOR;
+                shell_word_positional_affix_t affix;
+                if (shell_word_positional_affixes(
+                        cmd->tokens[token], cmd->token_lens[token], &affix))
+                  return true; /* Selected affixed field bytes remain opaque. */
                 shell_word_positional_slice_t request;
                 bool sliced =
                     shell_word_quoted_positional_slice(

@@ -17058,6 +17058,11 @@ bool shell_dep_positional_set_shape(const shell_dep_cmd_t *cmd, unsigned *fixed,
     }
     unsigned index;
     shell_word_positional_slice_t slice;
+    shell_word_positional_affix_t affix;
+    if (shell_word_positional_affixes(word, width, &affix)) {
+      ++sliced;
+      continue;
+    }
     if (shell_word_quoted_positional_slice(word, width, &slice) &&
         !slice.joined) {
       ++sliced;
