@@ -2827,6 +2827,20 @@ static SHELL_NONNULL(1, 2) bool compound_shape_candidate(
                         symbol == 1u && candidate->text[prefix + 1u] == '*');
 }
 
+/* A completely covered bounded field has real bytes, even though its
+ * producer stored them as disjoint affixes. Assemble only when a contextual
+ * classifier actually needs contiguous input. Longer fields retain their
+ * conservative shape treatment. */
+static SHELL_NONNULL(1, 2) const
+    char *complete_shape_bytes(const st_argv_shape_field_t *field,
+                               char scratch[ST_MAX_TOKEN_LEN]) {
+  if (field->prefix_length)
+    memcpy(scratch, field->prefix, field->prefix_length);
+  if (field->suffix_length)
+    memcpy(scratch + field->prefix_length, field->suffix, field->suffix_length);
+  return scratch;
+}
+
 static SHELL_NONNULL(1, 2) bool policy_argv_shape_walk(
     const st_policy_t *policy, const st_argv_shape_field_t *fields,
     size_t count, bool universal) {
@@ -2894,7 +2908,8 @@ static SHELL_NONNULL(1, 2) bool policy_argv_shape_walk(
         const child_entry_t *candidate = &entries[at];
         bool eligible;
         if (at >= node->literal_count) {
-          if (!field->opaque) {
+          if (!field->opaque ||
+              (covered && field->length <= ST_MAX_TOKEN_LEN)) {
             /* The contextual classifier depends only on the previous actual
              * field. With unknown bytes, quantify over every possible
              * classifier context, rather than choosing an invented token. */
@@ -2918,7 +2933,10 @@ static SHELL_NONNULL(1, 2) bool policy_argv_shape_walk(
                           fields[depth - 1u].suffix_length)
                     : (uint8_t)(UINT8_C(1) << first);
             eligible = universal;
-            const char *text = field->data ? field->data : "";
+            char scratch[ST_MAX_TOKEN_LEN];
+            const char *text = covered ? complete_shape_bytes(field, scratch)
+                               : field->data ? field->data
+                                             : "";
             for (st_arg_context_t context = first; context < end; ++context) {
               if (!(contexts & (UINT8_C(1) << context)))
                 continue;

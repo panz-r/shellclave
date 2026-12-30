@@ -682,7 +682,9 @@ bool st_policy_may_match_argv_prefix_view(const st_policy_t *policy,
  * ANY edge. A known complete field can also match its compound pattern or a
  * typed wildcard under an exact predecessor context or all possible contexts.
  * Opaque fields can prove an unparameterized ANY compound with certified
- * nonoverlapping literal affixes, but not a typed wildcard capture. False
+ * nonoverlapping literal affixes. Completely covered bounded fields may
+ * be classified for a whole-field typed wildcard; partially covered
+ * opaque fields do not prove a typed wildcard capture. False
  * means no witness was found within the bounded traversal, not that no actual
  * argv could match. Known fields follow netargv preprocessing. */
 typedef struct {
