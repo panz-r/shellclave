@@ -56624,6 +56624,19 @@ static void test_declared_deadline_operand(void) {
   CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
   CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
                                           ~SHELL_FEAT_ARITH) == SG_OK);
+  shell_dep_limits_t computed_export = SHELL_DEP_LIMITS_DEFAULT;
+  computed_export.capture_launch_env = true;
+  check_with_limits(gate, "export TIMEOUT=$((2+2)) && deadline_fixture build",
+                    &computed_export, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export TIMEOUT=$((50+49)) && deadline_fixture build",
+                    &computed_export, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4892);
+  check_with_limits(gate,
+                    "export TIMEOUT=$((2+2)) TIMEOUT && deadline_fixture build",
+                    &computed_export, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "export TIMEOUT=pre\"$((2+2))\" MAX_WAIT=5 && deadline_fixture build",
+      &computed_export, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4892);
   check(gate, "TIMEOUT=$((2+2)) deadline_fixture build", SG_EFFECT_NO_MATCH, 0,
         0);
   check(gate, "TIMEOUT=$((50+49)) deadline_fixture build", SG_EFFECT_MATCH,

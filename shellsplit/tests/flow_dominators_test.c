@@ -18170,6 +18170,11 @@ static void env_scalar_store_replaces_exported_value(void) {
       {"export TRACK=old && OTHER=new && build", "old", NULL, false},
       {"TRACK=local; build", "local", NULL, true},
       {"TRACK=local; COPY=\"$TRACK\"; build", "local", NULL, true},
+      {"export TRACK=$((2+2)) && build", "4", NULL, false},
+      {"export TRACK=$((2+2)) TRACK=$((1+2)) && build", "3", NULL, false},
+      {"export TRACK=$((2+2)) TRACK && build", "4", NULL, false},
+      {"export -n TRACK=$((2+2)) && build", NULL, NULL, true},
+      {"declare -x TRACK=pre\"$((2+2))\" && build", "pre4", NULL, false},
   };
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
   limits.capture_launch_env = true;

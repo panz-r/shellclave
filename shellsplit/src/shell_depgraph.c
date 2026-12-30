@@ -16945,10 +16945,24 @@ static SHELL_NONNULL(1) uint16_t
       (!(name == 4u && !memcmp(word, "PATH", 4u)) &&
        !shell_builtin_plain_scalar_name(word, name)))
     return 0;
-  if (name != end && (!with_value || word[name] != '=' ||
-                      shell_source_word_has_dynamic_syntax_in_context(
-                          word, end, SHELL_SOURCE_WORD_ASSIGNMENT)))
-    return 0;
+  if (name != end) {
+    if (!with_value || word[name] != '=')
+      return 0;
+    if (shell_source_word_has_dynamic_syntax_in_context(
+            word, end, SHELL_SOURCE_WORD_ASSIGNMENT)) {
+      /* Export-attribute builtins give their assignment operands Bash
+       * assignment context. Admit only the same pure constant RHS
+       * already supported for ordinary and command-local assignments. */
+      shell_dep_doc_t value = {.kind = SHELL_DOC_ENVVAR,
+                               .value = word + name + 1u,
+                               .value_len = (uint32_t)(end - name - 1u)};
+      char bytes[SHELL_SCALAR_OPERAND_BYTES];
+      size_t written;
+      if (!shell_dep_doc_write_exact_scalar_value(&value, bytes, sizeof bytes,
+                                                  &written))
+        return 0;
+    }
+  }
   return (uint16_t)name;
 }
 

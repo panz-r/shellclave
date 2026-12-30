@@ -7180,9 +7180,11 @@ static SHELL_NONNULL(1, 4, 5) uint8_t
   size_t start = name_length + 1u;
   char bytes[SHELL_FLOW_ENV_LITERAL_BYTES];
   size_t length;
-  if (!shell_word_write_assignment_literal(cmd->tokens[i] + start,
-                                           cmd->token_lens[i] - start, bytes,
-                                           sizeof bytes, &length))
+  shell_dep_doc_t value = {.kind = SHELL_DOC_ENVVAR,
+                           .value = cmd->tokens[i] + start,
+                           .value_len = (uint32_t)(cmd->token_lens[i] - start)};
+  if (!shell_dep_doc_write_exact_scalar_value(&value, bytes, sizeof bytes,
+                                              &length))
     return SHELL_FLOW_ENV_PRESENT;
   return flow_env_intern_value(bytes, length, out, table);
 }
