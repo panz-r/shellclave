@@ -3937,6 +3937,15 @@ selected_replacement_position(unsigned index, const char **value,
   if (reached_positional_scalar_bytes(c->dep, c->frame, index, c->value, length,
                                       c->remaining, &c->limited))
     return SHELL_WORD_SCALAR_SET;
+  if (index == SHELL_WORD_POSITIONAL_JOINED_REQUEST && !c->limited) {
+    shell_flow_positional_frame_t span = {.owner = SHELL_FLOW_NO_OWNER,
+                                          .count = c->frame.count};
+    if (flow_selected_replacement_join(
+            c->dep, c->flow, c->schedule, c->frames, c->owner, span, c->value,
+            sizeof c->value, length, c->remaining, c->depth, c->lookup,
+            c->lookup_context, &c->limited))
+      return SHELL_WORD_SCALAR_SET;
+  }
   if (index && index != SHELL_WORD_POSITIONAL_JOINED_REQUEST && !c->limited &&
       (c->frame.count == UINT8_MAX || index <= c->frame.count)) {
     bool known;
