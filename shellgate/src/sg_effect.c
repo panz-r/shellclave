@@ -10350,16 +10350,11 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   if (!append_effect_argv(node, index->arguments, 0, argv, &cursor)) {
     /* Only the already materialized prefix is usable: a dynamic later
-     * operand cannot turn a different first field into a selected command. */
-    if (cursor.fields) {
-      shell_netstring_iter_t iter;
-      shell_netstring_view_t field;
-      shell_netstring_iter_init(&iter, argv, cursor.used);
-      if (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK &&
-          !st_policy_may_match_command_head(policy, (const char *)field.payload,
-                                            field.payload_length))
-        return FACT_NO;
-    }
+     * operand cannot repair an already impossible literal trie prefix. */
+    if (cursor.fields &&
+        !st_policy_may_match_argv_prefix_view(
+            policy, (st_netargv_view_t){(const char *)argv, cursor.used}))
+      return FACT_NO;
     return FACT_UNKNOWN;
   }
   /* Plain membership alone does not allocate optional framing storage.

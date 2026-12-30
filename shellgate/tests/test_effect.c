@@ -13089,6 +13089,7 @@ static void test_wait_result_consumer_requires_the_right_producer(void) {
   };
   CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
   check(gate, "[ \"$unknown\" = A ]", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "inspect C \"$unknown\"", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "inspect \"$unknown\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         rules[0].id);
   check(gate,
