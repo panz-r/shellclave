@@ -20683,6 +20683,37 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
                            prove_nonliteral, field);
 }
 
+/* The selected helper role must lie in its own admitted data window,
+ * including an authored terminal and fixed trailing role fields. */
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    shape_helper_marked_property(const sg_effect_clause_t *clause,
+                                 const effect_measured_shape_t *shape,
+                                 const shell_dep_node_t *node,
+                                 command_subject_index_t *subjects,
+                                 bool proved_helper_only) {
+  size_t head, start;
+  fact_truth_t admitted = shape_helper_admission(
+      clause, shape, clause->operand_model->helper_window_marker, false, &head);
+  if (admitted != FACT_YES)
+    return proved_helper_only ? FACT_UNKNOWN : admitted;
+  fact_truth_t located =
+      shape_locate_helper_field(clause->operand_model, shape, head,
+                                clause->helper_value_argument, &start);
+  if (located != FACT_YES)
+    return proved_helper_only ? FACT_UNKNOWN : located;
+  size_t target = logical_operand_slot(shape->used - head,
+                                       clause->helper_marked_field_argument,
+                                       clause->marked_field_from_end);
+  if (!target)
+    return FACT_UNKNOWN;
+  target += head;
+  size_t count;
+  if (!shape_declared_window_count(clause, shape, start, &count, node,
+                                   subjects->arguments))
+    return FACT_UNKNOWN;
+  return target >= start && target - start < count ? FACT_YES : FACT_NO;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     opaque_helper_scope(const shell_dep_node_t *node,
                         const sg_effect_clause_t *clause,
@@ -20844,7 +20875,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
        helper_file_tail_kind(clause->kind) ||
        scoped_path_tail_kind(clause->kind) ||
        helper_wrapper_file_operand_kind(clause->kind) ||
-       helper_origin_kind(clause->kind))) {
+       helper_origin_kind(clause->kind) ||
+       clause->kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL)) {
     effect_measured_shape_t candidate;
     if (!build_measured_effect_shape(node, subjects, error, &candidate))
       return FACT_UNKNOWN;
@@ -20880,6 +20912,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
         : helper_origin_kind(clause->kind)
             ? shape_helper_origin_property(clause, &candidate, node, subjects,
                                            error, proved_helper_only)
+        : clause->kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL
+            ? shape_helper_marked_property(clause, &candidate, node, subjects,
+                                           proved_helper_only)
             : shape_data_tail_proof(clause, &candidate, node,
                                     subjects->arguments);
     if (*error != SG_OK || (!positive_scope && proof == FACT_YES))
