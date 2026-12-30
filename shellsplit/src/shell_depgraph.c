@@ -16267,21 +16267,22 @@ bool shell_dep_literal_setup_preserves_scalars(const shell_dep_cmd_t *cmd) {
   if (cmd->status_redirect_only)
     return true;
   if (!cmd->status_file_redirections || cmd->status_persistent_parent_setup ||
-      cmd->status_pipeline || cmd->effective_command_token ||
-      !cmd->effective_command_known)
+      cmd->status_pipeline || !cmd->effective_command_known)
     return false;
   if (!dep_direct_external(cmd)) {
     if (!cmd->status_builtin_return ||
-        cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)
+        !dep_builtin_return_wrapper(cmd->effective_command_wrapper) ||
+        cmd->effective_command_token >= cmd->token_count)
       return false;
     shell_dep_getopts_form_t getopts = shell_dep_getopts_form(cmd);
     if (getopts == SHELL_DEP_GETOPTS_EXPLICIT ||
         getopts == SHELL_DEP_GETOPTS_POSITIONAL ||
         getopts == SHELL_DEP_GETOPTS_REJECTED_BEFORE_SCAN)
       return dep_pipeline_literal_arguments(cmd);
-    if (cmd->token_count != 1u)
+    unsigned target = cmd->effective_command_token;
+    if (cmd->token_count != target + 1u)
       return false;
-    const dep_token_t head = {cmd->tokens[0], cmd->token_lens[0]};
+    const dep_token_t head = {cmd->tokens[target], cmd->token_lens[target]};
     return dep_token_static_equals(&head, ":") ||
            dep_token_static_equals(&head, "true") ||
            dep_token_static_equals(&head, "false");

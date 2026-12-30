@@ -14473,6 +14473,16 @@ static void test_explicit_option_batches_require_successful_cursor_reset(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "OPTIND=+001 command -- getopts q choice -q; getopts q choice -q",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "OPTIND=1 && command -- getopts q choice -q <receipt",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "OPTIND=1 && builtin getopts q choice -q <receipt",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "builtin getopts q choice -q <receipt", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "OPTIND=1 && { builtin getopts -Z q bad -q <receipt || getopts q "
+        "choice -q; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
   st_policy_free(wrapped);
   sg_gate_free(gate);
   st_policy_free(batch);
