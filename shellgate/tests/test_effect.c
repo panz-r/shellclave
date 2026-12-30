@@ -57247,6 +57247,19 @@ static void test_declared_helper_directory_scope(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "sandbox_fixture --directory jobs/a -- inspect_fixture run",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  add_command_pattern(wrapper, "sandbox_fixture --directory * -- * run *");
+  add_command_pattern(helper, "inspect_fixture run *");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t shape_limits = SHELL_DEP_LIMITS_DEFAULT;
+  shape_limits.capture_launch_env = true;
+  check_with_limits(gate,
+                    "read -r v && sandbox_fixture --directory /project/jobs/a "
+                    "-- inspect_fixture run \"$v\"",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "read -r v && sandbox_fixture --directory "
+                    "/project/jobs/a/b -- inspect_fixture run \"$v\"",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.first.helper_directory_relative_to_wrapper = true;
   rule.first.launch_root_union = true;
   rule.first.scope_path_at_command_cwd = true;

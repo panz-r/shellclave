@@ -19741,6 +19741,25 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
 /* Read the directory only before the independently admitted helper head.
  * The environment and fixed-tree consumers share this projection. An
  * optional record view borrows the same framed argv on success. */
+static SHELL_NONNULL(1, 2) sg_effect_operand_bytes_t
+    helper_directory_value(const sg_effect_clause_t *clause, const char *value,
+                           size_t width, bool joined) {
+  if (width > SG_EFFECT_MAX_PATH)
+    return (sg_effect_operand_bytes_t){0};
+  sg_effect_operand_bytes_t path = helper_path_operand(
+      (sg_effect_operand_bytes_t){value, width},
+      joined ? (sg_effect_operand_bytes_t){value,
+                                           clause->helper_directory_split_option
+                                                   .length +
+                                               1u}
+             : clause->helper_directory_prefix);
+  if (!path.data || (!valid_path_components(path.data, path.length, true) &&
+                     !(clause->helper_directory_relative_to_wrapper &&
+                       valid_relative_setup_path(path.data, path.length))))
+    return (sg_effect_operand_bytes_t){0};
+  return path;
+}
+
 static SHELL_NONNULL(1, 2, 3, 6) sg_effect_operand_bytes_t
     helper_declared_directory_operand(const sg_effect_clause_t *clause,
                                       const unsigned char *argv,
@@ -19790,19 +19809,11 @@ static SHELL_NONNULL(1, 2, 3, 6) sg_effect_operand_bytes_t
   if (position + 1u == head_index && delimiter.length &&
       same_operand_word(field.payload, field.payload_length, delimiter))
     return (sg_effect_operand_bytes_t){0};
-  if (field.payload_length > SG_EFFECT_MAX_PATH)
-    return (sg_effect_operand_bytes_t){0};
-  sg_effect_operand_bytes_t path = helper_path_operand(
-      (sg_effect_operand_bytes_t){(const char *)field.payload,
-                                  field.payload_length},
-      selection->joined
-          ? (sg_effect_operand_bytes_t){(const char *)field.payload,
-                                        split.length + 1u}
-          : clause->helper_directory_prefix);
-  if (!path.data || (!valid_path_components(path.data, path.length, true) &&
-                     !(clause->helper_directory_relative_to_wrapper &&
-                       valid_relative_setup_path(path.data, path.length))))
-    return (sg_effect_operand_bytes_t){0};
+  sg_effect_operand_bytes_t path =
+      helper_directory_value(clause, (const char *)field.payload,
+                             field.payload_length, selection->joined);
+  if (!path.data)
+    return path;
   if (projection)
     *projection = field;
   selection->position = position;
@@ -20345,23 +20356,66 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   return helper_wrapper_launch_property(clause, node, subjects);
 }
 
+/* A fixed declared directory slot is independent of unrelated opaque
+ * fields in the wrapper or helper. Actual explicit path bytes and their
+ * source-literal contract are still required. */
+static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
+    shape_helper_directory(const sg_effect_clause_t *clause,
+                           const effect_measured_shape_t *shape, size_t head,
+                           const shell_dep_node_t *node,
+                           command_subject_index_t *subjects,
+                           sg_effect_operand_bytes_t *out) {
+  *out = (sg_effect_operand_bytes_t){0};
+  size_t position = clause->helper_directory_argument;
+  if (!position)
+    return FACT_YES;
+  if (position == SG_EFFECT_HELPER_DIRECTORY_OPTION_FIELD || position >= head ||
+      clause->helper_directory_split_option.length ||
+      clause->helper_directory_prefix_requires_independent_option)
+    return FACT_UNKNOWN;
+  const st_argv_shape_field_t *field = &shape->fields[position];
+  if (field->opaque ||
+      (position + 1u == head &&
+       same_operand_word(field->data, field->length,
+                         clause->operand_model->helper_window_marker)))
+    return FACT_UNKNOWN;
+  sg_effect_operand_bytes_t directory =
+      helper_directory_value(clause, field->data, field->length, false);
+  if (!directory.data)
+    return FACT_UNKNOWN;
+  fact_truth_t source = helper_directory_source(
+      clause, node, subjects->arguments,
+      (helper_directory_field_t){.position = position}, NULL);
+  if (source == FACT_YES)
+    *out = directory;
+  return source;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     shape_helper_executable_property(const sg_effect_clause_t *clause,
                                      const effect_measured_shape_t *shape,
                                      const shell_dep_node_t *node,
                                      command_subject_index_t *subjects,
                                      bool proved_helper_only) {
-  if (clause->helper_directory_argument)
-    return FACT_UNKNOWN;
   size_t head;
   fact_truth_t admitted = shape_helper_admission(
       clause, shape, clause->operand_model->helper_window_marker, false, &head);
   if (admitted != FACT_YES)
     return proved_helper_only ? FACT_UNKNOWN : admitted;
+  sg_effect_operand_bytes_t directory;
+  fact_truth_t origin =
+      shape_helper_directory(clause, shape, head, node, subjects, &directory);
+  if (origin != FACT_YES)
+    return origin;
+  if (clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE) {
+    if (!directory.data)
+      return FACT_UNKNOWN;
+    return helper_directory_covered(subjects->graph, &node->cmd, clause,
+                                    directory);
+  }
   const st_argv_shape_field_t *field = &shape->fields[head];
   return helper_executable_property(clause, node, subjects, field->data,
-                                    field->length, head,
-                                    (sg_effect_operand_bytes_t){0});
+                                    field->length, head, directory);
 }
 
 static SHELL_NONNULL(1, 2, 4, 5) bool shape_declared_window_count(
@@ -20516,7 +20570,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
        clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX ||
        helper_typed_value_kind(clause->kind) ||
        helper_wrapper_launch_property_kind(clause->kind) ||
-       helper_executable_kind(clause->kind))) {
+       helper_executable_kind(clause->kind) ||
+       clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE)) {
     effect_measured_shape_t candidate;
     if (!build_measured_effect_shape(node, subjects, error, &candidate))
       return FACT_UNKNOWN;
@@ -20535,7 +20590,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
         : helper_wrapper_launch_property_kind(clause->kind)
             ? shape_helper_wrapper_property(clause, &candidate, node, subjects,
                                             proved_helper_only)
-        : helper_executable_kind(clause->kind)
+        : (helper_executable_kind(clause->kind) ||
+           clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE)
             ? shape_helper_executable_property(clause, &candidate, node,
                                                subjects, proved_helper_only)
             : shape_data_tail_proof(clause, &candidate, node,
