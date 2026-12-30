@@ -5247,7 +5247,9 @@ static void single_capture_is_an_opt_in_parent_recipe(void) {
     CHECK(point->successor_count == 2u);
     CHECK(graph.points[point->successor[0]].kind == SHELL_FLOW_CAPTURE_SUCCESS);
     CHECK(point->capture_document + 1u == captures.document[point->owner]);
-    uint8_t child = captures.producer[point->owner] - 1u;
+    CHECK(graph.capture_producer[point->owner] ==
+          captures.producer[point->owner]);
+    uint8_t child = graph.capture_producer[point->owner] - 1u;
     for (uint16_t other = 0; other < graph.point_count; ++other)
       CHECK(graph.points[other].owner != child);
   }
@@ -5301,6 +5303,49 @@ static void saved_capture_liveness_requires_a_successful_unchanged_store(void) {
       CHECK((origins[at] != SHELL_FLOW_NO_POINT) == forms[j].live);
     }
     CHECK(matched == 1u);
+  }
+}
+
+static void captured_literal_values_trim_only_the_final_newlines(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source, *expected;
+  } cases[] = {
+      {"value=$(printf 'a\\nb\\n\\n') && consume \"$value\"", "a\nb"},
+      {"value=$(echo é) && consume \"$value\"", "é"},
+      {"value=$(printf '\\n\\n') && consume \"$value\"", ""},
+      {"value=$(printf red); consume \"$value\"", NULL},
+      {"value=$(probe) && consume \"$value\"", NULL},
+      {"value=$(printf red) || consume \"$value\"", NULL},
+      {"value=$(printf 'a\\x00b') && consume \"$value\"", NULL},
+  };
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    CHECK(shellsplit_test_dep_graph_parse(cases[j].source,
+                                          strlen(cases[j].source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    shell_dep_capture_assignment_index_t captures;
+    shell_dep_capture_assignment_index_build(&dep, &captures);
+    shell_flow_graph_t flow;
+    CHECK(shell_flow_capture_graph_build(&dep, &captures, &flow));
+    shell_flow_point_set_t reached;
+    shell_flow_schedule_t schedule;
+    shell_flow_command_index_t commands;
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_schedule_build(&flow, &reached, &schedule);
+    shell_flow_command_index_build(&flow, &reached, &commands);
+    CHECK(commands.invocation_count == 1u);
+    uint8_t owner = flow.points[commands.invocation[0]].owner;
+    uint8_t sources[SHELL_DEP_MAX_NODES];
+    shell_flow_literal_scalar_origin_index(&dep, &flow, &commands, &schedule,
+                                           "value", 5u, sources);
+    char bytes[256];
+    size_t length;
+    CHECK(shell_flow_literal_scalar_source_bytes(&dep, sources[owner], bytes,
+                                                 sizeof bytes, &length) ==
+          (cases[j].expected != NULL));
+    if (cases[j].expected)
+      CHECK(length == strlen(cases[j].expected) &&
+            !memcmp(bytes, cases[j].expected, length));
   }
 }
 
@@ -22980,6 +23025,7 @@ int main(void) {
   fixed_errexit_distinguishes_entered_failure_from_bypass();
   scalar_length_request_borrows_name_and_preserves_operator();
   scalar_length_retains_distinct_byte_and_character_outcomes();
+  captured_literal_values_trim_only_the_final_newlines();
   guaranteed_capture_success_only_narrows_the_direct_entry();
   capture_flow_retains_scalar_copy_success_not_its_failure();
   saved_capture_cover_keeps_two_exclusive_successes();

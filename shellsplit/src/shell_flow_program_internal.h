@@ -104,6 +104,7 @@ typedef struct {
   };
   union {
     uint8_t case_optional_prefix;
+    uint8_t capture_producer; /* Substitution producer owner plus one. */
     uint8_t
         entry_value_document; /* Literal origin of a prefix store, plus one. */
   };

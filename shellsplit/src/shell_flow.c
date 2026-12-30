@@ -798,6 +798,7 @@ static SHELL_NONNULL(1,
   memset(out->tested_context, 0, sizeof out->tested_context);
   memset(out->entry_scalar_alias_value, 0,
          sizeof out->entry_scalar_alias_value);
+  memset(out->capture_producer, 0, sizeof out->capture_producer);
   control_builder_t build = {
       .out = out, .shape = shape, .fixed_errexit = fixed_errexit};
   uint16_t used = 3;
@@ -859,6 +860,7 @@ static SHELL_NONNULL(1,
         continue;
       }
       if (recipe.kind == CONTROL_CAPTURE_ASSIGNMENT) {
+        out->capture_producer[i] = recipe.capture_producer;
         uint8_t document = (uint8_t)(recipe.job_capture_document - 1u);
         out->points[used++] =
             (shell_flow_point_t){.owner = (uint8_t)i,

@@ -42030,7 +42030,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     if (point->kind != SHELL_FLOW_CAPTURE_SUCCESS ||
         !shell_flow_point_contains(&memo->reached, at))
       continue;
-    uint8_t producer = memo->captures.producer[point->owner];
+    uint8_t producer = flow->capture_producer[point->owner];
     if (!producer || producer == UINT8_MAX)
       continue;
     fact_truth_t getter =
@@ -42056,7 +42056,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
           continue;
         /* Even a capture that never succeeds may have started its
          * producer. Do not treat a failed getter as a passive child. */
-        uint8_t producer = memo->captures.producer[owner];
+        uint8_t producer = flow->capture_producer[owner];
         if (!producer || producer == UINT8_MAX)
           goto unproved;
         owner = producer - 1u;

@@ -4505,6 +4505,18 @@ static int flow_literal_value_compare(const void *left, const void *right) {
   return memcmp(a->bytes, b->bytes, a->length);
 }
 
+static SHELL_NONNULL(1, 3, 5) bool flow_literal_captured_bytes(
+    const shell_dep_graph_t *dep, uint8_t source, char *bytes, size_t capacity,
+    size_t *length) {
+  size_t used;
+  if (!shell_dep_literal_stdout_bytes(dep, source, bytes, capacity, &used))
+    return false;
+  while (used && bytes[used - 1u] == '\n')
+    --used;
+  *length = used;
+  return true;
+}
+
 bool shell_flow_literal_scalar_source_bytes(const shell_dep_graph_t *dep,
                                             uint8_t source, char *bytes,
                                             size_t capacity, size_t *length) {
@@ -4516,8 +4528,9 @@ bool shell_flow_literal_scalar_source_bytes(const shell_dep_graph_t *dep,
                                               length);
   shell_dep_printf_assignment_request_t request;
   return node->type == SHELL_NODE_CMD &&
-         shell_dep_printf_literal_assignment_bytes(dep, source, &request, bytes,
-                                                   capacity, length);
+         (shell_dep_printf_literal_assignment_bytes(dep, source, &request,
+                                                    bytes, capacity, length) ||
+          flow_literal_captured_bytes(dep, source, bytes, capacity, length));
 }
 
 /* Canonical decoded literal documents, not store occurrence identities.
@@ -4536,7 +4549,7 @@ void shell_flow_literal_scalar_catalog_build(
         edge->flags == SHELL_DEP_EDGE_FLAG_ENV_PREFIX)
       shell_flow_owner_insert(&prefixed, edge->to);
   }
-  shell_flow_owner_set_t selected = {0};
+  shell_flow_owner_set_t selected = {0}, captured = {0};
   memset(representatives, SHELL_FLOW_NO_OWNER, SHELL_DEP_MAX_NODES);
   unsigned count = 0;
   for (uint16_t at = 0; at < flow->point_count; ++at) {
@@ -4549,6 +4562,11 @@ void shell_flow_literal_scalar_catalog_build(
                !dep->nodes[point->owner].cmd.status_job_handle_copy &&
                !dep->nodes[point->owner].cmd.status_last_job_capture) {
       doc = point->job_capture_document;
+    }
+    if (point->kind == SHELL_FLOW_CAPTURE_SUCCESS &&
+        flow->capture_producer[point->owner]) {
+      doc = flow->capture_producer[point->owner] - 1u;
+      shell_flow_owner_insert(&captured, doc);
     }
     if (point->kind == SHELL_FLOW_RETURN_SUCCESS &&
         dep->nodes[point->owner].type == SHELL_NODE_CMD) {
@@ -4574,15 +4592,22 @@ void shell_flow_literal_scalar_catalog_build(
          doc != SHELL_FLOW_NO_OWNER;
          doc = shell_flow_owner_next(&selected, (uint8_t)(doc + 1u))) {
       size_t length;
-      bool exact = dep->nodes[doc].type == SHELL_NODE_DOC
-                       ? shell_dep_doc_write_literal_prefix(
-                             &dep->nodes[doc].doc, keys[used].bytes,
-                             sizeof keys[used].bytes, &length)
-                       : shell_dep_printf_literal_assignment_bytes(
-                             dep, doc, &writes[doc], keys[used].bytes,
-                             sizeof keys[used].bytes, &length);
+      bool exact;
+      if (dep->nodes[doc].type == SHELL_NODE_DOC) {
+        exact = shell_dep_doc_write_literal_prefix(
+            &dep->nodes[doc].doc, keys[used].bytes, sizeof keys[used].bytes,
+            &length);
+      } else if (shell_flow_owner_contains(&captured, doc)) {
+        exact = flow_literal_captured_bytes(dep, doc, keys[used].bytes,
+                                            sizeof keys[used].bytes, &length);
+      } else {
+        exact = shell_dep_printf_literal_assignment_bytes(
+            dep, doc, &writes[doc], keys[used].bytes, sizeof keys[used].bytes,
+            &length);
+      }
       if (!exact) {
-        if (dep->nodes[doc].type == SHELL_NODE_CMD)
+        if (dep->nodes[doc].type == SHELL_NODE_CMD &&
+            !shell_flow_owner_contains(&captured, doc))
           shell_dep_printf_scalar_copy_request(dep, doc, &writes[doc],
                                                &catalog->copies[doc]);
         continue;
@@ -4729,15 +4754,22 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
   }
   bool literal_store =
       state->literal_values && point->kind == SHELL_FLOW_ENTRY_SCALAR_STORE;
-  if (state->saved &&
-      (point->kind == SHELL_FLOW_JOB_CAPTURE || literal_store)) {
-    uint8_t target = literal_store ? point->entry_scalar_document
-                                   : point->job_capture_document;
+  bool captured_store = state->literal_values &&
+                        point->kind == SHELL_FLOW_CAPTURE_SUCCESS &&
+                        graph->capture_producer[point->owner];
+  if (state->saved && (point->kind == SHELL_FLOW_JOB_CAPTURE || literal_store ||
+                       captured_store)) {
+    uint8_t target = literal_store    ? point->entry_scalar_document
+                     : captured_store ? point->capture_document
+                                      : point->job_capture_document;
     const shell_dep_doc_t *doc = &dep->nodes[target].doc;
     uint8_t transferred = SHELL_FLOW_NO_OWNER;
     const char *source;
     size_t length;
-    if (literal_store) {
+    if (captured_store) {
+      transferred =
+          state->literal_values[graph->capture_producer[point->owner] - 1u];
+    } else if (literal_store) {
       uint8_t alias = graph->entry_scalar_alias_value[point->owner];
       transferred = state->literal_values[alias ? alias - 1u : target];
     } else if (shell_dep_job_capture_document(doc)) {

@@ -723,7 +723,8 @@ bool shell_flow_program_from_depgraph(
       model->stages[i] = (control_stage_t){
           .kind = CONTROL_CAPTURE_ASSIGNMENT,
           .flags = CONTROL_RETURNS_SUCCESS | CONTROL_RETURNS_FAILURE,
-          .job_capture_document = captures->document[i]};
+          .job_capture_document = captures->document[i],
+          .capture_producer = captures->producer[i]};
       ++model->stage_count;
       continue;
     }

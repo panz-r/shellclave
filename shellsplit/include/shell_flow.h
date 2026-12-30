@@ -127,6 +127,10 @@ typedef struct {
   /* Known prefix copies borrow a literal origin, biased by one. Zero
    * leaves the store's own document as the value source. */
   uint8_t entry_scalar_alias_value[SHELL_DEP_MAX_NODES];
+  /* The exact child producer of a modeled substitution assignment,
+   * biased by one. Read this on its parent attempt/success phases; it
+   * does not make the child a parent invocation. */
+  uint8_t capture_producer[SHELL_DEP_MAX_NODES];
   /* Two bits per reader owner, only for a certified local process producer. */
   uint8_t read_process_framing[(SHELL_DEP_MAX_NODES + 3u) / 4u];
 } shell_flow_graph_t;
