@@ -20598,8 +20598,7 @@ TEST(literal_read_unsplit_does_not_require_a_supported_ifs_alphabet) {
     ASSERT(parse(scripts[j], &graph) == SHELL_DEP_OK);
     int owner = find_nth_cmd(&graph, 0);
     ASSERT(owner >= 0);
-    ASSERT(shell_dep_read_local_literal_fields(&graph, owner, &frame) ==
-           (j < 2u));
+    ASSERT(shell_dep_read_local_literal_fields(&graph, owner, &frame));
     if (j < 2u) {
       ASSERT(frame.count == 1u && frame.complete);
       ASSERT(frame.fields[0].length == (j ? 5u : 2u));
@@ -20662,6 +20661,27 @@ TEST(literal_read_utf8_ifs_splits_complete_characters_not_prefix_bytes) {
                  strlen("onéoff")));
   ASSERT(frame.fields[1].length == 4u &&
          !memcmp(frame.bytes + frame.fields[1].offset, "rest", 4u));
+  pass_count++;
+}
+
+TEST(literal_read_unknown_locale_requires_consensus_for_every_target) {
+  const char *scripts[] = {
+      "IFS='é' read -r a b <<< 'on off'",
+      "IFS='é' read -r a b c <<< 'onéoff'",
+      "IFS='é' read a b <<< 'on\\éoff'",
+      "IFS='é' read -r a b <<< 'oné'",
+  };
+  shell_dep_graph_t graph;
+  shell_dep_read_literal_fields_t frame;
+  for (unsigned j = 0; j < sizeof scripts / sizeof *scripts; ++j) {
+    ASSERT(parse(scripts[j], &graph) == SHELL_DEP_OK);
+    int owner = find_nth_cmd(&graph, 0);
+    ASSERT(owner >= 0);
+    ASSERT(shell_dep_read_local_literal_fields(&graph, owner, &frame) ==
+           (j == 0u || j == 3u));
+    if (j == 0u || j == 3u)
+      ASSERT(frame.count == 2u && frame.fields[1].length == 0u);
+  }
   pass_count++;
 }
 
@@ -43482,6 +43502,7 @@ int main(int argc, char **argv) {
   RUN(literal_read_unsplit_does_not_require_a_supported_ifs_alphabet);
   RUN(literal_read_c_locale_splits_high_ifs_bytes_individually);
   RUN(literal_read_utf8_ifs_splits_complete_characters_not_prefix_bytes);
+  RUN(literal_read_unknown_locale_requires_consensus_for_every_target);
   RUN(literal_read_frame_retains_ordered_target_slices);
   RUN(literal_read_capacity_applies_after_ifs_trimming);
   RUN(read_target_proof_excludes_split_or_restored_destinations);

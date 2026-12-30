@@ -15707,27 +15707,41 @@ static SHELL_NONNULL(1, 3, 4) bool dep_read_literal_fields(
                               .quoted = quoted};
   if (!frame(graph, owner, &record))
     return false;
-  bool local_ifs = false;
-  dep_read_ifs_t ifs = {0};
-  /* Neither implicit REPLY nor exact -N is split. Their actual assigned
-   * frame is independent of the temporary IFS character alphabet. */
-  if (!targets.implicit && !record.ignore_delimiter) {
+  const shell_dep_doc_t *ifs_doc = NULL;
+  dep_read_ifs_t ifs = {0}, alternate = {0};
+  bool unsplit = targets.implicit || record.ignore_delimiter;
+  bool compare = false;
+  if (!unsplit) {
     for (uint32_t j = 0; j < graph->edge_count; ++j) {
       const shell_dep_edge_t *edge = &graph->edges[j];
       if (edge->to != owner ||
           !dep_read_ifs_edge(&graph->nodes[edge->from], node, edge))
         continue;
-      if (local_ifs || !dep_read_ifs_literal(&graph->nodes[edge->from].doc,
-                                             &ifs, record.character_mode))
+      if (ifs_doc)
         return false;
-      local_ifs = true;
+      ifs_doc = &graph->nodes[edge->from].doc;
     }
+    if (!ifs_doc)
+      return false;
+    if (!dep_read_ifs_literal(ifs_doc, &ifs, record.character_mode)) {
+      if (record.character_mode != SHELL_DEP_ENTRY_CHARACTERS_EITHER ||
+          !dep_read_ifs_literal(ifs_doc, &ifs,
+                                SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) ||
+          !dep_read_ifs_literal(ifs_doc, &alternate,
+                                SHELL_DEP_ENTRY_CHARACTERS_UTF8) ||
+          !shell_scalar_valid_literal_utf8(result.bytes, record.first.bytes))
+        return false;
+      /* Nonraw escaping of a high character retains different quote
+       * boundaries in the byte and UTF-8 models. Do not equate them. */
+      for (size_t j = 0; j < record.first.bytes; ++j)
+        if ((unsigned char)result.bytes[j] >= 128u &&
+            (quoted[j / 8u] & (1u << (j % 8u))))
+          return false;
+      compare = true;
+    }
+    unsplit = !ifs.high_count &&
+              !(ifs.bits[0] | ifs.bits[1] | ifs.bits[2] | ifs.bits[3]);
   }
-  bool empty = local_ifs && !ifs.high_count &&
-               !(ifs.bits[0] | ifs.bits[1] | ifs.bits[2] | ifs.bits[3]);
-  bool unsplit = empty || targets.implicit || record.ignore_delimiter;
-  if (!unsplit && !local_ifs)
-    return false;
   if (!unsplit && ifs.high_count &&
       !shell_scalar_valid_literal_utf8(result.bytes, record.first.bytes))
     return false;
@@ -15735,6 +15749,18 @@ static SHELL_NONNULL(1, 3, 4) bool dep_read_literal_fields(
   result.complete = record.first.terminated;
   dep_read_split_fields(&ifs, quoted, &targets, &result, record.first.bytes,
                         unsplit);
+  if (compare) {
+    shell_dep_read_literal_fields_t other = result;
+    dep_read_split_fields(&alternate, quoted, &targets, &other,
+                          record.first.bytes, false);
+    for (unsigned j = 0; j < result.count; ++j) {
+      const shell_dep_read_literal_field_t *a = &result.fields[j],
+                                           *b = &other.fields[j];
+      if (a->length != b->length ||
+          memcmp(result.bytes + a->offset, other.bytes + b->offset, a->length))
+        return false;
+    }
+  }
   if (!result.count)
     return false;
   *out = result;
