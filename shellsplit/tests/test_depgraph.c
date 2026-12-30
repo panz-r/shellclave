@@ -20410,8 +20410,11 @@ TEST(counted_scalar_equality_supplies_literal_on_one_raw_lane) {
       {"test -n \"$value\"", NULL, false},
       {"test \"$value\" = \"$other\"", NULL, false},
       {"test \"$value\" -eq 1", NULL, false},
-      {"[[ \"$value\" == red ]]", NULL, false},
+      {"[[ \"$value\" == red ]]", "red", true},
       {"test \"$value\" = red >out", NULL, false},
+      {"[[ ! \"$value\" != 'a b' ]]", "a b", true},
+      {"[[ \"$value\" == a* ]]", NULL, false},
+      {"[[ \"$value\" == 'a*' ]]", "a*", true},
   };
   for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
     shell_dep_graph_t graph;

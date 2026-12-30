@@ -15885,6 +15885,16 @@ static void test_label_bounds_actual_argv_bytes(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "known=; test \"$value\" = \"$known\" && label \"$value\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "[[ \"$value\" == abc ]] && label \"$value\"", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "[[ \"$value\" == abcd ]] && label \"$value\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "[[ \"$value\" != abcd ]] || label \"$value\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "[[ ! \"$value\" != abcd ]] && label \"$value\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "[[ \"$value\" == a* ]] && label \"$value\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
   check(gate, "label 'éa'", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "label 'éé'", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "label $'\\xc3\\xa9\\xc3\\xa9'", SG_EFFECT_MATCH, SG_VERDICT_DENY,
@@ -15997,7 +16007,7 @@ static void test_label_bounds_actual_argv_bytes(void) {
   check(
       gate,
       "printf -v value '%s' éé; [[ \"$value\" == short ]] && label \"$value\"",
-      SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate,
         "value=éé; inspect; if [[ \"$value\" == short ]]; then label "
         "\"$value\"; fi",

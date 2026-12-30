@@ -3993,12 +3993,12 @@ typedef struct {
   bool equal_on_success;
 } shell_dep_scalar_equality_witness_t;
 
-/* A counted ordinary test/[ comparison between one quoted plain scalar
- * and a nonempty static literal. The designated raw return establishes
- * the exact scalar bytes, rather than only testing a known value. Empty
- * literals cannot distinguish unset from a set empty scalar. Conditional
- * patterns, setup, arithmetic operands and compound grammar are excluded.
- * On failure no output proof is published; scratch may be modified. */
+/* A counted ordinary test/[ comparison or certified literal string [[ ]]
+ * predicate against one plain scalar. The designated raw return establishes
+ * the exact nonempty scalar bytes. Empty literals cannot distinguish unset
+ * from a set empty scalar. Active conditional patterns, setup, arithmetic
+ * operands and compound grammar are excluded. On failure no output proof is
+ * published; scratch may be modified. */
 bool shell_dep_scalar_equality_witness_bytes(
     const shell_dep_cmd_t *cmd, shell_dep_scalar_equality_witness_t *test,
     char *bytes, size_t capacity, size_t *written) SHELL_NONNULL(1, 2, 3, 5);
