@@ -6328,6 +6328,16 @@ static SHELL_NONNULL(1, 2, 3) bool flow_catalog_may_unset_name(
         presence.name_length == width && !memcmp(presence.name, name, width))
       return true;
   }
+  for (uint8_t owner = 0; owner < dep->node_count; ++owner) {
+    const char *selected;
+    size_t selected_width;
+    bool success;
+    if (dep->nodes[owner].type == SHELL_NODE_CMD &&
+        shell_dep_scalar_presence_test(&dep->nodes[owner].cmd, &selected,
+                                       &selected_width, &success) &&
+        selected_width == width && !memcmp(selected, name, width))
+      return true;
+  }
   return false;
 }
 
