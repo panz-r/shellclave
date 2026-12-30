@@ -41472,7 +41472,7 @@ typedef struct {
   struct {
     const char *name;
     size_t width;
-    uint16_t origins[SHELL_FLOW_MAX_POINTS];
+    uint32_t origins[SHELL_FLOW_MAX_POINTS];
   } value[2];
   unsigned cache_next;
 } snapshot_restore_memo_t;
@@ -41502,7 +41502,7 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
   return SG_OK;
 }
 
-static SHELL_NONNULL(1, 2, 3, 5) const uint16_t *snapshot_restore_origins(
+static SHELL_NONNULL(1, 2, 3, 5) const uint32_t *snapshot_restore_origins(
     const shell_dep_graph_t *dep, snapshot_restore_memo_t *memo,
     const char *name, size_t width, uint32_t *visits) {
   for (unsigned j = 0; j < 2u; ++j)
@@ -41519,8 +41519,8 @@ static SHELL_NONNULL(1, 2, 3, 5) const uint16_t *snapshot_restore_origins(
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_RESTORE_SCALAR_ORIGINS);
 #endif
-  shell_flow_saved_capture_origins(dep, &memo->graph, &memo->schedule, name,
-                                   width, memo->value[j].origins);
+  shell_flow_saved_capture_cover(dep, &memo->graph, &memo->schedule, name,
+                                 width, memo->value[j].origins);
   return memo->value[j].origins;
 }
 
@@ -41611,17 +41611,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
                                            &name, &width) ||
         !read_recovery_same_operand(cmd, name, width, 0u))
       goto unproved;
-    const uint16_t *origins =
+    const uint32_t *origins =
         snapshot_restore_origins(dep, memo, name, width, visits);
     if (!origins)
       return SG_ERR_TRUNC;
-    if (origins[at] == SHELL_FLOW_NO_POINT ||
-        !approved[flow->points[origins[at]].owner])
+    if (!origins[at])
       goto unproved;
-    /* Only the store used by a modeled restore needs to be a snapshot
-     * of entry state. An independently taken diagnostic capture need not
-     * observe that value, even if it uses the same getter. */
-    shell_flow_point_insert(&observed, origins[at]);
+    /* Every alternative reaches a declared getter that must have
+     * observed entry state, even if the spelling or store differs. */
+    for (uint32_t cover = origins[at]; cover; cover >>= 16u) {
+      uint16_t saved = (uint16_t)cover - 1u;
+      if (!approved[flow->points[saved].owner])
+        goto unproved;
+      shell_flow_point_insert(&observed, saved);
+    }
     if (step->rule.snapshot_restore_on_invocation)
       events[at] = SHELL_FLOW_REVERSIBLE_RESTORE;
   }

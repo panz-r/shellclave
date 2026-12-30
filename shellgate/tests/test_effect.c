@@ -14052,6 +14052,23 @@ static void test_declared_getter_restores_the_original_scalar(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(shellsplit_test_metadata_work(
             SHELLSPLIT_TEST_WORK_RESTORE_SCALAR_ORIGINS) == 2u);
+  st_policy_t *alternatives = command_policy("get_mode one");
+  add_command_pattern(alternatives, "get_mode two");
+  rule.snapshot_getter = alternatives;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "old=$(get_mode one) || old=$(get_mode two) || exit; "
+        "set_mode test; set_mode \"$old\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "old=$(get_mode one) || old=$(get_mode three) || exit; "
+        "set_mode test; set_mode \"$old\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "old=$(get_mode one) || old=$(get_mode two); "
+        "set_mode test; set_mode \"$old\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  st_policy_free(alternatives);
   rule.snapshot_getter = NULL;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
