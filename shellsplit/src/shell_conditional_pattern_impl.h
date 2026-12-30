@@ -5702,9 +5702,9 @@ static SHELL_NONNULL(1, 2, 3) bool case_plain_launch_body(
       (head_end < end &&
        !shell_ascii_in(" \t", (unsigned char)source[head_end])))
     return false;
-  /* Reuse the shell word boundary and static-argument classifier rather
-   * than inventing a second quote grammar. A separator, redirection or
-   * expansion outside the admitted word ends this certificate. */
+  /* Reuse the shell word boundary and the static-argument classifier.
+   * In addition to static fields, one whole quote-protected ordinary
+   * scalar can be read without splitting, assignment or a callback. */
   for (size_t cursor = head_end; cursor < end;) {
     while (cursor < end && shell_ascii_in(" 	", (unsigned char)source[cursor]))
       ++cursor;
@@ -5713,10 +5713,17 @@ static SHELL_NONNULL(1, 2, 3) bool case_plain_launch_body(
     size_t after;
     if (!shell_source_skip_complete_shell_word(source, end, cursor, &after) ||
         after == cursor ||
-        shell_source_argument_has_dynamic_syntax(source + cursor,
-                                                 after - cursor) ||
         (after < end && !shell_ascii_in(" 	", (unsigned char)source[after])))
       return false;
+    const char *word = source + cursor;
+    size_t width = after - cursor;
+    if (shell_source_argument_has_dynamic_syntax(word, width)) {
+      const char *name;
+      size_t length;
+      if (!shell_word_quoted_named_parameter(word, width, &name, &length) ||
+          !shell_builtin_plain_scalar_name(name, length))
+        return false;
+    }
     cursor = after;
   }
   return true;

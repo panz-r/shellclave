@@ -36133,7 +36133,8 @@ TEST(case_fallthrough_carries_returning_state) {
 TEST(case_optional_force_rejects_expansion_and_state_changes) {
   shell_dep_graph_t graph;
   const char *rejected[] = {
-      "case $state in urgent) dispatch \"$mode\" ;& normal) enqueue;; esac",
+      ("case $state in urgent) dispatch \"${mode:-ordinary}\" ;& normal) "
+       "enqueue;; esac"),
       "case $state in urgent) dispatch >log ;& normal) enqueue;; esac",
       "case $state in urgent) cd area ;& normal) enqueue;; esac",
       "case $state in urgent) MODE=unsafe dispatch ;& normal) enqueue;; esac",
@@ -36141,6 +36142,10 @@ TEST(case_optional_force_rejects_expansion_and_state_changes) {
   };
   for (size_t i = 0; i < sizeof rejected / sizeof *rejected; ++i)
     ASSERT(parse(rejected[i], &graph) == SHELL_DEP_EPARSE);
+  ASSERT(parse("case $state in urgent) dispatch \"$ticket\" ;& "
+               "normal) enqueue \"$ticket\";; esac",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
 

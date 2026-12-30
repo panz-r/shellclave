@@ -1,5 +1,6 @@
 #include "shell_bash_options_internal.h"
 #include "shell_bits_internal.h"
+#include "shell_builtin_internal.h"
 #include "shell_builtin_word_internal.h"
 #include "shell_case_pattern_internal.h"
 #include "shell_conditional_internal.h"

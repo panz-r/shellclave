@@ -11644,6 +11644,27 @@ test_case_handler_policy_distinguishes_exclusive_and_forced_arms(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "case $state in urgent) page_team ;& normal) enqueue ;; esac",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "case $state in urgent) page_team \"$ticket\" ;& "
+        "normal) enqueue \"${ticket}\" ;; esac",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  shell_flow_graph_t scalar_flow;
+  CHECK(shell_flow_graph_build(&graph, &scalar_flow));
+  uint16_t first = SHELL_FLOW_NO_POINT, last = SHELL_FLOW_NO_POINT;
+  for (uint16_t at = 0; at < scalar_flow.point_count; ++at) {
+    const shell_flow_point_t *point = &scalar_flow.points[at];
+    if (point->kind != SHELL_FLOW_INVOKE)
+      continue;
+    const shell_dep_cmd_t *cmd = &graph.nodes[point->owner].cmd;
+    if (cmd->token_lens[0] == 9u && !memcmp(cmd->tokens[0], "page_team", 9u))
+      first = at;
+    if (cmd->token_lens[0] == 7u && !memcmp(cmd->tokens[0], "enqueue", 7u))
+      last = at;
+  }
+  CHECK(first != SHELL_FLOW_NO_POINT && last != SHELL_FLOW_NO_POINT);
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&scalar_flow, first, &reached);
+  CHECK(shell_flow_point_contains(&reached, last));
   rule.action = SG_EFFECT_DENY_IF_SHARED_COMMAND_ROUTE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "case $state in urgent) page_team ;; normal) enqueue ;; esac",

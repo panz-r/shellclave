@@ -822,6 +822,15 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         shell_flow_is_status_recipe(model->stages[e->to].kind) &&
         (model->stages[e->to].flags & CONTROL_SCALAR_READ))
       continue;
+    /* The mixed-entry case source certificate includes only fixed
+     * external launches and pure quoted argument reads. A retained read
+     * in one of those bodies cannot be another setup or a control edge. */
+    if (e->type == SHELL_EDGE_ENV && e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ &&
+        from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
+        to->type == SHELL_NODE_CMD && stage[e->to] == CONTROL_STAGE &&
+        parent[e->to] &&
+        g->nodes[parent[e->to] - 1u].group.status_case_optional_fallthrough)
+      continue;
     /* A metadata observation is neither a file open nor a content read.
      * Retain it in the effect graph, not in the control connectors. */
     if (e->type == SHELL_EDGE_FILE_TEST && from->type == SHELL_NODE_CMD &&
