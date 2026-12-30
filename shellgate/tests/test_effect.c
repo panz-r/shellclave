@@ -6130,6 +6130,8 @@ static void test_launch_environment_absence(void) {
   add_command_pattern(commands, "unset -v *");
   add_command_pattern(commands, "probe");
   add_command_pattern(commands, "inspect");
+  add_command_pattern(commands, "printf * *");
+  add_command_pattern(commands, "printf * * *");
   add_command_pattern(commands, "false");
   st_policy_t *worker = command_policy("build");
   add_command_pattern(commands, "command -- build");
@@ -6154,6 +6156,27 @@ static void test_launch_environment_absence(void) {
   check_with_limits(gate, "export TRACK=demo && build", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 611);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 611);
+  check_with_limits(gate,
+                    "dest=other; unset -v TRACK && printf \"-v$dest\" '%s' "
+                    "\"$unknown\" && build",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "dest=TRACK; unset -v TRACK && printf \"-v$dest\" on && build",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "dest=other; export TRACK=demo && printf \"-v$dest\" '%s' "
+                    "\"$unknown\" && build",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 611);
+  check_with_limits(gate,
+                    "dest=TRACK; export TRACK=demo && printf \"-v$dest\" '%s' "
+                    "\"$unknown\" && build",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 611);
+  check_with_limits(gate,
+                    "dest=TRACK; unset -v TRACK && export TRACK && printf "
+                    "\"-v$dest\" on && build",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 611);
+  check_with_limits(gate, "unset -v TRACK && printf \"-v$unknown\" on && build",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 611);
   check_with_limits(gate, "export TRACK='' && build", &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, 611);
   check_with_limits(gate, "unset -v TRACK && build", &limits,

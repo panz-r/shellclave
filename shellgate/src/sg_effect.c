@@ -21671,9 +21671,12 @@ static SHELL_NONNULL(1, 3, 4, 5) const env_inherited_entry_t *memo_env_flow(
       return NULL;
   } else {
     entry->presence = &((shell_flow_env_index_t *)storage)[slot];
-    shell_flow_env_index_build_scheduled(ctx->graph, ctx->flow, ctx->reachable,
-                                         schedule, name.data, name.length,
-                                         entry->presence);
+    env_bound_scalar_t query = {ctx, index->scalar, error};
+    shell_flow_env_index_build_scheduled_with_writer_targets(
+        ctx->graph, ctx->flow, ctx->reachable, schedule, name.data, name.length,
+        entry->presence, env_bound_scalar_writer_target, &query);
+    if (*error != SG_OK)
+      return NULL;
   }
   return entry;
 }

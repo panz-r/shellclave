@@ -8503,6 +8503,19 @@ void shell_flow_env_index_build_scheduled(
       length, out->launch, NULL, false, NULL, NULL, NULL, NULL);
 }
 
+void shell_flow_env_index_build_scheduled_with_writer_targets(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, const char *name, size_t length,
+    shell_flow_env_index_t *out, shell_flow_env_writer_target_fn writer_target,
+    void *context) {
+  flow_env_index_build(
+      dep, graph, commands,
+      schedule && schedule->acyclic ? &schedule->order : NULL,
+      schedule && !schedule->acyclic ? &schedule->components : NULL, name,
+      length, out->launch, NULL, false, NULL, context, NULL, writer_target);
+}
+
 static SHELL_NONNULL(1, 2, 3, 5, 7) void flow_env_value_index_project(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands,

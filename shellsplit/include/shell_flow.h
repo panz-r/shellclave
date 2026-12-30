@@ -2221,6 +2221,15 @@ void shell_flow_env_bound_value_index_build_with_writer_targets(
     shell_flow_env_writer_target_fn writer_target)
     SHELL_NONNULL(1, 2, 3, 5, 7, 10, 11);
 
+/* Presence-only projection shares dynamic writer ownership with the
+ * exact value variant, without allocating a literal export value pool. */
+void shell_flow_env_index_build_scheduled_with_writer_targets(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, const char *name, size_t length,
+    shell_flow_env_index_t *out, shell_flow_env_writer_target_fn writer_target,
+    void *context) SHELL_NONNULL(1, 2, 3, 5, 7, 8);
+
 shell_flow_env_presence_t
 shell_flow_env_value_presence(const shell_flow_env_value_index_t *index,
                               uint8_t owner) SHELL_NONNULL(1);
