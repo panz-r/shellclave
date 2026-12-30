@@ -5987,7 +5987,7 @@ static void scalar_binding_unset_is_not_unknown_or_empty(void) {
     shell_flow_owner_set_t unset;
     shell_flow_literal_scalar_binding_scoped(
         &dep, &flow, &commands, &schedule, &catalog, cases[j].name,
-        strlen(cases[j].name), NULL, documents, &unset, NULL);
+        strlen(cases[j].name), NULL, documents, &unset, NULL, NULL);
     uint8_t owner =
         flow.points[commands.invocation[commands.invocation_count - 1u]].owner;
     CHECK(shell_flow_owner_contains(&unset, owner) == cases[j].unset);

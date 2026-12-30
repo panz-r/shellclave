@@ -537,9 +537,11 @@ static SHELL_NONNULL(1, 3, 4, 5) bool bound_quoted_selection(
     return false;
   shell_word_scalar_binding_t binding =
       bound_scalar_binding(word, source + start, width, value, count);
-  if (binding == SHELL_WORD_SCALAR_SET_OPAQUE) {
+  if (binding == SHELL_WORD_SCALAR_SET_OPAQUE ||
+      binding == SHELL_WORD_SCALAR_SET_NONEMPTY) {
     /* A non-colon alternate only tests presence, not the value. */
-    if (colon || source[op] != '+')
+    if ((colon && binding != SHELL_WORD_SCALAR_SET_NONEMPTY) ||
+        source[op] != '+')
       return false;
     *value = alternative;
     *count = alternative_length;
