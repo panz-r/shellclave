@@ -16884,6 +16884,17 @@ static void test_label_bounds_actual_argv_bytes(void) {
   check_with_limits(
       gate, "v=ab; if probe; then v=cd; fi; export item=x$v && label \"$item\"",
       &length_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "v=abcdefghij; if probe; then v=0123456789; fi; "
+                    "item=x${v:-q} && n=${#item} && label \"n=$n\"",
+                    &length_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "v=ab; if probe; then v=cd; fi; item=x${v-longfallback} && "
+                    "n=${#item} && label \"n=$n\"",
+                    &length_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "v=ab; if probe; then v=cd; fi; item=x${v:-q} && label \"$item\"",
+      &length_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   length_limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
   CHECK(sg_gate_set_entry_character_mode(
             gate, SHELL_DEP_ENTRY_CHARACTERS_UTF8) == SG_OK);
