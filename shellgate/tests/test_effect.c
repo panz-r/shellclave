@@ -15843,6 +15843,16 @@ static void test_label_bounds_actual_argv_bytes(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "v=$((1/0)); label \"$v\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         rule.id);
+  shell_dep_limits_t pipeline_values = SHELL_DEP_LIMITS_DEFAULT;
+  pipeline_values.capture_launch_pipeline = true;
+  check_with_limits(gate, "value=abcd; label \"$value\" | sink",
+                    &pipeline_values, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  check_with_limits(gate, "value=ab; label \"$value\" | sink", &pipeline_values,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "value=abcd; produce | label \"$value\"",
+                    &pipeline_values, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
   check(gate, "label 'éa'", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "label 'éé'", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "label $'\\xc3\\xa9\\xc3\\xa9'", SG_EFFECT_MATCH, SG_VERDICT_DENY,
@@ -61249,6 +61259,21 @@ static void test_ordinary_scalar_copy_origin(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "secret=red; ordinary_origin \"${#secret}\"", SG_EFFECT_NO_MATCH,
         0, 0);
+  shell_dep_limits_t pipeline_limits = SHELL_DEP_LIMITS_DEFAULT;
+  pipeline_limits.capture_launch_pipeline = true;
+  check_with_limits(
+      gate, "secret=red; copy=\"$secret\"; ordinary_origin \"$copy\" | sink",
+      &pipeline_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "secret=red; copy=\"$secret\"; sender | ordinary_origin \"$copy\"",
+      &pipeline_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "secret=red; copy=red; ordinary_origin \"$copy\" | sink",
+                    &pipeline_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "secret=red; copy=\"$secret\"; ordinary_origin \"${copy:1:1}\" | sink",
+      &pipeline_limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.action = SG_EFFECT_REQUIRE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "secret=red; copy=red; ordinary_origin \"$copy\"",

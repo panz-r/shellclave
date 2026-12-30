@@ -9405,7 +9405,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         step->rule.action == SG_EFFECT_REQUIRE_BACKGROUND_JOIN_AT_COMPLETION)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_ENV;
     if (step->rule.first.kind == SG_EFFECT_COMMAND_UMASK ||
-        soft_limit_kind(step->rule.first.kind))
+        soft_limit_kind(step->rule.first.kind) ||
+        step->rule.first.operand_model || step->rule.second.operand_model)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_PIPELINE;
     step->rank = sg_verdict_rank(step->rule.outcome);
     step->flow_queries = flow_queries(&step->rule);
@@ -42180,6 +42181,7 @@ typedef struct {
   lazy_scalar_main_t main;
   snapshot_restore_memo_t **snapshot;
   background_parent_cache_t *parent;
+  bool *launch_checked, *launch_modeled;
   command_subject_index_t *subjects;
   uint32_t *visits;
 } lazy_scalar_entry_t;
@@ -42201,16 +42203,49 @@ static sg_error_t prepare_scalar_entry(void *context) {
    * and does not treat an unrepresented child as an invocation. */
   background_parent_cache_t *parent = entry->parent;
   error = prepare_background_parent(entry->main.dep, 1u, entry->visits, parent);
-  if (error != SG_OK || !parent->available)
-    return error;
-  error = background_parent_commands(parent, entry->visits);
   if (error != SG_OK)
     return error;
-  ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
-  entry->main.scalar->flow = &parent->graph;
-  entry->main.scalar->phases = &parent->commands;
-  entry->main.scalar->schedule = &parent->schedule.value;
-  entry->main.scalar->launch_setup = &parent->enclosing_setup;
+  if (parent->available) {
+    error = background_parent_commands(parent, entry->visits);
+    if (error != SG_OK)
+      return error;
+    ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
+    entry->main.scalar->flow = &parent->graph;
+    entry->main.scalar->phases = &parent->commands;
+    entry->main.scalar->schedule = &parent->schedule.value;
+    entry->main.scalar->launch_setup = &parent->enclosing_setup;
+    return SG_OK;
+  }
+  /* A synchronous launch-only pipeline also has an inherited snapshot.
+   * Borrow the exact graph and schedule used by environment launch rules;
+   * do not mark the ordinary invocation model available. */
+  bool cohort = false;
+  for (uint32_t j = 0; j < entry->main.dep->node_count; ++j)
+    if (entry->main.dep->nodes[j].type == SHELL_NODE_CMD &&
+        entry->main.dep->nodes[j].cmd.status_pipeline_launch_cohort) {
+      cohort = true;
+      break;
+    }
+  if (cohort) {
+    lazy_scalar_main_t *main = &entry->main;
+    pipe_environment_flow_t lazy = {
+        .context = {main->dep, NULL, NULL, main->reached, main->schedule},
+        .work = main->flow,
+        .reached = main->reached,
+        .commands = main->commands,
+        .model_checked = main->checked,
+        .modeled = main->modeled,
+        .commands_indexed = main->indexed,
+        .launch_checked = entry->launch_checked,
+        .launch_modeled = entry->launch_modeled};
+    activate_pipe_environment_flow(&lazy);
+    if (*entry->launch_modeled) {
+      ensure_flow_schedule(main->flow, main->reached, main->schedule);
+      main->scalar->flow = main->flow;
+      main->scalar->phases = main->commands;
+      main->scalar->schedule = &main->schedule->value;
+    }
+  }
   return SG_OK;
 }
 
@@ -46675,6 +46710,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
                &model_checked, &modeled, &commands_indexed},
       .snapshot = snapshot_restore,
       .parent = &background_parent,
+      .launch_checked = &launch_environment_checked,
+      .launch_modeled = &launch_environment_modeled,
       .subjects = &subjects,
       .visits = &visits};
   entry_scalar.prepare_main = prepare_scalar_entry;
