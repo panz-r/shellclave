@@ -4971,6 +4971,21 @@ static void test_effective_launch_environment(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 60100);
   check_with_limits(
+      gate, "IFS= read -r first second <<< on && VERIFY=$first publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "IFS= read -r first second <<< 'on off' && VERIFY=$first publish_fixture",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "second=on; IFS= read -r first second <<< off && "
+                    "VERIFY=$second publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(
+      gate,
+      "read -r first second <<< 'on off' && VERIFY=$first publish_fixture",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(
       gate, "REPLY=on; read -r < <(printf on) || VERIFY=$REPLY publish_fixture",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(

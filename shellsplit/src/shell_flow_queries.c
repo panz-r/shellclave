@@ -5895,6 +5895,27 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
             opaque_scope || (attributes & (2u << j)), copy[j]);
   }
   if (state->saved && state->literal_catalog && !state->protected_name &&
+      point->kind == SHELL_FLOW_INVOKE &&
+      (shell_flow_owner_contains(&state->literal_catalog->multi_read_success,
+                                 point->owner) ||
+       shell_flow_owner_contains(
+           &state->literal_catalog->multi_read_assigned_failures,
+           point->owner))) {
+    const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
+    shell_dep_read_scalar_effect_t effect =
+        shell_dep_read_scalar_effect(cmd, state->name, state->length);
+    if (effect == SHELL_DEP_READ_SCALAR_REPLACE ||
+        effect == SHELL_DEP_READ_SCALAR_EMPTY)
+      saved = SHELL_FLOW_NO_OWNER;
+    for (unsigned j = 0; j < state->copy_count; ++j) {
+      effect = shell_dep_read_scalar_effect(cmd, state->copy[j].name,
+                                            state->copy[j].length);
+      if (effect == SHELL_DEP_READ_SCALAR_REPLACE ||
+          effect == SHELL_DEP_READ_SCALAR_EMPTY)
+        copy[j] = SHELL_FLOW_NO_OWNER;
+    }
+  }
+  if (state->saved && state->literal_catalog && !state->protected_name &&
       ((point->kind == SHELL_FLOW_RETURN_SUCCESS &&
         shell_flow_owner_contains(&state->literal_catalog->multi_read_success,
                                   point->owner)) ||
@@ -5903,10 +5924,17 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
             &state->literal_catalog->multi_read_assigned_failures,
             point->owner)))) {
     const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
+    bool rendered =
+        write && write->name &&
+        state->literal_values[point->owner] != SHELL_FLOW_NO_OWNER &&
+        point->kind == (assigned_read_failure ? SHELL_FLOW_RETURN_FAILURE
+                                              : SHELL_FLOW_RETURN_SUCCESS);
     shell_dep_read_scalar_effect_t effect =
         shell_dep_read_scalar_effect(cmd, state->name, state->length);
     if (!(attributes & 1u)) {
-      if (effect == SHELL_DEP_READ_SCALAR_REPLACE)
+      if (effect == SHELL_DEP_READ_SCALAR_REPLACE &&
+          !(rendered && state->length == write->name_length &&
+            !memcmp(state->name, write->name, state->length)))
         saved = FLOW_SCALAR_SET_OPAQUE_TOKEN;
       else if (effect == SHELL_DEP_READ_SCALAR_EMPTY)
         saved = FLOW_SCALAR_SET_EMPTY_TOKEN;
@@ -5915,7 +5943,9 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
       effect = shell_dep_read_scalar_effect(cmd, state->copy[j].name,
                                             state->copy[j].length);
       if (!(attributes & (2u << j))) {
-        if (effect == SHELL_DEP_READ_SCALAR_REPLACE)
+        if (effect == SHELL_DEP_READ_SCALAR_REPLACE &&
+            !(rendered && state->copy[j].length == write->name_length &&
+              !memcmp(state->copy[j].name, write->name, state->copy[j].length)))
           copy[j] = FLOW_SCALAR_SET_OPAQUE_TOKEN;
         else if (effect == SHELL_DEP_READ_SCALAR_EMPTY)
           copy[j] = FLOW_SCALAR_SET_EMPTY_TOKEN;

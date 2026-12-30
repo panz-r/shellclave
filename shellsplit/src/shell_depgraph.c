@@ -15276,12 +15276,15 @@ static SHELL_NONNULL(1, 3) const shell_dep_cmd_t *dep_read_plain_command(
     if (cmd->token_count != target + 1u)
       return NULL;
   } else {
-    shell_dep_read_scalar_effect_t reply =
-        shell_dep_read_implicit_reply_effect(cmd);
-    if (reply != SHELL_DEP_READ_SCALAR_REPLACE &&
-        reply != SHELL_DEP_READ_SCALAR_EMPTY)
+    shell_dep_read_target_index_t targets;
+    if (!shell_dep_read_static_target_index(cmd, &targets))
       return NULL;
-    target = cmd->token_count;
+    if (targets.implicit)
+      target = cmd->token_count;
+    else if (targets.count > 1u)
+      target = targets.tokens[0];
+    else
+      return NULL;
   }
   uint8_t *delimiter = &record->delimiter;
   *delimiter = '\n';
@@ -15446,8 +15449,26 @@ static SHELL_NONNULL(1, 3, 4, 6, 7) bool dep_read_literal_value(
   if (implicit) {
     name = "REPLY";
     width = 5u;
-  } else if (!shell_dep_read_plain_target(&node->cmd, &name, &width))
-    return false;
+  } else if (!shell_dep_read_plain_target(&node->cmd, &name, &width)) {
+    shell_dep_read_target_index_t targets;
+    if (!shell_dep_read_static_target_index(&node->cmd, &targets) ||
+        targets.count < 2u)
+      return false;
+    name = node->cmd.tokens[targets.tokens[0]];
+    width = node->cmd.token_lens[targets.tokens[0]];
+    if (!shell_test_static_presence_name(&name, &width))
+      return false;
+    /* If the same destination occurs later, its empty assignment wins.
+     * Do not publish the first field as that scalar's final value. */
+    for (uint16_t j = 1u; j < targets.count; ++j) {
+      uint8_t token = targets.tokens[j];
+      if (dep_token_static_span_equals(
+              &(dep_token_t){node->cmd.tokens[token],
+                             node->cmd.token_lens[token]},
+              name, width))
+        return false;
+    }
+  }
   bool empty = false;
   for (uint32_t j = 0; j < graph->edge_count; ++j) {
     const shell_dep_edge_t *edge = &graph->edges[j];
