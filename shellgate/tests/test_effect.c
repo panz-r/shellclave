@@ -57386,6 +57386,17 @@ static void test_declared_helper_directory_scope(void) {
                     "read -r v && sandbox_fixture --label \"$v\" "
                     "--directory=/project/jobs/a -- inspect_fixture run",
                     &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.helper_directory_require_source_literal = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "read -r v && sandbox_fixture --label \"$v\" --directory "
+                    "/project/jobs/a -- inspect_fixture run",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "read -r v && d=/project/jobs/a && sandbox_fixture --label "
+                    "\"$v\" --directory \"$d\" -- inspect_fixture run",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.helper_directory_require_source_literal = false;
   rule.first.operand_model = &model;
   rule.first.helper_directory_argument = 2u;
   rule.first.helper_directory_split_option = (sg_effect_operand_bytes_t){0};

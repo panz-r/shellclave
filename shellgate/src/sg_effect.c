@@ -18710,8 +18710,39 @@ static SHELL_NONNULL(1, 2) fact_truth_t
     helper_directory_source(const sg_effect_clause_t *clause,
                             const shell_dep_node_t *node,
                             const shell_command_arguments_t *arguments,
-                            helper_directory_field_t selection, uint8_t *word) {
+                            helper_directory_field_t selection, uint8_t *word,
+                            const effect_measured_shape_t *shape) {
   size_t position = selection.position;
+  if (shape) {
+    unsigned token = shape->tokens[position];
+    if (clause->helper_directory_split_option.length && !selection.joined) {
+      unsigned marker = shape->tokens[position - 1u];
+      if (!admitted_literal_token(
+              node, marker,
+              shell_command_argument_value(node, arguments, marker)))
+        return FACT_NO;
+    }
+    if ((clause->helper_directory_require_source_literal &&
+         !admitted_literal_token(
+             node, token,
+             shell_command_argument_value(node, arguments, token))) ||
+        (clause->helper_directory_prefix_requires_literal &&
+         !shape_raw_argv_source_prefix(node, shape, position,
+                                       clause->helper_directory_prefix)))
+      return FACT_NO;
+    if (selection.joined) {
+      sg_effect_operand_bytes_t marker = clause->helper_directory_split_option;
+      if (!shape_raw_argv_source_prefix(node, shape, position, marker) ||
+          node->cmd.tokens[token][marker.length] != '=')
+        return FACT_NO;
+    }
+    if (word) {
+      if (!shape_single_source_occurrence(shape, position))
+        return FACT_UNKNOWN;
+      *word = (uint8_t)token;
+    }
+    return FACT_YES;
+  }
   shell_command_field_cursor_t cursor = shell_command_field_cursor();
   if (clause->helper_directory_split_option.length && !selection.joined) {
     fact_truth_t marker =
@@ -19973,7 +20004,7 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
             : NULL;
     if (!directory.data ||
         helper_directory_source(clause, origin.node, origin.arguments,
-                                selection, word) != FACT_YES) {
+                                selection, word, NULL) != FACT_YES) {
       if (profile_path)
         return SETTING_UNPROVED;
     } else {
@@ -20603,7 +20634,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t helper_argument_test(
        clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE))
     return FACT_UNKNOWN;
   fact_truth_t directory_origin = helper_directory_source(
-      clause, node, subjects->arguments, directory_selection, NULL);
+      clause, node, subjects->arguments, directory_selection, NULL, NULL);
   if (directory_origin != FACT_YES)
     return directory_origin;
   if (clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE)
@@ -20969,7 +21000,7 @@ static SHELL_NONNULL(1, 2, 4, 6) fact_truth_t
   if (!directory.data)
     return FACT_UNKNOWN;
   fact_truth_t source =
-      helper_directory_source(clause, node, arguments, selected, NULL);
+      helper_directory_source(clause, node, arguments, selected, NULL, shape);
   if (source == FACT_YES)
     *out = directory;
   return source;
@@ -35174,7 +35205,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
                             helper_workspace_directory_kind(selector->kind)))
       return FACT_UNKNOWN;
     fact_truth_t directory_origin = helper_directory_source(
-        selector, node, subjects->arguments, directory_selection, NULL);
+        selector, node, subjects->arguments, directory_selection, NULL, NULL);
     if (selector->path_tail_workspace_include_helper_executable &&
         selector->helper_executable_require_source_literal)
       directory_origin = combine_path_tail_truth(
@@ -43439,7 +43470,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
           selector, argv, &head, position, NULL, &directory_selection);
       if (!directory.data ||
           helper_directory_source(selector, node, subjects->arguments,
-                                  directory_selection, NULL) != FACT_YES)
+                                  directory_selection, NULL, NULL) != FACT_YES)
         return FACT_UNKNOWN;
     }
     if (path[0] != '/' && directory.data) {
