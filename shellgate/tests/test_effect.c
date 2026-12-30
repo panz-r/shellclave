@@ -52517,6 +52517,20 @@ static void test_helper_declared_protected_target_trees(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "delegate -- publish --emit --file=key/../key/a --file=out/b",
         SG_EFFECT_NO_MATCH, 0, 0);
+  shell_dep_limits_t shape_limits = SHELL_DEP_LIMITS_DEFAULT;
+  shape_limits.capture_launch_env = true;
+  check_with_limits(gate,
+                    "read -r v && delegate --label \"$v\" -- publish --emit "
+                    "--file=out/a --file=/workspace",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "read -r v && delegate --label \"$v\" -- publish --emit "
+                    "--file=out/a --file=out/b",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "read -r v && delegate -- publish --emit \"--file=$v\" --file=/workspace",
+      &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.action = SG_EFFECT_REQUIRE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "delegate -- publish --emit --file=key/../key/a --file=out/b",

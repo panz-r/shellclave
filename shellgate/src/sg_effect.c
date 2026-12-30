@@ -20510,11 +20510,7 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
                                              selected, count, shape->used);
   if (origin == FACT_NO)
     return FACT_NO;
-  const st_argv_shape_field_t *field = &shape->fields[selected];
   sg_effect_operand_bytes_t prefix = model->helper_path_prefix;
-  if (field->opaque || field->length <= prefix.length ||
-      (prefix.length && !operand_prefix(field->data, field->length, prefix)))
-    return FACT_UNKNOWN;
   sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT] = {
       {clause->path, clause->path_length}};
   size_t root_count =
@@ -20530,12 +20526,28 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   fact_truth_t grade[2] = {FACT_YES, FACT_YES};
   uint8_t root_mask = (uint8_t)((1u << root_count) - 1u);
   uint8_t candidates[2] = {root_mask, root_mask};
-  for (unsigned lane = 0; lane < lanes; ++lane)
-    grade[lane] = helper_file_tree_lane(
-        subjects->graph, clause, field->data + prefix.length,
-        field->length - prefix.length, roots, root_count,
-        lane ? alternate - 1u : cmd->cwd_offset, cmd->cwd_absolute || alternate,
-        directory, clause->path_tail_common_root ? &candidates[lane] : NULL);
+  if (clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE)
+    count = 1u;
+  for (size_t j = 0; j < count; ++j) {
+    const st_argv_shape_field_t *field = &shape->fields[selected + j];
+    bool exact =
+        !field->opaque && field->length > prefix.length &&
+        (!prefix.length || operand_prefix(field->data, field->length, prefix));
+    for (unsigned lane = 0; lane < lanes; ++lane) {
+      if (grade[lane] == FACT_NO)
+        continue;
+      fact_truth_t property =
+          exact ? helper_file_tree_lane(
+                      subjects->graph, clause, field->data + prefix.length,
+                      field->length - prefix.length, roots, root_count,
+                      lane ? alternate - 1u : cmd->cwd_offset,
+                      cmd->cwd_absolute || alternate, directory,
+                      clause->path_tail_common_root ? &candidates[lane] : NULL)
+                : FACT_UNKNOWN;
+      if (property < grade[lane])
+        grade[lane] = property;
+    }
+  }
   fact_truth_t path =
       lanes == 1u || grade[0] == grade[1] ? grade[0] : FACT_UNKNOWN;
   return combine_path_tail_truth(origin, path);
@@ -20665,7 +20677,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
        helper_wrapper_launch_property_kind(clause->kind) ||
        helper_executable_kind(clause->kind) ||
        clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE ||
-       clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE)) {
+       clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE ||
+       helper_file_tail_kind(clause->kind))) {
     effect_measured_shape_t candidate;
     if (!build_measured_effect_shape(node, subjects, error, &candidate))
       return FACT_UNKNOWN;
@@ -20688,7 +20701,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
            clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE)
             ? shape_helper_executable_property(clause, &candidate, node,
                                                subjects, proved_helper_only)
-        : clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE
+        : (clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE ||
+           helper_file_tail_kind(clause->kind))
             ? shape_helper_path_property(clause, &candidate, node, subjects,
                                          proved_helper_only)
             : shape_data_tail_proof(clause, &candidate, node,
