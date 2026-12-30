@@ -1517,8 +1517,8 @@ void shell_flow_wait_termination_index_build(
  * cannot also remove another child; opaque calls/failures forget only the
  * retirement credit. Return an abstract crossing point or NO_POINT.
  * Use the exact parent graph, its rooted schedule and matching wait index.
- * With an acyclic named-source proof, one older selected launch can
- * retain an independent must-pending bit until a matching raw success.
+ * With acyclic named-source proofs, up to 64 older selected launches
+ * retain independent must-pending bits until a matching raw success.
  * Linear DAG transfer; cyclic work per point is bounded by the uint8 limit,
  * with linear scratch and no identity or path-set enumeration. This is not
  * a runtime observation of concurrency or termination. */
