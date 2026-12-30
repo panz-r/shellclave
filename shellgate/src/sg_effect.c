@@ -13161,6 +13161,14 @@ static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
     const shell_dep_word_value_t *argument =
         shell_command_argument_value(node, subjects->arguments, i);
     size_t before = cursor.used, width = 0u, before_fields = cursor.fields;
+    if (!argument || (!argument->resolved && !argument->abstract_kind)) {
+      const shell_dep_word_value_t *positional =
+          prepare_bound_positional_vector(cmd, &query, i);
+      if (positional)
+        argument = positional;
+      else if (*error != SG_OK)
+        return false;
+    }
     if (argument && argument->resolved) {
       if (!append_effect_word(known, &cursor, argument, scratch, 0u))
         return false;

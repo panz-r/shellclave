@@ -15053,6 +15053,45 @@ static void test_reaching_positional_vector_command_policy(void) {
   st_policy_free(discard);
 }
 
+static void test_positional_vector_with_independent_opaque_field(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *shape = command_policy("logtool discard * *");
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("logtool"),
+      .argument = 2,
+  };
+  sg_effect_rule_t rule = {
+      .id = 606491,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                .path = "/project/audit",
+                .path_length = sizeof("/project/audit") - 1,
+                .owner_policy = shape,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "set -- discard audit; if read -r item; then logtool \"$@\" \"$item\"; "
+        "fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "set -- discard other; if read -r item; then logtool \"$@\" \"$item\"; "
+        "fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "set -- discard audit; if read -r item; then logtool \"$@\" "
+        "\"$unknown\"; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+}
+
 static void test_entry_positional_forwarding(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -79824,6 +79863,7 @@ int main(void) {
   test_sparse_dispatch_requires_each_authored_id_once();
   test_literal_recipe_input_prefix();
   test_reaching_positional_vector_command_policy();
+  test_positional_vector_with_independent_opaque_field();
   test_entry_positional_forwarding();
   test_absent_status_is_not_generic_failure();
   test_wait_source_is_same_shell_launch();
