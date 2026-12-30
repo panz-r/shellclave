@@ -16545,9 +16545,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_getopts_fresh_fields(
       !dep_getopts_completed_word(cmd, at, optstring, binding, context,
                                   characters) ||
       optstring->length > sizeof optstring->head ||
-      !dep_static_word(
-          &(dep_token_t){cmd->tokens[at + 2u], cmd->token_lens[at + 2u]},
-          first))
+      !dep_getopts_completed_word(cmd, at + 2u, first, binding, context,
+                                  characters))
     return false;
   *following = at + 3u;
   return true;
