@@ -679,7 +679,8 @@ bool st_policy_may_match_argv_prefix_view(const st_policy_t *policy,
  * with unknown bytes (not a missing field, a variable-width vector, or
  * a guessed placeholder string). This positive-only trie query accepts
  * an exact literal edge for known fields or an unparameterized whole-field
- * ANY edge. It does not prove a match through typed or compound wildcards.
+ * ANY edge. A known complete field can also match its compound pattern. Opaque
+ * fields cannot prove a compound or typed wildcard match.
  * False means no witness was found within the bounded traversal, not that
  * no actual argv could match. Known fields follow netargv preprocessing. */
 typedef struct {

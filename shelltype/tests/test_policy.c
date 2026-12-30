@@ -2789,6 +2789,14 @@ static int policy_test_positive_opaque_field_shape(void) {
   ASSERT(!st_policy_proves_argv_shape(policy, both, 3));
   ASSERT_OK(test_st_policy_remove(policy, "tool * tail"));
   ASSERT(!st_policy_proves_argv_shape(policy, mixed, 3));
+  ASSERT_OK(test_st_policy_add(policy, "bounded seconds={#n} *"));
+  const st_argv_shape_field_t numeric[] = {
+      {"bounded", 7, false}, {"seconds=30", 10, false}, {NULL, 3, true}};
+  const st_argv_shape_field_t malformed[] = {
+      {"bounded", 7, false}, {"seconds=3x", 10, false}, {NULL, 3, true}};
+  ASSERT(st_policy_proves_argv_shape(policy, numeric, 3));
+  ASSERT(!st_policy_proves_argv_shape(policy, malformed, 3));
+  ASSERT(!st_policy_may_match_argv_shape(policy, malformed, 3));
   st_policy_free(policy);
   st_policy_ctx_release(ctx);
   return 1;
