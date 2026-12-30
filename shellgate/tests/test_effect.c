@@ -15831,6 +15831,18 @@ static void test_label_bounds_actual_argv_bytes(void) {
   check(gate, "label \"$((1+$((2+3))))\"", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "label \"$((1/0))\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         rule.id);
+  check(gate, "v=$((5+7)); label \"$v\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "v=$((500+700)); label \"$v\"", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "v=pre\"$((1+2))\"; label \"$v\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "inspect; v=$((1+2)) && label \"$v\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "v=$((1000)); inspect; v=$((3)) || label \"$v\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "v=$((1000)); inspect; v=$((3)); label \"$v\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "v=$((1/0)); label \"$v\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
   check(gate, "label 'éa'", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "label 'éé'", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "label $'\\xc3\\xa9\\xc3\\xa9'", SG_EFFECT_MATCH, SG_VERDICT_DENY,

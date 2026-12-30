@@ -4549,8 +4549,8 @@ bool shell_flow_literal_scalar_source_bytes(const shell_dep_graph_t *dep,
     return false;
   const shell_dep_node_t *node = &dep->nodes[source];
   if (node->type == SHELL_NODE_DOC)
-    return shell_dep_doc_write_literal_prefix(&node->doc, bytes, capacity,
-                                              length);
+    return shell_dep_doc_write_exact_scalar_value(&node->doc, bytes, capacity,
+                                                  length);
   shell_dep_printf_assignment_request_t request;
   return node->type == SHELL_NODE_CMD &&
          (shell_dep_printf_literal_assignment_bytes(dep, source, &request,
@@ -4660,7 +4660,7 @@ void shell_flow_literal_scalar_catalog_build(
       size_t length;
       bool exact;
       if (dep->nodes[doc].type == SHELL_NODE_DOC) {
-        exact = shell_dep_doc_write_literal_prefix(
+        exact = shell_dep_doc_write_exact_scalar_value(
             &dep->nodes[doc].doc, keys[used].bytes, sizeof keys[used].bytes,
             &length);
       } else if (shell_flow_owner_contains(&captured, doc)) {

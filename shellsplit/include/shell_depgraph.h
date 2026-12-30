@@ -4227,6 +4227,16 @@ bool shell_dep_doc_write_literal_prefix(const shell_dep_doc_t *doc,
                                         char *destination, size_t capacity,
                                         size_t *written) SHELL_NONNULL(1, 2, 4);
 
+/** Exact bytes of an admitted ordinary scalar assignment. Context-independent
+ * literal and pure constant arithmetic RHS forms are supported, without
+ * identifying computed source as a source literal. The caller separately
+ * proves the assignment's scope and successful store; buffer contract is
+ * the same as the literal-prefix writer. */
+bool shell_dep_doc_write_exact_scalar_value(const shell_dep_doc_t *doc,
+                                            char *destination, size_t capacity,
+                                            size_t *written)
+    SHELL_NONNULL(1, 2, 4);
+
 /** Facts about a FILE document's lexical path identity, written together so a
  * caller cannot use the bytes without the facts that qualify them. */
 typedef struct {

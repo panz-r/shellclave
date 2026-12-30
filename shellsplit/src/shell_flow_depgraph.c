@@ -70,7 +70,7 @@ static SHELL_NONNULL(1) bool control_entry_scalar_document(
 static SHELL_NONNULL(1, 2, 3) bool control_literal_entry_scalar(
     const shell_dep_doc_t *doc, char *value, size_t *used) {
   return control_entry_scalar_document(doc) &&
-         shell_dep_doc_write_literal_prefix(
+         shell_dep_doc_write_exact_scalar_value(
              doc, value, CONTROL_LITERAL_ENTRY_SCALAR_BYTES, used);
 }
 

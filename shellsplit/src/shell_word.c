@@ -522,6 +522,20 @@ static SHELL_NONNULL(1, 3, 4, 5) bool bound_quoted_trim(
   return true;
 }
 
+/* A completely framed pure arithmetic expansion emits one signed
+ * decimal span through the existing constant-operand machinery. */
+static SHELL_NONNULL(1, 3, 4) bool bound_arithmetic_bytes(const char *source,
+                                                          size_t length,
+                                                          char *decimal,
+                                                          size_t *count) {
+  size_t after = 0;
+  *count = 0;
+  return shell_source_dollar_arithmetic_open(source, length, 0, NULL) &&
+         shell_scalar_constant_arithmetic_operand(source, length, &after,
+                                                  decimal, count) &&
+         after == length;
+}
+
 static SHELL_NONNULL(1, 4) void bound_quoted_fragment(const char *source,
                                                       size_t length,
                                                       bool quoted,
@@ -538,12 +552,8 @@ static SHELL_NONNULL(1, 4) void bound_quoted_fragment(const char *source,
       /* The same pure constant arithmetic proof used in parameter
        * operands emits signed decimal data, never reinterpreted syntax.
        * Source admission still rejects variable reads and mutations. */
-      size_t after = 0;
-      count = 0;
       value = decimal;
-      known = shell_scalar_constant_arithmetic_operand(source, length, &after,
-                                                       decimal, &count) &&
-              after == length;
+      known = bound_arithmetic_bytes(source, length, decimal, &count);
     } else if (length >= 3u && !memcmp(source, "${#", 3u)) {
       value = decimal;
       known = bound_quoted_length(source, length, word, decimal, &count);
@@ -691,6 +701,53 @@ bool shell_dep_doc_write_literal_prefix(const shell_dep_doc_t *doc,
   }
   return shell_word_write_assignment_literal(doc->value, doc->value_len,
                                              destination, capacity, written);
+}
+
+/* Unlike argv, an ordinary assignment RHS has no field splitting or
+ * pathname generation. Only constant arithmetic is additionally admitted;
+ * neither an unknown parameter nor a command substitution can become a
+ * value witness through this path. Source-literal certificates stay separate.
+ */
+static SHELL_NONNULL(1, 4) void constant_assignment_fragment(const char *source,
+                                                             size_t length,
+                                                             bool quoted,
+                                                             void *context) {
+  (void)quoted;
+  bound_quoted_word_t *word = context;
+  char decimal[SHELL_SCALAR_OPERAND_BYTES];
+  size_t count;
+  if (word->rejected ||
+      !bound_arithmetic_bytes(source, length, decimal, &count) ||
+      count > word->capacity - word->used) {
+    word->rejected = true;
+    return;
+  }
+  memcpy(word->out + word->used, decimal, count);
+  word->used += count;
+  word->saw = true;
+}
+
+bool shell_dep_doc_write_exact_scalar_value(const shell_dep_doc_t *doc,
+                                            char *destination, size_t capacity,
+                                            size_t *written) {
+  if (shell_dep_doc_write_literal_prefix(doc, destination, capacity, written))
+    return true;
+  *written = 0;
+  if (doc->flags || !doc->value || memchr(doc->value, '~', doc->value_len) ||
+      memchr(doc->value, '<', doc->value_len) ||
+      memchr(doc->value, '>', doc->value_len))
+    return false;
+  bound_quoted_word_t word = {.out = destination, .capacity = capacity};
+  if (!shell_builtin_visit_word_mode(doc->value, doc->value_len,
+                                     bound_quoted_literal,
+                                     constant_assignment_fragment, &word,
+                                     SHELL_WORD_VISIT_UNQUOTED_DYNAMIC |
+                                         SHELL_WORD_VISIT_REJECT_EMPTY_PROCESS,
+                                     NULL) ||
+      word.rejected || !word.saw)
+    return false;
+  *written = word.used;
+  return true;
 }
 
 shell_process_status_t shell_measure_decoded_word(const char *text,
