@@ -16092,7 +16092,7 @@ static SHELL_NONNULL(1) bool dep_direct_external(const shell_dep_cmd_t *cmd) {
 bool shell_dep_optind_unset_reset(const shell_dep_cmd_t *cmd) {
   unsigned head = cmd->effective_command_token;
   return cmd->kind == SHELL_COMMAND_SIMPLE && cmd->effective_command_known &&
-         cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+         dep_builtin_return_wrapper(cmd->effective_command_wrapper) &&
          cmd->status_builtin_return == SHELL_DEP_RETURN_EITHER &&
          !cmd->backgrounded && !cmd->status_pipeline &&
          !(cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&

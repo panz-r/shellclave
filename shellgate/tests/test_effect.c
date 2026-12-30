@@ -14240,6 +14240,18 @@ static void test_explicit_option_batches_require_successful_cursor_reset(void) {
   check(gate,
         "OPTIND=1 && { getopts q other -q <receipt || getopts q choice -q; }",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "getopts q other -q; builtin unset -v -- OPTIND && getopts q choice -q",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "getopts q other -q; command -- unset -v OPTIND && getopts q choice -q",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "getopts q other -q; ( builtin unset -v OPTIND ); getopts q choice -q",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "getopts q other -q; builtin unset -v OPTIND; getopts q choice -q",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "false && getopts q choice -q", SG_EFFECT_NO_MATCH, 0, 0);
   st_policy_t *wrapped = command_policy("command -- getopts q choice -q");
   add_command_pattern(wrapped, "builtin getopts q choice -q");
