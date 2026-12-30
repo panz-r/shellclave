@@ -14215,7 +14215,32 @@ static void test_explicit_option_batches_require_successful_cursor_reset(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "getopts q other -q; unset -f OPTIND && getopts q choice -q",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "OPTIND=+001 && getopts q choice -q <receipt", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "getopts q choice -q <receipt", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "OPTIND=1 && { getopts -Z q bad -q <receipt || getopts q choice -q; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "OPTIND=1 && { getopts q other -q <receipt || getopts q choice -q; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "false && getopts q choice -q", SG_EFFECT_NO_MATCH, 0, 0);
+  st_policy_t *wrapped = command_policy("command -- getopts q choice -q");
+  add_command_pattern(wrapped, "builtin getopts q choice -q");
+  add_command_pattern(wrapped, "getopts q choice -q");
+  sg_effect_rule_t wrapped_rule = rule;
+  wrapped_rule.first.owner_policy = wrapped;
+  CHECK(sg_gate_set_effect_rules(gate, &wrapped_rule, 1) == SG_OK);
+  check(gate, "OPTIND=+001 command -- getopts q choice -q", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "OPTIND=+001 builtin getopts q choice -q", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "command -- getopts q choice -q", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "OPTIND=+001 command -- getopts q choice -q; getopts q choice -q",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  st_policy_free(wrapped);
   sg_gate_free(gate);
   st_policy_free(batch);
 }

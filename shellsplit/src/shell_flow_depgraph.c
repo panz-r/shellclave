@@ -1039,11 +1039,11 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
                                           : 0);
       continue;
     }
-    if (e->type == SHELL_EDGE_ENV && e->dir == SHELL_DIR_FORWARD && !e->flags &&
+    if (e->type == SHELL_EDGE_ENV && e->dir == SHELL_DIR_FORWARD &&
+        (!e->flags || e->flags == SHELL_DEP_EDGE_FLAG_ENV_PREFIX) &&
         from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
         to->type == SHELL_NODE_CMD &&
         model->stages[e->to].kind == CONTROL_RETURN &&
-        to->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
         !to->cmd.has_redirections &&
         shell_dep_optind_reset_document(&from->doc) &&
         shell_dep_getopts_form(&to->cmd) == SHELL_DEP_GETOPTS_EXPLICIT) {

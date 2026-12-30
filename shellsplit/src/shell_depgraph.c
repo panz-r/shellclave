@@ -16250,8 +16250,15 @@ bool shell_dep_literal_setup_preserves_scalars(const shell_dep_cmd_t *cmd) {
       !cmd->effective_command_known)
     return false;
   if (!dep_direct_external(cmd)) {
-    if (!cmd->status_builtin_return || cmd->token_count != 1u ||
+    if (!cmd->status_builtin_return ||
         cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)
+      return false;
+    shell_dep_getopts_form_t getopts = shell_dep_getopts_form(cmd);
+    if (getopts == SHELL_DEP_GETOPTS_EXPLICIT ||
+        getopts == SHELL_DEP_GETOPTS_POSITIONAL ||
+        getopts == SHELL_DEP_GETOPTS_REJECTED_BEFORE_SCAN)
+      return dep_pipeline_literal_arguments(cmd);
+    if (cmd->token_count != 1u)
       return false;
     const dep_token_t head = {cmd->tokens[0], cmd->token_lens[0]};
     return dep_token_static_equals(&head, ":") ||
