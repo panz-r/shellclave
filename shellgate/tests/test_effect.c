@@ -57260,6 +57260,35 @@ static void test_declared_helper_directory_scope(void) {
                     "read -r v && sandbox_fixture --directory "
                     "/project/jobs/a/b -- inspect_fixture run \"$v\"",
                     &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_effect_operand_model_t split_model = model;
+  split_model.window_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,11:--directory,");
+  add_command_pattern(wrapper,
+                      "sandbox_fixture --label * --directory * -- * run");
+  add_command_pattern(wrapper, "sandbox_fixture --label * * -- * run");
+  rule.first.operand_model = &split_model;
+  rule.first.helper_directory_argument =
+      SG_EFFECT_HELPER_DIRECTORY_OPTION_FIELD;
+  rule.first.helper_directory_split_option =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--directory");
+  rule.first.helper_directory_option_accepts_attached = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "read -r v && sandbox_fixture --label \"$v\" --directory "
+                    "/project/jobs/a -- inspect_fixture run",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "read -r v && sandbox_fixture --label \"$v\" --directory "
+                    "/project/jobs/a/b -- inspect_fixture run",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "read -r v && sandbox_fixture --label \"$v\" "
+                    "--directory=/project/jobs/a -- inspect_fixture run",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.operand_model = &model;
+  rule.first.helper_directory_argument = 2u;
+  rule.first.helper_directory_split_option = (sg_effect_operand_bytes_t){0};
+  rule.first.helper_directory_option_accepts_attached = false;
   rule.first.helper_directory_relative_to_wrapper = true;
   rule.first.launch_root_union = true;
   rule.first.scope_path_at_command_cwd = true;

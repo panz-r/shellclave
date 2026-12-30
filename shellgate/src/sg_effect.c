@@ -20369,9 +20369,38 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
   size_t position = clause->helper_directory_argument;
   if (!position)
     return FACT_YES;
-  if (position == SG_EFFECT_HELPER_DIRECTORY_OPTION_FIELD || position >= head ||
-      clause->helper_directory_split_option.length ||
-      clause->helper_directory_prefix_requires_independent_option)
+  bool automatic = position == SG_EFFECT_HELPER_DIRECTORY_OPTION_FIELD;
+  if (!automatic && position >= head)
+    return FACT_UNKNOWN;
+  helper_directory_field_t selected = {.position = position};
+  sg_effect_operand_bytes_t split = clause->helper_directory_split_option;
+  bool attached = clause->helper_directory_prefix_requires_independent_option;
+  if (split.length || attached) {
+    const sg_effect_operand_model_t *model = clause->operand_model;
+    sg_effect_operand_bytes_t marker =
+        attached ? clause->helper_directory_prefix : split;
+    option_window_projection_t mode =
+        attached ? OPTION_WINDOW_FIRST_LONG_ATTACHED
+        : clause->helper_directory_option_accepts_attached
+            ? (clause->helper_directory_split_option_uses_last
+                   ? OPTION_WINDOW_LAST_EITHER_VALUE
+                   : OPTION_WINDOW_FIRST_EITHER_VALUE)
+        : clause->helper_directory_split_option_uses_last
+            ? OPTION_WINDOW_LAST_VALUE
+            : OPTION_WINDOW_FIRST_VALUE;
+    if (model->argument >= head)
+      return FACT_UNKNOWN;
+    option_window_input_t input = {
+        .shape = shape->fields, .count = head, .next = model->argument};
+    shell_netstring_view_t field;
+    size_t index = SIZE_MAX;
+    if (scan_option_window_input(model, &input, model->argument, &field, marker,
+                                 &index, mode, &selected.joined) != FACT_YES ||
+        (!automatic && index != position))
+      return FACT_UNKNOWN;
+    position = selected.position = index;
+  }
+  if (!position || position >= head)
     return FACT_UNKNOWN;
   const st_argv_shape_field_t *field = &shape->fields[position];
   if (field->opaque ||
@@ -20379,13 +20408,12 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
        same_operand_word(field->data, field->length,
                          clause->operand_model->helper_window_marker)))
     return FACT_UNKNOWN;
-  sg_effect_operand_bytes_t directory =
-      helper_directory_value(clause, field->data, field->length, false);
+  sg_effect_operand_bytes_t directory = helper_directory_value(
+      clause, field->data, field->length, selected.joined);
   if (!directory.data)
     return FACT_UNKNOWN;
   fact_truth_t source = helper_directory_source(
-      clause, node, subjects->arguments,
-      (helper_directory_field_t){.position = position}, NULL);
+      clause, node, subjects->arguments, selected, NULL);
   if (source == FACT_YES)
     *out = directory;
   return source;
