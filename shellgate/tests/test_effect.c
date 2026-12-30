@@ -14997,6 +14997,22 @@ static void test_reaching_positional_vector_command_policy(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "set -- audit other; logtool discard \"$0\"", SG_EFFECT_NO_MATCH,
         0, 0);
+  check(gate,
+        "if probe; then set -- one audit; else set -- two audit; fi; logtool "
+        "discard \"$2\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "if probe; then set -- audit; else set -- dummy audit; shift; fi && "
+        "logtool discard \"$1\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "if probe; then set -- one audit; else set -- two; fi; logtool discard "
+        "\"$2\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then set -- one audit; else set -- two other; fi; logtool "
+        "discard \"$2\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.path = "/project/2";
   rule.first.path_length = sizeof("/project/2") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);

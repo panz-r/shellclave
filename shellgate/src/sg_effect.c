@@ -12887,6 +12887,21 @@ static SHELL_NONNULL(1, 4, 6) bool bound_positional_index(
     char *scratch, size_t capacity, size_t *width) {
   unsigned first;
   const shell_dep_cmd_t *setter = bound_positional_frame(query, &first);
+  if (!setter && !vector && *query->error == SG_OK) {
+    entry_scalar_arguments_t *memo = query->subjects->entry_scalar;
+    if (!memo->flow || !memo->schedule || memo->capture_building)
+      return false;
+    uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
+    bool known;
+    if (!shell_flow_positional_field_limited(
+            query->subjects->graph, memo->flow, memo->schedule, query->owner,
+            index, scratch, capacity, width, &known, &remaining)) {
+      *query->error = SG_ERR_TRUNC;
+      return false;
+    }
+    *memo->visits = SG_EFFECT_MAX_VISITS - remaining;
+    return known;
+  }
   if (!setter || index > setter->token_count - first ||
       (vector && setter->token_count - first != 1u))
     return false;
