@@ -57,7 +57,7 @@ static SHELL_NONNULL(1, 2, 3) bool control_literal_entry_scalar(
 /* No second scalar-state pass: the first successful store feeds its
  * immediately following ordinary predicate. Both admitted locale outcomes
  * must agree before the default projection can exclude a route. */
-static SHELL_NONNULL(1, 2, 3) void control_entry_length_guard(
+static SHELL_NONNULL(1, 2, 3) void control_entry_scalar_guard(
     const shell_dep_graph_t *dep, control_shape_t *model, const char *value,
     size_t length) {
   if (!model->head)
@@ -80,19 +80,24 @@ static SHELL_NONNULL(1, 2, 3) void control_entry_length_guard(
     return;
   const shell_dep_node_t *node = &dep->nodes[next - 1u];
   const shell_dep_doc_t *doc = &dep->nodes[document - 1u].doc;
-  shell_dep_scalar_length_test_t test;
-  shell_dep_scalar_length_outcomes_t outcomes;
-  if (node->type != SHELL_NODE_CMD ||
-      !shell_dep_scalar_length_test(&node->cmd, &test) ||
-      !shell_dep_doc_env_name_equals(doc, test.name, test.name_length) ||
-      !shell_dep_scalar_length_outcomes(&test, value, length, &outcomes))
+  if (node->type != SHELL_NODE_CMD)
     return;
+  const shell_dep_cmd_t *cmd = &node->cmd;
   uint8_t selected =
-      dep->entry_character_mode == SHELL_DEP_ENTRY_CHARACTERS_C_POSIX
-          ? outcomes.c_posix
-      : dep->entry_character_mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8
-          ? outcomes.utf8
-          : outcomes.c_posix | outcomes.utf8;
+      shell_dep_bound_scalar_string_return(cmd, doc, value, length);
+  if (!selected) {
+    shell_dep_scalar_length_test_t test;
+    shell_dep_scalar_length_outcomes_t outcomes;
+    if (!shell_dep_scalar_length_test(cmd, &test) ||
+        !shell_dep_doc_env_name_equals(doc, test.name, test.name_length) ||
+        !shell_dep_scalar_length_outcomes(&test, value, length, &outcomes))
+      return;
+    selected = dep->entry_character_mode == SHELL_DEP_ENTRY_CHARACTERS_C_POSIX
+                   ? outcomes.c_posix
+               : dep->entry_character_mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8
+                   ? outcomes.utf8
+                   : outcomes.c_posix | outcomes.utf8;
+  }
   control_stage_t *guard = &model->stages[next - 1u];
   guard->flags = (uint8_t)(guard->flags & ~(CONTROL_RETURNS_SUCCESS |
                                             CONTROL_RETURNS_FAILURE)) |
@@ -1148,7 +1153,7 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
   }
   if (entry_scalar_owner && entry_scalar_owner != model->head)
     return false;
-  control_entry_length_guard(g, model, entry_scalar, entry_scalar_length);
+  control_entry_scalar_guard(g, model, entry_scalar, entry_scalar_length);
   control_fresh_initial_capture_save(g, model);
   return true;
 }

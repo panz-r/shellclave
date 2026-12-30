@@ -370,6 +370,13 @@ static inline SHELL_NONNULL(1) bool shell_dep_pipeline_external_return(
   return !cmd->status_builtin_return && shell_dep_pipeline_invocation(cmd);
 }
 
+/* Compare only a certified exact scalar's bytes. This returns the
+ * conditional's result including internal !, before list/pipeline negation. */
+uint8_t shell_dep_bound_scalar_string_return(const shell_dep_cmd_t *cmd,
+                                             const shell_dep_doc_t *doc,
+                                             const char *value, size_t length)
+    SHELL_NONNULL(1, 2, 3);
+
 /* Narrow source Boolean coverage for a simple unresolved scalar string
  * predicate, independently of its runtime truth. */
 bool shell_dep_flow_passive_scalar_predicate(const shell_dep_cmd_t *cmd)

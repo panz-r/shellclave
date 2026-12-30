@@ -4789,12 +4789,26 @@ static void entry_literal_scalar_store_is_one_source_owned_step(void) {
   }
 }
 
-static void immediate_scalar_length_guard_prunes_only_agreeing_counts(void) {
+static void immediate_scalar_guard_keeps_exact_bytes_and_agreeing_counts(void) {
   static shell_dep_graph_t dep;
   static const struct {
     const char *source;
     uint8_t status;
   } cases[] = {
+      {"label=urgent; [[ $label == urgent ]] && show", SHELL_STATUS_SUCCESS},
+      {"label=normal; [[ $label == urgent ]] && show", SHELL_STATUS_FAILURE},
+      {"label=normal; if [[ $label == urgent ]]; then show; fi",
+       SHELL_STATUS_FAILURE},
+      {"label=urgent; [[ ! $label == urgent ]] && show", SHELL_STATUS_FAILURE},
+      {"label=urgent; ! [[ $label == urgent ]] && show", SHELL_STATUS_FAILURE},
+      {"label=normal; [[ urgent != \"$label\" ]] && show",
+       SHELL_STATUS_SUCCESS},
+      {"label=''; [[ -z $label ]] && show", SHELL_STATUS_SUCCESS},
+      {"label='é'; [[ -z $label ]] && show", SHELL_STATUS_FAILURE},
+      {"label='é'; [[ $label == 'é' ]] && show", SHELL_STATUS_SUCCESS},
+      {"label='a*'; [[ $label == 'a*' ]] && show", SHELL_STATUS_SUCCESS},
+      {"label=abc; [[ $other == abc ]] && show", SHELL_STATUS_EITHER},
+      {"label=abc; :; [[ $label == abc ]] && show", SHELL_STATUS_EITHER},
       {"label=abc; [[ ${#label} -le 3 ]] && show", SHELL_STATUS_SUCCESS},
       {"label=abcd; [[ ${#label} -le 3 ]] && show", SHELL_STATUS_FAILURE},
       {"label='éé'; [[ ${#label} -le 3 ]] && show", SHELL_STATUS_EITHER},
@@ -21694,7 +21708,7 @@ int main(void) {
   scalar_length_retains_distinct_byte_and_character_outcomes();
   scalar_length_predicate_keeps_both_routes_and_live_registers();
   entry_literal_scalar_store_is_one_source_owned_step();
-  immediate_scalar_length_guard_prunes_only_agreeing_counts();
+  immediate_scalar_guard_keeps_exact_bytes_and_agreeing_counts();
   scalar_length_uses_only_the_attested_exec_locale_lane();
   entry_scalar_origin_is_shared_until_any_possible_write();
   unproved_decimal_range_replaces_but_does_not_attest_register();

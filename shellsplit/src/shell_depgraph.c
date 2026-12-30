@@ -28152,8 +28152,9 @@ static SHELL_NONNULL(2) bool dep_scalar_literal_nonempty(unsigned char byte,
  * read and a fixed literal comparison need only both Boolean continuations,
  * not any guessed value. Keep parameter operators and pattern interpretation
  * outside this small source certificate. */
-bool shell_dep_scalar_string_test(const shell_dep_cmd_t *cmd,
-                                  shell_dep_scalar_string_test_t *out) {
+static SHELL_NONNULL(1, 2, 3) bool dep_scalar_string_recipe(
+    const shell_dep_cmd_t *cmd, shell_dep_scalar_string_test_t *out,
+    dep_token_t *literal) {
   if (!cmd->conditional_unresolved || cmd->conditional_arithmetic_unresolved ||
       cmd->kind != SHELL_COMMAND_CONDITIONAL ||
       cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN)
@@ -28176,12 +28177,26 @@ bool shell_dep_scalar_string_test(const shell_dep_cmd_t *cmd,
       return false;
     literal_side = 0u;
   }
-  bool nonempty = false;
-  if (!unary && !shell_source_visit_static_argument(
-                    cmd->conditional_operands[literal_side],
-                    cmd->conditional_operand_lengths[literal_side],
-                    dep_scalar_literal_nonempty, &nonempty))
+  *out = test;
+  *literal =
+      unary ? (dep_token_t){0}
+            : (dep_token_t){cmd->conditional_operands[literal_side],
+                            cmd->conditional_operand_lengths[literal_side]};
+  return true;
+}
+
+bool shell_dep_scalar_string_test(const shell_dep_cmd_t *cmd,
+                                  shell_dep_scalar_string_test_t *out) {
+  shell_dep_scalar_string_test_t test;
+  dep_token_t literal;
+  if (!dep_scalar_string_recipe(cmd, &test, &literal))
     return false;
+  bool nonempty = false;
+  if (literal.start &&
+      !shell_source_visit_static_argument(
+          literal.start, literal.len, dep_scalar_literal_nonempty, &nonempty))
+    return false;
+  shell_conditional_predicate_t pred = cmd->conditional_predicate;
   if (!nonempty)
     test.empty_return = pred == SHELL_CONDITIONAL_STRING_EMPTY ||
                                 pred == SHELL_CONDITIONAL_STRING_EQUAL
@@ -28189,6 +28204,49 @@ bool shell_dep_scalar_string_test(const shell_dep_cmd_t *cmd,
                             : SHELL_DEP_RETURN_FAILURE;
   *out = test;
   return true;
+}
+
+typedef struct {
+  const char *value;
+  size_t remaining;
+  bool mismatch;
+} dep_bound_string_comparison_t;
+
+static SHELL_NONNULL(2) bool dep_compare_bound_string_byte(unsigned char byte,
+                                                           void *context) {
+  dep_bound_string_comparison_t *comparison = context;
+  if (!comparison->remaining) {
+    comparison->mismatch = true;
+  } else {
+    comparison->mismatch |= byte != (unsigned char)*comparison->value++;
+    --comparison->remaining;
+  }
+  return true;
+}
+
+uint8_t shell_dep_bound_scalar_string_return(const shell_dep_cmd_t *cmd,
+                                             const shell_dep_doc_t *doc,
+                                             const char *value, size_t length) {
+  shell_dep_scalar_string_test_t test;
+  dep_token_t literal;
+  if (!dep_scalar_string_recipe(cmd, &test, &literal) ||
+      !shell_dep_doc_env_name_equals(doc, test.name, test.name_length))
+    return SHELL_DEP_RETURN_UNPROVED;
+  bool matches = length == 0;
+  if (literal.start) {
+    dep_bound_string_comparison_t comparison = {value, length, false};
+    if (!shell_source_visit_static_argument(literal.start, literal.len,
+                                            dep_compare_bound_string_byte,
+                                            &comparison))
+      return SHELL_DEP_RETURN_UNPROVED;
+    matches = !comparison.remaining && !comparison.mismatch;
+  }
+  const shell_conditional_predicate_t pred = cmd->conditional_predicate;
+  const bool invert = pred == SHELL_CONDITIONAL_STRING_NONEMPTY ||
+                      pred == SHELL_CONDITIONAL_STRING_NOT_EQUAL;
+  return ((matches != invert) != cmd->conditional_negated)
+             ? SHELL_DEP_RETURN_SUCCESS
+             : SHELL_DEP_RETURN_FAILURE;
 }
 
 shell_dep_capture_state_t
