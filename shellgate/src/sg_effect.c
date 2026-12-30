@@ -34402,6 +34402,29 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
       shell_flow_point_insert(&waits->saved_success, at);
     }
   }
+  /* Reuse the same direct-last provenance only when an older saved
+   * wait can consume the pending credit that an opaque last wait loses. */
+  bool older = false;
+  for (uint16_t i = 0; acyclic && i < parent->commands.success_count; ++i) {
+    uint16_t at = parent->commands.success[i];
+    uint8_t owner = parent->graph.points[at].owner;
+    older |= waits->named_launch[owner] &&
+             shell_flow_point_contains(&waits->saved_success, at) &&
+             !shell_flow_point_contains(&waits->last_success, at);
+  }
+  if (older) {
+    sg_error_t error = prepare_direct_wait_owners(graph, parent, visits);
+    if (error != SG_OK)
+      return error;
+    for (uint16_t i = 0; i < parent->commands.success_count; ++i) {
+      uint16_t at = parent->commands.success[i];
+      uint8_t owner = parent->graph.points[at].owner;
+      uint8_t launch = parent->direct_wait.owner[owner];
+      if (!waits->named_launch[owner] && launch != SHELL_FLOW_NO_OWNER &&
+          shell_flow_point_contains(&waits->last_success, at))
+        waits->named_launch[owner] = (uint8_t)(launch + 1u);
+    }
+  }
   parent->outstanding_waits_ready = true;
   return SG_OK;
 }

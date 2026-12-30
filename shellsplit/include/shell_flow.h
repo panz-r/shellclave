@@ -1495,6 +1495,7 @@ typedef struct {
   shell_flow_point_set_t all_success, last_success, may_have_retired;
   shell_flow_point_set_t saved_success; /* Candidate until provenance agrees. */
   /* Optional acyclic same-parent source proof indexed by wait owner.
+   * Saved and direct last-child requests may share this provenance.
    * Nonzero is the exact launch owner plus one, never a PID value. */
   uint8_t named_launch[SHELL_DEP_MAX_NODES];
 } shell_flow_wait_termination_index_t;

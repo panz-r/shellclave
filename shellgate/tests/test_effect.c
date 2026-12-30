@@ -13031,6 +13031,16 @@ static void test_background_outstanding_limit_retires_at_most_one_child(void) {
         "if wait -f -- \"$a\" && wait -f -- \"$a\"; "
         "then render c & render d & fi; fi",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "render a & if a=$!; then render b & "
+        "if wait -f \"$!\" && wait -f -- \"$a\"; "
+        "then render c & render d & fi; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "render a & if a=$!; then render b & "
+        "if wait -f \"$!\" && wait -f \"$!\"; "
+        "then render c & render d & fi; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.max_attempts = 3u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate,
