@@ -19030,6 +19030,13 @@ static SHELL_NONNULL(1, 2, 3, 4) setting_evidence_t
                           setting_origin_view_t origin,
                           sg_effect_operand_bytes_t *key);
 
+static SHELL_NONNULL(1, 2, 4, 6) fact_truth_t
+    shape_helper_directory(const sg_effect_clause_t *clause,
+                           const effect_measured_shape_t *shape, size_t head,
+                           const shell_dep_node_t *node,
+                           const shell_command_arguments_t *arguments,
+                           sg_effect_operand_bytes_t *out);
+
 static SHELL_NONNULL(1, 2) setting_evidence_t
     shape_helper_setting(const sg_effect_clause_t *clause,
                          const effect_measured_shape_t *shape,
@@ -20046,8 +20053,17 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
     return st_policy_may_match_argv_shape(clause->peer_policy, tail, width)
                ? SETTING_UNPROVED
                : SETTING_WRONG_HELPER;
-  if (helper_pathname_setting(clause))
-    return SETTING_UNPROVED;
+  if (helper_pathname_setting(clause)) {
+    origin.profile_in_helper = !model->helper_file_relative_to_invocation;
+    if (clause->helper_directory_argument) {
+      if (clause->helper_directory_argument ==
+              SG_EFFECT_HELPER_DIRECTORY_OPTION_FIELD ||
+          shape_helper_directory(clause, shape, head, origin.node,
+                                 origin.arguments,
+                                 &origin.profile_helper_directory) != FACT_YES)
+        return SETTING_UNPROVED;
+    }
+  }
   origin.first = head + 1u;
   sg_effect_operand_model_t inner = normalized_helper_setting(model);
   sg_effect_clause_t setting = *clause;
@@ -20899,11 +20915,11 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
 /* A fixed declared directory slot is independent of unrelated opaque
  * fields in the wrapper or helper. Actual explicit path bytes and their
  * source-literal contract are still required. */
-static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
+static SHELL_NONNULL(1, 2, 4, 6) fact_truth_t
     shape_helper_directory(const sg_effect_clause_t *clause,
                            const effect_measured_shape_t *shape, size_t head,
                            const shell_dep_node_t *node,
-                           command_subject_index_t *subjects,
+                           const shell_command_arguments_t *arguments,
                            sg_effect_operand_bytes_t *out) {
   *out = (sg_effect_operand_bytes_t){0};
   size_t position = clause->helper_directory_argument;
@@ -20952,8 +20968,8 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
       clause, field->data, field->length, selected.joined);
   if (!directory.data)
     return FACT_UNKNOWN;
-  fact_truth_t source = helper_directory_source(
-      clause, node, subjects->arguments, selected, NULL);
+  fact_truth_t source =
+      helper_directory_source(clause, node, arguments, selected, NULL);
   if (source == FACT_YES)
     *out = directory;
   return source;
@@ -20971,8 +20987,8 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   if (admitted != FACT_YES)
     return proved_helper_only ? FACT_UNKNOWN : admitted;
   sg_effect_operand_bytes_t directory;
-  fact_truth_t origin =
-      shape_helper_directory(clause, shape, head, node, subjects, &directory);
+  fact_truth_t origin = shape_helper_directory(clause, shape, head, node,
+                                               subjects->arguments, &directory);
   if (origin != FACT_YES)
     return origin;
   if (clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE) {
@@ -21033,8 +21049,8 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   if (admitted != FACT_YES)
     return proved_helper_only ? FACT_UNKNOWN : admitted;
   sg_effect_operand_bytes_t directory;
-  fact_truth_t directory_origin =
-      shape_helper_directory(clause, shape, head, node, subjects, &directory);
+  fact_truth_t directory_origin = shape_helper_directory(
+      clause, shape, head, node, subjects->arguments, &directory);
   if (directory_origin != FACT_YES)
     return directory_origin;
   fact_truth_t located = shape_locate_helper_field(
@@ -21103,8 +21119,8 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t shape_helper_binding_property(
   if (admitted != FACT_YES)
     return proved_helper_only ? FACT_UNKNOWN : admitted;
   sg_effect_operand_bytes_t directory;
-  fact_truth_t directory_origin =
-      shape_helper_directory(clause, shape, head, node, subjects, &directory);
+  fact_truth_t directory_origin = shape_helper_directory(
+      clause, shape, head, node, subjects->arguments, &directory);
   if (directory_origin != FACT_YES)
     return directory_origin;
   fact_truth_t located =
@@ -21369,6 +21385,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
        clause->kind == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL ||
        clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX ||
        helper_typed_value_kind(clause->kind) ||
+       helper_last_setting_kind(clause->kind) ||
        helper_wrapper_launch_property_kind(clause->kind) ||
        helper_executable_kind(clause->kind) ||
        clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE ||
@@ -21391,6 +21408,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
         shape != FACT_YES ? FACT_UNKNOWN
         : clause->kind == SG_EFFECT_COMMAND_ARGV_TAIL
             ? shape_helper_membership(clause, &candidate, positive_scope)
+        : helper_last_setting_kind(clause->kind)
+            ? setting_satisfies(shape_helper_setting(
+                  clause, &candidate,
+                  (setting_origin_view_t){.node = node,
+                                          .arguments = subjects->arguments,
+                                          .graph = subjects->graph,
+                                          .shape = &candidate},
+                  NULL))
         : helper_typed_value_kind(clause->kind)
             ? shape_helper_typed_property(clause, &candidate,
                                           proved_helper_only)

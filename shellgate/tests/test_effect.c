@@ -60731,6 +60731,23 @@ static void test_helper_profile_path_uses_admitted_directory(void) {
       "fi; relay_fixture . -- transport --config=profile.cfg --profile=strict",
       SG_EFFECT_NO_MATCH, 0, 0);
 
+  model.helper_data_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("6:--note,");
+  add_command_pattern(owner, "relay_fixture * -- * * * *");
+  add_command_pattern(peer, "transport * * *");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t shape_limits = SHELL_DEP_LIMITS_DEFAULT;
+  shape_limits.capture_launch_env = true;
+  check_with_limits(gate,
+                    "read -r v && relay_fixture /project/team -- transport "
+                    "--note \"$v\" --config=profile.cfg",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "read -r v && relay_fixture /project/legacy -- transport "
+                    "--note \"$v\" --config=profile.cfg",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  model.helper_data_value_options = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   rule.action = SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK;
   rule.second = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE,
                                      .owner_policy = owner,
