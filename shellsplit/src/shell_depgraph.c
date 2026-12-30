@@ -17056,6 +17056,11 @@ bool shell_dep_positional_set_shape(const shell_dep_cmd_t *cmd, unsigned *fixed,
       ++lists;
       continue;
     }
+    unsigned repetitions;
+    if (shell_word_repeated_positional_vectors(word, width, &repetitions)) {
+      ++sliced;
+      continue;
+    }
     unsigned index;
     shell_word_positional_slice_t slice;
     shell_word_positional_affix_t affix;
