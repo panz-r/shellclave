@@ -16503,6 +16503,54 @@ bool shell_dep_getopts_ordinary_target(const shell_dep_cmd_t *cmd,
   return shell_test_static_presence_name(name, width);
 }
 
+/* Borrow only the bounded literal optstring and actual first explicit
+ * data word. The caller separately certifies a fresh parser cursor. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_getopts_fresh_literal_fields(
+    const shell_dep_cmd_t *cmd, shell_dep_getopts_fresh_result_t *out,
+    dep_static_word_t *optstring, dep_static_word_t *first,
+    unsigned *following) {
+  if (dep_getopts_parent_form(cmd, NULL) != SHELL_DEP_GETOPTS_EXPLICIT ||
+      !shell_dep_getopts_ordinary_target(cmd, &out->target.name,
+                                         &out->target.name_length))
+    return false;
+  unsigned at = cmd->effective_command_token + 1u;
+  if (at < cmd->token_count &&
+      dep_token_static_equals(
+          &(dep_token_t){cmd->tokens[at], cmd->token_lens[at]}, "--"))
+    ++at;
+  if (at + 2u >= cmd->token_count ||
+      !dep_static_word(&(dep_token_t){cmd->tokens[at], cmd->token_lens[at]},
+                       optstring) ||
+      optstring->length > sizeof optstring->head ||
+      !dep_static_word(
+          &(dep_token_t){cmd->tokens[at + 2u], cmd->token_lens[at + 2u]},
+          first))
+    return false;
+  *following = at + 3u;
+  return true;
+}
+
+bool shell_dep_getopts_fresh_literal_result(
+    const shell_dep_cmd_t *cmd, shell_dep_getopts_fresh_result_t *out) {
+  *out = (shell_dep_getopts_fresh_result_t){0};
+  dep_static_word_t optstring, first;
+  unsigned following;
+  if (!dep_getopts_fresh_literal_fields(cmd, out, &optstring, &first,
+                                        &following) ||
+      first.length < 2u || first.head[0] != '-' || first.head[1] == '-' ||
+      first.head[1] == ':' || first.head[1] == '?' ||
+      (unsigned char)first.head[1] > 127u)
+    return false;
+  const char *selected =
+      memchr(optstring.head, first.head[1], optstring.length);
+  if (!selected ||
+      (selected + 1u < optstring.head + optstring.length && selected[1] == ':'))
+    return false;
+  out->option = (unsigned char)first.head[1];
+  out->raw_return = SHELL_DEP_RETURN_SUCCESS;
+  return true;
+}
+
 shell_dep_getopts_scalar_effect_t
 shell_dep_getopts_scalar_effect(const shell_dep_cmd_t *cmd, const char *name,
                                 size_t length) {

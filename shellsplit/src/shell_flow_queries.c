@@ -5101,6 +5101,28 @@ bool shell_flow_literal_scalar_catalog_build_limited(
       ++count;
     }
   }
+  /* Reuse the same parent cursor census as the fresh-batch effect, once
+   * for an actual selected parser cohort. No per-name cursor traversal. */
+  shell_flow_owner_set_t fresh_options = {0};
+  bool needs_cursor = false;
+  for (uint8_t owner = shell_flow_owner_next(&selected, 0u);
+       owner != SHELL_FLOW_NO_OWNER;
+       owner = shell_flow_owner_next(&selected, (uint8_t)(owner + 1u)))
+    if (dep->nodes[owner].type == SHELL_NODE_CMD &&
+        shell_dep_getopts_form(&dep->nodes[owner].cmd) ==
+            SHELL_DEP_GETOPTS_EXPLICIT) {
+      needs_cursor = true;
+      break;
+    }
+  if (needs_cursor) {
+    uint32_t charge = 4u * flow->point_count;
+    if (charge > *remaining)
+      return false;
+    *remaining -= charge;
+    shell_flow_point_set_t reached = {0};
+    shell_flow_forward_index(flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_getopts_fresh_batches(dep, flow, &reached, &fresh_options);
+  }
   flow_literal_value_key_t *keys = count ? malloc(count * sizeof(*keys)) : NULL;
   if (keys) {
     unsigned used = 0;
@@ -5117,9 +5139,19 @@ bool shell_flow_literal_scalar_catalog_build_limited(
         exact = flow_literal_captured_bytes(dep, doc, keys[used].bytes,
                                             sizeof keys[used].bytes, &length);
       } else {
-        exact = shell_dep_printf_literal_assignment_bytes(
-            dep, doc, &writes[doc], keys[used].bytes, sizeof keys[used].bytes,
-            &length);
+        shell_dep_getopts_fresh_result_t option;
+        exact = shell_flow_owner_contains(&fresh_options, doc) &&
+                shell_dep_getopts_fresh_literal_result(&dep->nodes[doc].cmd,
+                                                       &option) &&
+                option.raw_return == SHELL_DEP_RETURN_SUCCESS;
+        if (exact) {
+          writes[doc] = option.target;
+          keys[used].bytes[0] = (char)option.option;
+          length = 1u;
+        } else
+          exact = shell_dep_printf_literal_assignment_bytes(
+              dep, doc, &writes[doc], keys[used].bytes, sizeof keys[used].bytes,
+              &length);
       }
       if (!exact && dep->nodes[doc].type == SHELL_NODE_CMD &&
           !shell_flow_owner_contains(&captured, doc) &&

@@ -41,6 +41,20 @@ bool shell_dep_read_later_target(const shell_dep_cmd_t *cmd, const char *name,
 bool shell_dep_getopts_ordinary_target(const shell_dep_cmd_t *cmd,
                                        const char **name, size_t *width)
     SHELL_NONNULL(1, 2, 3);
+/* One selected scan result under an independently proved fresh cursor.
+ * Argument bytes are not retained; exact presence and length describe the
+ * actual OPTARG role. The raw return remains independent of setup. */
+typedef struct {
+  shell_dep_printf_assignment_request_t target;
+  unsigned char option;
+  uint8_t raw_return;
+  bool optarg_present;
+  size_t optarg_length;
+} shell_dep_getopts_fresh_result_t;
+bool shell_dep_getopts_fresh_literal_result(
+    const shell_dep_cmd_t *cmd, shell_dep_getopts_fresh_result_t *out)
+    SHELL_NONNULL(1, 2);
+
 bool shell_dep_printf_dynamic_assignment_source(
     const shell_dep_graph_t *graph, uint32_t owner,
     shell_dep_printf_scalar_ref_t *source) SHELL_NONNULL(1, 3);
