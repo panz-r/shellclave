@@ -13586,6 +13586,7 @@ typedef struct {
   sg_effect_operand_bytes_t name;
   const shell_flow_graph_t *flow;
   bool exec_entry;
+  uint32_t generation;
   union {
     shell_flow_env_index_t *presence;
     shell_flow_env_value_index_t *values;
@@ -13676,6 +13677,7 @@ typedef struct {
    * irrelevant selectors do not acquire an inherited row. */
   void **inherited_storage;
   const shell_flow_graph_t *active_flow;
+  uint32_t active_generation;
   const env_inherited_entry_t *active_inherited[ENV_PREFIX_WIDTH];
   bool exact_environment;
   bool include_exec_setup;
@@ -21472,19 +21474,27 @@ struct env_flow_context {
   const shell_flow_command_index_t *reachable;
   const shell_flow_point_set_t *reached;
   flow_schedule_cache_t *schedule;
+  uint32_t generation;
 };
 
 /* Prefix facts come from the dependency graph, but inherited values,
  * reachability and agreement caches belong to one control-flow projection. */
-static SHELL_NONNULL(1) void bind_env_flow(env_prefix_index_t *index,
-                                           const shell_flow_graph_t *flow) {
-  if (index->active_flow == flow)
+static SHELL_NONNULL(1) void bind_env_flow_generation(
+    env_prefix_index_t *index, const shell_flow_graph_t *flow,
+    uint32_t generation) {
+  if (index->active_flow == flow && index->active_generation == generation)
     return;
   index->active_flow = flow;
+  index->active_generation = generation;
   memset(index->active_inherited, 0, sizeof index->active_inherited);
   index->presence_ready = index->profile_test_ready = index->agreement_ready =
       false;
   index->cold_profile_names = 0;
+}
+
+static SHELL_NONNULL(1) void bind_env_flow(env_prefix_index_t *index,
+                                           const shell_flow_graph_t *flow) {
+  bind_env_flow_generation(index, flow, 0u);
 }
 
 static SHELL_NONNULL(1, 3, 4, 5) const env_inherited_entry_t *memo_env_flow(
@@ -21494,7 +21504,7 @@ static SHELL_NONNULL(1, 3, 4, 5) const env_inherited_entry_t *memo_env_flow(
   for (; age < index->cache_width; ++age) {
     unsigned slot = index->inherited_lru[age];
     const env_inherited_entry_t *entry = &index->inherited[slot];
-    if (entry->flow == ctx->flow &&
+    if (entry->flow == ctx->flow && entry->generation == ctx->generation &&
         entry->exec_entry == index->include_exec_setup &&
         equal_operand_bytes(entry->name, name))
       break;
@@ -21536,6 +21546,7 @@ static SHELL_NONNULL(1, 3, 4, 5) const env_inherited_entry_t *memo_env_flow(
   }
   entry->name = name;
   entry->flow = ctx->flow;
+  entry->generation = ctx->generation;
   entry->exec_entry = index->include_exec_setup;
   const shell_flow_schedule_t *schedule =
       ctx->schedule->ready ? &ctx->schedule->value : NULL;
@@ -41029,7 +41040,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   *visits += charge;
   const sg_effect_clause_t *clause = &step->rule.first;
   workspace_path_scan_t workspace = {
-      {graph, flow, commands, reached, schedule}, environment, visits};
+      {graph, flow, commands, reached, schedule, 0u}, environment, visits};
   sg_error_t error = prepare_open_route_index(
       graph, flow, commands, clause, opens, subjects, memo, operand,
       step->rule.pathname_budget_per_workspace
@@ -42061,7 +42072,8 @@ typedef struct {
   const st_policy_t *success_policy;
   shell_dep_capture_assignment_index_t captures;
   shell_flow_graph_t graph;
-  shell_flow_schedule_t schedule;
+  flow_schedule_cache_t schedule;
+  uint32_t generation;
   shell_flow_command_index_t commands;
   shell_flow_point_set_t reached;
   struct {
@@ -42105,6 +42117,8 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
   if (!memo->checked)
     shell_dep_capture_assignment_index_build(dep, &memo->captures);
   memo->checked = true;
+  ++memo->generation;
+  memo->schedule.ready = false;
   memo->success_policy = success_policy;
   /* Scalar origins are indexed in this precise graph, not in the prior
    * rule's projection. Never give the default a stronger getter promise. */
@@ -42142,7 +42156,7 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
     return SG_ERR_TRUNC;
   *visits += charge;
   shell_flow_forward_index(&memo->graph, SHELL_FLOW_ENTRY_ID, &memo->reached);
-  shell_flow_schedule_build(&memo->graph, &memo->reached, &memo->schedule);
+  ensure_flow_schedule(&memo->graph, &memo->reached, &memo->schedule);
   shell_flow_command_index_build(&memo->graph, &memo->reached, &memo->commands);
   return SG_OK;
 }
@@ -42180,7 +42194,7 @@ static SHELL_NONNULL(1, 2) sg_error_t
   if (error == SG_OK && memo->available) {
     scalar->flow = &memo->graph;
     scalar->phases = &memo->commands;
-    scalar->schedule = &memo->schedule;
+    scalar->schedule = &memo->schedule.value;
   }
   return error;
 }
@@ -42237,7 +42251,7 @@ static sg_error_t prepare_scalar_entry(void *context) {
   if (cohort) {
     lazy_scalar_main_t *main = &entry->main;
     pipe_environment_flow_t lazy = {
-        .context = {main->dep, NULL, NULL, main->reached, main->schedule},
+        .context = {main->dep, NULL, NULL, main->reached, main->schedule, 0u},
         .work = main->flow,
         .reached = main->reached,
         .commands = main->commands,
@@ -42274,8 +42288,9 @@ static SHELL_NONNULL(1, 2, 3, 5) const uint32_t *snapshot_restore_origins(
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_RESTORE_SCALAR_ORIGINS);
 #endif
-  shell_flow_saved_scalar_store_cover(dep, &memo->graph, &memo->schedule, name,
-                                      width, memo->value[j].origins, true);
+  shell_flow_saved_scalar_store_cover(dep, &memo->graph, &memo->schedule.value,
+                                      name, width, memo->value[j].origins,
+                                      true);
   return memo->value[j].origins;
 }
 
@@ -42371,7 +42386,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) bool observe_snapshot_cover(
     }
     const char *name;
     size_t width;
-    if (!memo->schedule.acyclic ||
+    if (!memo->schedule.value.acyclic ||
         !shell_flow_scalar_copy_source(dep, point, &name, &width))
       return false;
     if (!snapshot_copy_input(dep, memo, at, name, width, visits, &cover, error))
@@ -42586,12 +42601,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     shell_flow_project_owners(flow, phase.points, phase.count, &checkpoints,
                               &observed);
   }
-  uint32_t charge = flow->point_count * (memo->schedule.acyclic ? 3u : 8u);
+  uint32_t charge =
+      flow->point_count * (memo->schedule.value.acyclic ? 3u : 8u);
   if (charge > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += charge;
   uint16_t witness = shell_flow_reversible_state_witness(
-      flow, &memo->schedule, SHELL_FLOW_ENTRY_ID, events, &observed);
+      flow, &memo->schedule.value, SHELL_FLOW_ENTRY_ID, events, &observed);
   if (witness == SHELL_FLOW_NO_POINT)
     return SG_OK;
   if (flow->points[witness].owner != SHELL_FLOW_NO_OWNER)
@@ -43031,7 +43047,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
       return SG_ERR_TRUNC;
     *visits += charge;
     workspace_path_scan_t workspace = {
-        {graph, flow, commands, reached, schedule}, environment, visits};
+        {graph, flow, commands, reached, schedule, 0u}, environment, visits};
     bool requires_success = step->rule.cleanup_requires_success;
     if (!memo->cleanup || requires_success != memo->cleanup_requires_success ||
         !equal_route_selector(memo->cleanup, clean)) {
@@ -43127,7 +43143,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
         env_prefix_index_t *environment, uint32_t *visits) {
   bool workspace_verifier = workspace_path_set_kind(verifier->kind);
   workspace_path_scan_t workspace = {
-      {graph, flow, commands, reached, schedule}, environment, visits};
+      {graph, flow, commands, reached, schedule, 0u}, environment, visits};
   bool multiple_barriers =
       workspace_verifier || temporal_path_tail_kind(verifier->kind);
   union {
@@ -43350,7 +43366,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11) sg_error_t
     return SG_ERR_TRUNC;
   *visits += census_charge;
   workspace_path_scan_t workspace = {
-      {graph, flow, commands, reached, schedule}, environment, visits};
+      {graph, flow, commands, reached, schedule, 0u}, environment, visits};
   sg_error_t error = prepare_open_route_index(
       graph, flow, commands, &step->rule.first, opens, subjects, memo,
       invocation ? &step->rule.first : NULL,
@@ -44219,7 +44235,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     return SG_ERR_TRUNC;
   *visits += charge;
   workspace_path_scan_t workspace = {
-      {graph, flow, commands, reached, schedule}, environment, visits};
+      {graph, flow, commands, reached, schedule, 0u}, environment, visits};
   bool workspace_creator = workspace_path_set_kind(creator->kind);
   if (workspace_creator) {
     bind_env_flow(environment, flow);
@@ -44402,7 +44418,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   bool workspace_cleanup = workspace_path_set_kind(step->rule.second.kind);
   if (workspace_cleanup || temporal_path_tail_kind(step->rule.second.kind)) {
     workspace_path_scan_t workspace = {
-        {graph, flow, commands, reached, schedule}, environment, visits};
+        {graph, flow, commands, reached, schedule, 0u}, environment, visits};
     if (SHELL_DEP_MAX_NODES > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += SHELL_DEP_MAX_NODES;
@@ -46621,6 +46637,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
   env_prefix.exact_environment = plan->exact_environment;
   env_prefix.count = 0;
   env_prefix.active_flow = NULL;
+  env_prefix.active_generation = 0u;
   /* Key-only pipe rules need this table without preparing an environment
    * census. A changed census invalidates agreement, not the table itself. */
   env_prefix.pipe_orders[0] = env_prefix.pipe_orders[1] = 0;
@@ -47122,12 +47139,15 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
         pipeline_reverse = &cleanup_index.reverse;
       }
       bool launch_prior = false;
-      env_flow_context_t prior_context = {graph, modeled ? &flow : NULL,
+      env_flow_context_t prior_context = {graph,
+                                          modeled ? &flow : NULL,
                                           commands_indexed ? &commands : NULL,
-                                          &reached, &schedule};
+                                          &reached,
+                                          &schedule,
+                                          0u};
       if (!modeled && aggregate_launch_prior_rule(&step->rule)) {
         pipe_environment_flow_t lazy = {
-            .context = {graph, NULL, NULL, &reached, &schedule},
+            .context = {graph, NULL, NULL, &reached, &schedule, 0u},
             .work = &flow,
             .reached = &reached,
             .commands = &commands,
@@ -47234,7 +47254,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
             modeled ? &pipeline_status : NULL;
         if (launch_completion) {
           pipe_environment_flow_t lazy = {
-              .context = {graph, NULL, NULL, &reached, &schedule},
+              .context = {graph, NULL, NULL, &reached, &schedule, 0u},
               .work = &flow,
               .reached = &reached,
               .commands = &commands,
@@ -47452,9 +47472,12 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
     if (queries & SG_FLOW_UMASK) {
       bool setup = step->rule.first.kind == SG_EFFECT_FILE_SETUP_UMASK;
       const shell_flow_owner_set_t *mask_candidates = NULL;
-      env_flow_context_t mask_context = {graph, modeled ? &flow : NULL,
-                                         modeled ? &commands : NULL, &reached,
-                                         &schedule};
+      env_flow_context_t mask_context = {graph,
+                                         modeled ? &flow : NULL,
+                                         modeled ? &commands : NULL,
+                                         &reached,
+                                         &schedule,
+                                         0u};
       if (!modeled && !setup &&
           (step->rule.second.kind == SG_EFFECT_NONE ||
            step->rule.second.kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
@@ -47462,7 +47485,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
                SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE ||
            helper_workspace_launch_scope_rule(&step->rule))) {
         pipe_environment_flow_t lazy = {
-            .context = {graph, NULL, NULL, &reached, &schedule},
+            .context = {graph, NULL, NULL, &reached, &schedule, 0u},
             .work = &flow,
             .reached = &reached,
             .commands = &commands,
@@ -47624,7 +47647,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
         pipe_key_action(step->rule.action)) {
       bool decided = false;
       pipe_environment_flow_t lazy = {
-          .context = {graph, NULL, NULL, &reached, &schedule},
+          .context = {graph, NULL, NULL, &reached, &schedule, 0u},
           .work = &flow,
           .reached = &reached,
           .commands = &commands,
@@ -47756,9 +47779,12 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
                                         *hard_setup_row = NULL;
       uint8_t *relation_row = NULL, *setup_relation_row = NULL;
       const shell_flow_owner_set_t *limit_candidates = NULL;
-      env_flow_context_t limit_context = {graph, modeled ? &flow : NULL,
-                                          modeled ? &commands : NULL, &reached,
-                                          &schedule};
+      env_flow_context_t limit_context = {graph,
+                                          modeled ? &flow : NULL,
+                                          modeled ? &commands : NULL,
+                                          &reached,
+                                          &schedule,
+                                          0u};
       if (!modeled && !setup_limit && resource != SHELL_FLOW_SOFT_LIMIT_COUNT &&
           (step->rule.second.kind == SG_EFFECT_NONE ||
            step->rule.second.kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
@@ -47766,7 +47792,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
                SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE ||
            helper_workspace_launch_scope_rule(&step->rule))) {
         pipe_environment_flow_t lazy = {
-            .context = {graph, NULL, NULL, &reached, &schedule},
+            .context = {graph, NULL, NULL, &reached, &schedule, 0u},
             .work = &flow,
             .reached = &reached,
             .commands = &commands,
@@ -47951,9 +47977,12 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
     }
     if (queries & (SG_FLOW_UNARY_ENV | SG_FLOW_DECLARED_SETTING)) {
       bool decided = false;
-      env_flow_context_t context = {graph, modeled ? &flow : NULL,
-                                    modeled ? &commands : NULL, &reached,
-                                    &schedule};
+      env_flow_context_t context = {graph,
+                                    modeled ? &flow : NULL,
+                                    modeled ? &commands : NULL,
+                                    &reached,
+                                    &schedule,
+                                    0u};
       const shell_flow_pipeline_launch_index_t *cohorts = NULL;
       const shell_flow_owner_set_t *candidates = NULL;
       bool launch_only = (launch_environment_only_clause(&step->rule.first) &&
@@ -47985,17 +48014,32 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
                    ((queries & SG_FLOW_DECLARED_SETTING) &&
                     step->rule.second.kind ==
                         SG_EFFECT_COMMAND_ENV_PRECEDENCE)) {
-          error = prepare_parent_launch_attributes(
-              &context, &env_prefix, &background_parent,
-              &parent_attribute_candidates, &parent_attribute_candidates_ready,
-              &visits);
+          error = prepare_entry_scalar_capture(graph, snapshot_restore,
+                                               &subjects, &visits);
           if (error != SG_OK)
             return error;
-          if (context.flow)
-            candidates = &parent_attribute_candidates;
+          snapshot_restore_memo_t *capture = *snapshot_restore;
+          if (capture && capture->available && !capture->success_policy) {
+            /* The default graph retains both capture assignment outcomes.
+             * A stronger rule-specific getter guarantee is not shared. */
+            context.flow = &capture->graph;
+            context.reachable = &capture->commands;
+            context.reached = &capture->reached;
+            context.schedule = &capture->schedule;
+            context.generation = capture->generation;
+          } else {
+            error = prepare_parent_launch_attributes(
+                &context, &env_prefix, &background_parent,
+                &parent_attribute_candidates,
+                &parent_attribute_candidates_ready, &visits);
+            if (error != SG_OK)
+              return error;
+            if (context.flow)
+              candidates = &parent_attribute_candidates;
+          }
         }
       }
-      bind_env_flow(&env_prefix, context.flow);
+      bind_env_flow_generation(&env_prefix, context.flow, context.generation);
       if (queries & SG_FLOW_DECLARED_SETTING)
         error = eval_declared_setting(step, &context, &env_prefix, &subjects,
                                       &declared_setting, &visits, &best, &rank,
