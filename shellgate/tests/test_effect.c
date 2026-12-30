@@ -18765,6 +18765,26 @@ static void test_label_bounds_actual_argv_bytes(void) {
   size_t shape_hits = sg_test_effect_shape_hits();
   check_with_limits(gate, "v=abc; if probe; then v=xyz; fi; label \"$v\"",
                     &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "IFS=: && if probe; then set -- a b; else set -- x y; fi && "
+      "set -- \"$*\" && label \"$1\"",
+      &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "IFS=: && if probe; then set -- ab c; else set -- xy z; fi && "
+      "set -- \"$*\" && label \"$1\"",
+      &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "IFS='' && if probe; then set -- ab c; else set -- xy z; fi && "
+      "set -- \"$*\" && label \"$1\"",
+      &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then set -- ab c; else set -- xy z; fi; "
+                    "set -- \"$*\" && label \"$1\"",
+                    &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+
   check_with_limits(gate,
                     "if probe; then set -- a; else set -- b; fi; "
                     "set -- \"x$@y\" && label \"$1\"",

@@ -3856,7 +3856,7 @@ static bool flow_selected_replacement_join(
     const shell_flow_schedule_t *schedule,
     const shell_flow_positional_frame_t *frames, uint8_t owner,
     shell_flow_positional_frame_t span, char *out, size_t capacity,
-    size_t *written, uint32_t *remaining, unsigned depth,
+    size_t *written, uint32_t *remaining, unsigned depth, bool measure,
     shell_reached_positional_named_lookup_fn lookup, void *lookup_context,
     bool *limited) {
   if (span.count == UINT8_MAX)
@@ -3895,7 +3895,7 @@ static bool flow_selected_replacement_join(
     if (!flow_positional_field_impl(
             dep, flow, schedule, frames, owner, span.skipped + index,
             out + used, capacity - used, &width, &known, remaining, depth + 1u,
-            false, lookup, lookup_context)) {
+            measure, lookup, lookup_context)) {
       *limited = true;
       return false;
     }
@@ -3944,7 +3944,7 @@ selected_replacement_position(unsigned index, const char **value,
                                           .count = c->frame.count};
     if (flow_selected_replacement_join(
             c->dep, c->flow, c->schedule, c->frames, c->owner, span, c->value,
-            sizeof c->value, length, c->remaining, c->depth, c->lookup,
+            sizeof c->value, length, c->remaining, c->depth, false, c->lookup,
             c->lookup_context, &c->limited))
       return SHELL_WORD_SCALAR_SET;
   }
@@ -4291,7 +4291,7 @@ static bool flow_positional_field_impl(
               bool limited = false;
               if (!flow_selected_replacement_join(
                       dep, flow, schedule, frames, point->owner, span, actual,
-                      sizeof actual, &width, remaining, depth, lookup,
+                      sizeof actual, &width, remaining, depth, measure, lookup,
                       lookup_context, &limited)) {
                 if (limited)
                   return false;
@@ -7054,8 +7054,8 @@ static bool flow_getopts_actual_data_read(unsigned index, char *bytes,
             return flow_selected_replacement_join(
                 actual->dep, actual->flow, actual->schedule, actual->frames,
                 actual->owner, span, bytes, capacity, written,
-                actual->remaining, 0u, actual->lookup, actual->lookup_context,
-                &actual->limited);
+                actual->remaining, 0u, false, actual->lookup,
+                actual->lookup_context, &actual->limited);
           }
           index = 0u;
           break;
