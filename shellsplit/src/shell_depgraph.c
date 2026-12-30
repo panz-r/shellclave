@@ -17130,22 +17130,27 @@ bool shell_dep_getopts_explicit_vector_data(const shell_dep_cmd_t *cmd,
     return false;
   *first = at;
   *fixed = *vectors = 0u;
+  bool joined = false;
   for (; at < cmd->token_count; ++at) {
     const char *word = cmd->tokens[at];
     size_t width = cmd->token_lens[at], decoded;
     if (shell_expand_positional_word(word, width) ==
         SHELL_POSITIONAL_WORD_VECTOR)
       ++*vectors;
-    else if (shell_word_visit_static_argument(word, width, NULL, NULL,
-                                              &decoded) ||
-             dep_getopts_passive_scalar_field(word, width) ||
-             shell_expand_positional_word(word, width) ==
-                 SHELL_POSITIONAL_WORD_JOINED)
+    else if (shell_expand_positional_word(word, width) ==
+             SHELL_POSITIONAL_WORD_JOINED) {
+      joined = true;
+      ++*fixed;
+    } else if (shell_word_visit_static_argument(word, width, NULL, NULL,
+                                                &decoded) ||
+               dep_getopts_passive_scalar_field(word, width) ||
+               shell_expand_positional_word(word, width) ==
+                   SHELL_POSITIONAL_WORD_JOINED)
       ++*fixed;
     else
       return false;
   }
-  return *vectors != 0u;
+  return *vectors != 0u || joined;
 }
 
 typedef struct {

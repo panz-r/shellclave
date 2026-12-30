@@ -6840,6 +6840,18 @@ static bool flow_getopts_actual_data_read(unsigned index, char *bytes,
         if (list)
           break; /* Actual input positional coordinate, not lexical token
                     number. */
+        if (shell_expand_positional_word(cmd->tokens[token],
+                                         cmd->token_lens[token]) ==
+            SHELL_POSITIONAL_WORD_JOINED) {
+          if (!count) {
+            *written = 0u;
+            return true;
+          }
+          if (count != 1u)
+            return false;
+          index = 0u;
+          break;
+        }
         return shell_word_write_static_argument(cmd->tokens[token],
                                                 cmd->token_lens[token], bytes,
                                                 capacity, written);
