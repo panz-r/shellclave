@@ -14662,6 +14662,19 @@ static shell_dep_getopts_form_t dep_getopts_form(dep_builtin_argv_t argv) {
 static SHELL_NONNULL(1) bool dep_getopts_usage_failure(
     const dep_token_list_t *tokens, uint32_t command);
 
+static bool dep_optind_unset_request(dep_builtin_argv_t argv) {
+  dep_token_t word;
+  if (!dep_builtin_take_word(&argv, &word) ||
+      !dep_token_static_equals(&word, "-v") ||
+      !dep_builtin_take_word(&argv, &word))
+    return false;
+  if (dep_token_static_equals(&word, "--") &&
+      !dep_builtin_take_word(&argv, &word))
+    return false;
+  return dep_token_static_equals(&word, "OPTIND") &&
+         !dep_builtin_take_word(&argv, &word);
+}
+
 static SHELL_NONNULL(1, 2, 4) uint8_t dep_static_builtin_argv_return(
     const dep_token_t *target, const dep_token_list_t *tokens, uint32_t command,
     bool *export_listing, uint32_t *umask_transfer, uint8_t *editor_transfer) {
@@ -14779,6 +14792,9 @@ static SHELL_NONNULL(1, 2, 4) uint8_t dep_static_builtin_argv_return(
   if (dep_token_static_equals(target, "wait"))
     return dep_wait_return(tokens, command);
   if (dep_token_static_equals(target, "unset")) {
+    if (dep_optind_unset_request(
+            (dep_builtin_argv_t){.source = tokens, .next = command + 1u}))
+      return SHELL_DEP_RETURN_EITHER;
     uint8_t empty = dep_empty_unset_return(tokens, command);
     return empty != SHELL_DEP_RETURN_UNPROVED ? empty
            : dep_function_attribute_form(tokens, command, "f")
@@ -16073,6 +16089,20 @@ static SHELL_NONNULL(1) bool dep_direct_external(const shell_dep_cmd_t *cmd) {
          !shell_source_word_is_builtin(cmd->tokens[0], cmd->token_lens[0]);
 }
 
+bool shell_dep_optind_unset_reset(const shell_dep_cmd_t *cmd) {
+  unsigned head = cmd->effective_command_token;
+  return cmd->kind == SHELL_COMMAND_SIMPLE && cmd->effective_command_known &&
+         cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+         cmd->status_builtin_return == SHELL_DEP_RETURN_EITHER &&
+         !cmd->backgrounded && !cmd->status_pipeline &&
+         !(cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
+         head < cmd->token_count &&
+         dep_token_static_equals(
+             &(dep_token_t){cmd->tokens[head], cmd->token_lens[head]},
+             "unset") &&
+         dep_optind_unset_request(
+             (dep_builtin_argv_t){.retained = cmd, .next = head + 1u});
+}
 
 bool shell_dep_job_analysis_preserves_parent(const shell_dep_cmd_t *cmd) {
   /* No reinvention of command lookup or external operand interpretations.

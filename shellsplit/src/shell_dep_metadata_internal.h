@@ -406,6 +406,8 @@ bool shell_dep_decimal_capture_save_document(const shell_dep_doc_t *doc,
 /* Exact literal option-cursor reset assignment retained by the producer. */
 bool shell_dep_optind_reset_document(const shell_dep_doc_t *doc)
     SHELL_NONNULL(1);
+/* Raw success of exact unset -v on this one parser cursor restarts it. */
+bool shell_dep_optind_unset_reset(const shell_dep_cmd_t *cmd) SHELL_NONNULL(1);
 
 /* Whether this reached invocation is outside the parent shell or has
  * a bounded command certificate that excludes a hidden async launch. */

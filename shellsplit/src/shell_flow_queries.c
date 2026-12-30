@@ -2292,6 +2292,12 @@ void shell_flow_getopts_fresh_batches(const shell_dep_graph_t *dep,
       continue;
     const shell_flow_point_t *point = &flow->points[at];
     switch ((shell_flow_point_kind_t)point->kind) {
+    case SHELL_FLOW_RETURN_SUCCESS:
+      if (point->owner < dep->node_count &&
+          dep->nodes[point->owner].type == SHELL_NODE_CMD &&
+          shell_dep_optind_unset_reset(&dep->nodes[point->owner].cmd))
+        shell_flow_point_insert(&resets, at);
+      continue;
     case SHELL_FLOW_OPTIND_RESET:
       shell_flow_point_insert(&resets, at);
       continue;

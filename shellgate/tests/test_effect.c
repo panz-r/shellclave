@@ -14026,6 +14026,14 @@ static void test_explicit_option_batches_require_successful_cursor_reset(void) {
   check(gate,
         "OPTIND=1 && { getopts q other -q >receipt; getopts q choice -q; }",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "getopts q other -q; unset -v OPTIND && getopts q choice -q",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "getopts q other -q; unset -v -- 'OPTIND' && getopts q choice -q",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "getopts q other -q; unset -v OPTIND; getopts q choice -q",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "getopts q other -q; unset -f OPTIND && getopts q choice -q",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "false && getopts q choice -q", SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(batch);
