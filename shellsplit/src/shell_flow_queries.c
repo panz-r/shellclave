@@ -5251,6 +5251,167 @@ static SHELL_NONNULL(1, 2) void flow_catalog_add_printf_contributors(
   flow_catalog_add_contributor_set(dep, catalog, owner, &set);
 }
 
+typedef struct {
+  uint8_t owner;
+  shell_dep_getopts_cursor_t cursor;
+} flow_getopts_progress_t;
+
+static bool flow_getopts_cursor_same(shell_dep_getopts_cursor_t a,
+                                     shell_dep_getopts_cursor_t b) {
+  return a.argument == b.argument && a.offset == b.offset;
+}
+
+/* A single bounded traversal retains a literal batch's next actual parser
+ * cursor only after its successful step. The fresh-batch effect's existing
+ * census seeds the cursor; it does not become true of subsequent scans.
+ * A local OPTIND prefix qualifies its own step, never a parent continuation. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) bool flow_getopts_progress_limited(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t positional[SHELL_DEP_MAX_NODES],
+    const shell_flow_owner_set_t *fresh, const shell_flow_owner_set_t *prefixed,
+    shell_dep_getopts_cursor_t inputs[SHELL_DEP_MAX_NODES],
+    uint32_t *remaining) {
+  memset(inputs, 0, SHELL_DEP_MAX_NODES * sizeof(*inputs));
+  if (!schedule->acyclic)
+    return true;
+  uint32_t charge = 5u * flow->point_count + dep->node_count;
+  if (charge > *remaining)
+    return false;
+  *remaining -= charge;
+  shell_dep_getopts_literal_batch_t batches[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t forms[SHELL_DEP_MAX_NODES] = {0};
+  bool limited = false;
+  for (uint8_t owner = 0; owner < dep->node_count; ++owner) {
+    if (dep->nodes[owner].type != SHELL_NODE_CMD)
+      continue;
+    const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+    shell_dep_getopts_form_t form = shell_dep_getopts_form(cmd);
+    forms[owner] = (uint8_t)form;
+    if (form != SHELL_DEP_GETOPTS_EXPLICIT &&
+        form != SHELL_DEP_GETOPTS_POSITIONAL)
+      continue;
+    if (shell_flow_owner_contains(prefixed, owner))
+      continue;
+    const shell_dep_cmd_t *setter =
+        form == SHELL_DEP_GETOPTS_POSITIONAL &&
+                positional[owner].owner != SHELL_FLOW_NO_OWNER
+            ? &dep->nodes[positional[owner].owner].cmd
+            : NULL;
+    if (form == SHELL_DEP_GETOPTS_POSITIONAL && !setter)
+      continue;
+    (void)shell_dep_getopts_literal_batch(cmd, setter,
+                                          positional[owner].skipped,
+                                          &batches[owner], remaining, &limited);
+    if (limited)
+      return false;
+  }
+  const flow_getopts_progress_t unknown = {SHELL_FLOW_NO_OWNER, {0u, 0u}};
+  const shell_dep_getopts_cursor_t initial = {0u, 1u};
+  shell_flow_point_set_t reached = {0};
+  shell_flow_owner_set_t seen = {0};
+  flow_getopts_progress_t incoming[SHELL_FLOW_MAX_POINTS];
+  incoming[SHELL_FLOW_ENTRY_ID] = unknown;
+  shell_flow_point_insert(&reached, SHELL_FLOW_ENTRY_ID);
+  for (uint16_t j = 0; j < schedule->order.count; ++j) {
+    uint16_t at = schedule->order.points[j];
+    if (!shell_flow_point_contains(&reached, at))
+      continue;
+    const shell_flow_point_t *point = &flow->points[at];
+    uint8_t owner = point->owner;
+    const shell_dep_cmd_t *cmd =
+        owner < dep->node_count && dep->nodes[owner].type == SHELL_NODE_CMD
+            ? &dep->nodes[owner].cmd
+            : NULL;
+    flow_getopts_progress_t state = incoming[at];
+    shell_dep_getopts_form_t form = cmd ? (shell_dep_getopts_form_t)forms[owner]
+                                        : SHELL_DEP_GETOPTS_NOT_PARENT;
+    bool parser = form == SHELL_DEP_GETOPTS_EXPLICIT ||
+                  form == SHELL_DEP_GETOPTS_POSITIONAL;
+    switch (point->kind) {
+    case SHELL_FLOW_INVOKE:
+      if (parser) {
+        shell_dep_getopts_cursor_t cursor = {0u, 0u};
+        if (batches[owner].data) {
+          if (shell_flow_owner_contains(fresh, owner))
+            cursor = initial;
+          else if (state.owner != SHELL_FLOW_NO_OWNER &&
+                   shell_dep_getopts_literal_batch_same(&batches[state.owner],
+                                                        &batches[owner],
+                                                        remaining, &limited))
+            cursor = state.cursor;
+        }
+        if (shell_flow_owner_contains(&seen, owner)) {
+          if (!flow_getopts_cursor_same(inputs[owner], cursor))
+            inputs[owner] = unknown.cursor;
+        } else {
+          shell_flow_owner_insert(&seen, owner);
+          inputs[owner] = cursor;
+        }
+        state = unknown;
+        if (cursor.offset) {
+          const shell_dep_getopts_literal_batch_t *view = &batches[owner];
+          for (unsigned t = view->first; t < view->data->token_count; ++t) {
+            uint64_t cost = (uint64_t)view->data->token_lens[t] + 1u;
+            if (cost > *remaining)
+              return false;
+            *remaining -= (uint32_t)cost;
+          }
+          shell_dep_getopts_fresh_result_t result;
+          const shell_dep_cmd_t *setter =
+              form == SHELL_DEP_GETOPTS_POSITIONAL ? view->data : NULL;
+          if (shell_dep_getopts_literal_result_at(
+                  cmd, setter, positional[owner].skipped, cursor, &result) &&
+              result.raw_return == SHELL_DEP_RETURN_SUCCESS)
+            state = (flow_getopts_progress_t){owner, result.next};
+        }
+      } else if (form != SHELL_DEP_GETOPTS_REJECTED_BEFORE_SCAN &&
+                 (!cmd || form != SHELL_DEP_GETOPTS_NOT_PARENT ||
+                  !shell_dep_job_analysis_preserves_scalar(cmd, "OPTIND", 6u)))
+        state = unknown;
+      break;
+    case SHELL_FLOW_RETURN_FAILURE:
+      if (parser)
+        state = unknown;
+      break;
+    case SHELL_FLOW_RETURN_SUCCESS:
+      if (cmd && shell_dep_optind_unset_reset(cmd))
+        state = unknown;
+      break;
+    case SHELL_FLOW_OPTIND_RESET:
+    case SHELL_FLOW_TEMP_OPTIND_SETUP:
+    case SHELL_FLOW_PIPELINE_STATUS:
+    case SHELL_FLOW_SCOPE_ENTRY:
+    case SHELL_FLOW_SCOPE_RESTORE:
+    case SHELL_FLOW_STATUS_CASE:
+      state = unknown;
+      break;
+    case SHELL_FLOW_PREDICATE:
+      if (!cmd || !shell_dep_flow_passive_scalar_predicate(cmd))
+        state = unknown;
+      break;
+    case SHELL_FLOW_FILE_SETUP:
+      if (!cmd || !shell_dep_literal_setup_preserves_scalars(cmd))
+        state = unknown;
+      break;
+    default:
+      break;
+    }
+    if (limited)
+      return false;
+    for (uint8_t e = 0; e < point->successor_count; ++e) {
+      uint16_t to = point->successor[e];
+      if (!shell_flow_point_contains(&reached, to)) {
+        incoming[to] = state;
+        shell_flow_point_insert(&reached, to);
+      } else if (incoming[to].owner != state.owner ||
+                 !flow_getopts_cursor_same(incoming[to].cursor, state.cursor))
+        incoming[to] = unknown;
+    }
+  }
+  return true;
+}
+
 static SHELL_NONNULL(1) uint8_t
     flow_getopts_optarg_token(const shell_dep_getopts_fresh_result_t *result) {
   if (!result->optarg_present)
@@ -5607,38 +5768,47 @@ bool shell_flow_literal_scalar_catalog_build_limited(
       break;
     }
   }
+  shell_flow_point_set_t cursor_reached = {0};
+  shell_flow_schedule_t cursor_schedule;
   if (needs_cursor) {
     uint32_t charge = 4u * flow->point_count;
     if (charge > *remaining)
       return false;
     *remaining -= charge;
-    shell_flow_point_set_t reached = {0};
-    shell_flow_forward_index(flow, SHELL_FLOW_ENTRY_ID, &reached);
-    shell_flow_getopts_fresh_batches(dep, flow, &reached, &fresh_options);
+    shell_flow_forward_index(flow, SHELL_FLOW_ENTRY_ID, &cursor_reached);
+    shell_flow_getopts_fresh_batches(dep, flow, &cursor_reached,
+                                     &fresh_options);
+    shell_flow_schedule_build(flow, &cursor_reached, &cursor_schedule);
   }
   shell_flow_positional_frame_t positional[SHELL_DEP_MAX_NODES];
   for (uint8_t owner = 0; owner < dep->node_count; ++owner)
     positional[owner] =
         (shell_flow_positional_frame_t){SHELL_FLOW_NO_OWNER, 0u, UINT8_MAX};
   bool needs_positional = false;
-  for (uint8_t owner = shell_flow_owner_next(&fresh_options, 0u);
-       owner != SHELL_FLOW_NO_OWNER;
-       owner = shell_flow_owner_next(&fresh_options, (uint8_t)(owner + 1u)))
-    needs_positional |= shell_dep_getopts_form(&dep->nodes[owner].cmd) ==
-                        SHELL_DEP_GETOPTS_POSITIONAL;
+  if (needs_cursor)
+    for (uint8_t owner = 0; owner < dep->node_count; ++owner)
+      if (dep->nodes[owner].type == SHELL_NODE_CMD)
+        needs_positional |= shell_dep_getopts_form(&dep->nodes[owner].cmd) ==
+                            SHELL_DEP_GETOPTS_POSITIONAL;
   if (needs_positional) {
     uint32_t charge = 5u * flow->point_count + dep->node_count;
     if (charge > *remaining)
       return false;
     *remaining -= charge;
-    shell_flow_point_set_t reached;
-    shell_flow_schedule_t schedule;
-    shell_flow_forward_index(flow, SHELL_FLOW_ENTRY_ID, &reached);
-    shell_flow_schedule_build(flow, &reached, &schedule);
-    if (!shell_flow_positional_frames_limited(dep, flow, &schedule, positional,
-                                              remaining))
+    if (!shell_flow_positional_frames_limited(dep, flow, &cursor_schedule,
+                                              positional, remaining))
       return false;
   }
+  shell_flow_owner_set_t cursor_excluded = prefixed;
+  for (uint16_t at = 0; at < flow->point_count; ++at)
+    if (flow->points[at].kind == SHELL_FLOW_TEMP_OPTIND_SETUP)
+      shell_flow_owner_insert(&cursor_excluded, flow->points[at].owner);
+  shell_dep_getopts_cursor_t progress[SHELL_DEP_MAX_NODES] = {0};
+  if (needs_cursor &&
+      !flow_getopts_progress_limited(dep, flow, &cursor_schedule, positional,
+                                     &fresh_options, &cursor_excluded, progress,
+                                     remaining))
+    return false;
   catalog->fresh_getopts = fresh_options;
   unsigned key_capacity = count;
   flow_literal_value_key_t *keys = count ? malloc(count * sizeof(*keys)) : NULL;
@@ -5670,6 +5840,17 @@ bool shell_flow_literal_scalar_catalog_build_limited(
                            &dep->nodes[doc].cmd, &option)) &&
                 (option.raw_return == SHELL_DEP_RETURN_SUCCESS ||
                  option.raw_return == SHELL_DEP_RETURN_FAILURE);
+        if (!exact && progress[doc].offset) {
+          const shell_dep_cmd_t *setter =
+              positional[doc].owner != SHELL_FLOW_NO_OWNER &&
+                      shell_dep_getopts_form(&dep->nodes[doc].cmd) ==
+                          SHELL_DEP_GETOPTS_POSITIONAL
+                  ? &dep->nodes[positional[doc].owner].cmd
+                  : NULL;
+          exact = shell_dep_getopts_literal_result_at(
+              &dep->nodes[doc].cmd, setter, positional[doc].skipped,
+              progress[doc], &option);
+        }
         if (exact) {
           writes[doc] = option.target;
           catalog->getopts_optarg[doc] = flow_getopts_optarg_token(&option);

@@ -15218,6 +15218,58 @@ static void test_positional_vector_with_independent_opaque_field(void) {
   st_policy_free(shape);
 }
 
+static void test_literal_getopts_continuation_observes_selected_option(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *shape = command_policy("logtool discard *");
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("logtool"),
+      .argument = 2,
+  };
+  sg_effect_rule_t rule = {
+      .id = 606492,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                .path = "/project/b",
+                .path_length = sizeof("/project/b") - 1u,
+                .owner_policy = shape,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "OPTIND=1 && getopts ab choice -ab && getopts ab choice -ab && logtool "
+        "discard \"$choice\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "OPTIND=1 && getopts ab choice -ab && getopts ab choice -ac && logtool "
+        "discard \"$choice\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "OPTIND=1 && getopts ab choice -ab && OPTIND=1 && getopts ab choice "
+        "-ab && logtool discard \"$choice\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "OPTIND=1 getopts ab choice -ab && getopts ab choice -ab && logtool "
+        "discard \"$choice\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "set -- -ab && OPTIND=1 && getopts ab choice && getopts ab choice && "
+        "logtool discard \"$choice\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.path = "/project/off";
+  rule.first.path_length = sizeof("/project/off") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "OPTIND=1 && getopts a:b: choice -a on -b off && getopts a:b: choice "
+        "-a on -b off && logtool discard \"$OPTARG\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+}
+
 static void test_entry_positional_forwarding(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -79990,6 +80042,7 @@ int main(void) {
   test_literal_recipe_input_prefix();
   test_reaching_positional_vector_command_policy();
   test_positional_vector_with_independent_opaque_field();
+  test_literal_getopts_continuation_observes_selected_option();
   test_entry_positional_forwarding();
   test_absent_status_is_not_generic_failure();
   test_wait_source_is_same_shell_launch();
