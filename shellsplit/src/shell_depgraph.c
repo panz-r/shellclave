@@ -34415,7 +34415,8 @@ static SHELL_NONNULL(1) bool dep_printf_literal_operand(
   /* A defaulted string has no bytes. The word decoder yields argv bytes;
    * bare %b then interprets the explicitly covered output escapes. */
   if (data->next == data->command->token_count)
-    return conversion != 'c'; /* A missing character emits an unmodeled NUL. */
+    return conversion != 'c' ||
+           (format->read_record && dep_printf_literal_emit(format, 0u));
   uint32_t at = data->next++;
   size_t decoded;
   format->literal_conversion = conversion;
@@ -34451,7 +34452,8 @@ static SHELL_NONNULL(1) bool dep_printf_literal_operand(
          (!format->pending_operand_escape ||
           dep_printf_literal_emit(format, '\\')) &&
          (!format->operand_radix || dep_printf_operand_number_emit(format)) &&
-         (conversion != 'c' || format->first_operand_byte);
+         (conversion != 'c' || format->first_operand_byte ||
+          (format->read_record && dep_printf_literal_emit(format, 0u)));
 }
 
 /* Observe bytes only for the literal subset of the existing formatter
@@ -35317,6 +35319,33 @@ static SHELL_NONNULL(1, 3) bool dep_read_utf8_printf_record(
                                     .character_mode =
                                         graph->entry_character_mode,
                                     .read_record = record};
+  /* A bare field has no literal separator between cycles. Dispatch each
+   * retained argument once through the same formatter, so a valid encoded
+   * character may span the last byte of one field and the next field. */
+  unsigned char conversion = dep_token_static_equals(&format, "%s")   ? 's'
+                             : dep_token_static_equals(&format, "%b") ? 'b'
+                             : dep_token_static_equals(&format, "%c") ? 'c'
+                                                                      : 0u;
+  if (conversion && cmd->token_count - args.next > 1u) {
+    dep_printf_format_t text = {.literal_args = &args, .read_record = record};
+    do {
+      if (!dep_printf_literal_operand(&text, conversion))
+        return false;
+      if (text.literal_stopped) {
+        /* Bash already expanded these argv fields, but never interprets
+         * their escapes after a preceding %b terminates production. */
+        while (args.next < cmd->token_count) {
+          const dep_token_t tail = {cmd->tokens[args.next],
+                                    cmd->token_lens[args.next]};
+          dep_static_word_t decoded;
+          if (!dep_static_word(&tail, &decoded))
+            return false;
+          ++args.next;
+        }
+      }
+    } while (args.next < cmd->token_count);
+    return !record->utf8_bytes;
+  }
   return !shell_source_argument_has_dynamic_syntax(format.start, format.len) &&
          dep_printf_format_scan(&format, after_options, NULL, NULL, NULL,
                                 &args) == DEP_PRINTF_DATA_FORMAT &&
