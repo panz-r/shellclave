@@ -4247,12 +4247,44 @@ enum {
 };
 _Static_assert(SHELL_DEP_MAX_NODES < FLOW_SCALAR_SET_EMPTY_TOKEN,
                "symbolic result token is distinct from biased launch IDs");
+/* Reuse the otherwise unoccupied byte-token range, never enlarge a
+ * history row or fabricate a source ID. Longer known lengths still retain
+ * ordinary nonempty presence when the exact bounded count cannot fit. */
+enum {
+  FLOW_SCALAR_BYTE_COUNT_BASE = SHELL_DEP_MAX_NODES,
+  FLOW_SCALAR_BYTE_COUNT_MAX =
+      FLOW_SCALAR_SET_EMPTY_TOKEN - FLOW_SCALAR_BYTE_COUNT_BASE - 1u,
+};
+static bool flow_scalar_byte_count_token(uint8_t token) {
+  return token > FLOW_SCALAR_BYTE_COUNT_BASE &&
+         token < FLOW_SCALAR_SET_EMPTY_TOKEN;
+}
+
+static SHELL_NONNULL(1, 4) bool flow_scalar_token_byte_count(
+    const shell_flow_literal_scalar_catalog_t *catalog, uint8_t token,
+    bool biased, size_t *count) {
+  if (flow_scalar_byte_count_token(token)) {
+    *count = token - FLOW_SCALAR_BYTE_COUNT_BASE;
+    return true;
+  }
+  if (token == FLOW_SCALAR_SET_EMPTY_TOKEN) {
+    *count = 0u;
+    return true;
+  }
+  if (biased && !token)
+    return false;
+  const char *bytes;
+  return shell_flow_literal_scalar_catalog_bytes(
+      catalog, token - (biased ? 1u : 0u), &bytes, count);
+}
+
 /* A value class join can lose exact bytes while retaining an ordinary
  * set binding. Never apply this lattice to job identities or origin facts. */
 static SHELL_NONNULL(1) bool flow_scalar_nonempty_token(
     const shell_flow_literal_scalar_catalog_t *catalog, uint8_t token,
     bool biased) {
-  if (token == FLOW_SCALAR_SET_NONEMPTY_TOKEN)
+  if (token == FLOW_SCALAR_SET_NONEMPTY_TOKEN ||
+      flow_scalar_byte_count_token(token))
     return true;
   if (biased && !token)
     return false;
@@ -4283,7 +4315,8 @@ static bool flow_scalar_set_token(uint8_t token, bool biased) {
   return (token <= maximum && (token || !biased)) ||
          token == FLOW_SCALAR_SET_EMPTY_TOKEN ||
          token == FLOW_SCALAR_SET_NONEMPTY_TOKEN ||
-         token == FLOW_SCALAR_SET_OPAQUE_TOKEN;
+         token == FLOW_SCALAR_SET_OPAQUE_TOKEN ||
+         flow_scalar_byte_count_token(token);
 }
 
 static SHELL_NONNULL(1) bool flow_scalar_nullish_token(
@@ -4307,6 +4340,12 @@ static SHELL_NONNULL(1) uint8_t
   if (flow_scalar_nullish_token(catalog, old, biased) &&
       flow_scalar_nullish_token(catalog, after, biased))
     return FLOW_SCALAR_NULLISH_TOKEN;
+  size_t old_count, after_count;
+  if (flow_scalar_token_byte_count(catalog, old, biased, &old_count) &&
+      flow_scalar_token_byte_count(catalog, after, biased, &after_count) &&
+      old_count == after_count && old_count > 0u &&
+      old_count <= FLOW_SCALAR_BYTE_COUNT_MAX)
+    return (uint8_t)(FLOW_SCALAR_BYTE_COUNT_BASE + old_count);
   if (flow_scalar_set_token(old, biased) &&
       flow_scalar_set_token(after, biased))
     return flow_scalar_nonempty_token(catalog, old, biased) &&
@@ -6209,6 +6248,11 @@ static SHELL_NONNULL(1, 3, 4) shell_word_scalar_binding_t
     flow_catalog_token_binding(
         const shell_flow_literal_scalar_catalog_t *catalog, uint8_t token,
         const char **bytes, size_t *length) {
+  if (flow_scalar_byte_count_token(token)) {
+    *bytes = NULL;
+    *length = token - FLOW_SCALAR_BYTE_COUNT_BASE;
+    return SHELL_WORD_SCALAR_SET_BYTE_COUNT;
+  }
   if (token == FLOW_SCALAR_SET_EMPTY_TOKEN) {
     *bytes = "";
     *length = 0u;
@@ -6267,7 +6311,8 @@ flow_catalog_binding_at(const char *name, size_t width, const char **bytes,
                   saved[query->at] == FLOW_SCALAR_SET_OPAQUE_TOKEN ||
                   saved[query->at] == FLOW_SCALAR_SET_NONEMPTY_TOKEN ||
                   saved[query->at] == FLOW_SCALAR_NULLISH_TOKEN ||
-                  saved[query->at] == FLOW_SCALAR_SET_EMPTY_TOKEN)
+                  saved[query->at] == FLOW_SCALAR_SET_EMPTY_TOKEN ||
+                  flow_scalar_byte_count_token(saved[query->at]))
           ? saved[query->at]
           : SHELL_FLOW_NO_OWNER;
   if (query->count < SHELL_WORD_REFERENCE_SLOTS) {
@@ -6747,7 +6792,8 @@ void shell_flow_literal_scalar_binding_scoped(
                               saved[at] == FLOW_SCALAR_SET_OPAQUE_TOKEN ||
                               saved[at] == FLOW_SCALAR_SET_NONEMPTY_TOKEN ||
                               saved[at] == FLOW_SCALAR_NULLISH_TOKEN ||
-                              saved[at] == FLOW_SCALAR_SET_EMPTY_TOKEN)
+                              saved[at] == FLOW_SCALAR_SET_EMPTY_TOKEN ||
+                              flow_scalar_byte_count_token(saved[at]))
                       ? saved[at]
                       : SHELL_FLOW_NO_OWNER;
     flow_scalar_observe_value(catalog, owner, doc, documents, &seen);
@@ -6768,7 +6814,8 @@ void shell_flow_literal_scalar_binding_scoped(
                  saved[at] == FLOW_SCALAR_SET_OPAQUE_TOKEN ||
                  saved[at] == FLOW_SCALAR_SET_NONEMPTY_TOKEN ||
                  saved[at] == FLOW_SCALAR_NULLISH_TOKEN ||
-                 saved[at] == FLOW_SCALAR_SET_EMPTY_TOKEN)
+                 saved[at] == FLOW_SCALAR_SET_EMPTY_TOKEN ||
+                 flow_scalar_byte_count_token(saved[at]))
             ? saved[at]
             : SHELL_FLOW_NO_OWNER;
     uint8_t member = flow->points[at].owner;
@@ -6786,7 +6833,8 @@ void shell_flow_literal_scalar_binding_scoped(
       if (set_opaque)
         shell_flow_owner_insert(set_opaque, owner);
       documents[owner] = SHELL_FLOW_NO_OWNER;
-    } else if (documents[owner] == FLOW_SCALAR_SET_NONEMPTY_TOKEN) {
+    } else if (documents[owner] == FLOW_SCALAR_SET_NONEMPTY_TOKEN ||
+               flow_scalar_byte_count_token(documents[owner])) {
       if (set_nonempty)
         shell_flow_owner_insert(set_nonempty, owner);
       documents[owner] = SHELL_FLOW_NO_OWNER;

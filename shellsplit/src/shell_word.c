@@ -539,10 +539,10 @@ static SHELL_NONNULL(1, 3, 4, 5) bool bound_quoted_selection(
   shell_word_scalar_binding_t binding =
       bound_scalar_binding(word, source + start, width, value, count);
   if (binding == SHELL_WORD_SCALAR_SET_OPAQUE ||
-      binding == SHELL_WORD_SCALAR_SET_NONEMPTY) {
+      binding == SHELL_WORD_SCALAR_SET_NONEMPTY ||
+      binding == SHELL_WORD_SCALAR_SET_BYTE_COUNT) {
     /* A non-colon alternate only tests presence, not the value. */
-    if ((colon && binding != SHELL_WORD_SCALAR_SET_NONEMPTY) ||
-        source[op] != '+')
+    if ((colon && binding == SHELL_WORD_SCALAR_SET_OPAQUE) || source[op] != '+')
       return false;
     *value = alternative;
     *count = alternative_length;
@@ -606,8 +606,19 @@ static SHELL_NONNULL(1, 3, 4,
     return false;
   const char *bytes;
   size_t size;
-  if (!bound_completed_scalar(word, source + 3u, width, &bytes, &size))
-    return false;
+  shell_word_scalar_binding_t binding =
+      bound_scalar_binding(word, source + 3u, width, &bytes, &size);
+  if (binding == SHELL_WORD_SCALAR_SET_BYTE_COUNT) {
+    if (word->characters != SHELL_DEP_ENTRY_CHARACTERS_C_POSIX)
+      return false; /* Equal byte counts need not have equal characters. */
+  } else if (binding != SHELL_WORD_SCALAR_SET) {
+    if ((binding != SHELL_WORD_SCALAR_UNSET &&
+         binding != SHELL_WORD_SCALAR_EMPTY_OR_UNSET) ||
+        !word->completed)
+      return false;
+    bytes = "";
+    size = 0u;
+  }
   if (word->characters != SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) {
     shell_scalar_character_bounds_t bounds;
     if (!shell_scalar_character_bounds(bytes, size, &bounds))
