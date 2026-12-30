@@ -33743,6 +33743,7 @@ typedef struct {
 typedef struct {
   const shell_dep_cmd_t *command;
   uint32_t next;
+  uint8_t character_mode;
   dep_printf_literal_run_t *runs; /* Optional format recipe, never argv. */
   unsigned separators, run_limit;
   bool too_wide;
@@ -33764,7 +33765,7 @@ typedef struct {
   unsigned char literal_conversion;
   bool first_operand_byte, literal_data_rejected, pending_operand_escape;
   bool literal_stopped;
-  bool operand_ascii_unicode;
+  bool operand_unicode;
   uint8_t operand_radix, operand_digits, operand_max_digits;
   unsigned operand_number;
 } dep_printf_format_t;
@@ -33826,14 +33827,43 @@ static SHELL_NONNULL(1) bool dep_printf_simple_escape(unsigned char *byte) {
   }
 }
 
+/* Unicode data escapes are encoded only under the caller's frozen
+ * UTF-8 profile. No locale conversion is run by the analyzer. */
+static SHELL_NONNULL(1) bool dep_printf_emit_utf8_scalar(
+    dep_printf_format_t *format, unsigned scalar) {
+  if (scalar < 0x80u)
+    return dep_printf_literal_emit(format, (unsigned char)scalar);
+  if (scalar > 0x10ffffu || (scalar >= 0xd800u && scalar <= 0xdfffu))
+    return false;
+  unsigned trailing = scalar < 0x800u ? 1u : scalar < 0x10000u ? 2u : 3u;
+  unsigned shift = 6u * trailing;
+  unsigned leading = trailing == 1u ? 0xc0u : trailing == 2u ? 0xe0u : 0xf0u;
+  if (!dep_printf_literal_emit(format,
+                               (unsigned char)(leading | (scalar >> shift))))
+    return false;
+  while (shift) {
+    shift -= 6u;
+    if (!dep_printf_literal_emit(
+            format, (unsigned char)(0x80u | ((scalar >> shift) & 0x3fu))))
+      return false;
+  }
+  return true;
+}
+
 /* A numeric data escape emits one byte, never live format syntax. Hex
  * requires one or two digits. Octal allows one to three digits after an
  * optional leading zero, which alone requests an unmodeled NUL. */
 static SHELL_NONNULL(1) bool dep_printf_operand_number_emit(
     dep_printf_format_t *format) {
   format->operand_radix = 0;
-  return format->operand_digits &&
-         dep_printf_literal_emit(format, (unsigned char)format->operand_number);
+  if (!format->operand_digits)
+    return false;
+  if (!format->operand_unicode || format->operand_number <= 0x7fu)
+    return dep_printf_literal_emit(format,
+                                   (unsigned char)format->operand_number);
+  return format->literal_args->character_mode ==
+             SHELL_DEP_ENTRY_CHARACTERS_UTF8 &&
+         dep_printf_emit_utf8_scalar(format, format->operand_number);
 }
 
 static SHELL_NONNULL(3) bool dep_printf_string_byte(unsigned char byte,
@@ -33858,7 +33888,7 @@ static SHELL_NONNULL(3) bool dep_printf_string_byte(unsigned char byte,
     if (digit < format->operand_radix) {
       format->operand_number =
           format->operand_number * format->operand_radix + digit;
-      if (format->operand_ascii_unicode && format->operand_number > 0x7fu) {
+      if (format->operand_unicode && format->operand_number > 0x10ffffu) {
         format->literal_data_rejected = true;
         return false;
       }
@@ -33885,14 +33915,14 @@ static SHELL_NONNULL(3) bool dep_printf_string_byte(unsigned char byte,
       format->operand_digits = 0u;
       format->operand_max_digits = byte == 'x' ? 2u : byte == 'u' ? 4u : 8u;
       format->operand_number = 0u;
-      /* ASCII emits the same byte under both admitted locale profiles.
-       * Other codepoints need a separately attested encoding lane. */
-      format->operand_ascii_unicode = byte != 'x';
+      /* ASCII is independent of locale. The summary for other scalars
+       * depends on the attested executor encoding. */
+      format->operand_unicode = byte != 'x';
       return true;
     }
     if (byte >= '0' && byte <= '7') {
       format->operand_radix = 8u;
-      format->operand_ascii_unicode = false;
+      format->operand_unicode = false;
       format->operand_digits = 1u;
       /* A leading zero is the prefix in %b data, unlike format octal. */
       format->operand_max_digits = byte == '0' ? 4u : 3u;
@@ -34379,8 +34409,10 @@ static SHELL_NONNULL(1, 3) bool dep_printf_literal_cycles(
 
 static SHELL_NONNULL(1) bool dep_printf_literal_shape_at(
     const shell_dep_cmd_t *cmd, uint32_t at, bool after_options,
-    shell_dep_text_extent_t *extent, shell_dep_text_first_line_t *first) {
-  dep_printf_literal_args_t args = {.command = cmd, .next = at + 1u};
+    uint8_t character_mode, shell_dep_text_extent_t *extent,
+    shell_dep_text_first_line_t *first) {
+  dep_printf_literal_args_t args = {
+      .command = cmd, .next = at + 1u, .character_mode = character_mode};
   dep_token_t format = {cmd->tokens[at], cmd->token_lens[at]};
   if (shell_source_argument_has_dynamic_syntax(format.start, format.len))
     return false;
@@ -34399,8 +34431,9 @@ static SHELL_NONNULL(1) bool dep_printf_literal_shape(
   bool after_options;
   const shell_dep_cmd_t *cmd =
       dep_printf_request(graph, owner, &at, &after_options);
-  return cmd &&
-         dep_printf_literal_shape_at(cmd, at, after_options, extent, first);
+  return cmd && dep_printf_literal_shape_at(cmd, at, after_options,
+                                            graph->entry_character_mode, extent,
+                                            first);
 }
 
 static SHELL_NONNULL(1, 4) bool dep_printf_plain_target_name(
@@ -34463,13 +34496,13 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_printf_assignment_target(
   return false;
 }
 
-static SHELL_NONNULL(1, 5, 6) bool dep_printf_assignment_evidence_at(
+static SHELL_NONNULL(1, 6, 7) bool dep_printf_assignment_evidence_at(
     const shell_dep_cmd_t *cmd, uint32_t at, bool after_options,
-    dep_token_t identifier, shell_dep_printf_literal_assignment_t *out,
-    bool *extent_known) {
+    uint8_t character_mode, dep_token_t identifier,
+    shell_dep_printf_literal_assignment_t *out, bool *extent_known) {
   shell_dep_text_extent_t rendered = {0};
-  bool exact =
-      dep_printf_literal_shape_at(cmd, at, after_options, &rendered, NULL);
+  bool exact = dep_printf_literal_shape_at(cmd, at, after_options,
+                                           character_mode, &rendered, NULL);
   if (!exact) {
     /* With bare %s, an unresolved whole quoted scalar contributes exactly
      * one data field and cannot become a format or another destination. */
@@ -34509,8 +34542,9 @@ bool shell_dep_printf_assignment_evidence(
   if (!cmd ||
       !dep_printf_assignment_target(cmd, &at, &identifier, &after_options))
     return false;
-  return dep_printf_assignment_evidence_at(cmd, at, after_options, identifier,
-                                           out, extent_known);
+  return dep_printf_assignment_evidence_at(cmd, at, after_options,
+                                           graph->entry_character_mode,
+                                           identifier, out, extent_known);
 }
 
 bool shell_dep_printf_bound_assignment_evidence(
@@ -34541,8 +34575,8 @@ bool shell_dep_printf_bound_assignment_evidence(
   format += end;
   return format < cmd->token_count &&
          dep_printf_assignment_evidence_at(
-             cmd, format, end, (dep_token_t){value, (uint32_t)value_length},
-             out, extent_known);
+             cmd, format, end, graph->entry_character_mode,
+             (dep_token_t){value, (uint32_t)value_length}, out, extent_known);
 }
 
 bool shell_dep_printf_assignment_request(
@@ -34823,7 +34857,10 @@ bool shell_dep_printf_capture_replay(
    * the last field, and a dynamic earlier operand does not certify argv
    * width or the bytes immediately before the capture. */
   shell_dep_text_extent_t prefix = {0};
-  dep_printf_literal_args_t args = {.command = formatter, .next = at + 1u};
+  dep_printf_literal_args_t args = {.command = formatter,
+                                    .next = at + 1u,
+                                    .character_mode =
+                                        graph->entry_character_mode};
   dep_printf_format_t text = {.literal_extent = &prefix, .literal_args = &args};
   for (unsigned j = 0; j + 1u < fields; ++j) {
     dep_printf_append_run(&text, &runs[j]);

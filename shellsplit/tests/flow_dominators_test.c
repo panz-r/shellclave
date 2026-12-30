@@ -5674,6 +5674,33 @@ static void literal_printf_first_line_uses_the_same_escaped_bytes(void) {
   }
 }
 
+static void literal_printf_unicode_data_requires_its_execution_locale(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source;
+    size_t width;
+  } cases[] = {
+      {"printf '%b\\n' '\\u00e9'", 2u},
+      {"printf '%b\\n' '\\U0001f98a'", 4u},
+      {"printf '%b\\n' '\\uD800'", 0u},
+      {"printf '%b\\n' '\\U00110000'", 0u},
+  };
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t)
+    for (uint8_t mode = 0; mode <= SHELL_DEP_ENTRY_CHARACTERS_UTF8; ++mode) {
+      shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+      limits.entry_character_mode = mode;
+      CHECK(shellsplit_test_dep_graph_parse(cases[t].source,
+                                            strlen(cases[t].source), "/project",
+                                            &limits, &dep) == SHELL_DEP_OK);
+      CHECK(shell_dep_graph_validate(&dep).valid);
+      bool expected = cases[t].width && mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+      shell_dep_text_extent_t extent = {99u, 99u};
+      CHECK(shell_dep_printf_literal_extent(&dep, 0, &extent) == expected);
+      CHECK(extent.bytes == (expected ? cases[t].width + 1u : 99u));
+      CHECK(extent.trailing_newlines == (expected ? 1u : 99u));
+    }
+}
+
 static void printf_string_cycle_counts_supplied_fields(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -21735,6 +21762,7 @@ int main(void) {
   next_job_candidates_use_pre_invocation_capture_owners();
   next_job_result_is_fresh_only_after_its_own_success();
   next_job_dispatch_excludes_its_own_unequal_candidate();
+  literal_printf_unicode_data_requires_its_execution_locale();
   printf_string_cycle_counts_supplied_fields();
   temporary_empty_ifs_read_keeps_literal_inline_setup();
   read_literal_process_separates_setup_and_private_writer();
