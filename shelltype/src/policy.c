@@ -2796,6 +2796,74 @@ bool st_policy_proves_argv_shape(const st_policy_t *policy,
   return proved;
 }
 
+bool st_policy_may_match_argv_shape(const st_policy_t *policy,
+                                    const st_argv_shape_field_t *fields,
+                                    size_t count) {
+  if (!count || count > ST_MAX_CMD_TOKENS)
+    return true;
+  for (size_t j = 0; j < count; ++j)
+    if ((!fields[j].opaque && fields[j].length && !fields[j].data) ||
+        (fields[j].opaque && fields[j].data))
+      return true;
+  uint32_t path[ST_MAX_CMD_TOKENS + 1u] = {0};
+  uint32_t next[ST_MAX_CMD_TOKENS] = {0};
+  unsigned budget = 16u * ST_MAX_CMD_TOKENS;
+  bool possible = true;
+  size_t depth = 0;
+  pthread_rwlock_rdlock((pthread_rwlock_t *)&policy->rwlock);
+  while (budget--) {
+    const policy_state_t *node = &policy->states.states[path[depth]];
+    if (depth == count) {
+      if (node->pattern_id != UINT16_MAX &&
+          node->pattern_id < policy->patterns.count)
+        break;
+    } else {
+      const st_argv_shape_field_t *field = &fields[depth];
+      const child_entry_t *edge = NULL;
+      size_t children = (size_t)node->literal_count + node->wildcard_count;
+      bool exact_lookup = !field->opaque && (depth < FILTER_POS_LEVELS &&
+                                             !policy->pos_has_compound[depth]);
+      uint32_t index = next[depth]++;
+      if (exact_lookup && !index) {
+        edge = policy_literal_prefix_child(
+            policy, node, field->data ? field->data : "", field->length);
+        next[depth] = (uint32_t)node->literal_count + 1u;
+      } else {
+        /* Reserve transition zero for exact lookup. With possible compound
+         * edges or an opaque field, enumerate literal candidates as well. */
+        size_t at = exact_lookup ? index - 1u : index;
+        if (at >= children)
+          goto backtrack;
+        const child_entry_t *entries =
+            (const child_entry_t *)(policy->children_arena.base +
+                                    node->children_offset);
+        const child_entry_t *candidate = &entries[at];
+        if (at >= node->literal_count || candidate->compound ||
+            (field->opaque
+                 ? (field->length == SIZE_MAX ||
+                    field->length == candidate->text_length)
+                 : bytes_equal(field->data ? field->data : "", field->length,
+                               candidate->text, candidate->text_length)))
+          edge = candidate;
+      }
+      if (edge) {
+        path[++depth] = edge->target;
+        if (depth < count)
+          next[depth] = 0;
+      }
+      continue;
+    }
+  backtrack:
+    if (!depth) {
+      possible = false;
+      break;
+    }
+    --depth;
+  }
+  pthread_rwlock_unlock((pthread_rwlock_t *)&policy->rwlock);
+  return possible;
+}
+
 bool st_policy_may_match_command_head(const st_policy_t *policy,
                                       const char *head, size_t length) {
   pthread_rwlock_rdlock((pthread_rwlock_t *)&policy->rwlock);

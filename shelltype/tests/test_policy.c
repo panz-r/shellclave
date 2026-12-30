@@ -2771,6 +2771,18 @@ static int policy_test_positive_opaque_field_shape(void) {
   ASSERT(!st_policy_proves_argv_shape(policy, both, 3));
   ASSERT(!st_policy_proves_argv_shape(policy, mixed, 2));
   ASSERT(!st_policy_proves_argv_shape(policy, typed, 2));
+  ASSERT(st_policy_may_match_argv_shape(policy, mixed, 3));
+  ASSERT(st_policy_may_match_argv_shape(policy, typed, 2));
+  ASSERT(!st_policy_may_match_argv_shape(policy, mixed, 2));
+  const st_argv_shape_field_t wrong_suffix[] = {
+      {"tool", 4, false}, {NULL, 3, true}, {"other", 5, false}};
+  ASSERT(!st_policy_may_match_argv_shape(policy, wrong_suffix, 3));
+  const st_argv_shape_field_t possible_suffix[] = {
+      {"tool", 4, false}, {NULL, 6, true}, {"other", 5, false}};
+  ASSERT(st_policy_may_match_argv_shape(policy, possible_suffix, 3));
+  const st_argv_shape_field_t unknown_width[] = {
+      {"tool", 4, false}, {NULL, SIZE_MAX, true}, {"other", 5, false}};
+  ASSERT(st_policy_may_match_argv_shape(policy, unknown_width, 3));
   ASSERT_OK(test_st_policy_add(policy, "tool * *"));
   ASSERT(st_policy_proves_argv_shape(policy, both, 3));
   ASSERT_OK(test_st_policy_remove(policy, "tool * *"));

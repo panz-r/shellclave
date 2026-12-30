@@ -691,6 +691,14 @@ bool st_policy_proves_argv_shape(const st_policy_t *policy,
                                  const st_argv_shape_field_t *fields,
                                  size_t count) SHELL_NONNULL(1, 2);
 
+/* False only after exhausting a conservative trie superset for the entire
+ * shape. Opaque length SIZE_MAX means no extent; compound/typed transitions
+ * are retained as possibilities, never guessed to match. Exhaustion of the
+ * bounded traversal returns true (still possible). */
+bool st_policy_may_match_argv_shape(const st_policy_t *policy,
+                                    const st_argv_shape_field_t *fields,
+                                    size_t count) SHELL_NONNULL(1, 2);
+
 /* netargv has the same encoding and preprocessing contract as
  * st_policy_eval_view. On success, matching_patterns is a caller-owned outer
  * array released with st_policy_matches_free(); its individual entries are
