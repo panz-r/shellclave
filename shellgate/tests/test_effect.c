@@ -5400,6 +5400,14 @@ static void test_effective_launch_environment(void) {
       gate,
       "export VERIFY=on && export -n OTHER=\"$unknown\" && publish_fixture",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "export VERIFY=on && unset OTHER && export OTHER && publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export VERIFY=on && unset OTHER && export OTHER && "
+                    "OTHER=secret && publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY_ESCALATE, 60102);
   presence[1].first.environment_name = "VERIFY";
   presence[1].first.environment_name_length = sizeof("VERIFY") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, presence, 2) == SG_OK);
@@ -60920,7 +60928,7 @@ static void test_declared_setting_environment_fallback(void) {
   check_with_limits(
       gate,
       "unset -v PRIMARY && export PRIMARY FALLBACK=on && verify_layered peer",
-      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60120);
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(
       gate, "export PRIMARY=off FALLBACK=on && PRIMARY='' verify_layered peer",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);

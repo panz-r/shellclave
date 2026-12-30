@@ -6999,41 +6999,61 @@ enum {
   /* Bash can mark an unset name as exported even though a child has
    * no value for it. Keep the known attribute rather than equating it
    * with an unknown or definitely unexported variable. */
+  FLOW_ENV_EXPORTED_UNSET = UINT8_MAX - 3u,
+  FLOW_ENV_UNSET = UINT8_MAX - 2u,
   FLOW_ENV_EXPORTED_MAYBE_SET = UINT8_MAX - 1u,
   FLOW_ENV_EXPORT_NAME = UINT8_MAX, /* A transfer tag, never a value. */
 };
-_Static_assert(FLOW_ENV_EXACT + SHELL_DEP_MAX_NODES <=
-                   FLOW_ENV_EXPORTED_MAYBE_SET,
+_Static_assert(FLOW_ENV_EXACT + SHELL_DEP_MAX_NODES <= FLOW_ENV_EXPORTED_UNSET,
                "environment value IDs exclude the transfer tag");
 
-static inline uint8_t flow_env_join(uint8_t left, uint8_t right) {
-  if (!left || left == right)
-    return right;
-  if (!right)
-    return left;
-  if (left == SHELL_FLOW_ENV_ABSENT || right == SHELL_FLOW_ENV_ABSENT ||
-      left == SHELL_FLOW_ENV_UNKNOWN || right == SHELL_FLOW_ENV_UNKNOWN)
-    return SHELL_FLOW_ENV_UNKNOWN;
-  if (left == FLOW_ENV_EXPORTED_MAYBE_SET ||
-      right == FLOW_ENV_EXPORTED_MAYBE_SET)
-    return FLOW_ENV_EXPORTED_MAYBE_SET;
-  return SHELL_FLOW_ENV_PRESENT;
-}
-
-/* Packed alternatives belong to the same interned literal table as the
- * transfer byte. Equality/dedup never examines value bytes during flow.
- * UNKNOWN subsumes absence and any present value. PRESENT subsumes exact
- * literals, but not absence. Saturation preserves this distinction. */
+/* Both presence and byte-value queries use the same bounded lattice.
+ * An unexported name, an unset name, and a marked-exported but unset
+ * name are distinct shell states, even though no child sees any of them.
+ * Exact value IDs retain the existing interned pool. */
 _Static_assert(SHELL_FLOW_ENV_ALTERNATIVE_COUNT == sizeof(uint32_t),
                "environment alternatives pack one byte each");
 
-static inline bool flow_env_has(uint32_t state, uint8_t atom) {
-  while (state) {
-    if ((uint8_t)state == atom)
-      return true;
-    state >>= 8;
-  }
-  return false;
+static inline bool flow_env_literal_atom(uint32_t atom) {
+  return atom >= FLOW_ENV_EXACT && atom < FLOW_ENV_EXPORTED_UNSET;
+}
+
+static bool flow_env_subsumes(uint8_t a, uint8_t b) {
+  return a == b || a == SHELL_FLOW_ENV_UNKNOWN ||
+         (a == SHELL_FLOW_ENV_ABSENT && b == FLOW_ENV_UNSET) ||
+         (a == SHELL_FLOW_ENV_PRESENT && flow_env_literal_atom(b)) ||
+         (a == FLOW_ENV_EXPORTED_MAYBE_SET &&
+          (b == FLOW_ENV_EXPORTED_UNSET || b == SHELL_FLOW_ENV_PRESENT ||
+           flow_env_literal_atom(b)));
+}
+
+/* Saturation collapses only the byte alternatives. Keep the two separate
+ * attribute lanes and the possibility that the exported value is unset. */
+static uint32_t flow_env_widen(uint32_t left, uint32_t right) {
+  bool absent = false, unset = false, exported_unset = false, present = false;
+  uint32_t states[] = {left, right};
+  for (unsigned j = 0; j < 2; ++j)
+    for (uint32_t state = states[j]; state; state >>= 8) {
+      uint8_t atom = (uint8_t)state;
+      if (atom == SHELL_FLOW_ENV_UNKNOWN)
+        return SHELL_FLOW_ENV_UNKNOWN;
+      absent |= atom == SHELL_FLOW_ENV_ABSENT;
+      unset |= atom == FLOW_ENV_UNSET;
+      exported_unset |= atom == FLOW_ENV_EXPORTED_UNSET ||
+                        atom == FLOW_ENV_EXPORTED_MAYBE_SET;
+      present |= atom == SHELL_FLOW_ENV_PRESENT ||
+                 atom == FLOW_ENV_EXPORTED_MAYBE_SET ||
+                 flow_env_literal_atom(atom);
+    }
+  uint8_t nonexported = absent  ? SHELL_FLOW_ENV_ABSENT
+                        : unset ? FLOW_ENV_UNSET
+                                : 0u;
+  uint8_t exported = exported_unset && present ? FLOW_ENV_EXPORTED_MAYBE_SET
+                     : exported_unset          ? FLOW_ENV_EXPORTED_UNSET
+                     : present                 ? SHELL_FLOW_ENV_PRESENT
+                                               : 0u;
+  return nonexported && exported ? nonexported | ((uint32_t)exported << 8)
+                                 : nonexported | exported;
 }
 
 static uint32_t flow_env_exact_join(uint32_t left, uint32_t right) {
@@ -7043,64 +7063,87 @@ static uint32_t flow_env_exact_join(uint32_t left, uint32_t right) {
     return left;
   if (left == SHELL_FLOW_ENV_UNKNOWN || right == SHELL_FLOW_ENV_UNKNOWN)
     return SHELL_FLOW_ENV_UNKNOWN;
-  if (flow_env_has(left, FLOW_ENV_EXPORTED_MAYBE_SET) ||
-      flow_env_has(right, FLOW_ENV_EXPORTED_MAYBE_SET)) {
-    if (flow_env_has(left, SHELL_FLOW_ENV_ABSENT) ||
-        flow_env_has(right, SHELL_FLOW_ENV_ABSENT))
-      return SHELL_FLOW_ENV_UNKNOWN;
-    return FLOW_ENV_EXPORTED_MAYBE_SET;
-  }
   for (; right; right >>= 8) {
     uint8_t atom = (uint8_t)right;
-    if (flow_env_has(left, atom))
+    bool covered = false;
+    for (uint32_t state = left; state; state >>= 8)
+      if (flow_env_subsumes((uint8_t)state, atom)) {
+        covered = true;
+        break;
+      }
+    if (covered)
       continue;
-    if (atom == SHELL_FLOW_ENV_ABSENT &&
-        flow_env_has(left, SHELL_FLOW_ENV_PRESENT))
-      return SHELL_FLOW_ENV_PRESENT | (SHELL_FLOW_ENV_ABSENT << 8);
-    if (atom == SHELL_FLOW_ENV_PRESENT) {
-      bool absent = flow_env_has(left, SHELL_FLOW_ENV_ABSENT) ||
-                    flow_env_has(right, SHELL_FLOW_ENV_ABSENT);
-      return SHELL_FLOW_ENV_PRESENT |
-             (absent ? SHELL_FLOW_ENV_ABSENT << 8 : 0u);
-    }
-    if (flow_env_has(left, SHELL_FLOW_ENV_PRESENT))
-      continue;
-    unsigned shift = 0;
-    while (shift < 32u && (uint8_t)(left >> shift))
-      shift += 8u;
-    if (shift == 32u) {
-      bool absent = flow_env_has(left, SHELL_FLOW_ENV_ABSENT) ||
-                    flow_env_has(right, SHELL_FLOW_ENV_ABSENT);
-      return SHELL_FLOW_ENV_PRESENT |
-             (absent ? SHELL_FLOW_ENV_ABSENT << 8 : 0u);
-    }
-    left |= (uint32_t)atom << shift;
+    uint32_t compact = 0u;
+    unsigned shift = 0u;
+    for (uint32_t state = left; state; state >>= 8)
+      if (!flow_env_subsumes(atom, (uint8_t)state)) {
+        compact |= (uint32_t)(uint8_t)state << shift;
+        shift += 8u;
+      }
+    if (shift == 32u)
+      return flow_env_widen(left, right);
+    left = compact | ((uint32_t)atom << shift);
   }
   return left;
 }
 
-/* A certified successful scalar assignment changes its value, not its
- * export attribute in the admitted ordinary shell. An absent binding
- * remains absent. Unknown membership retains both possible worlds;
- * every still-exported world has the newly assigned bytes (or opacity). */
-static uint32_t flow_env_replace_value(uint32_t before, uint8_t value) {
-  if (!before || before == SHELL_FLOW_ENV_ABSENT)
-    return before;
-  if (before == SHELL_FLOW_ENV_UNKNOWN)
-    return value == SHELL_FLOW_ENV_PRESENT
-               ? SHELL_FLOW_ENV_UNKNOWN
-               : value | (SHELL_FLOW_ENV_ABSENT << 8);
-  return value | (flow_env_has(before, SHELL_FLOW_ENV_ABSENT)
-                      ? SHELL_FLOW_ENV_ABSENT << 8
-                      : 0u);
+static shell_flow_env_presence_t flow_env_state_presence(uint32_t state) {
+  bool absent = false, present = false;
+  if (!state)
+    return SHELL_FLOW_ENV_UNKNOWN;
+  for (; state; state >>= 8) {
+    uint8_t atom = (uint8_t)state;
+    if (atom == SHELL_FLOW_ENV_UNKNOWN || atom == FLOW_ENV_EXPORTED_MAYBE_SET)
+      return SHELL_FLOW_ENV_UNKNOWN;
+    if (atom == SHELL_FLOW_ENV_ABSENT || atom == FLOW_ENV_UNSET ||
+        atom == FLOW_ENV_EXPORTED_UNSET)
+      absent = true;
+    else
+      present = true;
+  }
+  return absent && present ? SHELL_FLOW_ENV_UNKNOWN
+         : absent          ? SHELL_FLOW_ENV_ABSENT
+                           : SHELL_FLOW_ENV_PRESENT;
 }
 
-/* An attempt can leave an exported-but-unset name without a value.
- * Only a certified successful write proves that it now has one. */
+/* Successful ordinary assignments preserve export attributes, but
+ * convert a previously unset scalar into a set scalar on that route. */
+static uint32_t flow_env_replace_value(uint32_t before, uint8_t value) {
+  uint32_t after = 0u;
+  for (; before; before >>= 8) {
+    uint8_t atom = (uint8_t)before;
+    uint32_t selected =
+        atom == SHELL_FLOW_ENV_UNKNOWN
+            ? SHELL_FLOW_ENV_ABSENT | ((uint32_t)value << 8)
+        : atom == SHELL_FLOW_ENV_ABSENT || atom == FLOW_ENV_UNSET
+            ? SHELL_FLOW_ENV_ABSENT
+            : value;
+    after = flow_env_exact_join(after, selected);
+  }
+  return after;
+}
+
+/* A failing write could leave the old value or could assign opaque data;
+ * neither alternative alone is a separate successful assignment. */
 static uint32_t flow_env_attempt_value(uint32_t before) {
-  return before == FLOW_ENV_EXPORTED_MAYBE_SET
-             ? before
-             : flow_env_replace_value(before, SHELL_FLOW_ENV_PRESENT);
+  return flow_env_exact_join(
+      before, flow_env_replace_value(before, SHELL_FLOW_ENV_PRESENT));
+}
+
+/* Bare export sets the attribute without assigning a value. Even an
+ * already proved unset variable remains absent from a child's env. */
+static uint32_t flow_env_bare_export(uint32_t before) {
+  uint32_t after = 0u;
+  for (; before; before >>= 8) {
+    uint8_t atom = (uint8_t)before;
+    uint8_t selected =
+        atom == FLOW_ENV_UNSET ? FLOW_ENV_EXPORTED_UNSET
+        : atom == SHELL_FLOW_ENV_ABSENT || atom == SHELL_FLOW_ENV_UNKNOWN
+            ? FLOW_ENV_EXPORTED_MAYBE_SET
+            : atom;
+    after = flow_env_exact_join(after, selected);
+  }
+  return after;
 }
 
 /* Zero is the unreached meet identity, not proof of absence. Invocation
@@ -7123,29 +7166,16 @@ static inline uint32_t flow_env_after(const shell_flow_point_t *point,
     uint8_t action = actions[point->owner];
     if (shell_flow_owner_contains(replace, point->owner))
       return flow_env_attempt_value(before);
-    if (action == FLOW_ENV_EXPORT_NAME) {
-      /* A previously exported value stays unchanged. An absent entry
-       * might acquire an untracked local scalar, even on partial failure. */
-      return flow_env_has(before, SHELL_FLOW_ENV_ABSENT)
-                 ? SHELL_FLOW_ENV_UNKNOWN
-                 : before;
-    }
+    if (action == FLOW_ENV_EXPORT_NAME)
+      return flow_env_exact_join(before, flow_env_bare_export(before));
     return action ? SHELL_FLOW_ENV_UNKNOWN : before;
   }
   if (point->kind == SHELL_FLOW_RETURN_SUCCESS) {
     uint8_t action = actions[point->owner];
     if (shell_flow_owner_contains(replace, point->owner))
       return flow_env_replace_value(before, action);
-    if (action == FLOW_ENV_EXPORT_NAME) {
-      /* Successful attribute setting guarantees export membership even
-       * if the name has no value yet. A later successful assignment can
-       * therefore establish presence without manufacturing an earlier
-       * child-visible value. */
-      if (before == SHELL_FLOW_ENV_UNKNOWN ||
-          flow_env_has(before, SHELL_FLOW_ENV_ABSENT))
-        return FLOW_ENV_EXPORTED_MAYBE_SET;
-      return before;
-    }
+    if (action == FLOW_ENV_EXPORT_NAME)
+      return flow_env_bare_export(before);
     if (action && action != FLOW_ENV_EXPORT_NAME)
       return action;
   }
@@ -7155,7 +7185,7 @@ static inline uint32_t flow_env_after(const shell_flow_point_t *point,
 static inline SHELL_NONNULL(1, 3, 4, 5) void flow_env_step(
     const shell_flow_graph_t *graph, uint16_t at, const uint8_t *actions,
     const shell_flow_owner_set_t *replace, uint32_t *incoming,
-    flow_scheduled_work_t *work, bool exact) {
+    flow_scheduled_work_t *work) {
   const shell_flow_point_t *point = &graph->points[at];
   uint32_t after =
       point->kind == SHELL_FLOW_SCOPE_RESTORE
@@ -7169,8 +7199,7 @@ static inline SHELL_NONNULL(1, 3, 4, 5) void flow_env_step(
   for (uint16_t i = 0; i < next.count; ++i) {
     uint16_t to = next.points[i];
     uint32_t prior = incoming[to];
-    incoming[to] = exact ? flow_env_exact_join(prior, after)
-                         : flow_env_join((uint8_t)prior, (uint8_t)after);
+    incoming[to] = flow_env_exact_join(prior, after);
     if (work && incoming[to] != prior)
       flow_scheduled_queue(work, to);
   }
@@ -7405,7 +7434,8 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
           export_operand[owner] = (uint8_t)operand;
       }
     } else {
-      actions[owner] = SHELL_FLOW_ENV_ABSENT;
+      actions[owner] = operation == SHELL_DEP_ENV_UNSET ? FLOW_ENV_UNSET
+                                                        : SHELL_FLOW_ENV_ABSENT;
     }
   }
 
@@ -7477,16 +7507,14 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
   incoming[SHELL_FLOW_ENTRY_ID] = SHELL_FLOW_ENV_UNKNOWN;
   if (order) {
     for (uint16_t i = 0; i < order->count; ++i)
-      flow_env_step(graph, order->points[i], actions, &replace, incoming, NULL,
-                    exact != NULL);
+      flow_env_step(graph, order->points[i], actions, &replace, incoming, NULL);
   } else {
     flow_scheduled_work_t work;
     flow_scheduled_work_start(&work, SHELL_FLOW_MAX_POINTS, SHELL_FLOW_ENTRY_ID,
                               components);
     uint16_t at;
     while ((at = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT)
-      flow_env_step(graph, at, actions, &replace, incoming, &work,
-                    exact != NULL);
+      flow_env_step(graph, at, actions, &replace, incoming, &work);
   }
   for (uint16_t i = 0; i < commands->invocation_count; ++i) {
     uint16_t at = commands->invocation[i];
@@ -7513,9 +7541,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
       if (exact)
         exact->alternatives[owner] = incoming[at];
       else
-        launch[owner] = incoming[at] == FLOW_ENV_EXPORTED_MAYBE_SET
-                            ? SHELL_FLOW_ENV_UNKNOWN
-                            : (uint8_t)incoming[at];
+        launch[owner] = (uint8_t)flow_env_state_presence(incoming[at]);
     }
   }
   if (exec_entry)
@@ -7535,9 +7561,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
       if (exact)
         exact->alternatives[owner] = incoming[at];
       else
-        launch[owner] = incoming[at] == FLOW_ENV_EXPORTED_MAYBE_SET
-                            ? SHELL_FLOW_ENV_UNKNOWN
-                            : (uint8_t)incoming[at];
+        launch[owner] = (uint8_t)flow_env_state_presence(incoming[at]);
     }
   }
   /* Parent launches read the incoming environment at their own point.
@@ -7548,9 +7572,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
     if (exact)
       exact->alternatives[owner] = incoming[at];
     else
-      launch[owner] = incoming[at] == FLOW_ENV_EXPORTED_MAYBE_SET
-                          ? SHELL_FLOW_ENV_UNKNOWN
-                          : (uint8_t)incoming[at];
+      launch[owner] = (uint8_t)flow_env_state_presence(incoming[at]);
   }
 }
 
@@ -7622,21 +7644,14 @@ void shell_flow_env_bound_value_index_build(
 shell_flow_env_presence_t
 shell_flow_env_value_presence(const shell_flow_env_value_index_t *index,
                               uint8_t owner) {
-  uint32_t facts = index->alternatives[owner];
-  if (!facts || facts == SHELL_FLOW_ENV_UNKNOWN ||
-      facts == FLOW_ENV_EXPORTED_MAYBE_SET)
-    return SHELL_FLOW_ENV_UNKNOWN;
-  if (facts == SHELL_FLOW_ENV_ABSENT)
-    return SHELL_FLOW_ENV_ABSENT;
-  return flow_env_has(facts, SHELL_FLOW_ENV_ABSENT) ? SHELL_FLOW_ENV_UNKNOWN
-                                                    : SHELL_FLOW_ENV_PRESENT;
+  return flow_env_state_presence(index->alternatives[owner]);
 }
 
 bool shell_flow_env_known_value(const shell_flow_env_value_index_t *index,
                                 uint8_t owner, const char **value,
                                 size_t *length) {
   uint32_t fact = index->alternatives[owner];
-  if (fact < FLOW_ENV_EXACT || fact >= FLOW_ENV_EXPORTED_MAYBE_SET)
+  if (!flow_env_literal_atom(fact))
     return false;
   unsigned literal = fact - FLOW_ENV_EXACT;
   *value = index->values + index->offset[literal];
@@ -7656,8 +7671,11 @@ shell_flow_env_value_alternatives(const shell_flow_env_value_index_t *index,
   }
   for (; state; state >>= 8) {
     uint8_t atom = (uint8_t)state;
-    if (atom == SHELL_FLOW_ENV_ABSENT)
+    if (atom == SHELL_FLOW_ENV_ABSENT || atom == FLOW_ENV_UNSET ||
+        atom == FLOW_ENV_EXPORTED_UNSET)
       out.may_be_absent = true;
+    else if (atom == FLOW_ENV_EXPORTED_MAYBE_SET)
+      out.may_be_absent = out.opaque_value = true;
     else if (atom == SHELL_FLOW_ENV_PRESENT)
       out.opaque_value = true;
     else {
