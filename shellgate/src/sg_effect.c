@@ -16913,6 +16913,19 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
                             : SETTING_UNPROVED;
 }
 
+/* Compare without materializing unknown bytes. A proven exclusion is
+ * just as useful as an exact selected literal, but it does not yield a key. */
+static SHELL_NONNULL(1) setting_evidence_t
+    opaque_setting_value_evidence(const st_argv_shape_field_t *field,
+                                  setting_test_t expected) {
+  if (expected.kind != SETTING_LITERAL)
+    return SETTING_UNPROVED;
+  fact_truth_t match = shape_field_equality(field, expected.bytes);
+  return match == FACT_YES  ? SETTING_MATCH
+         : match == FACT_NO ? SETTING_MISMATCH
+                            : SETTING_UNPROVED;
+}
+
 static SHELL_NONNULL(1) bool option_takes_next_value(
     const shell_netstring_view_t *field, sg_effect_operand_bytes_t name,
     sg_effect_operand_bytes_t alias) {
@@ -17716,7 +17729,15 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
                  (actual->length == SIZE_MAX && !actual->prefix_length &&
                   !actual->suffix_length)))
               return SETTING_UNPROVED;
-            select_explicit_setting(&selection, NULL, 0, SETTING_UNPROVED);
+            bool eligible =
+                pending_explicit_literal &&
+                setting_source_literal(origin, position, literal_explicit,
+                                       &origin_cursor);
+            select_explicit_setting(
+                &selection, NULL, 0,
+                eligible && !key ? opaque_setting_value_evidence(
+                                       actual, explicit_setting_test(clause))
+                                 : SETTING_UNPROVED);
             expect_value = false;
             continue;
           }

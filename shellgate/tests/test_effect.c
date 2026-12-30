@@ -59340,6 +59340,12 @@ static void test_declared_last_verification_pair(void) {
   check_with_limits(gate,
                     "read -r v && pair_fixture peer --mode \"$v\" --mode on",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "read -r v && pair_fixture peer --mode \"x$v\"",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "read -r v && pair_fixture peer --mode \"$v-x\"",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "read -r v && pair_fixture peer --mode \"o$v\"",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   model.setting_first_explicit_wins = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,
