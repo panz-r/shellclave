@@ -29047,6 +29047,34 @@ static SHELL_NONNULL(2) bool dep_compare_bound_string_byte(unsigned char byte,
   return true;
 }
 
+/* The conditional analyzer distinguishes literal equality from active
+ * patterns. Reuse the counted equality inverse only on that literal
+ * predicate, preserving the conditional's own negation. */
+static SHELL_NONNULL(1, 2, 3, 5) bool dep_conditional_affix_witness(
+    const shell_dep_cmd_t *cmd, shell_dep_scalar_equality_witness_t *witness,
+    char *bytes, size_t capacity, size_t *written) {
+  if (cmd->kind != SHELL_COMMAND_CONDITIONAL || !cmd->conditional_unresolved ||
+      cmd->conditional_arithmetic_unresolved ||
+      cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN ||
+      cmd->conditional_operand_count != 2u ||
+      (cmd->conditional_predicate != SHELL_CONDITIONAL_STRING_EQUAL &&
+       cmd->conditional_predicate != SHELL_CONDITIONAL_STRING_NOT_EQUAL))
+    return false;
+  shell_test_value_t words[3] = {
+      {.source = cmd->conditional_operands[0],
+       .length = cmd->conditional_operand_lengths[0]},
+      {.source = "=", .length = 1u},
+      {.source = cmd->conditional_operands[1],
+       .length = cmd->conditional_operand_lengths[1]}};
+  if (!shell_test_scalar_affix_witness(words, 3u, false, witness, bytes,
+                                       capacity, written, NULL))
+    return false;
+  witness->equal_on_success =
+      (cmd->conditional_predicate == SHELL_CONDITIONAL_STRING_NOT_EQUAL) ==
+      cmd->conditional_negated;
+  return true;
+}
+
 uint8_t shell_dep_bound_scalar_string_return(const shell_dep_cmd_t *cmd,
                                              const char *name,
                                              size_t name_length,
@@ -29084,8 +29112,22 @@ uint8_t shell_dep_bound_scalar_string_return(const shell_dep_cmd_t *cmd,
       literal = (dep_token_t){words[recipe.literal].source,
                               words[recipe.literal].length};
   } else {
-    if (!dep_scalar_string_recipe(cmd, &test, &literal))
-      return SHELL_DEP_RETURN_UNPROVED;
+    if (!dep_scalar_string_recipe(cmd, &test, &literal)) {
+      shell_dep_scalar_equality_witness_t witness;
+      char expected[SHELL_SCALAR_OPERAND_BYTES];
+      size_t width;
+      if (!dep_conditional_affix_witness(cmd, &witness, expected,
+                                         sizeof expected, &width) ||
+          name_length != witness.name_length ||
+          memcmp(name, witness.name, name_length))
+        return SHELL_DEP_RETURN_UNPROVED;
+      bool matches =
+          length == width && shell_test_span_equal(value, expected, length);
+      if (shell_source_work_exhausted())
+        return SHELL_DEP_RETURN_UNPROVED;
+      return matches == witness.equal_on_success ? SHELL_DEP_RETURN_SUCCESS
+                                                 : SHELL_DEP_RETURN_FAILURE;
+    }
     const shell_conditional_predicate_t pred = cmd->conditional_predicate;
     const bool invert = pred == SHELL_CONDITIONAL_STRING_NONEMPTY ||
                         pred == SHELL_CONDITIONAL_STRING_NOT_EQUAL;
@@ -29150,7 +29192,7 @@ bool shell_dep_scalar_equality_witness_bytes(
      * equality from active pattern/regex predicates. The executor's fixed
      * conditional semantics are the same as the forward bound comparison. */
     if (!dep_scalar_string_recipe(cmd, &selected, &literal) || !literal.start)
-      return false;
+      return dep_conditional_affix_witness(cmd, test, bytes, capacity, written);
     bool unequal =
         cmd->conditional_predicate == SHELL_CONDITIONAL_STRING_NOT_EQUAL;
     equal_on_success = unequal == cmd->conditional_negated;

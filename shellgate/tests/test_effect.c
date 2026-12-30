@@ -15946,6 +15946,14 @@ static void test_label_bounds_actual_argv_bytes(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "test \"tag:$value\" = tag: && label abcd", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
+  check(gate, "[[ \"tag:$value\" == tag:abc ]] && label \"$value\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[[ \"tag:$value\" == tag:abcd ]] && label \"$value\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "[[ ! \"tag:$value\" != tag:abcd ]] && label \"$value\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "[[ \"tag:$value\" == tag:a* ]] && label \"$value\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "label 'éa'", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "label 'éé'", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "label $'\\xc3\\xa9\\xc3\\xa9'", SG_EFFECT_MATCH, SG_VERDICT_DENY,
