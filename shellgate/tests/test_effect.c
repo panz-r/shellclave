@@ -17311,6 +17311,22 @@ test_printf_assignment_destination_is_a_request_not_a_binding(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "name=scratch; data=éé; printf \"-v$name\" '%s' \"$data\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "a=m; b=n; c=o; printf -v scratch '%s%s%s' \"$a\" \"$b\" \"$c\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "a=mm; b=n; c=o; printf -v scratch '%s%s%s' \"$a\" \"$b\" \"$c\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "name=scratch; a=m; b=n; c=o; printf \"-v$name\" '%s%s%s' \"$a\" "
+        "\"$b\" \"$c\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "name=outside; a=m; b=n; c=o; printf \"-v$name\" '%s%s%s' \"$a\" "
+        "\"$b\" \"$c\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "name=scratch; a=m; b=n; printf \"-v$name\" '%s%s%s' \"$a\" \"$b\" "
+        "\"$unknown\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "a=é; b=x; printf -v scratch '%s%s' \"$a\" \"$b\"",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "a=é; b=é; printf -v scratch '%s%s' \"$a\" \"$b\"",

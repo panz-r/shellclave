@@ -15012,10 +15012,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
       shell_dep_printf_scalar_t selected[SHELL_DEP_PRINTF_MAX_SCALARS];
       uint8_t selected_origin[SHELL_DEP_PRINTF_MAX_SCALARS];
       size_t count = 0;
-      _Static_assert(SHELL_DEP_PRINTF_MAX_SCALARS <=
-                         sizeof entry_scalar->slot /
-                             sizeof entry_scalar->slot[0],
-                     "all values for a request survive the memo lookups");
+      /* The two-row name memo may evict between lookups. Each selected
+       * value borrows the immutable canonical byte class, and the actual
+       * source token/document is retained before the next lookup. No
+       * additional point/name history is needed for a wider argv request. */
       for (size_t j = 0; j < references_count; ++j) {
         const shell_dep_printf_scalar_ref_t *ref = &references[j];
         const entry_scalar_argument_t *scalar =

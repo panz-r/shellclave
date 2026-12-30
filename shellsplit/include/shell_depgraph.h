@@ -3701,7 +3701,8 @@ bool shell_dep_printf_bound_assignment_evidence(
     size_t name_length, const char *value, size_t value_length,
     shell_dep_printf_literal_assignment_t *out, bool *extent_known)
     SHELL_NONNULL(1, 3, 5, 7, 8);
-enum { SHELL_DEP_PRINTF_MAX_SCALARS = 2 };
+/* A bounded source-name census, independent of the two-row demand cache. */
+enum { SHELL_DEP_PRINTF_MAX_SCALARS = 8 };
 
 typedef struct {
   const char *name, *value;
