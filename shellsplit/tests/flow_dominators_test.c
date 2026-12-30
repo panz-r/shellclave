@@ -5919,6 +5919,42 @@ static void literal_value_catalog_is_shared_across_named_queries(void) {
                                                  &right, &right_length));
 }
 
+static void composed_scalar_catalog_charges_before_named_traversal(void) {
+  static shell_dep_graph_t dep;
+  static const char source[] = "a=o; b=n; combined=$a$b && consume";
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  shell_flow_graph_t graph;
+  CHECK(shell_flow_graph_build(&dep, &graph));
+  shell_flow_literal_scalar_catalog_t catalog = {0};
+  uint32_t tiny = 5u;
+  CHECK(!shell_flow_literal_scalar_catalog_build_limited(&dep, &graph, &catalog,
+                                                         &tiny));
+  CHECK(tiny < 5u);
+  shell_flow_literal_scalar_catalog_destroy(&catalog);
+  uint32_t budget = 32768u;
+  CHECK(shell_flow_literal_scalar_catalog_build_limited(&dep, &graph, &catalog,
+                                                        &budget));
+  CHECK(budget <= 32768u - 16u * graph.point_count);
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  shell_flow_command_index_t commands;
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  shell_flow_command_index_build(&graph, &reached, &commands);
+  uint8_t values[SHELL_DEP_MAX_NODES];
+  shell_flow_literal_scalar_origin_with_catalog(
+      &dep, &graph, &commands, &schedule, &catalog, "combined", 8u, values);
+  uint8_t owner =
+      graph.points[commands.invocation[commands.invocation_count - 1u]].owner;
+  const char *bytes;
+  size_t width;
+  CHECK(shell_flow_literal_scalar_catalog_bytes(&catalog, values[owner], &bytes,
+                                                &width));
+  CHECK(width == 2u && !memcmp(bytes, "on", 2u));
+  shell_flow_literal_scalar_catalog_destroy(&catalog);
+}
+
 static void scalar_export_assignment_documents_share_literal_classes(void) {
   static shell_dep_graph_t dep;
   static const char source[] = "export alpha=red beta=blue alpha=green && "
@@ -23783,6 +23819,7 @@ int main(void) {
   finite_process_read_frame_has_no_raw_success_port();
   scalar_copy_origin_is_not_byte_equality();
   scalar_export_copy_uses_incoming_values_and_original_names();
+  composed_scalar_catalog_charges_before_named_traversal();
   scalar_export_assignment_documents_share_literal_classes();
   literal_value_catalog_is_shared_across_named_queries();
   later_scalar_copy_retains_one_fallible_store();

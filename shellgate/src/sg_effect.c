@@ -13300,8 +13300,15 @@ static SHELL_NONNULL(1, 2, 3) bool prepare_scalar_catalog(
       return false;
     }
     *memo->visits += cost;
-    shell_flow_literal_scalar_catalog_build(graph, memo->flow, memo->catalog);
+    uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
+    bool complete = shell_flow_literal_scalar_catalog_build_limited(
+        graph, memo->flow, memo->catalog, &remaining);
+    *memo->visits = SG_EFFECT_MAX_VISITS - remaining;
     memo->catalog_ready = true;
+    if (!complete) {
+      *error = SG_ERR_TRUNC;
+      return false;
+    }
   }
   return true;
 }

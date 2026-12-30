@@ -1586,6 +1586,15 @@ void shell_flow_literal_scalar_catalog_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     shell_flow_literal_scalar_catalog_t *catalog) SHELL_NONNULL(1, 2, 3);
 
+/* The caller covers the baseline source census. Additional composed RHS
+ * rendering and reaching-name traversals debit remaining before work.
+ * False reports a work-budget miss; the partially built catalog is still
+ * valid for destruction, but must not be used as a complete evaluation. */
+bool shell_flow_literal_scalar_catalog_build_limited(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    shell_flow_literal_scalar_catalog_t *catalog, uint32_t *remaining)
+    SHELL_NONNULL(1, 2, 3, 4);
+
 /* Destroy after all named queries; borrowed value bytes remain valid until
  * destruction. A new build requires a fresh or destroyed catalogue. */
 void shell_flow_literal_scalar_catalog_destroy(

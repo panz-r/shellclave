@@ -4672,13 +4672,13 @@ static SHELL_NONNULL(1) shell_flow_owner_set_t
   return prefixed;
 }
 
-static SHELL_NONNULL(1, 2, 3) void flow_catalog_materialize_stores(
+static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
-    shell_flow_literal_scalar_catalog_t *catalog);
+    shell_flow_literal_scalar_catalog_t *catalog, uint32_t *remaining);
 
-void shell_flow_literal_scalar_catalog_build(
+bool shell_flow_literal_scalar_catalog_build_limited(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
-    shell_flow_literal_scalar_catalog_t *catalog) {
+    shell_flow_literal_scalar_catalog_t *catalog, uint32_t *remaining) {
   catalog->materialized = NULL;
   catalog->target_count = 0u;
   catalog->copy_source_count = 0u;
@@ -4902,8 +4902,16 @@ void shell_flow_literal_scalar_catalog_build(
   }
   catalog->copy_source_count = flow_scalar_names_unique(
       catalog->copy_source, catalog->copy_source_count);
-  flow_catalog_materialize_stores(dep, flow, catalog);
   /* Allocation failure leaves distinct documents distinct. */
+  return flow_catalog_materialize_stores(dep, flow, catalog, remaining);
+}
+
+void shell_flow_literal_scalar_catalog_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    shell_flow_literal_scalar_catalog_t *catalog) {
+  uint32_t remaining = UINT32_MAX;
+  (void)shell_flow_literal_scalar_catalog_build_limited(dep, flow, catalog,
+                                                        &remaining);
 }
 
 void shell_flow_literal_scalar_catalog_destroy(
@@ -5542,11 +5550,24 @@ typedef struct {
   const shell_flow_literal_scalar_catalog_t *catalog;
   uint16_t at;
   unsigned *budget;
+  uint32_t *remaining;
+  bool *limited;
   /* Repeated references in one RHS use the already selected token. */
   shell_dep_printf_scalar_ref_t name[SHELL_WORD_REFERENCE_SLOTS];
   uint8_t token[SHELL_WORD_REFERENCE_SLOTS];
   uint8_t count;
 } flow_catalog_lookup_t;
+
+static SHELL_NONNULL(2, 3) bool flow_catalog_charge(uint32_t charge,
+                                                    uint32_t *remaining,
+                                                    bool *limited) {
+  if (charge > *remaining) {
+    *limited = true;
+    return false;
+  }
+  *remaining -= charge;
+  return true;
+}
 
 static bool flow_catalog_lookup_at(const char *name, size_t width,
                                    const char **bytes, size_t *length,
@@ -5560,6 +5581,9 @@ static bool flow_catalog_lookup_at(const char *name, size_t width,
                  query->catalog, query->token[j], bytes, length);
   if (!*query->budget || !shell_flow_literal_scalar_catalog_has_target(
                              query->catalog, name, width))
+    return false;
+  if (!flow_catalog_charge(8u * query->flow->point_count, query->remaining,
+                           query->limited))
     return false;
   --*query->budget;
   uint8_t saved[SHELL_FLOW_MAX_POINTS] = {0};
@@ -5658,9 +5682,9 @@ static SHELL_NONNULL(1, 3, 5) void flow_catalog_intern_composed(
  * engine at the actual incoming store point. No all-name state matrix,
  * no recursive query, and no refinement of a cyclic occurrence. A
  * bounded query budget leaves later or unsupported values opaque. */
-static SHELL_NONNULL(1, 2, 3) void flow_catalog_materialize_stores(
+static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
-    shell_flow_literal_scalar_catalog_t *catalog) {
+    shell_flow_literal_scalar_catalog_t *catalog, uint32_t *remaining) {
   unsigned candidates = 0u, used = 0u;
   for (uint16_t at = 0; at < flow->point_count; ++at) {
     const shell_flow_point_t *point = &flow->points[at];
@@ -5672,7 +5696,7 @@ static SHELL_NONNULL(1, 2, 3) void flow_catalog_materialize_stores(
     }
   }
   if (!candidates)
-    return;
+    return true;
   for (uint8_t id = 0; id < dep->node_count; ++id)
     if (catalog->materialized_slot[id] > used)
       used = catalog->materialized_slot[id];
@@ -5681,17 +5705,18 @@ static SHELL_NONNULL(1, 2, 3) void flow_catalog_materialize_stores(
   shell_flow_forward_index(flow, SHELL_FLOW_ENTRY_ID, &reached);
   shell_flow_schedule_build(flow, &reached, &schedule);
   if (!schedule.acyclic)
-    return;
+    return true;
   unsigned capacity = used + candidates;
   if (capacity > dep->node_count)
     capacity = dep->node_count;
   flow_literal_value_key_t *keys =
       realloc(catalog->materialized, capacity * sizeof *keys);
   if (!keys)
-    return;
+    return true;
   catalog->materialized = keys;
   unsigned budget = 2u * dep->node_count;
-  for (uint16_t j = 0; j < schedule.order.count && budget; ++j) {
+  bool limited = false;
+  for (uint16_t j = 0; j < schedule.order.count && budget && !limited; ++j) {
     uint16_t at = schedule.order.points[j];
     const shell_flow_point_t *point = &flow->points[at];
     flow_catalog_lookup_t query = {.dep = dep,
@@ -5699,14 +5724,20 @@ static SHELL_NONNULL(1, 2, 3) void flow_catalog_materialize_stores(
                                    .schedule = &schedule,
                                    .catalog = catalog,
                                    .at = at,
-                                   .budget = &budget};
+                                   .budget = &budget,
+                                   .remaining = remaining,
+                                   .limited = &limited};
     for (uint8_t link = flow_composed_first(dep, point, catalog);
-         link && budget; link = flow_composed_next(point, link, catalog)) {
+         link && budget && !limited;
+         link = flow_composed_next(point, link, catalog)) {
       uint8_t id = link - 1u;
       const shell_dep_doc_t *doc = flow_composed_document(dep, id, catalog);
       if (!doc || used == capacity ||
           !flow_composed_selected(dep, point, catalog, id, doc))
         continue;
+      if (doc->value_len == UINT32_MAX ||
+          !flow_catalog_charge(doc->value_len + 1u, remaining, &limited))
+        break;
       char bytes[sizeof(((flow_literal_value_key_t *)0)->bytes)];
       size_t written;
       if (shell_word_write_bound_assignment_value(
@@ -5719,6 +5750,7 @@ static SHELL_NONNULL(1, 2, 3) void flow_catalog_materialize_stores(
     free(catalog->materialized);
     catalog->materialized = NULL;
   }
+  return !limited;
 }
 
 /* Identical launch coverage for exact values and symbolic copy origin. */
