@@ -13034,7 +13034,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_value(
   size_t count = fields[selected].length, skip = model->operand_prefix.length;
   size_t sentinel = model->unresolved_prefix.length;
   bool measured = count != SIZE_MAX;
-  if ((!measured && clause->kind != SG_EFFECT_COMMAND_ARG_NO_BYTE) ||
+  if ((!measured && clause->kind != SG_EFFECT_COMMAND_ARG_NO_BYTE &&
+       clause->kind != SG_EFFECT_COMMAND_DESTINATION_IS) ||
       skip > count || (skip == count && !scalar_byte_property(clause->kind)))
     return false;
   if (fields[selected].opaque) {
@@ -13099,15 +13100,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_value(
   } else if (clause->kind == SG_EFFECT_COMMAND_DESTINATION_IS) {
     size_t leading =
         field->prefix_length > skip ? field->prefix_length - skip : 0u;
-    size_t trailing =
-        field->suffix_length < count ? field->suffix_length : count;
-    if (count != clause->destination_length ||
+    size_t trailing = !measured || field->suffix_length < count
+                          ? field->suffix_length
+                          : count;
+    size_t expected = clause->destination_length;
+    if ((measured && count != expected) || leading > expected ||
+        trailing > expected - leading ||
         (leading &&
          memcmp(field->prefix + skip, clause->destination, leading)) ||
-        (trailing && memcmp(field->suffix + field->suffix_length - trailing,
-                            clause->destination + count - trailing, trailing)))
+        (trailing &&
+         memcmp(field->suffix + field->suffix_length - trailing,
+                clause->destination + expected - trailing, trailing)))
       property = FACT_NO;
-    else if (leading + trailing == count)
+    else if (measured && leading + trailing == count)
       property = FACT_YES;
   }
   if (property == FACT_UNKNOWN)
