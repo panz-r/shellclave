@@ -15034,6 +15034,30 @@ static void test_reaching_positional_vector_command_policy(void) {
         0);
   check(gate, "set -- discard audit ''; logtool \"$@\"", SG_EFFECT_NO_MATCH, 0,
         0);
+  rule.first.path = "/project/au\303\251dit";
+  rule.first.path_length = sizeof("/project/au\303\251dit") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char multibyte[] =
+      "IFS=$'\\303\\251:' && set -- au dit && logtool discard \"$*\"";
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+  CHECK(sg_gate_set_entry_character_mode(
+            gate, SHELL_DEP_ENTRY_CHARACTERS_UTF8) == SG_OK);
+  check_with_limits(gate, multibyte, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  CHECK(sg_gate_set_entry_character_mode(
+            gate, SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) == SG_OK);
+  check_with_limits(gate, multibyte, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path = "/project/au\303dit";
+  rule.first.path_length = sizeof("/project/au\303dit") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, multibyte, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_EITHER;
+  CHECK(sg_gate_set_entry_character_mode(
+            gate, SHELL_DEP_ENTRY_CHARACTERS_EITHER) == SG_OK);
+  check_with_limits(gate, multibyte, &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.kind = SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL;
   rule.first.path = NULL;
   rule.first.path_length = 0u;

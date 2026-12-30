@@ -116,6 +116,14 @@ bool shell_word_quoted_positional_reference(const char *text, size_t length,
                                             unsigned *index)
     SHELL_NONNULL(1, 3);
 
+/* Exact first IFS character for a quoted positional join. An empty
+ * assigned IFS has width zero; unset/default is selected by the caller.
+ * A high-byte separator must use the proved character mode, never the
+ * host locale. Malformed UTF-8 or conflicting modes remain unproved. */
+bool shell_word_positional_join_width(const char *ifs, size_t length,
+                                      shell_dep_entry_character_mode_t mode,
+                                      size_t *width) SHELL_NONNULL(1, 4);
+
 /* A whole bare or double-quoted word whose only fragment is a command
  * substitution or arithmetic expansion. Inactive quotes, conditional
  * parameter alternatives and composed fragments are not evidence. This

@@ -12904,21 +12904,21 @@ static SHELL_NONNULL(1, 2, 4) bool bound_positional_joined(
   if (!setter)
     return false;
   entry_scalar_arguments_t *memo = query->subjects->entry_scalar;
-  char separator = ' ';
-  bool separated = false;
+  char separator[4] = {' '};
+  size_t separator_width = 0u;
   if (setter->token_count - first > 1u) {
     const char *ifs;
     size_t length;
     shell_word_scalar_binding_t binding =
         effect_bound_scalar_binding_lookup("IFS", 3u, &ifs, &length, query);
     if (binding == SHELL_WORD_SCALAR_UNSET)
-      separated = true;
-    else if (binding == SHELL_WORD_SCALAR_SET && !length)
-      separated = false;
+      separator_width = 1u;
     else if (binding == SHELL_WORD_SCALAR_SET &&
-             (unsigned char)ifs[0] < 128u) {
-      separator = ifs[0];
-      separated = true;
+             shell_word_positional_join_width(
+                 ifs, length, query->subjects->graph->entry_character_mode,
+                 &separator_width)) {
+      if (separator_width)
+        memcpy(separator, ifs, separator_width);
     } else
       return false;
   }
@@ -12929,15 +12929,16 @@ static SHELL_NONNULL(1, 2, 4) bool bound_positional_joined(
       return false;
     }
     *memo->visits += setter->token_lens[j];
-    if (j != first && separated) {
-      if (used == capacity)
+    if (j != first && separator_width) {
+      if (separator_width > capacity - used)
         return false;
-      scratch[used++] = separator;
+      memcpy(scratch + used, separator, separator_width);
+      used += separator_width;
     }
     size_t decoded;
-    if (!shell_word_write_static_argument(
-            setter->tokens[j], setter->token_lens[j], scratch + used,
-            capacity - used, &decoded))
+    if (!shell_word_write_static_argument(setter->tokens[j],
+                                          setter->token_lens[j], scratch + used,
+                                          capacity - used, &decoded))
       return false;
     used += decoded;
   }

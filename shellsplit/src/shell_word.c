@@ -301,6 +301,23 @@ bool shell_word_quoted_positional_reference(const char *text, size_t length,
          positional_reference_fragment(text + 1u, length - 2u, index);
 }
 
+bool shell_word_positional_join_width(const char *ifs, size_t length,
+                                      shell_dep_entry_character_mode_t mode,
+                                      size_t *width) {
+  if (!length || (unsigned char)ifs[0] < 128u ||
+      mode == SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) {
+    *width = length ? 1u : 0u;
+    return true;
+  }
+  if (mode != SHELL_DEP_ENTRY_CHARACTERS_UTF8)
+    return false;
+  size_t decoded = shell_scalar_utf8_width(ifs, length);
+  if (!decoded)
+    return false;
+  *width = decoded;
+  return true;
+}
+
 bool shell_word_bare_named_parameter(const char *text, size_t length,
                                      const char **name, size_t *name_length) {
   return named_parameter_fragment(text, length, name, name_length);
