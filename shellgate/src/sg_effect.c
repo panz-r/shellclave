@@ -34525,9 +34525,10 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
     uint16_t at = parent->commands.success[i];
     uint8_t owner = parent->graph.points[at].owner;
     shell_dep_wait_result_request_t request;
-    if (!shell_dep_wait_parent_result_request(&graph->nodes[owner].cmd,
-                                              &request) ||
-        request.named_count != 2u || !request.force)
+    bool next_job;
+    if (!shell_dep_wait_parent_pair_request(&graph->nodes[owner].cmd, &request,
+                                            &next_job) ||
+        !request.force)
       continue;
     uint8_t pair[2], latest;
     sg_error_t error =
@@ -34538,6 +34539,8 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
       continue;
     waits->pair_launch[0][owner] = pair[0];
     waits->pair_launch[1][owner] = pair[1];
+    if (!next_job)
+      shell_flow_owner_insert(&waits->ordered_pairs, owner);
     if (pair[0] == pair[1]) {
       waits->named_launch[owner] = pair[0];
       if (latest == 3u)

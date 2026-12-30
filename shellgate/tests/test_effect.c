@@ -13216,6 +13216,34 @@ static void test_background_outstanding_limit_retires_at_most_one_child(void) {
         2u);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   st_policy_free(wait_head);
+  check(gate,
+        "render a & if a=$!; then render b & if b=$!; then "
+        "if wait -fn -- \"$a\" \"$b\"; then render c & fi; fi; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "render a & if a=$!; then render b & if b=$!; then "
+        "if wait -n -- \"$a\" \"$b\"; then render c & fi; fi; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "render a & if a=$!; then render b & if b=$!; then "
+        "wait -fn -- \"$a\" \"$b\"; render c & fi; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "render a & if a=$!; then render b & if b=$!; then "
+        "if wait -f -- \"$a\" \"$b\"; then render c & fi; fi; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "render a & if a=$!; then render b & if b=$!; then "
+        "if wait -f -- \"$a\" \"$b\"; then render c & render d & fi; fi; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "other a & if a=$!; then render b & if b=$!; then render extra & "
+        "if wait -f -- \"$a\" \"$b\"; then render c & fi; fi; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "other a & if a=$!; then render b & if b=$!; then render extra & "
+        "if wait -f -- \"$b\" \"$a\"; then render c & fi; fi; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.max_attempts = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   check(gate,

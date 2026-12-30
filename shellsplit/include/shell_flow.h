@@ -1577,6 +1577,10 @@ typedef struct {
   /* Complete authored two-candidate force-wait source cover; this is
    * only a source cover, not proof either candidate remains live. */
   uint8_t pair_launch[2][SHELL_DEP_MAX_NODES];
+  /* Ordered force-wait pairs report their last operand's status.
+   * Raw success guarantees only the final selected termination; earlier
+   * operands may have retired, but receive no credit. */
+  shell_flow_owner_set_t ordered_pairs;
 
 } shell_flow_wait_termination_index_t;
 

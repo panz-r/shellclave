@@ -4041,10 +4041,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8) bool pending_launch_step(
     unsigned a_label = state->label[a - 1u], b_label = state->label[b - 1u];
     uint64_t first = a_label ? UINT64_C(1) << (a_label - 1u) : 0u;
     uint64_t second = b_label ? UINT64_C(1) << (b_label - 1u) : 0u;
-    /* A raw success retired one eligible candidate. Credit it only if
-     * whichever candidate won was definitely selected and pending. After
-     * that we cannot credit either individual candidate again. */
-    count -= (named & first) && (named & second) && count != 0u;
+    /* For next-job selection either candidate may win. For an ordered
+     * pair only the last operand supplies the successful raw status.
+     * Forget both identities after either form; a repeat cannot spend
+     * an additional credit for a potentially joined operand. */
+    bool ordered =
+        shell_flow_owner_contains(&waits->ordered_pairs, point->owner);
+    count -= (named & second) && (ordered || (named & first)) && count != 0u;
     named &= ~(first | second);
     latest &= latest_source && latest_source != a && latest_source != b;
   } else if (shell_flow_point_contains(&waits->may_have_retired, at)) {
