@@ -12535,6 +12535,13 @@ test_read_inline_delivery_waives_only_empty_or_complete_records(void) {
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "IFS= read -rN3 item <<<'é🦊'", &c,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "IFS= read -rN2 item < <(printf 'é🦊')", &c,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "IFS= read -rN3 item < <(printf 'é🦊')", &c,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "IFS= read -rN1 item < <(printf '%b%b' '\\303' '\\251')",
+                    &c, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "IFS= read -rN3 item <<<$'\\303\\377'", &c,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   CHECK(sg_gate_set_entry_character_mode(

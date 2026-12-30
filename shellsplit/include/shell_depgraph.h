@@ -3843,8 +3843,9 @@ bool shell_dep_read_local_process_line(const shell_dep_graph_t *graph,
                                        uint32_t owner,
                                        shell_dep_text_first_line_t *out)
     SHELL_NONNULL(1, 3);
-/* The same local producer and delivery assumptions, with the read's
- * effective record delimiter instead of necessarily LF. */
+/* The same local producer and delivery assumptions, with the selected
+ * record delimiter and positive count when proved. Counted UTF-8 output
+ * currently needs a fully framed supported printf cycle or ASCII evidence. */
 bool shell_dep_read_local_process_record(const shell_dep_graph_t *graph,
                                          uint32_t owner,
                                          shell_dep_text_first_record_t *out)

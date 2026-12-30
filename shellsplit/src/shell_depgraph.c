@@ -34140,6 +34140,7 @@ typedef struct {
   uint8_t character_mode;
   uint16_t first_delimiter; /* Encoded delimiter and record constraints. */
   const dep_printf_scalar_set_t *scalars;
+  dep_read_record_t *read_record;
   dep_printf_literal_run_t *runs; /* Optional format recipe, never argv. */
   unsigned separators, run_limit;
   bool too_wide;
@@ -34166,6 +34167,7 @@ typedef struct {
   shell_dep_text_extent_t *literal_extent;
   uint16_t first_delimiter; /* Encoded delimiter and record constraints. */
   shell_dep_text_first_line_t *literal_first_line;
+  dep_read_record_t *read_record;
   dep_printf_literal_args_t *literal_args;
   unsigned char literal_conversion;
   bool first_operand_byte, literal_data_rejected, pending_operand_escape;
@@ -34183,6 +34185,10 @@ static SHELL_NONNULL(1) void dep_text_extent_append(
 
 static SHELL_NONNULL(1) bool dep_printf_literal_emit(
     dep_printf_format_t *format, unsigned char byte) {
+  if (format->read_record) {
+    char value = (char)byte;
+    return dep_read_record_prefix(&value, 1u, format->read_record);
+  }
   /* Shell scalars and the legacy text APIs still reject NUL. The
    * specifically requested binary record framing can observe it. */
   const unsigned delim =
@@ -34550,7 +34556,8 @@ static SHELL_NONNULL(3) bool dep_loop_printf_format_byte(unsigned char byte,
       format->other_conversion = true;
   }
   if (!format->literal_stopped &&
-      (format->literal_extent || format->literal_first_line) &&
+      (format->literal_extent || format->literal_first_line ||
+       format->read_record) &&
       !dep_printf_literal_byte(format, byte)) {
     /* A rejected final digit must not look like a completed short escape
      * when the word visitor stops at that byte. */
@@ -34581,7 +34588,8 @@ static SHELL_NONNULL(1) dep_printf_format_kind_t
                                 .literal_first_line = first,
                                 .first_delimiter =
                                     data ? data->first_delimiter : 0u,
-                                .literal_args = data};
+                                .literal_args = data,
+                                .read_record = data ? data->read_record : NULL};
   size_t decoded;
   if (!shell_word_visit_static_value(word->start, word->len,
                                      dep_loop_printf_format_byte, &format,
@@ -34595,7 +34603,7 @@ static SHELL_NONNULL(1) dep_printf_format_kind_t
        !(format.state == DEP_PRINTF_UNICODE_ASCII &&
          dep_printf_short_unicode_value(format.field))))
     return DEP_PRINTF_INVALID_FORMAT;
-  if ((extent || first) &&
+  if ((extent || first || format.read_record) &&
       (format.state == DEP_PRINTF_HEX_SECOND ||
        format.state == DEP_PRINTF_UNICODE_ASCII ||
        format.state == DEP_PRINTF_OCTAL_SECOND ||
@@ -35293,12 +35301,43 @@ bool shell_dep_literal_stdout_extent(const shell_dep_graph_t *graph,
   return true;
 }
 
+/* UTF-8 bytes may cross operand boundaries. Stream one complete use of
+ * the ordinary formatter into the same validated frame used by inline input.
+ * A format requiring a second cycle is not given a partial proof. */
+static SHELL_NONNULL(1, 3) bool dep_read_utf8_printf_record(
+    const shell_dep_graph_t *graph, uint32_t owner, dep_read_record_t *record) {
+  uint32_t at;
+  bool after_options;
+  const shell_dep_cmd_t *cmd =
+      dep_printf_request(graph, owner, &at, &after_options);
+  if (!cmd)
+    return false;
+  dep_token_t format = {cmd->tokens[at], cmd->token_lens[at]};
+  dep_printf_literal_args_t args = {.command = cmd,
+                                    .next = at + 1u,
+                                    .character_mode =
+                                        graph->entry_character_mode,
+                                    .read_record = record};
+  return !shell_source_argument_has_dynamic_syntax(format.start, format.len) &&
+         dep_printf_format_scan(&format, after_options, NULL, NULL, NULL,
+                                &args) == DEP_PRINTF_DATA_FORMAT &&
+         args.next == cmd->token_count && !record->utf8_bytes;
+}
+
 static SHELL_NONNULL(1, 3) bool dep_read_local_process_record(
     const shell_dep_graph_t *graph, uint32_t owner, dep_read_record_t *record) {
   const shell_dep_cmd_t *cmd = dep_read_plain_raw_command(graph, owner, record);
   if (!cmd || !cmd->read_input_local_process_source)
     return false;
   uint32_t producer = cmd->read_input_local_process_source - 1u;
+  if (record->count &&
+      record->character_mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8) {
+    dep_read_record_t utf8 = *record;
+    if (dep_read_utf8_printf_record(graph, producer, &utf8)) {
+      *record = utf8;
+      return true;
+    }
+  }
   const uint16_t delimiter =
       (record->ignore_delimiter ? DEP_PRINTF_RECORD_NO_DELIMITER
                                 : record->delimiter) |
