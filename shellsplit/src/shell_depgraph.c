@@ -31022,7 +31022,8 @@ bool shell_dep_flow_passive_scalar_predicate(const shell_dep_cmd_t *cmd) {
   uint8_t status;
   bool success;
   unsigned positional_index;
-  return shell_dep_positional_length_test(cmd, &length_test,
+  return shell_dep_positional_presence_test(cmd, &positional_index, &success) ||
+         shell_dep_positional_length_test(cmd, &length_test,
                                           &positional_index) ||
          shell_dep_scalar_presence_test(cmd, &name, &length, &success) ||
          shell_dep_scalar_string_test_name(cmd, &name, &length) ||
@@ -32199,6 +32200,45 @@ bool shell_dep_scalar_length_test(const shell_dep_cmd_t *cmd,
     return true;
   }
   return false;
+}
+
+typedef struct {
+  unsigned value;
+  bool seen;
+} dep_positional_index_t;
+
+static bool dep_positional_index_byte(unsigned char byte, size_t offset,
+                                      void *context) {
+  (void)offset;
+  dep_positional_index_t *index = context;
+  if (!shell_ascii_digit(byte))
+    return false;
+  unsigned digit = byte - '0';
+  if (index->value > (SHELL_DEP_MAX_TOKENS - digit) / 10u)
+    index->value = SHELL_DEP_MAX_TOKENS + 1u;
+  else
+    index->value = index->value * 10u + digit;
+  index->seen = true;
+  return true;
+}
+
+bool shell_dep_positional_presence_test(const shell_dep_cmd_t *cmd,
+                                        unsigned *index, bool *set_on_success) {
+  if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
+      cmd->conditional_predicate != SHELL_CONDITIONAL_POSITIONAL_SET ||
+      cmd->conditional_operand_count != 1u || cmd->conditional_unresolved ||
+      cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN)
+    return false;
+  dep_positional_index_t number = {0};
+  size_t decoded;
+  if (!shell_word_visit_static_argument(
+          cmd->conditional_operands[0], cmd->conditional_operand_lengths[0],
+          dep_positional_index_byte, &number, &decoded) ||
+      !number.seen)
+    return false;
+  *index = number.value;
+  *set_on_success = !cmd->conditional_negated;
+  return true;
 }
 
 bool shell_dep_positional_length_test(const shell_dep_cmd_t *cmd,

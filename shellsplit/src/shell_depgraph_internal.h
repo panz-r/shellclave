@@ -75,6 +75,9 @@ bool shell_dep_literal_positional_shift(const shell_dep_cmd_t *cmd,
 uint8_t
 shell_dep_scalar_length_count_return(const shell_dep_scalar_length_test_t *test,
                                      uint64_t count) SHELL_NONNULL(1);
+bool shell_dep_positional_presence_test(const shell_dep_cmd_t *cmd,
+                                        unsigned *index, bool *set_on_success)
+    SHELL_NONNULL(1, 2, 3);
 bool shell_dep_positional_length_test(const shell_dep_cmd_t *cmd,
                                       shell_dep_scalar_length_test_t *out,
                                       unsigned *index) SHELL_NONNULL(1, 2, 3);

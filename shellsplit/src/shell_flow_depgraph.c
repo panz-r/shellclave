@@ -1799,10 +1799,14 @@ static SHELL_NONNULL(1, 2, 3) unsigned control_refine_positional_returns(
     const control_stage_t *stage = &shape->stages[owner];
     shell_dep_scalar_length_test_t test;
     unsigned index;
+    bool set_on_success;
     if (stage->kind == CONTROL_PREDICATE &&
         shell_flow_returning_mask(stage->flags) == SHELL_STATUS_EITHER &&
         control_scalar_guard_stage(dep, shape, owner + 1u) &&
-        shell_dep_positional_length_test(&dep->nodes[owner].cmd, &test, &index))
+        (shell_dep_positional_length_test(&dep->nodes[owner].cmd, &test,
+                                          &index) ||
+         shell_dep_positional_presence_test(&dep->nodes[owner].cmd, &index,
+                                            &set_on_success)))
       shell_flow_owner_insert(&guards, owner);
   }
   if (shell_flow_owner_next(&guards, 0u) == SHELL_FLOW_NO_OWNER)
@@ -1822,6 +1826,23 @@ static SHELL_NONNULL(1, 2, 3) unsigned control_refine_positional_returns(
        owner = shell_flow_owner_next(&guards, owner + 1u)) {
     shell_dep_scalar_length_test_t test;
     unsigned index;
+    bool set_on_success;
+    if (shell_dep_positional_presence_test(&dep->nodes[owner].cmd, &index,
+                                           &set_on_success)) {
+      if (index && frames[owner].count == UINT8_MAX) {
+        result |= CONTROL_GUARDS_UNRESOLVED;
+        continue;
+      }
+      bool present = !index || index <= frames[owner].count;
+      uint8_t selected = present == set_on_success ? SHELL_STATUS_SUCCESS
+                                                   : SHELL_STATUS_FAILURE;
+      control_stage_t *stage = &shape->stages[owner];
+      stage->flags = (uint8_t)(stage->flags & ~(CONTROL_RETURNS_SUCCESS |
+                                                CONTROL_RETURNS_FAILURE)) |
+                     shell_flow_returning_flags(selected);
+      result |= CONTROL_GUARDS_CHANGED;
+      continue;
+    }
     char bytes[8192];
     size_t written;
     bool known;
