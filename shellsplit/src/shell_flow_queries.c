@@ -2463,6 +2463,11 @@ static SHELL_NONNULL(1, 2, 4, 5) void flow_positional_merge(
     shell_flow_positional_frame_t right, uint32_t *remaining, bool *limited) {
   if (left->count != right.count)
     left->count = UINT8_MAX;
+  if (left->identity != right.identity ||
+      left->identity_skipped != right.identity_skipped) {
+    left->identity = 0u;
+    left->identity_skipped = 0u;
+  }
   if (!flow_positional_same(dep, *left, right, remaining, limited)) {
     left->owner = SHELL_FLOW_NO_OWNER;
     left->skipped = 0u;
@@ -2500,8 +2505,8 @@ bool shell_flow_positional_frames_limited(
     const shell_flow_schedule_t *schedule,
     shell_flow_positional_frame_t frames[SHELL_DEP_MAX_NODES],
     uint32_t *remaining) {
-  const shell_flow_positional_frame_t unknown = {SHELL_FLOW_NO_OWNER, 0u,
-                                                 UINT8_MAX};
+  const shell_flow_positional_frame_t unknown = {
+      .owner = SHELL_FLOW_NO_OWNER, .skipped = 0u, .count = UINT8_MAX};
   for (unsigned j = 0; j < SHELL_DEP_MAX_NODES; ++j)
     frames[j] = unknown;
   if (!schedule->acyclic)
@@ -2621,14 +2626,18 @@ bool shell_flow_positional_frames_limited(
               count += selected.count;
           }
           frame = exact && count <= SHELL_DEP_MAX_TOKENS
-                      ? (shell_flow_positional_frame_t){SHELL_FLOW_NO_OWNER, 0u,
-                                                        (uint8_t)count}
+                      ? (shell_flow_positional_frame_t){.owner =
+                                                            SHELL_FLOW_NO_OWNER,
+                                                        .skipped = 0u,
+                                                        .count = (uint8_t)count}
                       : unknown;
         } else if (!vectors) {
           frame = (shell_flow_positional_frame_t){
-              shell_flow_owner_contains(&setters, owner) ? owner
-                                                         : SHELL_FLOW_NO_OWNER,
-              0u, (uint8_t)fixed};
+              .owner = shell_flow_owner_contains(&setters, owner)
+                           ? owner
+                           : SHELL_FLOW_NO_OWNER,
+              .skipped = 0u,
+              .count = (uint8_t)fixed};
         } else if (vectors == 1u && !fixed) {
           /* Exactly set -- "$@" is the identity on the actual frame. */
         } else if (frame.count == UINT8_MAX ||
@@ -2636,8 +2645,14 @@ bool shell_flow_positional_frames_limited(
           frame = unknown;
         else
           frame = (shell_flow_positional_frame_t){
-              SHELL_FLOW_NO_OWNER, 0u,
-              (uint8_t)(fixed + vectors * frame.count)};
+              .owner = SHELL_FLOW_NO_OWNER,
+              .skipped = 0u,
+              .count = (uint8_t)(fixed + vectors * frame.count)};
+        if (frame.count != UINT8_MAX &&
+            !(vectors == 1u && !fixed && !setter_slices[owner])) {
+          frame.identity = at + 1u;
+          frame.identity_skipped = 0u;
+        }
       } else if (shifting && frame.count != UINT8_MAX) {
         if (shift > frame.count)
           frame = unknown;
@@ -2645,6 +2660,8 @@ bool shell_flow_positional_frames_limited(
           frame.count -= (uint8_t)shift;
           if (frame.owner != SHELL_FLOW_NO_OWNER)
             frame.skipped += (uint8_t)shift;
+          if (frame.identity)
+            frame.identity_skipped += (uint8_t)shift;
         }
       }
       break;
@@ -2792,8 +2809,8 @@ static SHELL_NONNULL(1, 2, 4, 5) const shell_dep_word_value_t
   if (!row)
     return NULL;
   memcpy(row->bytes, bytes, used);
-  row->frame =
-      (shell_flow_positional_frame_t){SHELL_FLOW_NO_OWNER, 0u, UINT8_MAX};
+  row->frame = (shell_flow_positional_frame_t){
+      .owner = SHELL_FLOW_NO_OWNER, .skipped = 0u, .count = UINT8_MAX};
   row->value = (shell_dep_word_value_t){.netargv = (const char *)row->bytes,
                                         .length = used,
                                         .resolved = true,
@@ -3027,8 +3044,8 @@ static SHELL_NONNULL(1, 2, 4, 5) const shell_dep_word_value_t
   for (size_t j = 0; j < length; ++j)
     display +=
         shell_expand_display_byte_plain((unsigned char)bytes[j]) ? 1u : 4u;
-  row->frame =
-      (shell_flow_positional_frame_t){SHELL_FLOW_NO_OWNER, 0u, UINT8_MAX};
+  row->frame = (shell_flow_positional_frame_t){
+      .owner = SHELL_FLOW_NO_OWNER, .skipped = 0u, .count = UINT8_MAX};
   row->value = (shell_dep_word_value_t){.netargv = (const char *)row->bytes,
                                         .length = written,
                                         .count = 1u,
@@ -3094,7 +3111,8 @@ void shell_reached_argument_map_clear(
 bool shell_reached_positional_slice_frame(shell_flow_positional_frame_t *frame,
                                           shell_word_positional_slice_t slice) {
   if (slice.bounded && !slice.limit) {
-    *frame = (shell_flow_positional_frame_t){SHELL_FLOW_NO_OWNER, 0u, 0u};
+    *frame = (shell_flow_positional_frame_t){
+        .owner = SHELL_FLOW_NO_OWNER, .skipped = 0u, .count = 0u};
     return true;
   }
   if (frame->count == UINT8_MAX)
@@ -3515,8 +3533,8 @@ bool shell_reached_positional_prepare(
     out->frames_ready = true;
   } else
     for (unsigned owner = 0; owner < dep->node_count; ++owner)
-      out->frames[owner] =
-          (shell_flow_positional_frame_t){SHELL_FLOW_NO_OWNER, 0u, UINT8_MAX};
+      out->frames[owner] = (shell_flow_positional_frame_t){
+          .owner = SHELL_FLOW_NO_OWNER, .skipped = 0u, .count = UINT8_MAX};
   if (!schedule.acyclic)
     return true;
   out->ready = true;
@@ -3922,8 +3940,10 @@ static bool flow_positional_field_impl(
                     shell_word_quoted_positional_slice(
                         cmd->tokens[token], cmd->token_lens[token], &request) &&
                     !request.joined;
-                shell_flow_positional_frame_t span = {SHELL_FLOW_NO_OWNER, 0u,
-                                                      (uint8_t)prior_count};
+                shell_flow_positional_frame_t span = {
+                    .owner = SHELL_FLOW_NO_OWNER,
+                    .skipped = 0u,
+                    .count = (uint8_t)prior_count};
                 if (sliced &&
                     !shell_reached_positional_slice_frame(&span, request))
                   return true;
@@ -4100,8 +4120,10 @@ static bool flow_positional_field_impl(
                   return false;
                 frames = owned_frames;
               }
-              shell_flow_positional_frame_t span = {SHELL_FLOW_NO_OWNER, 0u,
-                                                    frames[point->owner].count};
+              shell_flow_positional_frame_t span = {
+                  .owner = SHELL_FLOW_NO_OWNER,
+                  .skipped = 0u,
+                  .count = frames[point->owner].count};
               if (slice_join &&
                   !shell_reached_positional_slice_frame(&span, joined_slice))
                 return true;
@@ -6835,6 +6857,14 @@ static bool flow_getopts_actual_cursor_compatible(
   unsigned right_count = right ? frames[next].count : batches[next].count;
   if (compared > left_count || compared > right_count)
     return false;
+  /* A unique unchanged actual vector on every represented route proves
+   * a traversed opaque payload's identity too; no byte equality is guessed. */
+  if ((left || batches[previous].form == SHELL_DEP_GETOPTS_POSITIONAL) &&
+      (right || batches[next].form == SHELL_DEP_GETOPTS_POSITIONAL) &&
+      frames[previous].identity &&
+      frames[previous].identity == frames[next].identity &&
+      frames[previous].identity_skipped == frames[next].identity_skipped)
+    return true;
   flow_getopts_actual_data_t l = {dep,       flow,     schedule, frames,
                                   remaining, previous, false},
                              r = {dep,       flow, schedule, frames,
@@ -7434,8 +7464,8 @@ bool shell_flow_literal_scalar_catalog_build_limited(
   }
   shell_flow_positional_frame_t positional[SHELL_DEP_MAX_NODES];
   for (uint8_t owner = 0; owner < dep->node_count; ++owner)
-    positional[owner] =
-        (shell_flow_positional_frame_t){SHELL_FLOW_NO_OWNER, 0u, UINT8_MAX};
+    positional[owner] = (shell_flow_positional_frame_t){
+        .owner = SHELL_FLOW_NO_OWNER, .skipped = 0u, .count = UINT8_MAX};
   bool needs_positional = false;
   if (needs_cursor)
     for (uint8_t owner = 0; owner < dep->node_count; ++owner)

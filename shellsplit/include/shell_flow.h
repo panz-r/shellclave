@@ -2428,6 +2428,11 @@ typedef struct {
   uint8_t owner, skipped;
   /* Independent actual cardinality, UINT8_MAX when unproved. */
   uint8_t count;
+  /* A single reached raw-success replacement port, plus its current
+   * offset, can prove unchanged fields without proving their bytes.
+   * Zero identity is unknown. This is not a literal value owner. */
+  uint16_t identity;
+  uint8_t identity_skipped;
 } shell_flow_positional_frame_t;
 
 /* An exact actual literal positional value frame reaching each invocation
