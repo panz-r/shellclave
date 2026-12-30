@@ -17685,6 +17685,32 @@ static SHELL_NONNULL(1) fact_truth_t
   return FACT_YES;
 }
 
+/* Before projecting an opaque attached value, exclude the earlier
+ * whole-field control roles. For the long name=value grammar also exclude
+ * every installed configuration name followed by its actual delimiter. */
+static SHELL_NONNULL(1, 2) bool opaque_setting_controls_disjoint(
+    const st_argv_shape_field_t *field, const installed_setting_group_t *groups,
+    sg_effect_operand_bytes_t stop, bool double_dash) {
+  if ((stop.length && shape_field_equality(field, stop) != FACT_NO) ||
+      (double_dash && shape_field_equality(field, (sg_effect_operand_bytes_t){
+                                                      "--", 2}) != FACT_NO))
+    return false;
+  for (unsigned group = 0; group < SETTING_GROUP_COUNT; ++group) {
+    for (size_t j = 0; j < groups[group].count;
+         j += group == SETTING_VALUE_FLAG ? 2u : 1u) {
+      sg_effect_operand_bytes_t control = setting_group_field(groups[group], j);
+      if (shape_field_equality(field, control) != FACT_NO)
+        return false;
+      if (group == SETTING_OPAQUE_OPTION &&
+          shape_field_prefix(field, control) != FACT_NO &&
+          (field->prefix_length <= control.length ||
+           field->prefix[control.length] == '='))
+        return false;
+    }
+  }
+  return true;
+}
+
 /* The admitted shape declares the option grammar and precedence. Scan
  * exact frames, never lexical spellings and never a guessed default.
  * A non-NULL key replaces the unary comparison. MATCH initializes bytes
@@ -17794,6 +17820,35 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
             bool eligible =
                 !literal_explicit &&
                 !installed->spec.setting_explicit_require_control_literal;
+            select_explicit_setting(
+                &selection, NULL, 0,
+                eligible && !key ? opaque_setting_value_evidence(
+                                       &payload, explicit_setting_test(clause))
+                                 : SETTING_UNPROVED);
+            continue;
+          }
+          if (!pending_profile && hybrid && prefix.length > 2u &&
+              prefix.data[0] == '-' && prefix.data[1] == '-' &&
+              actual->prefix_length > prefix.length &&
+              actual->prefix[prefix.length] == '=' &&
+              shape_field_prefix(actual, prefix) == FACT_YES &&
+              opaque_setting_controls_disjoint(
+                  actual, groups, stop,
+                  clause->operand_model->window_stop_at_double_dash)) {
+            size_t width = prefix.length + 1u;
+            st_argv_shape_field_t payload =
+                opaque_setting_payload(actual, width);
+            if (!empty_is_value &&
+                (!payload.length ||
+                 (payload.length == SIZE_MAX && !payload.prefix_length &&
+                  !payload.suffix_length)))
+              return SETTING_UNPROVED;
+            shell_netstring_view_t known = {
+                .payload = (const unsigned char *)actual->prefix,
+                .payload_length = actual->prefix_length};
+            bool eligible = explicit_setting_control_source(
+                &installed->spec, origin, position, &known, width, false,
+                &origin_cursor);
             select_explicit_setting(
                 &selection, NULL, 0,
                 eligible && !key ? opaque_setting_value_evidence(
