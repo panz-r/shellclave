@@ -5252,7 +5252,7 @@ static SHELL_NONNULL(1, 2) void flow_catalog_add_printf_contributors(
 }
 
 typedef struct {
-  uint8_t owner;
+  uint8_t owner, pending_return;
   shell_dep_getopts_cursor_t cursor;
 } flow_getopts_progress_t;
 
@@ -5262,9 +5262,10 @@ static bool flow_getopts_cursor_same(shell_dep_getopts_cursor_t a,
 }
 
 /* A single bounded traversal retains a literal batch's next actual parser
- * cursor only after its successful step. The fresh-batch effect's existing
- * census seeds the cursor; it does not become true of subsequent scans.
- * A local OPTIND prefix qualifies its own step, never a parent continuation. */
+ * cursor only on the selected independent raw-return lane. The fresh-batch
+ * effect's existing census seeds the cursor; it does not become true of
+ * subsequent scans. A local OPTIND prefix qualifies its own step, never a
+ * parent continuation. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) bool flow_getopts_progress_limited(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_schedule_t *schedule,
@@ -5306,7 +5307,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) bool flow_getopts_progress_limited(
     if (limited)
       return false;
   }
-  const flow_getopts_progress_t unknown = {SHELL_FLOW_NO_OWNER, {0u, 0u}};
+  const flow_getopts_progress_t unknown = {SHELL_FLOW_NO_OWNER, 0u, {0u, 0u}};
   const shell_dep_getopts_cursor_t initial = {0u, 1u};
   shell_flow_point_set_t reached = {0};
   shell_flow_owner_set_t seen = {0};
@@ -5361,9 +5362,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) bool flow_getopts_progress_limited(
           const shell_dep_cmd_t *setter =
               form == SHELL_DEP_GETOPTS_POSITIONAL ? view->data : NULL;
           if (shell_dep_getopts_literal_result_at(
-                  cmd, setter, positional[owner].skipped, cursor, &result) &&
-              result.raw_return == SHELL_DEP_RETURN_SUCCESS)
-            state = (flow_getopts_progress_t){owner, result.next};
+                  cmd, setter, positional[owner].skipped, cursor, &result))
+            state = (flow_getopts_progress_t){owner, result.raw_return,
+                                              result.next};
         }
       } else if (form != SHELL_DEP_GETOPTS_REJECTED_BEFORE_SCAN &&
                  (!cmd || form != SHELL_DEP_GETOPTS_NOT_PARENT ||
@@ -5371,11 +5372,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) bool flow_getopts_progress_limited(
         state = unknown;
       break;
     case SHELL_FLOW_RETURN_FAILURE:
-      if (parser)
-        state = unknown;
-      break;
     case SHELL_FLOW_RETURN_SUCCESS:
-      if (cmd && shell_dep_optind_unset_reset(cmd))
+      if (parser) {
+        uint8_t expected = point->kind == SHELL_FLOW_RETURN_FAILURE
+                               ? SHELL_DEP_RETURN_FAILURE
+                               : SHELL_DEP_RETURN_SUCCESS;
+        if (state.owner != owner || state.pending_return != expected)
+          state = unknown;
+        else
+          state.pending_return = 0u;
+      } else if (point->kind == SHELL_FLOW_RETURN_SUCCESS && cmd &&
+                 shell_dep_optind_unset_reset(cmd))
         state = unknown;
       break;
     case SHELL_FLOW_OPTIND_RESET:
@@ -5404,7 +5411,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) bool flow_getopts_progress_limited(
       if (!shell_flow_point_contains(&reached, to)) {
         incoming[to] = state;
         shell_flow_point_insert(&reached, to);
-      } else if (!flow_getopts_cursor_same(incoming[to].cursor, state.cursor))
+      } else if (!flow_getopts_cursor_same(incoming[to].cursor, state.cursor) ||
+                 incoming[to].pending_return != state.pending_return ||
+                 (state.pending_return && incoming[to].owner != state.owner))
         incoming[to] = unknown;
       else if (incoming[to].owner != state.owner &&
                (incoming[to].owner == SHELL_FLOW_NO_OWNER ||
