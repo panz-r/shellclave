@@ -17695,6 +17695,7 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
     shell_netstring_view_t field;
     size_t position = field_index++;
     shell_netstring_status_t status;
+    bool opaque_stop = false;
     if (origin.shape) {
       if (position == origin.shape->used)
         status = SHELL_NETSTRING_DONE;
@@ -17703,19 +17704,26 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
         if (actual->opaque) {
           /* The preceding exact option already owns this entire field.
            * Its bytes cannot become another option, reset or terminator. */
-          if (!skip_value)
+          if (skip_value) {
+            skip_value = false;
+            continue;
+          }
+          /* An independently known non-option can end an operand-stopped
+           * scan, but cannot end a pending value's consumption. */
+          opaque_stop = stop_at_operand && !expect_value && !pending_profile &&
+                        (actual->length <= 1u ||
+                         (actual->prefix_length && actual->prefix[0] != '-'));
+          if (!opaque_stop)
             return SETTING_UNPROVED;
-          skip_value = false;
-          continue;
-        }
-        field = (shell_netstring_view_t){
-            .payload = (const unsigned char *)actual->data,
-            .payload_length = actual->length};
+        } else
+          field = (shell_netstring_view_t){
+              .payload = (const unsigned char *)actual->data,
+              .payload_length = actual->length};
         status = SHELL_NETSTRING_OK;
       }
     } else
       status = shell_netstring_iter_next(&iter, &field);
-    bool at_field = status == SHELL_NETSTRING_OK;
+    bool at_field = status == SHELL_NETSTRING_OK && !opaque_stop;
     bool stop_marker =
         at_field &&
         ((stop.length &&
@@ -17738,7 +17746,7 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
       pending_profile = 0;
       optional_profile_next = false;
     }
-    if (status == SHELL_NETSTRING_DONE ||
+    if (status == SHELL_NETSTRING_DONE || opaque_stop ||
         (at_field && !expect_value && !skip_value && !pending_profile &&
          (stop_marker || (stop_at_operand && !option_shaped)))) {
       if (expect_value || skip_value || pending_profile ||

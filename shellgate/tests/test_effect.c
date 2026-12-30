@@ -59237,6 +59237,22 @@ static void test_declared_last_verification_marker(void) {
       gate,
       "read -r v && m=--verify && marker_fixture peer --label \"$v\" \"$m\"",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  model.setting_controls_require_literal = false;
+  add_command_pattern(owner,
+                      "marker_fixture peer --verify item{*} --no-verify");
+  add_command_pattern(owner,
+                      "marker_fixture peer --no-verify item{*} --verify");
+  add_command_pattern(shape,
+                      "marker_fixture peer --verify item{*} --no-verify");
+  add_command_pattern(shape,
+                      "marker_fixture peer --no-verify item{*} --verify");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "read -r v && marker_fixture peer --verify \"item$v\" --no-verify",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "read -r v && marker_fixture peer --no-verify \"item$v\" --verify",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(owner);
