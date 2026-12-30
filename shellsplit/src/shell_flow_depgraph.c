@@ -705,7 +705,9 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         node->cmd.backgrounded || node->cmd.status_pipeline ||
         node->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
         node->execution_ordinal ||
-        node->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)
+        (node->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT &&
+         node->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_SEARCH &&
+         node->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_BUILTIN))
       continue;
     shell_dep_text_first_record_t record;
     if (!shell_dep_read_local_process_record(g, i, &record))
