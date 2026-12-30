@@ -12780,6 +12780,33 @@ typedef struct {
   char prefixes[4u * SG_EFFECT_MAX_OPERAND_TEXT];
 } effect_measured_shape_t;
 
+typedef struct {
+  effect_bound_scalar_lookup_t *query;
+  bool seen_opaque, rejected;
+} actual_opaque_word_t;
+static void check_actual_opaque_reference(const char *name, size_t width,
+                                          void *context) {
+  actual_opaque_word_t *word = context;
+  if (word->rejected)
+    return;
+  const char *value;
+  size_t count;
+  shell_word_scalar_binding_t binding = effect_bound_scalar_binding_lookup(
+      name, width, &value, &count, word->query);
+  word->rejected =
+      *word->query->error != SG_OK || binding == SHELL_WORD_SCALAR_UNKNOWN;
+  word->seen_opaque |= binding == SHELL_WORD_SCALAR_SET_NONEMPTY ||
+                       binding == SHELL_WORD_SCALAR_SET_OPAQUE;
+}
+static SHELL_NONNULL(1, 3) bool actual_opaque_scalar_word(
+    const char *text, size_t length, effect_bound_scalar_lookup_t *query) {
+  actual_opaque_word_t word = {.query = query};
+  return shell_word_passive_quoted_scalar_argument(text, length) &&
+         shell_word_visit_assignment_references(
+             text, length, check_actual_opaque_reference, &word) &&
+         word.seen_opaque && !word.rejected;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
     const shell_dep_node_t *node, command_subject_index_t *subjects,
     sg_error_t *error, effect_measured_shape_t *shape) {
@@ -12823,18 +12850,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
           /* A known ordinary binding contributes exactly one actual quoted
            * field even when no byte extent has survived. Unknown count is
            * not encoded or used by the selected byte property. */
-          const char *name, *value;
-          size_t name_length, length;
-          if (!shell_word_quoted_named_parameter(
-                  cmd->tokens[i], cmd->token_lens[i], &name, &name_length) &&
-              !shell_word_quoted_scalar_affix_name(
-                  cmd->tokens[i], cmd->token_lens[i], &name, &name_length))
-            return false;
-          shell_word_scalar_binding_t binding =
-              effect_bound_scalar_binding_lookup(name, name_length, &value,
-                                                 &length, &query);
-          if (*error != SG_OK || (binding != SHELL_WORD_SCALAR_SET_NONEMPTY &&
-                                  binding != SHELL_WORD_SCALAR_SET_OPAQUE))
+          if (!actual_opaque_scalar_word(cmd->tokens[i], cmd->token_lens[i],
+                                         &query))
             return false;
           width = SIZE_MAX;
         } else {
