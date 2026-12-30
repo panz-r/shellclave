@@ -1139,6 +1139,10 @@ typedef struct {
   /* A sole plain scalar assignment requests an ordinary named scalar.
    * In parent job flow this may carry an already proved saved PID. */
   bool status_job_handle_copy : 1;
+  /* Parent control-flow proof: a quoted saved child selector is always a
+   * positive PID when reached in option position, so it cannot be a flag.
+   * No actual PID value, completion or eligibility is asserted. */
+  bool status_wait_numeric_operand : 1;
   /* A source-certified member of a synchronous launch cohort containing
    * multiple external candidates and optionally certified passive, fixed
    * Bash, or descriptor-only stages. Only external members
@@ -3579,7 +3583,8 @@ bool shell_dep_wait_last_job_request(const shell_dep_cmd_t *cmd)
     SHELL_NONNULL(1);
 
 /* A covered wait in its owning shell, with a single quoted named scalar
- * operand after --. Borrow the exact scalar name on true. The decoded
+ * operand after -- or at a certified numeric option position. Borrow
+ * the exact scalar name on true. The decoded
  * request does not certify that the variable holds a waitable child PID. */
 bool shell_dep_wait_named_job_request(const shell_dep_cmd_t *cmd,
                                       const char **name, size_t *length)

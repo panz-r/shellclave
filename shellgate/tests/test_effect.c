@@ -12162,6 +12162,9 @@ static void test_declared_fifo_requires_async_open_before_parent_peer(void) {
   check_with_limits(gate,
                     "consume <fifo & pid=$!; produce >fifo; wait -- \"$pid\"",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "consume <fifo & pid=$!; produce >fifo; wait \"$pid\"",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "consume <other; produce >log", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "consume <fifo & produce >fifo & wait", &limits,
@@ -16245,6 +16248,13 @@ static void test_wait_source_is_same_shell_launch(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "render project & probe; pid=$!; wait -- \"$pid\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "render project & pid=$!; wait \"$pid\"", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "render other & pid=$!; wait \"$pid\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  const char isolated_bare[] = "render project & pid=$!; ( wait \"$pid\" )";
+  CHECK(shell_dep_graph_parse(isolated_bare, sizeof isolated_bare - 1u,
+                              "/project", NULL, &graph) == SHELL_DEP_EPARSE);
   check(gate, "render project & pid=$!; ( wait -- \"$pid\" )",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "render other & render project & pid=$!; wait -- \"$pid\"",

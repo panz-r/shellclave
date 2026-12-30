@@ -3603,6 +3603,43 @@ static void parent_last_job_capture_stage(void) {
   }
 }
 
+static void
+bare_wait_requires_positive_saved_child_on_all_reached_routes(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source;
+    unsigned safe;
+  } cases[] = {
+      {"worker & pid=$!; wait \"$pid\"", 1},
+      {"worker & pid=$!; wait -f \"$pid\"; wait \"$pid\"", 2},
+      {"worker & pid=$!; other & wait -n \"$pid\"", 1},
+      {"worker & if probe; then pid=$!; fi; wait \"$pid\"", 0},
+      {"worker & pid=$!; pid=-pother; wait \"$pid\"", 0},
+      {"worker & pid=$!; wait \"$unknown\"; wait \"$pid\"", 0},
+      {"worker & pid=$!; ( wait \"$pid\" )", 0},
+      {"worker & pid=$!; v=1 wait \"$pid\"", 0},
+      {"worker & pid=$!; wait \"$pid\" >out", 0},
+      {"worker & pid=$!; wait -p output \"$pid\"", 0},
+  };
+  for (unsigned t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *source = cases[t].source;
+    shell_dep_error_t parsed = shellsplit_test_dep_graph_parse(
+        source, strlen(source), "/project", NULL, &dep);
+    if (parsed != SHELL_DEP_OK) {
+      if (cases[t].safe)
+        fprintf(stderr, "expected covered wait: %s (%d)\n", source, parsed);
+      CHECK(!cases[t].safe);
+      continue;
+    }
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    unsigned certified = 0u;
+    for (uint32_t j = 0; j < dep.node_count; ++j)
+      certified += dep.nodes[j].type == SHELL_NODE_CMD &&
+                   dep.nodes[j].cmd.status_wait_numeric_operand;
+    CHECK(certified == cases[t].safe);
+  }
+}
+
 static void parent_saved_job_wait_owner(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -22474,6 +22511,7 @@ int main(void) {
   parent_wait_pair_keeps_order_and_selection_mode();
   parent_last_job_wait_owner();
   parent_last_job_capture_stage();
+  bare_wait_requires_positive_saved_child_on_all_reached_routes();
   parent_saved_job_wait_owner();
   parent_wait_result_only_disturbs_its_own_saved_handle();
   wait_pair_projection_keeps_pre_invocation_sources();

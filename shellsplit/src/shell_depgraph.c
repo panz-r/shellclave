@@ -5045,6 +5045,8 @@ typedef struct {
   const char *inherited_cwd;
   /* Nesting depth of the graph these streams belong to. */
   uint32_t depth;
+  uint32_t *deferred_wait_offsets;
+  uint8_t deferred_wait_count;
   /* Only populated rows of the following tables survive suspension. */
   dep_cwd_index_t cwd_index;
   dep_fd_imports_t fd_imports;
@@ -6740,6 +6742,7 @@ typedef struct {
    * node/token-sized table out of every recursive parser stack frame. */
   dep_read_observations_t *read_observations;
   dep_test_programs_t *tests;
+  dep_subgraph_streams_t *deferred_waits;
   /* Source positions of descriptor-sensitive operations, including nested
    * bodies. Sort once, then query command/group lifetimes by lower bound. */
   uint32_t position_count;
@@ -6938,6 +6941,25 @@ static shell_dep_limits_t dep_prepare_limits(const shell_dep_limits_t *limits) {
 /* Graph state occupies the fixed prefix. Additional bytes in that same
  * evaluation buffer are available to lexical preparation throughout parsing,
  * including while a recursive child borrows the parent's route journals. */
+static bool dep_record_deferred_wait_operand(const char *word, size_t length,
+                                             void *context) {
+  dep_observable_inventory_t *observed = context;
+  dep_subgraph_streams_t *streams = observed->deferred_waits;
+  uintptr_t source = (uintptr_t)observed->source, start = (uintptr_t)word;
+  if (!streams || !streams->deferred_wait_offsets || start < source ||
+      start - source > observed->source_length ||
+      length > observed->source_length - (start - source))
+    return false;
+  uint32_t offset = (uint32_t)(start - source);
+  for (unsigned j = 0; j < streams->deferred_wait_count; ++j)
+    if (streams->deferred_wait_offsets[j] == offset)
+      return true;
+  if (streams->deferred_wait_count == SHELL_DEP_MAX_NODES)
+    return false;
+  streams->deferred_wait_offsets[streams->deferred_wait_count++] = offset;
+  return true;
+}
+
 static SHELL_NONNULL(1, 2, 4) void dep_source_workspace(
     shell_source_workspace_scope_t *scope, const char *source, size_t length,
     const shell_dep_limits_t *limits) {
@@ -6983,6 +7005,7 @@ static SHELL_NONNULL(1) void dep_fd_imports_init(dep_fd_imports_t *imports) {
 
 static SHELL_NONNULL(1) bool dep_subgraph_streams_storage_init(
     dep_subgraph_streams_t *streams, uint32_t node_capacity) {
+  streams->deferred_wait_offsets = NULL;
   streams->unresolved_paths = dep_snapshot_array(
       node_capacity, sizeof(*streams->unresolved_paths), _Alignof(uint8_t));
   return !node_capacity || streams->unresolved_paths;
@@ -6993,8 +7016,10 @@ static SHELL_NONNULL(1) bool dep_subgraph_streams_storage_init(
 static SHELL_NONNULL(1) void dep_subgraph_streams_reset(
     dep_subgraph_streams_t *streams, const dep_fd_imports_t *imports) {
   uint8_t *unresolved_paths = streams->unresolved_paths;
+  uint32_t *deferred_wait_offsets = streams->deferred_wait_offsets;
   memset(streams, 0, offsetof(dep_subgraph_streams_t, cwd_index));
   streams->unresolved_paths = unresolved_paths;
+  streams->deferred_wait_offsets = deferred_wait_offsets;
   streams->status = DEP_STATUS_MAY_SUCCEED;
   streams->cwd_index.root = streams->cwd_index.count = 0;
   streams->cwd_index.ancestor_root = streams->cwd_index.ancestor_count = 0;
@@ -15374,6 +15399,34 @@ bool shell_dep_wait_all_termination_request(const shell_dep_cmd_t *cmd) {
   return dep_wait_all_request(cmd, true);
 }
 
+/* A provisional option-position scalar request. Do not accept the
+ * invocation from this shape alone: the entire reached parent graph must
+ * prove a saved positive child handle, independently of its numeric value. */
+static SHELL_NONNULL(1, 2, 3) bool dep_wait_numeric_operand_shape(
+    const shell_dep_cmd_t *cmd, const char **name, size_t *length) {
+  if (cmd->kind != SHELL_COMMAND_SIMPLE || !cmd->effective_command_known ||
+      cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
+      cmd->effective_command_token != 0u || cmd->backgrounded ||
+      cmd->status_pipeline || (cmd->group_kinds & SHELL_GROUP_SUBSHELL) ||
+      cmd->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+      cmd->has_redirections || cmd->token_count < 2u ||
+      cmd->token_count > SHELL_DEP_MAX_TOKENS || cmd->token_lens[0] != 4u ||
+      memcmp(cmd->tokens[0], "wait", 4u))
+    return false;
+  unsigned last = cmd->token_count - 1u;
+  for (unsigned j = 1u; j < last; ++j) {
+    shell_wait_word_t option =
+        shell_wait_option_word(cmd->tokens[j], cmd->token_lens[j]);
+    if (option.kind != SHELL_WAIT_WORD_FLAGS ||
+        (option.flags & ~(SHELL_WAIT_NEXT | SHELL_WAIT_FORCE)))
+      return false;
+  }
+  return shell_word_quoted_named_parameter(
+             cmd->tokens[last], cmd->token_lens[last], name, length) &&
+         !shell_ascii_digit((unsigned char)(*name)[0]) &&
+         shell_builtin_plain_scalar_name(*name, *length);
+}
+
 /* last_pid receives true for a raw "$!" read. A named argument is safe
  * only when option parsing had already stopped locally. A next-job
  * selector still names that one candidate when exactly one operand
@@ -15428,9 +15481,9 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_wait_job_reference(
     if (force)
       *force = (flags & SHELL_WAIT_FORCE) != 0;
     *last_pid = shell_word_special_reference(word.start, word.len, "!", true);
-    return *last_pid ||
-           (end_options && shell_word_quoted_named_parameter(
-                               word.start, word.len, name, length));
+    return *last_pid || ((end_options || cmd->status_wait_numeric_operand) &&
+                         shell_word_quoted_named_parameter(word.start, word.len,
+                                                           name, length));
   }
   return false;
 }
@@ -24999,6 +25052,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.read_plain_target_argument = 0;
       node->cmd.status_last_job_capture = false;
       node->cmd.status_job_handle_copy = false;
+      node->cmd.status_wait_numeric_operand = false;
       node->cmd.status_optind_reset = false;
       node->cmd.status_decimal_capture_save = false;
       node->cmd.status_redirect_only = false;
@@ -39794,12 +39848,19 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
   /* Inspect the complete immutable source, not only ranges retained by the
    * supplied fast result. A truncated structural prefix cannot hide a later
    * expansion whose semantics require unrepresentable translated source. */
-  shell_semantic_result_t inspected = shell_tokenizer_inspect_semantics(
-      cmd, cmd_len, dep_record_redirect_fd_observations,
-      dep_record_read_fd_observations, dep_note_nonempty_process_substitution,
-      observable->tests ? dep_observe_presence : NULL,
-      observable->tests ? dep_index_test_program : NULL, observable, fast,
-      SHELL_BASH_OPTION_CLEAN_DEPENDENCY);
+  if (streams->deferred_wait_offsets && !depth)
+    observable->deferred_waits = streams;
+  shell_semantic_result_t inspected =
+      shell_tokenizer_inspect_semantics_with_wait_observer(
+          cmd, cmd_len, dep_record_redirect_fd_observations,
+          dep_record_read_fd_observations,
+          dep_note_nonempty_process_substitution,
+          observable->tests ? dep_observe_presence : NULL,
+          observable->tests ? dep_index_test_program : NULL, observable, fast,
+          SHELL_BASH_OPTION_CLEAN_DEPENDENCY,
+          streams->deferred_wait_offsets && !depth
+              ? dep_record_deferred_wait_operand
+              : NULL);
   /* Discard partial graph state even if the allocation failed before
    * semantic inspection began. */
   if (shell_source_allocation_failed())
@@ -41496,6 +41557,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.backgrounded = range_backgrounded;
     node->cmd.status_last_job_capture = false;
     node->cmd.status_job_handle_copy = false;
+    node->cmd.status_wait_numeric_operand = false;
     node->cmd.status_optind_reset = false;
     node->cmd.status_decimal_capture_save = false;
     node->cmd.pipeline_negation_count = range->pipeline_negation_count;
@@ -41566,6 +41628,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       node->cmd.read_plain_target_argument = 0;
       node->cmd.status_last_job_capture = false;
       node->cmd.status_job_handle_copy = false;
+      node->cmd.status_wait_numeric_operand = false;
       node->cmd.status_optind_reset = false;
       node->cmd.status_decimal_capture_save = false;
       node->cmd.status_redirect_only = false;
@@ -43823,6 +43886,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       node->cmd.read_plain_target_argument = 0;
       node->cmd.status_last_job_capture = false;
       node->cmd.status_job_handle_copy = false;
+      node->cmd.status_wait_numeric_operand = false;
       node->cmd.status_optind_reset = false;
       node->cmd.status_decimal_capture_save = false;
       node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
@@ -49818,6 +49882,107 @@ size_t shell_analysis_loop_start(const char *source, size_t length) {
   return length;
 }
 
+/* Certify option-position requests on one acyclic parent continuation.
+ * Provisionally treating these exact candidate shapes as non-mutating
+ * admits both returns. Requiring every candidate's positive child origin
+ * on every incoming route then proves those assumptions by topological
+ * induction. A candidate that cannot be proved (or any opaque parent
+ * invocation) defeats the entire provisional set. No provisional fact is
+ * published, and the same query checks retained graph validation. */
+static SHELL_NONNULL(1) bool dep_prove_wait_numeric_operands(
+    const shell_dep_graph_t *graph) {
+  shell_flow_owner_set_t candidates = {0};
+  for (uint32_t j = 0; j < graph->node_count; ++j) {
+    const shell_dep_node_t *node = &graph->nodes[j];
+    if (node->type == SHELL_NODE_CMD && node->cmd.status_wait_numeric_operand)
+      shell_flow_owner_insert(&candidates, (uint8_t)j);
+  }
+  if (shell_flow_owner_next(&candidates, 0) == SHELL_FLOW_NO_OWNER)
+    return true;
+  /* A prefix assignment can shadow the operand or change parent shell
+   * state; even a source-equal name cannot bypass that boundary. */
+  for (uint32_t e = 0; e < graph->edge_count; ++e)
+    if (graph->edges[e].type == SHELL_EDGE_ENV &&
+        graph->edges[e].flags != SHELL_DEP_EDGE_FLAG_ENV_READ &&
+        shell_flow_owner_contains(&candidates, (uint8_t)graph->edges[e].to))
+      return false;
+  shell_flow_graph_t flow;
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  shell_flow_command_index_t commands;
+  if (!shell_flow_parent_graph_build(graph, &flow))
+    return false;
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_schedule_build(&flow, &reached, &schedule);
+  if (!schedule.acyclic)
+    return false;
+  shell_flow_command_index_build(&flow, &reached, &commands);
+  while (true) {
+    uint8_t owner = shell_flow_owner_next(&candidates, 0u);
+    if (owner == SHELL_FLOW_NO_OWNER)
+      return true;
+    const char *name;
+    size_t length;
+    if (!dep_wait_numeric_operand_shape(&graph->nodes[owner].cmd, &name,
+                                        &length))
+      return false;
+    shell_flow_last_job_wait_index_t relation;
+    shell_flow_saved_job_wait_index_build(graph, &flow, &commands, &schedule,
+                                          name, length, &relation);
+    /* One demanded name supplies every selected wait for that name. */
+    for (uint8_t j = owner; j != SHELL_FLOW_NO_OWNER;
+         j = shell_flow_owner_next(&candidates, (unsigned)j + 1u)) {
+      const char *other;
+      size_t width;
+      if (!dep_wait_numeric_operand_shape(&graph->nodes[j].cmd, &other,
+                                          &width) ||
+          width != length || memcmp(name, other, width))
+        continue;
+      if (relation.owner[j] == SHELL_FLOW_NO_OWNER)
+        return false;
+      candidates.bits[j / 8u] &= (uint8_t)~(1u << (j % 8u));
+    }
+  }
+}
+
+static SHELL_NONNULL(1, 2, 3) bool dep_certify_wait_numeric_operands(
+    shell_dep_graph_t *graph, const char *source,
+    const dep_subgraph_streams_t *streams) {
+  if (!streams->deferred_wait_count)
+    return true;
+  unsigned matched = 0;
+  for (uint32_t j = 0; j < graph->node_count; ++j) {
+    shell_dep_node_t *node = &graph->nodes[j];
+    const char *name;
+    size_t length;
+    if (node->type != SHELL_NODE_CMD || node->execution_ordinal ||
+        node->cmd.status_builtin_return ||
+        !dep_wait_numeric_operand_shape(&node->cmd, &name, &length))
+      continue;
+    const char *word = node->cmd.tokens[node->cmd.token_count - 1u];
+    bool deferred = false;
+    for (unsigned k = 0; k < streams->deferred_wait_count; ++k)
+      deferred |= word == source + streams->deferred_wait_offsets[k];
+    if (!deferred)
+      continue;
+    node->cmd.status_builtin_return = SHELL_DEP_RETURN_EITHER;
+    node->cmd.status_wait_numeric_operand = true;
+    ++matched;
+  }
+  if (matched == streams->deferred_wait_count &&
+      dep_prove_wait_numeric_operands(graph) &&
+      !shell_source_work_exhausted() && !shell_source_structural_exhausted())
+    return true;
+  for (uint32_t j = 0; j < graph->node_count; ++j) {
+    shell_dep_node_t *node = &graph->nodes[j];
+    if (node->type == SHELL_NODE_CMD && node->cmd.status_wait_numeric_operand) {
+      node->cmd.status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
+      node->cmd.status_wait_numeric_operand = false;
+    }
+  }
+  return false;
+}
+
 /* opening is cmd_len for automatic dispatch or the first command offset
  * already selected by shell_analysis_loop_start for a source-only script.
  * Only partition refinement passes prechecked entry facts: its boundary
@@ -49887,6 +50052,7 @@ static SHELL_NONNULL(1, 7) shell_dep_error_t dep_graph_parse_root(
   /* The raw constructor initializes streams for the ordinary path. Loop
    * lowering accumulates its own root stream journal. */
   dep_subgraph_streams_t streams;
+  uint32_t deferred_wait_offsets[SHELL_DEP_MAX_NODES];
   uint32_t stream_nodes = limits->max_nodes < SHELL_DEP_MAX_NODES
                               ? limits->max_nodes
                               : SHELL_DEP_MAX_NODES;
@@ -49962,11 +50128,16 @@ static SHELL_NONNULL(1, 7) shell_dep_error_t dep_graph_parse_root(
       status = SHELL_DEP_OK;
     }
   } else {
+    streams.deferred_wait_offsets = deferred_wait_offsets;
     status = shell_dep_graph_parse_root(
         cmd, cmd_len, initial_cwd, true, initial_cwd && initial_cwd[0] == '/',
         limits, fast, out, &streams, NULL, true, resolver, SIZE_MAX);
   }
   status = dep_finish_public_graph(out, status, &streams, limits);
+  /* A capacity stop cannot publish an uncertified deferred operand. */
+  if (status == SHELL_DEP_ETRUNC && streams.deferred_wait_offsets &&
+      streams.deferred_wait_count)
+    status = dep_discard_truncated_graph(out);
   if (loop && status != SHELL_DEP_OK) {
     if (status == SHELL_DEP_ETRUNC && (out->node_count || out->sair_source))
       status = dep_discard_truncated_graph(out);
@@ -49980,6 +50151,11 @@ static SHELL_NONNULL(1, 7) shell_dep_error_t dep_graph_parse_root(
     out->entry_fixed_errexit = limits->entry_fixed_errexit;
     out->entry_fixed_no_monitor = limits->entry_fixed_no_monitor;
     out->entry_character_mode = limits->entry_character_mode;
+    if (!loop && !entry_mode) {
+      if (!dep_certify_wait_numeric_operands(out, cmd, &streams))
+        status = dep_stop_graph_construction(out, SHELL_DEP_EPARSE);
+      status = dep_graph_resource_status(out, status);
+    }
   }
   if (unresolved_paths) {
     memset(unresolved_paths, 0, SHELL_DEP_MAX_NODES);
@@ -52138,6 +52314,13 @@ static SHELL_NONNULL(1, 2) bool dep_validation_builtin_return(
   dep_token_t target = {cmd->tokens[i], cmd->token_lens[i]};
   if (!target.start || !target.len)
     return false;
+  if (cmd->status_wait_numeric_operand) {
+    const char *name;
+    size_t length;
+    return cmd->status_builtin_return == SHELL_DEP_RETURN_EITHER &&
+           !cmd->status_editor_options && !cmd->status_file_test_polarity &&
+           dep_wait_numeric_operand_shape(cmd, &name, &length);
+  }
   if (cmd->status_editor_options &&
       (cmd->status_pipeline == SHELL_DEP_PIPE_STATUS_UNSUPPORTED ||
        !dep_token_static_equals(&target, "shopt")))
@@ -59796,6 +59979,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         dep_validation_error(&r, "CMD node %u: invalid soft limit transfer", i);
       if (n->cmd.status_umask && !dep_validation_umask(n))
         dep_validation_error(&r, "CMD node %u: invalid umask transition", i);
+      if (n->cmd.status_wait_numeric_operand &&
+          n->cmd.status_builtin_return != SHELL_DEP_RETURN_EITHER)
+        dep_validation_error(&r, "CMD node %u: wait operand without return", i);
       bool export_listing = false;
       if (n->cmd.status_builtin_return
               ? !dep_validation_builtin_return(n, &export_listing)
@@ -62568,6 +62754,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       !dep_stdin_code_prior_exports(g, NULL))
     dep_validation_error(&r, "stdin code contradicts retained context");
 
+  if (r.valid && !dep_prove_wait_numeric_operands(g))
+    dep_validation_error(&r, "invalid saved-child option-position proof");
   return r;
 }
 

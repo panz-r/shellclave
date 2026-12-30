@@ -32,6 +32,8 @@ static _Thread_local shell_semantic_read_fd_observer_t
 static _Thread_local shell_semantic_process_observer_t
     semantic_process_observer;
 static _Thread_local void *semantic_token_context;
+static _Thread_local shell_semantic_wait_operand_observer_t
+    semantic_wait_operand_observer;
 static _Thread_local const char *semantic_case_source;
 static _Thread_local const shell_parse_result_t *semantic_case_parse;
 static _Thread_local bool semantic_needs_grammar;
@@ -1857,8 +1859,19 @@ semantic_command_step(semantic_command_task_t *command,
            * Unlike an arbitrary scalar, it cannot become a -p option. */
           if (!shell_word_special_reference(input + token.position,
                                             semantic_word_end - token.position,
-                                            "!", true))
-            SEMANTIC_COMMAND_DONE(true);
+                                            "!", true)) {
+            const char *name;
+            size_t length;
+            if (!semantic_wait_operand_observer ||
+                !shell_word_quoted_named_parameter(
+                    input + token.position, semantic_word_end - token.position,
+                    &name, &length) ||
+                !shell_wait_result_plain_name(name, length) ||
+                !semantic_wait_operand_observer(
+                    input + token.position, semantic_word_end - token.position,
+                    semantic_token_context))
+              SEMANTIC_COMMAND_DONE(true);
+          }
           builtin.wait_options = false;
           builtin.wait_builtin = false;
           continue;
@@ -2053,16 +2066,19 @@ shell_tokenizer_parsed_semantics(const char *input, size_t input_length,
   return result.allocation_failed ? SHELL_SEMANTIC_EWORKSPACE : result.finding;
 }
 
-shell_semantic_result_t
-shell_tokenizer_inspect_semantics(const char *input, size_t input_length,
-                                  shell_semantic_token_observer_t observer,
-                                  shell_semantic_read_fd_observer_t read_fd,
-                                  shell_semantic_process_observer_t process,
-                                  shell_semantic_variable_observer_t variable,
-                                  shell_semantic_test_observer_t test,
-                                  void *context,
-                                  const shell_parse_result_t *case_parse,
-                                  shell_bash_option_domain_t option_domain) {
+static shell_semantic_result_t semantic_inspect_with_wait_observer(
+    const char *input, size_t input_length,
+    shell_semantic_token_observer_t observer,
+    shell_semantic_read_fd_observer_t read_fd,
+    shell_semantic_process_observer_t process,
+    shell_semantic_variable_observer_t variable,
+    shell_semantic_test_observer_t test, void *context,
+    const shell_parse_result_t *case_parse,
+    shell_bash_option_domain_t option_domain,
+    shell_semantic_wait_operand_observer_t wait_operand) {
+  shell_semantic_wait_operand_observer_t previous_wait =
+      semantic_wait_operand_observer;
+  semantic_wait_operand_observer = wait_operand;
   shell_semantic_token_observer_t previous = semantic_token_observer;
   shell_semantic_read_fd_observer_t previous_read = semantic_read_fd_observer;
   shell_semantic_process_observer_t previous_process =
@@ -2102,5 +2118,36 @@ shell_tokenizer_inspect_semantics(const char *input, size_t input_length,
   semantic_option_domain = previous_domain;
   semantic_inventory_truncated = previous_truncated;
   semantic_token_context = previous_context;
+  semantic_wait_operand_observer = previous_wait;
   return result;
+}
+
+shell_semantic_result_t
+shell_tokenizer_inspect_semantics(const char *input, size_t input_length,
+                                  shell_semantic_token_observer_t observer,
+                                  shell_semantic_read_fd_observer_t read_fd,
+                                  shell_semantic_process_observer_t process,
+                                  shell_semantic_variable_observer_t variable,
+                                  shell_semantic_test_observer_t test,
+                                  void *context,
+                                  const shell_parse_result_t *case_parse,
+                                  shell_bash_option_domain_t option_domain) {
+  return semantic_inspect_with_wait_observer(
+      input, input_length, observer, read_fd, process, variable, test, context,
+      case_parse, option_domain, NULL);
+}
+
+shell_semantic_result_t shell_tokenizer_inspect_semantics_with_wait_observer(
+    const char *input, size_t input_length,
+    shell_semantic_token_observer_t observer,
+    shell_semantic_read_fd_observer_t read_fd,
+    shell_semantic_process_observer_t process,
+    shell_semantic_variable_observer_t variable,
+    shell_semantic_test_observer_t test, void *context,
+    const shell_parse_result_t *case_parse,
+    shell_bash_option_domain_t option_domain,
+    shell_semantic_wait_operand_observer_t wait_operand) {
+  return semantic_inspect_with_wait_observer(
+      input, input_length, observer, read_fd, process, variable, test, context,
+      case_parse, option_domain, wait_operand);
 }
