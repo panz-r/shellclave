@@ -40,6 +40,21 @@ bool shell_reached_positional_field_extent_limited(
     size_t *written, bool *known, uint32_t *remaining,
     shell_reached_positional_named_lookup_fn lookup, void *context)
     SHELL_NONNULL(1, 2, 3, 7, 8, 9);
+typedef bool (*shell_reached_positional_project_fn)(const char *bytes,
+                                                    size_t length,
+                                                    size_t *value,
+                                                    void *context);
+/* Demand one common policy-neutral projection over every actual source
+ * value. Exact bytes need not agree, and no fabricated bytes leave the query.
+ */
+bool shell_reached_positional_field_project_limited(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner, unsigned index,
+    size_t *value, bool *known, uint32_t *remaining,
+    shell_reached_positional_project_fn project, void *project_context,
+    shell_reached_positional_named_lookup_fn lookup, void *lookup_context)
+    SHELL_NONNULL(1, 2, 3, 7, 8, 9, 10);
 /* A selected span is relative to the actual incoming frame, not the
  * source setter. Measure the join using the IFS at the same occurrence. */
 bool shell_reached_positional_join_extent_limited(

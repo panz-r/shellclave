@@ -3874,6 +3874,30 @@ static bool positional_field_byte(unsigned char byte, size_t offset,
   return true;
 }
 
+/* Exact bytes, common byte extents and other caller-supplied projections
+ * share the same source traversal and unanimous merge operation. */
+static bool flow_positional_offer(bool *candidate, size_t *extent,
+                                  char *destination, size_t capacity,
+                                  const char *actual, size_t width,
+                                  bool measure,
+                                  shell_reached_positional_project_fn project,
+                                  void *context) {
+  if (project) {
+    if (!project(actual, width, &width, context))
+      return false;
+  } else if (width > capacity)
+    return false;
+  if (!*candidate) {
+    if (!project && !measure && width && actual != destination)
+      memcpy(destination, actual, width);
+    *extent = width;
+    *candidate = true;
+    return true;
+  }
+  return *extent == width &&
+         (project || measure || !width || !memcmp(destination, actual, width));
+}
+
 /* Nested composed replacement queries are demand-only and share a single
  * visit budget. The depth cap bounds transient stack space even when a
  * source occurrence was lowered at more than one status port. */
@@ -3883,7 +3907,8 @@ static bool flow_positional_field_impl(
     const shell_flow_positional_frame_t *frames, uint8_t owner, unsigned index,
     char *destination, size_t capacity, size_t *written, bool *known,
     uint32_t *remaining, unsigned depth, bool measure,
-    shell_reached_positional_named_lookup_fn lookup, void *lookup_context);
+    shell_reached_positional_named_lookup_fn lookup, void *lookup_context,
+    shell_reached_positional_project_fn project, void *project_context);
 
 /* Selected joined replacement data uses the IFS binding at that input
  * occurrence, not at a later consumer. Copy the separator before any
@@ -3932,7 +3957,7 @@ static bool flow_selected_replacement_join(
     if (!flow_positional_field_impl(
             dep, flow, schedule, frames, owner, span.skipped + index,
             out + used, capacity - used, &width, &known, remaining, depth + 1u,
-            measure, lookup, lookup_context)) {
+            measure, lookup, lookup_context, NULL, NULL)) {
       *limited = true;
       return false;
     }
@@ -3996,10 +4021,10 @@ selected_replacement_position(unsigned index, const char **value,
   if (index && index != SHELL_WORD_POSITIONAL_JOINED_REQUEST && !c->limited &&
       (c->frame.count == UINT8_MAX || index <= c->frame.count)) {
     bool known;
-    if (!flow_positional_field_impl(c->dep, c->flow, c->schedule, c->frames,
-                                    c->owner, index, c->value, sizeof c->value,
-                                    length, &known, c->remaining, c->depth + 1u,
-                                    false, c->lookup, c->lookup_context))
+    if (!flow_positional_field_impl(
+            c->dep, c->flow, c->schedule, c->frames, c->owner, index, c->value,
+            sizeof c->value, length, &known, c->remaining, c->depth + 1u, false,
+            c->lookup, c->lookup_context, NULL, NULL))
       c->limited = true;
     else if (known)
       return SHELL_WORD_SCALAR_SET;
@@ -4009,7 +4034,7 @@ selected_replacement_position(unsigned index, const char **value,
       if (!flow_positional_field_impl(
               c->dep, c->flow, c->schedule, c->frames, c->owner, index,
               c->value, sizeof c->value, length, &known, c->remaining,
-              c->depth + 1u, true, c->lookup, c->lookup_context))
+              c->depth + 1u, true, c->lookup, c->lookup_context, NULL, NULL))
         c->limited = true;
       else if (known) {
         *value = *length ? NULL : "";
@@ -4031,7 +4056,8 @@ static bool flow_positional_field_impl(
     const shell_flow_positional_frame_t *frames, uint8_t owner, unsigned index,
     char *destination, size_t capacity, size_t *written, bool *known,
     uint32_t *remaining, unsigned depth, bool measure,
-    shell_reached_positional_named_lookup_fn lookup, void *lookup_context) {
+    shell_reached_positional_named_lookup_fn lookup, void *lookup_context,
+    shell_reached_positional_project_fn project, void *project_context) {
   *known = false;
   *written = 0u;
   if (depth >= 8u || !schedule->acyclic || !index ||
@@ -4189,25 +4215,20 @@ static bool flow_positional_field_impl(
                                   dep, flow, schedule, frames, point->owner,
                                   source, field, sizeof field, &length, &known,
                                   remaining, depth + 1u, measure, lookup,
-                                  lookup_context))
+                                  lookup_context, NULL, NULL))
                             return false;
                           if (!known)
                             return true;
                         }
                         if (length > sizeof actual - width)
                           return true;
-                        memcpy(actual + width, field, length);
+                        if (!measure)
+                          memcpy(actual + width, field, length);
                         width += length;
                       }
-                      if (!candidate) {
-                        if (width > capacity)
-                          return true;
-                        memcpy(destination, actual, width);
-                        extent = width;
-                        candidate = true;
-                      } else if (width != extent ||
-                                 (!measure &&
-                                  memcmp(destination, actual, width)))
+                      if (!flow_positional_offer(
+                              &candidate, &extent, destination, capacity,
+                              actual, width, measure, project, project_context))
                         return true;
                     }
                     token = cmd->token_count + 1u;
@@ -4242,7 +4263,7 @@ static bool flow_positional_field_impl(
                                   dep, flow, schedule, frames, point->owner,
                                   selected + 1u, actual, sizeof actual, &width,
                                   &known, remaining, depth + 1u, measure,
-                                  lookup, lookup_context))
+                                  lookup, lookup_context, NULL, NULL))
                             return false;
                           if (!known)
                             return true;
@@ -4250,19 +4271,15 @@ static bool flow_positional_field_impl(
                       }
                       if (width > sizeof actual - prefix - suffix)
                         return true;
-                      memmove(actual + prefix, actual, width);
-                      memcpy(actual, affix.prefix, prefix);
-                      memcpy(actual + prefix + width, affix.suffix, suffix);
+                      if (!measure) {
+                        memmove(actual + prefix, actual, width);
+                        memcpy(actual, affix.prefix, prefix);
+                        memcpy(actual + prefix + width, affix.suffix, suffix);
+                      }
                       width += prefix + suffix;
-                      if (!candidate) {
-                        if (width > capacity)
-                          return true;
-                        memcpy(destination, actual, width);
-                        extent = width;
-                        candidate = true;
-                      } else if (width != extent ||
-                                 (!measure &&
-                                  memcmp(destination, actual, width)))
+                      if (!flow_positional_offer(
+                              &candidate, &extent, destination, capacity,
+                              actual, width, measure, project, project_context))
                         return true;
                     }
                     token = cmd->token_count + 1u;
@@ -4299,10 +4316,10 @@ static bool flow_positional_field_impl(
                * With nounset enabled that invocation could not succeed. */
               unsigned count = frames[point->owner].count;
               if (count != UINT8_MAX && source_index > count) {
-                if (candidate && extent)
+                if (!flow_positional_offer(&candidate, &extent, destination,
+                                           capacity, "", 0u, measure, project,
+                                           project_context))
                   return true;
-                candidate = true;
-                extent = 0u;
               } else
                 forwarded |= UINT64_C(1) << (source_index - 1u);
               continue;
@@ -4344,14 +4361,9 @@ static bool flow_positional_field_impl(
                   return false;
                 return true;
               }
-              if (!candidate) {
-                if (width > capacity)
-                  return true;
-                memcpy(destination, actual, width);
-                extent = width;
-                candidate = true;
-              } else if (extent != width ||
-                         (!measure && memcmp(destination, actual, width)))
+              if (!flow_positional_offer(&candidate, &extent, destination,
+                                         capacity, actual, width, measure,
+                                         project, project_context))
                 return true;
               continue;
             }
@@ -4373,13 +4385,9 @@ static bool flow_positional_field_impl(
                   return false;
                 return true;
               }
-              if (!candidate) {
-                if (width > capacity)
-                  return true;
-                memcpy(destination, digits, width);
-                extent = width;
-                candidate = true;
-              } else if (width != extent || memcmp(destination, digits, width))
+              if (!flow_positional_offer(&candidate, &extent, destination,
+                                         capacity, digits, width, measure,
+                                         project, project_context))
                 return true;
               continue;
             }
@@ -4415,18 +4423,22 @@ static bool flow_positional_field_impl(
                 return false;
               if (!exact)
                 return true;
-              if (!candidate) {
-                if (width > capacity)
-                  return true;
-                memcpy(destination, actual, width);
-                extent = width;
-                candidate = true;
-              } else if (width != extent ||
-                         (!measure && memcmp(destination, actual, width)))
+              if (!flow_positional_offer(&candidate, &extent, destination,
+                                         capacity, actual, width, measure,
+                                         project, project_context))
                 return true;
               continue;
             }
-            if (!candidate) {
+            if (project) {
+              size_t width;
+              if (!shell_word_write_static_argument(
+                      cmd->tokens[token], cmd->token_lens[token], destination,
+                      capacity, &width) ||
+                  !flow_positional_offer(&candidate, &extent, destination,
+                                         capacity, destination, width, measure,
+                                         project, project_context))
+                return true;
+            } else if (!candidate) {
               if (!shell_word_write_static_argument(
                       cmd->tokens[token], cmd->token_lens[token], destination,
                       capacity, &extent))
@@ -4484,9 +4496,9 @@ bool shell_flow_positional_field_with_frames_limited(
     const shell_flow_positional_frame_t *frames, uint8_t owner, unsigned index,
     char *destination, size_t capacity, size_t *written, bool *known,
     uint32_t *remaining) {
-  return flow_positional_field_impl(dep, flow, schedule, frames, owner, index,
-                                    destination, capacity, written, known,
-                                    remaining, 0u, false, NULL, NULL);
+  return flow_positional_field_impl(
+      dep, flow, schedule, frames, owner, index, destination, capacity, written,
+      known, remaining, 0u, false, NULL, NULL, NULL, NULL);
 }
 
 bool shell_reached_positional_field_with_bindings_limited(
@@ -4496,9 +4508,9 @@ bool shell_reached_positional_field_with_bindings_limited(
     char *destination, size_t capacity, size_t *written, bool *known,
     uint32_t *remaining, shell_reached_positional_named_lookup_fn lookup,
     void *context) {
-  return flow_positional_field_impl(dep, flow, schedule, frames, owner, index,
-                                    destination, capacity, written, known,
-                                    remaining, 0u, false, lookup, context);
+  return flow_positional_field_impl(
+      dep, flow, schedule, frames, owner, index, destination, capacity, written,
+      known, remaining, 0u, false, lookup, context, NULL, NULL);
 }
 
 bool shell_reached_positional_field_extent_limited(
@@ -4508,9 +4520,23 @@ bool shell_reached_positional_field_extent_limited(
     size_t *written, bool *known, uint32_t *remaining,
     shell_reached_positional_named_lookup_fn lookup, void *context) {
   char scratch[SHELL_REACHED_VECTOR_CAPACITY];
+  return flow_positional_field_impl(
+      dep, flow, schedule, frames, owner, index, scratch, sizeof scratch,
+      written, known, remaining, 0u, true, lookup, context, NULL, NULL);
+}
+
+bool shell_reached_positional_field_project_limited(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner, unsigned index,
+    size_t *value, bool *known, uint32_t *remaining,
+    shell_reached_positional_project_fn project, void *project_context,
+    shell_reached_positional_named_lookup_fn lookup, void *lookup_context) {
+  char scratch[SHELL_REACHED_VECTOR_CAPACITY];
   return flow_positional_field_impl(dep, flow, schedule, frames, owner, index,
-                                    scratch, sizeof scratch, written, known,
-                                    remaining, 0u, true, lookup, context);
+                                    scratch, sizeof scratch, value, known,
+                                    remaining, 0u, false, lookup,
+                                    lookup_context, project, project_context);
 }
 
 bool shell_reached_positional_join_extent_limited(
