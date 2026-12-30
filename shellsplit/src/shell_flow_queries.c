@@ -4397,7 +4397,10 @@ static bool flow_positional_field_impl(
     }
     /* The query is at invocation entry, before that invocation can mutate
      * the positional frame. Every reached occurrence of its owner agrees. */
-    if (cmd && point->kind == SHELL_FLOW_INVOKE && point->owner == owner) {
+    if (cmd && point->owner == owner &&
+        (point->kind == SHELL_FLOW_INVOKE ||
+         point->kind == SHELL_FLOW_JOB_CAPTURE ||
+         point->kind == SHELL_FLOW_ENTRY_SCALAR_STORE)) {
       observed = true;
       needed |= UINT64_C(1) << (index - 1u);
     }
@@ -10009,10 +10012,17 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
           positional_ready = true;
         }
         char actual[SHELL_REACHED_VECTOR_CAPACITY];
-        if (reached_positional_scalar_bytes(dep, positional[point->owner],
-                                            index, actual, &written, remaining,
-                                            &limited) &&
-            written <= sizeof bytes) {
+        bool exact = reached_positional_scalar_bytes(
+            dep, positional[point->owner], index, actual, &written, remaining,
+            &limited);
+        if (!exact && index && !limited &&
+            positional[point->owner].owner == SHELL_FLOW_NO_OWNER) {
+          if (!shell_flow_positional_field_with_frames_limited(
+                  dep, flow, &schedule, positional, point->owner, index, actual,
+                  sizeof actual, &written, &exact, remaining))
+            return false;
+        }
+        if (exact && written <= sizeof bytes) {
           flow_catalog_intern_composed(catalog, id, actual, written, &used);
         }
         continue;
