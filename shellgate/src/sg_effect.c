@@ -20477,6 +20477,70 @@ static SHELL_NONNULL(1, 2, 4, 5) bool shape_declared_window_count(
   return false;
 }
 
+/* A selected declared helper path can be exact even when an independent
+ * diagnostic field does not have known bytes. Use the same lexical CWD
+ * lane grading and separate source-origin obligations as exact argv. */
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    shape_helper_path_property(const sg_effect_clause_t *clause,
+                               const effect_measured_shape_t *shape,
+                               const shell_dep_node_t *node,
+                               command_subject_index_t *subjects,
+                               bool proved_helper_only) {
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  size_t head, selected;
+  fact_truth_t admitted = shape_helper_admission(
+      clause, shape, model->helper_window_marker, false, &head);
+  if (admitted != FACT_YES)
+    return proved_helper_only ? FACT_UNKNOWN : admitted;
+  sg_effect_operand_bytes_t directory;
+  fact_truth_t directory_origin =
+      shape_helper_directory(clause, shape, head, node, subjects, &directory);
+  if (directory_origin != FACT_YES)
+    return directory_origin;
+  fact_truth_t located = shape_locate_helper_field(
+      model, shape, head, clause->helper_path_argument, &selected);
+  if (located != FACT_YES)
+    return proved_helper_only ? FACT_UNKNOWN : located;
+  size_t count;
+  if (!shape_declared_window_count(clause, shape, selected, &count, node,
+                                   subjects->arguments) ||
+      !count)
+    return FACT_UNKNOWN;
+  fact_truth_t origin = pathname_tail_origin(clause, node, subjects->arguments,
+                                             selected, count, shape->used);
+  if (origin == FACT_NO)
+    return FACT_NO;
+  const st_argv_shape_field_t *field = &shape->fields[selected];
+  sg_effect_operand_bytes_t prefix = model->helper_path_prefix;
+  if (field->opaque || field->length <= prefix.length ||
+      (prefix.length && !operand_prefix(field->data, field->length, prefix)))
+    return FACT_UNKNOWN;
+  sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT] = {
+      {clause->path, clause->path_length}};
+  size_t root_count =
+      lexical_tree_union_mode(scope_path_match(clause))
+          ? read_framed_path_roots(clause->path, clause->path_length, roots)
+          : 1u;
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  bool use_wrapper_cwd = clause->scope_path_at_command_cwd ||
+                         model->helper_file_relative_to_invocation ||
+                         (directory.data && directory.data[0] != '/');
+  uint16_t alternate = use_wrapper_cwd ? cmd->cwd_alternate : 0u;
+  unsigned lanes = alternate ? 2u : 1u;
+  fact_truth_t grade[2] = {FACT_YES, FACT_YES};
+  uint8_t root_mask = (uint8_t)((1u << root_count) - 1u);
+  uint8_t candidates[2] = {root_mask, root_mask};
+  for (unsigned lane = 0; lane < lanes; ++lane)
+    grade[lane] = helper_file_tree_lane(
+        subjects->graph, clause, field->data + prefix.length,
+        field->length - prefix.length, roots, root_count,
+        lane ? alternate - 1u : cmd->cwd_offset, cmd->cwd_absolute || alternate,
+        directory, clause->path_tail_common_root ? &candidates[lane] : NULL);
+  fact_truth_t path =
+      lanes == 1u || grade[0] == grade[1] ? grade[0] : FACT_UNKNOWN;
+  return combine_path_tail_truth(origin, path);
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     opaque_helper_scope(const shell_dep_node_t *node,
                         const sg_effect_clause_t *clause,
@@ -20512,6 +20576,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
 /* A selected actual data suffix can contain opaque fields. Only the
  * configured boundary, complete logical cardinality and independent
  * command shape establish placement. */
+
 static SHELL_NONNULL(1, 2, 3) fact_truth_t
     shape_data_tail_proof(const sg_effect_clause_t *clause,
                           const effect_measured_shape_t *shape,
@@ -20599,7 +20664,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
        helper_typed_value_kind(clause->kind) ||
        helper_wrapper_launch_property_kind(clause->kind) ||
        helper_executable_kind(clause->kind) ||
-       clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE)) {
+       clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE ||
+       clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE)) {
     effect_measured_shape_t candidate;
     if (!build_measured_effect_shape(node, subjects, error, &candidate))
       return FACT_UNKNOWN;
@@ -20622,6 +20688,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
            clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE)
             ? shape_helper_executable_property(clause, &candidate, node,
                                                subjects, proved_helper_only)
+        : clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE
+            ? shape_helper_path_property(clause, &candidate, node, subjects,
+                                         proved_helper_only)
             : shape_data_tail_proof(clause, &candidate, node,
                                     subjects->arguments);
     if (*error != SG_OK || (!positive_scope && proof == FACT_YES))

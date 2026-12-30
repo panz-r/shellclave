@@ -53291,6 +53291,14 @@ static void test_bounded_single_declared_paths(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "copy_fixture /staging/../item --note /staging/item",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  shell_dep_limits_t shape_limits = SHELL_DEP_LIMITS_DEFAULT;
+  shape_limits.capture_launch_env = true;
+  check_with_limits(gate,
+                    "read -r v && copy_fixture /review/item --note \"$v\"",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "read -r v && copy_fixture /review/deeper/item --note \"$v\"",
+      &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_effect_operand_model_t nested = model;
   nested.shape_policy = wrapper;
   nested.command = (sg_effect_operand_bytes_t)OPERAND_TEXT("delegate_fixture");
@@ -53301,6 +53309,14 @@ static void test_bounded_single_declared_paths(void) {
   rule.first.operand_model = &nested;
   rule.first.helper_path_argument = 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "read -r v && delegate_fixture -- copy_fixture "
+                    "/staging/item --note \"$v\"",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "read -r v && delegate_fixture -- copy_fixture "
+                    "/review/deeper/item --note \"$v\"",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "delegate_fixture -- copy_fixture /staging/item --note /outside",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "delegate_fixture -- copy_fixture /review --note /review/item",
