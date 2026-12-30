@@ -268,6 +268,18 @@ static SHELL_NONNULL(1, 2, 3, 5) uint8_t
              : outcomes.c_posix | outcomes.utf8;
 }
 
+static SHELL_NONNULL(1, 2, 3, 5) uint8_t
+    control_scalar_pair_return(const shell_dep_cmd_t *cmd,
+                               const shell_dep_scalar_comparison_t *pair,
+                               const char *left, size_t left_length,
+                               const char *right, size_t right_length) {
+  bool equal = left_length == right_length && !memcmp(left, right, left_length);
+  bool invert = pair->unequal;
+  if (cmd->kind == SHELL_COMMAND_CONDITIONAL)
+    invert ^= cmd->conditional_negated;
+  return equal != invert ? SHELL_STATUS_SUCCESS : SHELL_STATUS_FAILURE;
+}
+
 /* Follow the normalized list through transparent operations, not a second
  * scalar-state pass. Both admitted locale outcomes must agree before the
  * default length comparison can exclude a route. */
@@ -346,12 +358,8 @@ static SHELL_NONNULL(1, 2, 3) void control_entry_scalar_guard(
                 &dep->nodes[stores->literal[slot - 1u] - 1u].doc, right,
                 &right_length))
           return;
-        bool equal = length == right_length && !memcmp(value, right, length);
-        bool invert = pair.unequal;
-        if (cmd->kind == SHELL_COMMAND_CONDITIONAL)
-          invert ^= cmd->conditional_negated;
-        selected =
-            equal != invert ? SHELL_STATUS_SUCCESS : SHELL_STATUS_FAILURE;
+        selected = control_scalar_pair_return(cmd, &pair, value, length, right,
+                                              right_length);
       }
     }
     if (!selected)
@@ -1651,7 +1659,7 @@ bool shell_flow_program_from_depgraph(
 
 typedef struct {
   control_scalar_name_t key;
-  uint8_t owner;
+  uint8_t owner, side;
 } control_scalar_guard_request_t;
 
 static int control_guard_request_compare(const void *left, const void *right) {
@@ -1668,7 +1676,8 @@ static int control_guard_request_compare(const void *left, const void *right) {
 static SHELL_NONNULL(1, 2, 3) void control_refine_scalar_returns(
     const shell_dep_graph_t *dep, const control_shape_t *shape,
     shell_flow_graph_t *out) {
-  control_scalar_guard_request_t requests[SHELL_DEP_MAX_NODES];
+  control_scalar_guard_request_t requests[2u * SHELL_DEP_MAX_NODES];
+  shell_flow_owner_set_t pairs = {0};
   unsigned count = 0;
   bool stores = false;
   for (uint32_t owner = 0; owner < dep->node_count; ++owner) {
@@ -1683,11 +1692,17 @@ static SHELL_NONNULL(1, 2, 3) void control_refine_scalar_returns(
     const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
     shell_dep_scalar_comparison_t pair;
     if (shell_dep_scalar_string_comparison(cmd, &pair) && pair.left &&
-        pair.right)
+        pair.right) {
+      requests[count++] = (control_scalar_guard_request_t){
+          {pair.left, pair.left_length}, owner, 0u};
+      requests[count++] = (control_scalar_guard_request_t){
+          {pair.right, pair.right_length}, owner, 1u};
+      shell_flow_owner_insert(&pairs, owner);
       continue;
+    }
     control_scalar_name_t key;
     if (control_guard_scalar_name(cmd, &key))
-      requests[count++] = (control_scalar_guard_request_t){key, owner};
+      requests[count++] = (control_scalar_guard_request_t){key, owner, 0u};
   }
   if (!count || !stores)
     return;
@@ -1701,6 +1716,8 @@ static SHELL_NONNULL(1, 2, 3) void control_refine_scalar_returns(
   shell_flow_literal_scalar_catalog_t catalog;
   shell_flow_literal_scalar_catalog_build(dep, out, &catalog);
   uint8_t masks[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t pair_values[2][SHELL_DEP_MAX_NODES];
+  memset(pair_values, SHELL_FLOW_NO_OWNER, sizeof pair_values);
   uint8_t values[SHELL_DEP_MAX_NODES];
   for (unsigned first = 0, end; first < count; first = end) {
     const control_scalar_name_t key = requests[first].key;
@@ -1710,6 +1727,10 @@ static SHELL_NONNULL(1, 2, 3) void control_refine_scalar_returns(
                                          &requests[first], &requests[end]);
          ++end) {
       uint8_t owner = requests[end].owner;
+      if (shell_flow_owner_contains(&pairs, owner)) {
+        pair_values[requests[end].side][owner] = values[owner];
+        continue;
+      }
       char value[CONTROL_LITERAL_ENTRY_SCALAR_BYTES];
       size_t length;
       if (shell_flow_literal_scalar_source_bytes(dep, values[owner], value,
@@ -1717,6 +1738,24 @@ static SHELL_NONNULL(1, 2, 3) void control_refine_scalar_returns(
         masks[owner] = control_bound_scalar_return(
             dep, &dep->nodes[owner].cmd, key.name, key.length, value, length);
     }
+  }
+  /* Pair operands are gathered at their own query's reaching values.
+   * Keep two source IDs per pair, not a row per name. */
+  for (uint8_t owner = shell_flow_owner_next(&pairs, 0u);
+       owner != SHELL_FLOW_NO_OWNER;
+       owner = shell_flow_owner_next(&pairs, owner + 1u)) {
+    char left[CONTROL_LITERAL_ENTRY_SCALAR_BYTES],
+        right[CONTROL_LITERAL_ENTRY_SCALAR_BYTES];
+    size_t left_length, right_length;
+    shell_dep_scalar_comparison_t pair;
+    const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+    if (shell_dep_scalar_string_comparison(cmd, &pair) &&
+        shell_flow_literal_scalar_source_bytes(dep, pair_values[0][owner], left,
+                                               sizeof left, &left_length) &&
+        shell_flow_literal_scalar_source_bytes(
+            dep, pair_values[1][owner], right, sizeof right, &right_length))
+      masks[owner] = control_scalar_pair_return(cmd, &pair, left, left_length,
+                                                right, right_length);
   }
   for (uint16_t at = 0; at < out->point_count; ++at) {
     shell_flow_point_t *point = &out->points[at];
