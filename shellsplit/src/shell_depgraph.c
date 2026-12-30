@@ -34815,6 +34815,57 @@ bool shell_dep_printf_assignment_evidence(
                                            identifier, out, extent_known);
 }
 
+static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_printf_attached_scalar_target(
+    const shell_dep_cmd_t *cmd, const char **read, size_t *read_length,
+    uint32_t *format, bool *after_options) {
+  uint32_t option = cmd->effective_command_token + 1u;
+  if (option + 1u >= cmd->token_count)
+    return false;
+  const char *word = cmd->tokens[option];
+  uint32_t width = cmd->token_lens[option];
+  if (width < 6u || memcmp(word, "\"-v", 3u) || word[width - 1u] != '"' ||
+      !shell_source_word_parameter_name(word + 3u, width - 4u, read,
+                                        read_length))
+    return false;
+  *format = option + 1u;
+  *after_options = dep_token_static_equals(
+      &(dep_token_t){cmd->tokens[*format], cmd->token_lens[*format]}, "--");
+  *format += *after_options;
+  return *format < cmd->token_count;
+}
+
+bool shell_dep_printf_assignment_scalar_reference(
+    const shell_dep_graph_t *graph, uint32_t owner, const char **name,
+    size_t *length) {
+  const shell_dep_cmd_t *cmd =
+      dep_stdout_builtin_request(graph, owner, "printf");
+  if (!cmd)
+    return false;
+  uint32_t format;
+  dep_token_t identifier;
+  bool end;
+  if (!dep_printf_assignment_target(cmd, &format, &identifier, &end))
+    return dep_printf_attached_scalar_target(cmd, name, length, &format, &end);
+  const char *selected = NULL;
+  size_t selected_length = 0;
+  for (uint32_t j = format + 1u; j < cmd->token_count; ++j) {
+    const char *read;
+    size_t width;
+    if (!shell_word_quoted_named_parameter(cmd->tokens[j], cmd->token_lens[j],
+                                           &read, &width))
+      continue;
+    if (selected && (width != selected_length || memcmp(read, selected, width)))
+      return false;
+    selected = read;
+    selected_length = width;
+  }
+  if (!selected)
+    return false;
+  *name = selected;
+  *length = selected_length;
+  return true;
+}
+
 bool shell_dep_printf_bound_assignment_evidence(
     const shell_dep_graph_t *graph, uint32_t owner, const char *name,
     size_t name_length, const char *value, size_t value_length,
@@ -34835,26 +34886,15 @@ bool shell_dep_printf_bound_assignment_evidence(
       !dep_logical_env_name_valid(value, value_length) ||
       !shell_builtin_plain_scalar_name(value, value_length))
     return false;
-  uint32_t option = cmd->effective_command_token + 1u;
-  if (option + 1u >= cmd->token_count)
-    return false;
-  const char *word = cmd->tokens[option];
-  uint32_t width = cmd->token_lens[option];
   const char *read;
   size_t read_length;
-  if (width < 6u || memcmp(word, "\"-v", 3u) || word[width - 1u] != '"' ||
-      !shell_source_word_parameter_name(word + 3u, width - 4u, &read,
-                                        &read_length) ||
+  if (!dep_printf_attached_scalar_target(cmd, &read, &read_length, &at,
+                                         &after_options) ||
       read_length != name_length || memcmp(read, name, name_length))
     return false;
-  uint32_t format = option + 1u;
-  bool end = dep_token_static_equals(
-      &(dep_token_t){cmd->tokens[format], cmd->token_lens[format]}, "--");
-  format += end;
-  return format < cmd->token_count &&
-         dep_printf_assignment_evidence_at(
-             cmd, format, end, graph->entry_character_mode, &scalar,
-             (dep_token_t){value, (uint32_t)value_length}, out, extent_known);
+  return dep_printf_assignment_evidence_at(
+      cmd, at, after_options, graph->entry_character_mode, &scalar,
+      (dep_token_t){value, (uint32_t)value_length}, out, extent_known);
 }
 
 bool shell_dep_printf_assignment_request(

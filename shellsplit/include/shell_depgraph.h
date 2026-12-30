@@ -3649,6 +3649,12 @@ bool shell_dep_printf_bound_assignment_evidence(
     size_t name_length, const char *value, size_t value_length,
     shell_dep_printf_literal_assignment_t *out, bool *extent_known)
     SHELL_NONNULL(1, 3, 5, 7, 8);
+/* Select the plain scalar needed by the supported -v shape. A dynamic
+ * destination takes priority over payload precision; a literal destination
+ * accepts one common name across whole quoted data fields. */
+bool shell_dep_printf_assignment_scalar_reference(
+    const shell_dep_graph_t *graph, uint32_t owner, const char **name,
+    size_t *length) SHELL_NONNULL(1, 3, 4);
 
 /* Conditional stdout extent for a covered Bash printf with literal text,
  * %%, escapes, and repeated finite cycles of literal bare %s fields.

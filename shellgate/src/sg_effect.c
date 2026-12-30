@@ -14806,13 +14806,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
       bool extent_known;
       status = PRINTF_ASSIGNMENT_SCANNED;
       const entry_scalar_argument_t *scalar = NULL;
-      if (entry_scalar->flow) {
-        const shell_flow_graph_t *flow = entry_scalar->flow;
-        uint16_t at = flow->points[SHELL_FLOW_ENTRY_ID].successor[0];
-        const shell_dep_doc_t *first =
-            &graph->nodes[flow->points[at].entry_scalar_document].doc;
-        scalar = entry_scalar_argument(graph, entry_scalar, first->name,
-                                       first->name_len, &error);
+      const char *name;
+      size_t name_length;
+      if (entry_scalar->flow && shell_dep_printf_assignment_scalar_reference(
+                                    graph, owner, &name, &name_length)) {
+        scalar = entry_scalar_argument(graph, entry_scalar, name, name_length,
+                                       &error);
         if (error != SG_OK)
           return error;
       }

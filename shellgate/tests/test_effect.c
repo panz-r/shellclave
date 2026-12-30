@@ -14548,6 +14548,14 @@ test_printf_assignment_destination_is_a_request_not_a_binding(void) {
   rule.first.printf_assignment_limit_bytes = true;
   rule.first.printf_assignment_max_bytes = 3u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "unrelated=first; data='éx'; printf -v scratch '%s' \"$data\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "unrelated=first; data='éé'; printf -v scratch '%s' \"$data\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "unrelated=first; name=scratch; printf \"-v$name\" 'éx'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "unrelated=first; name=outside; printf \"-v$name\" 'éx'",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "printf -v scratch 'éx'", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "printf -v scratch 'éé'", SG_EFFECT_MATCH, SG_VERDICT_DENY,
         rule.id);
