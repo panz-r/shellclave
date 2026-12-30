@@ -1070,8 +1070,11 @@ bool shell_flow_program_from_depgraph(
         to->type == SHELL_NODE_CMD &&
         model->stages[e->to].kind == CONTROL_RETURN &&
         !to->cmd.has_redirections &&
-        shell_dep_optind_reset_document(&from->doc) &&
-        shell_dep_getopts_form(&to->cmd) == SHELL_DEP_GETOPTS_EXPLICIT) {
+        shell_dep_optind_reset_document(&from->doc)) {
+      shell_dep_getopts_form_t form = shell_dep_getopts_form(&to->cmd);
+      if (form != SHELL_DEP_GETOPTS_EXPLICIT &&
+          form != SHELL_DEP_GETOPTS_POSITIONAL)
+        return false;
       control_stage_t *owner = &model->stages[e->to];
       if (owner->flags & CONTROL_SETUP)
         return false; /* One exact prefix only; duplicate setup is not
