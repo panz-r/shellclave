@@ -15399,22 +15399,27 @@ bool shell_dep_wait_all_termination_request(const shell_dep_cmd_t *cmd) {
   return dep_wait_all_request(cmd, true);
 }
 
+static bool dep_builtin_return_wrapper(shell_dep_command_wrapper_t wrapper);
+
 /* A provisional option-position scalar request. Do not accept the
  * invocation from this shape alone: the entire reached parent graph must
  * prove a saved positive child handle, independently of its numeric value. */
 static SHELL_NONNULL(1, 2, 3) bool dep_wait_numeric_operand_shape(
     const shell_dep_cmd_t *cmd, const char **name, size_t *length) {
+  unsigned head = cmd->effective_command_token;
   if (cmd->kind != SHELL_COMMAND_SIMPLE || !cmd->effective_command_known ||
-      cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
-      cmd->effective_command_token != 0u || cmd->backgrounded ||
-      cmd->status_pipeline || (cmd->group_kinds & SHELL_GROUP_SUBSHELL) ||
+      !dep_builtin_return_wrapper(cmd->effective_command_wrapper) ||
+      cmd->backgrounded || cmd->status_pipeline ||
+      (cmd->group_kinds & SHELL_GROUP_SUBSHELL) ||
       cmd->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
-      cmd->has_redirections || cmd->token_count < 2u ||
-      cmd->token_count > SHELL_DEP_MAX_TOKENS || cmd->token_lens[0] != 4u ||
-      memcmp(cmd->tokens[0], "wait", 4u))
+      (cmd->has_redirections && (!cmd->status_file_redirections ||
+                                 cmd->status_persistent_parent_setup)) ||
+      cmd->token_count > SHELL_DEP_MAX_TOKENS || head + 2u > cmd->token_count ||
+      !dep_token_static_equals(
+          &(dep_token_t){cmd->tokens[head], cmd->token_lens[head]}, "wait"))
     return false;
   unsigned last = cmd->token_count - 1u;
-  for (unsigned j = 1u; j < last; ++j) {
+  for (unsigned j = head + 1u; j < last; ++j) {
     shell_wait_word_t option =
         shell_wait_option_word(cmd->tokens[j], cmd->token_lens[j]);
     if (option.kind != SHELL_WAIT_WORD_FLAGS ||
@@ -16405,6 +16410,22 @@ bool shell_dep_literal_setup_preserves_scalars(const shell_dep_cmd_t *cmd) {
         !dep_builtin_return_wrapper(cmd->effective_command_wrapper) ||
         cmd->effective_command_token >= cmd->token_count)
       return false;
+    /* The wait request already excludes active argument expansion. Its
+     * literal file setup precedes invocation, including a possible -p
+     * result write. A deferred numeric request has this same plain-argv
+     * shape and its owning proof rejects prefix assignments separately. */
+    if (cmd->status_wait_numeric_operand)
+      return true;
+    const char *wait_name;
+    size_t wait_length;
+    shell_dep_wait_result_request_t request;
+    bool next;
+    if (dep_wait_all_request(cmd, false) ||
+        shell_dep_wait_last_job_request(cmd) ||
+        shell_dep_wait_named_job_request(cmd, &wait_name, &wait_length) ||
+        shell_dep_wait_parent_pair_request(cmd, &request, &next) ||
+        shell_dep_wait_parent_result_request(cmd, &request))
+      return true;
     shell_dep_getopts_form_t getopts = shell_dep_getopts_form(cmd);
     if (getopts == SHELL_DEP_GETOPTS_EXPLICIT ||
         getopts == SHELL_DEP_GETOPTS_POSITIONAL ||

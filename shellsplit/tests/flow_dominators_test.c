@@ -3618,7 +3618,12 @@ bare_wait_requires_positive_saved_child_on_all_reached_routes(void) {
       {"worker & pid=$!; wait \"$unknown\"; wait \"$pid\"", 0},
       {"worker & pid=$!; ( wait \"$pid\" )", 0},
       {"worker & pid=$!; v=1 wait \"$pid\"", 0},
-      {"worker & pid=$!; wait \"$pid\" >out", 0},
+      {"worker & pid=$!; wait \"$pid\" >out", 1},
+      {"worker & pid=$!; command -- wait -f \"$pid\"", 1},
+      {"worker & pid=$!; builtin wait \"$pid\"", 1},
+      {"worker & pid=$!; 'wait' \"$pid\"", 1},
+      {"worker & pid=$!; wait \"$pid\" >\"$path\"", 0},
+      {"worker & pid=$!; command -- wait \"$unknown\"", 0},
       {"worker & pid=$!; wait -p output \"$pid\"", 0},
   };
   for (unsigned t = 0; t < sizeof cases / sizeof *cases; ++t) {

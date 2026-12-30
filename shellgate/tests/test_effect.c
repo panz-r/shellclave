@@ -16252,6 +16252,10 @@ static void test_wait_source_is_same_shell_launch(void) {
         0);
   check(gate, "render other & pid=$!; wait \"$pid\"", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
+  check(gate, "render project & pid=$!; command -- wait -f \"$pid\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "render other & pid=$!; builtin wait \"$pid\" >log",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   const char isolated_bare[] = "render project & pid=$!; ( wait \"$pid\" )";
   CHECK(shell_dep_graph_parse(isolated_bare, sizeof isolated_bare - 1u,
                               "/project", NULL, &graph) == SHELL_DEP_EPARSE);
