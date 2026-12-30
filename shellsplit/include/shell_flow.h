@@ -1565,11 +1565,12 @@ typedef struct {
   shell_dep_printf_assignment_request_t writes[SHELL_DEP_MAX_NODES];
   shell_dep_printf_scalar_ref_t copies[SHELL_DEP_MAX_NODES];
   shell_dep_scalar_equality_witness_t equalities[SHELL_DEP_MAX_NODES];
+  shell_dep_scalar_comparison_t peer_equalities[SHELL_DEP_MAX_NODES];
   uint8_t
       materialized_slot[SHELL_DEP_MAX_NODES]; /* Shared byte class slot + 1. */
   void *materialized; /* Compact demand-owned immutable value classes. */
-  shell_dep_printf_scalar_ref_t target[SHELL_DEP_MAX_NODES];
-  uint8_t target_count;
+  shell_dep_printf_scalar_ref_t target[2u * SHELL_DEP_MAX_NODES];
+  uint16_t target_count;
   /* Complete census of admitted direct copy operands, independent of
    * whether their current bytes can be resolved. */
   shell_dep_printf_scalar_ref_t copy_source[SHELL_DEP_MAX_NODES];

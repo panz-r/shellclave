@@ -4262,6 +4262,7 @@ typedef struct {
   const shell_dep_printf_assignment_request_t *literal_writes;
   const shell_dep_printf_scalar_ref_t *literal_copies;
   const shell_dep_scalar_equality_witness_t *literal_equalities;
+  const shell_flow_literal_scalar_catalog_t *literal_catalog;
   /* A separate symbolic fact over the same transfer: a selected value
    * was obtained by reading this protected name, not merely equal to it. */
   const char *protected_name;
@@ -4609,15 +4610,27 @@ static int flow_scalar_target_compare(const void *left, const void *right) {
 
 /* The source and destination name indexes use the same borrowed key
  * order. Intern each distinct name once, never a copy of its bytes. */
-static SHELL_NONNULL(1) uint8_t
+static SHELL_NONNULL(1) uint16_t
     flow_scalar_names_unique(shell_dep_printf_scalar_ref_t *names,
-                             uint8_t count) {
+                             uint16_t count) {
   qsort(names, count, sizeof *names, flow_scalar_target_compare);
   unsigned unique = 0u;
   for (unsigned j = 0; j < count; ++j)
     if (!unique || flow_scalar_target_compare(&names[unique - 1u], &names[j]))
       names[unique++] = names[j];
-  return (uint8_t)unique;
+  return (uint16_t)unique;
+}
+
+/* A counted ordinary two-scalar string comparison may transfer an
+ * existing nonempty equality witness along its matching raw return.
+ * Do not interpret conditional patterns, special $! roles or setup. */
+static SHELL_NONNULL(1, 2) bool flow_passive_peer_equality(
+    const shell_dep_cmd_t *cmd, shell_dep_scalar_comparison_t *out) {
+  return cmd->kind == SHELL_COMMAND_SIMPLE && !cmd->has_redirections &&
+         !cmd->status_pipeline && !cmd->backgrounded &&
+         !(cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
+         shell_dep_scalar_string_comparison(cmd, out) && out->left &&
+         out->right;
 }
 
 void shell_flow_literal_scalar_catalog_build(
@@ -4630,6 +4643,7 @@ void shell_flow_literal_scalar_catalog_build(
   memset(catalog->writes, 0, sizeof catalog->writes);
   memset(catalog->copies, 0, sizeof catalog->copies);
   memset(catalog->equalities, 0, sizeof catalog->equalities);
+  memset(catalog->peer_equalities, 0, sizeof catalog->peer_equalities);
   uint8_t *representatives = catalog->representatives;
   shell_dep_printf_assignment_request_t *writes = catalog->writes;
   shell_flow_owner_set_t prefixed = {0};
@@ -4681,6 +4695,16 @@ void shell_flow_literal_scalar_catalog_build(
           !(cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
           !shell_flow_owner_contains(&prefixed, point->owner))
         doc = point->owner;
+    }
+    if ((point->kind == SHELL_FLOW_PREDICATE ||
+         point->kind == SHELL_FLOW_RETURN_SUCCESS ||
+         point->kind == SHELL_FLOW_RETURN_FAILURE) &&
+        point->owner < dep->node_count &&
+        dep->nodes[point->owner].type == SHELL_NODE_CMD &&
+        !catalog->peer_equalities[point->owner].left) {
+      shell_dep_scalar_comparison_t peer;
+      if (flow_passive_peer_equality(&dep->nodes[point->owner].cmd, &peer))
+        catalog->peer_equalities[point->owner] = peer;
     }
     if ((point->kind == SHELL_FLOW_PREDICATE ||
          point->kind == SHELL_FLOW_RETURN_FAILURE) &&
@@ -4783,6 +4807,14 @@ void shell_flow_literal_scalar_catalog_build(
     if (name)
       catalog->target[catalog->target_count++] =
           (shell_dep_printf_scalar_ref_t){name, width};
+    const shell_dep_scalar_comparison_t *peer =
+        &catalog->peer_equalities[owner];
+    if (peer->left) {
+      catalog->target[catalog->target_count++] =
+          (shell_dep_printf_scalar_ref_t){peer->left, peer->left_length};
+      catalog->target[catalog->target_count++] =
+          (shell_dep_printf_scalar_ref_t){peer->right, peer->right_length};
+    }
   }
   catalog->target_count =
       flow_scalar_names_unique(catalog->target, catalog->target_count);
@@ -4908,6 +4940,49 @@ static SHELL_NONNULL(1, 2, 6) uint8_t
         !memcmp(name, state->copy[j].name, length))
       return attributes & (2u << j) ? SHELL_FLOW_NO_OWNER : copy[j];
   return SHELL_FLOW_NO_OWNER;
+}
+
+static SHELL_NONNULL(1, 2) bool flow_scalar_equality_edge(
+    const shell_dep_graph_t *dep, const shell_flow_point_t *point, uint8_t edge,
+    bool equal_on_success) {
+  if (point->kind == SHELL_FLOW_RETURN_SUCCESS)
+    return equal_on_success;
+  if (point->kind == SHELL_FLOW_RETURN_FAILURE)
+    return !equal_on_success;
+  if (point->kind != SHELL_FLOW_PREDICATE)
+    return false;
+  bool normalized =
+      equal_on_success != dep->nodes[point->owner].cmd.pipeline_negated;
+  return shell_flow_returning_edge_status(point, edge) ==
+         (normalized ? SHELL_STATUS_SUCCESS : SHELL_STATUS_FAILURE);
+}
+
+static SHELL_NONNULL(1, 2, 3) uint8_t
+    flow_scalar_peer_value(const flow_job_state_t *state,
+                           const shell_dep_scalar_comparison_t *peer,
+                           const char *name, size_t width, uint16_t attributes,
+                           uint8_t saved, const uint8_t *copy,
+                           uint8_t current) {
+  const char *other;
+  size_t length;
+  if (width == peer->left_length && !memcmp(name, peer->left, width)) {
+    other = peer->right;
+    length = peer->right_length;
+  } else if (width == peer->right_length && !memcmp(name, peer->right, width)) {
+    other = peer->left;
+    length = peer->left_length;
+  } else
+    return current;
+  uint8_t token =
+      flow_named_scalar_transfer(state, other, length, attributes, saved, copy);
+  const char *bytes;
+  size_t count;
+  if (!token || token == SHELL_FLOW_NO_OWNER ||
+      !shell_flow_literal_scalar_catalog_bytes(state->literal_catalog,
+                                               token - 1u, &bytes, &count) ||
+      !count)
+    return current;
+  return token;
 }
 
 static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
@@ -5042,23 +5117,19 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
       state->literal_equalities && point->owner < dep->node_count
           ? &state->literal_equalities[point->owner]
           : NULL;
+  const shell_dep_scalar_comparison_t *peer =
+      state->literal_catalog && point->owner < dep->node_count
+          ? &state->literal_catalog->peer_equalities[point->owner]
+          : NULL;
   shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
   for (uint16_t e = 0; e < next.count; ++e) {
     uint16_t to = next.points[e];
-    bool equality_edge = false;
-    if (equality && equality->name) {
-      if (point->kind == SHELL_FLOW_RETURN_SUCCESS)
-        equality_edge = equality->equal_on_success;
-      else if (point->kind == SHELL_FLOW_RETURN_FAILURE)
-        equality_edge = !equality->equal_on_success;
-      else if (point->kind == SHELL_FLOW_PREDICATE) {
-        bool normalized = equality->equal_on_success !=
-                          dep->nodes[point->owner].cmd.pipeline_negated;
-        equality_edge =
-            shell_flow_returning_edge_status(point, (uint8_t)e) ==
-            (normalized ? SHELL_STATUS_SUCCESS : SHELL_STATUS_FAILURE);
-      }
-    }
+    bool equality_edge = equality && equality->name &&
+                         flow_scalar_equality_edge(dep, point, (uint8_t)e,
+                                                   equality->equal_on_success);
+    bool peer_edge =
+        peer && peer->left &&
+        flow_scalar_equality_edge(dep, point, (uint8_t)e, !peer->unequal);
     uint8_t old = state->last[to];
     uint8_t joined = flow_job_join(old, last);
     bool changed = old != joined;
@@ -5077,6 +5148,9 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
           state->length == equality->name_length &&
           !memcmp(state->name, equality->name, state->length))
         value = state->literal_values[point->owner];
+      if (peer_edge && !(attributes & 1u))
+        value = flow_scalar_peer_value(state, peer, state->name, state->length,
+                                       attributes, saved, copy, value);
       joined = flow_job_join(old, value);
       changed |= old != joined;
       state->saved[to] = joined;
@@ -5092,6 +5166,10 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
           state->copy[j].length == equality->name_length &&
           !memcmp(state->copy[j].name, equality->name, state->copy[j].length))
         value = state->literal_values[point->owner];
+      if (peer_edge && !(attributes & (2u << j)))
+        value = flow_scalar_peer_value(state, peer, state->copy[j].name,
+                                       state->copy[j].length, attributes, saved,
+                                       copy, value);
       joined = flow_job_join(old, value);
       changed |= old != joined;
       state->copy[j].input[to] = joined;
@@ -5236,6 +5314,22 @@ static SHELL_NONNULL(1, 2, 3) uint8_t *flow_prepare_job_copies(
           continue;
         source = state->literal_copies[point->owner].name;
         width = state->literal_copies[point->owner].length;
+      } else if (state->literal_catalog && point->owner < dep->node_count &&
+                 (point->kind == SHELL_FLOW_PREDICATE ||
+                  point->kind == SHELL_FLOW_RETURN_SUCCESS ||
+                  point->kind == SHELL_FLOW_RETURN_FAILURE)) {
+        const shell_dep_scalar_comparison_t *pair =
+            &state->literal_catalog->peer_equalities[point->owner];
+        if (pair->left && pair->left_length == length &&
+            !memcmp(pair->left, name, length)) {
+          source = pair->right;
+          width = pair->right_length;
+        } else if (pair->right && pair->right_length == length &&
+                   !memcmp(pair->right, name, length)) {
+          source = pair->left;
+          width = pair->left_length;
+        } else
+          continue;
       } else {
         continue;
       }
@@ -5311,7 +5405,8 @@ void shell_flow_literal_scalar_origin_scoped(
                             .literal_values = catalog->representatives,
                             .literal_writes = catalog->writes,
                             .literal_copies = catalog->copies,
-                            .literal_equalities = catalog->equalities};
+                            .literal_equalities = catalog->equalities,
+                            .literal_catalog = catalog};
   uint8_t *histories = flow_prepare_job_copies(dep, flow, &state);
   flow_job_propagate(dep, flow, schedule, &state);
   free(histories);
