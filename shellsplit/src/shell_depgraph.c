@@ -15067,9 +15067,18 @@ static SHELL_NONNULL(1, 3) bool dep_read_record_prefix(const char *data,
                                                        size_t length,
                                                        void *context) {
   dep_read_record_t *record = context;
-  if (record->count) {
+  if (record->count ||
+      (record->delimiter > 127u &&
+       record->character_mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8)) {
     for (size_t j = 0; j < length && !record->first.terminated; ++j) {
       unsigned char byte = (unsigned char)data[j];
+      /* Bash compares the delimiter before decoding a new character.
+       * Interior continuation bytes do not start a delimiter. */
+      if (!record->utf8_bytes && !record->ignore_delimiter &&
+          byte == record->delimiter) {
+        record->first.terminated = true;
+        continue;
+      }
       if (record->utf8_bytes ||
           (byte > 127u &&
            record->character_mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8)) {
@@ -15087,15 +15096,12 @@ static SHELL_NONNULL(1, 3) bool dep_read_record_prefix(const char *data,
         if (byte > 127u &&
             record->character_mode != SHELL_DEP_ENTRY_CHARACTERS_C_POSIX)
           return false;
-        if (!record->ignore_delimiter && byte == record->delimiter) {
-          record->first.terminated = true;
-          continue;
-        }
         if (!byte)
           continue;
         ++record->first.bytes;
       }
-      record->first.terminated = ++record->characters == record->count;
+      record->first.terminated =
+          record->count && ++record->characters == record->count;
     }
   } else if (!record->first.terminated) {
     const char *end = memchr(data, record->delimiter, length);
@@ -15108,8 +15114,8 @@ static SHELL_NONNULL(1, 3) bool dep_read_record_prefix(const char *data,
 static SHELL_NONNULL(3) bool dep_read_delimiter_byte(unsigned char byte,
                                                      size_t position,
                                                      void *context) {
-  (void)position;
-  *(uint8_t *)context = byte;
+  if (!position)
+    *(uint8_t *)context = byte;
   return true;
 }
 
@@ -15145,7 +15151,8 @@ static SHELL_NONNULL(1, 3) const shell_dep_cmd_t *dep_read_plain_raw_command(
       *delimiter = 0u; /* read -d '' uses NUL, not the default LF. */
       if (!shell_word_visit_static_argument(
               word, width, dep_read_delimiter_byte, delimiter, &decoded) ||
-          decoded > 1u || *delimiter > 127u)
+          (*delimiter > 127u &&
+           record->character_mode == SHELL_DEP_ENTRY_CHARACTERS_EITHER))
         return NULL;
       delimiter_operand = false;
       continue;
@@ -15175,8 +15182,9 @@ static SHELL_NONNULL(1, 3) const shell_dep_cmd_t *dep_read_plain_raw_command(
     raw |= roles.raw;
     if (roles.delimiter) {
       if (roles.attached_static) {
-        if (!roles.delimiter_single_byte || !roles.delimiter_byte ||
-            roles.delimiter_byte > 127u)
+        if (!roles.delimiter_byte ||
+            (roles.delimiter_byte > 127u &&
+             record->character_mode == SHELL_DEP_ENTRY_CHARACTERS_EITHER))
           return NULL;
         *delimiter = roles.delimiter_byte;
       }
@@ -35438,7 +35446,7 @@ static SHELL_NONNULL(1, 3) bool dep_printf_record_cycles(
 /* UTF-8 bytes may cross operand boundaries. Stream supported output into
  * the same validated frame used by inline input; repeated formats compile
  * literal fragments once into a bounded recipe. */
-static SHELL_NONNULL(1, 3) bool dep_read_counted_printf_record(
+static SHELL_NONNULL(1, 3) bool dep_read_printf_record_stream(
     const shell_dep_graph_t *graph, uint32_t owner, dep_read_record_t *record) {
   uint32_t at;
   bool after_options;
@@ -35484,12 +35492,16 @@ static SHELL_NONNULL(1, 3) bool dep_read_local_process_record(
   if (!cmd || !cmd->read_input_local_process_source)
     return false;
   uint32_t producer = cmd->read_input_local_process_source - 1u;
-  if (record->count &&
-      record->character_mode != SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) {
+  bool high_delimiter =
+      record->delimiter > 127u &&
+      record->character_mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+  if (high_delimiter ||
+      (record->count &&
+       record->character_mode != SHELL_DEP_ENTRY_CHARACTERS_C_POSIX)) {
     /* Without a locale attestation, the same sink admits only ASCII until
      * the frame is complete. Unrelated later high bytes do not undo it. */
     dep_read_record_t framed = *record;
-    if (dep_read_counted_printf_record(graph, producer, &framed)) {
+    if (dep_read_printf_record_stream(graph, producer, &framed)) {
       *record = framed;
       return true;
     }
@@ -35499,6 +35511,9 @@ static SHELL_NONNULL(1, 3) bool dep_read_local_process_record(
       *record = framed;
       return true;
     }
+    if (high_delimiter)
+      return false; /* A byte search would also match UTF-8 continuation bytes.
+                     */
   }
   const uint16_t delimiter =
       (record->ignore_delimiter ? DEP_PRINTF_RECORD_NO_DELIMITER

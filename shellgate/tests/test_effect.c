@@ -12559,6 +12559,15 @@ test_read_inline_delivery_waives_only_empty_or_complete_records(void) {
         0);
   check(gate, "IFS= read -rn2 -d : item < <(echo 'é:a')", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS= read -rd ':x' item < <(printf 'a:b')", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "IFS= read -rd:x item < <(printf 'a:b')", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "IFS= read -rd:x item < <(printf 'axb')", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS= read -rn8 -d ':x' item <<<'a:b'", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "IFS= read -rN8 -d ':x' item <<<'a:b'", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
   shell_dep_limits_t c = SHELL_DEP_LIMITS_DEFAULT;
   c.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
   CHECK(sg_gate_set_entry_character_mode(
@@ -12569,9 +12578,27 @@ test_read_inline_delivery_waives_only_empty_or_complete_records(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "IFS= read -rN3 item < <(printf 'é')", &c,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "IFS= read -rd 'é' item <<<'aáb'", &c,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "IFS= read -rdé item < <(printf 'aáb')", &c,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "IFS= read -rd $'\\251' item < <(printf 'AéB')", &c,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "IFS= read -rd 'é' item < <(printf 'a🦊b')", &c,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   c.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
   CHECK(sg_gate_set_entry_character_mode(
             gate, SHELL_DEP_ENTRY_CHARACTERS_UTF8) == SG_OK);
+  check_with_limits(gate, "IFS= read -rdé item < <(printf 'aáb')", &c,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "IFS= read -r -d 'é' item <<<'aáb'", &c,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "IFS= read -rd $'\\251' item < <(printf 'AéB')", &c,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "IFS= read -rn3 -d $'\\251' item < <(printf 'AéB')",
+                    &c, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "IFS= read -rn4 -d $'\\251' item < <(printf 'AéB')",
+                    &c, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "IFS= read -rn2 -d : item <<<'é'", &c,
                     SG_EFFECT_NO_MATCH, 0, 0); /* LF is the second character. */
   check_with_limits(gate, "IFS= read -rn3 -d : item <<<'é'", &c,
