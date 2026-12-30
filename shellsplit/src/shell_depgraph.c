@@ -33763,6 +33763,7 @@ typedef struct {
   dep_printf_literal_args_t *literal_args;
   bool literal_escaped_operand, literal_data_rejected, pending_operand_escape;
   bool literal_stopped;
+  bool operand_ascii_unicode;
   uint8_t operand_radix, operand_digits, operand_max_digits;
   unsigned operand_number;
 } dep_printf_format_t;
@@ -33844,6 +33845,10 @@ static SHELL_NONNULL(3) bool dep_printf_string_byte(unsigned char byte,
     if (digit < format->operand_radix) {
       format->operand_number =
           format->operand_number * format->operand_radix + digit;
+      if (format->operand_ascii_unicode && format->operand_number > 0x7fu) {
+        format->literal_data_rejected = true;
+        return false;
+      }
       if (++format->operand_digits != format->operand_max_digits ||
           dep_printf_operand_number_emit(format))
         return true;
@@ -33862,15 +33867,19 @@ static SHELL_NONNULL(3) bool dep_printf_string_byte(unsigned char byte,
       format->literal_stopped = true;
       return false;
     }
-    if (byte == 'x') {
+    if (byte == 'x' || byte == 'u' || byte == 'U') {
       format->operand_radix = 16u;
       format->operand_digits = 0u;
-      format->operand_max_digits = 2u;
+      format->operand_max_digits = byte == 'x' ? 2u : byte == 'u' ? 4u : 8u;
       format->operand_number = 0u;
+      /* ASCII emits the same byte under both admitted locale profiles.
+       * Other codepoints need a separately attested encoding lane. */
+      format->operand_ascii_unicode = byte != 'x';
       return true;
     }
     if (byte >= '0' && byte <= '7') {
       format->operand_radix = 8u;
+      format->operand_ascii_unicode = false;
       format->operand_digits = 1u;
       /* A leading zero is the prefix in %b data, unlike format octal. */
       format->operand_max_digits = byte == '0' ? 4u : 3u;
