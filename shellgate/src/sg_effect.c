@@ -21920,7 +21920,12 @@ local_assignment_lookup(const char *name, size_t width, const char **value,
                                   &local->query);
 }
 
-enum { PREFIX_VALUE_UNKNOWN = 1u, PREFIX_VALUE_BUSY, PREFIX_VALUE_KNOWN };
+enum {
+  PREFIX_VALUE_UNKNOWN = 1u,
+  PREFIX_VALUE_BUSY,
+  PREFIX_VALUE_KNOWN,
+  PREFIX_VALUE_SET_OPAQUE
+};
 typedef struct {
   env_bound_scalar_t parent;
   env_prefix_index_t *index;
@@ -21941,10 +21946,13 @@ prefix_assignment_lookup(const char *name, size_t width, const char **value,
                          query->index->scalar->visits, query->parent.error);
   if (*query->parent.error != SG_OK)
     return SHELL_WORD_SCALAR_UNKNOWN;
-  if (earlier)
-    return materialize_prefix_operand(query, earlier, value, length)
-               ? SHELL_WORD_SCALAR_SET
+  if (earlier) {
+    if (materialize_prefix_operand(query, earlier, value, length))
+      return SHELL_WORD_SCALAR_SET;
+    return earlier->value_state == PREFIX_VALUE_SET_OPAQUE
+               ? SHELL_WORD_SCALAR_SET_OPAQUE
                : SHELL_WORD_SCALAR_UNKNOWN;
+  }
   return env_bound_scalar_binding(name, width, query->owner, value, length,
                                   &query->parent);
 }
@@ -21983,7 +21991,13 @@ static SHELL_NONNULL(1, 2, 3, 4) bool materialize_prefix_operand(
           doc->value, doc->value_len, prefix_assignment_lookup, &nested,
           query->parent.flow->graph->entry_character_mode, true, bytes,
           sizeof bytes, &written)) {
-    operand->value_state = PREFIX_VALUE_UNKNOWN;
+    /* The actual reached invocation has completed its preceding ordinary
+     * prefix assignments. Failed decoding is not a failed shell store. */
+    operand->value_state =
+        *query->parent.error == SG_OK && !doc->flags &&
+                shell_word_passive_assignment_value(doc->value, doc->value_len)
+            ? PREFIX_VALUE_SET_OPAQUE
+            : PREFIX_VALUE_UNKNOWN;
     return false;
   }
   uint32_t needed = index->prefix_value_used + (uint32_t)written;
