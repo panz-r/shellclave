@@ -61703,13 +61703,13 @@ static void test_declared_named_setting_profiles(void) {
                     &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate,
                     "read -r v && transport --config \"m$v\" --profile=strict",
-                    &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate,
                     "read -r v && transport \"--config=x$v\" --profile=strict",
                     &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate,
                     "read -r v && transport \"--config=m$v\" --profile=strict",
-                    &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate,
                     "read -r v && transport --profile=strict \"--config=x$v\"",
                     &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
@@ -61719,6 +61719,24 @@ static void test_declared_named_setting_profiles(void) {
                     "read -r v && transport --config \"x$v\" --profile=strict",
                     &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   model.setting_requires_declared_argv_profiles = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_operand_bytes_t original_profiles =
+      model.setting_named_profile_values;
+  model.setting_named_profile_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("9:!--config,7:managed,3:old,");
+  model.setting_explicit_over_opaque = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "read -r v && transport --profile=strict --config \"m$v\"",
+                    &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "read -r v && transport --profile=strict --config \"x$v\"",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "read -r v && transport --config \"m$v\" --profile=strict",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  model.setting_explicit_over_opaque = false;
+  model.setting_named_profile_values = original_profiles;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_effect_rule_t environment_only = rule;
   environment_only.id += 101;

@@ -17495,11 +17495,15 @@ static SHELL_NONNULL(1, 6) const
                             source, may_reset);
 }
 
-/* Literal profile names share the actual selected value's byte evidence.
- * Pathname profiles need canonicalization and may not borrow this exclusion. */
-static SHELL_NONNULL(1, 3) bool opaque_profile_has_no_named_row(
+/* An unresolved name may still have a fixed opacity-layer transfer when
+ * every compatible named row contributes a present configuration value.
+ * Report possible explicit resets separately. Keep the actual setting bytes
+ * unknown. Pathname normalization cannot use the raw request's name comparison.
+ */
+static SHELL_NONNULL(1, 3, 4) bool opaque_profile_has_stable_unknown_layer(
     const sg_installed_operand_model_t *model, uint8_t slot,
-    const st_argv_shape_field_t *field) {
+    const st_argv_shape_field_t *field, bool *may_reset) {
+  *may_reset = false;
   if (!model->profile_count)
     return true;
   if (model->spec.setting_named_profile_lexical_path)
@@ -17508,11 +17512,14 @@ static SHELL_NONNULL(1, 3) bool opaque_profile_has_no_named_row(
   const char *table = model->spec.setting_named_profile_values.data;
   for (uint8_t j = 0u; j < model->profile_count; ++j) {
     const sg_installed_profile_t *row = &model->profiles[j];
-    if (row->option == canonical &&
+    if (row->option != canonical ||
         shape_field_equality(
             field, (sg_effect_operand_bytes_t){table + row->profile_offset,
-                                               row->profile_length}) != FACT_NO)
+                                               row->profile_length}) == FACT_NO)
+      continue;
+    if (!row->value_length && !(row->flags & SETTING_ROW_PRESENT_EMPTY))
       return false;
+    *may_reset |= (row->flags & SETTING_ROW_RESET_EXPLICIT) != 0u;
   }
   return true;
 }
@@ -17738,21 +17745,28 @@ static SHELL_NONNULL(1, 2) bool opaque_setting_controls_disjoint(
 
 static SHELL_NONNULL(1, 2) void select_unknown_profile(
     setting_selection_t *selection,
-    const sg_installed_operand_model_t *installed) {
+    const sg_installed_operand_model_t *installed, bool may_reset) {
   if (installed->spec.setting_requires_declared_argv_profiles ||
       installed->spec.setting_allowed_requested_profile_rows)
     selection->unproved_profile_request = true;
   if (!selection->first_configuration || !selection->opaque) {
+    if (may_reset)
+      replace_explicit_setting(selection, NULL, 0,
+                               selection->first_explicit &&
+                                       !explicit_setting_selected(selection)
+                                   ? SETTING_ABSENT
+                                   : SETTING_UNPROVED);
     selection->opaque = true;
-    selection->opaque_wins = !installed->spec.setting_explicit_over_opaque;
+    selection->opaque_wins =
+        !installed->spec.setting_explicit_over_opaque || may_reset;
     selection->opaque_value = (sg_effect_operand_bytes_t){0};
     selection->named_row = 0u;
   }
 }
 
 /* A long configuration operand has one independently identified control and
- * one nonempty value. Only a definitely unmatched name can be reduced to the
- * ordinary opaque configuration layer. */
+ * one nonempty value. A name with a stable present layer can be reduced to
+ * opaque configuration evidence while retaining possible reset effects. */
 static SHELL_NONNULL(1, 2, 3, 4) bool opaque_attached_profile(
     const st_argv_shape_field_t *field, const installed_setting_group_t *groups,
     const sg_installed_operand_model_t *installed,
@@ -17775,13 +17789,14 @@ static SHELL_NONNULL(1, 2, 3, 4) bool opaque_attached_profile(
       return false;
     st_argv_shape_field_t payload =
         opaque_setting_payload(field, name.length + 1u);
+    bool may_reset;
     if ((!payload.length ||
          (payload.length == SIZE_MAX && !payload.prefix_length &&
           !payload.suffix_length)) ||
-        !opaque_profile_has_no_named_row(installed, (uint8_t)(j + 1u),
-                                         &payload))
+        !opaque_profile_has_stable_unknown_layer(installed, (uint8_t)(j + 1u),
+                                                 &payload, &may_reset))
       return false;
-    select_unknown_profile(selection, installed);
+    select_unknown_profile(selection, installed, may_reset);
     return true;
   }
   return false;
@@ -17961,15 +17976,16 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
           bool optional_value =
               optional_profile_next && non_option &&
               (!stop.length || shape_field_equality(actual, stop) == FACT_NO);
+          bool may_reset;
           if (pending_profile && (!optional_profile_next || optional_value) &&
-              opaque_profile_has_no_named_row(installed, pending_profile,
-                                              actual) &&
+              opaque_profile_has_stable_unknown_layer(
+                  installed, pending_profile, actual, &may_reset) &&
               (actual->prefix_length || actual->suffix_length ||
                (actual->length != SIZE_MAX && actual->length))) {
             /* The authored configuration selector has a complete nonempty
              * value but no declared named profiles. It supplies opacity,
              * rather than an invented named row or fallback. */
-            select_unknown_profile(&selection, installed);
+            select_unknown_profile(&selection, installed, may_reset);
             pending_profile = 0u;
             optional_profile_next = false;
             continue;
