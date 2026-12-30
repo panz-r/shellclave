@@ -6040,6 +6040,13 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
           shell_dep_printf_resolved_dynamic_assignment_request(
               dep, point->owner, &write, flow_catalog_lookup_at, &query))
         (void)flow_catalog_bind_printf_writer(catalog, point->owner, &write);
+      if (catalog->writes[point->owner].name &&
+          !catalog->copies[point->owner].name &&
+          shell_dep_printf_dynamic_copy_source(dep, point->owner,
+                                               &catalog->copies[point->owner]))
+        flow_catalog_add_copy_source(catalog,
+                                     catalog->copies[point->owner].name,
+                                     catalog->copies[point->owner].length);
       char bytes[sizeof(((flow_literal_value_key_t *)0)->bytes)];
       size_t written;
       if (!limited && catalog->writes[point->owner].name &&

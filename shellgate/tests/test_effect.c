@@ -62016,6 +62016,30 @@ static void test_ordinary_scalar_copy_origin(void) {
                 .owner_policy = shape,
                 .operand_model = &model}};
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "secret=red; inspect; dest=copy && printf \"-v$dest\" '%s' \"$secret\" "
+        "&& ordinary_origin \"$copy\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "secret=red; dest=copy; seed=\"$secret\" && printf \"-v$dest\" '%s' "
+        "\"$seed\" && ordinary_origin \"$copy\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "secret=red; seed=red; dest=copy; printf \"-v$dest\" '%s' \"$seed\" && "
+        "ordinary_origin \"$copy\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "secret=copy; printf \"-v$secret\" '%s' local && ordinary_origin "
+        "\"$copy\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "secret=red; copy=\"$secret\"; dest=other; printf \"-v$dest\" '%s' "
+        "\"$unknown\" && ordinary_origin \"$copy\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "secret=red; seed=\"$secret\" && dest=copy && printf \"-v$dest\" '%s' "
+        "\"$seed\" && ordinary_origin \"$copy\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   shell_dep_limits_t export_limits = SHELL_DEP_LIMITS_DEFAULT;
   export_limits.capture_launch_env = true;
   check_with_limits(gate,

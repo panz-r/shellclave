@@ -36505,6 +36505,29 @@ static SHELL_NONNULL(1, 2, 5) bool dep_printf_resolved_dynamic_name(
   return true;
 }
 
+bool shell_dep_printf_dynamic_copy_source(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_printf_scalar_ref_t *source) {
+  const shell_dep_cmd_t *cmd =
+      dep_stdout_builtin_request(graph, owner, "printf");
+  const char *destination;
+  size_t width;
+  uint32_t format;
+  bool end;
+  if (!cmd ||
+      !dep_printf_dynamic_assignment_shape(cmd, &destination, &width, &format,
+                                           &end) ||
+      format + 2u != cmd->token_count ||
+      !dep_token_static_equals(
+          &(dep_token_t){cmd->tokens[format], cmd->token_lens[format]}, "%s") ||
+      !shell_word_quoted_named_parameter(cmd->tokens[format + 1u],
+                                         cmd->token_lens[format + 1u],
+                                         &source->name, &source->length) ||
+      !shell_builtin_plain_scalar_name(source->name, source->length))
+    return false;
+  return true;
+}
+
 bool shell_dep_printf_resolved_dynamic_assignment_request(
     const shell_dep_graph_t *graph, uint32_t owner,
     shell_dep_printf_assignment_request_t *request,

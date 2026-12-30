@@ -22,6 +22,13 @@ bool shell_dep_printf_dynamic_assignment_source(
     const shell_dep_graph_t *graph, uint32_t owner,
     shell_dep_printf_scalar_ref_t *source) SHELL_NONNULL(1, 3);
 
+/* A known dynamic request may be a pure %s copy. The source below is
+ * its data field, never the parameter choosing the destination name. */
+bool shell_dep_printf_dynamic_copy_source(const shell_dep_graph_t *graph,
+                                          uint32_t owner,
+                                          shell_dep_printf_scalar_ref_t *source)
+    SHELL_NONNULL(1, 3);
+
 bool shell_dep_printf_resolved_dynamic_assignment_request(
     const shell_dep_graph_t *graph, uint32_t owner,
     shell_dep_printf_assignment_request_t *request,
