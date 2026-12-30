@@ -15691,6 +15691,18 @@ static void test_label_bounds_actual_argv_bytes(void) {
         "value=éa; if probe; then value='éa'; else value=éé; fi; label "
         "\"$value\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "seed=éa; inspect; value=\"$seed\" && label \"$value\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "seed=éé; inspect; value=\"$seed\" && label \"$value\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "seed=éa; inspect; value=\"$other\" && label \"$value\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "seed=éa; inspect; x=\"$seed\" && value=\"$x\" && label \"$value\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "seed=éa; inspect; value=\"$seed\" && seed=éé && label \"$value\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "label \"$value\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_effect_rule_t bounds[] = {rule, rule};
   bounds[1].id++;

@@ -1555,11 +1555,12 @@ void shell_flow_entry_scalar_named_index_build(
 
 /* Exact literal value origin for a selected ordinary scalar, separately
  * at each reached parent invocation. Includes fallible later stores on
- * their successful lanes. No raw-copy or command-substitution value is
- * fabricated. Distinct successful stores with the same decoded literal
- * may share a value representative (not an occurrence identity). Other
- * mixed origins, opaque attribute changes and child scopes provide none. Uses
- * the shared origin/attribute transfer. */
+ * their successful lanes, including bounded direct copies of exact
+ * literals. No unknown source or command-substitution value is fabricated.
+ * Distinct successful stores with the same decoded literal may share a value
+ * representative (not an occurrence identity). Other mixed origins, opaque
+ * attribute changes and child scopes provide none. Uses the shared
+ * origin/attribute transfer. */
 void shell_flow_literal_scalar_origin_index(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_command_index_t *commands,

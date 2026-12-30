@@ -4221,6 +4221,9 @@ typedef struct {
   flow_job_copy_lane_t copy[FLOW_JOB_COPY_LANES];
   /* Optional symbolic source for an already certified raw wait result.
    * This token is not a launch owner and survives only successful copies. */
+  /* Optional canonical literal document tokens. The existing per-name
+   * copy lanes then carry exact scalar bytes instead of job identities. */
+  const uint8_t *literal_values;
   shell_dep_wait_scalar_t result_seed;
   uint16_t result_point;
   unsigned copy_count;
@@ -4290,35 +4293,39 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) void flow_capture_pristine_names(
                                   &barriers, proof);
 }
 
+static SHELL_NONNULL(1, 2, 3) bool flow_capture_value_clobbered(
+    const shell_dep_graph_t *dep, const shell_flow_point_t *point,
+    const char *name, size_t length) {
+  bool overwritten = false;
+  switch (point->kind) {
+  case SHELL_FLOW_CAPTURE_ATTEMPT:
+  case SHELL_FLOW_CAPTURE_SUCCESS:
+    overwritten = shell_dep_doc_env_name_equals(
+        &dep->nodes[point->capture_document].doc, name, length);
+    break;
+  case SHELL_FLOW_SCOPE_ENTRY:
+  case SHELL_FLOW_SCOPE_RESTORE:
+  case SHELL_FLOW_TEMP_OPTIND_SETUP:
+    overwritten = true; /* This query tracks only the admitted root scope. */
+    break;
+  case SHELL_FLOW_FILE_SETUP:
+    overwritten = !shell_dep_literal_setup_preserves_scalars(
+        &dep->nodes[point->owner].cmd);
+    break;
+  default:
+    overwritten = flow_job_clobbers_scalar(dep, point, name, length);
+    break;
+  }
+  return overwritten;
+}
+
 static SHELL_NONNULL(1, 2, 3, 5) void flow_capture_barriers(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const char *name, size_t length, shell_flow_point_set_t *barriers) {
   *barriers = (shell_flow_point_set_t){0};
-  for (uint16_t at = 0; at < graph->point_count; ++at) {
-    const shell_flow_point_t *point = &graph->points[at];
-    bool overwritten = false;
-    switch (point->kind) {
-    case SHELL_FLOW_CAPTURE_ATTEMPT:
-    case SHELL_FLOW_CAPTURE_SUCCESS:
-      overwritten = shell_dep_doc_env_name_equals(
-          &dep->nodes[point->capture_document].doc, name, length);
-      break;
-    case SHELL_FLOW_SCOPE_ENTRY:
-    case SHELL_FLOW_SCOPE_RESTORE:
-    case SHELL_FLOW_TEMP_OPTIND_SETUP:
-      overwritten = true; /* This query tracks only the admitted root scope. */
-      break;
-    case SHELL_FLOW_FILE_SETUP:
-      overwritten = !shell_dep_literal_setup_preserves_scalars(
-          &dep->nodes[point->owner].cmd);
-      break;
-    default:
-      overwritten = flow_job_clobbers_scalar(dep, point, name, length);
-      break;
-    }
-    if (overwritten)
+  for (uint16_t at = 0; at < graph->point_count; ++at)
+    if (flow_capture_value_clobbered(dep, &graph->points[at], name, length))
       shell_flow_point_insert(barriers, at);
-  }
 }
 
 void shell_flow_saved_capture_origins(const shell_dep_graph_t *dep,
@@ -4496,25 +4503,29 @@ static int flow_literal_value_compare(const void *left, const void *right) {
   return memcmp(a->bytes, b->bytes, a->length);
 }
 
-/* An exact byte-value join does not claim the same store occurred on each
- * route. Canonicalize bounded literal documents once per selected name,
- * using O(owners) demand scratch and the existing labeled origin solver. */
-static SHELL_NONNULL(1, 2, 3, 5) void flow_literal_value_labels(
+/* Canonical decoded literal documents, not store occurrence identities.
+ * One bounded demand table is shared by every tracked scalar copy lane. */
+static SHELL_NONNULL(1, 2, 3) void flow_literal_value_representatives(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
-    const shell_flow_point_set_t *barriers, const uint8_t *literal,
-    uint16_t *labels) {
+    uint8_t representatives[SHELL_DEP_MAX_NODES]) {
   shell_flow_owner_set_t selected = {0};
-  uint8_t representatives[SHELL_DEP_MAX_NODES];
-  memset(representatives, SHELL_FLOW_NO_OWNER, sizeof representatives);
+  memset(representatives, SHELL_FLOW_NO_OWNER, SHELL_DEP_MAX_NODES);
   unsigned count = 0;
   for (uint16_t at = 0; at < flow->point_count; ++at) {
-    labels[at] = SHELL_FLOW_MIXED_ORIGIN;
-    uint8_t doc = literal[at];
-    if (doc >= dep->node_count || !shell_flow_point_contains(barriers, at) ||
-        shell_flow_owner_contains(&selected, doc))
+    const shell_flow_point_t *point = &flow->points[at];
+    uint8_t doc = SHELL_FLOW_NO_OWNER;
+    if (point->kind == SHELL_FLOW_ENTRY_SCALAR_STORE) {
+      uint8_t alias = flow->entry_scalar_alias_value[point->owner];
+      doc = alias ? alias - 1u : point->entry_scalar_document;
+    } else if (point->kind == SHELL_FLOW_JOB_CAPTURE &&
+               !dep->nodes[point->owner].cmd.status_job_handle_copy &&
+               !dep->nodes[point->owner].cmd.status_last_job_capture) {
+      doc = point->job_capture_document;
+    }
+    if (doc >= dep->node_count || shell_flow_owner_contains(&selected, doc))
       continue;
     shell_flow_owner_insert(&selected, doc);
-    representatives[doc] = doc;
+    representatives[doc] = doc + 1u;
     ++count;
   }
   flow_literal_value_key_t *keys =
@@ -4541,71 +4552,11 @@ static SHELL_NONNULL(1, 2, 3, 5) void flow_literal_value_labels(
         if (keys[end].document < representative)
           representative = keys[end].document;
       for (unsigned j = first; j < end; ++j)
-        representatives[keys[j].document] = representative;
+        representatives[keys[j].document] = representative + 1u;
     }
     free(keys);
   }
-  /* Allocation failure leaves distinct documents distinct. It cannot
-   * invent byte agreement. Undecodable documents remain distinct too. */
-  for (uint16_t at = 0; at < flow->point_count; ++at)
-    if (literal[at] < dep->node_count &&
-        representatives[literal[at]] != SHELL_FLOW_NO_OWNER &&
-        shell_flow_point_contains(barriers, at))
-      labels[at] = representatives[literal[at]];
-}
-
-void shell_flow_literal_scalar_origin_index(
-    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
-    const shell_flow_command_index_t *commands,
-    const shell_flow_schedule_t *schedule, const char *name, size_t length,
-    uint8_t documents[SHELL_DEP_MAX_NODES]) {
-  shell_flow_point_set_t barriers;
-  uint16_t pristine[SHELL_FLOW_MAX_POINTS], origins[SHELL_FLOW_MAX_POINTS];
-  flow_capture_pristine_names(dep, flow, schedule, name, length, pristine);
-  flow_capture_barriers(dep, flow, name, length, &barriers);
-  for (uint16_t at = 0; at < flow->point_count; ++at)
-    if (flow_literal_scalar_scope_barrier(dep, &flow->points[at]))
-      shell_flow_point_insert(&barriers, at);
-  memset(documents, SHELL_FLOW_NO_OWNER, SHELL_DEP_MAX_NODES);
-  shell_flow_owner_set_t mixed = {0}, seen = {0};
-  uint8_t literal[SHELL_FLOW_MAX_POINTS];
-  memset(literal, SHELL_FLOW_NO_OWNER, flow->point_count);
-  for (uint16_t at = 0; at < flow->point_count; ++at) {
-    const shell_flow_point_t *point = &flow->points[at];
-    if (pristine[at] != SHELL_FLOW_ENTRY_ID)
-      continue;
-    if (point->kind == SHELL_FLOW_ENTRY_SCALAR_STORE) {
-      uint8_t alias = flow->entry_scalar_alias_value[point->owner];
-      literal[at] = alias ? alias - 1u : point->entry_scalar_document;
-    } else if (point->kind == SHELL_FLOW_JOB_CAPTURE &&
-               !dep->nodes[point->owner].cmd.status_job_handle_copy &&
-               !dep->nodes[point->owner].cmd.status_last_job_capture) {
-      /* The normalized later literal store alone uses this successful
-       * save recipe without either job-handle certificate. */
-      literal[at] = point->job_capture_document;
-    }
-  }
-  uint16_t labels[SHELL_FLOW_MAX_POINTS];
-  flow_literal_value_labels(dep, flow, &barriers, literal, labels);
-  flow_barrier_index(flow, schedule, SHELL_FLOW_ENTRY_ID, &barriers, origins,
-                     labels);
-  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
-    uint16_t at = commands->invocation[j], origin = origins[at];
-    uint8_t owner = flow->points[at].owner;
-    const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
-    uint8_t doc = origin < dep->node_count && !cmd->status_pipeline &&
-                          !(cmd->group_kinds & SHELL_GROUP_SUBSHELL)
-                      ? (uint8_t)origin
-                      : SHELL_FLOW_NO_OWNER;
-    if (shell_flow_owner_contains(&seen, owner) && documents[owner] != doc)
-      shell_flow_owner_insert(&mixed, owner);
-    documents[owner] = doc;
-    shell_flow_owner_insert(&seen, owner);
-  }
-  for (uint8_t owner = shell_flow_owner_next(&mixed, 0u);
-       owner != SHELL_FLOW_NO_OWNER;
-       owner = shell_flow_owner_next(&mixed, (uint8_t)(owner + 1u)))
-    documents[owner] = SHELL_FLOW_NO_OWNER;
+  /* Allocation failure leaves distinct documents distinct. */
 }
 
 void shell_flow_saved_decimal_capture_sources(
@@ -4686,23 +4637,37 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
   uint8_t copy[FLOW_JOB_COPY_LANES] = {0};
   for (unsigned j = 0; j < state->copy_count; ++j)
     copy[j] = state->copy[j].input[at];
-  if (state->saved && point->kind == SHELL_FLOW_JOB_CAPTURE) {
-    const shell_dep_doc_t *doc = &dep->nodes[point->job_capture_document].doc;
+  bool literal_store =
+      state->literal_values && point->kind == SHELL_FLOW_ENTRY_SCALAR_STORE;
+  if (state->saved &&
+      (point->kind == SHELL_FLOW_JOB_CAPTURE || literal_store)) {
+    uint8_t target = literal_store ? point->entry_scalar_document
+                                   : point->job_capture_document;
+    const shell_dep_doc_t *doc = &dep->nodes[target].doc;
     uint8_t transferred = SHELL_FLOW_NO_OWNER;
     const char *source;
     size_t length;
-    if (shell_dep_job_capture_document(doc)) {
-      transferred = last;
+    if (literal_store) {
+      uint8_t alias = graph->entry_scalar_alias_value[point->owner];
+      transferred = state->literal_values[alias ? alias - 1u : target];
+    } else if (shell_dep_job_capture_document(doc)) {
+      if (!state->literal_values)
+        transferred = last;
     } else if (shell_dep_job_copy_document(doc, &source, &length)) {
-      if (length == state->length && !memcmp(source, state->name, length))
-        transferred = saved;
-      else
+      if (length == state->length && !memcmp(source, state->name, length)) {
+        if (!(attributes & 1u))
+          transferred = saved;
+      } else {
         for (unsigned j = 0; j < state->copy_count; ++j)
           if (length == state->copy[j].length &&
               !memcmp(source, state->copy[j].name, length)) {
-            transferred = copy[j];
+            if (!(attributes & (2u << j)))
+              transferred = copy[j];
             break;
           }
+      }
+    } else if (state->literal_values) {
+      transferred = state->literal_values[target];
     }
     /* Read the old value before writing either destination. This also
      * preserves identity copies without treating an absent source as a PID. */
@@ -4713,12 +4678,22 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
                                         state->copy[j].length))
         copy[j] = (attributes & (2u << j)) ? SHELL_FLOW_NO_OWNER : transferred;
   } else {
+    bool opaque_scope =
+        state->literal_values && flow_literal_scalar_scope_barrier(dep, point);
     if (state->saved &&
-        flow_job_clobbers_scalar(dep, point, state->name, state->length))
+        (opaque_scope ||
+         (state->literal_values ? flow_capture_value_clobbered(
+                                      dep, point, state->name, state->length)
+                                : flow_job_clobbers_scalar(
+                                      dep, point, state->name, state->length))))
       saved = SHELL_FLOW_NO_OWNER;
     for (unsigned j = 0; j < state->copy_count; ++j)
-      if (flow_job_clobbers_scalar(dep, point, state->copy[j].name,
-                                   state->copy[j].length))
+      if (opaque_scope ||
+          (state->literal_values
+               ? flow_capture_value_clobbered(dep, point, state->copy[j].name,
+                                              state->copy[j].length)
+               : flow_job_clobbers_scalar(dep, point, state->copy[j].name,
+                                          state->copy[j].length)))
         copy[j] = SHELL_FLOW_NO_OWNER;
   }
   if (state->result_seed.name && at == state->result_point) {
@@ -4906,6 +4881,45 @@ static SHELL_NONNULL(1, 2, 3) uint8_t *flow_prepare_job_copies(
   for (unsigned j = 0; j < state->copy_count; ++j)
     state->copy[j].input = histories + (size_t)j * graph->point_count;
   return histories;
+}
+
+void shell_flow_literal_scalar_origin_index(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, const char *name, size_t length,
+    uint8_t documents[SHELL_DEP_MAX_NODES]) {
+  uint8_t representatives[SHELL_DEP_MAX_NODES];
+  flow_literal_value_representatives(dep, flow, representatives);
+  uint8_t saved[SHELL_FLOW_MAX_POINTS] = {0};
+  uint16_t attributes[SHELL_FLOW_MAX_POINTS] = {0};
+  flow_job_state_t state = {.saved = saved,
+                            .attributes = attributes,
+                            .name = name,
+                            .length = length,
+                            .literal_values = representatives};
+  uint8_t *histories = flow_prepare_job_copies(dep, flow, &state);
+  flow_job_propagate(dep, flow, schedule, &state);
+  free(histories);
+  memset(documents, SHELL_FLOW_NO_OWNER, SHELL_DEP_MAX_NODES);
+  shell_flow_owner_set_t mixed = {0}, seen = {0};
+  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+    uint16_t at = commands->invocation[j];
+    uint8_t owner = flow->points[at].owner;
+    const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+    uint8_t doc = saved[at] && saved[at] <= dep->node_count &&
+                          !(attributes[at] & 1u) && !cmd->status_pipeline &&
+                          !(cmd->group_kinds & SHELL_GROUP_SUBSHELL)
+                      ? saved[at] - 1u
+                      : SHELL_FLOW_NO_OWNER;
+    if (shell_flow_owner_contains(&seen, owner) && documents[owner] != doc)
+      shell_flow_owner_insert(&mixed, owner);
+    documents[owner] = doc;
+    shell_flow_owner_insert(&seen, owner);
+  }
+  for (uint8_t owner = shell_flow_owner_next(&mixed, 0u);
+       owner != SHELL_FLOW_NO_OWNER;
+       owner = shell_flow_owner_next(&mixed, (uint8_t)(owner + 1u)))
+    documents[owner] = SHELL_FLOW_NO_OWNER;
 }
 
 void shell_flow_saved_job_wait_index_build(
