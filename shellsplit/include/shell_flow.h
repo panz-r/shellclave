@@ -2125,6 +2125,24 @@ void shell_flow_env_exec_entry_value_index_build(
     const shell_flow_command_index_t *commands,
     const shell_flow_schedule_t *schedule, const char *name, size_t length,
     shell_flow_env_value_index_t *out) SHELL_NONNULL(1, 2, 3, 5, 7);
+/* A caller may reuse its exact ordinary scalar index for source reads
+ * of certified assignment operands. The callback observes the same graph
+ * at the invocation (before builtin writes) and borrows immutable bytes;
+ * the environment index copies only selected finite values into its pool.
+ * A false result leaves the value opaque. No request is made for an
+ * unrelated name or an unproved operand. */
+typedef bool (*shell_flow_env_scalar_value_fn)(const char *name, size_t length,
+                                               uint8_t owner,
+                                               const char **value,
+                                               size_t *value_length,
+                                               void *context);
+void shell_flow_env_bound_value_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, const char *name, size_t length,
+    shell_flow_env_scalar_value_fn lookup, void *context, bool exec_entry,
+    shell_flow_env_value_index_t *out) SHELL_NONNULL(1, 2, 3, 5, 7, 10);
+
 shell_flow_env_presence_t
 shell_flow_env_value_presence(const shell_flow_env_value_index_t *index,
                               uint8_t owner) SHELL_NONNULL(1);

@@ -13676,6 +13676,7 @@ typedef struct {
   /* Evaluation wrapper owns the optional typed slab. Local-only or
    * irrelevant selectors do not acquire an inherited row. */
   void **inherited_storage;
+  entry_scalar_arguments_t *scalar;
   const shell_flow_graph_t *active_flow;
   uint32_t active_generation;
   const env_inherited_entry_t *active_inherited[ENV_PREFIX_WIDTH];
@@ -21497,6 +21498,44 @@ static SHELL_NONNULL(1) void bind_env_flow(env_prefix_index_t *index,
   bind_env_flow_generation(index, flow, 0u);
 }
 
+typedef struct {
+  const env_flow_context_t *flow;
+  entry_scalar_arguments_t *scalar;
+  sg_error_t *error;
+} env_bound_scalar_t;
+
+/* Borrow the existing reaching-scalar rows and their one canonical byte
+ * arena, including its logical work meter. A different flow projection
+ * cannot supply a value, even if its owner numbers happen to agree. */
+static SHELL_NONNULL(1)
+    entry_scalar_arguments_t *env_bound_arguments(env_bound_scalar_t *query) {
+  entry_scalar_arguments_t *scalar = query->scalar;
+  if (!scalar || *query->error != SG_OK)
+    return NULL;
+  if (!scalar->flow && scalar->prepare_main)
+    *query->error = scalar->prepare_main(scalar->main_context);
+  if (*query->error != SG_OK || !scalar->flow ||
+      scalar->flow != query->flow->flow)
+    return NULL;
+  return scalar;
+}
+
+static bool env_bound_scalar_value(const char *name, size_t length,
+                                   uint8_t owner, const char **value,
+                                   size_t *value_length, void *context) {
+  env_bound_scalar_t *query = context;
+  entry_scalar_arguments_t *scalar = env_bound_arguments(query);
+  if (!scalar)
+    return false;
+  const entry_scalar_argument_t *known = entry_scalar_argument(
+      query->flow->graph, scalar, name, length, owner, query->error);
+  if (!known)
+    return false;
+  *value = known->value;
+  *value_length = known->length;
+  return true;
+}
+
 static SHELL_NONNULL(1, 3, 4, 5) const env_inherited_entry_t *memo_env_flow(
     const env_flow_context_t *ctx, sg_effect_operand_bytes_t name,
     env_prefix_index_t *index, uint32_t *visits, sg_error_t *error) {
@@ -21552,14 +21591,12 @@ static SHELL_NONNULL(1, 3, 4, 5) const env_inherited_entry_t *memo_env_flow(
       ctx->schedule->ready ? &ctx->schedule->value : NULL;
   if (index->exact_environment) {
     entry->values = &((shell_flow_env_value_index_t *)storage)[slot];
-    if (entry->exec_entry)
-      shell_flow_env_exec_entry_value_index_build(
-          ctx->graph, ctx->flow, ctx->reachable, schedule, name.data,
-          name.length, entry->values);
-    else
-      shell_flow_env_value_index_build(ctx->graph, ctx->flow, ctx->reachable,
-                                       schedule, name.data, name.length,
-                                       entry->values);
+    env_bound_scalar_t query = {ctx, index->scalar, error};
+    shell_flow_env_bound_value_index_build(
+        ctx->graph, ctx->flow, ctx->reachable, schedule, name.data, name.length,
+        env_bound_scalar_value, &query, entry->exec_entry, entry->values);
+    if (*error != SG_OK)
+      return NULL;
   } else {
     entry->presence = &((shell_flow_env_index_t *)storage)[slot];
     shell_flow_env_index_build_scheduled(ctx->graph, ctx->flow, ctx->reachable,
@@ -46664,6 +46701,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
   bool exit_trap_ready = false;
   entry_scalar_arguments_t entry_scalar = {.visits = &visits,
                                            .catalog = scalar_catalog};
+  env_prefix.scalar = &entry_scalar;
   command_subject_index_t subjects = {.graph = graph,
                                       .entry_scalar = &entry_scalar,
                                       .arguments = arguments,

@@ -7172,21 +7172,26 @@ static SHELL_NONNULL(1, 3, 4) uint8_t
 
 /* Only the selected operand of a certified export reaches this
  * projection. Decoding still uses assignment rather than argument rules. */
-static SHELL_NONNULL(1, 4, 5) uint8_t
-    flow_env_declare_literal(const shell_dep_cmd_t *cmd, uint32_t i,
-                             size_t name_length,
-                             shell_flow_env_value_index_t *out,
-                             uint8_t table[256]) {
+static SHELL_NONNULL(1, 5, 6) uint8_t flow_env_declare_literal(
+    const shell_dep_cmd_t *cmd, uint8_t owner, uint32_t i, size_t name_length,
+    shell_flow_env_value_index_t *out, uint8_t table[256],
+    shell_flow_env_scalar_value_fn lookup, void *context) {
   size_t start = name_length + 1u;
   char bytes[SHELL_FLOW_ENV_LITERAL_BYTES];
   size_t length;
   shell_dep_doc_t value = {.kind = SHELL_DOC_ENVVAR,
                            .value = cmd->tokens[i] + start,
                            .value_len = (uint32_t)(cmd->token_lens[i] - start)};
-  if (!shell_dep_doc_write_exact_scalar_value(&value, bytes, sizeof bytes,
-                                              &length))
-    return SHELL_FLOW_ENV_PRESENT;
-  return flow_env_intern_value(bytes, length, out, table);
+  if (shell_dep_doc_write_exact_scalar_value(&value, bytes, sizeof bytes,
+                                             &length))
+    return flow_env_intern_value(bytes, length, out, table);
+  const char *source, *actual;
+  size_t width;
+  if (lookup && shell_dep_env_operand_copy_source(cmd, i, &source, &width) &&
+      lookup(source, width, owner, &actual, &length, context) && actual &&
+      length <= sizeof bytes && !memchr(actual, 0, length))
+    return flow_env_intern_value(actual, length, out, table);
+  return SHELL_FLOW_ENV_PRESENT;
 }
 
 /* Plain writes are represented by dedicated successful store points.
@@ -7250,7 +7255,8 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands, const shell_flow_order_t *order,
     const shell_flow_components_t *components, const char *name, size_t length,
-    uint8_t *launch, shell_flow_env_value_index_t *exact, bool exec_entry) {
+    uint8_t *launch, shell_flow_env_value_index_t *exact, bool exec_entry,
+    shell_flow_env_scalar_value_fn lookup, void *context) {
   uint8_t table[256];
   if (exact)
     memset(table, 0, sizeof table);
@@ -7393,8 +7399,16 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
     }
     if (action == SHELL_FLOW_ENV_PRESENT) {
       const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
-      actions[owner] = flow_env_declare_literal(cmd, export_operand[owner],
-                                                length, exact, table);
+      if (lookup && !prefixes_ready) {
+        prefixed = flow_scalar_prefixed_owners(dep);
+        prefixes_ready = true;
+      }
+      shell_flow_env_scalar_value_fn selected =
+          lookup && !shell_flow_owner_contains(&prefixed, owner) ? lookup
+                                                                 : NULL;
+      actions[owner] =
+          flow_env_declare_literal(cmd, owner, export_operand[owner], length,
+                                   exact, table, selected, context);
     }
   }
   if (exact)
@@ -7484,7 +7498,7 @@ void shell_flow_env_index_build(const shell_dep_graph_t *dep,
                                 const char *name, size_t length,
                                 shell_flow_env_index_t *out) {
   flow_env_index_build(dep, graph, commands, order, NULL, name, length,
-                       out->launch, NULL, false);
+                       out->launch, NULL, false, NULL, NULL);
 }
 
 void shell_flow_env_index_build_scheduled(
@@ -7496,21 +7510,22 @@ void shell_flow_env_index_build_scheduled(
                        schedule && schedule->acyclic ? &schedule->order : NULL,
                        schedule && !schedule->acyclic ? &schedule->components
                                                       : NULL,
-                       name, length, out->launch, NULL, false);
+                       name, length, out->launch, NULL, false, NULL, NULL);
 }
 
 static SHELL_NONNULL(1, 2, 3, 5, 7) void flow_env_value_index_project(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands,
     const shell_flow_schedule_t *schedule, const char *name, size_t length,
-    shell_flow_env_value_index_t *out, bool exec_entry) {
+    shell_flow_env_value_index_t *out, bool exec_entry,
+    shell_flow_env_scalar_value_fn lookup, void *context) {
   out->value_count = 0;
   out->used = 0;
   flow_env_index_build(dep, graph, commands,
                        schedule && schedule->acyclic ? &schedule->order : NULL,
                        schedule && !schedule->acyclic ? &schedule->components
                                                       : NULL,
-                       name, length, NULL, out, exec_entry);
+                       name, length, NULL, out, exec_entry, lookup, context);
 }
 
 void shell_flow_env_value_index_build(
@@ -7519,7 +7534,7 @@ void shell_flow_env_value_index_build(
     const shell_flow_schedule_t *schedule, const char *name, size_t length,
     shell_flow_env_value_index_t *out) {
   flow_env_value_index_project(dep, graph, commands, schedule, name, length,
-                               out, false);
+                               out, false, NULL, NULL);
 }
 
 void shell_flow_env_exec_entry_value_index_build(
@@ -7528,7 +7543,17 @@ void shell_flow_env_exec_entry_value_index_build(
     const shell_flow_schedule_t *schedule, const char *name, size_t length,
     shell_flow_env_value_index_t *out) {
   flow_env_value_index_project(dep, graph, commands, schedule, name, length,
-                               out, true);
+                               out, true, NULL, NULL);
+}
+
+void shell_flow_env_bound_value_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, const char *name, size_t length,
+    shell_flow_env_scalar_value_fn lookup, void *context, bool exec_entry,
+    shell_flow_env_value_index_t *out) {
+  flow_env_value_index_project(dep, graph, commands, schedule, name, length,
+                               out, exec_entry, lookup, context);
 }
 
 shell_flow_env_presence_t
