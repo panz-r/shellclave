@@ -15867,6 +15867,17 @@ static void test_label_bounds_actual_argv_bytes(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "IFS= read -r value < <(produce) && label \"$value\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "value=a; label pre\"$value\"", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "value=a; label x\"$value\"y", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "value=é; label \"x${value}y\"", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "a=x; b=y; label \"$a$b\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "a=é; b=é; label \"$a$b\"", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "a=x; label \"$a${a}${a}\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "a=x; label \"$a\"*", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
   check(gate, "label \"$value\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_effect_rule_t bounds[] = {rule, rule};
   bounds[1].id++;

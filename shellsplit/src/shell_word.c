@@ -329,6 +329,57 @@ bool shell_word_visit_quoted_references(
 }
 
 typedef struct {
+  shell_word_scalar_lookup_fn lookup;
+  void *context;
+  char *out;
+  size_t capacity, used;
+  bool saw, rejected;
+} bound_quoted_word_t;
+
+static bool bound_quoted_literal(unsigned char byte, void *context) {
+  bound_quoted_word_t *word = context;
+  if (!byte || word->used == word->capacity || word->rejected)
+    return false;
+  word->out[word->used++] = (char)byte;
+  return true;
+}
+
+static SHELL_NONNULL(1, 4) void bound_quoted_fragment(const char *source,
+                                                      size_t length,
+                                                      bool quoted,
+                                                      void *context) {
+  bound_quoted_word_t *word = context;
+  const char *name, *value;
+  size_t width, count;
+  if (word->rejected || !quoted ||
+      !named_parameter_fragment(source, length, &name, &width) ||
+      !word->lookup(name, width, &value, &count, word->context) ||
+      count > word->capacity - word->used || memchr(value, 0, count)) {
+    word->rejected = true;
+    return;
+  }
+  word->saw = true;
+  memcpy(word->out + word->used, value, count);
+  word->used += count;
+}
+
+bool shell_word_write_bound_quoted_argument(const char *text, size_t length,
+                                            shell_word_scalar_lookup_fn lookup,
+                                            void *context, char *destination,
+                                            size_t capacity, size_t *written) {
+  bound_quoted_word_t word = {.lookup = lookup,
+                              .context = context,
+                              .out = destination,
+                              .capacity = capacity};
+  if (!shell_builtin_visit_origin_word(text, length, bound_quoted_literal,
+                                       bound_quoted_fragment, &word) ||
+      word.rejected || !word.saw)
+    return false;
+  *written = word.used;
+  return true;
+}
+
+typedef struct {
   const char *name;
   size_t length;
   bool matched;

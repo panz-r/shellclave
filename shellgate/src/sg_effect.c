@@ -12536,6 +12536,26 @@ static SHELL_NONNULL(1, 2) bool operand_byte_property_matches(
                    length <= clause->maximum_operand_bytes;
 }
 
+typedef struct {
+  command_subject_index_t *subjects;
+  uint8_t owner;
+  sg_error_t *error;
+} effect_bound_scalar_lookup_t;
+
+static bool effect_bound_scalar_lookup(const char *name, size_t length,
+                                       const char **value, size_t *width,
+                                       void *context) {
+  effect_bound_scalar_lookup_t *query = context;
+  const entry_scalar_argument_t *scalar = entry_scalar_argument(
+      query->subjects->graph, query->subjects->entry_scalar, name, length,
+      query->owner, query->error);
+  if (!scalar)
+    return false;
+  *value = scalar->value;
+  *width = scalar->length;
+  return true;
+}
+
 /* A reaching scalar can supply one quoted field in an otherwise certified
  * frame. Apply the same declared byte property as for a decoded literal. */
 static SHELL_NONNULL(1, 2, 3, 4, 5) bool entry_scalar_byte_requirement(
@@ -12551,11 +12571,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool entry_scalar_byte_requirement(
     return false;
   const shell_dep_word_value_t *argument =
       shell_command_argument_value(node, subjects->arguments, (uint32_t)slot);
-  const char *name;
-  size_t name_length;
-  if ((argument && argument->resolved) ||
-      !shell_word_quoted_named_parameter(
-          cmd->tokens[slot], cmd->token_lens[slot], &name, &name_length))
+  if (argument && argument->resolved)
     return false;
   char head[EFFECT_ARGV_CAPACITY];
   size_t head_length;
@@ -12563,19 +12579,31 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool entry_scalar_byte_requirement(
   if (modeled_operand_scope(node, model, subjects->arguments, head, sizeof head,
                             &head_length, &head_value) != FACT_YES)
     return false;
-  const entry_scalar_argument_t *scalar = entry_scalar_argument(
-      subjects->graph, subjects->entry_scalar, name, name_length,
-      (uint8_t)(node - subjects->graph->nodes), error);
-  if (!scalar)
-    return false;
+  effect_bound_scalar_lookup_t query = {
+      subjects, (uint8_t)(node - subjects->graph->nodes), error};
+  const char *name, *value;
+  size_t name_length, value_length;
+  char composed[EFFECT_ARGV_CAPACITY];
+  if (shell_word_quoted_named_parameter(
+          cmd->tokens[slot], cmd->token_lens[slot], &name, &name_length)) {
+    if (!effect_bound_scalar_lookup(name, name_length, &value, &value_length,
+                                    &query))
+      return false;
+  } else {
+    if (!shell_word_write_bound_quoted_argument(
+            cmd->tokens[slot], cmd->token_lens[slot],
+            effect_bound_scalar_lookup, &query, composed, sizeof composed,
+            &value_length))
+      return false;
+    value = composed;
+  }
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   effect_argv_cursor_t cursor = {0};
   if (!append_effect_word(argv, &cursor, head_value, head, head_length))
     return false;
   for (uint32_t i = 1u; i < cmd->token_count; ++i) {
     if (i == slot) {
-      if (!append_effect_word(argv, &cursor, NULL, scalar->value,
-                              scalar->length))
+      if (!append_effect_word(argv, &cursor, NULL, value, value_length))
         return false;
       continue;
     }
@@ -12596,15 +12624,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool entry_scalar_byte_requirement(
           : match_effect_argv(clause->owner_policy, argv, cursor.used, error);
   if (*error != SG_OK)
     return false;
-  operand_selection_t selected = {.length = scalar->length};
+  operand_selection_t selected = {.length = value_length};
   size_t length;
   if (subject == FACT_NO)
     *result = FACT_NO;
   else if (shape == FACT_YES &&
-           modeled_operand_bytes(model, scalar->value, &selected, &length,
-                                 true)) {
+           modeled_operand_bytes(model, value, &selected, &length, true)) {
     bool meets = operand_byte_property_matches(
-        clause, scalar->value + model->operand_prefix.length, length);
+        clause, value + model->operand_prefix.length, length);
     *result = meets ? FACT_NO : subject == FACT_YES ? FACT_YES : FACT_UNKNOWN;
   } else
     *result = FACT_UNKNOWN;

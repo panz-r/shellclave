@@ -175,6 +175,23 @@ bool shell_word_visit_quoted_references(
     shell_word_named_reference_visitor_t visitor, void *context)
     SHELL_NONNULL(1, 3);
 
+typedef bool (*shell_word_scalar_lookup_fn)(const char *name, size_t length,
+                                            const char **value,
+                                            size_t *value_length,
+                                            void *context);
+
+/* Materialize one ordinary argv field whose dynamic fragments are all
+ * directly quoted named scalars. The existing origin-word walker supplies
+ * literal decoded bytes and rejects active glob, brace, tilde, unquoted
+ * expansion and command substitution. The callback provides actual value
+ * bytes, never source syntax; repeated fragments are concatenated in order.
+ * False leaves destination scratch unpublished and sets no length. */
+bool shell_word_write_bound_quoted_argument(const char *text, size_t length,
+                                            shell_word_scalar_lookup_fn lookup,
+                                            void *context, char *destination,
+                                            size_t capacity, size_t *written)
+    SHELL_NONNULL(1, 3, 5, 7);
+
 /* Does an isolated parser argument contain a directly quoted reference
  * to the supplied ordinary scalar name? Literal affixes and concatenated
  * quotes can surround it. Every dynamic fragment must be an ordinary
