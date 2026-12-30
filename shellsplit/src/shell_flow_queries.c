@@ -4880,7 +4880,6 @@ void shell_flow_literal_scalar_catalog_build(
     const char *name;
     size_t length;
     if (shell_flow_owner_contains(&targets, owner) &&
-        !shell_flow_owner_contains(&export_targets, owner) &&
         shell_dep_job_copy_document(&dep->nodes[owner].doc, &name, &length))
       catalog->copy_source[catalog->copy_source_count++] =
           (shell_dep_printf_scalar_ref_t){name, length};
@@ -5070,12 +5069,34 @@ static SHELL_NONNULL(1, 2, 4) void flow_scalar_export_literal(
     const char *name, size_t length, bool attributes, uint8_t *saved) {
   uint8_t doc = flow_scalar_export_document(dep, state->literal_catalog, owner,
                                             name, length);
-  if (doc == SHELL_FLOW_NO_OWNER)
-    return;
+  const char *source;
+  size_t width;
+  if (doc == SHELL_FLOW_NO_OWNER ||
+      shell_dep_job_copy_document(&dep->nodes[doc].doc, &source, &width))
+    return; /* Direct copies were projected on the incoming success edge. */
   *saved = attributes || state->protected_name ||
                    !state->literal_catalog->materialized_slot[doc]
                ? SHELL_FLOW_NO_OWNER
                : state->literal_values[doc];
+}
+
+/* Assignment words expand before the builtin applies any of its
+ * selected writes. Resolve each requested destination against the same
+ * incoming name lanes, not a partially updated list. */
+static SHELL_NONNULL(1, 2, 4, 8, 9) bool flow_scalar_export_copy(
+    const shell_dep_graph_t *dep, const flow_job_state_t *state, uint8_t owner,
+    const char *name, size_t length, uint16_t attributes, uint8_t saved,
+    const uint8_t *copy, uint8_t *value) {
+  uint8_t doc = flow_scalar_export_document(dep, state->literal_catalog, owner,
+                                            name, length);
+  const char *source;
+  size_t width;
+  if (doc == SHELL_FLOW_NO_OWNER ||
+      !shell_dep_job_copy_document(&dep->nodes[doc].doc, &source, &width))
+    return false;
+  *value =
+      flow_named_scalar_transfer(state, source, width, attributes, saved, copy);
+  return true;
 }
 
 static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
@@ -5114,6 +5135,21 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
   for (unsigned j = 0; j < state->copy_count; ++j)
     copy[j] = state->copy[j].input[at];
   uint8_t copied = SHELL_FLOW_NO_OWNER;
+  uint8_t exported_copies[FLOW_JOB_COPY_LANES + 1u];
+  uint16_t export_copy_mask = 0u;
+  if (state->saved && state->literal_catalog &&
+      point->kind == SHELL_FLOW_INVOKE &&
+      state->literal_catalog->export_head[point->owner]) {
+    if (flow_scalar_export_copy(dep, state, point->owner, state->name,
+                                state->length, attributes, saved, copy,
+                                &exported_copies[0]))
+      export_copy_mask |= 1u;
+    for (unsigned j = 0; j < state->copy_count; ++j)
+      if (flow_scalar_export_copy(dep, state, point->owner, state->copy[j].name,
+                                  state->copy[j].length, attributes, saved,
+                                  copy, &exported_copies[j + 1u]))
+        export_copy_mask |= (uint16_t)(2u << j);
+  }
   if (exact_writer && copy_writer)
     copied = flow_named_scalar_transfer(state, source_write->name,
                                         source_write->length, attributes, saved,
@@ -5224,7 +5260,8 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
           ? &state->literal_equalities[point->owner]
           : NULL;
   const shell_dep_scalar_comparison_t *peer =
-      state->literal_catalog && point->owner < dep->node_count
+      state->literal_catalog && !state->protected_name &&
+              point->owner < dep->node_count
           ? &state->literal_catalog->peer_equalities[point->owner]
           : NULL;
   shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
@@ -5243,6 +5280,10 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
     bool success_copy = exact_writer && copy_writer &&
                         graph->points[to].kind == SHELL_FLOW_RETURN_SUCCESS &&
                         graph->points[to].owner == point->owner;
+    bool success_export_copy =
+        export_copy_mask &&
+        graph->points[to].kind == SHELL_FLOW_RETURN_SUCCESS &&
+        graph->points[to].owner == point->owner;
     if (state->saved) {
       old = state->saved[to];
       uint8_t value = saved;
@@ -5250,6 +5291,8 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
           state->length == write->name_length &&
           !memcmp(state->name, write->name, state->length))
         value = copied;
+      if (success_export_copy && (export_copy_mask & 1u) && !(attributes & 1u))
+        value = exported_copies[0];
       if (equality_edge && !(attributes & 1u) &&
           state->length == equality->name_length &&
           !memcmp(state->name, equality->name, state->length))
@@ -5268,6 +5311,9 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
           state->copy[j].length == write->name_length &&
           !memcmp(state->copy[j].name, write->name, write->name_length))
         value = copied;
+      if (success_export_copy && (export_copy_mask & (2u << j)) &&
+          !(attributes & (2u << j)))
+        value = exported_copies[j + 1u];
       if (equality_edge && !(attributes & (2u << j)) &&
           state->copy[j].length == equality->name_length &&
           !memcmp(state->copy[j].name, equality->name, state->copy[j].length))
@@ -5412,6 +5458,14 @@ static SHELL_NONNULL(1, 2, 3) uint8_t *flow_prepare_job_copies(
                 &dep->nodes[point->job_capture_document].doc, &source, &width))
           continue;
       } else if (point->kind == SHELL_FLOW_RETURN_SUCCESS &&
+                 state->literal_catalog &&
+                 state->literal_catalog->export_head[point->owner]) {
+        uint8_t doc = flow_scalar_export_document(dep, state->literal_catalog,
+                                                  point->owner, name, length);
+        if (doc == SHELL_FLOW_NO_OWNER ||
+            !shell_dep_job_copy_document(&dep->nodes[doc].doc, &source, &width))
+          continue;
+      } else if (point->kind == SHELL_FLOW_RETURN_SUCCESS &&
                  state->literal_copies &&
                  state->literal_copies[point->owner].name) {
         const shell_dep_printf_assignment_request_t *target =
@@ -5420,7 +5474,8 @@ static SHELL_NONNULL(1, 2, 3) uint8_t *flow_prepare_job_copies(
           continue;
         source = state->literal_copies[point->owner].name;
         width = state->literal_copies[point->owner].length;
-      } else if (state->literal_catalog && point->owner < dep->node_count &&
+      } else if (state->literal_catalog && !state->protected_name &&
+                 point->owner < dep->node_count &&
                  (point->kind == SHELL_FLOW_PREDICATE ||
                   point->kind == SHELL_FLOW_RETURN_SUCCESS ||
                   point->kind == SHELL_FLOW_RETURN_FAILURE)) {
@@ -5602,6 +5657,7 @@ void shell_flow_scalar_copy_origin_with_catalog(
                             .literal_values = catalog->representatives,
                             .literal_writes = catalog->writes,
                             .literal_copies = catalog->copies,
+                            .literal_catalog = catalog,
                             .protected_name = protected_name,
                             .protected_length = protected_length};
   uint8_t *histories = flow_prepare_job_copies(dep, flow, &state);

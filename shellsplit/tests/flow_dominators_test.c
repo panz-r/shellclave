@@ -5960,6 +5960,52 @@ static void scalar_export_assignment_documents_share_literal_classes(void) {
   shell_flow_literal_scalar_catalog_destroy(&catalog);
 }
 
+static void scalar_export_copy_uses_incoming_values_and_original_names(void) {
+  static shell_dep_graph_t dep;
+  static const char source[] = "secret=red; b=blue; export secret=$b "
+                               "b=\"$secret\" copy=$secret && consume";
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        &limits, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  shell_flow_graph_t graph;
+  CHECK(shell_flow_graph_build(&dep, &graph));
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  shell_flow_command_index_t commands;
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  shell_flow_command_index_build(&graph, &reached, &commands);
+  uint8_t owner =
+      graph.points[commands.invocation[commands.invocation_count - 1u]].owner;
+  shell_flow_literal_scalar_catalog_t catalog = {0};
+  shell_flow_literal_scalar_catalog_build(&dep, &graph, &catalog);
+  uint8_t values[SHELL_DEP_MAX_NODES];
+  const char *names[] = {"secret", "b", "copy"};
+  const char *expected[] = {"blue", "red", "red"};
+  for (unsigned j = 0; j < 3; ++j) {
+    shell_flow_literal_scalar_origin_with_catalog(&dep, &graph, &commands,
+                                                  &schedule, &catalog, names[j],
+                                                  strlen(names[j]), values);
+    const char *bytes;
+    size_t length;
+    CHECK(shell_flow_literal_scalar_catalog_bytes(&catalog, values[owner],
+                                                  &bytes, &length));
+    CHECK(length == strlen(expected[j]) && !memcmp(bytes, expected[j], length));
+  }
+  shell_flow_owner_set_t origin;
+  shell_flow_scalar_copy_origin_with_catalog(&dep, &graph, &commands, &schedule,
+                                             &catalog, "copy", 4u, "secret", 6u,
+                                             NULL, &origin);
+  CHECK(shell_flow_owner_contains(&origin, owner));
+  shell_flow_scalar_copy_origin_with_catalog(&dep, &graph, &commands, &schedule,
+                                             &catalog, "secret", 6u, "b", 1u,
+                                             NULL, &origin);
+  CHECK(shell_flow_owner_contains(&origin, owner));
+  shell_flow_literal_scalar_catalog_destroy(&catalog);
+}
+
 static void scalar_copy_origin_is_not_byte_equality(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -23736,6 +23782,7 @@ int main(void) {
   incomplete_own_inline_read_excludes_only_raw_success();
   finite_process_read_frame_has_no_raw_success_port();
   scalar_copy_origin_is_not_byte_equality();
+  scalar_export_copy_uses_incoming_values_and_original_names();
   scalar_export_assignment_documents_share_literal_classes();
   literal_value_catalog_is_shared_across_named_queries();
   later_scalar_copy_retains_one_fallible_store();
