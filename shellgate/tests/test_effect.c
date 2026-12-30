@@ -15758,6 +15758,32 @@ static void test_label_bounds_actual_argv_bytes(void) {
         "value=éé; inspect; other=éa; [[ \"$value\" == \"$other\" ]] && label "
         "\"$value\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(
+      gate,
+      "printf -v value '%s' éé && test \"${#value}\" -le 1 && label \"$value\"",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "printf -v value '%s' éé && [[ \"$value\" == short ]] && label "
+        "\"$value\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "printf -v value '%s' éé && [[ \"$value\" != short ]] && label "
+        "\"$value\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(
+      gate,
+      "printf -v value '%s' éé; [[ \"$value\" == short ]] && label \"$value\"",
+      SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "value=éé; inspect; if [[ \"$value\" == short ]]; then label "
+        "\"$value\"; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "value=éé; inspect; if [[ \"$value\" != short ]]; then label "
+        "\"$value\"; fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "value=éé; : >out; test \"$value\" = short && label \"$value\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "label \"$value\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_effect_rule_t bounds[] = {rule, rule};
   bounds[1].id++;

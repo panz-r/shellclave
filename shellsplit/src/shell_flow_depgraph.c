@@ -74,40 +74,6 @@ static SHELL_NONNULL(1, 2, 3) bool control_literal_entry_scalar(
              doc, value, CONTROL_LITERAL_ENTRY_SCALAR_BYTES, used);
 }
 
-/* Use the same scalar-preservation facts as the reaching-owner queries.
- * Only certified passive builtins with literal argv may be crossed here. */
-static SHELL_NONNULL(1, 2, 3) uint8_t
-    control_scalar_first_observer(const shell_dep_graph_t *dep,
-                                  const control_shape_t *model,
-                                  const shell_dep_doc_t *doc, uint8_t next) {
-  while (next) {
-    const shell_dep_node_t *node = &dep->nodes[next - 1u];
-    const control_stage_t *stage = &model->stages[next - 1u];
-    /* The certified redirect-only recipe retains fallible FD setup
-     * but contains neither an assignment nor an executable argv. */
-    if (node->type == SHELL_NODE_CMD && stage->kind == CONTROL_REDIRECT_ONLY) {
-      next = model->next[next - 1u];
-      continue;
-    }
-    if (node->type == SHELL_NODE_CMD && stage->kind == CONTROL_RETURN) {
-      shell_dep_scalar_length_test_t length;
-      shell_dep_scalar_string_test_t string;
-      shell_dep_scalar_comparison_t pair;
-      if (shell_dep_scalar_length_test(&node->cmd, &length) ||
-          shell_dep_scalar_string_test(&node->cmd, &string) ||
-          shell_dep_scalar_string_comparison(&node->cmd, &pair))
-        break;
-    }
-    if (node->type != SHELL_NODE_CMD || stage->kind != CONTROL_RETURN ||
-        (stage->flags & CONTROL_SETUP) ||
-        !shell_dep_literal_builtin_preserves_scalar(&node->cmd, doc->name,
-                                                    doc->name_len))
-      break;
-    next = model->next[next - 1u];
-  }
-  return next;
-}
-
 typedef struct {
   const char *name;
   size_t length;
@@ -210,42 +176,6 @@ static SHELL_NONNULL(1, 2) bool control_scalar_guard_stage(
            pair.left && pair.right));
 }
 
-/* Find a candidate observer independent of its scalar name. This scan
- * certifies no state: the ordinary preservation walk must separately
- * reach exactly this observer for the selected prefix document. */
-static SHELL_NONNULL(1, 2) uint8_t
-    control_candidate_scalar_guard(const shell_dep_graph_t *dep,
-                                   const control_shape_t *model, uint8_t next) {
-  while (next) {
-    const control_stage_t *stage = &model->stages[next - 1u];
-    if (control_scalar_guard_stage(dep, model, next))
-      return next;
-    if (stage->kind == CONTROL_IF && !(stage->flags & CONTROL_SETUP)) {
-      next = model->body[next - 1u];
-      if (!next || control_scalar_guard_stage(dep, model, next))
-        return next;
-      /* The later exact walk independently handles the same if head. */
-      continue;
-    }
-    if (stage->kind != CONTROL_RETURN && stage->kind != CONTROL_REDIRECT_ONLY)
-      break;
-    next = model->next[next - 1u];
-  }
-  return 0u;
-}
-
-static SHELL_NONNULL(1, 2, 3) uint8_t
-    control_scalar_reaches_observer(const shell_dep_graph_t *dep,
-                                    const control_shape_t *model,
-                                    const shell_dep_doc_t *doc, uint8_t start) {
-  uint8_t next = control_scalar_first_observer(dep, model, doc, start);
-  if (next && model->stages[next - 1u].kind == CONTROL_IF &&
-      !(model->stages[next - 1u].flags & CONTROL_SETUP))
-    next =
-        control_scalar_first_observer(dep, model, doc, model->body[next - 1u]);
-  return next;
-}
-
 static SHELL_NONNULL(1, 2, 3, 5) uint8_t
     control_bound_scalar_return(const shell_dep_graph_t *dep,
                                 const shell_dep_cmd_t *cmd, const char *name,
@@ -278,104 +208,6 @@ static SHELL_NONNULL(1, 2, 3, 5) uint8_t
   if (cmd->kind == SHELL_COMMAND_CONDITIONAL)
     invert ^= cmd->conditional_negated;
   return equal != invert ? SHELL_STATUS_SUCCESS : SHELL_STATUS_FAILURE;
-}
-
-/* Follow the normalized list through transparent operations, not a second
- * scalar-state pass. Both admitted locale outcomes must agree before the
- * default length comparison can exclude a route. */
-static SHELL_NONNULL(1, 2, 3) void control_entry_scalar_guard(
-    const shell_dep_graph_t *dep, control_shape_t *model,
-    control_prefix_scalar_index_t *stores, uint8_t next) {
-  if (!model->head || !stores->used)
-    return;
-  if (!next || model->connector[next - 1u] == CONTROL_ON_FAILURE)
-    return;
-
-  uint8_t direct = next;
-  if (model->stages[direct - 1u].kind == CONTROL_IF &&
-      !(model->stages[direct - 1u].flags & CONTROL_SETUP))
-    direct = model->body[direct - 1u];
-  uint8_t observation = control_candidate_scalar_guard(dep, model, next);
-  if (!observation)
-    return;
-  control_scalar_name_t key;
-  if (!control_guard_scalar_name(&dep->nodes[observation - 1u].cmd, &key))
-    return;
-  uint32_t selected_store = control_prefix_scalar_lookup(stores, &key);
-  if (!selected_store)
-    return;
-  const shell_dep_doc_t *doc =
-      &dep->nodes[stores->document[selected_store - 1u] - 1u].doc;
-  const shell_dep_doc_t *literal =
-      &dep->nodes[stores->literal[selected_store - 1u] - 1u].doc;
-  char value[CONTROL_LITERAL_ENTRY_SCALAR_BYTES];
-  size_t length;
-  if (!control_literal_entry_scalar(literal, value, &length))
-    return;
-  uint8_t start = next;
-  next = control_scalar_reaches_observer(dep, model, doc, start);
-  /* Pure adjacent guards leave the whole prefix intact. A skipped
-   * command may preserve only the selected name; don't switch afterward. */
-  if (next != observation)
-    return;
-  bool can_switch = next == direct;
-  while (control_scalar_guard_stage(dep, model, next)) {
-    const shell_dep_node_t *node = &dep->nodes[next - 1u];
-    if (node->type != SHELL_NODE_CMD)
-      return;
-    const shell_dep_cmd_t *cmd = &node->cmd;
-    control_scalar_name_t read;
-    if (can_switch && control_guard_scalar_name(cmd, &read) &&
-        !shell_dep_doc_env_name_equals(doc, read.name, read.length)) {
-      selected_store = control_prefix_scalar_lookup(stores, &read);
-      if (!selected_store)
-        return;
-      doc = &dep->nodes[stores->document[selected_store - 1u] - 1u].doc;
-      literal = &dep->nodes[stores->literal[selected_store - 1u] - 1u].doc;
-      if (!control_literal_entry_scalar(literal, value, &length))
-        return;
-    }
-    uint8_t selected = control_bound_scalar_return(
-        dep, cmd, doc->name, doc->name_len, value, length);
-    if (!selected) {
-      shell_dep_scalar_comparison_t pair;
-      if (shell_dep_scalar_string_comparison(cmd, &pair) && pair.left &&
-          pair.right &&
-          shell_dep_doc_env_name_equals(doc, pair.left, pair.left_length)) {
-        control_scalar_name_t other = {pair.right, pair.right_length};
-        uint32_t slot = control_prefix_scalar_lookup(stores, &other);
-        char right[CONTROL_LITERAL_ENTRY_SCALAR_BYTES];
-        size_t right_length;
-        /* An intervening command could preserve the selected left value
-         * but change the right. Reuse the same name-sensitive walk from
-         * the prefix for the other value, rather than borrowing that proof. */
-        if (!slot ||
-            (!can_switch &&
-             control_scalar_reaches_observer(
-                 dep, model, &dep->nodes[stores->document[slot - 1u] - 1u].doc,
-                 start) != next) ||
-            !control_literal_entry_scalar(
-                &dep->nodes[stores->literal[slot - 1u] - 1u].doc, right,
-                &right_length))
-          return;
-        selected = control_scalar_pair_return(cmd, &pair, value, length, right,
-                                              right_length);
-      }
-    }
-    if (!selected)
-      return;
-    control_stage_t *guard = &model->stages[next - 1u];
-    guard->flags = (uint8_t)(guard->flags & ~(CONTROL_RETURNS_SUCCESS |
-                                              CONTROL_RETURNS_FAILURE)) |
-                   shell_flow_returning_flags(selected);
-
-    /* Every traversed predicate used only the unchanged entry value. Its
-     * selected or bypassed branch cannot modify that value; the ordinary CFG
-     * emitter still owns short-circuiting and negation. */
-    uint8_t following = model->next[next - 1u];
-    next = control_scalar_first_observer(dep, model, doc, following);
-    can_switch &= next == following;
-  }
 }
 
 static SHELL_NONNULL(1) bool control_foreground_stage(
@@ -1652,7 +1484,6 @@ bool shell_flow_program_from_depgraph(
     if (prefix_stores != entry_scalar_stores)
       return false;
   }
-  control_entry_scalar_guard(g, model, &stores, at);
   control_fresh_initial_capture_save(g, model);
   return true;
 }
@@ -1673,18 +1504,14 @@ static int control_guard_request_compare(const void *left, const void *right) {
  * effect policy. Compute all masks over the initial conservative graph,
  * then remove only independently excluded raw return edges. One grouped
  * demand query per name; no all-pairs value state. */
-static SHELL_NONNULL(1, 2, 3) void control_refine_scalar_returns(
-    const shell_dep_graph_t *dep, const control_shape_t *shape,
-    shell_flow_graph_t *out) {
+static SHELL_NONNULL(1, 2, 3) bool control_refine_scalar_returns(
+    const shell_dep_graph_t *dep, control_shape_t *shape,
+    const shell_flow_graph_t *out) {
   control_scalar_guard_request_t requests[2u * SHELL_DEP_MAX_NODES];
   shell_flow_owner_set_t pairs = {0};
   unsigned count = 0;
-  bool stores = false;
   for (uint32_t owner = 0; owner < dep->node_count; ++owner) {
     const control_stage_t *stage = &shape->stages[owner];
-    if (stage->kind == CONTROL_ENTRY_SCALAR_STORE ||
-        stage->kind == CONTROL_JOB_CAPTURE)
-      stores = true;
     if ((stage->kind != CONTROL_RETURN && stage->kind != CONTROL_PREDICATE) ||
         shell_flow_returning_mask(stage->flags) != SHELL_STATUS_EITHER ||
         !control_scalar_guard_stage(dep, shape, owner + 1u))
@@ -1704,8 +1531,8 @@ static SHELL_NONNULL(1, 2, 3) void control_refine_scalar_returns(
     if (control_guard_scalar_name(cmd, &key))
       requests[count++] = (control_scalar_guard_request_t){key, owner, 0u};
   }
-  if (!count || !stores)
-    return;
+  if (!count)
+    return false;
   qsort(requests, count, sizeof *requests, control_guard_request_compare);
   shell_flow_point_set_t reached;
   shell_flow_schedule_t schedule;
@@ -1715,6 +1542,11 @@ static SHELL_NONNULL(1, 2, 3) void control_refine_scalar_returns(
   shell_flow_command_index_build(out, &reached, &commands);
   shell_flow_literal_scalar_catalog_t catalog;
   shell_flow_literal_scalar_catalog_build(dep, out, &catalog);
+  bool has_source = false;
+  for (uint8_t owner = 0; owner < dep->node_count; ++owner)
+    has_source |= catalog.representatives[owner] != SHELL_FLOW_NO_OWNER;
+  if (!has_source)
+    return false;
   uint8_t masks[SHELL_DEP_MAX_NODES] = {0};
   uint8_t pair_values[2][SHELL_DEP_MAX_NODES];
   memset(pair_values, SHELL_FLOW_NO_OWNER, sizeof pair_values);
@@ -1757,39 +1589,35 @@ static SHELL_NONNULL(1, 2, 3) void control_refine_scalar_returns(
       masks[owner] = control_scalar_pair_return(cmd, &pair, left, left_length,
                                                 right, right_length);
   }
-  for (uint16_t at = 0; at < out->point_count; ++at) {
-    shell_flow_point_t *point = &out->points[at];
-    if (point->kind != SHELL_FLOW_INVOKE && point->kind != SHELL_FLOW_PREDICATE)
-      continue;
-    uint8_t selected = masks[point->owner];
+  bool changed = false;
+  for (uint8_t owner = 0; owner < dep->node_count; ++owner) {
+    uint8_t selected = masks[owner];
     if (selected != SHELL_STATUS_SUCCESS && selected != SHELL_STATUS_FAILURE)
       continue;
-    if (point->kind == SHELL_FLOW_PREDICATE) {
-      /* The local comparison has already incorporated the internal !
-       * syntax. The emitter's list/pipeline negation is a separate step. */
-      if (shape->stages[point->owner].flags & CONTROL_NEGATED)
-        selected = shell_status_invert(selected);
-      if (point->successor_count == 2u)
-        point->successor[0] =
-            point->successor[selected == SHELL_STATUS_FAILURE];
-      point->successor_count = 1u;
-      point->returning_status = selected;
+    control_stage_t *stage = &shape->stages[owner];
+    if (shell_flow_returning_mask(stage->flags) == selected)
       continue;
-    }
-    if (point->successor_count != 2u)
-      continue;
-    for (uint8_t e = 0; e < 2u; ++e) {
-      const shell_flow_point_t *target = &out->points[point->successor[e]];
-      if (target->owner == point->owner &&
-          target->kind == (selected == SHELL_STATUS_SUCCESS
-                               ? SHELL_FLOW_RETURN_SUCCESS
-                               : SHELL_FLOW_RETURN_FAILURE)) {
-        point->successor[0] = point->successor[e];
-        point->successor_count = 1u;
-        break;
-      }
-    }
+    stage->flags = (uint8_t)(stage->flags & ~(CONTROL_RETURNS_SUCCESS |
+                                              CONTROL_RETURNS_FAILURE)) |
+                   shell_flow_returning_flags(selected);
+    changed = true;
   }
+  return changed;
+}
+
+/* The provisional conservative graph supplies exact reaching witnesses.
+ * If any return changes, the original emitter owns phases, inversion,
+ * setup failure and tested-context semantics in the final graph. */
+static SHELL_NONNULL(1, 2, 3) bool control_emit_scalar_refined(
+    const shell_dep_graph_t *dep, control_shape_t *shape,
+    shell_flow_graph_t *out, bool fixed_errexit) {
+  bool emitted = fixed_errexit
+                     ? shell_flow_program_emit_fixed_errexit(shape, out)
+                     : shell_flow_program_emit(shape, out);
+  if (!emitted || !control_refine_scalar_returns(dep, shape, out))
+    return emitted;
+  return fixed_errexit ? shell_flow_program_emit_fixed_errexit(shape, out)
+                       : shell_flow_program_emit(shape, out);
 }
 
 static SHELL_NONNULL(1, 2) bool build_continuation_graph(
@@ -1801,12 +1629,8 @@ static SHELL_NONNULL(1, 2) bool build_continuation_graph(
                                         allow_launch_cohorts, enclosing_setup,
                                         NULL))
     return false;
-  bool emitted = graph->entry_fixed_errexit
-                     ? shell_flow_program_emit_fixed_errexit(&shape, out)
-                     : shell_flow_program_emit(&shape, out);
-  if (emitted)
-    control_refine_scalar_returns(graph, &shape, out);
-  return emitted;
+  return control_emit_scalar_refined(graph, &shape, out,
+                                     graph->entry_fixed_errexit);
 }
 
 bool shell_flow_graph_build(const shell_dep_graph_t *graph,
@@ -1820,7 +1644,7 @@ bool shell_flow_fixed_errexit_graph_build(const shell_dep_graph_t *graph,
   out->point_count = 0;
   return shell_flow_program_from_depgraph(graph, &shape, false, false, NULL,
                                           NULL) &&
-         shell_flow_program_emit_fixed_errexit(&shape, out);
+         control_emit_scalar_refined(graph, &shape, out, true);
 }
 
 bool shell_flow_capture_entry_graph_build(
@@ -1842,7 +1666,7 @@ bool shell_flow_capture_entry_graph_build(
      * declaration or other current-shell assignability changes. */
     shape.stages[head - 1u].flags &= (uint8_t)~CONTROL_RETURNS_FAILURE;
   }
-  return shell_flow_program_emit(&shape, out);
+  return control_emit_scalar_refined(graph, &shape, out, false);
 }
 
 bool shell_flow_capture_graph_build(
