@@ -15980,6 +15980,25 @@ static void test_wait_source_is_same_shell_launch(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "render project & a=$! && wait -n -p done -- \"$a\" \"$b\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "render project & if a=$!; then render other & b=$! && "
+        "wait -n -p done -- \"$a\" \"$b\"; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "render other & if a=$!; then render misc & b=$! && "
+        "wait -n -p done -- \"$a\" \"$b\"; fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  st_policy_t *both = command_policy("render project");
+  add_command_pattern(both, "render other");
+  rule.second.owner_policy = both;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "render project & if a=$!; then render other & b=$! && "
+        "wait -n -p done -- \"$a\" \"$b\"; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.owner_policy = producer;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(both);
   rule.join = SG_EFFECT_JOIN_OWNER;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

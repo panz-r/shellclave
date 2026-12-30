@@ -35139,6 +35139,27 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
             ? memoized_command_test(subjects, &graph->nodes[launch],
                                     step->rule.second.owner_policy, &error)
             : FACT_UNKNOWN;
+    if (launch == SHELL_FLOW_NO_OWNER && phases && subject == FACT_YES) {
+      uint8_t pair[2];
+      error = prepare_selected_wait_pair(graph, parent, memo, (uint8_t)owner,
+                                         visits, pair);
+      if (error != SG_OK)
+        return error;
+      if (pair[0] && pair[1]) {
+        fact_truth_t left =
+            memoized_command_test(subjects, &graph->nodes[pair[0] - 1u],
+                                  step->rule.second.owner_policy, &error);
+        if (error != SG_OK)
+          return error;
+        fact_truth_t right =
+            memoized_command_test(subjects, &graph->nodes[pair[1] - 1u],
+                                  step->rule.second.owner_policy, &error);
+        /* We do not know which eligible child Bash would select. An
+         * admitted one cannot lend its verdict to another candidate. */
+        met = left == right ? left : FACT_UNKNOWN;
+        launch = right == FACT_NO ? pair[1] - 1u : pair[0] - 1u;
+      }
+    }
     if (error != SG_OK)
       return error;
     fact_truth_t violation = requirement_violation(subject, met);

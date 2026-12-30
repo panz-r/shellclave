@@ -4292,12 +4292,12 @@ typedef enum {
    * assigns the interpretation of prior_status_byte (0..255). */
   SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS,
 
-  /* Require each selected wait request to have one exact selected async
-   * launch source in the same shell on all modeled incoming routes.
-   * Both clauses are COMMAND. The first trie selects the effective
-   * head alone, since the wait operand is dynamic. The second selects
-   * the complete launch argv. Neither matches runtime child status,
-   * establishes completion, or asserts uniqueness of a runtime PID. */
+  /* Require every possible child of each selected wait request to have
+   * an exact modeled parent-shell launch that matches the producer policy.
+   * Covers one source or a complete pair of named next-job candidates.
+   * Both clauses are COMMAND: the first selects the resolved wait head
+   * alone, the second tests each candidate's full launch argv. This does
+   * not establish child status, completion, or runtime PID uniqueness. */
   SG_EFFECT_REQUIRE_WAIT_LAUNCH_SOURCE,
 
   /* A selected Bash printf stdout producer feeding a selected consumer
