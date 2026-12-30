@@ -10303,6 +10303,11 @@ typedef struct {
   void *main_context;
   entry_scalar_argument_t slot[2];
   entry_scalar_copy_origin_t copy_origin[2];
+  /* Exact positional frames are requested only for a forwarded vector.
+   * The same CFG and work budget own all later argument projections. */
+  const shell_flow_graph_t *positional_flow;
+  shell_flow_positional_frame_t positional[SHELL_DEP_MAX_NODES];
+
   unsigned recent, origin_recent;
 } entry_scalar_arguments_t;
 
@@ -12707,6 +12712,74 @@ effect_bound_scalar_binding_lookup(const char *name, size_t length,
                               query->owner, query->error, value, width);
 }
 
+#define SG_EFFECT_MAX_VISITS (UINT32_C(1) << 22)
+
+/* Query the single reaching positional-frame fact shared by all positional
+ * parameter projections. No value or invocation is inferred from $0. */
+static SHELL_NONNULL(1, 2) const shell_dep_cmd_t *bound_positional_frame(
+    effect_bound_scalar_lookup_t *query, unsigned *first) {
+  entry_scalar_arguments_t *memo = query->subjects->entry_scalar;
+  if (!memo->flow && memo->prepare_main) {
+    *query->error = memo->prepare_main(memo->main_context);
+    if (*query->error != SG_OK)
+      return NULL;
+  }
+  if (!memo->flow || !memo->schedule || memo->capture_building)
+    return NULL;
+  const shell_dep_graph_t *dep = query->subjects->graph;
+  if (memo->positional_flow != memo->flow) {
+    uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
+    uint32_t charge = 5u * memo->flow->point_count + dep->node_count;
+    if (charge > remaining) {
+      *query->error = SG_ERR_TRUNC;
+      return NULL;
+    }
+    remaining -= charge;
+    if (!shell_flow_positional_frames_limited(dep, memo->flow, memo->schedule,
+                                              memo->positional, &remaining)) {
+      *query->error = SG_ERR_TRUNC;
+      return NULL;
+    }
+    *memo->visits = SG_EFFECT_MAX_VISITS - remaining;
+    memo->positional_flow = memo->flow;
+  }
+  shell_flow_positional_frame_t frame = memo->positional[query->owner];
+  if (frame.owner == SHELL_FLOW_NO_OWNER)
+    return NULL;
+  const shell_dep_cmd_t *setter = &dep->nodes[frame.owner].cmd;
+  *first = setter->effective_command_token + 2u + frame.skipped;
+  return setter;
+}
+
+static SHELL_NONNULL(1, 4, 6) bool bound_positional_index(
+    effect_bound_scalar_lookup_t *query, unsigned index, bool vector,
+    char *scratch, size_t capacity, size_t *width) {
+  unsigned first;
+  const shell_dep_cmd_t *setter = bound_positional_frame(query, &first);
+  if (!setter || index > setter->token_count - first ||
+      (vector && setter->token_count - first != 1u))
+    return false;
+  unsigned at = first + index - 1u;
+  entry_scalar_arguments_t *memo = query->subjects->entry_scalar;
+  if (setter->token_lens[at] > SG_EFFECT_MAX_VISITS - *memo->visits) {
+    *query->error = SG_ERR_TRUNC;
+    return false;
+  }
+  *memo->visits += setter->token_lens[at];
+  return shell_word_write_static_argument(
+      setter->tokens[at], setter->token_lens[at], scratch, capacity, width);
+}
+
+/* A singleton "$@" contributes one field, even when it is empty. */
+static SHELL_NONNULL(1, 3, 5, 6) bool bound_positional_field(
+    const shell_dep_cmd_t *cmd, unsigned token, char *scratch, size_t capacity,
+    effect_bound_scalar_lookup_t *query, size_t *width) {
+  if (shell_expand_positional_word(cmd->tokens[token], cmd->token_lens[token]) !=
+      SHELL_POSITIONAL_WORD_VECTOR)
+    return false;
+  return bound_positional_index(query, 1u, true, scratch, capacity, width);
+}
+
 /* A single unresolved lexical token can contribute one exact field only
  * through the shared quoted scalar composer. Never override an authorized
  * resolved vector, nor guess unquoted splitting or pathname expansion. */
@@ -12714,6 +12787,11 @@ static SHELL_NONNULL(1, 3, 5, 6, 7) bool bound_effect_field(
     const shell_dep_cmd_t *cmd, uint32_t token, char *scratch, size_t capacity,
     effect_bound_scalar_lookup_t *query, const char **value, size_t *width) {
   if (!token || !query->subjects->entry_scalar)
+    return false;
+  *value = scratch;
+  if (bound_positional_field(cmd, token, scratch, capacity, query, width))
+    return true;
+  if (*query->error != SG_OK)
     return false;
   const char *name;
   size_t name_length;
@@ -12771,8 +12849,6 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) bool append_bound_effect_argv(
     shell_flow_owner_insert(&subjects->bound_frames, query.owner);
   return cursor->fields != 0u;
 }
-
-#define SG_EFFECT_MAX_VISITS (UINT32_C(1) << 22)
 
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     option_window_tail(const sg_effect_operand_model_t *model,
@@ -44709,6 +44785,7 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
     /* The only alternate projection is the same memo's default graph.
      * A strengthened getter policy may never leak into a later scalar
      * request. Discard its named rows before the graph is replaced. */
+    scalar->positional_flow = NULL;
     scalar->flow = NULL;
     scalar->phases = NULL;
     scalar->schedule = NULL;

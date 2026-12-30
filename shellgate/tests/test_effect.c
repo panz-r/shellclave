@@ -14959,6 +14959,38 @@ static void test_literal_recipe_input_prefix(void) {
   st_policy_free(compiler);
 }
 
+static void test_reaching_positional_vector_command_policy(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *discard = command_policy("logtool discard *");
+  sg_effect_operand_model_t model = {
+      .shape_policy = discard,
+      .command = OPERAND_TEXT("logtool"),
+      .argument = 2,
+  };
+  sg_effect_rule_t rule = {
+      .id = 606490,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                .path = "/project/audit",
+                .path_length = sizeof("/project/audit") - 1,
+                .owner_policy = discard,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "set -- audit; logtool discard \"$@\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "set -- other; logtool discard \"${@}\"", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "logtool discard \"$@\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "set -- ignore audit; shift && logtool discard \"$@\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(discard);
+}
+
 static void test_entry_positional_forwarding(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -79729,6 +79761,7 @@ int main(void) {
   test_case_handler_policy_distinguishes_exclusive_and_forced_arms();
   test_sparse_dispatch_requires_each_authored_id_once();
   test_literal_recipe_input_prefix();
+  test_reaching_positional_vector_command_policy();
   test_entry_positional_forwarding();
   test_absent_status_is_not_generic_failure();
   test_wait_source_is_same_shell_launch();
