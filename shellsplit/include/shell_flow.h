@@ -443,6 +443,27 @@ uint8_t shell_flow_status_case_producer(const shell_dep_graph_t *depgraph,
                                         const shell_flow_reverse_t *reverse,
                                         uint16_t at) SHELL_NONNULL(1, 2, 3);
 
+/* Sparse status-case observations by byte. Heads and next links are biased
+ * by one; zero ends the list. Only a certified producer appears. Entries
+ * are in increasing control-point order within each byte's list. */
+typedef struct {
+  uint16_t point;
+  uint8_t producer, next;
+} shell_flow_status_guard_t;
+
+typedef struct {
+  uint8_t head[UINT8_MAX + 1u];
+  shell_flow_status_guard_t guard[SHELL_DEP_MAX_NODES];
+} shell_flow_status_guard_index_t;
+
+/* Build from the same graph and reverse index as the single-guard query.
+ * At most one guard per represented case in the current projection. */
+void shell_flow_status_guard_index_build(const shell_dep_graph_t *dep,
+                                         const shell_flow_graph_t *flow,
+                                         const shell_flow_reverse_t *reverse,
+                                         shell_flow_status_guard_index_t *out)
+    SHELL_NONNULL(1, 2, 3, 4);
+
 /* Start a pausable backward walk over this graph's exact incoming index.
  * Roots and ownership follow shell_flow_walk_reverse. After initialization
  * the cursor borrows graph and reverse, but does not retain the root span.

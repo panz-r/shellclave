@@ -8342,6 +8342,20 @@ static void direct_status_case_producer(void) {
             !memcmp(dep.nodes[owner].cmd.tokens[0], cases[t].producer, length));
       }
     }
+    shell_flow_status_guard_index_t index;
+    shell_flow_status_guard_index_build(&dep, &flow, &reverse, &index);
+    unsigned indexed = 0;
+    for (unsigned byte = 0; byte <= UINT8_MAX; ++byte) {
+      for (uint8_t link = index.head[byte]; link;) {
+        const shell_flow_status_guard_t *guard = &index.guard[link - 1u];
+        CHECK(flow.points[guard->point].case_status_value == byte);
+        CHECK(guard->producer == shell_flow_status_case_producer(
+                                     &dep, &flow, &reverse, guard->point));
+        ++indexed;
+        link = guard->next;
+      }
+    }
+    CHECK(indexed == (cases[t].producer != NULL));
     CHECK(guards == 1);
   }
 }

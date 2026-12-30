@@ -771,6 +771,26 @@ uint8_t shell_flow_status_case_producer(const shell_dep_graph_t *depgraph,
   return owner;
 }
 
+void shell_flow_status_guard_index_build(const shell_dep_graph_t *dep,
+                                         const shell_flow_graph_t *flow,
+                                         const shell_flow_reverse_t *reverse,
+                                         shell_flow_status_guard_index_t *out) {
+  memset(out->head, 0, sizeof out->head);
+  uint8_t used = 0;
+  for (uint16_t at = flow->point_count; at--;) {
+    const shell_flow_point_t *point = &flow->points[at];
+    if (point->kind != SHELL_FLOW_STATUS_CASE)
+      continue;
+    uint8_t producer = shell_flow_status_case_producer(dep, flow, reverse, at);
+    if (producer == SHELL_FLOW_NO_OWNER)
+      continue;
+    uint8_t byte = point->case_status_value;
+    out->guard[used] =
+        (shell_flow_status_guard_t){at, producer, out->head[byte]};
+    out->head[byte] = ++used;
+  }
+}
+
 void shell_flow_command_index_build(const shell_flow_graph_t *graph,
                                     const shell_flow_point_set_t *reached,
                                     shell_flow_command_index_t *out) {

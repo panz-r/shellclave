@@ -28486,6 +28486,8 @@ typedef struct {
   const st_policy_t *producer;
   shell_flow_point_set_t uncovered;
   uint8_t byte;
+  shell_flow_status_guard_index_t guards;
+  bool guards_ready;
 } prior_exact_status_memo_t;
 
 typedef struct {
@@ -29712,29 +29714,28 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t eval_prior_exact_status(
       return SG_ERR_TRUNC;
     *visits += charge;
     if (memo->producer != producer || memo->byte != byte) {
-      if (!*reverse_ready) {
-        if (flow->point_count > SG_EFFECT_MAX_VISITS - *visits)
-          return SG_ERR_TRUNC;
-        *visits += flow->point_count;
-        shell_flow_reverse_build(flow, reverse);
-        *reverse_ready = true;
+      if (!memo->guards_ready) {
+        if (!*reverse_ready) {
+          if (flow->point_count > SG_EFFECT_MAX_VISITS - *visits)
+            return SG_ERR_TRUNC;
+          *visits += flow->point_count;
+          shell_flow_reverse_build(flow, reverse);
+          *reverse_ready = true;
+        }
+        shell_flow_status_guard_index_build(graph, flow, reverse,
+                                            &memo->guards);
+        memo->guards_ready = true;
       }
       shell_flow_edge_cuts_t cuts = {0};
-      for (uint16_t at = 0; at < flow->point_count; ++at) {
-        const shell_flow_point_t *point = &flow->points[at];
-        if (point->kind != SHELL_FLOW_STATUS_CASE ||
-            point->case_status_value != byte)
-          continue;
-        uint8_t owner =
-            shell_flow_status_case_producer(graph, flow, reverse, at);
-        if (owner == SHELL_FLOW_NO_OWNER)
-          continue;
+      for (uint8_t link = memo->guards.head[byte]; link;) {
+        const shell_flow_status_guard_t *guard = &memo->guards.guard[link - 1u];
         fact_truth_t source = memoized_command_test(
-            subjects, &graph->nodes[owner], producer, &query.error);
+            subjects, &graph->nodes[guard->producer], producer, &query.error);
         if (query.error != SG_OK)
           return query.error;
         if (source == FACT_YES)
-          shell_flow_point_insert(&cuts.edge[1], at);
+          shell_flow_point_insert(&cuts.edge[1], guard->point);
+        link = guard->next;
       }
       shell_flow_point_set_t roots = {0};
       shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
