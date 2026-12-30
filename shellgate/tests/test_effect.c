@@ -17258,7 +17258,13 @@ test_printf_assignment_destination_is_a_request_not_a_binding(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "printf -v scratch \"$format\" \"$data\"", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
-  check(gate, "printf -v scratch '%b' \"$data\"", SG_EFFECT_UNKNOWN,
+  check(gate, "printf -v scratch '%b' \"$data\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "printf -v target '%b' \"$data\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "printf -v scratch '%c' \"$data\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "printf -v scratch '%s' \"${data:-local}\"", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "printf -v scratch '%n' other", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
   check(gate, "printf -v scratch '%s' \"$@\"", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
@@ -17289,6 +17295,12 @@ test_printf_assignment_destination_is_a_request_not_a_binding(void) {
   rule.first.printf_assignment_limit_bytes = true;
   rule.first.printf_assignment_max_bytes = 3u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "printf -v scratch '%b' \"$data\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "printf -v scratch '%c' \"$data\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "printf -v scratch '%s' \"${data:-local}\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
   check(gate, "data=ab; printf -v scratch '%s' \"x$data\"", SG_EFFECT_NO_MATCH,
         0, 0);
   check(gate, "data=abc; printf -v scratch '%s' \"x$data\"", SG_EFFECT_MATCH,

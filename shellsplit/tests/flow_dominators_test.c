@@ -7169,10 +7169,12 @@ printf_assignment_request_is_independent_of_quoted_string_data(void) {
   } cases[] = {
       {"printf -v scratch '%s' \"$value\"", true},
       {"printf -v scratch '%s:%s' \"$value\" literal", true},
-      {"printf -v scratch '%b' \"$value\"", false},
+      {"printf -v scratch '%b' \"$value\"", true},
+      {"printf -v scratch '%c' \"$value\"", true},
+      {"printf -v scratch '%n' other", false},
       {"printf -v scratch \"$format\" \"$value\"", false},
       {"printf -v scratch '%s' \"$@\"", false},
-      {"printf -v scratch '%s' \"${value:-fallback}\"", false},
+      {"printf -v scratch '%s' \"${value:-fallback}\"", true},
   };
   for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
     const char *source = cases[j].source;

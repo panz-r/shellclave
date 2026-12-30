@@ -36103,24 +36103,22 @@ static SHELL_NONNULL(1, 7, 8) bool dep_printf_assignment_evidence_at(
   bool exact = dep_printf_literal_shape_at(
       cmd, at, after_options, character_mode, scalars, &rendered, NULL, '\n');
   if (!exact) {
-    /* With bare %s, an unresolved whole quoted scalar contributes exactly
-     * one data field and cannot become a format or another destination. */
+    /* The target request is independent of the eventual byte extent.
+     * A static data-only string/character/escaped-field format plus
+     * complete passive fields has no other writable destination, even
+     * when the actual payload is unavailable. Unsupported formats and
+     * incomplete expansions stay outside this bounded request proof. */
     dep_token_t format = {cmd->tokens[at], cmd->token_lens[at]};
     dep_printf_cycle_width_t fields;
     if (shell_source_argument_has_dynamic_syntax(format.start, format.len) ||
         dep_printf_format_scan(&format, after_options, &fields, NULL, NULL,
                                NULL) != DEP_PRINTF_DATA_FORMAT ||
-        !fields.strings)
+        !fields.text)
       return false;
-    for (uint32_t j = at + 1u; j < cmd->token_count; ++j) {
-      const char *word = cmd->tokens[j];
-      size_t length = cmd->token_lens[j], decoded;
-      shell_word_reference_set_t references;
-      if (shell_word_collect_quoted_references(word, length, &references) !=
-              SHELL_WORD_REFERENCES_COMPLETE &&
-          !shell_word_visit_static_argument(word, length, NULL, NULL, &decoded))
+    for (uint32_t j = at + 1u; j < cmd->token_count; ++j)
+      if (!shell_word_passive_quoted_scalar_argument(cmd->tokens[j],
+                                                     cmd->token_lens[j]))
         return false;
-    }
   }
   *out = (shell_dep_printf_literal_assignment_t){
       .name = identifier.start,

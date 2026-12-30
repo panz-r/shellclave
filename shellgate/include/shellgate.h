@@ -1828,6 +1828,8 @@ typedef enum {
   /* Unary REQUIRE: the selected effective head must be a covered Bash
    * printf -v request naming the authored plain destination. This checks
    * the request, not the binding, write success, nameref or caller scope.
+   * A known destination can be judged independently of an opaque rendered
+   * payload; an authored byte limit still requires exact covered extent.
    * The command policy matches the head so opaque operands cannot bypass
    * the restriction. Full invocation authorization is separate. */
   SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT,
