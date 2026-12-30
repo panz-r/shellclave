@@ -29231,20 +29231,36 @@ bool shell_dep_scalar_numeric_test(const shell_dep_cmd_t *cmd,
          shell_test_scalar_numeric(words, count, bracket, out, NULL);
 }
 
+static SHELL_NONNULL(1) uint8_t
+    dep_numeric_comparison_return(const shell_dep_scalar_numeric_test_t *test,
+                                  intmax_t left, intmax_t right) {
+  shell_numeric_comparison_t comparison =
+      (shell_numeric_comparison_t)(SHELL_NUMERIC_EQUAL + test->predicate -
+                                   SHELL_CONDITIONAL_NUMERIC_EQUAL);
+  bool matches = shell_numeric_compare(comparison, left, right);
+  return matches != test->negated ? SHELL_DEP_RETURN_SUCCESS
+                                  : SHELL_DEP_RETURN_FAILURE;
+}
+
 uint8_t shell_dep_bound_scalar_numeric_return(
     const shell_dep_scalar_numeric_test_t *test, const char *value,
     size_t length) {
   shell_test_value_t word = {0};
-  if (!shell_test_set_value(&word, value, length) || !word.number)
+  if (test->peer || !shell_test_set_value(&word, value, length) || !word.number)
     return SHELL_DEP_RETURN_UNPROVED;
-  shell_numeric_comparison_t comparison =
-      (shell_numeric_comparison_t)(SHELL_NUMERIC_EQUAL + test->predicate -
-                                   SHELL_CONDITIONAL_NUMERIC_EQUAL);
-  bool matches = shell_numeric_compare(
-      comparison, test->scalar_on_left ? word.integer : test->bound,
+  return dep_numeric_comparison_return(
+      test, test->scalar_on_left ? word.integer : test->bound,
       test->scalar_on_left ? test->bound : word.integer);
-  return matches != test->negated ? SHELL_DEP_RETURN_SUCCESS
-                                  : SHELL_DEP_RETURN_FAILURE;
+}
+
+uint8_t shell_dep_bound_scalar_numeric_pair_return(
+    const shell_dep_scalar_numeric_test_t *test, const char *left,
+    size_t left_length, const char *right, size_t right_length) {
+  shell_test_value_t a = {0}, b = {0};
+  if (!test->peer || !shell_test_set_value(&a, left, left_length) ||
+      !a.number || !shell_test_set_value(&b, right, right_length) || !b.number)
+    return SHELL_DEP_RETURN_UNPROVED;
+  return dep_numeric_comparison_return(test, a.integer, b.integer);
 }
 
 bool shell_dep_flow_passive_scalar_predicate(const shell_dep_cmd_t *cmd) {

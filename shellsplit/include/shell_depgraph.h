@@ -4035,6 +4035,8 @@ bool shell_dep_scalar_string_comparison(const shell_dep_cmd_t *cmd,
 typedef struct {
   const char *name;
   size_t name_length;
+  const char *peer;
+  size_t peer_length;
   intmax_t bound;
   shell_conditional_predicate_t predicate;
   bool scalar_on_left, negated;
@@ -4050,6 +4052,13 @@ bool shell_dep_scalar_numeric_test(const shell_dep_cmd_t *cmd,
 uint8_t shell_dep_bound_scalar_numeric_return(
     const shell_dep_scalar_numeric_test_t *test, const char *value,
     size_t length) SHELL_NONNULL(1, 2);
+
+/* Both operands of a counted numeric comparison can be exact reaching
+ * scalars. The recipe's name is the left operand, peer is the right. */
+uint8_t shell_dep_bound_scalar_numeric_pair_return(
+    const shell_dep_scalar_numeric_test_t *test, const char *left,
+    size_t left_length, const char *right, size_t right_length)
+    SHELL_NONNULL(1, 2, 4);
 
 /* A source-certified scalar or status observer whose predicate itself
  * cannot write scalar state. Any physical setup is assessed separately. */

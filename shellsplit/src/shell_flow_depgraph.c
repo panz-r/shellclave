@@ -1011,8 +1011,11 @@ bool shell_flow_program_from_depgraph(
         continue;
       shell_dep_scalar_numeric_test_t numeric;
       if (shell_dep_scalar_numeric_test(&to->cmd, &numeric) &&
-          shell_dep_doc_env_name_equals(&from->doc, numeric.name,
-                                        numeric.name_length))
+          (shell_dep_doc_env_name_equals(&from->doc, numeric.name,
+                                         numeric.name_length) ||
+           (numeric.peer &&
+            shell_dep_doc_env_name_equals(&from->doc, numeric.peer,
+                                          numeric.peer_length))))
         continue;
       shell_dep_scalar_length_test_t length;
       if (shell_dep_scalar_length_test(&to->cmd, &length) &&
@@ -1529,6 +1532,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) unsigned control_refine_scalar_returns(
         !control_scalar_guard_stage(dep, shape, owner + 1u))
       continue;
     const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+    shell_dep_scalar_numeric_test_t numeric;
+    if (shell_dep_scalar_numeric_test(cmd, &numeric) && numeric.peer) {
+      requests[count++] = (control_scalar_guard_request_t){
+          {numeric.name, numeric.name_length}, owner, 0u};
+      requests[count++] = (control_scalar_guard_request_t){
+          {numeric.peer, numeric.peer_length}, owner, 1u};
+      shell_flow_owner_insert(&pairs, owner);
+      continue;
+    }
     shell_dep_scalar_comparison_t pair;
     if (shell_dep_scalar_string_comparison(cmd, &pair) && pair.left &&
         pair.right) {
@@ -1597,11 +1609,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) unsigned control_refine_scalar_returns(
     size_t left_length, right_length;
     shell_dep_scalar_comparison_t pair;
     const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
-    if (shell_dep_scalar_string_comparison(cmd, &pair) &&
-        shell_flow_literal_scalar_catalog_bytes(catalog, pair_values[0][owner],
-                                                &left, &left_length) &&
-        shell_flow_literal_scalar_catalog_bytes(catalog, pair_values[1][owner],
-                                                &right, &right_length))
+    if (!shell_flow_literal_scalar_catalog_bytes(catalog, pair_values[0][owner],
+                                                 &left, &left_length) ||
+        !shell_flow_literal_scalar_catalog_bytes(catalog, pair_values[1][owner],
+                                                 &right, &right_length))
+      continue;
+    shell_dep_scalar_numeric_test_t numeric;
+    if (shell_dep_scalar_numeric_test(cmd, &numeric) && numeric.peer)
+      masks[owner] = shell_dep_bound_scalar_numeric_pair_return(
+          &numeric, left, left_length, right, right_length);
+    else if (shell_dep_scalar_string_comparison(cmd, &pair))
       masks[owner] = control_scalar_pair_return(cmd, &pair, left, left_length,
                                                 right, right_length);
   }

@@ -3465,6 +3465,26 @@ bool shell_test_scalar_numeric(const shell_test_value_t *words, size_t count,
         !shell_wait_result_plain_name(name, width))
       continue;
     const shell_test_value_t *bound = &words[first + 2u * (side ^ 1u)];
+    const char *peer;
+    size_t peer_width;
+    if (side == 0u && bound->source &&
+        shell_word_quoted_named_parameter(bound->source, bound->length, &peer,
+                                          &peer_width) &&
+        shell_wait_result_plain_name(peer, peer_width)) {
+      *out = (shell_dep_scalar_numeric_test_t){
+          .name = name,
+          .name_length = width,
+          .peer = peer,
+          .peer_length = peer_width,
+          .predicate =
+              (shell_conditional_predicate_t)(SHELL_CONDITIONAL_NUMERIC_EQUAL +
+                                              comparison - SHELL_NUMERIC_EQUAL),
+          .scalar_on_left = true,
+          .negated = first != 0u};
+      if (operand)
+        *operand = at;
+      return true;
+    }
     shell_test_number_t number = {0};
     size_t decoded;
     if (!bound->source ||
@@ -3557,7 +3577,8 @@ unsigned shell_test_literal_return(const shell_test_program_t *program,
   if (program->word_count && !program->admission_error &&
       shell_test_scalar_numeric(program->words, program->word_count,
                                 program->bracket, &numeric, &operand) &&
-      !program->words[operand].known)
+      (!program->words[operand].known ||
+       (numeric.peer && !program->words[operand + 2u].known)))
     return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
   shell_dep_scalar_length_test_t length;
   if (program->word_count && !program->admission_error &&

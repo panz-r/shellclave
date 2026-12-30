@@ -15722,6 +15722,14 @@ static void test_label_bounds_actual_argv_bytes(void) {
       .outcome = SG_VERDICT_DENY,
   };
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "n=08; m=7; test \"$n\" -lt \"$m\" && label éé",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "n=08; m=7; test \"$n\" -gt \"$m\" && label éé", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "n=-2; m=-3; [ \"$n\" -gt \"$m\" ] && label éé", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "n=08; test \"$n\" -lt \"$m\" && label éé", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
   check(gate, "n=08; test \"$n\" -lt 7 && label éé", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "n=08; test \"$n\" -gt 7 && label éé", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
