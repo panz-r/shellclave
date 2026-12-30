@@ -250,6 +250,21 @@ shell_word_references_status_t shell_word_collect_bound_binding_references(
     char *scratch, size_t capacity, size_t *written,
     shell_word_reference_set_t *out) SHELL_NONNULL(1, 3, 7, 9, 10);
 
+/* The selected raw store/invocation has completed its passive expansion.
+ * A proved unset ordinary plain parameter then contributes empty bytes
+ * rather than an unset destination. Do not use this proof for an attempted
+ * expansion that may abort under nounset. */
+bool shell_word_write_completed_binding_value(
+    const char *text, size_t length, shell_word_scalar_binding_lookup_fn lookup,
+    void *context, shell_dep_entry_character_mode_t characters, bool assignment,
+    char *destination, size_t capacity, size_t *written)
+    SHELL_NONNULL(1, 3, 7, 9);
+shell_word_references_status_t shell_word_collect_completed_binding_references(
+    const char *text, size_t length, shell_word_scalar_binding_lookup_fn lookup,
+    void *context, shell_dep_entry_character_mode_t characters, bool assignment,
+    char *scratch, size_t capacity, size_t *written,
+    shell_word_reference_set_t *out) SHELL_NONNULL(1, 3, 7, 9, 10);
+
 /* Certify a single passive ordinary scalar field without knowing its
  * bytes. Only quote-protected reads, pure bounded transforms without
  * parameter/negative-length errors, and total constant arithmetic qualify.

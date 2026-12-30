@@ -6315,7 +6315,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
       size_t written;
       shell_word_reference_set_t contributors;
       shell_word_references_status_t rendered =
-          shell_word_collect_bound_binding_references(
+          shell_word_collect_completed_binding_references(
               doc->value, doc->value_len, flow_catalog_binding_at, &query,
               dep->entry_character_mode, true, bytes, sizeof bytes, &written,
               &contributors);
