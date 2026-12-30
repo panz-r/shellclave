@@ -7378,9 +7378,30 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
   for (uint16_t i = 0; i < commands->success_count; ++i) {
     uint8_t owner = graph->points[commands->success[i]].owner;
     uint8_t action = actions[owner];
-    if (!action || action == SHELL_FLOW_ENV_UNKNOWN ||
-        action == FLOW_ENV_EXPORT_NAME)
+    if (!action || action == SHELL_FLOW_ENV_UNKNOWN)
       continue;
+    if (action == FLOW_ENV_EXPORT_NAME) {
+      /* A successful bare export exposes the already set ordinary value.
+       * Lookup at the same invocation, not the later exported observation.
+       * If unset or unproved, preserve the existing conservative recipe. */
+      if (exact && lookup) {
+        if (!prefixes_ready) {
+          prefixed = flow_scalar_prefixed_owners(dep);
+          prefixes_ready = true;
+        }
+        const char *actual;
+        size_t actual_length;
+        if (!shell_flow_owner_contains(&prefixed, owner) &&
+            lookup(name, length, owner, &actual, &actual_length, context) &&
+            actual && actual_length <= SHELL_FLOW_ENV_LITERAL_BYTES &&
+            !memchr(actual, 0, actual_length)) {
+          actions[owner] =
+              flow_env_intern_value(actual, actual_length, exact, table);
+          generates = true;
+        }
+      }
+      continue;
+    }
     generates = true;
     if (!exact)
       break;

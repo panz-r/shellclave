@@ -4955,6 +4955,16 @@ static void test_effective_launch_environment(void) {
   check_with_limits(gate, "export VERIFY=off && publish_fixture", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 60100);
+  check_with_limits(gate, "VERIFY=on; export VERIFY && publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "VERIFY=off; export VERIFY && publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(
+      gate, "seed=on; VERIFY=\"$seed\"; export VERIFY && publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "VERIFY=on; export VERIFY=off VERIFY && publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   check_with_limits(gate, "seed=on; export VERIFY=\"$seed\" && publish_fixture",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "seed=off; export VERIFY=$seed && publish_fixture",
@@ -5340,6 +5350,8 @@ static void test_effective_launch_environment(void) {
   empty.first.environment_assignment = "VERIFY=";
   empty.first.environment_assignment_length = sizeof("VERIFY=") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &empty, 1) == SG_OK);
+  check_with_limits(gate, "VERIFY=''; export VERIFY && publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "export VERIFY='' && publish_fixture", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "unset -v VERIFY && publish_fixture", &limits,
