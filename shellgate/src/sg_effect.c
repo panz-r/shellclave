@@ -17794,6 +17794,18 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
       else {
         const st_argv_shape_field_t *actual = &origin.shape->fields[position];
         if (actual->opaque) {
+          if (pending_profile && optional_profile_next &&
+              actual->prefix_length && actual->prefix[0] == '-' &&
+              (actual->prefix_length > 1u ||
+               (actual->length != SIZE_MAX && actual->length > 1u))) {
+            setting_evidence_t omitted = select_named_profile(
+                &selection, installed, pending_profile,
+                (sg_effect_operand_bytes_t){0}, pending_literal, origin);
+            if (omitted != SETTING_MATCH)
+              return omitted;
+            pending_profile = 0u;
+            optional_profile_next = false;
+          }
           /* The preceding exact option already owns this entire field.
            * Its bytes cannot become another option, reset or terminator. */
           if (skip_value) {
@@ -17890,7 +17902,12 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
                   actual, groups, stop,
                   clause->operand_model->window_stop_at_double_dash))
             continue;
-          if (pending_profile && !optional_profile_next &&
+          bool non_option = actual->length <= 1u ||
+                            (actual->prefix_length && actual->prefix[0] != '-');
+          bool optional_value =
+              optional_profile_next && non_option &&
+              (!stop.length || shape_field_equality(actual, stop) == FACT_NO);
+          if (pending_profile && (!optional_profile_next || optional_value) &&
               opaque_profile_has_no_named_row(installed, pending_profile,
                                               actual) &&
               (actual->prefix_length || actual->suffix_length ||

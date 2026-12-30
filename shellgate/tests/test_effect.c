@@ -61901,6 +61901,18 @@ static void test_declared_named_setting_profiles(void) {
   check(gate, "transport --config --profile=strict", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "transport --config -- --profile=strict", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "read -r v && transport --config \"x$v\" --profile=strict",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "read -r v && transport --config \"$v\" --profile=strict",
+                    &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "read -r v && transport --config \"--profile=x$v\"",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "read -r v && transport --config \"--profile=x$v\" --profile=strict",
+      &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
   model.setting_opaque_value_grammars = (sg_effect_operand_bytes_t)OPERAND_TEXT(
       "8:--config,15:optional-either,2:-C,15:optional-either,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
