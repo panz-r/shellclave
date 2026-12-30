@@ -3700,27 +3700,26 @@ bool shell_flow_positional_field_with_frames_limited(
           unsigned vectors = 0u, slices = 0u;
           if (!shell_dep_literal_positional_set(cmd, &first)) {
             unsigned fixed;
-            if (!shell_dep_positional_set_shape(cmd, &fixed, &vectors,
-                                                &slices) ||
-                slices)
+            if (!shell_dep_positional_set_shape(cmd, &fixed, &vectors, &slices))
               return true;
             /* Exact selected literal fields do not depend on other
              * independently single-field opaque replacement arguments. */
             first = cmd->effective_command_token + 2u;
           }
-          if (vectors && !frames) {
+          if ((vectors || slices) && !frames) {
             if (!shell_flow_positional_frames_limited(dep, flow, schedule,
                                                       owned_frames, remaining))
               return false;
             frames = owned_frames;
           }
-          unsigned prior_count = vectors ? frames[point->owner].count : 0u;
+          unsigned prior_count =
+              (vectors || slices) ? frames[point->owner].count : 0u;
           uint64_t forwarded = 0u;
           while (needed) {
             unsigned selected = shell_ctz64(needed);
             needed &= needed - 1u;
             unsigned token = first;
-            if (vectors) {
+            if (vectors || slices) {
               for (; token < cmd->token_count; ++token) {
                 if (!*remaining)
                   return false;
@@ -3728,12 +3727,22 @@ bool shell_flow_positional_field_with_frames_limited(
                 bool list = shell_expand_positional_word(
                                 cmd->tokens[token], cmd->token_lens[token]) ==
                             SHELL_POSITIONAL_WORD_VECTOR;
+                shell_word_positional_slice_t request;
+                bool sliced =
+                    shell_word_quoted_positional_slice(
+                        cmd->tokens[token], cmd->token_lens[token], &request) &&
+                    !request.joined;
+                shell_flow_positional_frame_t span = {SHELL_FLOW_NO_OWNER, 0u,
+                                                      (uint8_t)prior_count};
+                if (sliced &&
+                    !shell_reached_positional_slice_frame(&span, request))
+                  return true;
                 if (list && prior_count == UINT8_MAX)
                   return true;
-                unsigned contribution = list ? prior_count : 1u;
+                unsigned contribution = (list || sliced) ? span.count : 1u;
                 if (selected < contribution) {
-                  if (list) {
-                    forwarded |= UINT64_C(1) << selected;
+                  if (list || sliced) {
+                    forwarded |= UINT64_C(1) << (span.skipped + selected);
                     token = cmd->token_count + 1u;
                   }
                   break;
