@@ -17708,6 +17708,18 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
             skip_value = false;
             continue;
           }
+          if (expect_value) {
+            /* Selection is certain; value bytes are not. A potentially
+             * malformed empty value cannot be repaired by a later option. */
+            if (!empty_is_value &&
+                (!actual->length ||
+                 (actual->length == SIZE_MAX && !actual->prefix_length &&
+                  !actual->suffix_length)))
+              return SETTING_UNPROVED;
+            select_explicit_setting(&selection, NULL, 0, SETTING_UNPROVED);
+            expect_value = false;
+            continue;
+          }
           /* An independently known non-option can end an operand-stopped
            * scan, but cannot end a pending value's consumption. */
           opaque_stop = stop_at_operand && !expect_value && !pending_profile &&

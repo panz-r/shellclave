@@ -59325,6 +59325,29 @@ static void test_declared_last_verification_pair(void) {
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4917);
   check_with_limits(gate, "VERIFY_SESSION=on pair_fixture peer --mode off",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4917);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "read -r v && pair_fixture peer --mode \"x$v\" --mode on",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "read -r v && pair_fixture peer --mode \"x$v\" --mode off",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "read -r v && pair_fixture peer --mode \"$v\" --mode on",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  model.setting_empty_is_value = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "read -r v && pair_fixture peer --mode \"$v\" --mode on",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  model.setting_first_explicit_wins = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "read -r v && pair_fixture peer --mode \"$v\" --mode on",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "read -r v && pair_fixture peer --mode on --mode \"$v\"",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(owner);
