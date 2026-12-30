@@ -20222,6 +20222,38 @@ TEST(getopts_proves_only_a_bounded_parent_request_shape) {
   pass_count++;
 }
 
+TEST(fresh_getopts_retains_actual_bounded_optarg_bytes) {
+  static const struct {
+    const char *script, *value;
+    bool present;
+  } cases[] = {
+      {"getopts a: choice -aon", "on", true},
+      {"getopts a: choice -a 'off'", "off", true},
+      {"getopts a: choice -a ''", "", true},
+      {"getopts :a: choice -a", "a", true},
+      {"getopts :a choice -z", "z", true},
+      {"getopts a choice -z", NULL, false},
+      {"getopts a: choice -a \"$unknown\"", NULL, true},
+      {"getopts a: choice -a 123456789012345678901234567890123", NULL, true},
+  };
+  shell_dep_graph_t graph;
+  for (unsigned j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    ASSERT(parse(cases[j].script, &graph) == SHELL_DEP_OK);
+    int owner = find_nth_cmd(&graph, 0);
+    shell_dep_getopts_fresh_result_t result;
+    ASSERT(owner >= 0);
+    ASSERT(shell_dep_getopts_fresh_literal_result(&graph.nodes[owner].cmd,
+                                                  &result));
+    ASSERT(result.optarg_present == cases[j].present);
+    ASSERT(result.optarg_bytes_known == (cases[j].value != NULL));
+    if (cases[j].value)
+      ASSERT(
+          result.optarg_length == strlen(cases[j].value) &&
+          !memcmp(result.optarg_bytes, cases[j].value, result.optarg_length));
+  }
+  pass_count++;
+}
+
 TEST(read_local_inline_line_does_not_infer_an_inherited_cursor) {
   static const struct {
     const char *source;
@@ -43625,6 +43657,7 @@ int main(int argc, char **argv) {
   RUN(saved_match_slot_retains_its_ordinary_assignment_source);
   RUN(ordinary_test_character_count_preserves_decimal_comparison);
   RUN(getopts_proves_only_a_bounded_parent_request_shape);
+  RUN(fresh_getopts_retains_actual_bounded_optarg_bytes);
   RUN(read_local_inline_line_does_not_infer_an_inherited_cursor);
   RUN(read_local_process_source_is_one_whole_child_on_the_read_descriptor);
   RUN(read_local_process_line_keeps_a_partial_record_distinct_from_empty_eof);

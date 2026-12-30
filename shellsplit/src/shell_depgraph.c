@@ -17026,6 +17026,10 @@ static SHELL_NONNULL(1, 2) bool dep_getopts_fresh_result(
     out->optarg_present = optstring.length && optstring.head[0] == ':';
     out->optarg_length = out->optarg_present ? 1u : 0u;
     out->optarg_length_known = out->optarg_present;
+    if (out->optarg_present) {
+      out->optarg_bytes_known = true;
+      out->optarg_bytes[0] = first.head[1];
+    }
     return true;
   }
   if (selected + 1u < optstring.head + optstring.length && selected[1] == ':') {
@@ -17033,6 +17037,10 @@ static SHELL_NONNULL(1, 2) bool dep_getopts_fresh_result(
       out->optarg_present = true;
       out->optarg_length = first.length - 2u;
       out->optarg_length_known = true;
+      if (first.length <= sizeof first.head) {
+        memcpy(out->optarg_bytes, first.head + 2u, out->optarg_length);
+        out->optarg_bytes_known = true;
+      }
     } else {
       dep_static_word_t argument;
       if (following >= cmd->token_count) {
@@ -17042,6 +17050,10 @@ static SHELL_NONNULL(1, 2) bool dep_getopts_fresh_result(
         out->optarg_present = silent;
         out->optarg_length = silent ? 1u : 0u;
         out->optarg_length_known = silent;
+        if (silent) {
+          out->optarg_bytes_known = true;
+          out->optarg_bytes[0] = first.head[1];
+        }
         return true;
       }
       if (dep_getopts_completed_word(cmd, following, &argument, binding,
@@ -17049,6 +17061,10 @@ static SHELL_NONNULL(1, 2) bool dep_getopts_fresh_result(
         out->optarg_present = true;
         out->optarg_length_known = true;
         out->optarg_length = argument.length;
+        if (argument.length <= sizeof argument.head) {
+          memcpy(out->optarg_bytes, argument.head, argument.length);
+          out->optarg_bytes_known = true;
+        }
       } else {
         /* An independently certified whole quoted scalar contributes one
          * actual argument even when its bytes are opaque or empty. The
