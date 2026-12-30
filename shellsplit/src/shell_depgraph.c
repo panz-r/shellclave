@@ -29981,6 +29981,22 @@ uint8_t shell_dep_scalar_length_empty_return(
              : 0u;
 }
 
+/* Ordering predicates are monotone in the count. Equality can single
+ * out one interior value, so equal endpoint verdicts are not sufficient
+ * for that case. No precise multibyte decoding is assumed in this lane. */
+static SHELL_NONNULL(1) uint8_t
+    dep_scalar_length_interval(const shell_dep_scalar_length_test_t *test,
+                               uint64_t lower, uint64_t upper) {
+  if (test->predicate == SHELL_CONDITIONAL_NUMERIC_EQUAL ||
+      test->predicate == SHELL_CONDITIONAL_NUMERIC_NOT_EQUAL) {
+    if (lower == upper || test->limit < lower || test->limit > upper)
+      return dep_scalar_length_outcome(test, lower);
+    return SHELL_STATUS_EITHER;
+  }
+  return dep_scalar_length_outcome(test, lower) |
+         dep_scalar_length_outcome(test, upper);
+}
+
 bool shell_dep_scalar_length_outcomes(
     const shell_dep_scalar_length_test_t *test, const char *value,
     size_t length, shell_dep_scalar_length_outcomes_t *out) {
@@ -29991,8 +30007,8 @@ bool shell_dep_scalar_length_outcomes(
     return false;
   *out = (shell_dep_scalar_length_outcomes_t){
       .c_posix = dep_scalar_length_outcome(test, length),
-      .utf8 = bounds.utf8_valid ? dep_scalar_length_outcome(test, bounds.lower)
-                                : SHELL_STATUS_EITHER};
+      .utf8 = dep_scalar_length_interval(
+          test, bounds.lower, bounds.utf8_valid ? bounds.lower : length)};
   return true;
 }
 

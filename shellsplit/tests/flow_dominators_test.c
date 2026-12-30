@@ -4865,7 +4865,7 @@ static void scalar_length_retains_distinct_byte_and_character_outcomes(void) {
       {"", SHELL_CONDITIONAL_NUMERIC_GREATER, 0, false, false,
        SHELL_STATUS_FAILURE, SHELL_STATUS_FAILURE},
       {"\xff", SHELL_CONDITIONAL_NUMERIC_EQUAL, 1, true, false,
-       SHELL_STATUS_SUCCESS, SHELL_STATUS_EITHER},
+       SHELL_STATUS_SUCCESS, SHELL_STATUS_SUCCESS},
       {"é", SHELL_CONDITIONAL_NUMERIC_NOT_EQUAL, 2, false, true,
        SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE},
   };
@@ -5076,6 +5076,37 @@ static void saved_capture_cover_keeps_two_exclusive_successes(void) {
     }
     CHECK(matched == 1u);
   }
+}
+
+static void malformed_character_guards_use_only_sound_length_intervals(void) {
+  static const char bytes[] = "a\x80\xff"
+                              "b";
+  for (unsigned side = 0; side < 2u; ++side)
+    for (unsigned negation = 0; negation < 2u; ++negation)
+      for (unsigned p = SHELL_CONDITIONAL_NUMERIC_EQUAL;
+           p <= SHELL_CONDITIONAL_NUMERIC_GREATER_EQUAL; ++p)
+        for (uint64_t limit = 0; limit <= 5u; ++limit) {
+          shell_dep_scalar_length_test_t test = {
+              .limit = limit,
+              .predicate = (shell_conditional_predicate_t)p,
+              .length_on_left = side != 0u,
+              .negated = negation != 0u};
+          shell_dep_scalar_length_outcomes_t bounds, lower, upper;
+          CHECK(shell_dep_scalar_length_outcomes(&test, bytes, 4u, &bounds));
+          CHECK(shell_dep_scalar_length_outcomes(&test, "abc", 3u, &lower));
+          CHECK(shell_dep_scalar_length_outcomes(&test, "abcd", 4u, &upper));
+          CHECK(bounds.c_posix == upper.c_posix);
+          CHECK(bounds.utf8 == (lower.utf8 | upper.utf8));
+        }
+  /* Identical equality results at both ends must not exclude the interior. */
+  shell_dep_scalar_length_test_t interior = {
+      .limit = 2u,
+      .predicate = SHELL_CONDITIONAL_NUMERIC_EQUAL,
+      .length_on_left = true};
+  shell_dep_scalar_length_outcomes_t bounds;
+  CHECK(
+      shell_dep_scalar_length_outcomes(&interior, "\x80\xff\xfe", 3u, &bounds));
+  CHECK(bounds.utf8 == SHELL_STATUS_EITHER);
 }
 
 static void scalar_length_predicate_keeps_both_routes_and_live_registers(void) {
@@ -22274,6 +22305,7 @@ int main(void) {
   saved_capture_liveness_requires_a_successful_unchanged_store();
   single_capture_is_an_opt_in_parent_recipe();
   capture_attempt_precedes_both_raw_status_routes();
+  malformed_character_guards_use_only_sound_length_intervals();
   scalar_length_predicate_keeps_both_routes_and_live_registers();
   entry_literal_scalar_store_is_one_source_owned_step();
   immediate_scalar_guard_keeps_exact_bytes_and_agreeing_counts();
