@@ -33622,7 +33622,49 @@ typedef struct {
   bool saved_ready;
   sg_effect_operand_bytes_t saved_name;
   shell_flow_last_job_wait_index_t saved;
+  shell_flow_owner_set_t checked_pair;
+  uint8_t pair[2][SHELL_DEP_MAX_NODES];
 } wait_launch_memo_t;
+
+/* Keep the same bounded parent candidate proof for every consumer.
+ * Source IDs are biased by one; zero includes every incomplete pair. */
+static SHELL_NONNULL(1, 2, 3, 5, 6) sg_error_t
+    prepare_selected_wait_pair(const shell_dep_graph_t *graph,
+                               background_parent_cache_t *parent,
+                               wait_launch_memo_t *memo, uint8_t owner,
+                               uint32_t *visits, uint8_t pair[2]) {
+  if (!shell_flow_owner_contains(&memo->checked_pair, owner)) {
+    shell_flow_owner_insert(&memo->checked_pair, owner);
+    shell_dep_wait_result_request_t request;
+    if (shell_dep_wait_parent_result_request(&graph->nodes[owner].cmd,
+                                             &request) &&
+        request.named_count == 2u) {
+      uint32_t charge = 43u * parent->graph.point_count;
+      if (charge > SG_EFFECT_MAX_VISITS - *visits)
+        return SG_ERR_TRUNC;
+      *visits += charge;
+      ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
+      for (uint16_t j = 0; j < parent->commands.invocation_count; ++j) {
+        uint16_t at = parent->commands.invocation[j];
+        if (parent->graph.points[at].owner != owner)
+          continue;
+        shell_flow_wait_result_candidates_t result;
+        if (shell_flow_wait_result_candidate_owners(
+                graph, &parent->graph, &parent->commands,
+                &parent->schedule.value, at, &result) &&
+            result.owners[0] != SHELL_FLOW_NO_OWNER &&
+            result.owners[1] != SHELL_FLOW_NO_OWNER) {
+          memo->pair[0][owner] = result.owners[0] + 1u;
+          memo->pair[1][owner] = result.owners[1] + 1u;
+        }
+        break;
+      }
+    }
+  }
+  pair[0] = memo->pair[0][owner];
+  pair[1] = memo->pair[1][owner];
+  return SG_OK;
+}
 
 /* Resolve a selective wait to its source launch without asserting that the
  * named instance has exited or that wait will retire it. */
@@ -33641,8 +33683,14 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) sg_error_t
   }
   const char *name;
   size_t length;
-  if (!shell_dep_wait_named_job_request(cmd, &name, &length))
-    return SG_OK;
+  if (!shell_dep_wait_named_job_request(cmd, &name, &length)) {
+    uint8_t pair[2];
+    sg_error_t error =
+        prepare_selected_wait_pair(graph, parent, memo, owner, visits, pair);
+    if (error == SG_OK && pair[0] && pair[0] == pair[1])
+      *launch = pair[0] - 1u;
+    return error;
+  }
   sg_effect_operand_bytes_t requested = {name, length};
   if (!memo->saved_ready || !equal_operand_bytes(memo->saved_name, requested)) {
     unsigned charge = 18u * parent->graph.point_count;

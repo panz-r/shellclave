@@ -15972,6 +15972,14 @@ static void test_wait_source_is_same_shell_launch(void) {
         "render project & pid=$!; declare -u copy; "
         "copy=\"$pid\" && wait -- \"$copy\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "render project & a=$! && b=\"$a\" && wait -n -p done -- \"$a\" \"$b\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "render other & a=$! && b=\"$a\" && wait -n -p done -- \"$a\" \"$b\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "render project & a=$! && wait -n -p done -- \"$a\" \"$b\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.join = SG_EFFECT_JOIN_OWNER;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
