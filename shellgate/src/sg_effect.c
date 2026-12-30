@@ -12996,10 +12996,10 @@ static SHELL_NONNULL(1, 3, 5) bool bound_positional_join_frame(
   }
   uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
   bool limited = false;
-  bool exact = shell_reached_positional_join_selected(
+  bool exact = shell_reached_positional_join_selected_bound(
       query->subjects->graph, memo->flow, memo->schedule, memo->positional,
       query->owner, frame, separator, separator_width, scratch, capacity, width,
-      &remaining, &limited);
+      &remaining, &limited, effect_replacement_named_lookup, query);
   *memo->visits = SG_EFFECT_MAX_VISITS - remaining;
   if (limited)
     *query->error = SG_ERR_TRUNC;

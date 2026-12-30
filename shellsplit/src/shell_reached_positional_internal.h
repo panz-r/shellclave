@@ -126,6 +126,15 @@ bool shell_reached_positional_join_selected(
     size_t separator_width, char *out, size_t capacity, size_t *written,
     uint32_t *remaining, bool *limited)
     SHELL_NONNULL(1, 2, 3, 4, 9, 11, 12, 13);
+bool shell_reached_positional_join_selected_bound(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner,
+    shell_flow_positional_frame_t frame, const char *separator,
+    size_t separator_width, char *out, size_t capacity, size_t *written,
+    uint32_t *remaining, bool *limited,
+    shell_reached_positional_named_lookup_fn lookup, void *context)
+    SHELL_NONNULL(1, 2, 3, 4, 9, 11, 12, 13);
 /* Shared demand-owned named value lookup for command and effect policy.
  * The view and supplied CFG describe the same ordinary parent region.
  * A two-row cache avoids retaining a dense name-by-occurrence table. */

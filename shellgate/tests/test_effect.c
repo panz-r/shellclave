@@ -15167,6 +15167,14 @@ static void test_reaching_positional_vector_command_policy(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "item=audit && set -- discard \"$item\" && logtool \"$@\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "IFS='' && item=au && set -- \"$item\" dit && logtool discard \"$*\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "IFS='' && item=oth && set -- \"$item\" er && item=au && logtool "
+        "discard \"$*\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
   check(
       gate,
       "item=other && set -- discard \"$item\" && item=audit && logtool \"$@\"",

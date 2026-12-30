@@ -3244,13 +3244,14 @@ bool shell_reached_positional_join(const shell_dep_graph_t *dep,
   return true;
 }
 
-bool shell_reached_positional_join_selected(
+bool shell_reached_positional_join_selected_bound(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_schedule_t *schedule,
     const shell_flow_positional_frame_t *frames, uint8_t owner,
     shell_flow_positional_frame_t frame, const char *separator,
     size_t separator_width, char *out, size_t capacity, size_t *written,
-    uint32_t *remaining, bool *limited) {
+    uint32_t *remaining, bool *limited,
+    shell_reached_positional_named_lookup_fn lookup, void *context) {
   if (frame.owner != SHELL_FLOW_NO_OWNER || !frame.count)
     return shell_reached_positional_join(dep, frame, separator, separator_width,
                                          out, capacity, written, remaining,
@@ -3267,9 +3268,10 @@ bool shell_reached_positional_join_selected(
     }
     size_t width;
     bool known;
-    if (!shell_flow_positional_field_with_frames_limited(
+    if (!shell_reached_positional_field_with_bindings_limited(
             dep, flow, schedule, frames, owner, frame.skipped + index,
-            out + used, capacity - used, &width, &known, remaining)) {
+            out + used, capacity - used, &width, &known, remaining, lookup,
+            context)) {
       *limited = true;
       return false;
     }
@@ -3279,6 +3281,18 @@ bool shell_reached_positional_join_selected(
   }
   *written = used;
   return true;
+}
+
+bool shell_reached_positional_join_selected(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner,
+    shell_flow_positional_frame_t frame, const char *separator,
+    size_t separator_width, char *out, size_t capacity, size_t *written,
+    uint32_t *remaining, bool *limited) {
+  return shell_reached_positional_join_selected_bound(
+      dep, flow, schedule, frames, owner, frame, separator, separator_width,
+      out, capacity, written, remaining, limited, NULL, NULL);
 }
 
 struct shell_reached_name_row {
@@ -3415,10 +3429,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9, 10, 11) bool reached_ifs_join(
   }
   if (frame.count == UINT8_MAX)
     return false;
+  reached_composition_t input = {.dep = dep,
+                                 .flow = flow,
+                                 .commands = commands,
+                                 .schedule = schedule,
+                                 .view = view};
   if (frame.count == 1u)
-    return shell_reached_positional_join_selected(
+    return shell_reached_positional_join_selected_bound(
         dep, flow, schedule, view->frames, owner, frame, NULL, 0u, scratch,
-        SHELL_REACHED_VECTOR_CAPACITY, written, remaining, limited);
+        SHELL_REACHED_VECTOR_CAPACITY, written, remaining, limited,
+        reached_replacement_named_lookup, &input);
   const char *separator;
   size_t length, width;
   shell_word_scalar_binding_t binding = shell_reached_named_binding(
@@ -3431,9 +3451,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9, 10, 11) bool reached_ifs_join(
              !shell_word_positional_join_width(
                  separator, length, dep->entry_character_mode, &width))
     return false;
-  return shell_reached_positional_join_selected(
+  return shell_reached_positional_join_selected_bound(
       dep, flow, schedule, view->frames, owner, frame, separator, width,
-      scratch, SHELL_REACHED_VECTOR_CAPACITY, written, remaining, limited);
+      scratch, SHELL_REACHED_VECTOR_CAPACITY, written, remaining, limited,
+      reached_replacement_named_lookup, &input);
 }
 
 static shell_word_scalar_binding_t
