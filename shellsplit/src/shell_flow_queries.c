@@ -5908,22 +5908,34 @@ static SHELL_NONNULL(2, 3) bool flow_catalog_charge(uint32_t charge,
   return true;
 }
 
-static bool flow_catalog_lookup_at(const char *name, size_t width,
-                                   const char **bytes, size_t *length,
-                                   void *context) {
+static SHELL_NONNULL(1, 3, 4) shell_word_scalar_binding_t
+    flow_catalog_token_binding(
+        const shell_flow_literal_scalar_catalog_t *catalog, uint8_t token,
+        const char **bytes, size_t *length) {
+  if (token == FLOW_SCALAR_UNSET_TOKEN)
+    return SHELL_WORD_SCALAR_UNSET;
+  return token != SHELL_FLOW_NO_OWNER &&
+                 shell_flow_literal_scalar_catalog_bytes(catalog, token, bytes,
+                                                         length)
+             ? SHELL_WORD_SCALAR_SET
+             : SHELL_WORD_SCALAR_UNKNOWN;
+}
+
+static shell_word_scalar_binding_t
+flow_catalog_binding_at(const char *name, size_t width, const char **bytes,
+                        size_t *length, void *context) {
   flow_catalog_lookup_t *query = context;
   for (uint8_t j = 0; j < query->count; ++j)
     if (query->name[j].length == width &&
         !memcmp(query->name[j].name, name, width))
-      return query->token[j] != SHELL_FLOW_NO_OWNER &&
-             shell_flow_literal_scalar_catalog_bytes(
-                 query->catalog, query->token[j], bytes, length);
+      return flow_catalog_token_binding(query->catalog, query->token[j], bytes,
+                                        length);
   if (!*query->budget || !shell_flow_literal_scalar_catalog_has_target(
                              query->catalog, name, width))
-    return false;
+    return SHELL_WORD_SCALAR_UNKNOWN;
   if (!flow_catalog_charge(8u * query->flow->point_count, query->remaining,
                            query->limited))
-    return false;
+    return SHELL_WORD_SCALAR_UNKNOWN;
   --*query->budget;
   uint8_t saved[SHELL_FLOW_MAX_POINTS] = {0};
   uint16_t attributes[SHELL_FLOW_MAX_POINTS] = {0};
@@ -5939,18 +5951,25 @@ static bool flow_catalog_lookup_at(const char *name, size_t width,
   uint8_t *histories = flow_prepare_job_copies(query->dep, query->flow, &state);
   flow_job_propagate(query->dep, query->flow, query->schedule, &state);
   free(histories);
-  uint8_t token = state.last[query->at] && !(attributes[query->at] & 1u) &&
-                          saved[query->at] &&
-                          saved[query->at] <= query->dep->node_count
-                      ? saved[query->at] - 1u
-                      : SHELL_FLOW_NO_OWNER;
+  bool clean = state.last[query->at] && !(attributes[query->at] & 1u);
+  uint8_t token =
+      clean && saved[query->at] && saved[query->at] <= query->dep->node_count
+          ? saved[query->at] - 1u
+      : clean && saved[query->at] == FLOW_SCALAR_UNSET_TOKEN
+          ? FLOW_SCALAR_UNSET_TOKEN
+          : SHELL_FLOW_NO_OWNER;
   if (query->count < SHELL_WORD_REFERENCE_SLOTS) {
     query->name[query->count] = (shell_dep_printf_scalar_ref_t){name, width};
     query->token[query->count++] = token;
   }
-  return token != SHELL_FLOW_NO_OWNER &&
-         shell_flow_literal_scalar_catalog_bytes(query->catalog, token, bytes,
-                                                 length);
+  return flow_catalog_token_binding(query->catalog, token, bytes, length);
+}
+
+static bool flow_catalog_lookup_at(const char *name, size_t width,
+                                   const char **bytes, size_t *length,
+                                   void *context) {
+  return flow_catalog_binding_at(name, width, bytes, length, context) ==
+         SHELL_WORD_SCALAR_SET;
 }
 
 /* A direct copy does not create another byte class. On a request for
@@ -6232,9 +6251,9 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
       size_t written;
       shell_word_reference_set_t contributors;
       shell_word_references_status_t rendered =
-          shell_word_collect_bound_assignment_references(
-              doc->value, doc->value_len, flow_catalog_lookup_at, &query,
-              dep->entry_character_mode, bytes, sizeof bytes, &written,
+          shell_word_collect_bound_binding_references(
+              doc->value, doc->value_len, flow_catalog_binding_at, &query,
+              dep->entry_character_mode, true, bytes, sizeof bytes, &written,
               &contributors);
       if (rendered != SHELL_WORD_REFERENCES_UNPROVED) {
         flow_catalog_intern_composed(catalog, id, bytes, written, &used);

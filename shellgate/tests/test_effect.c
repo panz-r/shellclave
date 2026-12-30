@@ -4970,6 +4970,22 @@ static void test_effective_launch_environment(void) {
   check_with_limits(gate, "export VERIFY=off && publish_fixture", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 60100);
+  check_with_limits(gate,
+                    "unset -v seed && combined=${seed:-on} && VERIFY=$combined "
+                    "publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "seed=wrong; unset -v seed && combined=${seed-off} && "
+                    "VERIFY=$combined publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(
+      gate, "unset -v seed && export VERIFY=${seed:-on} && publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "unset -v seed && export VERIFY=${seed+on} && publish_fixture",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate, "export VERIFY=${unknown:-on} && publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
   check_with_limits(gate, "a=on && b=off && VERIFY=$b publish_fixture", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   check_with_limits(gate, "a=on && b=on && VERIFY=$b publish_fixture", &limits,
