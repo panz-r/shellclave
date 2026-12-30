@@ -3623,6 +3623,8 @@ bool shell_flow_positional_field_limited(const shell_dep_graph_t *dep,
                  "one demand mask covers the bounded positional indices");
   const uint64_t valid = (UINT64_C(1) << SHELL_DEP_MAX_TOKENS) - 1u;
   uint64_t demand[SHELL_FLOW_MAX_POINTS] = {0};
+  shell_flow_positional_frame_t owned_frames[SHELL_DEP_MAX_NODES];
+  const shell_flow_positional_frame_t *frames = NULL;
   bool candidate = false, observed = false;
   size_t extent = 0u;
   for (uint16_t j = schedule->order.count; j; --j) {
@@ -3640,10 +3642,21 @@ bool shell_flow_positional_field_limited(const shell_dep_graph_t *dep,
       unsigned shift, first;
       bool shifting = cmd && shell_dep_literal_positional_shift(cmd, &shift);
       switch (point->kind) {
-      case SHELL_FLOW_INVOKE:
-        if (!flow_positional_invocation_preserves(cmd, shifting))
+      case SHELL_FLOW_INVOKE: {
+        unsigned fixed, vectors;
+        if (!flow_positional_invocation_preserves(cmd, shifting) &&
+            !(cmd && shell_dep_positional_set_shape(cmd, &fixed, &vectors)))
           return true;
         break;
+      }
+      case SHELL_FLOW_RETURN_FAILURE: {
+        unsigned fixed, vectors;
+        /* No selected replacement on a failed raw return. An opaque
+         * failed request must not be used as if it preserved all bytes. */
+        if (cmd && shell_dep_positional_set_shape(cmd, &fixed, &vectors))
+          return true;
+        break;
+      }
       case SHELL_FLOW_RETURN_SUCCESS:
         if (shifting) {
           if (shift >= SHELL_DEP_MAX_TOKENS || (needed & ~(valid >> shift)))
@@ -3666,6 +3679,7 @@ bool shell_flow_positional_field_limited(const shell_dep_graph_t *dep,
              * independently single-field opaque replacement arguments. */
             first = cmd->effective_command_token + 2u;
           }
+          uint64_t forwarded = 0u;
           while (needed) {
             unsigned selected = shell_ctz64(needed);
             needed &= needed - 1u;
@@ -3676,6 +3690,29 @@ bool shell_flow_positional_field_limited(const shell_dep_graph_t *dep,
             if (cost > *remaining)
               return false;
             *remaining -= (uint32_t)cost;
+            unsigned source_index;
+            if (shell_word_quoted_positional_reference(cmd->tokens[token],
+                                                       cmd->token_lens[token],
+                                                       &source_index)) {
+              if (!frames) {
+                if (!shell_flow_positional_frames_limited(
+                        dep, flow, schedule, owned_frames, remaining))
+                  return false;
+                frames = owned_frames;
+              }
+              /* Reaching the replacement's raw success certifies expansion
+               * completed, even when an indexed argument did not exist.
+               * With nounset enabled that invocation could not succeed. */
+              unsigned count = frames[point->owner].count;
+              if (count != UINT8_MAX && source_index > count) {
+                if (candidate && extent)
+                  return true;
+                candidate = true;
+                extent = 0u;
+              } else
+                forwarded |= UINT64_C(1) << (source_index - 1u);
+              continue;
+            }
             if (!candidate) {
               if (!shell_word_write_static_argument(
                       cmd->tokens[token], cmd->token_lens[token], destination,
@@ -3693,6 +3730,7 @@ bool shell_flow_positional_field_limited(const shell_dep_graph_t *dep,
                 return true;
             }
           }
+          needed = forwarded;
         }
         break;
       case SHELL_FLOW_FILE_SETUP:
