@@ -5818,6 +5818,9 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        r->read_recovery_require_assigned_origin) &&
       !r->read_recovery_preserve_scalar)
     return false;
+  if (r->getopts_batch_head_only &&
+      r->action != SG_EFFECT_REQUIRE_FRESH_GETOPTS_BATCH)
+    return false;
   if (r->read_recovery_preserve_scalar && !r->read_recovery_head_only)
     return false;
   if (r->read_recovery_head_only &&
@@ -29081,8 +29084,12 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_fresh_getopts_batch(
     if (status == SHELL_FLOW_INVOCATION_UNREACHED)
       continue;
     sg_error_t error = SG_OK;
-    fact_truth_t selected = memoized_command_test(
-        subjects, node, step->rule.first.owner_policy, &error);
+    fact_truth_t selected =
+        step->rule.getopts_batch_head_only
+            ? request_head_policy(&node->cmd, step->rule.first.owner_policy,
+                                  &error)
+            : memoized_command_test(subjects, node,
+                                    step->rule.first.owner_policy, &error);
     if (error != SG_OK)
       return error;
     if (selected == FACT_NO)

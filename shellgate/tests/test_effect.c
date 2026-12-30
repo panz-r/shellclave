@@ -14554,6 +14554,21 @@ static void test_positional_option_batch_needs_its_own_cursor_restart(void) {
   check(gate, "if probe; then OPTIND=1; else true; fi && getopts q choice",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "false && getopts q choice", SG_EFFECT_NO_MATCH, 0, 0);
+  st_policy_t *head = command_policy("getopts");
+  sg_effect_rule_t forwarded = rule;
+  forwarded.first.owner_policy = head;
+  forwarded.getopts_batch_head_only = true;
+  CHECK(sg_gate_set_effect_rules(gate, &forwarded, 1) == SG_OK);
+  check(gate, "OPTIND=1 && getopts q choice \"$@\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "OPTIND=1 && builtin getopts q choice \"${@}\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "getopts q choice \"$@\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "OPTIND=1 && getopts q choice \"$*\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "OPTIND=1 && getopts q choice \"$@\" -q", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  st_policy_free(head);
   sg_gate_free(gate);
   st_policy_free(batch);
 }

@@ -5238,6 +5238,12 @@ typedef struct {
   /* ASSIGNED_READ_RECOVERY only. Match the recovery policy on its exact
    * effective head when the declared behavior covers unresolved operands. */
   bool read_recovery_head_only;
+  /* REQUIRE_FRESH_GETOPTS_BATCH only. Select the resolved command head
+   * instead of requiring a resolved data argv, for example when an intact
+   * quoted positional vector feeds a certified parser. Choosing getopts
+   * as a head selects all its reached invocations, not a particular batch. */
+  bool getopts_batch_head_only;
+
   /* Select a writer-release wait by its resolved Bash head. The effect
    * checker independently requires an exact force-wait request, and
    * proves the source launch for a selective wait. */
