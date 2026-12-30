@@ -16945,6 +16945,18 @@ static SHELL_NONNULL(1) setting_evidence_t
                             : SETTING_UNPROVED;
 }
 
+/* Strip an independently known literal control prefix from the measured
+ * field. Preserve disjoint suffix and extent; no value bytes are invented. */
+static SHELL_NONNULL(1) st_argv_shape_field_t
+    opaque_setting_payload(const st_argv_shape_field_t *field, size_t width) {
+  st_argv_shape_field_t result = *field;
+  result.prefix += width;
+  result.prefix_length -= width;
+  if (result.length != SIZE_MAX)
+    result.length -= width;
+  return result;
+}
+
 static SHELL_NONNULL(1) bool option_takes_next_value(
     const shell_netstring_view_t *field, sg_effect_operand_bytes_t name,
     sg_effect_operand_bytes_t alias) {
@@ -17758,6 +17770,35 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
                                        actual, explicit_setting_test(clause))
                                  : SETTING_UNPROVED);
             expect_value = false;
+            continue;
+          }
+          if (!pending_profile && !separate_value && !whole_marker &&
+              !absent_marker && !short_grammar && !stop_at_operand &&
+              !stop.length &&
+              !clause->operand_model->window_stop_at_double_dash &&
+              !groups[SETTING_SKIP].count &&
+              !groups[SETTING_OPAQUE_OPTION].count &&
+              !groups[SETTING_OPAQUE_FLAG].count && !marker_count &&
+              !groups[SETTING_RESET].count &&
+              !groups[SETTING_EXPLICIT_RESET].count &&
+              !groups[SETTING_OPAQUE_RESET].count &&
+              prefix.length <= actual->prefix_length &&
+              shape_field_prefix(actual, prefix) == FACT_YES) {
+            st_argv_shape_field_t payload =
+                opaque_setting_payload(actual, prefix.length);
+            if (!empty_is_value &&
+                (!payload.length ||
+                 (payload.length == SIZE_MAX && !payload.prefix_length &&
+                  !payload.suffix_length)))
+              return SETTING_UNPROVED;
+            bool eligible =
+                !literal_explicit &&
+                !installed->spec.setting_explicit_require_control_literal;
+            select_explicit_setting(
+                &selection, NULL, 0,
+                eligible && !key ? opaque_setting_value_evidence(
+                                       &payload, explicit_setting_test(clause))
+                                 : SETTING_UNPROVED);
             continue;
           }
           /* An independently known non-option can end an operand-stopped
