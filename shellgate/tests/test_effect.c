@@ -16849,6 +16849,19 @@ static void test_label_bounds_actual_argv_bytes(void) {
   check_with_limits(gate, "v=abc; if probe; then v=xyz; fi; label \"$v\"",
                     &length_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
                     rule.id);
+  check_with_limits(gate,
+                    "v=abcdefghij; if probe; then v=0123456789; fi; test "
+                    "\"$peer\" = \"$v\" && label \"n=${#peer}\"",
+                    &length_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "v=abc; if probe; then v=xyz; fi; test \"$peer\" = \"$v\" "
+                    "&& label \"n=${#peer}\"",
+                    &length_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "v=abc; if probe; then v=xyz; fi; test \"$peer\" != \"$v\" "
+                    "&& label \"n=${#peer}\"",
+                    &length_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    rule.id);
   length_limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
   CHECK(sg_gate_set_entry_character_mode(
             gate, SHELL_DEP_ENTRY_CHARACTERS_UTF8) == SG_OK);

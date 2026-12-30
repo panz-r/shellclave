@@ -5468,6 +5468,14 @@ static SHELL_NONNULL(1, 2, 3) uint8_t
     return flow_scalar_set_token(current, true) ? FLOW_SCALAR_SET_EMPTY_TOKEN
                                                 : FLOW_SCALAR_NULLISH_TOKEN;
   }
+  if (flow_scalar_byte_count_token(token)) {
+    size_t count;
+    if (flow_scalar_token_byte_count(state->literal_catalog, current, true,
+                                     &count) &&
+        count == (size_t)(token - FLOW_SCALAR_BYTE_COUNT_BASE))
+      return current; /* an already exact peer remains exact */
+    return token;
+  }
   if (token == FLOW_SCALAR_SET_NONEMPTY_TOKEN)
     return flow_scalar_nonempty_token(state->literal_catalog, current, true)
                ? current
