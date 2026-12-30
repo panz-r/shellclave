@@ -12751,6 +12751,29 @@ static SHELL_NONNULL(1, 2) const shell_dep_cmd_t *bound_positional_frame(
   return setter;
 }
 
+static SHELL_NONNULL(1, 2, 4) bool bound_positional_count(
+    effect_bound_scalar_lookup_t *query, char *scratch, size_t capacity,
+    size_t *width) {
+  unsigned first;
+  const shell_dep_cmd_t *setter = bound_positional_frame(query, &first);
+  if (!setter)
+    return false;
+  /* The positional frame includes zero arguments and empty fields. */
+  unsigned number = setter->token_count - first;
+  char digits[3];
+  size_t count = 0u;
+  do {
+    digits[count++] = (char)('0' + number % 10u);
+    number /= 10u;
+  } while (number);
+  if (count > capacity)
+    return false;
+  for (size_t j = 0; j < count; ++j)
+    scratch[j] = digits[count - 1u - j];
+  *width = count;
+  return true;
+}
+
 static SHELL_NONNULL(1, 4, 6) bool bound_positional_index(
     effect_bound_scalar_lookup_t *query, unsigned index, bool vector,
     char *scratch, size_t capacity, size_t *width) {
@@ -12776,6 +12799,10 @@ static SHELL_NONNULL(1, 4, 6) bool bound_positional_index(
 static SHELL_NONNULL(1, 3, 5, 6) bool bound_positional_field(
     const shell_dep_cmd_t *cmd, unsigned token, char *scratch, size_t capacity,
     effect_bound_scalar_lookup_t *query, size_t *width) {
+  if (shell_word_special_reference(cmd->tokens[token], cmd->token_lens[token],
+                                   "#", true)) {
+    return bound_positional_count(query, scratch, capacity, width);
+  }
   unsigned index;
   bool vector = shell_expand_positional_word(cmd->tokens[token],
                                              cmd->token_lens[token]) ==
