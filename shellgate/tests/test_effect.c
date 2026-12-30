@@ -15894,6 +15894,39 @@ static void test_label_bounds_actual_argv_bytes(void) {
   st_policy_free(label);
 }
 
+static void test_bound_scalar_frame_uses_logical_operand_coordinates(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *label = command_policy("label ok *");
+  sg_effect_operand_model_t model = {
+      .shape_policy = label,
+      .command = OPERAND_TEXT("label"),
+      .argument = 2u,
+  };
+  sg_effect_rule_t rule = {
+      .id = 606812u,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_BYTE_COUNT,
+                .owner_policy = label,
+                .operand_model = &model,
+                .maximum_operand_bytes = 3u},
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "region=ok; value=éa; label \"$region\" \"$value\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "region=ok; value=éé; label \"$region\" \"$value\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "region=ok; label \"$region\" éé", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "region=outside; label \"$region\" éé", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "value=éé; label \"$unknown\" \"$value\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(label);
+}
+
 static void
 test_byte_policy_respects_attested_character_guard_reachability(void) {
   sg_gate_t *gate = sg_gate_new();
@@ -75676,6 +75709,7 @@ int main(void) {
   test_seek_input_requires_admitted_literal_path_word();
   test_raw_record_operand_excludes_actual_delimiter();
   test_label_bounds_actual_argv_bytes();
+  test_bound_scalar_frame_uses_logical_operand_coordinates();
   test_byte_policy_respects_attested_character_guard_reachability();
   test_c_range_capture_survives_fresh_store_but_not_overwrite();
   test_ordered_copy_requires_intact_source();

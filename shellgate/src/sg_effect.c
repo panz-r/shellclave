@@ -12556,64 +12556,63 @@ static bool effect_bound_scalar_lookup(const char *name, size_t length,
   return true;
 }
 
-/* A reaching scalar can supply one quoted field in an otherwise certified
- * frame. Apply the same declared byte property as for a decoded literal. */
+/* Build one exact logical argv with the normal netstring builder.
+ * Resolved word vectors retain zero/multiple fields; unresolved ordinary
+ * quoted scalar fragments borrow their actual per-invocation values.
+ * Never reinterpret a resolved word or equate token count with argv width. */
 static SHELL_NONNULL(1, 2, 3, 4, 5) bool entry_scalar_byte_requirement(
     const shell_dep_node_t *node, const sg_effect_clause_t *clause,
     command_subject_index_t *subjects, sg_error_t *error,
     fact_truth_t *result) {
   const sg_effect_operand_model_t *model = clause->operand_model;
   const shell_dep_cmd_t *cmd = &node->cmd;
-  if (!subjects->entry_scalar || model->data_window_marker.length)
+  if (!subjects->entry_scalar || !subjects->entry_scalar->flow ||
+      model->data_window_marker.length)
     return false;
-  size_t slot = operand_slot_for_width(model, cmd->token_count);
-  if (!slot || slot >= cmd->token_count)
-    return false;
-  const shell_dep_word_value_t *argument =
-      shell_command_argument_value(node, subjects->arguments, (uint32_t)slot);
-  if (argument && argument->resolved)
-    return false;
-  char head[EFFECT_ARGV_CAPACITY];
+  char word[EFFECT_ARGV_CAPACITY];
   size_t head_length;
   const shell_dep_word_value_t *head_value;
-  if (modeled_operand_scope(node, model, subjects->arguments, head, sizeof head,
+  if (modeled_operand_scope(node, model, subjects->arguments, word, sizeof word,
                             &head_length, &head_value) != FACT_YES)
     return false;
   effect_bound_scalar_lookup_t query = {
       subjects, (uint8_t)(node - subjects->graph->nodes), error};
-  const char *name, *value;
-  size_t name_length, value_length;
-  char composed[EFFECT_ARGV_CAPACITY];
-  if (shell_word_quoted_named_parameter(
-          cmd->tokens[slot], cmd->token_lens[slot], &name, &name_length)) {
-    if (!effect_bound_scalar_lookup(name, name_length, &value, &value_length,
-                                    &query))
-      return false;
-  } else {
-    if (!shell_word_write_bound_quoted_argument(
-            cmd->tokens[slot], cmd->token_lens[slot],
-            effect_bound_scalar_lookup, &query, composed, sizeof composed,
-            &value_length))
-      return false;
-    value = composed;
-  }
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   effect_argv_cursor_t cursor = {0};
-  if (!append_effect_word(argv, &cursor, head_value, head, head_length))
+  if (!append_effect_word(argv, &cursor, head_value, word, head_length))
     return false;
+  bool borrowed = false;
   for (uint32_t i = 1u; i < cmd->token_count; ++i) {
-    if (i == slot) {
-      if (!append_effect_word(argv, &cursor, NULL, value, value_length))
+    const shell_dep_word_value_t *argument =
+        shell_command_argument_value(node, subjects->arguments, i);
+    size_t width = 0u;
+    if (argument && argument->resolved) {
+      if (!append_effect_word(argv, &cursor, argument, word, 0u))
         return false;
       continue;
     }
-    const shell_dep_word_value_t *word =
-        shell_command_argument_value(node, subjects->arguments, i);
-    size_t width;
-    if (!decode_arg(cmd, i, head, sizeof head, &width, word) ||
-        !append_effect_word(argv, &cursor, NULL, head, width))
+    const char *value = word;
+    if (!decode_arg(cmd, i, word, sizeof word, &width, argument)) {
+      const char *name;
+      size_t name_length;
+      if (shell_word_quoted_named_parameter(cmd->tokens[i], cmd->token_lens[i],
+                                            &name, &name_length)) {
+        if (!effect_bound_scalar_lookup(name, name_length, &value, &width,
+                                        &query))
+          return false;
+      } else if (!shell_word_write_bound_quoted_argument(
+                     cmd->tokens[i], cmd->token_lens[i],
+                     effect_bound_scalar_lookup, &query, word, sizeof word,
+                     &width)) {
+        return false;
+      }
+      borrowed = true;
+    }
+    if (!append_effect_word(argv, &cursor, NULL, value, width))
       return false;
   }
+  if (!borrowed)
+    return false; /* The ordinary frame owns an all-static replay. */
   fact_truth_t shape =
       match_effect_argv(model->shape_policy, argv, cursor.used, error);
   if (*error != SG_OK)
@@ -12624,14 +12623,21 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool entry_scalar_byte_requirement(
           : match_effect_argv(clause->owner_policy, argv, cursor.used, error);
   if (*error != SG_OK)
     return false;
-  operand_selection_t selected = {.length = value_length};
+  size_t index = operand_slot_for_width(model, cursor.fields);
+  shell_netstring_view_t field;
   size_t length;
   if (subject == FACT_NO)
     *result = FACT_NO;
-  else if (shape == FACT_YES &&
-           modeled_operand_bytes(model, value, &selected, &length, true)) {
+  else if (shape == FACT_YES && index &&
+           framed_operand_view((const char *)argv, cursor.used, index, &field,
+                               NULL) &&
+           modeled_operand_bytes(
+               model, (const char *)field.payload,
+               &(operand_selection_t){.length = field.payload_length}, &length,
+               true)) {
     bool meets = operand_byte_property_matches(
-        clause, value + model->operand_prefix.length, length);
+        clause, (const char *)field.payload + model->operand_prefix.length,
+        length);
     *result = meets ? FACT_NO : subject == FACT_YES ? FACT_YES : FACT_UNKNOWN;
   } else
     *result = FACT_UNKNOWN;
