@@ -2888,9 +2888,19 @@ bool shell_reached_positional_prepare(
         unsigned index;
         char scratch[SHELL_REACHED_VECTOR_CAPACITY];
         size_t written;
-        if (reached_positional_scalar(cmd, token, &index) &&
+        bool exact =
+            reached_positional_scalar(cmd, token, &index) &&
             reached_positional_scalar_bytes(dep, frame, index, scratch,
-                                            &written, remaining, &limited)) {
+                                            &written, remaining, &limited);
+        if (!exact && !limited &&
+            reached_positional_scalar(cmd, token, &index) && index &&
+            frame.owner == SHELL_FLOW_NO_OWNER) {
+          if (!shell_flow_positional_field_limited(
+                  dep, &flow, &schedule, owner, index, scratch, sizeof scratch,
+                  &written, &exact, remaining))
+            return false;
+        }
+        if (exact) {
           const shell_dep_word_value_t *value = reached_scalar_materialize(
               &out->cache, scratch, written, remaining, &limited);
           if (value)
