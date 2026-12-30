@@ -1451,6 +1451,16 @@ void shell_flow_saved_capture_origins(const shell_dep_graph_t *dep,
                                       uint16_t *origins)
     SHELL_NONNULL(1, 2, 3, 4, 6);
 
+/* Up to two complete qualifying capture origins, packed like the barrier
+ * index above. Zero includes any non-capture origin, incomplete cover,
+ * unreached point, or possible overwrite. Keep same-scalar colors distinct. */
+void shell_flow_saved_capture_cover(const shell_dep_graph_t *dep,
+                                    const shell_flow_graph_t *graph,
+                                    const shell_flow_schedule_t *schedule,
+                                    const char *name, size_t length,
+                                    uint32_t *origins)
+    SHELL_NONNULL(1, 2, 3, 4, 6);
+
 /* Most recent reached operation that may define or invalidate the parent
  * match register, before each point. A unique regex-origin point supplies
  * its owner's capture slot observation. Entry, mixed, and opaque
