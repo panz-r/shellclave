@@ -35715,6 +35715,29 @@ bool shell_dep_single_capture_assignment(
   return true;
 }
 
+void shell_dep_capture_assignment_index_build(
+    const shell_dep_graph_t *graph, shell_dep_capture_assignment_index_t *out) {
+  *out = (shell_dep_capture_assignment_index_t){0};
+  if (graph->status != SHELL_DEP_STATUS_OK || graph->sair_source)
+    return;
+  shell_dep_capture_relay_index_t relay;
+  shell_dep_capture_relay_index_build(graph, &relay);
+  for (uint32_t j = 0; j < graph->edge_count; ++j) {
+    uint8_t document;
+    if (!shell_dep_single_capture_assignment(graph, &relay, j, &document))
+      continue;
+    const shell_dep_edge_t *edge = &graph->edges[j];
+    uint8_t *producer = &out->producer[edge->to];
+    if (*producer) {
+      *producer = UINT8_MAX;
+      out->document[edge->to] = 0;
+      continue;
+    }
+    *producer = (uint8_t)(edge->from + 1u);
+    out->document[edge->to] = (uint8_t)(document + 1u);
+  }
+}
+
 bool shell_dep_printf_capture_replay(
     const shell_dep_graph_t *graph,
     const shell_dep_capture_relay_index_t *index, uint32_t edge_id,

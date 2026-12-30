@@ -3734,6 +3734,18 @@ bool shell_dep_single_capture_assignment(
     const shell_dep_capture_relay_index_t *index, uint32_t edge_id,
     uint8_t *document) SHELL_NONNULL(1, 2, 4);
 
+/* Demand-built by assignment owner. One plus each node ID; zero means
+ * no proof (the producer byte can also mark an ambiguous occurrence).
+ * Build once for consumers needing to join exact capture requests with
+ * reaching stores. No state, command behavior, or bytes are inferred. */
+typedef struct {
+  uint8_t producer[SHELL_DEP_MAX_NODES];
+  uint8_t document[SHELL_DEP_MAX_NODES];
+} shell_dep_capture_assignment_index_t;
+void shell_dep_capture_assignment_index_build(
+    const shell_dep_graph_t *graph, shell_dep_capture_assignment_index_t *out)
+    SHELL_NONNULL(1, 2);
+
 typedef struct {
   uint8_t receiver;
   size_t appended_newlines;

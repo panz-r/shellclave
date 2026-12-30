@@ -20017,6 +20017,30 @@ TEST(whole_capture_assignment_requires_one_direct_literal_child) {
   pass_count++;
 }
 
+TEST(whole_capture_index_keeps_occurrences_with_the_same_scalar_separate) {
+  const char source[] = "old=$(get_mode one); log; old=$(get_mode two); "
+                        "other=$(probe | get_mode); restore \"$old\"";
+  shell_dep_graph_t graph;
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  shell_dep_capture_assignment_index_t index;
+  shell_dep_capture_assignment_index_build(&graph, &index);
+  unsigned count = 0;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    uint8_t producer = index.producer[i], document = index.document[i];
+    if (!document)
+      continue;
+    ASSERT(producer && producer != UINT8_MAX);
+    const shell_dep_cmd_t *cmd = &graph.nodes[producer - 1u].cmd;
+    const shell_dep_doc_t *doc = &graph.nodes[document - 1u].doc;
+    ASSERT(cmd->token_count == 2u && cmd->token_lens[1] == 3u);
+    ASSERT(!memcmp(cmd->tokens[1], count ? "two" : "one", 3u));
+    ASSERT(doc->name_len == 3u && !memcmp(doc->name, "old", 3u));
+    ++count;
+  }
+  ASSERT(count == 2u);
+  pass_count++;
+}
+
 TEST(saved_match_slot_retains_its_ordinary_assignment_source) {
   const char source[] = "[[ inv42 =~ inv([0123456789]+) ]]; "
                         "saved=${BASH_REMATCH[1]}; bill \"$saved\"";
@@ -42980,6 +43004,7 @@ int main(int argc, char **argv) {
   RUN(optind_literal_reset_does_not_admit_arbitrary_integer_writes);
   RUN(literal_decimal_regex_publishes_typed_conditional_status);
   RUN(whole_capture_assignment_requires_one_direct_literal_child);
+  RUN(whole_capture_index_keeps_occurrences_with_the_same_scalar_separate);
   RUN(saved_match_slot_retains_its_ordinary_assignment_source);
   RUN(getopts_proves_only_a_bounded_parent_request_shape);
   RUN(read_local_inline_line_does_not_infer_an_inherited_cursor);
