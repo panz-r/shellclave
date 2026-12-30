@@ -56323,6 +56323,18 @@ static void test_helper_path_matches_surviving_auxiliary_file(void) {
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "delegate_fixture -- publish_fixture key 3<key",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  add_command_pattern(owner, "delegate_fixture -- * * *");
+  add_command_pattern(helper, "publish_fixture * *");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  limits.capture_launch_env = true;
+  check_with_limits(
+      gate,
+      "read -r v && delegate_fixture -- publish_fixture key \"$v\" 4<./key",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "read -r v && delegate_fixture -- publish_fixture key \"$v\" 4<other",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.first.helper_binding_open_modes = 1u << SHELL_DEP_PATH_OPEN_APPEND;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "delegate_fixture -- publish_fixture key 4>>key",

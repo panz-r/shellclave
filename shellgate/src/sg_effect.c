@@ -19956,6 +19956,57 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t helper_executable_property(
   return executable_request_covered(subjects->graph, &node->cmd, path, length,
                                     clause);
 }
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    helper_selected_descriptor_binding(const sg_effect_clause_t *clause,
+                                       const shell_dep_node_t *node,
+                                       command_subject_index_t *subjects,
+                                       const shell_netstring_view_t *field,
+                                       const shell_netstring_view_t *requested,
+                                       size_t head_index, size_t path_slot,
+                                       sg_effect_operand_bytes_t directory,
+                                       helper_binding_selection_t *selection) {
+  if ((clause->helper_binding_source_literals &
+       SG_EFFECT_HELPER_BINDING_LITERAL_PATH) &&
+      source_literal_argv_field(node, subjects->arguments, path_slot) !=
+          FACT_YES)
+    return FACT_UNKNOWN;
+  unsigned fd = clause->helper_binding_descriptor;
+  if (clause->helper_binding_descriptor_argument) {
+    if (!requested)
+      return FACT_UNKNOWN;
+    bool auxiliary =
+        clause->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE;
+    unsigned first = auxiliary ? SHELL_DEP_LAUNCH_FD_FIRST : 0u;
+    unsigned end = auxiliary ? first + SHELL_DEP_LAUNCH_FD_COUNT : 3u;
+    sg_effect_operand_bytes_t prefix = clause->helper_binding_descriptor_prefix;
+    if (requested->payload_length != prefix.length + 1u ||
+        (prefix.length &&
+         memcmp(requested->payload, prefix.data, prefix.length)) ||
+        requested->payload[prefix.length] < '0' + first ||
+        requested->payload[prefix.length] >= '0' + end)
+      return FACT_NO;
+    if ((clause->helper_binding_source_literals &
+         SG_EFFECT_HELPER_BINDING_LITERAL_DESCRIPTOR) &&
+        source_literal_argv_field(
+            node, subjects->arguments,
+            head_index + clause->helper_binding_descriptor_argument) !=
+            FACT_YES)
+      return FACT_UNKNOWN;
+    fd = requested->payload[prefix.length] - '0';
+    if (!fd && clause->helper_binding_output_modes)
+      return FACT_NO;
+  }
+  uint8_t possible_lanes = 0;
+  fact_truth_t binding = helper_descriptor_matches_path(
+      subjects->graph, &node->cmd, clause, field, subjects->document_keys,
+      directory, fd, selection ? &possible_lanes : NULL);
+  /* The helper form and descriptor selection are exact even when the
+   * lexical binding is only possible. Callers must still use the grade. */
+  if (binding != FACT_NO && selection)
+    *selection = (helper_binding_selection_t){fd, possible_lanes};
+  return binding;
+}
+
 static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t helper_argument_test(
     const sg_effect_clause_t *clause, const shell_netstring_view_t *head,
     sg_error_t *error, size_t tail_length, const shell_dep_node_t *node,
@@ -20088,50 +20139,17 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t helper_argument_test(
                                   argv_fields, 0, argv_fields);
   }
   if (helper_wrapper_file_operand_kind(clause->kind)) {
-    if ((clause->helper_binding_source_literals &
-         SG_EFFECT_HELPER_BINDING_LITERAL_PATH) &&
-        source_literal_argv_field(node, subjects->arguments,
-                                  head_index + path_index) != FACT_YES)
-      return FACT_UNKNOWN;
-    unsigned fd = clause->helper_binding_descriptor;
+    shell_netstring_view_t requested, *request = NULL;
     if (clause->helper_binding_descriptor_argument) {
-      shell_netstring_view_t requested;
       if (!framed_operand_view((const char *)head->record, tail_length,
                                clause->helper_binding_descriptor_argument,
                                &requested, NULL))
         return FACT_UNKNOWN;
-      bool auxiliary =
-          clause->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE;
-      unsigned first = auxiliary ? SHELL_DEP_LAUNCH_FD_FIRST : 0u;
-      unsigned end = auxiliary ? first + SHELL_DEP_LAUNCH_FD_COUNT : 3u;
-      sg_effect_operand_bytes_t prefix =
-          clause->helper_binding_descriptor_prefix;
-      if (requested.payload_length != prefix.length + 1u ||
-          (prefix.length &&
-           memcmp(requested.payload, prefix.data, prefix.length)) ||
-          requested.payload[prefix.length] < '0' + first ||
-          requested.payload[prefix.length] >= '0' + end)
-        return FACT_NO;
-      if ((clause->helper_binding_source_literals &
-           SG_EFFECT_HELPER_BINDING_LITERAL_DESCRIPTOR) &&
-          source_literal_argv_field(
-              node, subjects->arguments,
-              head_index + clause->helper_binding_descriptor_argument) !=
-              FACT_YES)
-        return FACT_UNKNOWN;
-      fd = requested.payload[prefix.length] - '0';
-      if (!fd && clause->helper_binding_output_modes)
-        return FACT_NO;
+      request = &requested;
     }
-    uint8_t possible_lanes = 0;
-    fact_truth_t binding = helper_descriptor_matches_path(
-        subjects->graph, &node->cmd, clause, &field, subjects->document_keys,
-        directory, fd, selection ? &possible_lanes : NULL);
-    /* The helper form and descriptor selection are exact even when the
-     * lexical binding is only possible. Callers must still use the grade. */
-    if (binding != FACT_NO && selection)
-      *selection = (helper_binding_selection_t){fd, possible_lanes};
-    return binding;
+    return helper_selected_descriptor_binding(
+        clause, node, subjects, &field, request, head_index,
+        head_index + path_index, directory, selection);
   }
   if (pair) {
     const unsigned char *end = head->record + tail_length;
@@ -20586,6 +20604,46 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   return combine_path_tail_truth(origin, path);
 }
 
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t shape_helper_binding_property(
+    const sg_effect_clause_t *clause, const effect_measured_shape_t *shape,
+    const shell_dep_node_t *node, command_subject_index_t *subjects,
+    bool proved_helper_only, helper_binding_selection_t *selection) {
+  size_t head, selected;
+  fact_truth_t admitted = shape_helper_admission(
+      clause, shape, clause->operand_model->helper_window_marker, false, &head);
+  if (admitted != FACT_YES)
+    return proved_helper_only ? FACT_UNKNOWN : admitted;
+  sg_effect_operand_bytes_t directory;
+  fact_truth_t directory_origin =
+      shape_helper_directory(clause, shape, head, node, subjects, &directory);
+  if (directory_origin != FACT_YES)
+    return directory_origin;
+  fact_truth_t located =
+      shape_locate_helper_field(clause->operand_model, shape, head,
+                                clause->helper_path_argument, &selected);
+  if (located != FACT_YES)
+    return proved_helper_only ? FACT_UNKNOWN : located;
+  const st_argv_shape_field_t *path = &shape->fields[selected];
+  if (path->opaque)
+    return FACT_UNKNOWN;
+  shell_netstring_view_t field = {.payload = (const unsigned char *)path->data,
+                                  .payload_length = path->length};
+  shell_netstring_view_t requested, *request = NULL;
+  size_t slot = clause->helper_binding_descriptor_argument;
+  if (slot) {
+    if (slot >= shape->used - head || shape->fields[head + slot].opaque)
+      return FACT_UNKNOWN;
+    const st_argv_shape_field_t *actual = &shape->fields[head + slot];
+    requested =
+        (shell_netstring_view_t){.payload = (const unsigned char *)actual->data,
+                                 .payload_length = actual->length};
+    request = &requested;
+  }
+  return helper_selected_descriptor_binding(clause, node, subjects, &field,
+                                            request, head, selected, directory,
+                                            selection);
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     opaque_helper_scope(const shell_dep_node_t *node,
                         const sg_effect_clause_t *clause,
@@ -20745,7 +20803,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
        clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE ||
        clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE ||
        helper_file_tail_kind(clause->kind) ||
-       scoped_path_tail_kind(clause->kind))) {
+       scoped_path_tail_kind(clause->kind) ||
+       helper_wrapper_file_operand_kind(clause->kind))) {
     effect_measured_shape_t candidate;
     if (!build_measured_effect_shape(node, subjects, error, &candidate))
       return FACT_UNKNOWN;
@@ -20775,6 +20834,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
         : scoped_path_tail_kind(clause->kind)
             ? shape_scoped_path_tail_property(clause, &candidate, node,
                                               subjects, positive_scope)
+        : helper_wrapper_file_operand_kind(clause->kind)
+            ? shape_helper_binding_property(clause, &candidate, node, subjects,
+                                            proved_helper_only, selection)
             : shape_data_tail_proof(clause, &candidate, node,
                                     subjects->arguments);
     if (*error != SG_OK || (!positive_scope && proof == FACT_YES))
