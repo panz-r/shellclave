@@ -181,7 +181,8 @@ typedef bool (*shell_word_scalar_lookup_fn)(const char *name, size_t length,
                                             void *context);
 
 /* Materialize one ordinary argv field whose dynamic fragments are all
- * directly quoted named scalars. The existing origin-word walker supplies
+ * directly quoted named scalars or admitted literal default/alternate
+ * selections from known set scalars. The existing word walker supplies
  * literal decoded bytes and rejects active glob, brace, tilde, unquoted
  * expansion and command substitution. The callback provides actual value
  * bytes, never source syntax; repeated fragments are concatenated in order.

@@ -344,6 +344,43 @@ static bool bound_quoted_literal(unsigned char byte, void *context) {
   return true;
 }
 
+/* A known reaching scalar is set even when it is empty. The same source
+ * selection grammar admits a plain literal alternative; never guess whether
+ * an unknown scalar is unset or empty, and never evaluate nested expansion. */
+static SHELL_NONNULL(1, 3, 4, 5) bool bound_quoted_selection(
+    const char *source, size_t length, bound_quoted_word_t *word,
+    const char **value, size_t *count) {
+  size_t start, width;
+  if (!shell_scalar_transform_head(source, length, &start))
+    return false;
+  size_t end = length - 1u;
+  size_t op = shell_scalar_transform_name_end(source, end, start, &width);
+  if (!width || width != op - start || op == end ||
+      !shell_word_scalar_name(source + start, width))
+    return false;
+  bool colon = source[op] == ':';
+  op += colon;
+  if (op == end || (source[op] != '-' && source[op] != '+'))
+    return false;
+  const char *alternative = source + op + 1u;
+  size_t alternative_length = end - op - 1u;
+  if (!shell_scalar_literal_selection_operand(alternative,
+                                              alternative_length) ||
+      !word->lookup(source + start, width, value, count, word->context))
+    return false;
+  bool present = !colon || *count;
+  if (source[op] == '-') {
+    if (!present) {
+      *value = alternative;
+      *count = alternative_length;
+    }
+  } else {
+    *value = alternative;
+    *count = present ? alternative_length : 0u;
+  }
+  return true;
+}
+
 static SHELL_NONNULL(1, 4) void bound_quoted_fragment(const char *source,
                                                       size_t length,
                                                       bool quoted,
@@ -351,10 +388,15 @@ static SHELL_NONNULL(1, 4) void bound_quoted_fragment(const char *source,
   bound_quoted_word_t *word = context;
   const char *name, *value;
   size_t width, count;
-  if (word->rejected || !quoted ||
-      !named_parameter_fragment(source, length, &name, &width) ||
-      !word->lookup(name, width, &value, &count, word->context) ||
-      count > word->capacity - word->used || memchr(value, 0, count)) {
+  bool known = false;
+  if (!word->rejected && quoted) {
+    if (named_parameter_fragment(source, length, &name, &width))
+      known = word->lookup(name, width, &value, &count, word->context);
+    else
+      known = bound_quoted_selection(source, length, word, &value, &count);
+  }
+  if (!known || count > word->capacity - word->used ||
+      memchr(value, 0, count)) {
     word->rejected = true;
     return;
   }
@@ -371,8 +413,11 @@ bool shell_word_write_bound_quoted_argument(const char *text, size_t length,
                               .context = context,
                               .out = destination,
                               .capacity = capacity};
-  if (!shell_builtin_visit_origin_word(text, length, bound_quoted_literal,
-                                       bound_quoted_fragment, &word) ||
+  if (!shell_builtin_visit_word_mode(text, length, bound_quoted_literal,
+                                     bound_quoted_fragment, &word,
+                                     SHELL_WORD_VISIT_TEST_TRANSFORMS |
+                                         SHELL_WORD_VISIT_REJECT_EMPTY_PROCESS,
+                                     NULL) ||
       word.rejected || !word.saw)
     return false;
   *written = word.used;

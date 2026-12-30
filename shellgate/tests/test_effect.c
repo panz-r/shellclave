@@ -15739,6 +15739,20 @@ static void test_label_bounds_actual_argv_bytes(void) {
         0);
   check(gate, "test \"$n\" -lt 7 && label éé", SG_EFFECT_MATCH, SG_VERDICT_DENY,
         rule.id);
+  check(gate, "v=; label \"${v:-ok}\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "v=; label \"${v:-long}\"", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "v=; label \"${v-long}\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "v=ok; label \"${v:+long}\"", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "v=; label \"${v:+long}\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "v=; label \"${v+long}\"", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "label \"${unknown:-ok}\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "v=; label \"${v:-$other}\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "v=ok; label \"${v:-long}x\"", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "label 'éa'", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "label 'éé'", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "label $'\\xc3\\xa9\\xc3\\xa9'", SG_EFFECT_MATCH, SG_VERDICT_DENY,
