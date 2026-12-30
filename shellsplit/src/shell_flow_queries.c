@@ -3990,7 +3990,9 @@ selected_replacement_position(unsigned index, const char **value,
       c->limited = true;
     else if (known)
       return SHELL_WORD_SCALAR_SET;
-    if (c->measure && !c->limited) {
+    /* A common nonempty extent can establish a literal alternate even
+     * for an exact-value request. Plain reads still require actual bytes. */
+    if (!c->limited) {
       if (!flow_positional_field_impl(
               c->dep, c->flow, c->schedule, c->frames, c->owner, index,
               c->value, sizeof c->value, length, &known, c->remaining,

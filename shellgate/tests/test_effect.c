@@ -15341,6 +15341,19 @@ static void test_reaching_positional_vector_command_policy(void) {
   check(gate, "set -- other; logtool discard \"${1:+audit}\"", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
   check(gate,
+        "if probe; then set -- one; else set -- two; fi; "
+        "logtool discard \"${1:+audit}\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "if probe; then set -- one; else set -- two; fi; "
+        "v=\"${1:+audit}\" && logtool discard \"$v\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "if probe; then set -- ''; else set -- two; fi; "
+        "logtool discard \"${1:+audit}\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
+  check(gate,
         "if probe; then set -- one; else set -- two; fi; logtool discard "
         "\"${1+audit}\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);

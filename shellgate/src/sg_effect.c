@@ -13160,7 +13160,7 @@ compose_positional_binding(unsigned index, const char **value, size_t *length,
   if (bound_positional_index(composition->query, index, composition->value,
                              sizeof composition->value, length))
     return SHELL_WORD_SCALAR_SET;
-  if (composition->measure && *composition->query->error == SG_OK &&
+  if (*composition->query->error == SG_OK &&
       bound_positional_extent(composition->query, index, length)) {
     *value = *length ? NULL : "";
     return *length ? SHELL_WORD_SCALAR_SET_BYTE_COUNT : SHELL_WORD_SCALAR_SET;
