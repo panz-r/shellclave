@@ -14803,7 +14803,8 @@ static shell_dep_getopts_form_t dep_getopts_form(dep_builtin_argv_t argv,
      * after -- or when the first fixed byte excludes a leading option.
      * Ambiguous option/data roles must not inherit that proof. */
     if (!rejected && !operand &&
-        dep_getopts_passive_scalar_field(word, width)) {
+        (dep_getopts_passive_scalar_field(word, width) ||
+         dep_getopts_positional_scalar_field(word, width))) {
       unsigned role = shell_builtin_getopts_word(&roles, word, width);
       if ((role & SHELL_BUILTIN_ROLE_UNSUPPORTED) ||
           roles.phases != SHELL_GETOPTS_TARGET)
@@ -17144,12 +17145,14 @@ bool shell_dep_getopts_explicit_vector_data(const shell_dep_cmd_t *cmd,
       dep_token_static_equals(
           &(dep_token_t){cmd->tokens[at], cmd->token_lens[at]}, "--"))
     ++at;
+  bool frame_needed =
+      at < cmd->token_count &&
+      dep_getopts_positional_scalar_field(cmd->tokens[at], cmd->token_lens[at]);
   at += 2u;
   if (at >= cmd->token_count)
     return false;
   *first = at;
   *fixed = *vectors = 0u;
-  bool frame_needed = false;
   for (; at < cmd->token_count; ++at) {
     const char *word = cmd->tokens[at];
     size_t width = cmd->token_lens[at], decoded;
@@ -17184,7 +17187,7 @@ bool shell_dep_getopts_explicit_vector_data(const shell_dep_cmd_t *cmd,
 }
 
 typedef struct {
-  shell_dep_getopts_data_read_fn read;
+  shell_dep_getopts_data_read_fn read, read_optstring;
   void *context;
   unsigned count;
 } dep_getopts_actual_data_t;
@@ -17223,10 +17226,21 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_getopts_fresh_fields(
       dep_token_static_equals(
           &(dep_token_t){cmd->tokens[at], cmd->token_lens[at]}, "--"))
     ++at;
-  if (at + 1u >= cmd->token_count ||
-      !dep_getopts_completed_word(cmd, at, optstring, binding, context,
-                                  characters) ||
-      optstring->length > sizeof optstring->head)
+  if (at + 1u >= cmd->token_count)
+    return false;
+  if (!dep_getopts_completed_word(cmd, at, optstring, binding, context,
+                                  characters)) {
+    /* The source role scanner already isolated this one optstring word.
+     * Its actual value is never reinterpreted as a new options/target role. */
+    size_t written;
+    if (!actual || !actual->read_optstring ||
+        !actual->read_optstring(at, optstring->head, sizeof optstring->head,
+                                &written, actual->context) ||
+        written > sizeof optstring->head)
+      return false;
+    optstring->length = written;
+  }
+  if (optstring->length > sizeof optstring->head)
     return false;
   if (actual) {
     if (cursor.argument > actual->count)
@@ -17541,11 +17555,13 @@ bool shell_dep_getopts_fresh_positional_result(
 
 bool shell_dep_getopts_reached_result_at(
     const shell_dep_cmd_t *cmd, unsigned count,
-    shell_dep_getopts_data_read_fn read, void *context,
+    shell_dep_getopts_data_read_fn read,
+    shell_dep_getopts_data_read_fn read_optstring, void *context,
     shell_dep_getopts_cursor_t cursor, shell_dep_getopts_fresh_result_t *out) {
   if (count > SHELL_DEP_MAX_TOKENS)
     return false;
-  const dep_getopts_actual_data_t actual = {read, context, count};
+  const dep_getopts_actual_data_t actual = {read, read_optstring, context,
+                                            count};
   return dep_getopts_fresh_result(cmd, out, NULL, NULL,
                                   SHELL_DEP_ENTRY_CHARACTERS_EITHER, NULL, 0u,
                                   cursor, &actual);

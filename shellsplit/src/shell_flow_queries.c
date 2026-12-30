@@ -7353,6 +7353,38 @@ static bool flow_getopts_actual_data_read(unsigned selected, char *bytes,
   return false;
 }
 
+static bool flow_getopts_actual_optstring_read(unsigned token, char *bytes,
+                                               size_t capacity, size_t *written,
+                                               void *context) {
+  flow_getopts_actual_data_t *actual = context;
+  const shell_dep_cmd_t *cmd = &actual->dep->nodes[actual->owner].cmd;
+  if (token >= cmd->token_count)
+    return false;
+  uint64_t cost = (uint64_t)cmd->token_lens[token] + 1u;
+  if (cost > *actual->remaining) {
+    actual->limited = true;
+    return false;
+  }
+  *actual->remaining -= (uint32_t)cost;
+  selected_replacement_composition_t input = {
+      .dep = actual->dep,
+      .flow = actual->flow,
+      .schedule = actual->schedule,
+      .frames = actual->frames,
+      .frame = actual->frames[actual->owner],
+      .owner = actual->owner,
+      .remaining = actual->remaining,
+      .lookup = actual->lookup,
+      .lookup_context = actual->lookup_context};
+  bool exact = shell_word_write_completed_positional_value(
+      cmd->tokens[token], cmd->token_lens[token], selected_replacement_named,
+      selected_replacement_position, &input, actual->dep->entry_character_mode,
+      bytes, capacity, written);
+  if (input.limited)
+    actual->limited = true;
+  return exact;
+}
+
 static bool
 flow_getopts_actual_batch_field(const shell_dep_getopts_literal_batch_t *view,
                                 bool mixed, flow_getopts_actual_data_t *actual,
@@ -7555,7 +7587,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) bool flow_getopts_progress_limited(
             shell_dep_getopts_fresh_result_t result;
             if (shell_dep_getopts_reached_result_at(
                     cmd, flow_getopts_actual_count(cmd, positional[owner]),
-                    flow_getopts_actual_data_read, &actual, cursor, &result))
+                    flow_getopts_actual_data_read,
+                    flow_getopts_actual_optstring_read, &actual, cursor,
+                    &result))
               state = (flow_getopts_progress_t){owner, result.raw_return,
                                                 result.next};
             if (actual.limited)
@@ -8109,7 +8143,8 @@ bool shell_flow_literal_scalar_catalog_build_limited(
               NULL, NULL, {.count = 0u}};
           exact = shell_dep_getopts_reached_result_at(
               &dep->nodes[doc].cmd, actual_count, flow_getopts_actual_data_read,
-              &actual, (shell_dep_getopts_cursor_t){0u, 1u}, &option);
+              flow_getopts_actual_optstring_read, &actual,
+              (shell_dep_getopts_cursor_t){0u, 1u}, &option);
           if (actual.limited) {
             free(keys);
             return false;
@@ -8128,7 +8163,9 @@ bool shell_flow_literal_scalar_catalog_build_limited(
                 NULL, NULL, {.count = 0u}};
             exact = shell_dep_getopts_reached_result_at(
                 &dep->nodes[doc].cmd, actual_count,
-                flow_getopts_actual_data_read, &actual, progress[doc], &option);
+                flow_getopts_actual_data_read,
+                flow_getopts_actual_optstring_read, &actual, progress[doc],
+                &option);
             if (actual.limited) {
               free(keys);
               return false;
@@ -10284,7 +10321,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
               &query,    {.count = 0u}};
           shell_dep_getopts_fresh_result_t selected;
           bool exact = shell_dep_getopts_reached_result_at(
-              cmd, count, flow_getopts_actual_data_read, &actual,
+              cmd, count, flow_getopts_actual_data_read,
+              flow_getopts_actual_optstring_read, &actual,
               (shell_dep_getopts_cursor_t){0u, 1u}, &selected);
           if (exact) {
             result = selected;

@@ -97,13 +97,14 @@ bool shell_dep_getopts_explicit_vector_data(const shell_dep_cmd_t *cmd,
 typedef bool (*shell_dep_getopts_data_read_fn)(unsigned index, char *bytes,
                                                size_t capacity, size_t *written,
                                                void *context);
-bool shell_dep_getopts_reached_result_at(const shell_dep_cmd_t *cmd,
-                                         unsigned count,
-                                         shell_dep_getopts_data_read_fn read,
-                                         void *context,
-                                         shell_dep_getopts_cursor_t cursor,
-                                         shell_dep_getopts_fresh_result_t *out)
-    SHELL_NONNULL(1, 3, 6);
+/* read_optstring supplies a dynamic option string. Pass NULL for a literal
+ * option string decoded directly from cmd. */
+bool shell_dep_getopts_reached_result_at(
+    const shell_dep_cmd_t *cmd, unsigned count,
+    shell_dep_getopts_data_read_fn read,
+    shell_dep_getopts_data_read_fn read_optstring, void *context,
+    shell_dep_getopts_cursor_t cursor, shell_dep_getopts_fresh_result_t *out)
+    SHELL_NONNULL(1, 3, 7);
 
 /* A bounded actual literal option-parser batch view. It borrows the
  * optstring and actual data fields, independently of destination spelling,
