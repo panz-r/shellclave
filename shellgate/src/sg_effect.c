@@ -10260,7 +10260,7 @@ typedef struct {
   size_t name_length;
   uint8_t documents[SHELL_DEP_MAX_NODES];
   uint8_t decoded_document;
-  const shell_dep_doc_t *document;
+  bool decoded;
   char value[256];
   size_t length;
 } entry_scalar_argument_t;
@@ -13197,13 +13197,10 @@ static SHELL_NONNULL(1, 2) const entry_scalar_argument_t
     return NULL;
   if (row->decoded_document != doc) {
     row->decoded_document = doc;
-    row->document = NULL;
-    const shell_dep_doc_t *literal = &graph->nodes[doc].doc;
-    if (shell_dep_doc_write_literal_prefix(literal, row->value,
-                                           sizeof row->value, &row->length))
-      row->document = literal;
+    row->decoded = shell_flow_literal_scalar_source_bytes(
+        graph, doc, row->value, sizeof row->value, &row->length);
   }
-  return row->document ? row : NULL;
+  return row->decoded ? row : NULL;
 }
 
 static SHELL_NONNULL(1, 2, 3, 6) const entry_scalar_argument_t
@@ -13231,7 +13228,7 @@ static SHELL_NONNULL(1, 2, 3, 6) const entry_scalar_argument_t
   entry_scalar_argument_t *row = &memo->slot[memo->recent];
   row->name = name;
   row->name_length = width;
-  row->document = NULL;
+  row->decoded = false;
   row->decoded_document = SHELL_FLOW_NO_OWNER;
   shell_flow_literal_scalar_origin_index(graph, memo->flow, memo->phases,
                                          memo->schedule, name, width,
@@ -14926,8 +14923,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
         char decoded[256];
         size_t length;
         if (origin < graph->node_count &&
-            shell_dep_doc_write_literal_prefix(
-                &graph->nodes[origin].doc, decoded, sizeof decoded, &length) &&
+            shell_flow_literal_scalar_source_bytes(graph, origin, decoded,
+                                                   sizeof decoded, &length) &&
             length == target.length)
           met = !memcmp(decoded, target.data, length) ? FACT_YES : FACT_NO;
       }

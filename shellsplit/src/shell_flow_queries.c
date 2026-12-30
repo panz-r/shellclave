@@ -4224,6 +4224,7 @@ typedef struct {
   /* Optional canonical literal document tokens. The existing per-name
    * copy lanes then carry exact scalar bytes instead of job identities. */
   const uint8_t *literal_values;
+  const shell_dep_printf_assignment_request_t *literal_writes;
   shell_dep_wait_scalar_t result_seed;
   uint16_t result_point;
   unsigned copy_count;
@@ -4503,11 +4504,34 @@ static int flow_literal_value_compare(const void *left, const void *right) {
   return memcmp(a->bytes, b->bytes, a->length);
 }
 
+bool shell_flow_literal_scalar_source_bytes(const shell_dep_graph_t *dep,
+                                            uint8_t source, char *bytes,
+                                            size_t capacity, size_t *length) {
+  if (source >= dep->node_count)
+    return false;
+  const shell_dep_node_t *node = &dep->nodes[source];
+  if (node->type == SHELL_NODE_DOC)
+    return shell_dep_doc_write_literal_prefix(&node->doc, bytes, capacity,
+                                              length);
+  shell_dep_printf_assignment_request_t request;
+  return node->type == SHELL_NODE_CMD &&
+         shell_dep_printf_literal_assignment_bytes(dep, source, &request, bytes,
+                                                   capacity, length);
+}
+
 /* Canonical decoded literal documents, not store occurrence identities.
  * One bounded demand table is shared by every tracked scalar copy lane. */
-static SHELL_NONNULL(1, 2, 3) void flow_literal_value_representatives(
+static SHELL_NONNULL(1, 2, 3, 4) void flow_literal_value_representatives(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
-    uint8_t representatives[SHELL_DEP_MAX_NODES]) {
+    uint8_t representatives[SHELL_DEP_MAX_NODES],
+    shell_dep_printf_assignment_request_t writes[SHELL_DEP_MAX_NODES]) {
+  shell_flow_owner_set_t prefixed = {0};
+  for (uint32_t j = 0; j < dep->edge_count; ++j) {
+    const shell_dep_edge_t *edge = &dep->edges[j];
+    if (edge->type == SHELL_EDGE_ENV &&
+        edge->flags == SHELL_DEP_EDGE_FLAG_ENV_PREFIX)
+      shell_flow_owner_insert(&prefixed, edge->to);
+  }
   shell_flow_owner_set_t selected = {0};
   memset(representatives, SHELL_FLOW_NO_OWNER, SHELL_DEP_MAX_NODES);
   unsigned count = 0;
@@ -4522,23 +4546,36 @@ static SHELL_NONNULL(1, 2, 3) void flow_literal_value_representatives(
                !dep->nodes[point->owner].cmd.status_last_job_capture) {
       doc = point->job_capture_document;
     }
+    if (point->kind == SHELL_FLOW_RETURN_SUCCESS) {
+      const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
+      if (!cmd->status_pipeline && !cmd->backgrounded &&
+          !cmd->has_redirections &&
+          !(cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
+          !shell_flow_owner_contains(&prefixed, point->owner))
+        doc = point->owner;
+    }
     if (doc >= dep->node_count || shell_flow_owner_contains(&selected, doc))
       continue;
     shell_flow_owner_insert(&selected, doc);
-    representatives[doc] = doc + 1u;
+    if (dep->nodes[doc].type == SHELL_NODE_DOC)
+      representatives[doc] = doc + 1u;
     ++count;
   }
-  flow_literal_value_key_t *keys =
-      count > 1u ? malloc(count * sizeof(*keys)) : NULL;
+  flow_literal_value_key_t *keys = count ? malloc(count * sizeof(*keys)) : NULL;
   if (keys) {
     unsigned used = 0;
     for (uint8_t doc = shell_flow_owner_next(&selected, 0u);
          doc != SHELL_FLOW_NO_OWNER;
          doc = shell_flow_owner_next(&selected, (uint8_t)(doc + 1u))) {
       size_t length;
-      if (!shell_dep_doc_write_literal_prefix(&dep->nodes[doc].doc,
-                                              keys[used].bytes,
-                                              sizeof keys[used].bytes, &length))
+      bool exact = dep->nodes[doc].type == SHELL_NODE_DOC
+                       ? shell_dep_doc_write_literal_prefix(
+                             &dep->nodes[doc].doc, keys[used].bytes,
+                             sizeof keys[used].bytes, &length)
+                       : shell_dep_printf_literal_assignment_bytes(
+                             dep, doc, &writes[doc], keys[used].bytes,
+                             sizeof keys[used].bytes, &length);
+      if (!exact)
         continue;
       keys[used].document = doc;
       keys[used++].length = (uint16_t)length;
@@ -4624,8 +4661,13 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
   if (point->kind == SHELL_FLOW_ASYNC_LAUNCH &&
       !(dep->nodes[point->owner].cmd.group_kinds & SHELL_GROUP_SUBSHELL))
     last = (uint8_t)(point->owner + 1u);
+  const shell_dep_printf_assignment_request_t *write =
+      state->literal_writes && point->owner < dep->node_count
+          ? &state->literal_writes[point->owner]
+          : NULL;
+  bool exact_writer = write && write->name && point->kind == SHELL_FLOW_INVOKE;
   uint16_t attributes = state->attributes ? state->attributes[at] : 0u;
-  if (state->attributes) {
+  if (state->attributes && !exact_writer) {
     if (flow_pristine_name_clobbered(dep, point, state->name, state->length))
       attributes |= 1u;
     for (unsigned j = 0; j < state->copy_count; ++j)
@@ -4637,6 +4679,21 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
   uint8_t copy[FLOW_JOB_COPY_LANES] = {0};
   for (unsigned j = 0; j < state->copy_count; ++j)
     copy[j] = state->copy[j].input[at];
+  if (exact_writer ||
+      (write && write->name && point->kind == SHELL_FLOW_RETURN_SUCCESS)) {
+    /* The invocation may replace the value even on failure. Only its
+     * independent successful return establishes the exact rendered bytes.
+     * Neither phase installs scalar attributes. */
+    uint8_t value = exact_writer ? SHELL_FLOW_NO_OWNER
+                                 : state->literal_values[point->owner];
+    if (state->saved && state->length == write->name_length &&
+        !memcmp(state->name, write->name, state->length))
+      saved = attributes & 1u ? SHELL_FLOW_NO_OWNER : value;
+    for (unsigned j = 0; j < state->copy_count; ++j)
+      if (state->copy[j].length == write->name_length &&
+          !memcmp(state->copy[j].name, write->name, write->name_length))
+        copy[j] = attributes & (2u << j) ? SHELL_FLOW_NO_OWNER : value;
+  }
   bool literal_store =
       state->literal_values && point->kind == SHELL_FLOW_ENTRY_SCALAR_STORE;
   if (state->saved &&
@@ -4677,7 +4734,7 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
       if (shell_dep_doc_env_name_equals(doc, state->copy[j].name,
                                         state->copy[j].length))
         copy[j] = (attributes & (2u << j)) ? SHELL_FLOW_NO_OWNER : transferred;
-  } else {
+  } else if (!exact_writer) {
     bool opaque_scope =
         state->literal_values && flow_literal_scalar_scope_barrier(dep, point);
     if (state->saved &&
@@ -4889,14 +4946,16 @@ void shell_flow_literal_scalar_origin_index(
     const shell_flow_schedule_t *schedule, const char *name, size_t length,
     uint8_t documents[SHELL_DEP_MAX_NODES]) {
   uint8_t representatives[SHELL_DEP_MAX_NODES];
-  flow_literal_value_representatives(dep, flow, representatives);
+  shell_dep_printf_assignment_request_t writes[SHELL_DEP_MAX_NODES] = {0};
+  flow_literal_value_representatives(dep, flow, representatives, writes);
   uint8_t saved[SHELL_FLOW_MAX_POINTS] = {0};
   uint16_t attributes[SHELL_FLOW_MAX_POINTS] = {0};
   flow_job_state_t state = {.saved = saved,
                             .attributes = attributes,
                             .name = name,
                             .length = length,
-                            .literal_values = representatives};
+                            .literal_values = representatives,
+                            .literal_writes = writes};
   uint8_t *histories = flow_prepare_job_copies(dep, flow, &state);
   flow_job_propagate(dep, flow, schedule, &state);
   free(histories);

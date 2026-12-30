@@ -1553,19 +1553,22 @@ void shell_flow_entry_scalar_named_index_build(
     const shell_flow_schedule_t *schedule, const char *name, size_t length,
     shell_flow_entry_scalar_index_t *out) SHELL_NONNULL(1, 2, 3, 4, 5, 7);
 
-/* Exact literal value origin for a selected ordinary scalar, separately
- * at each reached parent invocation. Includes fallible later stores on
- * their successful lanes, including bounded direct copies of exact
- * literals. No unknown source or command-substitution value is fabricated.
- * Distinct successful stores with the same decoded literal may share a value
- * representative (not an occurrence identity). Other mixed origins, opaque
- * attribute changes and child scopes provide none. Uses the shared
- * origin/attribute transfer. */
+/* Exact literal value source for a selected ordinary scalar at each
+ * reached parent invocation. Source is a retained literal ENVVAR document
+ * or an independently certified literal Bash printf -v command. Equal
+ * decoded values share one representative, not a store identity. */
 void shell_flow_literal_scalar_origin_index(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_command_index_t *commands,
     const shell_flow_schedule_t *schedule, const char *name, size_t length,
     uint8_t documents[SHELL_DEP_MAX_NODES]) SHELL_NONNULL(1, 2, 3, 4, 5, 7);
+
+/* Read a source ID returned by the exact literal scalar projection. This
+ * reads the same decoded value without interpreting any external command. */
+bool shell_flow_literal_scalar_source_bytes(const shell_dep_graph_t *dep,
+                                            uint8_t source, char *bytes,
+                                            size_t capacity, size_t *length)
+    SHELL_NONNULL(1, 3, 5);
 
 /* Arrival disposition for the EXIT pseudo-signal at each covered parent
  * invocation. Under the dependency graph's startup contract the entry
