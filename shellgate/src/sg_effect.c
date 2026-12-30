@@ -41366,9 +41366,8 @@ unproved:
   return SG_OK;
 }
 
-/* Pack each distinct stack into a state of the existing finite transfer
- * engine. Use the actual installed event alphabet for the heap fanout,
- * trading depth for distinct keys without materializing per-route stacks. */
+/* Use one persistent stack representation over the shared flow schedule.
+ * A deep but narrow route should not allocate unused key combinations. */
 static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_lifo_restore(
     const sg_effect_step_t *step, const shell_dep_graph_t *graph,
     const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
@@ -41440,38 +41439,6 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_lifo_restore(
   if (first == SHELL_FLOW_NO_OWNER)
     return SG_OK;
   ensure_flow_schedule(flow, reached, schedule);
-  const unsigned fanout = keys.count;
-  unsigned stacks = 1u, layer = 1u;
-  while (layer * fanout <= LIMIT - stacks) {
-    layer *= fanout;
-    stacks += layer;
-  }
-  const unsigned bad = stacks;
-  uint32_t charge =
-      2u * fanout * (stacks + 1u) +
-      flow->point_count * (schedule->value.acyclic ? 4u : 4u * (stacks + 1u));
-  if (charge > SG_EFFECT_MAX_VISITS - *visits)
-    return SG_ERR_TRUNC;
-  *visits += charge;
-  uint64_t (*table)[LIMIT + 1u] = malloc(2u * fanout * sizeof(*table));
-  if (!table)
-    return SG_ERR_MEMORY;
-  const uint64_t *rows[POP_TAG + LIMIT] = {0};
-  for (unsigned key = 1u; key <= fanout; ++key) {
-    rows[key - 1u] = table[key - 1u];
-    rows[POP_TAG + key - 1u] = table[fanout + key - 1u];
-    for (unsigned state = 0; state <= stacks; ++state) {
-      unsigned child = fanout * state + key;
-      unsigned parent =
-          state && state < stacks && (state - 1u) % fanout + 1u == key
-              ? (state - 1u) / fanout
-              : bad;
-      table[key - 1u][state] = UINT64_C(1) << (child < stacks ? child : bad);
-      table[fanout + key - 1u][state] = UINT64_C(1) << parent;
-    }
-  }
-  const uint64_t *transitions[SHELL_FLOW_MAX_POINTS] = {0};
-  project_phase_transition_rows(flow, commands, &events, rows, transitions);
   shell_flow_point_set_t exits = {0};
   uint16_t roots[3];
   uint16_t nroots = select_flow_exit_roots(flow,
@@ -41487,17 +41454,6 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_lifo_restore(
     shell_flow_project_owners(flow, phase.points, phase.count,
                               &checkpoint_owners, &exits);
   }
-  uint16_t at = shell_flow_state_violation(
-      flow, &schedule->value, SHELL_FLOW_ENTRY_ID, 1u,
-      (shell_flow_state_observation_t){UINT64_C(1) << bad,
-                                       (UINT64_C(1) << stacks) - 2u, &exits},
-      transitions);
-  free(table);
-  if (at == SHELL_FLOW_NO_POINT)
-    return SG_OK;
-  /* A dense layer can overflow before reaching 62 actual distinct
-   * stacks. Reuse the same flow schedule and authored phase census; only
-   * intern stacks reached by this script, never enumerate full routes. */
   uint32_t sparse_charge =
       flow->point_count * (schedule->value.acyclic ? 16u : 16u * 64u);
   if (sparse_charge > SG_EFFECT_MAX_VISITS - *visits)
@@ -41513,8 +41469,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_lifo_restore(
       sparse[phase] = events.owner[lane][flow->points[phase].owner];
     }
   }
-  at = shell_flow_stack_violation(flow, &schedule->value, SHELL_FLOW_ENTRY_ID,
-                                  sparse, &exits);
+  uint16_t at = shell_flow_stack_violation(flow, &schedule->value,
+                                           SHELL_FLOW_ENTRY_ID, sparse, &exits);
   if (at == SHELL_FLOW_NO_POINT)
     return SG_OK;
   witness = flow->points[at].owner;
