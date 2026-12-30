@@ -4954,6 +4954,16 @@ static void test_effective_launch_environment(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 60100);
   check_with_limits(
+      gate, "export VERIFY=on && printf '%s' \"$unknown\" && publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export VERIFY=on && printf '%s' \"tag:${data:-fallback}\" "
+                    "&& publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export VERIFY=on && printf '%n' VERIFY && publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(
       gate, "export VERIFY=on && printf -v VERIFY '%s' off && publish_fixture",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   check_with_limits(
@@ -16145,6 +16155,11 @@ static void test_label_bounds_actual_argv_bytes(void) {
         "printf -v value '%s' éé >out && test \"${#value}\" -le 1 && label "
         "\"$value\"",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "value=red; printf '%s' \"$unknown\"; label \"$value\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "value=redx; printf '%s' \"tag:${data:-fallback}\"; label \"$value\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "value=red; printf '%s' debug >out; label \"$value\"",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "value=red; printf '%s' debug >\"$opaque\"; label \"$value\"",
@@ -16158,7 +16173,7 @@ static void test_label_bounds_actual_argv_bytes(void) {
   check(gate,
         "value=red; printf -v other '%s' \"$unknown-extra\"; label "
         "\"$value\"",
-        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "seed=éa; printf -v value '%s' \"$seed\" && label \"$value\"",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "seed=éé; printf -v value '%s' \"$seed\" && label \"$value\"",
@@ -16876,7 +16891,7 @@ test_printf_assignment_destination_is_a_request_not_a_binding(void) {
   check(gate, "data=redx; printf '%s' debug; label \"$data\"", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
   check(gate, "data=red; printf '%s' \"$other\"; label \"$data\"",
-        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "data=red; printf -v other '%s' debug; label \"$data\"",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "data=red; printf -v data -v other '%s' debug; label \"$data\"",

@@ -7305,6 +7305,15 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
         continue;
       }
     }
+    if (!effect &&
+        shell_dep_literal_builtin_preserves_scalar(cmd, name, length)) {
+      if (!prefixes_ready) {
+        prefixed = flow_scalar_prefixed_owners(dep);
+        prefixes_ready = true;
+      }
+      if (!shell_flow_owner_contains(&prefixed, owner))
+        continue;
+    }
     if (!effect || (effect == SHELL_DEP_ENV_CWD && cwd_name)) {
       actions[owner] = SHELL_FLOW_ENV_UNKNOWN;
       continue;

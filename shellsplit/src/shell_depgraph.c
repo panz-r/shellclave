@@ -35856,11 +35856,21 @@ static SHELL_NONNULL(1, 2) bool dep_printf_preserves_parent_scalar(
   shell_dep_printf_scalar_ref_t source;
   if (dep_printf_copy_roles(cmd, &target, &source))
     return target.len != length || memcmp(target.start, name, length);
-  return dep_printf_target_roles(cmd, &format, &target, &after_options,
-                                 &writes_count) &&
-         !writes_count && dep_pipeline_literal_arguments(cmd) &&
-         (!target.start || target.len != length ||
-          memcmp(target.start, name, length));
+  if (!dep_printf_target_roles(cmd, &format, &target, &after_options,
+                               &writes_count) ||
+      writes_count ||
+      (target.start && target.len == length &&
+       !memcmp(target.start, name, length)))
+    return false;
+  /* The format position and all destination requests are already static.
+   * Each data occurrence needs only a passive single-field proof, not
+   * its value. This excludes parameter writes, substitutions and pathname
+   * expansion without losing unrelated scalar or export histories. */
+  for (uint32_t j = format + 1u; j < cmd->token_count; ++j)
+    if (!shell_word_passive_quoted_scalar_argument(cmd->tokens[j],
+                                                   cmd->token_lens[j]))
+      return false;
+  return true;
 }
 
 static SHELL_NONNULL(1, 7, 8) bool dep_printf_assignment_evidence_at(
