@@ -26715,13 +26715,27 @@ static SHELL_NONNULL(1, 2) uint16_t
 }
 
 static SHELL_NONNULL(1, 2, 3) uint16_t
-    dep_single_case_status_literal(const char *source,
-                                   const shell_parse_result_t *parsed,
-                                   const shell_group_t *group) {
-  return group->case_clause_count == 1u
-             ? dep_case_status_literal_arm(
-                   source, &parsed->case_clauses[group->case_first_clause])
-             : 0u;
+    dep_case_status_guard_literal(const char *source,
+                                  const shell_parse_result_t *parsed,
+                                  const shell_group_t *group) {
+  if (!group->case_clause_count || group->case_clause_count > 2u)
+    return 0u;
+  const shell_case_clause_t *first =
+      &parsed->case_clauses[group->case_first_clause];
+  uint16_t status = dep_case_status_literal_arm(source, first);
+  if (!status || group->case_clause_count == 1u)
+    return status;
+  const shell_case_clause_t *fallback = &parsed->case_clauses[first->next];
+  /* Two direct bodies retain lexical order in the existing command
+   * census. A nested group needs a separate ordered-head certificate. */
+  if (first->terminator != SHELL_CASE_END_BREAK || first->command_count != 1u ||
+      first->group_count || fallback->command_count != 1u ||
+      fallback->group_count ||
+      fallback->body_start - fallback->patterns_start != 2u ||
+      source[fallback->patterns_start] != '*' ||
+      source[fallback->body_start - 1u] != ')')
+    return 0u;
+  return status;
 }
 
 static SHELL_NONNULL(1) bool dep_case_status_scalar(const dep_token_t *word) {
@@ -26795,8 +26809,8 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
     graph->nodes[owner].group.case_reads_incoming_status = incoming;
     if (incoming)
       graph->nodes[owner].group.case_status_literal =
-          dep_single_case_status_literal(context->cmd, context->fast,
-                                         &context->fast->groups[group]);
+          dep_case_status_guard_literal(context->cmd, context->fast,
+                                        &context->fast->groups[group]);
     graph->nodes[owner].group.case_selection_approximate =
         eligible && plan->group[group].choices > 1;
   }

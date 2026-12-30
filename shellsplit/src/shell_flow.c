@@ -7,6 +7,11 @@ static unsigned control_case_outcomes(control_stage_t recipe) {
   return recipe.case_bodies + (unsigned)!!(recipe.flags & CONTROL_EMPTY_CASE);
 }
 
+static bool control_status_case_pair(control_stage_t recipe) {
+  return recipe.kind == CONTROL_CASE && recipe.case_status_literal &&
+         recipe.case_bodies == 2u && !(recipe.flags & CONTROL_EMPTY_CASE);
+}
+
 _Static_assert(SHELL_FLOW_MAX_POINTS <= UINT16_MAX, "flow point IDs");
 _Static_assert(SHELL_DEP_MAX_NODES < SHELL_FLOW_NO_OWNER, "flow owner IDs");
 
@@ -549,12 +554,21 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
           control_link(out, stage + (leaf ? (leaf - 1u) / 2u : 0u), success);
           ++leaf;
         }
+        bool status_pair = control_status_case_pair(recipe);
+        if (status_pair) {
+          uint8_t miss = shape->case_next_body[body - 1u];
+          /* Preserve the semantic edge numbering consumed by status
+           * interpretation: miss first, exact match second. */
+          control_link(out, stage, b->base[miss - 1u]);
+          control_link(out, stage, b->base[body - 1u]);
+        }
         for (; body; body = shape->case_next_body[body - 1u]) {
           if (!remaining || ++scheduled > shape->stage_count)
             return false;
           --remaining;
-          control_link(out, stage + (leaf ? (leaf - 1u) / 2u : 0u),
-                       b->base[body - 1u]);
+          if (!status_pair)
+            control_link(out, stage + (leaf ? (leaf - 1u) / 2u : 0u),
+                         b->base[body - 1u]);
           ++leaf;
           bool force_next =
               remaining && (recipe.flags & CONTROL_CASE_OPTIONAL_FALLTHROUGH);
@@ -856,8 +870,9 @@ static SHELL_NONNULL(1,
         out->points[used++] = (shell_flow_point_t){
             .owner = (uint8_t)i, .kind = SHELL_FLOW_FILE_SETUP};
       bool status_case =
-          recipe.kind == CONTROL_CASE && recipe.case_status_literal &&
-          recipe.case_bodies == 1u && (recipe.flags & CONTROL_EMPTY_CASE);
+          control_status_case_pair(recipe) ||
+          (recipe.kind == CONTROL_CASE && recipe.case_status_literal &&
+           recipe.case_bodies == 1u && (recipe.flags & CONTROL_EMPTY_CASE));
       out->points[used++] = (shell_flow_point_t){
           .owner = (uint8_t)i,
           .kind = status_case ? SHELL_FLOW_STATUS_CASE

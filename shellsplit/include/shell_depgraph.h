@@ -1391,9 +1391,9 @@ typedef struct {
    * forms), not a named scalar or a case with a computed selector. The
    * numeric result is not established by this source certificate. */
   bool case_reads_incoming_status;
-  /* A single canonical decimal selector pattern, encoded as byte plus one.
-   * Zero leaves a more general selector unpartitioned. This is a match
-   * constant, not the command's incoming status. */
+  /* A canonical decimal selector pattern, encoded as byte plus one. The
+   * other edge is a miss or one certified terminal wildcard fallback.
+   * Zero leaves a more general selector unpartitioned. */
   uint16_t case_status_literal;
   bool case_selection_approximate;
   /* Joining completions discarded a known directory or exceeded the route
