@@ -9187,28 +9187,23 @@ static SHELL_NONNULL(2) shell_wait_result_state_t
   return SHELL_WAIT_RESULT_UNCOVERED;
 }
 
-/* Bash's getopts restart accepts decoded literal 1. Never evaluate an
- * arithmetic or dynamic RHS just because the assigned name is OPTIND. */
+/* Bash evaluates the assigned text as an integer. Reuse the checked
+ * constant arithmetic proof, never a variable lookup or side effect. A
+ * literal dollar/backslash surviving quote removal is not further shell
+ * expansion at this boundary. */
 static SHELL_NONNULL(1) bool dep_optind_reset_value(const char *text,
                                                     size_t length) {
   dep_static_word_t value;
   if (!length || length > UINT32_MAX ||
       !dep_static_word(&(dep_token_t){text, (uint32_t)length}, &value) ||
-      value.length > sizeof(value.head))
+      value.length > sizeof(value.head) ||
+      memchr(value.head, '$', value.length) ||
+      memchr(value.head, '\\', value.length) ||
+      memchr(value.head, 0, value.length))
     return false;
-  size_t at = 0u, end = value.length;
-  while (at < end && (value.head[at] == ' ' || value.head[at] == '\t'))
-    ++at;
-  while (at < end &&
-         (value.head[end - 1u] == ' ' || value.head[end - 1u] == '\t'))
-    --end;
-  if (at < end && value.head[at] == '+')
-    ++at;
-  while (at < end && value.head[at] == '0')
-    ++at;
-  /* Leading zeros can change the radix, but not a value with just one
-   * nonzero digit. Do not interpret expansion or arithmetic expressions. */
-  return at + 1u == end && value.head[at] == '1';
+  shell_arithmetic_result_t number =
+      shell_arithmetic_analyze((const char *)value.head, value.length);
+  return number.supported && number.known && number.value == 1;
 }
 
 static SHELL_NONNULL(1) bool dep_literal_optind_reset(const dep_token_t *word) {
