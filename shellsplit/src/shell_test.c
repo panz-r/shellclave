@@ -3425,23 +3425,76 @@ static SHELL_NONNULL(3) bool test_bound_digit(unsigned char byte,
   return true;
 }
 
-bool shell_test_scalar_length(const shell_test_value_t *words, size_t count,
-                              bool bracket, shell_dep_scalar_length_test_t *out,
-                              unsigned *operand) {
+/* Both counted scalar numeric recipes share the exact operator/arity
+ * recognition, including the final bracket and builtin negation. */
+static SHELL_NONNULL(1, 4, 5) bool test_scalar_numeric_shape(
+    const shell_test_value_t *words, size_t count, bool bracket,
+    unsigned *first, shell_numeric_comparison_t *comparison) {
   if (!count || count > 5u ||
       (bracket && !test_source_equals(&words[count - 1u], "]")))
     return false;
   size_t end = count - bracket;
-  unsigned first = end == 4u && test_source_equals(&words[0], "!") ? 1u : 0u;
-  if (end != first + 3u)
+  *first = end == 4u && test_source_equals(&words[0], "!") ? 1u : 0u;
+  if (end != *first + 3u)
     return false;
-  shell_numeric_comparison_t comparison = SHELL_NUMERIC_NONE;
-#define MATCH_LENGTH_OPERATOR(kind, spelling)                                  \
-  if (test_source_equals(&words[first + 1u], spelling))                        \
-    comparison = SHELL_NUMERIC_##kind;
-  SHELL_NUMERIC_COMPARISONS(MATCH_LENGTH_OPERATOR)
-#undef MATCH_LENGTH_OPERATOR
-  if (comparison == SHELL_NUMERIC_NONE)
+  *comparison = SHELL_NUMERIC_NONE;
+#define MATCH_SCALAR_OPERATOR(kind, spelling)                                  \
+  if (test_source_equals(&words[*first + 1u], spelling))                       \
+    *comparison = SHELL_NUMERIC_##kind;
+  SHELL_NUMERIC_COMPARISONS(MATCH_SCALAR_OPERATOR)
+#undef MATCH_SCALAR_OPERATOR
+  return *comparison != SHELL_NUMERIC_NONE;
+}
+
+bool shell_test_scalar_numeric(const shell_test_value_t *words, size_t count,
+                               bool bracket,
+                               shell_dep_scalar_numeric_test_t *out,
+                               unsigned *operand) {
+  unsigned first;
+  shell_numeric_comparison_t comparison;
+  if (!test_scalar_numeric_shape(words, count, bracket, &first, &comparison))
+    return false;
+  for (unsigned side = 0u; side < 2u; ++side) {
+    unsigned at = first + 2u * side;
+    const shell_test_value_t *word = &words[at];
+    const char *name;
+    size_t width;
+    if (!word->source ||
+        !shell_word_quoted_named_parameter(word->source, word->length, &name,
+                                           &width) ||
+        !shell_wait_result_plain_name(name, width))
+      continue;
+    const shell_test_value_t *bound = &words[first + 2u * (side ^ 1u)];
+    shell_test_number_t number = {0};
+    size_t decoded;
+    if (!bound->source ||
+        !shell_word_visit_static_argument(bound->source, bound->length,
+                                          test_bound_digit, &number,
+                                          &decoded) ||
+        !number.digits || number.invalid)
+      return false;
+    *out = (shell_dep_scalar_numeric_test_t){
+        .name = name,
+        .name_length = width,
+        .bound = shell_test_number_value(number),
+        .predicate =
+            (shell_conditional_predicate_t)(SHELL_CONDITIONAL_NUMERIC_EQUAL +
+                                            comparison - SHELL_NUMERIC_EQUAL),
+        .scalar_on_left = side == 0u,
+        .negated = first != 0u};
+    if (operand)
+      *operand = at;
+    return true;
+  }
+  return false;
+}
+
+bool shell_test_scalar_length(const shell_test_value_t *words, size_t count,
+                              bool bracket, shell_dep_scalar_length_test_t *out,
+                              unsigned *operand) {
+  unsigned first;
+  shell_numeric_comparison_t comparison;
+  if (!test_scalar_numeric_shape(words, count, bracket, &first, &comparison))
     return false;
   for (unsigned side = 0; side < 2u; ++side) {
     unsigned at = first + 2u * side;
@@ -3499,6 +3552,12 @@ unsigned shell_test_literal_return(const shell_test_program_t *program,
                                    program->bracket, &comparison, operands) &&
       (!program->words[operands[0]].known ||
        !program->words[operands[1]].known))
+    return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
+  shell_dep_scalar_numeric_test_t numeric;
+  if (program->word_count && !program->admission_error &&
+      shell_test_scalar_numeric(program->words, program->word_count,
+                                program->bracket, &numeric, &operand) &&
+      !program->words[operand].known)
     return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
   shell_dep_scalar_length_test_t length;
   if (program->word_count && !program->admission_error &&

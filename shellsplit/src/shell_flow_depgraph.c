@@ -137,6 +137,11 @@ static SHELL_NONNULL(1, 2) uint32_t
 
 static SHELL_NONNULL(1, 2) bool control_guard_scalar_name(
     const shell_dep_cmd_t *cmd, control_scalar_name_t *key) {
+  shell_dep_scalar_numeric_test_t numeric;
+  if (shell_dep_scalar_numeric_test(cmd, &numeric)) {
+    *key = (control_scalar_name_t){numeric.name, numeric.name_length};
+    return true;
+  }
   shell_dep_scalar_length_test_t length;
   if (shell_dep_scalar_length_test(cmd, &length)) {
     *key = (control_scalar_name_t){length.name, length.name_length};
@@ -161,6 +166,7 @@ static SHELL_NONNULL(1, 2) bool control_scalar_guard_stage(
   const control_stage_t *stage = &model->stages[next - 1u];
   if (stage->kind == CONTROL_PREDICATE)
     return !(stage->flags & CONTROL_SETUP);
+  shell_dep_scalar_numeric_test_t numeric;
   shell_dep_scalar_length_test_t test;
   shell_dep_scalar_string_test_t string;
   shell_dep_scalar_comparison_t pair;
@@ -169,7 +175,8 @@ static SHELL_NONNULL(1, 2) bool control_scalar_guard_stage(
          (!(stage->flags & CONTROL_SETUP) ||
           shell_dep_literal_setup_preserves_scalars(
               &dep->nodes[next - 1u].cmd)) &&
-         (shell_dep_scalar_length_test(&dep->nodes[next - 1u].cmd, &test) ||
+         (shell_dep_scalar_numeric_test(&dep->nodes[next - 1u].cmd, &numeric) ||
+          shell_dep_scalar_length_test(&dep->nodes[next - 1u].cmd, &test) ||
           shell_dep_scalar_string_test(&dep->nodes[next - 1u].cmd, &string) ||
           (shell_dep_scalar_string_comparison(&dep->nodes[next - 1u].cmd,
                                               &pair) &&
@@ -185,6 +192,11 @@ static SHELL_NONNULL(1, 2, 3, 5) uint8_t
       cmd, name, name_length, value, length);
   if (selected)
     return selected;
+  shell_dep_scalar_numeric_test_t numeric;
+  if (shell_dep_scalar_numeric_test(cmd, &numeric) &&
+      numeric.name_length == name_length &&
+      !memcmp(numeric.name, name, name_length))
+    return shell_dep_bound_scalar_numeric_return(&numeric, value, length);
   shell_dep_scalar_length_test_t test;
   shell_dep_scalar_length_outcomes_t outcomes;
   if (!shell_dep_scalar_length_test(cmd, &test) ||
@@ -996,6 +1008,11 @@ bool shell_flow_program_from_depgraph(
       if (shell_dep_scalar_string_test(&to->cmd, &test) &&
           shell_dep_doc_env_name_equals(&from->doc, test.name,
                                         test.name_length))
+        continue;
+      shell_dep_scalar_numeric_test_t numeric;
+      if (shell_dep_scalar_numeric_test(&to->cmd, &numeric) &&
+          shell_dep_doc_env_name_equals(&from->doc, numeric.name,
+                                        numeric.name_length))
         continue;
       shell_dep_scalar_length_test_t length;
       if (shell_dep_scalar_length_test(&to->cmd, &length) &&

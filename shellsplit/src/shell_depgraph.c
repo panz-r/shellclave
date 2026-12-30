@@ -29222,15 +29222,42 @@ bool shell_dep_exact_status_guard(const shell_dep_cmd_t *cmd, uint8_t *value,
   return true;
 }
 
+bool shell_dep_scalar_numeric_test(const shell_dep_cmd_t *cmd,
+                                   shell_dep_scalar_numeric_test_t *out) {
+  shell_test_value_t words[5];
+  unsigned count;
+  bool bracket;
+  return dep_retained_scalar_test_words(cmd, words, &count, &bracket) &&
+         shell_test_scalar_numeric(words, count, bracket, out, NULL);
+}
+
+uint8_t shell_dep_bound_scalar_numeric_return(
+    const shell_dep_scalar_numeric_test_t *test, const char *value,
+    size_t length) {
+  shell_test_value_t word = {0};
+  if (!shell_test_set_value(&word, value, length) || !word.number)
+    return SHELL_DEP_RETURN_UNPROVED;
+  shell_numeric_comparison_t comparison =
+      (shell_numeric_comparison_t)(SHELL_NUMERIC_EQUAL + test->predicate -
+                                   SHELL_CONDITIONAL_NUMERIC_EQUAL);
+  bool matches = shell_numeric_compare(
+      comparison, test->scalar_on_left ? word.integer : test->bound,
+      test->scalar_on_left ? test->bound : word.integer);
+  return matches != test->negated ? SHELL_DEP_RETURN_SUCCESS
+                                  : SHELL_DEP_RETURN_FAILURE;
+}
+
 bool shell_dep_flow_passive_scalar_predicate(const shell_dep_cmd_t *cmd) {
   const char *name;
   size_t length;
   shell_dep_scalar_comparison_t comparison;
+  shell_dep_scalar_numeric_test_t numeric;
   shell_dep_scalar_length_test_t length_test;
   uint8_t status;
   bool success;
   return shell_dep_scalar_string_test_name(cmd, &name, &length) ||
          shell_dep_scalar_string_comparison(cmd, &comparison) ||
+         shell_dep_scalar_numeric_test(cmd, &numeric) ||
          shell_dep_scalar_length_test(cmd, &length_test) ||
          shell_dep_exact_status_guard(cmd, &status, &success);
 }

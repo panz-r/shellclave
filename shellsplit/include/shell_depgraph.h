@@ -4032,6 +4032,25 @@ bool shell_dep_scalar_string_comparison(const shell_dep_cmd_t *cmd,
                                         shell_dep_scalar_comparison_t *out)
     SHELL_NONNULL(1, 2);
 
+typedef struct {
+  const char *name;
+  size_t name_length;
+  intmax_t bound;
+  shell_conditional_predicate_t predicate;
+  bool scalar_on_left, negated;
+} shell_dep_scalar_numeric_test_t;
+
+/* A counted test/[ comparison of one ordinary fully quoted scalar with
+ * a literal integer. Bash test uses signed decimal, not shell arithmetic.
+ * The raw result is refined only when the reaching scalar is a valid integer.
+ */
+bool shell_dep_scalar_numeric_test(const shell_dep_cmd_t *cmd,
+                                   shell_dep_scalar_numeric_test_t *out)
+    SHELL_NONNULL(1, 2);
+uint8_t shell_dep_bound_scalar_numeric_return(
+    const shell_dep_scalar_numeric_test_t *test, const char *value,
+    size_t length) SHELL_NONNULL(1, 2);
+
 /* A source-certified scalar or status observer whose predicate itself
  * cannot write scalar state. Any physical setup is assessed separately. */
 bool shell_dep_flow_passive_scalar_predicate(const shell_dep_cmd_t *cmd)
