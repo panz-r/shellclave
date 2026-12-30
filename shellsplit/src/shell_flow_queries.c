@@ -5334,26 +5334,34 @@ void shell_flow_saved_decimal_capture_sources(
   }
 }
 
+/* Observe the named binding without treating expansion as a store. A
+ * completed copy has a different transfer law for unset/nullish input. */
 static SHELL_NONNULL(1, 2, 6) uint8_t
-    flow_named_scalar_transfer(const flow_job_state_t *state, const char *name,
-                               size_t length, uint16_t attributes,
-                               uint8_t saved, const uint8_t *copy) {
+    flow_named_scalar_binding_token(const flow_job_state_t *state,
+                                    const char *name, size_t length,
+                                    uint16_t attributes, uint8_t saved,
+                                    const uint8_t *copy) {
   if (state->protected_name && length == state->protected_length &&
       !memcmp(name, state->protected_name, length))
     return FLOW_JOB_PROTECTED_ORIGIN_TOKEN;
   if (length == state->length && !memcmp(name, state->name, length))
-    return attributes & 1u || (saved == FLOW_SCALAR_UNSET_TOKEN ||
-                               saved == FLOW_SCALAR_NULLISH_TOKEN)
-               ? SHELL_FLOW_NO_OWNER
-               : saved;
+    return attributes & 1u ? SHELL_FLOW_NO_OWNER : saved;
   for (unsigned j = 0; j < state->copy_count; ++j)
     if (length == state->copy[j].length &&
         !memcmp(name, state->copy[j].name, length))
-      return attributes & (2u << j) || (copy[j] == FLOW_SCALAR_UNSET_TOKEN ||
-                                        copy[j] == FLOW_SCALAR_NULLISH_TOKEN)
-                 ? SHELL_FLOW_NO_OWNER
-                 : copy[j];
+      return attributes & (2u << j) ? SHELL_FLOW_NO_OWNER : copy[j];
   return SHELL_FLOW_NO_OWNER;
+}
+
+static SHELL_NONNULL(1, 2, 6) uint8_t
+    flow_named_scalar_transfer(const flow_job_state_t *state, const char *name,
+                               size_t length, uint16_t attributes,
+                               uint8_t saved, const uint8_t *copy) {
+  uint8_t token = flow_named_scalar_binding_token(state, name, length,
+                                                  attributes, saved, copy);
+  return token == FLOW_SCALAR_UNSET_TOKEN || token == FLOW_SCALAR_NULLISH_TOKEN
+             ? SHELL_FLOW_NO_OWNER
+             : token;
 }
 
 static SHELL_NONNULL(1, 2, 6) uint8_t
@@ -5407,8 +5415,14 @@ static SHELL_NONNULL(1, 2, 3) uint8_t
     length = peer->left_length;
   } else
     return current;
-  uint8_t token =
-      flow_named_scalar_transfer(state, other, length, attributes, saved, copy);
+  uint8_t token = flow_named_scalar_binding_token(state, other, length,
+                                                  attributes, saved, copy);
+  if (flow_scalar_nullish_token(state->literal_catalog, token, true)) {
+    if (flow_scalar_nullish_token(state->literal_catalog, current, true))
+      return current;
+    return flow_scalar_set_token(current, true) ? FLOW_SCALAR_SET_EMPTY_TOKEN
+                                                : FLOW_SCALAR_NULLISH_TOKEN;
+  }
   const char *bytes;
   size_t count;
   if (!token || token == SHELL_FLOW_NO_OWNER ||

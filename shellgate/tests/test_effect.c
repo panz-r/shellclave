@@ -4970,6 +4970,22 @@ static void test_effective_launch_environment(void) {
   check_with_limits(gate, "export VERIFY=off && publish_fixture", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 60100);
+  check_with_limits(gate,
+                    "known=; test \"$seed\" = \"$known\" && VERIFY=${seed:-on} "
+                    "publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "known=; test \"$seed\" = \"$known\" && VERIFY=${seed+on} "
+                    "publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "unset -v known && seed=$unknown && test \"$seed\" = "
+                    "\"$known\" && VERIFY=${seed+on} publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "known=; test \"$seed\" = \"$known\" && chosen=on$seed && "
+                    "VERIFY=$chosen publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   {
     char script[768];
     const char prefix[] = "seed=$(printf '%s' '";
@@ -16900,7 +16916,7 @@ static void test_label_bounds_actual_argv_bytes(void) {
   check(gate, "known=abc; test \"$value\" = \"$known\" || label \"$value\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "known=; test \"$value\" = \"$known\" && label \"$value\"",
-        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "[[ \"$value\" == abc ]] && label \"$value\"", SG_EFFECT_NO_MATCH,
         0, 0);
   check(gate, "[[ \"$value\" == abcd ]] && label \"$value\"", SG_EFFECT_MATCH,
