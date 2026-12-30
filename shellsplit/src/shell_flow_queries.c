@@ -4243,6 +4243,21 @@ enum {
 };
 _Static_assert(SHELL_DEP_MAX_NODES < FLOW_SCALAR_SET_OPAQUE_TOKEN,
                "symbolic result token is distinct from biased launch IDs");
+/* A value class join can lose exact bytes while retaining an ordinary
+ * set binding. Never apply this lattice to job identities or origin facts. */
+static uint8_t flow_scalar_join(uint8_t old, uint8_t after, bool biased) {
+  if (!old && biased)
+    return after;
+  if (old == after)
+    return after;
+  const unsigned maximum =
+      biased ? SHELL_DEP_MAX_NODES : SHELL_DEP_MAX_NODES - 1u;
+  if ((old <= maximum || old == FLOW_SCALAR_SET_OPAQUE_TOKEN) &&
+      (after <= maximum || after == FLOW_SCALAR_SET_OPAQUE_TOKEN))
+    return FLOW_SCALAR_SET_OPAQUE_TOKEN;
+  return SHELL_FLOW_NO_OWNER;
+}
+
 enum { FLOW_JOB_COPY_LANES = 10 };
 _Static_assert(SHELL_FLOW_MAX_POINTS < (1u << FLOW_JOB_COPY_LANES),
                "job query lane budget must cover graph logarithm");
@@ -5648,7 +5663,9 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
       if (peer_edge && !(attributes & 1u))
         value = flow_scalar_peer_value(state, peer, state->name, state->length,
                                        attributes, saved, copy, value);
-      joined = flow_job_join(old, value);
+      joined = state->literal_catalog && !state->protected_name
+                   ? flow_scalar_join(old, value, true)
+                   : flow_job_join(old, value);
       changed |= old != joined;
       state->saved[to] = joined;
     }
@@ -5670,7 +5687,9 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
         value = flow_scalar_peer_value(state, peer, state->copy[j].name,
                                        state->copy[j].length, attributes, saved,
                                        copy, value);
-      joined = flow_job_join(old, value);
+      joined = state->literal_catalog && !state->protected_name
+                   ? flow_scalar_join(old, value, true)
+                   : flow_job_join(old, value);
       changed |= old != joined;
       state->copy[j].input[to] = joined;
     }
@@ -6361,12 +6380,13 @@ static SHELL_NONNULL(1) bool flow_scalar_launch_snapshot_admitted(
            cmd->effective_command_token);
 }
 
-static SHELL_NONNULL(3, 4, 5) void flow_scalar_observe_value(
+static SHELL_NONNULL(3, 4) void flow_scalar_observe_value(
     uint8_t owner, uint8_t doc, uint8_t *documents,
-    shell_flow_owner_set_t *seen, shell_flow_owner_set_t *mixed) {
-  if (shell_flow_owner_contains(seen, owner) && documents[owner] != doc)
-    shell_flow_owner_insert(mixed, owner);
-  documents[owner] = doc;
+    shell_flow_owner_set_t *seen) {
+  if (shell_flow_owner_contains(seen, owner))
+    documents[owner] = flow_scalar_join(documents[owner], doc, false);
+  else
+    documents[owner] = doc;
   shell_flow_owner_insert(seen, owner);
 }
 
@@ -6401,7 +6421,7 @@ void shell_flow_literal_scalar_binding_scoped(
   flow_job_propagate(dep, flow, schedule, &state);
   free(histories);
   memset(documents, SHELL_FLOW_NO_OWNER, SHELL_DEP_MAX_NODES);
-  shell_flow_owner_set_t mixed = {0}, seen = {0};
+  shell_flow_owner_set_t seen = {0};
   unsigned invocation_end = commands->invocation_count;
   unsigned launch_end = invocation_end + commands->async_launch_count;
   for (uint16_t j = 0; j < launch_end + flow->point_count; ++j) {
@@ -6428,7 +6448,7 @@ void shell_flow_literal_scalar_binding_scoped(
                               saved[at] == FLOW_SCALAR_SET_OPAQUE_TOKEN)
                       ? saved[at]
                       : SHELL_FLOW_NO_OWNER;
-    flow_scalar_observe_value(owner, doc, documents, &seen, &mixed);
+    flow_scalar_observe_value(owner, doc, documents, &seen);
   }
   /* The same sparse launch cohort walk used for inherited environment
    * observations; the incoming scalar state precedes its continuation.
@@ -6449,12 +6469,8 @@ void shell_flow_literal_scalar_binding_scoped(
     for (uint8_t owner; (owner = flow_next_cohort_external(dep, &member)) !=
                         SHELL_FLOW_NO_OWNER;)
       if (flow_scalar_cohort_snapshot_admitted(&dep->nodes[owner].cmd))
-        flow_scalar_observe_value(owner, doc, documents, &seen, &mixed);
+        flow_scalar_observe_value(owner, doc, documents, &seen);
   }
-  for (uint8_t owner = shell_flow_owner_next(&mixed, 0u);
-       owner != SHELL_FLOW_NO_OWNER;
-       owner = shell_flow_owner_next(&mixed, (uint8_t)(owner + 1u)))
-    documents[owner] = SHELL_FLOW_NO_OWNER;
   for (uint8_t owner = 0; owner < dep->node_count; ++owner)
     if (documents[owner] == FLOW_SCALAR_UNSET_TOKEN) {
       if (unset)
