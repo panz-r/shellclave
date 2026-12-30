@@ -15991,6 +15991,15 @@ static SHELL_NONNULL(1) bool dep_pipeline_literal_arguments(
   return true;
 }
 
+bool shell_dep_literal_command_preserves_scalar(const shell_dep_cmd_t *cmd,
+                                                const char *name,
+                                                size_t length) {
+  return cmd->effective_command_known &&
+         cmd->effective_command_token < cmd->token_count &&
+         dep_pipeline_literal_arguments(cmd) &&
+         shell_dep_job_analysis_preserves_scalar(cmd, name, length);
+}
+
 /* A fixed stdout format with no %n and no -v destination cannot clobber
  * a reaching scalar. Static argument shape separately excludes expansions
  * that might write even though the formatter does not. */

@@ -418,5 +418,10 @@ bool shell_dep_job_analysis_preserves_parent(const shell_dep_cmd_t *cmd)
 bool shell_dep_job_analysis_preserves_scalar(const shell_dep_cmd_t *cmd,
                                              const char *name, size_t length)
     SHELL_NONNULL(1, 2);
+/* Scalar preservation plus static retained operands: the argument expansion
+ * itself cannot write. The caller still owns prefix, setup and scope. */
+bool shell_dep_literal_command_preserves_scalar(const shell_dep_cmd_t *cmd,
+                                                const char *name, size_t length)
+    SHELL_NONNULL(1, 2);
 
 #endif

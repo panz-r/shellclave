@@ -54,9 +54,8 @@ static SHELL_NONNULL(1, 2, 3) bool control_literal_entry_scalar(
       doc, value, CONTROL_LITERAL_ENTRY_SCALAR_BYTES, used);
 }
 
-/* Use the same scalar-preservation certificate as the reaching-owner
- * queries, but only on decoded operandless Bash builtins without setup.
- * A dynamic argument to even a no-op could assign the scalar. */
+/* Use the same scalar-preservation facts as the reaching-owner queries.
+ * Only certified passive builtins with literal argv may be crossed here. */
 static SHELL_NONNULL(1, 2, 3) uint8_t
     control_scalar_first_observer(const shell_dep_graph_t *dep,
                                   const control_shape_t *model,
@@ -66,9 +65,8 @@ static SHELL_NONNULL(1, 2, 3) uint8_t
     const control_stage_t *stage = &model->stages[next - 1u];
     if (node->type != SHELL_NODE_CMD || stage->kind != CONTROL_RETURN ||
         (stage->flags & CONTROL_SETUP) || !node->cmd.status_builtin_return ||
-        node->cmd.token_count != node->cmd.effective_command_token + 1u ||
-        !shell_dep_job_analysis_preserves_scalar(&node->cmd, doc->name,
-                                                 doc->name_len))
+        !shell_dep_literal_command_preserves_scalar(&node->cmd, doc->name,
+                                                    doc->name_len))
       break;
     next = model->next[next - 1u];
   }
