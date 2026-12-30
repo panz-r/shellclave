@@ -1,4 +1,5 @@
 #include "shell_bits_internal.h"
+#include "shell_builtin_internal.h"
 #include "shell_builtin_word_internal.h"
 #include "shell_dep_metadata_internal.h"
 #include "shell_scalar_pattern_internal.h"
@@ -3287,12 +3288,81 @@ static SHELL_NONNULL(1, 2) uint64_t
   return retained;
 }
 
+static SHELL_NONNULL(1,
+                     2) bool test_source_equals(const shell_test_value_t *word,
+                                                const char *literal) {
+  return word->source &&
+         shell_source_word_static_equals(word->source, word->length, literal);
+}
+
+bool shell_test_scalar_observation(const shell_test_value_t *words,
+                                   size_t count, bool bracket,
+                                   shell_dep_scalar_string_test_t *out,
+                                   unsigned *operand) {
+  if (!count || count > 5u ||
+      (bracket && !test_source_equals(&words[count - 1u], "]")))
+    return false;
+  size_t end = count - bracket;
+  unsigned first = 0u;
+  bool invert = false;
+  if (end > 1u && test_source_equals(&words[0], "!")) {
+    invert = true;
+    ++first;
+  }
+  size_t arity = end - first;
+  unsigned selected = first;
+  bool empty = false;
+  if (arity == 2u) {
+    if (test_source_equals(&words[first], "-z"))
+      empty = true;
+    else if (!test_source_equals(&words[first], "-n"))
+      return false;
+    selected = first + 1u;
+  } else if (arity == 3u && !invert) {
+    /* The three-argument shortcut tests string equality, not patterns and
+     * not the possibly operator-looking scalar value. Empty literal only:
+     * that result can exclude a nonempty record on a particular route. */
+    bool equal = test_source_equals(&words[first + 1u], "=") ||
+                 test_source_equals(&words[first + 1u], "==");
+    if (!equal && !test_source_equals(&words[first + 1u], "!="))
+      return false;
+    if (test_source_equals(&words[first], ""))
+      selected = first + 2u;
+    else if (!test_source_equals(&words[first + 2u], ""))
+      return false;
+    empty = equal;
+  } else if (arity != 1u) {
+    return false;
+  }
+  const shell_test_value_t *word = &words[selected];
+  const char *name;
+  size_t length;
+  if (!word->source ||
+      !shell_word_quoted_named_parameter(word->source, word->length, &name,
+                                         &length) ||
+      !shell_wait_result_plain_name(name, length))
+    return false;
+  *out = (shell_dep_scalar_string_test_t){
+      name, length,
+      empty != invert ? SHELL_DEP_RETURN_SUCCESS : SHELL_DEP_RETURN_FAILURE};
+  if (operand)
+    *operand = selected;
+  return true;
+}
+
 unsigned shell_test_literal_return(const shell_test_program_t *program,
                                    int8_t *file_polarity,
                                    uint64_t *metadata_lanes) {
   *file_polarity = 0;
   if (metadata_lanes)
     *metadata_lanes = 0;
+  shell_dep_scalar_string_test_t scalar;
+  unsigned operand;
+  if (program->word_count && !program->admission_error &&
+      shell_test_scalar_observation(program->words, program->word_count,
+                                    program->bracket, &scalar, &operand) &&
+      !program->words[operand].known)
+    return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
   if (program->uncertain || program->proven_error ||
       program->word_count > SHELL_TEST_STATIC_RETURN_WORDS)
     return 0;

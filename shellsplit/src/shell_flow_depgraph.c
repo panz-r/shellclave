@@ -1028,6 +1028,19 @@ bool shell_flow_program_from_depgraph(
         shell_flow_is_status_recipe(model->stages[e->to].kind) &&
         (model->stages[e->to].flags & CONTROL_SCALAR_READ))
       continue;
+    /* A counted Bash test/[ reads its one certified scalar in argv.
+     * Keep the exact dependency attached to the ordinary invocation and
+     * raw returns instead of adding a competing conditional stage. */
+    if (e->type == SHELL_EDGE_ENV && e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ &&
+        from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
+        to->type == SHELL_NODE_CMD &&
+        model->stages[e->to].kind == CONTROL_RETURN) {
+      shell_dep_scalar_string_test_t test;
+      if (shell_dep_scalar_string_test(&to->cmd, &test) &&
+          shell_dep_doc_env_name_equals(&from->doc, test.name,
+                                        test.name_length))
+        continue;
+    }
     /* The mixed-entry case source certificate includes only fixed
      * external launches and pure quoted argument reads. A retained read
      * in one of those bodies cannot be another setup or a control edge. */

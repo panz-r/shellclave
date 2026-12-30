@@ -16385,6 +16385,9 @@ bool shell_dep_job_analysis_preserves_scalar(const shell_dep_cmd_t *cmd,
        dep_token_static_equals(&target, "true") ||
        dep_token_static_equals(&target, "false")))
     return true;
+  shell_dep_scalar_string_test_t scalar_test;
+  if (shell_dep_scalar_string_test(cmd, &scalar_test))
+    return true;
   if (!dep_token_static_equals(&target, "wait"))
     return false;
   unsigned flags = 0;
@@ -16446,6 +16449,9 @@ bool shell_dep_literal_builtin_preserves_scalar(const shell_dep_cmd_t *cmd,
     return false;
   unsigned head = cmd->effective_command_token;
   dep_token_t target = {cmd->tokens[head], cmd->token_lens[head]};
+  shell_dep_scalar_string_test_t scalar_test;
+  if (shell_dep_scalar_string_test(cmd, &scalar_test))
+    return true;
   if (!dep_token_static_equals(&target, "printf") &&
       !dep_token_static_equals(&target, ":") &&
       !dep_token_static_equals(&target, "true") &&
@@ -28789,6 +28795,25 @@ static SHELL_NONNULL(1, 2, 3) bool dep_scalar_string_recipe(
 
 bool shell_dep_scalar_string_test(const shell_dep_cmd_t *cmd,
                                   shell_dep_scalar_string_test_t *out) {
+  if (cmd->kind == SHELL_COMMAND_SIMPLE) {
+    unsigned head = cmd->effective_command_token;
+    if (cmd->status_builtin_return != SHELL_DEP_RETURN_EITHER ||
+        !cmd->effective_command_known ||
+        !dep_builtin_return_wrapper(cmd->effective_command_wrapper) ||
+        head >= cmd->token_count || cmd->token_count - head - 1u > 5u)
+      return false;
+    dep_token_t target = {cmd->tokens[head], cmd->token_lens[head]};
+    bool bracket = dep_token_static_equals(&target, "[");
+    if (!bracket && !dep_token_static_equals(&target, "test"))
+      return false;
+    shell_test_value_t words[5] = {{0}};
+    unsigned count = cmd->token_count - head - 1u;
+    for (unsigned j = 0; j < count; ++j) {
+      words[j].source = cmd->tokens[head + 1u + j];
+      words[j].length = cmd->token_lens[head + 1u + j];
+    }
+    return shell_test_scalar_observation(words, count, bracket, out, NULL);
+  }
   shell_dep_scalar_string_test_t test;
   dep_token_t literal;
   if (!dep_scalar_string_recipe(cmd, &test, &literal))
@@ -53040,6 +53065,18 @@ static SHELL_NONNULL(1) bool dep_prepare_retained_test(
     const shell_dep_cmd_t *owner, uint32_t target,
     dep_test_observation_inventory_t *inventory,
     dep_test_return_observation_t *test_result) {
+  shell_dep_scalar_string_test_t scalar;
+  if (shell_dep_scalar_string_test(owner, &scalar)) {
+    /* The shared counted source recipe has no file observations and
+     * admits both returns without decoding a runtime operand. */
+    if (inventory)
+      inventory->metadata_lanes = 0u;
+    if (test_result) {
+      test_result->outcomes = SHELL_TEST_FALSE | SHELL_TEST_TRUE;
+      test_result->file_polarity = 0;
+    }
+    return true;
+  }
   bool bracket = shell_source_static_builtin_kind(owner->tokens[target],
                                                   owner->token_lens[target]) ==
                  SHELL_SOURCE_BUILTIN_BRACKET;

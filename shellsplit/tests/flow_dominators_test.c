@@ -4275,6 +4275,55 @@ static void wait_termination_index_separates_success_from_failed_setup(void) {
   }
 }
 
+static void counted_builtin_scalar_tests_have_passive_raw_return_ports(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source;
+    uint8_t empty;
+  } cases[] = {
+      {"test -n \"$value\" && accept", SHELL_DEP_RETURN_FAILURE},
+      {"[ -z \"$value\" ] || accept", SHELL_DEP_RETURN_SUCCESS},
+      {"test ! -z \"$value\" && accept", SHELL_DEP_RETURN_FAILURE},
+      {"test \"$value\" && accept", SHELL_DEP_RETURN_FAILURE},
+      {"[ \"$value\" = '' ] || accept", SHELL_DEP_RETURN_SUCCESS},
+      {"command -- test '' != \"$value\" && accept", SHELL_DEP_RETURN_FAILURE},
+  };
+  for (unsigned j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    const char *source = cases[j].source;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    shell_flow_graph_t graph;
+    bool modeled = shell_flow_graph_build(&dep, &graph);
+    if (!modeled) {
+      fprintf(stderr, "scalar test graph unavailable: %s\n", source);
+      for (uint32_t k = 0; k < dep.node_count; ++k)
+        if (dep.nodes[k].type == SHELL_NODE_CMD)
+          fprintf(stderr, "owner %u: head %u return %u lookup %u\n", k,
+                  dep.nodes[k].cmd.effective_command_token,
+                  dep.nodes[k].cmd.status_builtin_return,
+                  dep.nodes[k].cmd.effective_command_known);
+    }
+    CHECK(modeled);
+    unsigned found = 0u, raw_success = 0u, raw_failure = 0u;
+    for (uint16_t at = 0; at < graph.point_count; ++at) {
+      const shell_flow_point_t *point = &graph.points[at];
+      if (point->owner >= dep.node_count ||
+          dep.nodes[point->owner].type != SHELL_NODE_CMD)
+        continue;
+      shell_dep_scalar_string_test_t test;
+      if (!shell_dep_scalar_string_test(&dep.nodes[point->owner].cmd, &test))
+        continue;
+      CHECK(test.name_length == 5u && !memcmp(test.name, "value", 5u));
+      CHECK(test.empty_return == cases[j].empty);
+      found += point->kind == SHELL_FLOW_INVOKE;
+      raw_success += point->kind == SHELL_FLOW_RETURN_SUCCESS;
+      raw_failure += point->kind == SHELL_FLOW_RETURN_FAILURE;
+    }
+    CHECK(found == 1u && raw_success == 1u && raw_failure == 1u);
+  }
+}
+
 static void plain_scalar_comparison_keeps_both_boolean_routes(void) {
   static shell_dep_graph_t dep;
   static const char *const covered[] = {
@@ -22592,6 +22641,7 @@ int main(void) {
   retained_stack_meter_consumes_each_cyclic_input_once();
   retained_stack_transfer_handles_back_edges();
   parent_launch_cohorts_match_pair_connectivity();
+  counted_builtin_scalar_tests_have_passive_raw_return_ports();
   plain_scalar_comparison_keeps_both_boolean_routes();
   wait_termination_index_separates_success_from_failed_setup();
   ordinary_wait_termination_requires_fixed_job_control_profile();

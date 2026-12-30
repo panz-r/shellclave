@@ -184,6 +184,15 @@ enum {
  * SHELL_TEST_STATIC_RETURN_WORDS), keyed by a file primary's left operand.
  * The nibble uses the same order as SHELL_DEP_EDGE_FLAG_METADATA_LANES,
  * without its shift. Only certain raw-return grammar supplies lanes. */
+/* Counted test/[ string forms whose one whole quoted scalar operand
+ * cannot change argv arity or select a variable-writing interpretation.
+ * Reuse the same source recipe in raw-return certification and retained
+ * scalar predicates. The returned empty lane is raw, before list negation. */
+bool shell_test_scalar_observation(const shell_test_value_t *words,
+                                   size_t count, bool bracket,
+                                   shell_dep_scalar_string_test_t *out,
+                                   unsigned *operand) SHELL_NONNULL(1, 4);
+
 unsigned shell_test_literal_return(const shell_test_program_t *program,
                                    int8_t *file_polarity,
                                    uint64_t *metadata_lanes)
