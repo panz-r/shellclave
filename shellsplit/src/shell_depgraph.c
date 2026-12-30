@@ -18400,7 +18400,12 @@ static SHELL_NONNULL(1) uint16_t
                                .value_len = (uint32_t)(end - name - 1u)};
       char bytes[SHELL_SCALAR_OPERAND_BYTES];
       size_t written;
+      unsigned positional;
       if (!shell_word_passive_assignment_value(value.value, value.value_len) &&
+          !shell_word_positional_assignment_reference(
+              value.value, value.value_len, &positional) &&
+          !shell_word_passive_positional_assignment_value(value.value,
+                                                          value.value_len) &&
           !shell_dep_doc_write_exact_scalar_value(&value, bytes, sizeof bytes,
                                                   &written))
         return 0;

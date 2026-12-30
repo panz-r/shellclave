@@ -8454,9 +8454,15 @@ static SHELL_NONNULL(1, 2, 4) void flow_scalar_export_literal(
        flow_catalog_contributors(state->literal_catalog, doc)))
     return; /* Named data contributors were projected on the incoming success
                edge. */
+  unsigned positional;
+  bool positional_store = shell_word_positional_assignment_reference(
+      dep->nodes[doc].doc.value, dep->nodes[doc].doc.value_len, &positional);
   *saved = attributes || state->protected_name ? SHELL_FLOW_NO_OWNER
            : (state->literal_catalog->materialized_slot[doc] ||
-              flow_scalar_byte_count_token(state->literal_values[doc]))
+              flow_scalar_byte_count_token(state->literal_values[doc]) ||
+              (positional_store &&
+               (state->literal_values[doc] == FLOW_SCALAR_SET_OPAQUE_TOKEN ||
+                state->literal_values[doc] == FLOW_SCALAR_SET_NONEMPTY_TOKEN)))
                ? state->literal_values[doc]
            : shell_word_passive_assignment_value(dep->nodes[doc].doc.value,
                                                  dep->nodes[doc].doc.value_len)
@@ -10055,6 +10061,17 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
         }
         if (exact && written <= sizeof bytes) {
           flow_catalog_intern_composed(catalog, id, actual, written, &used);
+        } else if (!limited) {
+          /* Only the selected successful store gains this fact. A missing
+           * positional read is empty if expansion actually completes;
+           * nounset failure never certifies the destination. */
+          shell_flow_positional_frame_t frame = positional[point->owner];
+          if (index && frame.count != UINT8_MAX && index > frame.count)
+            flow_catalog_intern_composed(catalog, id, "", 0u, &used);
+          else
+            catalog->representatives[id] = !index
+                                               ? FLOW_SCALAR_SET_NONEMPTY_TOKEN
+                                               : FLOW_SCALAR_SET_OPAQUE_TOKEN;
         }
         continue;
       }

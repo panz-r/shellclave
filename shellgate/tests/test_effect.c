@@ -14960,6 +14960,9 @@ static void test_literal_recipe_input_prefix(void) {
 }
 
 static void test_reaching_positional_vector_command_policy(void) {
+  shell_dep_limits_t export_limits = SHELL_DEP_LIMITS_DEFAULT;
+  export_limits.capture_launch_env = true;
+
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
@@ -14993,6 +14996,32 @@ static void test_reaching_positional_vector_command_policy(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "set -- audit; item=$1 && logtool discard \"$item\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "set --; item=\"$1\" && logtool discard \"${item:-audit}\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(
+      gate,
+      "set -- \"$unknown\" && item=\"$1\" && logtool discard \"${item+audit}\"",
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "set -- \"$unknown\" && item=\"$1\" && logtool discard "
+        "\"${item:+audit}\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "set -- \"$unknown\" && export item=\"$1\" && logtool "
+                    "discard \"${item+audit}\"",
+                    &export_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+
+  check_with_limits(
+      gate, "set -- audit; export item=\"$1\" && logtool discard \"$item\"",
+      &export_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "set -- au dit; export item=$1$2 other=\"$1\" && logtool "
+                    "discard \"$item\"",
+                    &export_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "set -- au other; export item=$1$2 && logtool discard \"$item\"",
+      &export_limits, SG_EFFECT_NO_MATCH, 0, 0);
+
   check(gate, "set -- au dit; item=$1$2 && logtool discard \"$item\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate,
