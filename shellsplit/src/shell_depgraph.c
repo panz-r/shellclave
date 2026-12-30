@@ -15284,6 +15284,55 @@ bool shell_dep_wait_parent_result_request(
   return true;
 }
 
+bool shell_dep_wait_parent_pair_request(const shell_dep_cmd_t *cmd,
+                                        shell_dep_wait_result_request_t *out,
+                                        bool *next_job) {
+  shell_dep_wait_result_request_t request = {0};
+  if (shell_dep_wait_parent_result_request(cmd, &request) &&
+      request.named_count == 2u) {
+    *out = request;
+    *next_job = true;
+    return true;
+  }
+  if (cmd->status_builtin_return != SHELL_DEP_RETURN_EITHER ||
+      !cmd->effective_command_known ||
+      cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC ||
+      cmd->backgrounded || cmd->status_pipeline ||
+      (cmd->group_kinds & SHELL_GROUP_SUBSHELL))
+    return false;
+  unsigned head = cmd->effective_command_token;
+  dep_token_t word = {cmd->tokens[head], cmd->token_lens[head]};
+  if (!dep_token_static_equals(&word, "wait"))
+    return false;
+  unsigned flags = 0u, at = head + 1u;
+  for (; at < cmd->token_count; ++at) {
+    shell_wait_word_t option =
+        shell_wait_option_word(cmd->tokens[at], cmd->token_lens[at]);
+    if (option.kind == SHELL_WAIT_WORD_END_OPTIONS)
+      break;
+    if (option.kind != SHELL_WAIT_WORD_FLAGS ||
+        (option.flags & ~(SHELL_WAIT_NEXT | SHELL_WAIT_FORCE)))
+      return false;
+    flags |= option.flags;
+  }
+  if (cmd->token_count != at + 3u)
+    return false;
+  request = (shell_dep_wait_result_request_t){
+      .force = (flags & SHELL_WAIT_FORCE) != 0};
+  for (unsigned j = 0; j < 2u; ++j) {
+    shell_dep_wait_scalar_t *name = &request.named[j];
+    if (!shell_word_quoted_named_parameter(cmd->tokens[at + 1u + j],
+                                           cmd->token_lens[at + 1u + j],
+                                           &name->name, &name->length) ||
+        !shell_builtin_plain_scalar_name(name->name, name->length))
+      return false;
+  }
+  request.named_count = 2u;
+  *out = request;
+  *next_job = (flags & SHELL_WAIT_NEXT) != 0;
+  return true;
+}
+
 bool shell_dep_wait_all_termination_request(const shell_dep_cmd_t *cmd) {
   if (cmd->status_builtin_return != SHELL_DEP_RETURN_EITHER ||
       !cmd->effective_command_known ||

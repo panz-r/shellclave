@@ -3431,6 +3431,52 @@ static void wait_result_request_borrows_ordered_source_roles(void) {
   }
 }
 
+static void parent_wait_pair_keeps_order_and_selection_mode(void) {
+  static shell_dep_graph_t graph;
+  static const struct {
+    const char *source;
+    bool covered, next, force, result;
+  } cases[] = {
+      {"wait -- \"$first\" \"${second}\"", true, false, false, false},
+      {"command -- wait -f -- \"$first\" \"$second\"", true, false, true,
+       false},
+      {"builtin wait -n -f -- \"$first\" \"$second\"", true, true, true, false},
+      {"wait -n -p winner -- \"$first\" \"$second\"", true, true, false, true},
+      {"wait -- \"$first\"", false, false, false, false},
+      {"wait -- \"$first\" 42", false, false, false, false},
+      {"wait -- \"$first\" \"$second\" \"$third\"", false, false, false, false},
+      {"( wait -- \"$first\" \"$second\" )", false, false, false, false},
+      {"wait -- \"$first\" \"$!\"", false, false, false, false},
+  };
+  for (unsigned t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *source = cases[t].source;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &graph) == SHELL_DEP_OK);
+    unsigned found = 0;
+    for (uint32_t j = 0; j < graph.node_count; ++j) {
+      if (graph.nodes[j].type != SHELL_NODE_CMD)
+        continue;
+      shell_dep_wait_result_request_t pair = {.named_count = 99u};
+      bool next = false;
+      CHECK(shell_dep_wait_parent_pair_request(&graph.nodes[j].cmd, &pair,
+                                               &next) == cases[t].covered);
+      if (cases[t].covered) {
+        CHECK(pair.named_count == 2u && next == cases[t].next &&
+              pair.force == cases[t].force &&
+              !!pair.result.name == cases[t].result);
+        CHECK(pair.named[0].length == 5u &&
+              !memcmp(pair.named[0].name, "first", 5u));
+        CHECK(pair.named[1].length == 6u &&
+              !memcmp(pair.named[1].name, "second", 6u));
+      } else {
+        CHECK(pair.named_count == 99u);
+      }
+      ++found;
+    }
+    CHECK(found == 1u);
+  }
+}
+
 static void parent_last_job_wait_owner(void) {
   static const struct {
     const char *script, *owner;
@@ -22319,6 +22365,7 @@ int main(void) {
   many_status_pipelines();
   wait_last_pid_preserves_options();
   wait_result_request_borrows_ordered_source_roles();
+  parent_wait_pair_keeps_order_and_selection_mode();
   parent_last_job_wait_owner();
   parent_last_job_capture_stage();
   parent_saved_job_wait_owner();
