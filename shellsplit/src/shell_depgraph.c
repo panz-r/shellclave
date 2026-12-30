@@ -59189,8 +59189,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
            (n->group.kind != SHELL_GROUP_CASE ||
             !n->group.case_selector_unresolved ||
             !n->group.case_selection_approximate ||
-            n->group.status_stage_count != 2u ||
-            n->group.status_case_body_count != 2u ||
+            n->group.status_case_body_count < 2u ||
+            n->group.status_stage_count != n->group.status_case_body_count ||
             n->group.status_case_ordered ||
             n->group.status_case_trailing_empty)) ||
           (n->group.case_selection_approximate &&

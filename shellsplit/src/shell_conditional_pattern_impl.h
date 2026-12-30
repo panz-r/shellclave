@@ -5712,19 +5712,21 @@ static SHELL_NONNULL(1, 2, 3) bool case_plain_launch_body(
   return true;
 }
 
-static SHELL_NONNULL(1, 2, 3) bool case_optional_fallthrough_pair(
+static SHELL_NONNULL(1, 2, 3) bool case_optional_fallthrough_chain(
     const char *source, const shell_parse_result_t *parsed,
     const shell_group_t *group) {
-  if (!group->end || group->case_clause_count != 2u)
+  if (!group->end || group->case_clause_count < 2u)
     return false;
-  const shell_case_clause_t *first =
-      &parsed->case_clauses[group->case_first_clause];
-  const shell_case_clause_t *second = &parsed->case_clauses[first->next];
-  return first->terminator == SHELL_CASE_END_FALLTHROUGH &&
-         (second->terminator == SHELL_CASE_END_BREAK ||
-          second->terminator == SHELL_CASE_END_IMPLICIT) &&
-         case_plain_launch_body(source, parsed, first) &&
-         case_plain_launch_body(source, parsed, second);
+  for (uint16_t at = group->case_first_clause; at != UINT16_MAX;) {
+    const shell_case_clause_t *arm = &parsed->case_clauses[at];
+    at = arm->next;
+    if (!case_plain_launch_body(source, parsed, arm) ||
+        (at != UINT16_MAX ? arm->terminator != SHELL_CASE_END_FALLTHROUGH
+                          : arm->terminator != SHELL_CASE_END_BREAK &&
+                                arm->terminator != SHELL_CASE_END_IMPLICIT))
+      return false;
+  }
+  return true;
 }
 
 shell_error_t shell_case_select_arms(const char *source,
@@ -5969,12 +5971,12 @@ shell_error_t shell_case_select_arms(const char *source,
   const char *scalar;
   size_t scalar_length;
   if (result.sequential && uncertain && !subject && unresolved_word &&
-      result.body_choices == 2u &&
+      result.body_choices >= 2u &&
       (result.passive_selector ||
        (shell_source_word_parameter_name(unresolved_word, unresolved_length,
                                          &scalar, &scalar_length) &&
         !shell_ascii_digit((unsigned char)scalar[0]))) &&
-      case_optional_fallthrough_pair(source, parsed, group)) {
+      case_optional_fallthrough_chain(source, parsed, group)) {
     /* The selector may enter either arm, or miss both. Independent state
      * projections can safely give the second arm the entry descriptor/CWD
      * facts because neither launch changes them. Its control link is kept. */

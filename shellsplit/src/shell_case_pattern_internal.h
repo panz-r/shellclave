@@ -66,8 +66,8 @@ typedef struct {
    * scalar holes. This certifies dispatch shape, not the selector value. */
   bool passive_selector;
   bool sequential; /* One resolved path through nonbreaking terminators. */
-  /* Two pure command bodies: the first continues into the second, and
-   * dispatch can also enter the second directly. */
+  /* A suffix of pure command bodies. Every nonfinal body continues into
+   * the next one, and pattern dispatch can enter an interior body. */
   bool optional_fallthrough;
   bool trailing_empty; /* A later empty arm resets the returning status. */
   bool empty_success;  /* A selected arm is empty, or no pattern may match. */

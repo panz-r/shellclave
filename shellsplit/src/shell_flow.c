@@ -566,8 +566,8 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
                   ? body_success
                   : failure;
           /* Neither direct dispatch nor an external launch changes the
-           * selector. The first body's ordinary returns reach the second;
-           * fixed errexit still terminates an untested first-body failure. */
+           * selector. Nonfinal ordinary returns reach the next body;
+           * fixed errexit still terminates an untested earlier failure. */
           control_list_job_t arm =
               control_job(job, body, body_success, body_failure, invoked);
           arm.tested_scope = tested;

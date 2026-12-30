@@ -1369,8 +1369,8 @@ typedef struct {
   bool status_case_trailing_empty;
   /* The nonempty case lists execute in sequence, not as alternatives. */
   bool status_case_ordered;
-  /* In the certified two-body mixed-entry case, the first body falls
-   * through to the second; the second is also a possible direct entry. */
+  /* In the certified mixed-entry case, each nonfinal body falls through
+   * to the next; that body is also a possible direct entry. */
   bool status_case_optional_fallthrough;
   /* Effective timing mode for this compound's local syntactic pipeline. A
    * later compound member inherits the mode without becoming a direct timing
