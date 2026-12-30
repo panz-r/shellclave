@@ -3295,6 +3295,19 @@ static SHELL_NONNULL(1,
          shell_source_word_static_equals(word->source, word->length, literal);
 }
 
+/* A quote pair around a bare ordinary identifier still exposes a single
+ * contiguous source span. Do not decode arrays, arithmetic subscripts, or
+ * compound/dynamic name construction into an ordinary binding proof. */
+bool shell_test_static_presence_name(const char **word, size_t *width) {
+  if (*word && *width >= 2u && ((*word)[0] == '\'' || (*word)[0] == '"') &&
+      (*word)[*width - 1u] == (*word)[0]) {
+    ++*word;
+    *width -= 2u;
+  }
+  return *word && *width && shell_word_scalar_name(*word, *width) &&
+         shell_builtin_plain_scalar_name(*word, *width);
+}
+
 bool shell_test_counted_string_equality_words(const shell_test_value_t *words,
                                               size_t count, bool bracket,
                                               unsigned operands[2],

@@ -218,6 +218,9 @@ bool shell_test_scalar_string_recipe(const shell_test_value_t *words,
                                      shell_test_scalar_string_recipe_t *out)
     SHELL_NONNULL(1, 4);
 
+/* Bare or simply quoted contiguous ordinary variable presence name. */
+bool shell_test_static_presence_name(const char **word, size_t *width)
+    SHELL_NONNULL(1, 2);
 bool shell_test_scalar_observation(const shell_test_value_t *words,
                                    size_t count, bool bracket,
                                    shell_dep_scalar_string_test_t *out,

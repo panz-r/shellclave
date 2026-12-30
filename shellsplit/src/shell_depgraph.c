@@ -29648,8 +29648,7 @@ bool shell_dep_scalar_presence_test(const shell_dep_cmd_t *cmd,
     return false;
   const char *word = cmd->conditional_operands[0];
   size_t width = cmd->conditional_operand_lengths[0];
-  if (!word || !width || !shell_word_scalar_name(word, width) ||
-      !shell_builtin_plain_scalar_name(word, width))
+  if (!shell_test_static_presence_name(&word, &width))
     return false;
   *name = word;
   *length = width;
