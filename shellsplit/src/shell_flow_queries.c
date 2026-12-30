@@ -5375,10 +5375,13 @@ static SHELL_NONNULL(1, 2, 4) void flow_scalar_export_literal(
        flow_catalog_contributors(state->literal_catalog, doc)))
     return; /* Named data contributors were projected on the incoming success
                edge. */
-  *saved = attributes || state->protected_name ||
-                   !state->literal_catalog->materialized_slot[doc]
-               ? SHELL_FLOW_NO_OWNER
-               : state->literal_values[doc];
+  *saved = attributes || state->protected_name ? SHELL_FLOW_NO_OWNER
+           : state->literal_catalog->materialized_slot[doc]
+               ? state->literal_values[doc]
+           : shell_word_passive_assignment_value(dep->nodes[doc].doc.value,
+                                                 dep->nodes[doc].doc.value_len)
+               ? FLOW_SCALAR_SET_OPAQUE_TOKEN
+               : SHELL_FLOW_NO_OWNER;
 }
 
 /* Assignment words expand before the builtin applies any of its
@@ -5400,6 +5403,8 @@ static SHELL_NONNULL(1, 2, 4, 8, 9) bool flow_scalar_export_copy(
     if (!state->protected_name && *value == SHELL_FLOW_NO_OWNER &&
         state->literal_catalog->materialized_slot[doc])
       *value = state->literal_values[doc];
+    if (!state->protected_name && *value == SHELL_FLOW_NO_OWNER)
+      *value = FLOW_SCALAR_SET_OPAQUE_TOKEN;
     return true;
   }
   if (state->protected_name &&
