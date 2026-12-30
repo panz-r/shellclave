@@ -12853,15 +12853,14 @@ static bool measured_command_shape(const shell_dep_node_t *node,
 
 /* A byte-count property retains the same independently certified shape
  * as command membership; it never constructs placeholder argv bytes. */
-static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_byte_count(
+static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_value(
     const shell_dep_node_t *node, const sg_effect_clause_t *clause,
     command_subject_index_t *subjects, sg_error_t *error, fact_truth_t *proof,
     uint32_t *slot) {
   const sg_effect_operand_model_t *model = clause->operand_model;
   const shell_dep_cmd_t *cmd = &node->cmd;
   effect_measured_shape_t shape;
-  if (clause->kind != SG_EFFECT_COMMAND_ARG_BYTE_COUNT ||
-      !build_measured_effect_shape(node, subjects, error, &shape))
+  if (!build_measured_effect_shape(node, subjects, error, &shape))
     return false;
   const unsigned char *known = shape.known;
   const st_argv_shape_field_t *fields = shape.fields;
@@ -12889,9 +12888,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_byte_count(
     return false;
   size_t count = fields[selected].length, skip = model->operand_prefix.length;
   size_t sentinel = model->unresolved_prefix.length;
-  if (skip > count)
+  if (skip > count || (skip == count && !scalar_byte_property(clause->kind)))
     return false;
   if (fields[selected].opaque) {
+    if (clause->kind != SG_EFFECT_COMMAND_ARG_BYTE_COUNT)
+      return false;
     /* A sentinel is excluded by an actual different fixed byte or by
      * insufficient total length, not by the mere fact a count is known. */
     size_t need = skip;
@@ -12920,8 +12921,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_byte_count(
       return false;
   }
   count -= skip;
-  bool violation = count < clause->minimum_operand_bytes ||
-                   count > clause->maximum_operand_bytes;
+  fact_truth_t property =
+      fields[selected].opaque
+          ? (count >= clause->minimum_operand_bytes &&
+                     count <= clause->maximum_operand_bytes
+                 ? FACT_YES
+                 : FACT_NO)
+          : modeled_operand_value_property(clause, fields[selected].data + skip,
+                                           count);
+  if (property == FACT_UNKNOWN)
+    return false;
+  bool violation = property == FACT_NO;
   if (violation && clause->owner_policy &&
       clause->owner_policy != model->shape_policy &&
       !st_policy_proves_argv_shape(clause->owner_policy, fields, used))
@@ -12961,7 +12971,7 @@ static fact_truth_t modeled_value_requirement(const shell_dep_node_t *node,
         c, storage->data + model->operand_prefix.length, length);
   }
   if (proof == FACT_UNKNOWN && *error == SG_OK &&
-      modeled_opaque_shape_byte_count(node, c, subjects, error, &proof, slot))
+      modeled_opaque_shape_value(node, c, subjects, error, &proof, slot))
     return proof;
   if (proof == FACT_YES)
     return FACT_NO;

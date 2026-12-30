@@ -17874,6 +17874,24 @@ static void test_declared_scalar_numeric_and_destination_value(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "a=3; b=0; bounded_fixture --value seconds=\"$a$b\"",
         SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  add_command_pattern(owner, "bounded_fixture --value * *");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t shape_limits = SHELL_DEP_LIMITS_DEFAULT;
+  shape_limits.capture_launch_env = true;
+  check_with_limits(gate,
+                    "v=abc; if probe; then v=xyz; fi; bounded_fixture --value "
+                    "seconds=30 \"$v\"",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "v=abc; if probe; then v=xyz; fi; bounded_fixture --value "
+                    "seconds=31 \"$v\"",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "v=abc; if probe; then v=xyz; fi; bounded_fixture --value "
+                    "seconds=31x \"$v\"",
+                    &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.first.kind = SG_EFFECT_COMMAND_DESTINATION_IS;
   rule.first.minimum_decimal = rule.first.maximum_decimal = 0u;
   rule.first.destination = "https://internal.invalid/release";
@@ -17888,6 +17906,14 @@ static void test_declared_scalar_numeric_and_destination_value(void) {
         "root=https://outside.invalid; bounded_fixture --value "
         "registry=\"$root/release\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "v=abc; if probe; then v=xyz; fi; bounded_fixture --value "
+                    "registry=https://internal.invalid/release \"$v\"",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "v=abc; if probe; then v=xyz; fi; bounded_fixture --value "
+                    "registry=https://outside.invalid/release \"$v\"",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(owner);
 }
