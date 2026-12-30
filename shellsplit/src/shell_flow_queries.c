@@ -3846,6 +3846,65 @@ static bool flow_positional_field_impl(
     uint32_t *remaining, unsigned depth,
     shell_reached_positional_named_lookup_fn lookup, void *lookup_context);
 
+/* Selected joined replacement data uses the IFS binding at that input
+ * occurrence, not at a later consumer. Copy the separator before any
+ * nested demand may evict a named catalog row. */
+static bool flow_selected_replacement_join(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner,
+    shell_flow_positional_frame_t span, char *out, size_t capacity,
+    size_t *written, uint32_t *remaining, unsigned depth,
+    shell_reached_positional_named_lookup_fn lookup, void *lookup_context,
+    bool *limited) {
+  if (span.count == UINT8_MAX)
+    return false;
+  char separator[4] = {' '};
+  size_t separator_width = 0u;
+  if (span.count > 1u) {
+    if (!lookup)
+      return false;
+    const char *ifs;
+    size_t length;
+    shell_word_scalar_binding_t binding = lookup(
+        owner, "IFS", 3u, &ifs, &length, remaining, limited, lookup_context);
+    if (*limited)
+      return false;
+    if (binding == SHELL_WORD_SCALAR_UNSET)
+      separator_width = 1u;
+    else if (binding == SHELL_WORD_SCALAR_SET &&
+             shell_word_positional_join_width(
+                 ifs, length, dep->entry_character_mode, &separator_width)) {
+      if (separator_width)
+        memcpy(separator, ifs, separator_width);
+    } else
+      return false;
+  }
+  size_t used = 0u;
+  for (unsigned index = 1u; index <= span.count; ++index) {
+    if (index > 1u && separator_width) {
+      if (separator_width > capacity - used)
+        return false;
+      memcpy(out + used, separator, separator_width);
+      used += separator_width;
+    }
+    bool known;
+    size_t width;
+    if (!flow_positional_field_impl(dep, flow, schedule, frames, owner,
+                                    span.skipped + index, out + used,
+                                    capacity - used, &width, &known, remaining,
+                                    depth + 1u, lookup, lookup_context)) {
+      *limited = true;
+      return false;
+    }
+    if (!known)
+      return false;
+    used += width;
+  }
+  *written = used;
+  return true;
+}
+
 typedef struct {
   const shell_dep_graph_t *dep;
   const shell_flow_graph_t *flow;
@@ -4202,12 +4261,24 @@ static bool flow_positional_field_impl(
                 forwarded |= UINT64_C(1) << span.skipped;
                 continue;
               }
-              if (span.count)
-                return true; /* Multi-field join also requires actual IFS. */
+              char actual[SHELL_REACHED_VECTOR_CAPACITY];
+              size_t width;
+              bool limited = false;
+              if (!flow_selected_replacement_join(
+                      dep, flow, schedule, frames, point->owner, span, actual,
+                      sizeof actual, &width, remaining, depth, lookup,
+                      lookup_context, &limited)) {
+                if (limited)
+                  return false;
+                return true;
+              }
               if (!candidate) {
-                extent = 0u;
+                if (width > capacity)
+                  return true;
+                memcpy(destination, actual, width);
+                extent = width;
                 candidate = true;
-              } else if (extent)
+              } else if (extent != width || memcmp(destination, actual, width))
                 return true;
               continue;
             }
