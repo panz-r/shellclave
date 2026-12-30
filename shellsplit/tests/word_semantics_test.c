@@ -8772,6 +8772,65 @@ static void invert_one_quoted_scalar_affix(void) {
   }
 }
 
+static shell_word_scalar_binding_t known_binding(const char *name, size_t width,
+                                                 const char **value,
+                                                 size_t *length,
+                                                 void *context) {
+  (void)context;
+  if (width == 1u && name[0] == 'u')
+    return SHELL_WORD_SCALAR_UNSET;
+  if (width == 1u && name[0] == 'e') {
+    *value = "";
+    *length = 0u;
+    return SHELL_WORD_SCALAR_SET;
+  }
+  if (width == 1u && name[0] == 's') {
+    *value = "yes";
+    *length = 3u;
+    return SHELL_WORD_SCALAR_SET;
+  }
+  return SHELL_WORD_SCALAR_UNKNOWN;
+}
+
+static void
+unset_binding_selects_default_and_alternate_without_empty_guess(void) {
+  static const struct {
+    const char *text, *value;
+    bool assignment;
+    uint8_t refs;
+  } cases[] = {
+      {"\"${u:-fallback}\"", "fallback", false, 0},
+      {"${u-fallback}", "fallback", true, 0},
+      {"${u:+alternate}", "", true, 0},
+      {"\"${u+alternate}\"", "", false, 0},
+      {"${e-fallback}", "", true, 1},
+      {"\"${e:-fallback}\"", "fallback", false, 0},
+      {"${e+alternate}", "alternate", true, 0},
+      {"${s:-fallback}", "yes", true, 1},
+      {"\"${z:-fallback}\"", NULL, false, 0},
+      {"$u", NULL, true, 0},
+      {"${u:1}", NULL, true, 0},
+  };
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    char bytes[64];
+    size_t width = 99;
+    shell_word_reference_set_t refs;
+    shell_word_references_status_t status =
+        shell_word_collect_bound_binding_references(
+            cases[j].text, strlen(cases[j].text), known_binding, NULL,
+            SHELL_DEP_ENTRY_CHARACTERS_C_POSIX, cases[j].assignment, bytes,
+            sizeof bytes, &width, &refs);
+    CHECK((status == SHELL_WORD_REFERENCES_COMPLETE) ==
+          (cases[j].value != NULL));
+    if (cases[j].value) {
+      CHECK(width == strlen(cases[j].value) &&
+            !memcmp(bytes, cases[j].value, width));
+      CHECK(refs.count == cases[j].refs);
+    } else
+      CHECK(width == 99);
+  }
+}
+
 static void positional_word_boundaries(void) {
   static const struct {
     const char *source;
@@ -8798,6 +8857,7 @@ static void positional_word_boundaries(void) {
 #undef CHECK
 
 int main(int argc, char **argv) {
+  unset_binding_selects_default_and_alternate_without_empty_guess();
   positional_word_boundaries();
   invert_one_quoted_scalar_affix();
   int status = 0;

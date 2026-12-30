@@ -229,6 +229,27 @@ typedef bool (*shell_word_scalar_lookup_fn)(const char *name, size_t length,
                                             size_t *value_length,
                                             void *context);
 
+/* A proved unset ordinary binding is not an unknown value and not a
+ * proved set empty value. Exact selectors can distinguish the three. */
+typedef enum {
+  SHELL_WORD_SCALAR_UNKNOWN,
+  SHELL_WORD_SCALAR_UNSET,
+  SHELL_WORD_SCALAR_SET,
+} shell_word_scalar_binding_t;
+typedef shell_word_scalar_binding_t (*shell_word_scalar_binding_lookup_fn)(
+    const char *name, size_t length, const char **value, size_t *value_length,
+    void *context);
+bool shell_word_write_bound_binding_value(
+    const char *text, size_t length, shell_word_scalar_binding_lookup_fn lookup,
+    void *context, shell_dep_entry_character_mode_t characters, bool assignment,
+    char *destination, size_t capacity, size_t *written)
+    SHELL_NONNULL(1, 3, 7, 9);
+shell_word_references_status_t shell_word_collect_bound_binding_references(
+    const char *text, size_t length, shell_word_scalar_binding_lookup_fn lookup,
+    void *context, shell_dep_entry_character_mode_t characters, bool assignment,
+    char *scratch, size_t capacity, size_t *written,
+    shell_word_reference_set_t *out) SHELL_NONNULL(1, 3, 7, 9, 10);
+
 /* Certify a single passive ordinary scalar field without knowing its
  * bytes. Only quote-protected reads, pure bounded transforms without
  * parameter/negative-length errors, and total constant arithmetic qualify.
