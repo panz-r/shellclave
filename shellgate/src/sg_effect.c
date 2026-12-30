@@ -41553,10 +41553,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
                               step->rule.snapshot_getter, &error);
     if (error != SG_OK)
       return error;
-    if (getter == FACT_YES) {
+    if (getter == FACT_YES)
       approved[point->owner] = 1u;
-      shell_flow_point_insert(&observed, at);
-    }
   }
   uint16_t origins[SHELL_FLOW_MAX_POINTS];
   const char *last_name = NULL;
@@ -41592,6 +41590,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     if (origins[at] == SHELL_FLOW_NO_POINT ||
         !approved[flow->points[origins[at]].owner])
       goto unproved;
+    /* Only the store used by a modeled restore needs to be a snapshot
+     * of entry state. An independently taken diagnostic capture need not
+     * observe that value, even if it uses the same getter. */
+    shell_flow_point_insert(&observed, origins[at]);
     if (step->rule.snapshot_restore_on_invocation)
       events[at] = SHELL_FLOW_REVERSIBLE_RESTORE;
   }
