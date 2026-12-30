@@ -15662,6 +15662,14 @@ static void test_label_bounds_actual_argv_bytes(void) {
   check(gate, "label 'éé'", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "label $'\\xc3\\xa9\\xc3\\xa9'", SG_EFFECT_MATCH, SG_VERDICT_DENY,
         rule.id);
+  check(gate, "inspect; value=éa && label \"$value\"", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "inspect; value=éé && label \"$value\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "value=éa; inspect; value=éé; label \"$value\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "value=éa; inspect; value=éé || label \"$value\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "label \"$value\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_effect_rule_t bounds[] = {rule, rule};
   bounds[1].id++;
@@ -16144,6 +16152,10 @@ test_printf_assignment_destination_is_a_request_not_a_binding(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "printf -- -vscratch red", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         rule.id);
+  check(gate, "inspect; dest=scratch && printf \"-v$dest\" red",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "inspect; dest=target && printf \"-v$dest\" red", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
   check(gate, "dest=scratch; printf \"-v$dest\" red", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "dest=target; printf \"-v$dest\" red", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
@@ -16237,6 +16249,56 @@ test_printf_assignment_destination_is_a_request_not_a_binding(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "data=red; printf -v data changed; label \"$data\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(label);
+  st_policy_free(writer);
+}
+
+static void test_printf_target_memo_survives_scalar_row_eviction(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *writer = command_policy("printf");
+  st_policy_t *label = command_policy("label *");
+  sg_effect_operand_model_t label_model = {
+      .shape_policy = label,
+      .command = OPERAND_TEXT("label"),
+      .argument = 1u,
+  };
+  sg_effect_rule_t rules[3] = {
+      {.id = 62710u,
+       .first = {.kind = SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT,
+                 .owner_policy = writer,
+                 .printf_assignment_target = {"scratch", 7u}},
+       .action = SG_EFFECT_REQUIRE,
+       .outcome = SG_VERDICT_DENY},
+      {.id = 62711u,
+       .first = {.kind = SG_EFFECT_COMMAND_ARG_BYTE_COUNT,
+                 .owner_policy = label,
+                 .operand_model = &label_model,
+                 .maximum_operand_bytes = 12u},
+       .action = SG_EFFECT_REQUIRE,
+       .outcome = SG_VERDICT_DENY},
+      {.id = 62712u,
+       .first = {.kind = SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT,
+                 .owner_policy = writer,
+                 .printf_assignment_target = {"scratch", 7u},
+                 .printf_assignment_limit_bytes = true,
+                 .printf_assignment_max_bytes = 5u},
+       .action = SG_EFFECT_REQUIRE,
+       .outcome = SG_VERDICT_DENY},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, rules, 3) == SG_OK);
+  check(gate,
+        "dest=scratch; a=first; b=second; label \"$a\"; label \"$b\"; printf "
+        "\"-v$dest\" red",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rules[2].first.printf_assignment_max_bytes = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 3) == SG_OK);
+  check(gate,
+        "dest=scratch; a=first; b=second; label \"$a\"; label \"$b\"; printf "
+        "\"-v$dest\" red",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[2].id);
   sg_gate_free(gate);
   st_policy_free(label);
   st_policy_free(writer);
@@ -75398,6 +75460,7 @@ int main(void) {
   test_selected_command_exit_disposition();
   test_fixed_errexit_does_not_replace_explicit_branch_handling();
   test_printf_assignment_destination_is_a_request_not_a_binding();
+  test_printf_target_memo_survives_scalar_row_eviction();
   test_printf_assignment_memo_reuses_selected_source_facts();
   test_printf_assignment_requires_enclosing_parentheses();
   test_printf_cycle_preserves_supplied_pairs();

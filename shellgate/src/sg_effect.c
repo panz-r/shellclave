@@ -10258,7 +10258,8 @@ size_t sg_test_effect_argv_frame_hits(void) {
 typedef struct {
   const char *name;
   size_t name_length;
-  shell_flow_entry_scalar_index_t projection;
+  uint8_t documents[SHELL_DEP_MAX_NODES];
+  uint8_t decoded_document;
   const shell_dep_doc_t *document;
   char value[256];
   size_t length;
@@ -10273,10 +10274,10 @@ typedef struct {
   unsigned recent;
 } entry_scalar_arguments_t;
 
-static SHELL_NONNULL(1, 2, 3, 5) const entry_scalar_argument_t
+static SHELL_NONNULL(1, 2, 3, 6) const entry_scalar_argument_t
     *entry_scalar_argument(const shell_dep_graph_t *graph,
                            entry_scalar_arguments_t *memo, const char *name,
-                           size_t width, sg_error_t *error);
+                           size_t width, uint8_t owner, sg_error_t *error);
 
 typedef struct {
   const shell_dep_graph_t *graph;
@@ -12562,10 +12563,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool entry_scalar_byte_requirement(
                             &head_length, &head_value) != FACT_YES)
     return false;
   const entry_scalar_argument_t *scalar = entry_scalar_argument(
-      subjects->graph, subjects->entry_scalar, name, name_length, error);
-  if (!scalar ||
-      !shell_flow_owner_contains(&scalar->projection.live,
-                                 (uint8_t)(node - subjects->graph->nodes)))
+      subjects->graph, subjects->entry_scalar, name, name_length,
+      (uint8_t)(node - subjects->graph->nodes), error);
+  if (!scalar)
     return false;
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   effect_argv_cursor_t cursor = {0};
@@ -13187,24 +13187,41 @@ static fact_truth_t clause_test(const shell_dep_graph_t *g,
 #define SG_EFFECT_MAX_VISITS (UINT32_C(1) << 22)
 
 /* Both byte and assignment requirements use the same named reaching
- * projection. Keep two recent names, including missing names, rather than
- * rebuild an origin traversal for alternating rules. */
-static SHELL_NONNULL(1, 2, 3, 5) const entry_scalar_argument_t
+ * projection. Keep two recent name rows, each with a document per owner,
+ * including unknowns. Decode only the document used at this invocation. */
+static SHELL_NONNULL(1, 2) const entry_scalar_argument_t
+    *entry_scalar_argument_value(const shell_dep_graph_t *graph,
+                                 entry_scalar_argument_t *row, uint8_t owner) {
+  uint8_t doc = row->documents[owner];
+  if (doc >= graph->node_count)
+    return NULL;
+  if (row->decoded_document != doc) {
+    row->decoded_document = doc;
+    row->document = NULL;
+    const shell_dep_doc_t *literal = &graph->nodes[doc].doc;
+    if (shell_dep_doc_write_literal_prefix(literal, row->value,
+                                           sizeof row->value, &row->length))
+      row->document = literal;
+  }
+  return row->document ? row : NULL;
+}
+
+static SHELL_NONNULL(1, 2, 3, 6) const entry_scalar_argument_t
     *entry_scalar_argument(const shell_dep_graph_t *graph,
                            entry_scalar_arguments_t *memo, const char *name,
-                           size_t width, sg_error_t *error) {
-  if (!memo->flow)
+                           size_t width, uint8_t owner, sg_error_t *error) {
+  if (!memo->flow || owner >= graph->node_count)
     return NULL;
   unsigned slot = memo->recent;
   for (unsigned j = 0; j < 2; ++j, slot ^= 1u) {
-    const entry_scalar_argument_t *row = &memo->slot[slot];
+    entry_scalar_argument_t *row = &memo->slot[slot];
     if (row->name && row->name_length == width &&
         !memcmp(row->name, name, width)) {
       memo->recent = slot;
-      return row->document ? row : NULL;
+      return entry_scalar_argument_value(graph, row, owner);
     }
   }
-  uint32_t charge = 4u * memo->flow->point_count;
+  uint32_t charge = 8u * memo->flow->point_count;
   if (charge > SG_EFFECT_MAX_VISITS - *memo->visits) {
     *error = SG_ERR_TRUNC;
     return NULL;
@@ -13215,18 +13232,11 @@ static SHELL_NONNULL(1, 2, 3, 5) const entry_scalar_argument_t
   row->name = name;
   row->name_length = width;
   row->document = NULL;
-  shell_flow_entry_scalar_named_index_build(graph, memo->flow, memo->phases,
-                                            memo->schedule, name, width,
-                                            &row->projection);
-  if (row->projection.document < graph->node_count) {
-    const shell_dep_doc_t *doc = &graph->nodes[row->projection.document].doc;
-    const shell_dep_doc_t *literal =
-        &graph->nodes[row->projection.value_document].doc;
-    if (shell_dep_doc_write_literal_prefix(literal, row->value,
-                                           sizeof row->value, &row->length))
-      row->document = doc;
-  }
-  return row->document ? row : NULL;
+  row->decoded_document = SHELL_FLOW_NO_OWNER;
+  shell_flow_literal_scalar_origin_index(graph, memo->flow, memo->phases,
+                                         memo->schedule, name, width,
+                                         row->documents);
+  return entry_scalar_argument_value(graph, row, owner);
 }
 
 static void consider(sg_effect_result_t *best, int *rank,
@@ -14745,6 +14755,9 @@ enum {
 typedef struct {
   bool ready;
   uint8_t status[SHELL_DEP_MAX_NODES];
+  /* A dynamic target stores its stable exact value witness, never a
+   * pointer into either evictable decoded-name cache row. */
+  uint8_t dynamic_origin[SHELL_DEP_MAX_NODES];
   shell_dep_printf_assignment_request_t request[SHELL_DEP_MAX_NODES];
   size_t extent[SHELL_DEP_MAX_NODES];
 } printf_assignment_memo_t;
@@ -14853,6 +14866,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
                                    graph, owner, references)
                              : 0u;
       shell_dep_printf_scalar_t selected[SHELL_DEP_PRINTF_MAX_SCALARS];
+      uint8_t selected_origin[SHELL_DEP_PRINTF_MAX_SCALARS];
       size_t count = 0;
       _Static_assert(SHELL_DEP_PRINTF_MAX_SCALARS <=
                          sizeof entry_scalar->slot /
@@ -14860,17 +14874,18 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
                      "all values for a request survive the memo lookups");
       for (size_t j = 0; j < references_count; ++j) {
         const shell_dep_printf_scalar_ref_t *ref = &references[j];
-        const entry_scalar_argument_t *scalar = entry_scalar_argument(
-            graph, entry_scalar, ref->name, ref->length, &error);
+        const entry_scalar_argument_t *scalar =
+            entry_scalar_argument(graph, entry_scalar, ref->name, ref->length,
+                                  (uint8_t)owner, &error);
         if (error != SG_OK)
           return error;
-        if (scalar && shell_flow_owner_contains(&scalar->projection.live,
-                                                (uint8_t)owner)) {
-          selected[count++] = (shell_dep_printf_scalar_t){
-              .name = scalar->document->name,
-              .value = scalar->value,
-              .name_length = scalar->document->name_len,
-              .value_length = scalar->length};
+        if (scalar) {
+          selected_origin[count] = scalar->documents[owner];
+          selected[count++] =
+              (shell_dep_printf_scalar_t){.name = scalar->name,
+                                          .value = scalar->value,
+                                          .name_length = scalar->name_length,
+                                          .value_length = scalar->length};
         }
       }
       bool observed = count && shell_dep_printf_bound_assignment_values(
@@ -14880,6 +14895,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
         observed = shell_dep_printf_assignment_evidence(
             graph, owner, &assignment, &extent_known);
       if (observed) {
+        memo->dynamic_origin[owner] = SHELL_FLOW_NO_OWNER;
+        for (size_t j = 0; j < count; ++j)
+          if (assignment.name == selected[j].value) {
+            memo->dynamic_origin[owner] = selected_origin[j];
+            assignment.name = NULL;
+            break;
+          }
         memo->request[owner] = (shell_dep_printf_assignment_request_t){
             .name = assignment.name, .name_length = assignment.name_length};
         status |= PRINTF_ASSIGNMENT_KNOWN;
@@ -14892,10 +14914,23 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
     fact_truth_t met = FACT_UNKNOWN;
     if (status & PRINTF_ASSIGNMENT_KNOWN) {
       shell_dep_printf_assignment_request_t assignment = memo->request[owner];
-      met = assignment.name_length == target.length &&
-                    !memcmp(assignment.name, target.data, target.length)
-                ? FACT_YES
-                : FACT_NO;
+      if (assignment.name_length != target.length) {
+        met = FACT_NO;
+      } else if (assignment.name) {
+        met = !memcmp(assignment.name, target.data, target.length) ? FACT_YES
+                                                                   : FACT_NO;
+      } else {
+        /* Decode the retained origin rather than re-running the reaching
+         * analysis or dereferencing an evicted borrowed scalar buffer. */
+        const uint8_t origin = memo->dynamic_origin[owner];
+        char decoded[256];
+        size_t length;
+        if (origin < graph->node_count &&
+            shell_dep_doc_write_literal_prefix(
+                &graph->nodes[origin].doc, decoded, sizeof decoded, &length) &&
+            length == target.length)
+          met = !memcmp(decoded, target.data, length) ? FACT_YES : FACT_NO;
+      }
     }
     if (met == FACT_YES && step->rule.first.printf_assignment_limit_bytes) {
       met =
@@ -47186,15 +47221,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13) sg_error_t
       if (modeled && commands_indexed && !entry_scalar.flow &&
           (scalar_byte_property(step->rule.first.kind) ||
            step->rule.first.kind == SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT)) {
-        const shell_flow_point_t *start = &flow.points[SHELL_FLOW_ENTRY_ID];
-        if (start->successor_count == 1u &&
-            flow.points[start->successor[0]].kind ==
-                SHELL_FLOW_ENTRY_SCALAR_STORE) {
-          ensure_flow_schedule(&flow, &reached, &schedule);
-          entry_scalar.flow = &flow;
-          entry_scalar.phases = &commands;
-          entry_scalar.schedule = &schedule.value;
-        }
+        ensure_flow_schedule(&flow, &reached, &schedule);
+        entry_scalar.flow = &flow;
+        entry_scalar.phases = &commands;
+        entry_scalar.schedule = &schedule.value;
       }
       if (command_test_context_action(step->rule.action) ||
           command_exit_trap_action(step->rule.action)) {
