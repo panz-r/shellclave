@@ -3872,6 +3872,18 @@ shell_dep_command_path_word_origin(const shell_dep_graph_t *graph,
  * the call assigned it, what bytes it received, or its later value. */
 bool shell_dep_read_plain_target(const shell_dep_cmd_t *cmd, const char **name,
                                  size_t *length) SHELL_NONNULL(1, 2, 3);
+/* The complete static target list determines possible scalar replacement,
+ * including implicit REPLY, independently of exact data or return status. */
+typedef enum {
+  SHELL_DEP_READ_SCALAR_NOT_PARENT,
+  SHELL_DEP_READ_SCALAR_OPAQUE,
+  SHELL_DEP_READ_SCALAR_NONE,
+  SHELL_DEP_READ_SCALAR_REPLACE,
+} shell_dep_read_scalar_effect_t;
+shell_dep_read_scalar_effect_t
+shell_dep_read_scalar_effect(const shell_dep_cmd_t *cmd, const char *name,
+                             size_t length) SHELL_NONNULL(1, 2);
+
 /* A complete ordinary zero-count read, with no polling or later count
  * override. After a successful invocation it stores empty bytes, without
  * proving any input consumption or successful descriptor setup. */

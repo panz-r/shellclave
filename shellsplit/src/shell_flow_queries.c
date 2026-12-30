@@ -7639,6 +7639,28 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
         continue;
       }
     }
+    if (!cmd->backgrounded && !cmd->status_pipeline &&
+        !(cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
+        (!cmd->has_redirections || cmd->status_file_redirections ||
+         shell_flow_read_process_framing(graph, owner) !=
+             SHELL_FLOW_READ_FRAMING_UNKNOWN)) {
+      shell_dep_read_scalar_effect_t input =
+          shell_dep_read_scalar_effect(cmd, name, length);
+      if (input != SHELL_DEP_READ_SCALAR_NOT_PARENT) {
+        if (!prefixes_ready) {
+          prefixed = flow_scalar_prefixed_owners(dep);
+          prefixes_ready = true;
+        }
+        if (shell_flow_owner_contains(&prefixed, owner) ||
+            input == SHELL_DEP_READ_SCALAR_OPAQUE)
+          actions[owner] = SHELL_FLOW_ENV_UNKNOWN;
+        else if (input == SHELL_DEP_READ_SCALAR_REPLACE) {
+          actions[owner] = SHELL_FLOW_ENV_PRESENT;
+          shell_flow_owner_insert(&replace, owner);
+        }
+        continue;
+      }
+    }
     if (!effect &&
         shell_dep_literal_builtin_preserves_scalar(cmd, name, length)) {
       if (!prefixes_ready) {

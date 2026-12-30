@@ -16572,6 +16572,58 @@ static SHELL_NONNULL(1) bool dep_read_poll_only(const shell_dep_cmd_t *cmd) {
                             SHELL_READ_TIMEOUT | SHELL_READ_FD));
 }
 
+/* Read's role scanner is the source of target ownership. Unlike a
+ * single target value proof, a complete static target list need not
+ * know how the input is split. Reject special targets and ambiguous
+ * roles as one request, including an array or dynamic FD. */
+shell_dep_read_scalar_effect_t
+shell_dep_read_scalar_effect(const shell_dep_cmd_t *cmd, const char *name,
+                             size_t length) {
+  unsigned head = cmd->effective_command_token;
+  if (cmd->kind != SHELL_COMMAND_SIMPLE || !cmd->effective_command_known ||
+      !dep_builtin_return_wrapper(cmd->effective_command_wrapper) ||
+      head >= cmd->token_count ||
+      !dep_token_static_equals(
+          &(dep_token_t){cmd->tokens[head], cmd->token_lens[head]}, "read"))
+    return SHELL_DEP_READ_SCALAR_NOT_PARENT;
+  if (!cmd->read_outcomes || (cmd->read_outcomes & SHELL_DEP_READ_UNPROVED))
+    return SHELL_DEP_READ_SCALAR_OPAQUE;
+  if (dep_read_poll_only(cmd))
+    return SHELL_DEP_READ_SCALAR_NONE;
+  shell_builtin_read_t roles = {.writing = SHELL_READ_OPTIONS};
+  bool any = false, writes = false;
+  for (uint32_t j = head + 1u; j < cmd->token_count; ++j) {
+    const char *word = cmd->tokens[j];
+    size_t width = cmd->token_lens[j], decoded;
+    if (!shell_word_visit_static_argument(word, width, NULL, NULL, &decoded))
+      return SHELL_DEP_READ_SCALAR_OPAQUE;
+    unsigned role = shell_builtin_read_word(&roles, word, width);
+    if ((role & (SHELL_BUILTIN_ROLE_UNSUPPORTED | SHELL_BUILTIN_ROLE_DYNAMIC |
+                 SHELL_BUILTIN_ROLE_READ_CONTEXT)) ||
+        (roles.polling && roles.writing))
+      return SHELL_DEP_READ_SCALAR_OPAQUE;
+    if (role & SHELL_BUILTIN_ROLE_TARGET) {
+      char target[SHELL_SCALAR_OPERAND_BYTES];
+      if (!(role & SHELL_BUILTIN_ROLE_WRITE) ||
+          !shell_word_write_static_argument(word, width, target, sizeof target,
+                                            &decoded) ||
+          !shell_wait_result_plain_name(target, decoded))
+        return SHELL_DEP_READ_SCALAR_OPAQUE;
+      any = true;
+      writes |= length == decoded && !memcmp(name, target, length);
+    }
+  }
+  if (!(roles.writing &
+        (SHELL_READ_OPTIONS | SHELL_READ_POSITIONAL | SHELL_READ_TARGETS)) ||
+      (roles.writing &
+       ~(SHELL_READ_OPTIONS | SHELL_READ_POSITIONAL | SHELL_READ_TARGETS)) ||
+      roles.polling)
+    return SHELL_DEP_READ_SCALAR_OPAQUE;
+  if (!any)
+    writes = length == 5u && !memcmp(name, "REPLY", 5u);
+  return writes ? SHELL_DEP_READ_SCALAR_REPLACE : SHELL_DEP_READ_SCALAR_NONE;
+}
+
 bool shell_dep_job_analysis_preserves_scalar(const shell_dep_cmd_t *cmd,
                                              const char *name, size_t length) {
   if ((cmd->group_kinds & SHELL_GROUP_SUBSHELL) ||
@@ -16602,8 +16654,10 @@ bool shell_dep_job_analysis_preserves_scalar(const shell_dep_cmd_t *cmd,
   if (dep_builtin_return_wrapper(cmd->effective_command_wrapper) &&
       dep_token_static_equals(&target, "printf"))
     return dep_printf_preserves_parent_scalar(cmd, name, length);
-  if (dep_read_poll_only(cmd))
-    return true;
+  shell_dep_read_scalar_effect_t read =
+      shell_dep_read_scalar_effect(cmd, name, length);
+  if (read != SHELL_DEP_READ_SCALAR_NOT_PARENT)
+    return read == SHELL_DEP_READ_SCALAR_NONE;
   shell_dep_getopts_scalar_effect_t option_effect =
       shell_dep_getopts_scalar_effect(cmd, name, length);
   if (option_effect != SHELL_DEP_GETOPTS_SCALAR_NOT_PARENT)
