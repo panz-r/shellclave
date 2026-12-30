@@ -33737,7 +33737,7 @@ format_text:
 typedef struct {
   shell_dep_text_extent_t extent;
   shell_dep_text_first_line_t first;
-  bool escaped_operand;
+  unsigned char conversion;
 } dep_printf_literal_run_t;
 
 typedef struct {
@@ -33761,7 +33761,8 @@ typedef struct {
   shell_dep_text_extent_t *literal_extent;
   shell_dep_text_first_line_t *literal_first_line;
   dep_printf_literal_args_t *literal_args;
-  bool literal_escaped_operand, literal_data_rejected, pending_operand_escape;
+  unsigned char literal_conversion;
+  bool first_operand_byte, literal_data_rejected, pending_operand_escape;
   bool literal_stopped;
   bool operand_ascii_unicode;
   uint8_t operand_radix, operand_digits, operand_max_digits;
@@ -33840,6 +33841,18 @@ static SHELL_NONNULL(3) bool dep_printf_string_byte(unsigned char byte,
                                                     void *context) {
   (void)position;
   dep_printf_format_t *format = context;
+  if (format->literal_conversion == 'c') {
+    /* Bash uses the first raw byte of a nonempty string, not a Unicode
+     * character. Still consume the complete static argv certificate. */
+    if (!format->first_operand_byte) {
+      format->first_operand_byte = true;
+      if (!dep_printf_literal_emit(format, byte)) {
+        format->literal_data_rejected = true;
+        return false;
+      }
+    }
+    return true;
+  }
   if (format->operand_radix) {
     unsigned digit = dep_printf_hex_nibble(byte);
     if (digit < format->operand_radix) {
@@ -33890,7 +33903,7 @@ static SHELL_NONNULL(3) bool dep_printf_string_byte(unsigned char byte,
       format->literal_data_rejected = true;
       return false;
     }
-  } else if (format->literal_escaped_operand && byte == '\\') {
+  } else if (format->literal_conversion == 'b' && byte == '\\') {
     format->pending_operand_escape = true;
     return true;
   }
@@ -33901,8 +33914,8 @@ static SHELL_NONNULL(3) bool dep_printf_string_byte(unsigned char byte,
   return true;
 }
 
-static SHELL_NONNULL(1) bool dep_printf_literal_string(
-    dep_printf_format_t *format, bool escaped_operand) {
+static SHELL_NONNULL(1) bool dep_printf_literal_operand(
+    dep_printf_format_t *format, unsigned char conversion) {
   dep_printf_literal_args_t *data = format->literal_args;
   if (!data)
     return false;
@@ -33911,7 +33924,7 @@ static SHELL_NONNULL(1) bool dep_printf_literal_string(
       data->too_wide = true;
       return false;
     }
-    data->runs[data->separators].escaped_operand = escaped_operand;
+    data->runs[data->separators].conversion = conversion;
     dep_printf_literal_run_t *run = &data->runs[++data->separators];
     *run = (dep_printf_literal_run_t){0};
     format->literal_extent = &run->extent;
@@ -33921,10 +33934,11 @@ static SHELL_NONNULL(1) bool dep_printf_literal_string(
   /* A defaulted string has no bytes. The word decoder yields argv bytes;
    * bare %b then interprets the explicitly covered output escapes. */
   if (data->next == data->command->token_count)
-    return true;
+    return conversion != 'c'; /* A missing character emits an unmodeled NUL. */
   uint32_t at = data->next++;
   size_t decoded;
-  format->literal_escaped_operand = escaped_operand;
+  format->literal_conversion = conversion;
+  format->first_operand_byte = false;
   format->literal_data_rejected = false;
   format->pending_operand_escape = false;
   format->operand_radix = 0u;
@@ -33933,7 +33947,8 @@ static SHELL_NONNULL(1) bool dep_printf_literal_string(
       dep_printf_string_byte, format, &decoded);
   return (decoded_all || format->literal_stopped) &&
          !format->literal_data_rejected && !format->pending_operand_escape &&
-         (!format->operand_radix || dep_printf_operand_number_emit(format));
+         (!format->operand_radix || dep_printf_operand_number_emit(format)) &&
+         (conversion != 'c' || format->first_operand_byte);
 }
 
 /* Observe bytes only for the literal subset of the existing formatter
@@ -33985,8 +34000,8 @@ static SHELL_NONNULL(1) bool dep_printf_literal_byte(
   case DEP_PRINTF_TEXT:
     break;
   case DEP_PRINTF_PERCENT:
-    return byte == 's' || byte == 'b'
-               ? dep_printf_literal_string(format, byte == 'b')
+    return byte == 's' || byte == 'b' || byte == 'c'
+               ? dep_printf_literal_operand(format, byte)
                : byte == '%' && dep_printf_literal_emit(format, byte);
   case DEP_PRINTF_ESCAPE:
     switch (byte) {
@@ -34344,7 +34359,7 @@ static SHELL_NONNULL(1, 3) bool dep_printf_literal_cycles(
   do {
     for (unsigned j = 0; j < recipe.separators; ++j) {
       dep_printf_append_run(&output, &runs[j]);
-      if (!dep_printf_literal_string(&output, runs[j].escaped_operand))
+      if (!dep_printf_literal_operand(&output, runs[j].conversion))
         return false;
       if (output.literal_stopped)
         return true;
@@ -34792,7 +34807,7 @@ bool shell_dep_printf_capture_replay(
       dep_printf_format_scan(&format, after_options, NULL, &runs[0].extent,
                              &runs[0].first,
                              &recipe) != DEP_PRINTF_DATA_FORMAT ||
-      recipe.separators != fields || runs[fields - 1u].escaped_operand ||
+      recipe.separators != fields || runs[fields - 1u].conversion != 's' ||
       runs[fields].extent.bytes != runs[fields].extent.trailing_newlines)
     return false;
 
@@ -34804,7 +34819,7 @@ bool shell_dep_printf_capture_replay(
   dep_printf_format_t text = {.literal_extent = &prefix, .literal_args = &args};
   for (unsigned j = 0; j + 1u < fields; ++j) {
     dep_printf_append_run(&text, &runs[j]);
-    if (!dep_printf_literal_string(&text, runs[j].escaped_operand) ||
+    if (!dep_printf_literal_operand(&text, runs[j].conversion) ||
         text.literal_stopped)
       return false;
   }

@@ -5444,6 +5444,9 @@ static void literal_printf_extent_keeps_the_final_newline_run(void) {
       {"printf '%b\\n' row", 4, 1, true},
       {"printf '%b' $'row\\n\\n'", 5, 2, true},
       {"printf '%b:%s\\n' a b c d", 8, 1, true},
+      {"printf '%c\\n' xyz abc", 4, 1, true},
+      {"printf '%c' 'é' '🦊'", 2, 0, true},
+      {"printf '%c:%c' first", 0, 0, false},
       {"printf '%b:%s\\n' a b 'c\\c' d", 5, 0, true},
   };
   for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
@@ -5641,6 +5644,11 @@ static void literal_printf_first_line_uses_the_same_escaped_bytes(void) {
       {"printf ''", 0, false, true},
       {"printf 'é\\n'", 2, true, true},
       {"printf '%s' value", 5, false, true},
+      {"printf '%c' hello", 1, false, true},
+      {"printf '%c' 'é'", 1, false, true},
+      {"printf '%c:%s\\n' hello value", 7, true, true},
+      {"printf '%c\\n' ''", 0, false, false},
+      {"printf '%c\\n'", 0, false, false},
       {"printf 'prefix:%s' $'row\\ntail'", 10, true, true},
       {"printf '%s:%s\\n' '' value", 6, true, true},
       {"printf '%s:%s' $'row\\nlater' other", 3, true, true},
