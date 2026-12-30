@@ -13138,24 +13138,25 @@ static SHELL_NONNULL(1) fact_truth_t
   return measured && leading + trailing == count ? FACT_YES : FACT_UNKNOWN;
 }
 
+static SHELL_NONNULL(1) fact_truth_t
+    shape_field_prefix(const st_argv_shape_field_t *field,
+                       sg_effect_operand_bytes_t prefix);
+
 static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_value(
     const shell_dep_node_t *node, const sg_effect_clause_t *clause,
     command_subject_index_t *subjects, sg_error_t *error, fact_truth_t *proof,
     uint32_t *slot) {
   const sg_effect_operand_model_t *model = clause->operand_model;
-  const shell_dep_cmd_t *cmd = &node->cmd;
   effect_measured_shape_t shape;
   if (!build_measured_effect_shape(node, subjects, error, &shape))
     return false;
   const st_argv_shape_field_t *fields = shape.fields;
-  const uint8_t *opaque_tokens = shape.tokens;
   size_t used = shape.used;
   size_t selected = shape_operand_slot(model, &shape);
   if (!selected || selected >= used ||
       !st_policy_proves_argv_shape(model->shape_policy, fields, used))
     return false;
   size_t count = fields[selected].length, skip = model->operand_prefix.length;
-  size_t sentinel = model->unresolved_prefix.length;
   bool measured = count != SIZE_MAX;
   if ((!measured && !scalar_byte_property(clause->kind) &&
        clause->kind != SG_EFFECT_COMMAND_DESTINATION_IS) ||
@@ -13165,26 +13166,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_value(
     if (!scalar_byte_property(clause->kind) &&
         clause->kind != SG_EFFECT_COMMAND_DESTINATION_IS)
       return false;
-    /* A sentinel is excluded by an actual different fixed byte or by
-     * insufficient total length, not by the mere fact a count is known. */
-    size_t need = skip;
-    if (sentinel <= count && sentinel > need)
-      need = sentinel;
-    char prefix[SG_EFFECT_MAX_OPERAND_TEXT];
-    size_t width = 0u;
-    uint8_t token = opaque_tokens[selected];
-    if (need && !shell_word_passive_literal_prefix(
-                    cmd->tokens[token], cmd->token_lens[token], prefix,
-                    need < sizeof prefix ? need : sizeof prefix, &width))
+    /* The complete shape already owns the actual literal affixes.
+     * Exclude a sentinel using both ends and the measured interval; never
+     * regenerate a detached lexical prefix for this query. */
+    if ((skip && shape_field_prefix(&fields[selected], model->operand_prefix) !=
+                     FACT_YES) ||
+        (model->unresolved_prefix.length &&
+         shape_field_prefix(&fields[selected], model->unresolved_prefix) !=
+             FACT_NO))
       return false;
-    if (skip &&
-        (width < skip || memcmp(prefix, model->operand_prefix.data, skip)))
-      return false;
-    if (sentinel && sentinel <= count) {
-      size_t shared = width < sentinel ? width : sentinel;
-      if (!shared || !memcmp(prefix, model->unresolved_prefix.data, shared))
-        return false;
-    }
   } else {
     if (operand_prefix(fields[selected].data, count,
                        model->unresolved_prefix) ||
