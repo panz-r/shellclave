@@ -20742,6 +20742,45 @@ TEST(read_retains_exact_whitespace_ifs_on_actual_input_routes) {
   pass_count++;
 }
 
+TEST(literal_read_uses_reached_inherited_ifs_not_source_order) {
+  static const struct {
+    const char *script, *first, *second;
+  } cases[] = {
+      {"printf -v IFS ' ' && read -r a b <<< ' on off '", "on", "off"},
+      {"IFS=; read -r a b <<< ' on off '", " on off ", ""},
+      {"IFS=' '; read -r a b <<< ' on off '", "on", "off"},
+      {"if probe; then IFS=; else IFS=; fi; read -r a b <<< ' on off '",
+       " on off ", ""},
+      {"if probe; then IFS=; else IFS=' '; fi; read -r a b <<< ' on off '",
+       NULL, NULL},
+      {"IFS=; IFS=' ' read -r a b <<< ' on off '", "on", "off"},
+      {"IFS=' '; IFS= read -r a b <<< ' on off '", " on off ", ""},
+  };
+  shell_dep_graph_t graph;
+  shell_dep_read_literal_fields_t frame;
+  for (unsigned j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    ASSERT(parse(cases[j].script, &graph) == SHELL_DEP_OK);
+    int owner = -1;
+    for (unsigned k = 0; k < graph.node_count; ++k)
+      if (graph.nodes[k].type == SHELL_NODE_CMD &&
+          graph.nodes[k].cmd.read_outcomes)
+        owner = (int)k;
+    ASSERT(owner >= 0);
+    ASSERT(shell_dep_read_local_literal_fields(&graph, owner, &frame) ==
+           (cases[j].first != NULL));
+    if (cases[j].first) {
+      ASSERT(frame.count == 2u && frame.complete);
+      ASSERT(frame.fields[0].length == strlen(cases[j].first) &&
+             !memcmp(frame.bytes + frame.fields[0].offset, cases[j].first,
+                     frame.fields[0].length));
+      ASSERT(frame.fields[1].length == strlen(cases[j].second) &&
+             !memcmp(frame.bytes + frame.fields[1].offset, cases[j].second,
+                     frame.fields[1].length));
+    }
+  }
+  pass_count++;
+}
+
 TEST(literal_read_frame_retains_ordered_target_slices) {
   const char *source = "IFS=' :' read -r a b c <<< ' a::b c: '";
   shell_dep_graph_t graph;
@@ -43562,6 +43601,7 @@ int main(int argc, char **argv) {
   RUN(literal_read_unknown_locale_requires_consensus_for_every_target);
   RUN(literal_read_unsplit_allows_passive_temporary_ifs);
   RUN(read_retains_exact_whitespace_ifs_on_actual_input_routes);
+  RUN(literal_read_uses_reached_inherited_ifs_not_source_order);
   RUN(literal_read_frame_retains_ordered_target_slices);
   RUN(literal_read_capacity_applies_after_ifs_trimming);
   RUN(read_target_proof_excludes_split_or_restored_destinations);

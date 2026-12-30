@@ -15753,9 +15753,24 @@ static SHELL_NONNULL(1, 3, 4) bool dep_read_literal_fields(
         return false;
       ifs_doc = &graph->nodes[edge->from].doc;
     }
-    if (!ifs_doc)
-      return false;
-    if (!dep_read_ifs_literal(ifs_doc, &ifs, record.character_mode)) {
+    bool decoded =
+        ifs_doc && dep_read_ifs_literal(ifs_doc, &ifs, record.character_mode);
+    if (!decoded && node->cmd.read_ifs_shape) {
+      /* Borrow the selected-input route's exact whitespace alphabet;
+       * no source-lexical scan guesses which earlier assignment survived. */
+      unsigned shape = node->cmd.read_ifs_shape;
+      ifs = (dep_read_ifs_t){.mode = record.character_mode};
+      if (shape & 1u)
+        ifs.bits[0] |= UINT64_C(1) << ' ';
+      if (shape & 2u)
+        ifs.bits[0] |= UINT64_C(1) << '\t';
+      if (shape & 4u)
+        ifs.bits[0] |= UINT64_C(1) << '\n';
+      decoded = true;
+    }
+    if (!decoded) {
+      if (!ifs_doc)
+        return false;
       if (record.character_mode != SHELL_DEP_ENTRY_CHARACTERS_EITHER ||
           !dep_read_ifs_literal(ifs_doc, &ifs,
                                 SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) ||
