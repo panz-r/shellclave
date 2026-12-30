@@ -4970,6 +4970,18 @@ static void test_effective_launch_environment(void) {
                     "a=n; b=x; export OTHER=$a$b && VERIFY=off publish_fixture",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   check_with_limits(gate, "a=o; b=n; export VERIFY=$a$b && publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "a=o; b=ff; export VERIFY=$a$b && publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "seed=xon; export VERIFY=${seed:1} && publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "seed=; export VERIFY=${seed:-off} && publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate, "a=o; export a=off VERIFY=${a}n && publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "a=o; export VERIFY=$a$unknown && publish_fixture",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
   check_with_limits(gate, "seed=xon; VERIFY=${seed:1} publish_fixture", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);

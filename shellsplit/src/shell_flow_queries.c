@@ -7405,12 +7405,28 @@ static SHELL_NONNULL(1, 3, 4) uint8_t
   return table[pos] = (uint8_t)(id + FLOW_ENV_EXACT);
 }
 
+typedef struct {
+  shell_flow_env_scalar_value_fn lookup;
+  void *context;
+  uint8_t owner;
+} flow_env_assignment_lookup_t;
+
+static bool flow_env_assignment_value(const char *name, size_t width,
+                                      const char **value, size_t *length,
+                                      void *context) {
+  flow_env_assignment_lookup_t *query = context;
+  return query->lookup(name, width, query->owner, value, length,
+                       query->context) &&
+         *value;
+}
+
 /* Only the selected operand of a certified export reaches this
  * projection. Decoding still uses assignment rather than argument rules. */
 static SHELL_NONNULL(1, 5, 6) uint8_t flow_env_declare_literal(
     const shell_dep_cmd_t *cmd, uint8_t owner, uint32_t i, size_t name_length,
     shell_flow_env_value_index_t *out, uint8_t table[256],
-    shell_flow_env_scalar_value_fn lookup, void *context) {
+    shell_flow_env_scalar_value_fn lookup, void *context,
+    shell_dep_entry_character_mode_t characters) {
   size_t start = name_length + 1u;
   char bytes[SHELL_FLOW_ENV_LITERAL_BYTES];
   size_t length;
@@ -7420,12 +7436,11 @@ static SHELL_NONNULL(1, 5, 6) uint8_t flow_env_declare_literal(
   if (shell_dep_doc_write_exact_scalar_value(&value, bytes, sizeof bytes,
                                              &length))
     return flow_env_intern_value(bytes, length, out, table);
-  const char *source, *actual;
-  size_t width;
-  if (lookup && shell_dep_env_operand_copy_source(cmd, i, &source, &width) &&
-      lookup(source, width, owner, &actual, &length, context) && actual &&
-      length <= sizeof bytes && !memchr(actual, 0, length))
-    return flow_env_intern_value(actual, length, out, table);
+  flow_env_assignment_lookup_t query = {lookup, context, owner};
+  if (lookup && shell_word_write_bound_assignment_value(
+                    value.value, value.value_len, flow_env_assignment_value,
+                    &query, characters, bytes, sizeof bytes, &length))
+    return flow_env_intern_value(bytes, length, out, table);
   return SHELL_FLOW_ENV_PRESENT;
 }
 
@@ -7668,9 +7683,9 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
       shell_flow_env_scalar_value_fn selected =
           lookup && !shell_flow_owner_contains(&prefixed, owner) ? lookup
                                                                  : NULL;
-      actions[owner] =
-          flow_env_declare_literal(cmd, owner, export_operand[owner], length,
-                                   exact, table, selected, context);
+      actions[owner] = flow_env_declare_literal(
+          cmd, owner, export_operand[owner], length, exact, table, selected,
+          context, dep->entry_character_mode);
     }
   }
   if (exact || generates)
