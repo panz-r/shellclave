@@ -20094,6 +20094,22 @@ test_byte_policy_respects_attested_character_guard_reachability(void) {
   };
   static const char source[] = "value=éé; [[ ${#value} -le 3 ]] && label 'éé'";
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "set --; [[ $# -ge 1 ]] && label 'éé'", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "set -- ''; [[ $# -eq 1 ]] && label 'éé'", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "set -- a b; shift && (( $# > 1 )) && label 'éé'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "set -- a b; shift && [ \"$#\" -gt 1 ] && label 'éé'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then set -- a; else set -- b; fi; (( ${#} == 2 )) && label "
+        "'éé'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then set -- a; else set -- a b; fi; (( $# == 2 )) && label "
+        "'éé'",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+
   check(gate, "set -- ''; test -n \"$1\" && label 'éé'", SG_EFFECT_NO_MATCH, 0,
         0);
   check(gate, "set -- a; [ \"$1\" = other ] && label 'éé'", SG_EFFECT_NO_MATCH,

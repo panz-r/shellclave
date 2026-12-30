@@ -3691,16 +3691,24 @@ static bool test_scalar_length_mode(const shell_test_value_t *words,
   for (unsigned side = 0; side < 2u; ++side) {
     unsigned at = first + 2u * side;
     const shell_test_value_t *word = &words[at];
-    if (!word->source || word->length < 7u ||
-        memcmp(word->source, "\"${#", 4u) ||
-        memcmp(word->source + word->length - 2u, "}\"", 2u))
+    if (!word->source)
       continue;
-    const char *name = word->source + 4u;
-    size_t width = word->length - 6u;
-    if (index ? !shell_word_positional_length_reference(word->source,
-                                                        word->length, index)
-              : !shell_wait_result_plain_name(name, width))
-      return false;
+    const char *name = NULL;
+    size_t width = 0u;
+    if (index &&
+        shell_word_special_reference(word->source, word->length, "#", true))
+      *index = 0u;
+    else {
+      if (word->length < 7u || memcmp(word->source, "\"${#", 4u) ||
+          memcmp(word->source + word->length - 2u, "}\"", 2u))
+        continue;
+      name = word->source + 4u;
+      width = word->length - 6u;
+      if (index ? !shell_word_positional_length_reference(word->source,
+                                                          word->length, index)
+                : !shell_wait_result_plain_name(name, width))
+        return false;
+    }
     const shell_test_value_t *bound = &words[first + 2u * (side ^ 1u)];
     shell_test_number_t number = {0};
     size_t decoded;

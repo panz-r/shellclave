@@ -32353,8 +32353,12 @@ bool shell_dep_positional_length_test(const shell_dep_cmd_t *cmd,
     size_t width = cmd->conditional_operand_lengths[side];
     const char *bound = cmd->conditional_operands[side ^ 1u];
     size_t bound_width = cmd->conditional_operand_lengths[side ^ 1u];
-    if (!word || !width || !bound || !bound_width ||
-        !shell_word_positional_length_reference(word, width, index))
+    if (!word || !width || !bound || !bound_width)
+      continue;
+    if (shell_word_special_reference(word, width, "#", true) ||
+        shell_word_special_reference(word, width, "#", false))
+      *index = 0u;
+    else if (!shell_word_positional_length_reference(word, width, index))
       continue;
     shell_arithmetic_scalar_result_t number =
         shell_conditional_arithmetic_operand(bound, bound_width, NULL, 0, false,

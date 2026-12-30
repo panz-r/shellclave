@@ -1897,6 +1897,22 @@ static SHELL_NONNULL(1, 2, 3) unsigned control_refine_positional_returns(
       result |= CONTROL_GUARDS_CHANGED;
       continue;
     }
+    if (shell_dep_positional_length_test(&dep->nodes[owner].cmd, &test,
+                                         &index) &&
+        !index) {
+      if (frames[owner].count == UINT8_MAX) {
+        result |= CONTROL_GUARDS_UNRESOLVED;
+        continue;
+      }
+      uint8_t selected =
+          shell_dep_scalar_length_count_return(&test, frames[owner].count);
+      control_stage_t *stage = &shape->stages[owner];
+      stage->flags = (uint8_t)(stage->flags & ~(CONTROL_RETURNS_SUCCESS |
+                                                CONTROL_RETURNS_FAILURE)) |
+                     shell_flow_returning_flags(selected);
+      result |= CONTROL_GUARDS_CHANGED;
+      continue;
+    }
     char bytes[8192];
     size_t written;
     bool known;

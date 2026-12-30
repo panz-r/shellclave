@@ -2142,6 +2142,19 @@ static SHELL_NONNULL(1, 3) void length_comparison_space(const char *source,
 static SHELL_NONNULL(1, 3, 4) bool length_comparison_scalar(
     const char *source, size_t length, size_t *at,
     shell_arithmetic_length_comparison_t *test, bool positional) {
+  if (positional) {
+    size_t remaining = length - *at;
+    if (remaining >= 2u && !memcmp(source + *at, "$#", 2u)) {
+      *at += 2u;
+      test->positional_index = 0u;
+      return true;
+    }
+    if (remaining >= 4u && !memcmp(source + *at, "${#}", 4u)) {
+      *at += 4u;
+      test->positional_index = 0u;
+      return true;
+    }
+  }
   if (length - *at < 5u || memcmp(source + *at, "${#", 3u))
     return false;
   size_t from = *at + 3u, end = from;
