@@ -5804,7 +5804,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                 r->snapshot_restore_on_invocation ||
                 r->snapshot_restore_skeleton ||
                 r->snapshot_restore_scalar_slot ||
-                r->snapshot_getter_returns_success)
+                r->snapshot_getter_returns_success ||
+                r->snapshot_mutation_on_success)
     return false;
   if (r->parent_writer_wait_head_only &&
       r->action != SG_EFFECT_REQUIRE_PARENT_WRITER_RELEASE)
@@ -41891,7 +41892,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     uint16_t at = memo->commands.invocation[j];
     uint8_t owner = flow->points[at].owner;
     if (roles[owner] == SHELL_FLOW_REVERSIBLE_MUTATE) {
-      events[at] = SHELL_FLOW_REVERSIBLE_MUTATE;
+      if (!step->rule.snapshot_mutation_on_success)
+        events[at] = SHELL_FLOW_REVERSIBLE_MUTATE;
       continue;
     }
     if (roles[owner] != SHELL_FLOW_REVERSIBLE_RESTORE)
@@ -41918,11 +41920,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     if (step->rule.snapshot_restore_on_invocation)
       events[at] = SHELL_FLOW_REVERSIBLE_RESTORE;
   }
-  if (!step->rule.snapshot_restore_on_invocation)
+  if (!step->rule.snapshot_restore_on_invocation ||
+      step->rule.snapshot_mutation_on_success)
     for (uint16_t j = 0; j < memo->commands.success_count; ++j) {
       uint16_t at = memo->commands.success[j];
-      if (roles[flow->points[at].owner] == SHELL_FLOW_REVERSIBLE_RESTORE)
-        events[at] = SHELL_FLOW_REVERSIBLE_RESTORE;
+      uint8_t role = roles[flow->points[at].owner];
+      if ((role == SHELL_FLOW_REVERSIBLE_RESTORE &&
+           !step->rule.snapshot_restore_on_invocation) ||
+          (role == SHELL_FLOW_REVERSIBLE_MUTATE &&
+           step->rule.snapshot_mutation_on_success))
+        events[at] = role;
     }
   uint16_t roots[3];
   uint16_t nroots = select_flow_exit_roots(flow,

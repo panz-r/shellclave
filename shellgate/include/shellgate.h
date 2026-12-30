@@ -5270,6 +5270,10 @@ typedef struct {
    * invoke the restore executor or clear the modeled service mutation. */
   const st_policy_t *snapshot_restore_skeleton;
   uint8_t snapshot_restore_scalar_slot;
+  /* Author guarantee that a selected setter changes the modeled service
+   * only on raw success, with no mutation on failure. The default treats
+   * every reached invocation as a possible mutation. */
+  bool snapshot_mutation_on_success;
   bool snapshot_restore_on_invocation;
   const st_policy_t *restore_checkpoint;
   sg_effect_protocol_phase_t restore_checkpoint_phase;
