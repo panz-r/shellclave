@@ -17418,10 +17418,13 @@ typedef enum {
 
 /* Share direct invocation admission and exact framing for tail consumers.
  * An INEXACT frame is not suitable for any command-policy query. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6) effect_argv_scope_t frame_modeled_argv(
-    const shell_dep_node_t *node, const sg_effect_operand_model_t *model,
-    operand_storage_t *storage, command_subject_index_t *subjects,
-    unsigned char argv[EFFECT_ARGV_CAPACITY], effect_argv_cursor_t *cursor) {
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) effect_argv_scope_t
+    frame_modeled_argv(const shell_dep_node_t *node,
+                       const sg_effect_operand_model_t *model,
+                       operand_storage_t *storage,
+                       command_subject_index_t *subjects,
+                       unsigned char argv[EFFECT_ARGV_CAPACITY],
+                       effect_argv_cursor_t *cursor, sg_error_t *error) {
   const shell_dep_word_value_t *head;
   size_t length;
   fact_truth_t scope =
@@ -17436,9 +17439,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) effect_argv_scope_t frame_modeled_argv(
     memcpy(argv, saved, cursor->used);
     return EFFECT_ARGV_EXACT;
   }
-  if (!append_effect_word(argv, cursor, head, storage->data, length) ||
-      !append_effect_argv(node, subjects->arguments, 1, argv, cursor))
+  if (!append_effect_word(argv, cursor, head, storage->data, length))
     return EFFECT_ARGV_INEXACT;
+  effect_argv_cursor_t prefix = *cursor;
+  if (!append_effect_argv(node, subjects->arguments, 1, argv, cursor)) {
+    *cursor = prefix;
+    bool borrowed = false;
+    if (!append_bound_effect_argv(node, subjects, 1u, argv, cursor, error,
+                                  &borrowed) ||
+        !borrowed)
+      return EFFECT_ARGV_INEXACT;
+  }
   effect_argv_cache_record(subjects, node, argv, cursor);
   return EFFECT_ARGV_EXACT;
 }
@@ -17839,7 +17850,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) setting_projection_t
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   effect_argv_cursor_t cursor = {0};
   effect_argv_scope_t scope =
-      frame_modeled_argv(node, model, storage, subjects, argv, &cursor);
+      frame_modeled_argv(node, model, storage, subjects, argv, &cursor, error);
   if (scope == EFFECT_ARGV_OUTSIDE)
     return (setting_projection_t){SETTING_UNPROVED, FACT_NO};
   if (scope == EFFECT_ARGV_UNPROVED_SCOPE)
@@ -18039,7 +18050,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   effect_argv_cursor_t cursor = {0};
   effect_argv_scope_t scope =
-      frame_modeled_argv(node, model, storage, subjects, argv, &cursor);
+      frame_modeled_argv(node, model, storage, subjects, argv, &cursor, error);
   if (scope != EFFECT_ARGV_EXACT)
     return scope == EFFECT_ARGV_OUTSIDE ? FACT_NO : FACT_UNKNOWN;
   fact_truth_t shape = framed_command_test(node, model->shape_policy, argv,
@@ -19392,7 +19403,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   effect_argv_cursor_t cursor = {0};
   effect_argv_scope_t scope =
-      frame_modeled_argv(node, model, storage, subjects, argv, &cursor);
+      frame_modeled_argv(node, model, storage, subjects, argv, &cursor, error);
   if (scope != EFFECT_ARGV_EXACT)
     return scope == EFFECT_ARGV_OUTSIDE ? FACT_NO : FACT_UNKNOWN;
   if (framed_command_test(node, model->shape_policy, argv, cursor.used,
@@ -19413,7 +19424,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   effect_argv_cursor_t cursor = {0};
   effect_argv_scope_t scope =
-      frame_modeled_argv(node, model, storage, subjects, argv, &cursor);
+      frame_modeled_argv(node, model, storage, subjects, argv, &cursor, error);
   if (scope == EFFECT_ARGV_OUTSIDE)
     return FACT_NO;
   if (positive_scope && scope != EFFECT_ARGV_EXACT)
@@ -26984,7 +26995,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) bool read_marked_operand(
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   effect_argv_cursor_t cursor = {0};
   effect_argv_scope_t scope =
-      frame_modeled_argv(node, model, storage, subjects, argv, &cursor);
+      frame_modeled_argv(node, model, storage, subjects, argv, &cursor, error);
   if (scope != EFFECT_ARGV_EXACT)
     return scope != EFFECT_ARGV_OUTSIDE;
   fact_truth_t shape = framed_command_test(node, model->shape_policy, argv,
@@ -27207,8 +27218,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
   const sg_effect_operand_model_t *helper_model = helper->operand_model;
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   effect_argv_cursor_t cursor = {0};
-  effect_argv_scope_t scope =
-      frame_modeled_argv(node, lock_model, storage, subjects, argv, &cursor);
+  effect_argv_scope_t scope = frame_modeled_argv(
+      node, lock_model, storage, subjects, argv, &cursor, error);
   if (scope != EFFECT_ARGV_EXACT)
     return scope == EFFECT_ARGV_OUTSIDE ? FACT_NO : FACT_UNKNOWN;
   fact_truth_t subject = framed_command_test(node, helper->owner_policy, argv,
@@ -32686,7 +32697,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
   const sg_effect_operand_model_t *model = selector->operand_model;
   effect_argv_cursor_t cursor = {0};
   effect_argv_scope_t scope =
-      frame_modeled_argv(node, model, storage, subjects, argv, &cursor);
+      frame_modeled_argv(node, model, storage, subjects, argv, &cursor, error);
   if (scope == EFFECT_ARGV_OUTSIDE)
     return FACT_NO;
   if (scope != EFFECT_ARGV_EXACT)
@@ -40973,7 +40984,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
   effect_argv_cursor_t cursor = {0};
   const sg_effect_operand_model_t *model = selector->operand_model;
   effect_argv_scope_t scope =
-      frame_modeled_argv(node, model, storage, subjects, argv, &cursor);
+      frame_modeled_argv(node, model, storage, subjects, argv, &cursor, error);
   if (scope != EFFECT_ARGV_EXACT)
     return scope == EFFECT_ARGV_OUTSIDE ? FACT_NO : FACT_UNKNOWN;
   fact_truth_t subject = framed_command_test(node, selector->owner_policy, argv,
@@ -41061,8 +41072,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) setting_evidence_t
                         sg_effect_operand_bytes_t *key_directory) {
   const sg_effect_operand_model_t *model = clause->operand_model;
   effect_argv_cursor_t cursor = {0};
-  if (frame_modeled_argv(node, model, storage, subjects, argv, &cursor) !=
-          EFFECT_ARGV_EXACT ||
+  if (frame_modeled_argv(node, model, storage, subjects, argv, &cursor,
+                         error) != EFFECT_ARGV_EXACT ||
       framed_command_test(node, model->shape_policy, argv, cursor.used,
                           subjects, error) != FACT_YES ||
       *error != SG_OK)

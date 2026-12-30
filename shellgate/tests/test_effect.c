@@ -38646,6 +38646,14 @@ static void test_declared_data_tail(void) {
   check(gate, "collect_items --mode -- -literal", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 7313);
   check(gate, "collect_items --", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 7313);
+  check(gate, "guard=--; collect_items \"$guard\" -data", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "guard=-q; collect_items \"$guard\" -data", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "value=-data; collect_items -- \"$value\"", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "guard=--; collect_items \"$guard\" \"$unknown\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "collect_items -- \"$payload\"", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 7313);
   check(gate, "false && collect_items --mode input", SG_EFFECT_NO_MATCH, 0, 0);
