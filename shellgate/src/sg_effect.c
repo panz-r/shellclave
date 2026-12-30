@@ -18126,10 +18126,14 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
                                  : SETTING_UNPROVED);
             continue;
           }
-          /* An operand-stopping grammar may not skip the same field.
-           * For a non-stopping scan, an actual non-option which excludes every
-           * authored control is ordinary data, not an unknown selection. */
-          if (!pending_profile && non_option && !stop_at_operand &&
+          /* An authored stop-on-operand grammar still scans a certified
+           * long option. It cannot consume another field when every
+           * installed setting and value-taking control is excluded. */
+          bool long_option = actual->prefix_length >= 2u &&
+                             actual->prefix[0] == '-' &&
+                             actual->prefix[1] == '-';
+          if (!pending_profile &&
+              ((non_option && !stop_at_operand) || long_option) &&
               !whole_marker && !absent_marker &&
               (separate_value && !hybrid
                    ? shape_field_equality(actual, prefix) == FACT_NO
