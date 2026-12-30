@@ -601,6 +601,22 @@ enum {
       CONTROL_COMPARE_OWNER | CONTROL_COMPARE_LEFT | CONTROL_COMPARE_RIGHT,
 };
 
+/* These runtime-independent Boolean builtins neither change the captured
+ * PID nor the assignability of any ordinary variable. Check the existing
+ * builtin certificate, not spelling alone or successful status. */
+static SHELL_NONNULL(1) bool control_fresh_job_transparent(
+    const shell_dep_cmd_t *cmd) {
+  unsigned head = cmd->effective_command_token;
+  return cmd->effective_command_known && cmd->status_builtin_return &&
+         head < cmd->token_count && head + 1u == cmd->token_count &&
+         (shell_source_word_static_equals(cmd->tokens[head],
+                                          cmd->token_lens[head], ":") ||
+          shell_source_word_static_equals(cmd->tokens[head],
+                                          cmd->token_lens[head], "true") ||
+          shell_source_word_static_equals(cmd->tokens[head],
+                                          cmd->token_lens[head], "false"));
+}
+
 /* Before any possible current-shell mutation, a plain capture target
  * starts assignable in the clean executor. Prove only the immediate save
  * of a definitely populated slot, not arbitrary later assignments. */
@@ -612,18 +628,39 @@ static SHELL_NONNULL(1, 2) void control_fresh_initial_capture_save(
   uint8_t next = model->next[from];
   if (!next || (model->stages[from].flags & CONTROL_SETUP))
     return;
+  if (model->stages[from].kind == CONTROL_ASYNC_LAUNCH) {
+    for (; next; next = model->next[next - 1u]) {
+      uint8_t owner = next - 1u;
+      control_stage_t *stage = &model->stages[owner];
+      if (stage->kind == CONTROL_JOB_CAPTURE && stage->job_capture_document) {
+        stage->flags &= (uint8_t)~CONTROL_RETURNS_FAILURE;
+        return;
+      }
+      if (model->connector[owner] == CONTROL_SEQUENCE &&
+          !(stage->flags & CONTROL_SETUP) &&
+          stage->kind == CONTROL_ASYNC_LAUNCH)
+        continue; /* Latest PID changes, parent assignability does not. */
+      /* Do not jump over a short-circuit edge into an otherwise unrelated
+       * list. This proof walks only the unconditional root prefix. */
+      if (model->connector[owner] != CONTROL_SEQUENCE ||
+          dep->nodes[owner].type != SHELL_NODE_CMD)
+        return;
+      const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+      /* A literal local descriptor setup can fail on the route to a
+       * capture but cannot launch a nested job or change assignability. */
+      if (stage->kind == CONTROL_REDIRECT_ONLY)
+        continue;
+      if (stage->kind != CONTROL_RETURN ||
+          ((stage->flags & CONTROL_SETUP) &&
+           !shell_dep_literal_setup_preserves_scalars(cmd)) ||
+          !control_fresh_job_transparent(cmd))
+        return;
+    }
+    return;
+  }
   control_stage_t *save = &model->stages[next - 1u];
   if (!save->job_capture_document)
     return;
-  if (model->stages[from].kind == CONTROL_ASYNC_LAUNCH &&
-      save->kind == CONTROL_JOB_CAPTURE &&
-      shell_dep_job_capture_document(
-          &dep->nodes[save->job_capture_document - 1u].doc)) {
-    /* The admitted launch creates a parent child handle without writing
-     * caller scalars. The immediately following fresh store is assignable. */
-    save->flags &= (uint8_t)~CONTROL_RETURNS_FAILURE;
-    return;
-  }
   if (model->stages[from].kind != CONTROL_PREDICATE ||
       save->kind != CONTROL_DECIMAL_CAPTURE_SAVE)
     return;

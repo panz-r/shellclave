@@ -16205,8 +16205,17 @@ bool shell_dep_literal_setup_preserves_scalars(const shell_dep_cmd_t *cmd) {
     return true;
   if (!cmd->status_file_redirections || cmd->status_persistent_parent_setup ||
       cmd->status_pipeline || cmd->effective_command_token ||
-      !dep_direct_external(cmd))
+      !cmd->effective_command_known)
     return false;
+  if (!dep_direct_external(cmd)) {
+    if (!cmd->status_builtin_return || cmd->token_count != 1u ||
+        cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)
+      return false;
+    const dep_token_t head = {cmd->tokens[0], cmd->token_lens[0]};
+    return dep_token_static_equals(&head, ":") ||
+           dep_token_static_equals(&head, "true") ||
+           dep_token_static_equals(&head, "false");
+  }
   /* The setup recipe already proved literal redirects. Separately exclude
    * an executable argv expansion which could alter the scalar first. */
   for (uint32_t j = 1u; j < cmd->token_count; ++j) {
