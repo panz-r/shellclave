@@ -2506,6 +2506,12 @@ static void test_reaching_scalar_command_policy_prior_success(void) {
   check_with_limits(
       gate, "v=production; if probe; then v=__________; fi; deploy \"$v\"",
       &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "v=abcde; if probe; then v=vwxyz; fi; deploy \"stagi$v\"",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "v=abcde; if probe; then v=vwxyz; fi; deploy \"produ$v\"",
+                    &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   add_command_pattern(deploy, "deploy * release");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,

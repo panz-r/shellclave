@@ -12760,6 +12760,7 @@ typedef struct {
   uint8_t tokens[ST_MAX_CMD_TOKENS];
   effect_argv_cursor_t cursor, exact_prefix;
   size_t used, opaque_fields;
+  char prefixes[4u * SG_EFFECT_MAX_OPERAND_TEXT];
 } effect_measured_shape_t;
 
 static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
@@ -12775,7 +12776,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
   effect_argv_cursor_t cursor = {0}, exact_prefix = {0};
   char scratch[EFFECT_ARGV_CAPACITY];
   st_argv_shape_field_t *fields = shape->fields;
-  size_t used = 0u, opaque_encoded = 0u, opaque_fields = 0u;
+  size_t used = 0u, opaque_encoded = 0u, opaque_fields = 0u, prefix_used = 0u;
   for (uint32_t i = 0; i < cmd->token_count; ++i) {
     const shell_dep_word_value_t *argument =
         shell_command_argument_value(node, subjects->arguments, i);
@@ -12831,8 +12832,26 @@ static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
           exact_prefix = cursor; /* no fabricated frame beyond this point */
         ++opaque_fields;
         shape->tokens[used] = (uint8_t)i;
-        fields[used++] =
-            (st_argv_shape_field_t){.length = width, .opaque = true};
+        st_argv_shape_field_t fact = {.length = width, .opaque = true};
+        size_t available = sizeof shape->prefixes - prefix_used;
+        if (available &&
+            cmd->token_lens[i] <= SG_EFFECT_MAX_VISITS - *scalar->visits) {
+          size_t prefix;
+          *scalar->visits += cmd->token_lens[i];
+          if (shell_word_passive_literal_prefix(
+                  cmd->tokens[i], cmd->token_lens[i],
+                  shape->prefixes + prefix_used,
+                  available < SG_EFFECT_MAX_OPERAND_TEXT
+                      ? available
+                      : SG_EFFECT_MAX_OPERAND_TEXT,
+                  &prefix) &&
+              prefix <= width) {
+            fact.prefix = shape->prefixes + prefix_used;
+            fact.prefix_length = prefix;
+            prefix_used += prefix;
+          }
+        }
+        fields[used++] = fact;
         continue;
       }
       if (!append_effect_word(known, &cursor, NULL, actual, width))
