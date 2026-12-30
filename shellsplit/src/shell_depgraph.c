@@ -14764,8 +14764,11 @@ static bool dep_getopts_passive_scalar_field(const char *text, size_t width) {
  * an option role, and its actual bytes belong to the reaching frame. */
 static bool dep_getopts_positional_scalar_field(const char *text,
                                                 size_t width) {
-  return shell_word_passive_quoted_positional_argument(text, width) &&
-         !shell_word_passive_quoted_scalar_argument(text, width);
+  shell_word_positional_slice_t slice;
+  return (shell_word_quoted_positional_slice(text, width, &slice) &&
+          slice.joined) ||
+         (shell_word_passive_quoted_positional_argument(text, width) &&
+          !shell_word_passive_quoted_scalar_argument(text, width));
 }
 
 static shell_dep_getopts_form_t dep_getopts_form(dep_builtin_argv_t argv,

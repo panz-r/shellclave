@@ -7101,23 +7101,31 @@ static bool flow_getopts_actual_data_read(unsigned index, char *bytes,
         if (list)
           break; /* Actual input positional coordinate, not lexical token
                     number. */
-        if (shell_expand_positional_word(cmd->tokens[token],
-                                         cmd->token_lens[token]) ==
-            SHELL_POSITIONAL_WORD_JOINED) {
-          if (!count) {
+        shell_word_positional_slice_t slice;
+        bool joined_slice =
+            shell_word_quoted_positional_slice(
+                cmd->tokens[token], cmd->token_lens[token], &slice) &&
+            slice.joined;
+        if (joined_slice || shell_expand_positional_word(
+                                cmd->tokens[token], cmd->token_lens[token]) ==
+                                SHELL_POSITIONAL_WORD_JOINED) {
+          shell_flow_positional_frame_t span = {.owner = SHELL_FLOW_NO_OWNER,
+                                                .count = (uint8_t)count};
+          if (joined_slice &&
+              !shell_reached_positional_slice_frame(&span, slice))
+            return false;
+          if (!span.count) {
             *written = 0u;
             return true;
           }
-          if (count != 1u) {
-            shell_flow_positional_frame_t span = {.owner = SHELL_FLOW_NO_OWNER,
-                                                  .count = (uint8_t)count};
+          if (span.count != 1u) {
             return flow_selected_replacement_join(
                 actual->dep, actual->flow, actual->schedule, actual->frames,
                 actual->owner, span, bytes, capacity, written,
                 actual->remaining, 0u, false, actual->lookup,
                 actual->lookup_context, &actual->limited);
           }
-          index = 0u;
+          index = span.skipped;
           break;
         }
         if (shell_word_write_static_argument(cmd->tokens[token],
