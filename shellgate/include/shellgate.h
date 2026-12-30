@@ -6084,6 +6084,11 @@ sg_error_t sg_gate_set_entry_editor_options(sg_gate_t *gate, uint8_t lanes)
  * Does not enable Bash options or overwrite an unchanged supplied graph. */
 void sg_gate_set_entry_fixed_errexit(sg_gate_t *gate, bool enabled)
     SHELL_NONNULL(1);
+/* Raw-source evaluation only: the caller enforces disabled job control
+ * throughout execution. Ordinary waits then qualify as termination waits.
+ * Does not change Bash settings or override a caller-supplied graph. */
+void sg_gate_set_entry_fixed_no_monitor(sg_gate_t *gate, bool enabled)
+    SHELL_NONNULL(1);
 /* Raw-source evaluation only: certify an executor-enforced LC_ALL character
  * mode. EITHER clears the premise. Does not change Bash or host locale and
  * never overrides the mode of a supplied dependency graph. */

@@ -34519,8 +34519,8 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
         shell_flow_point_insert(&waits->last_success, match);
     }
   }
-  /* A force-wait raw success may receive a retirement credit. Its
-   * candidate identities are the same ones used for ownership and FIFO. */
+  /* A certified termination-wait raw success may receive a retirement credit.
+   * Its candidate identities are the same ones used for ownership and FIFO. */
   for (uint16_t i = 0; acyclic && i < parent->commands.success_count; ++i) {
     uint16_t at = parent->commands.success[i];
     uint8_t owner = parent->graph.points[at].owner;
@@ -34528,7 +34528,7 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
     bool next_job;
     if (!shell_dep_wait_parent_pair_request(&graph->nodes[owner].cmd, &request,
                                             &next_job) ||
-        !request.force)
+        (!request.force && !graph->entry_fixed_no_monitor))
       continue;
     uint8_t pair[2], latest;
     sg_error_t error =

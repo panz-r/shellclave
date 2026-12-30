@@ -13297,6 +13297,39 @@ static void test_background_outstanding_limit_retires_at_most_one_child(void) {
         "other a & if a=$!; then render b & if b=$!; then render extra & "
         "if wait -f -- \"$b\" \"$a\"; then render c & fi; fi; fi",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_gate_set_entry_fixed_no_monitor(gate, true);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.entry_fixed_no_monitor = true;
+  check_with_limits(
+      gate, "render a & render b & if wait \"$!\"; then render c & fi; wait",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "render a & render b & if wait; then render c & render d & fi",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "render a & a=$!; render b & if wait -- \"$a\"; then render c & fi",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "render a & a=$!; render b & if wait -n -- \"$a\" \"$!\"; then "
+      "render c & fi",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "render a & render b & wait \"$!\"; render c & wait",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "render a & render b & if wait -n; then render c & fi",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  const char *borrowed =
+      "render a & render b & if wait \"$!\"; then render c & fi; wait";
+  sg_effect_result_t unchanged;
+  CHECK(shell_dep_graph_parse(borrowed, strlen(borrowed), "/project", NULL,
+                              &graph) == SHELL_DEP_OK);
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &unchanged) ==
+        SG_OK);
+  CHECK(unchanged.status == SG_EFFECT_UNKNOWN && unchanged.rule_id == rule.id);
+  sg_gate_set_entry_fixed_no_monitor(gate, false);
+  check(gate, "render a & render b & if wait \"$!\"; then render c & fi; wait",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.max_attempts = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   check(gate,
