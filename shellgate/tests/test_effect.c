@@ -15264,6 +15264,14 @@ static void test_reaching_positional_vector_command_policy(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "set --; set -- a b c d \"$@\"\"$@\" && logtool discard \"$#\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.path = "/project/4";
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "set -- a b; set -- \"$1$2\" x x x && logtool discard \"$#\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "set -- a b; set -- \"$1$2\" x x && logtool discard \"$#\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "set -- a b; set -- \"${1:-x}\" x x x && logtool discard \"$#\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.first.path = "/project/0";
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "set --; logtool discard \"$#\"", SG_EFFECT_MATCH,

@@ -344,6 +344,12 @@ shell_word_references_status_t shell_word_collect_completed_binding_references(
     char *scratch, size_t capacity, size_t *written,
     shell_word_reference_set_t *out) SHELL_NONNULL(1, 3, 7, 9, 10);
 
+/* Only passive protected scalar fragments, including indexed positions and
+ * count/join requests. Never recognizes a multi-field positional list. */
+bool shell_word_passive_quoted_positional_argument(const char *text,
+                                                   size_t length)
+    SHELL_NONNULL(1);
+
 /* Certify a single passive ordinary scalar field without knowing its
  * bytes. Only quote-protected reads, pure bounded transforms without
  * parameter/negative-length errors, and total constant arithmetic qualify.

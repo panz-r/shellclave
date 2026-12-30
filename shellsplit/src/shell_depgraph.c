@@ -17074,7 +17074,7 @@ bool shell_dep_positional_set_shape(const shell_dep_cmd_t *cmd, unsigned *fixed,
       continue;
     }
     if (!shell_word_visit_static_argument(word, width, NULL, NULL, &decoded) &&
-        !shell_word_passive_quoted_scalar_argument(word, width) &&
+        !shell_word_passive_quoted_positional_argument(word, width) &&
         !shell_word_quoted_positional_reference(word, width, &index) &&
         !shell_word_special_reference(word, width, "#", true) &&
         shell_expand_positional_word(word, width) !=

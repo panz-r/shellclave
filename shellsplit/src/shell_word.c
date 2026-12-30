@@ -1005,8 +1005,13 @@ static SHELL_NONNULL(1, 3, 4) bool bound_arithmetic_bytes(const char *source,
  * even when its bytes are not known. Use the same source grammar as the
  * exact value composer, but exclude required-value errors, assignment
  * operators, negative-length slice errors and every executable fragment. */
-static SHELL_NONNULL(1) bool passive_quoted_transform(const char *text,
-                                                      size_t length) {
+static SHELL_NONNULL(1) bool passive_quoted_transform_mode(const char *text,
+                                                           size_t length,
+                                                           bool positional) {
+  unsigned index;
+  if (positional && (positional_reference_fragment(text, length, &index) ||
+                     shell_word_special_reference(text, length, "#*", false)))
+    return true;
   const char *name;
   size_t width;
   if (named_parameter_fragment(text, length, &name, &width))
@@ -1023,10 +1028,22 @@ static SHELL_NONNULL(1) bool passive_quoted_transform(const char *text,
   size_t end = length - 1u;
   bool measure = text[start] == '#';
   start += measure;
-  size_t at = shell_scalar_transform_name_end(text, end, start, &width);
+  size_t at;
+  if (positional && start < end &&
+      shell_ascii_digit((unsigned char)text[start])) {
+    at = start;
+    while (at < end && shell_ascii_digit((unsigned char)text[at])) {
+      if (!shell_source_work_charge(1u))
+        return false;
+      ++at;
+    }
+    width = at - start;
+  } else
+    at = shell_scalar_transform_name_end(text, end, start, &width);
   if (!width || at - start != width ||
-      !shell_word_scalar_name(text + start, width) ||
-      !shell_builtin_plain_scalar_name(text + start, width))
+      (!(positional && positional_decimal_span(text + start, width, &index)) &&
+       (!shell_word_scalar_name(text + start, width) ||
+        !shell_builtin_plain_scalar_name(text + start, width))))
     return false;
   if (measure)
     return at == end;
@@ -1056,6 +1073,11 @@ static SHELL_NONNULL(1) bool passive_quoted_transform(const char *text,
   return false;
 }
 
+static SHELL_NONNULL(1) bool passive_quoted_transform(const char *text,
+                                                      size_t length) {
+  return passive_quoted_transform_mode(text, length, false);
+}
+
 static SHELL_NONNULL(1, 4) void passive_quoted_fragment(const char *source,
                                                         size_t length,
                                                         bool quoted,
@@ -1072,6 +1094,26 @@ bool shell_word_passive_quoted_scalar_argument(const char *text,
              text, length, origin_ignore_literal, passive_quoted_fragment,
              &rejected,
              SHELL_WORD_VISIT_TEST_TRANSFORMS |
+                 SHELL_WORD_VISIT_REJECT_EMPTY_PROCESS,
+             NULL) &&
+         !rejected;
+}
+
+static SHELL_NONNULL(1, 4) void passive_quoted_positional_fragment(
+    const char *source, size_t length, bool quoted, void *context) {
+  bool *rejected = context;
+  if (!quoted || !passive_quoted_transform_mode(source, length, true))
+    *rejected = true;
+}
+
+bool shell_word_passive_quoted_positional_argument(const char *text,
+                                                   size_t length) {
+  bool rejected = false;
+  return shell_builtin_visit_word_mode(
+             text, length, origin_ignore_literal,
+             passive_quoted_positional_fragment, &rejected,
+             SHELL_WORD_VISIT_POSITIONAL_TRANSFORMS |
+                 SHELL_WORD_VISIT_TEST_TRANSFORMS |
                  SHELL_WORD_VISIT_REJECT_EMPTY_PROCESS,
              NULL) &&
          !rejected;
