@@ -1672,15 +1672,16 @@ void shell_flow_literal_scalar_origin_scoped(
 
 /* Observe set literal source IDs and separately proved unset bindings on
  * the same reaching-name lane. An unset bit is never an empty set value;
- * mixed, unmodeled, or missing observations establish neither. */
+ * an opaque set bit proves presence but never actual bytes. Mixed, unmodeled,
+ * or missing observations establish neither. */
 void shell_flow_literal_scalar_binding_scoped(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_command_index_t *commands,
     const shell_flow_schedule_t *schedule,
     const shell_flow_literal_scalar_catalog_t *catalog, const char *name,
     size_t length, const shell_flow_owner_set_t *enclosing_setup,
-    uint8_t sources[SHELL_DEP_MAX_NODES], shell_flow_owner_set_t *unset)
-    SHELL_NONNULL(1, 2, 3, 4, 5, 6, 9);
+    uint8_t sources[SHELL_DEP_MAX_NODES], shell_flow_owner_set_t *unset,
+    shell_flow_owner_set_t *set_opaque) SHELL_NONNULL(1, 2, 3, 4, 5, 6, 9);
 /* At each invocation, prove the selected scalar's value was copied from
  * the supplied ordinary protected name, directly or through a bounded chain
  * of admitted successful scalar copies on every represented incoming route.

@@ -4239,8 +4239,9 @@ enum {
   FLOW_JOB_WAIT_RESULT_TOKEN = SHELL_FLOW_NO_OWNER - 1u,
   FLOW_JOB_PROTECTED_ORIGIN_TOKEN = SHELL_FLOW_NO_OWNER - 2u,
   FLOW_SCALAR_UNSET_TOKEN = SHELL_FLOW_NO_OWNER - 3u,
+  FLOW_SCALAR_SET_OPAQUE_TOKEN = SHELL_FLOW_NO_OWNER - 4u,
 };
-_Static_assert(SHELL_DEP_MAX_NODES < FLOW_SCALAR_UNSET_TOKEN,
+_Static_assert(SHELL_DEP_MAX_NODES < FLOW_SCALAR_SET_OPAQUE_TOKEN,
                "symbolic result token is distinct from biased launch IDs");
 enum { FLOW_JOB_COPY_LANES = 10 };
 _Static_assert(SHELL_FLOW_MAX_POINTS < (1u << FLOW_JOB_COPY_LANES),
@@ -5535,6 +5536,14 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
     } else if (state->literal_values) {
       transferred = state->literal_values[target];
     }
+    if (state->literal_catalog && !state->protected_name && !captured_store &&
+        (transferred == SHELL_FLOW_NO_OWNER ||
+         (transferred && transferred <= dep->node_count &&
+          !state->literal_catalog->materialized_slot[transferred - 1u])) &&
+        (literal_store || shell_dep_job_copy_document(doc, &source, &length) ||
+         (doc->value &&
+          shell_word_passive_assignment_value(doc->value, doc->value_len))))
+      transferred = FLOW_SCALAR_SET_OPAQUE_TOKEN;
     /* Read the old value before writing either destination. This also
      * preserves identity copies without treating an absent source as a PID. */
     if (shell_dep_doc_env_name_equals(doc, state->name, state->length))
@@ -5926,6 +5935,8 @@ static SHELL_NONNULL(1, 3, 4) shell_word_scalar_binding_t
         const char **bytes, size_t *length) {
   if (token == FLOW_SCALAR_UNSET_TOKEN)
     return SHELL_WORD_SCALAR_UNSET;
+  if (token == FLOW_SCALAR_SET_OPAQUE_TOKEN)
+    return SHELL_WORD_SCALAR_SET_OPAQUE;
   return token != SHELL_FLOW_NO_OWNER &&
                  shell_flow_literal_scalar_catalog_bytes(catalog, token, bytes,
                                                          length)
@@ -5967,8 +5978,9 @@ flow_catalog_binding_at(const char *name, size_t width, const char **bytes,
   uint8_t token =
       clean && saved[query->at] && saved[query->at] <= query->dep->node_count
           ? saved[query->at] - 1u
-      : clean && saved[query->at] == FLOW_SCALAR_UNSET_TOKEN
-          ? FLOW_SCALAR_UNSET_TOKEN
+      : clean && (saved[query->at] == FLOW_SCALAR_UNSET_TOKEN ||
+                  saved[query->at] == FLOW_SCALAR_SET_OPAQUE_TOKEN)
+          ? saved[query->at]
           : SHELL_FLOW_NO_OWNER;
   if (query->count < SHELL_WORD_REFERENCE_SLOTS) {
     query->name[query->count] = (shell_dep_printf_scalar_ref_t){name, width};
@@ -6364,9 +6376,12 @@ void shell_flow_literal_scalar_binding_scoped(
     const shell_flow_schedule_t *schedule,
     const shell_flow_literal_scalar_catalog_t *catalog, const char *name,
     size_t length, const shell_flow_owner_set_t *enclosing_setup,
-    uint8_t documents[SHELL_DEP_MAX_NODES], shell_flow_owner_set_t *unset) {
+    uint8_t documents[SHELL_DEP_MAX_NODES], shell_flow_owner_set_t *unset,
+    shell_flow_owner_set_t *set_opaque) {
   if (unset)
     *unset = (shell_flow_owner_set_t){0};
+  if (set_opaque)
+    *set_opaque = (shell_flow_owner_set_t){0};
   if (!shell_flow_literal_scalar_catalog_has_target(catalog, name, length)) {
     memset(documents, SHELL_FLOW_NO_OWNER, SHELL_DEP_MAX_NODES);
     return;
@@ -6409,8 +6424,9 @@ void shell_flow_literal_scalar_binding_scoped(
                  !(cmd->group_kinds & SHELL_GROUP_SUBSHELL);
     uint8_t doc = clean && saved[at] && saved[at] <= dep->node_count
                       ? saved[at] - 1u
-                  : clean && saved[at] == FLOW_SCALAR_UNSET_TOKEN
-                      ? FLOW_SCALAR_UNSET_TOKEN
+                  : clean && (saved[at] == FLOW_SCALAR_UNSET_TOKEN ||
+                              saved[at] == FLOW_SCALAR_SET_OPAQUE_TOKEN)
+                      ? saved[at]
                       : SHELL_FLOW_NO_OWNER;
     flow_scalar_observe_value(owner, doc, documents, &seen, &mixed);
   }
@@ -6425,8 +6441,9 @@ void shell_flow_literal_scalar_binding_scoped(
     uint8_t doc =
         !(attributes[at] & 1u) && saved[at] && saved[at] <= dep->node_count
             ? saved[at] - 1u
-        : !(attributes[at] & 1u) && saved[at] == FLOW_SCALAR_UNSET_TOKEN
-            ? FLOW_SCALAR_UNSET_TOKEN
+        : !(attributes[at] & 1u) && (saved[at] == FLOW_SCALAR_UNSET_TOKEN ||
+                                     saved[at] == FLOW_SCALAR_SET_OPAQUE_TOKEN)
+            ? saved[at]
             : SHELL_FLOW_NO_OWNER;
     uint8_t member = flow->points[at].owner;
     for (uint8_t owner; (owner = flow_next_cohort_external(dep, &member)) !=
@@ -6443,6 +6460,10 @@ void shell_flow_literal_scalar_binding_scoped(
       if (unset)
         shell_flow_owner_insert(unset, owner);
       documents[owner] = SHELL_FLOW_NO_OWNER;
+    } else if (documents[owner] == FLOW_SCALAR_SET_OPAQUE_TOKEN) {
+      if (set_opaque)
+        shell_flow_owner_insert(set_opaque, owner);
+      documents[owner] = SHELL_FLOW_NO_OWNER;
     }
 }
 
@@ -6453,9 +6474,9 @@ void shell_flow_literal_scalar_origin_scoped(
     const shell_flow_literal_scalar_catalog_t *catalog, const char *name,
     size_t length, const shell_flow_owner_set_t *enclosing_setup,
     uint8_t documents[SHELL_DEP_MAX_NODES]) {
-  shell_flow_literal_scalar_binding_scoped(dep, flow, commands, schedule,
-                                           catalog, name, length,
-                                           enclosing_setup, documents, NULL);
+  shell_flow_literal_scalar_binding_scoped(
+      dep, flow, commands, schedule, catalog, name, length, enclosing_setup,
+      documents, NULL, NULL);
 }
 
 void shell_flow_literal_scalar_origin_with_catalog(

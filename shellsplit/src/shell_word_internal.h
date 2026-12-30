@@ -235,6 +235,7 @@ typedef enum {
   SHELL_WORD_SCALAR_UNKNOWN,
   SHELL_WORD_SCALAR_UNSET,
   SHELL_WORD_SCALAR_SET,
+  SHELL_WORD_SCALAR_SET_OPAQUE, /* proved binding, not proved bytes */
 } shell_word_scalar_binding_t;
 typedef shell_word_scalar_binding_t (*shell_word_scalar_binding_lookup_fn)(
     const char *name, size_t length, const char **value, size_t *value_length,
