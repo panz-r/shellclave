@@ -2627,14 +2627,15 @@ const shell_dep_word_value_t *shell_reached_vector_materialize(
   /* frame came from the certified literal-set traversal. */
   for (const shell_reached_vector_row_t *row = cache->rows; row;
        row = row->next)
-    if (row->frame.owner == frame.owner && row->frame.skipped == frame.skipped)
+    if (row->frame.owner == frame.owner &&
+        row->frame.skipped == frame.skipped && row->frame.count == frame.count)
       return &row->value;
   const shell_dep_cmd_t *setter = &dep->nodes[frame.owner].cmd;
   unsigned first = setter->effective_command_token + 2u + frame.skipped;
   unsigned char bytes[SHELL_REACHED_VECTOR_CAPACITY];
   char scratch[SHELL_REACHED_VECTOR_CAPACITY];
   size_t used = 0u, fields = 0u, display = 0u;
-  for (unsigned j = first; j < setter->token_count; ++j) {
+  for (unsigned j = first; j < first + frame.count; ++j) {
     uint64_t cost = (uint64_t)setter->token_lens[j] + 1u;
     if (cost > *remaining) {
       *limited = true;
@@ -2767,19 +2768,54 @@ static SHELL_NONNULL(1, 2, 4, 5) const shell_dep_word_value_t
   return &row->value;
 }
 
-static SHELL_NONNULL(1, 4) void reached_scalar_occurrence(
-    shell_reached_positional_arguments_t *view, uint8_t owner, unsigned token,
-    const shell_dep_word_value_t *value) {
+bool shell_reached_argument_record(
+    shell_reached_vector_cache_t *cache,
+    shell_reached_scalar_argument_t *map[SHELL_DEP_MAX_NODES], uint8_t owner,
+    unsigned token, const shell_dep_word_value_t *value) {
   if (sizeof(shell_reached_scalar_argument_t) >
-      SHELL_REACHED_VECTOR_CACHE - view->cache.bytes)
-    return;
+      SHELL_REACHED_VECTOR_CACHE - cache->bytes)
+    return false;
   shell_reached_scalar_argument_t *entry = malloc(sizeof(*entry));
   if (!entry)
-    return;
+    return false;
   *entry = (shell_reached_scalar_argument_t){
-      .next = view->scalars[owner], .value = value, .token = (uint8_t)token};
-  view->scalars[owner] = entry;
-  view->cache.bytes += sizeof(*entry);
+      .next = map[owner], .value = value, .token = (uint8_t)token};
+  map[owner] = entry;
+  cache->bytes += sizeof(*entry);
+  return true;
+}
+
+const shell_dep_word_value_t *shell_reached_argument_lookup(
+    shell_reached_scalar_argument_t *const map[SHELL_DEP_MAX_NODES],
+    uint8_t owner, unsigned token) {
+  for (const shell_reached_scalar_argument_t *entry = map[owner]; entry;
+       entry = entry->next)
+    if (entry->token == token)
+      return entry->value;
+  return NULL;
+}
+
+void shell_reached_argument_map_clear(
+    shell_reached_vector_cache_t *cache,
+    shell_reached_scalar_argument_t *map[SHELL_DEP_MAX_NODES]) {
+  for (unsigned owner = 0; owner < SHELL_DEP_MAX_NODES; ++owner)
+    while (map[owner]) {
+      shell_reached_scalar_argument_t *entry = map[owner];
+      map[owner] = entry->next;
+      cache->bytes -= sizeof(*entry);
+      free(entry);
+    }
+}
+
+void shell_reached_positional_slice_frame(shell_flow_positional_frame_t *frame,
+                                          shell_word_positional_slice_t slice) {
+  size_t start = slice.offset - 1u;
+  if (start > frame->count)
+    start = frame->count;
+  frame->skipped += (uint8_t)start;
+  frame->count -= (uint8_t)start;
+  if (slice.bounded && slice.limit < frame->count)
+    frame->count = (uint8_t)slice.limit;
 }
 
 static SHELL_NONNULL(1, 3) bool reached_positional_scalar(
@@ -3079,13 +3115,16 @@ bool shell_reached_positional_prepare(
       continue;
     for (unsigned token = 1u; token < node->cmd.token_count; ++token) {
       unsigned index;
+      shell_word_positional_slice_t slice;
       const char *name;
       size_t width;
       bool positional =
           shell_expand_positional_word(node->cmd.tokens[token],
                                        node->cmd.token_lens[token]) ==
               SHELL_POSITIONAL_WORD_VECTOR ||
-          reached_positional_scalar(&node->cmd, token, &index);
+          reached_positional_scalar(&node->cmd, token, &index) ||
+          shell_word_quoted_positional_slice(
+              node->cmd.tokens[token], node->cmd.token_lens[token], &slice);
       const shell_dep_word_value_t *value =
           shell_command_argument_value(node, arguments, token);
       bool composed = reached_composition_candidate(&node->cmd, token, value);
@@ -3145,6 +3184,23 @@ bool shell_reached_positional_prepare(
           out->values[owner] = shell_reached_vector_materialize(
               dep, frame, &out->cache, remaining, &limited);
       } else {
+        shell_word_positional_slice_t slice;
+        if (shell_word_quoted_positional_slice(
+                cmd->tokens[token], cmd->token_lens[token], &slice)) {
+          if (frame.owner != SHELL_FLOW_NO_OWNER) {
+            shell_flow_positional_frame_t selected = frame;
+            shell_reached_positional_slice_frame(&selected, slice);
+            const shell_dep_word_value_t *value =
+                shell_reached_vector_materialize(dep, selected, &out->cache,
+                                                 remaining, &limited);
+            if (value)
+              (void)shell_reached_argument_record(&out->cache, out->scalars,
+                                                  owner, token, value);
+          }
+          if (limited)
+            return false;
+          continue;
+        }
         unsigned index;
         char scratch[SHELL_REACHED_VECTOR_CAPACITY];
         size_t written;
@@ -3218,7 +3274,8 @@ bool shell_reached_positional_prepare(
           const shell_dep_word_value_t *value = reached_scalar_materialize(
               &out->cache, actual, written, remaining, &limited);
           if (value)
-            reached_scalar_occurrence(out, owner, token, value);
+            (void)shell_reached_argument_record(&out->cache, out->scalars,
+                                                owner, token, value);
         }
       }
       if (limited)
@@ -3239,21 +3296,12 @@ shell_reached_positional_lookup(const shell_dep_node_t *node, uint32_t token,
                                    node->cmd.token_lens[token]) ==
       SHELL_POSITIONAL_WORD_VECTOR)
     return view->values[owner];
-  for (const shell_reached_scalar_argument_t *entry = view->scalars[owner];
-       entry; entry = entry->next)
-    if (entry->token == token)
-      return entry->value;
-  return NULL;
+  return shell_reached_argument_lookup(view->scalars, (uint8_t)owner, token);
 }
 
 void shell_reached_positional_destroy(
     shell_reached_positional_arguments_t *view) {
-  for (unsigned owner = 0; owner < SHELL_DEP_MAX_NODES; ++owner)
-    while (view->scalars[owner]) {
-      shell_reached_scalar_argument_t *entry = view->scalars[owner];
-      view->scalars[owner] = entry->next;
-      free(entry);
-    }
+  shell_reached_argument_map_clear(&view->cache, view->scalars);
   for (unsigned j = 0; j < 2u; ++j) {
     if (view->named[j])
       free(view->named[j]->name);

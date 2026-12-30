@@ -301,6 +301,29 @@ bool shell_word_quoted_positional_reference(const char *text, size_t length,
          positional_reference_fragment(text + 1u, length - 2u, index);
 }
 
+/* A quoted positional-list slice contributes the selected actual fields,
+ * not one joined string. Offset zero includes the script's $0 and is outside
+ * the ordinary reached positional frame. */
+bool shell_word_quoted_positional_slice(const char *text, size_t length,
+                                        shell_word_positional_slice_t *out) {
+  if (length < 8u || text[0] != '"' || text[length - 1u] != '"')
+    return false;
+  const char *source = text + 1u;
+  size_t end = length - 3u, start;
+  if (!shell_scalar_transform_head(source, length - 2u, &start) ||
+      start + 2u >= end || source[start] != '@' || source[start + 1u] != ':')
+    return false;
+  size_t offset, limit;
+  bool negative, bounded, negative_limit;
+  if (!shell_scalar_constant_substring(source, end, start + 2u, &offset,
+                                       &negative, &bounded, &limit,
+                                       &negative_limit) ||
+      !offset || negative || negative_limit)
+    return false;
+  *out = (shell_word_positional_slice_t){offset, limit, bounded};
+  return true;
+}
+
 bool shell_word_positional_join_width(const char *ifs, size_t length,
                                       shell_dep_entry_character_mode_t mode,
                                       size_t *width) {

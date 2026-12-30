@@ -10252,6 +10252,7 @@ typedef struct effect_measured_shape effect_measured_shape_t;
 typedef struct {
   effect_argv_cache_t *arena;
   shell_reached_vector_cache_t positional_rows;
+  shell_reached_scalar_argument_t *positional_slices[SHELL_DEP_MAX_NODES];
   bool attempted;
   /* A single demand-owned recent shape. It is separate from exact
    * netargv and certified on the same immutable ordinary-scalar catalog. */
@@ -12735,6 +12736,9 @@ static SHELL_NONNULL(1) const shell_flow_positional_frame_t
     return NULL;
   const shell_dep_graph_t *dep = query->subjects->graph;
   if (memo->positional_flow != memo->flow) {
+    shell_reached_argument_map_clear(
+        &query->subjects->argv_cache->positional_rows,
+        query->subjects->argv_cache->positional_slices);
     const shell_command_arguments_t *upstream = memo->upstream_arguments;
     if (memo->ordinary_flow == memo->flow && upstream &&
         upstream->reached == shell_reached_positional_lookup) {
@@ -12788,9 +12792,14 @@ static SHELL_NONNULL(1, 2) const shell_dep_word_value_t
     *prepare_bound_positional_vector(const shell_dep_cmd_t *cmd,
                                      effect_bound_scalar_lookup_t *query,
                                      unsigned token) {
-  if (!token || shell_expand_positional_word(cmd->tokens[token],
-                                             cmd->token_lens[token]) !=
-                    SHELL_POSITIONAL_WORD_VECTOR)
+  if (!token)
+    return NULL;
+  bool whole = shell_expand_positional_word(cmd->tokens[token],
+                                            cmd->token_lens[token]) ==
+               SHELL_POSITIONAL_WORD_VECTOR;
+  shell_word_positional_slice_t slice;
+  if (!whole && !shell_word_quoted_positional_slice(
+                    cmd->tokens[token], cmd->token_lens[token], &slice))
     return NULL;
   unsigned first;
   const shell_dep_cmd_t *setter = bound_positional_frame(query, &first);
@@ -12798,6 +12807,8 @@ static SHELL_NONNULL(1, 2) const shell_dep_word_value_t
     return NULL;
   entry_scalar_arguments_t *memo = query->subjects->entry_scalar;
   shell_flow_positional_frame_t frame = memo->positional[query->owner];
+  if (!whole)
+    shell_reached_positional_slice_frame(&frame, slice);
   uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
   bool limited = false;
   const shell_dep_word_value_t *value = shell_reached_vector_materialize(
@@ -12806,7 +12817,13 @@ static SHELL_NONNULL(1, 2) const shell_dep_word_value_t
   *memo->visits = SG_EFFECT_MAX_VISITS - remaining;
   if (limited)
     *query->error = SG_ERR_TRUNC;
-  memo->positional_value[query->owner] = value;
+  if (whole)
+    memo->positional_value[query->owner] = value;
+  else if (value && !shell_reached_argument_record(
+                        &query->subjects->argv_cache->positional_rows,
+                        query->subjects->argv_cache->positional_slices,
+                        query->owner, token, value))
+    return NULL;
   return value;
 }
 
@@ -12823,12 +12840,15 @@ reached_positional_argument(const shell_dep_node_t *node, uint32_t token,
       return value;
   }
   if (!memo->positional_flow || memo->positional_flow != memo->flow ||
-      memo->capture_building ||
-      shell_expand_positional_word(node->cmd.tokens[token],
-                                   node->cmd.token_lens[token]) !=
-          SHELL_POSITIONAL_WORD_VECTOR)
+      memo->capture_building)
     return NULL;
-  return memo->positional_value[node - subjects->graph->nodes];
+  size_t owner = (size_t)(node - subjects->graph->nodes);
+  if (shell_expand_positional_word(node->cmd.tokens[token],
+                                   node->cmd.token_lens[token]) ==
+      SHELL_POSITIONAL_WORD_VECTOR)
+    return memo->positional_value[owner];
+  return shell_reached_argument_lookup(subjects->argv_cache->positional_slices,
+                                       (uint8_t)owner, token);
 }
 
 static SHELL_NONNULL(1, 2, 4) bool bound_positional_count(
@@ -51307,6 +51327,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   free(reset_schedule.frontiers);
   free(reset_schedule.key_census);
   free(reset_schedule.key_projection);
+  shell_reached_argument_map_clear(&argv_cache.positional_rows,
+                                   argv_cache.positional_slices);
   shell_reached_vector_destroy(&argv_cache.positional_rows);
   free(argv_cache.shape);
   free(argv_cache.arena);

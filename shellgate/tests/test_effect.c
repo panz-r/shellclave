@@ -15160,6 +15160,15 @@ static void test_reaching_positional_vector_command_policy(void) {
   CHECK(sg_gate_set_entry_character_mode(
             gate, SHELL_DEP_ENTRY_CHARACTERS_EITHER) == SG_OK);
   check_with_limits(gate, multibyte, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path = "/project/audit";
+  rule.first.path_length = sizeof("/project/audit") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "set -- junk discard audit tail; logtool \"${@:2:2}\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "set -- x; logtool \"${@:2}\" discard audit", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "set -- discard audit; logtool \"${@:2:0}\" discard other",
+        SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.kind = SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL;
   rule.first.path = NULL;
   rule.first.path_length = 0u;
@@ -15353,6 +15362,8 @@ static void test_command_policy_uses_same_actual_positional_vector(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_ARITH) == SG_OK);
   st_policy_t *shape = command_policy("logtool discard audit");
   add_command_pattern(shape, "logtool discard 2");
   add_command_pattern(shape, "logtool discard \"\"");
@@ -15371,6 +15382,8 @@ static void test_command_policy_uses_same_actual_positional_vector(void) {
       "set -- au dit; logtool discard \"$1$2\"",
       "part=au && set -- dit && logtool discard \"$part$1\"",
       "item=preaudit && logtool discard \"${item#pre}\"",
+      "set -- junk discard audit tail; logtool \"${@:2:2}\"",
+      "set -- x; logtool \"${@:2}\" discard audit",
 
   };
   const char exact[] = "7:logtool,7:discard,5:audit,";

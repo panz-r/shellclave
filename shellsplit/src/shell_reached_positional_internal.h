@@ -21,6 +21,24 @@ void shell_reached_vector_destroy(shell_reached_vector_cache_t *cache)
     SHELL_NONNULL(1);
 
 typedef struct shell_reached_scalar_argument shell_reached_scalar_argument_t;
+/* The selected actual logical vector retains its source token even when
+ * it contributes zero fields. These sparse occurrence records borrow the
+ * same immutable value arena as complete vectors and ordinary scalars. */
+bool shell_reached_argument_record(
+    shell_reached_vector_cache_t *cache,
+    shell_reached_scalar_argument_t *map[SHELL_DEP_MAX_NODES], uint8_t owner,
+    unsigned token, const shell_dep_word_value_t *value) SHELL_NONNULL(1, 2, 5);
+const shell_dep_word_value_t *shell_reached_argument_lookup(
+    shell_reached_scalar_argument_t *const map[SHELL_DEP_MAX_NODES],
+    uint8_t owner, unsigned token) SHELL_NONNULL(1);
+void shell_reached_argument_map_clear(
+    shell_reached_vector_cache_t *cache,
+    shell_reached_scalar_argument_t *map[SHELL_DEP_MAX_NODES])
+    SHELL_NONNULL(1, 2);
+void shell_reached_positional_slice_frame(shell_flow_positional_frame_t *frame,
+                                          shell_word_positional_slice_t slice)
+    SHELL_NONNULL(1);
+
 typedef struct {
   const shell_dep_graph_t *dep;
   bool ready;

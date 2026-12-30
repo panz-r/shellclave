@@ -116,6 +116,15 @@ bool shell_word_quoted_positional_reference(const char *text, size_t length,
                                             unsigned *index)
     SHELL_NONNULL(1, 3);
 
+/* A bounded contiguous parameter slice of the actual positional list. */
+typedef struct {
+  size_t offset, limit;
+  bool bounded;
+} shell_word_positional_slice_t;
+bool shell_word_quoted_positional_slice(const char *text, size_t length,
+                                        shell_word_positional_slice_t *out)
+    SHELL_NONNULL(1, 3);
+
 /* Exact first IFS character for a quoted positional join. An empty
  * assigned IFS has width zero; unset/default is selected by the caller.
  * A high-byte separator must use the proved character mode, never the
