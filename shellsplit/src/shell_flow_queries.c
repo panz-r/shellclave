@@ -7024,9 +7024,29 @@ static bool flow_getopts_actual_data_read(unsigned index, char *bytes,
           index = 0u;
           break;
         }
-        return shell_word_write_static_argument(cmd->tokens[token],
-                                                cmd->token_lens[token], bytes,
-                                                capacity, written);
+        if (shell_word_write_static_argument(cmd->tokens[token],
+                                             cmd->token_lens[token], bytes,
+                                             capacity, written))
+          return true;
+        if (!actual->lookup)
+          return false;
+        selected_replacement_composition_t input = {
+            .dep = actual->dep,
+            .flow = actual->flow,
+            .schedule = actual->schedule,
+            .frames = actual->frames,
+            .frame = actual->frames[actual->owner],
+            .owner = actual->owner,
+            .remaining = actual->remaining,
+            .lookup = actual->lookup,
+            .lookup_context = actual->lookup_context};
+        bool exact = shell_word_write_completed_positional_value(
+            cmd->tokens[token], cmd->token_lens[token],
+            selected_replacement_named, selected_replacement_position, &input,
+            actual->dep->entry_character_mode, bytes, capacity, written);
+        if (input.limited)
+          actual->limited = true;
+        return exact;
       }
       index -= fields;
     }
@@ -9935,8 +9955,13 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
       bool resolved = !limited && shell_dep_getopts_fresh_bound_result(
                                       cmd, &result, flow_catalog_binding_at,
                                       &query, dep->entry_character_mode);
-      if (!resolved && !limited &&
-          shell_dep_getopts_form(cmd) == SHELL_DEP_GETOPTS_POSITIONAL) {
+      unsigned first, fixed, vectors;
+      if ((!resolved ||
+           (result.optarg_present && !result.optarg_bytes_known)) &&
+          !limited &&
+          (shell_dep_getopts_form(cmd) == SHELL_DEP_GETOPTS_POSITIONAL ||
+           shell_dep_getopts_explicit_vector_data(cmd, &first, &fixed,
+                                                  &vectors))) {
         if (!positional_ready) {
           if (!shell_flow_positional_frames_limited(dep, flow, &schedule,
                                                     positional, remaining))
@@ -9952,9 +9977,14 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
               remaining, point->owner,
               false,     flow_catalog_replacement_binding,
               &query};
-          resolved = shell_dep_getopts_reached_result_at(
+          shell_dep_getopts_fresh_result_t selected;
+          bool exact = shell_dep_getopts_reached_result_at(
               cmd, count, flow_getopts_actual_data_read, &actual,
-              (shell_dep_getopts_cursor_t){0u, 1u}, &result);
+              (shell_dep_getopts_cursor_t){0u, 1u}, &selected);
+          if (exact) {
+            result = selected;
+            resolved = true;
+          }
           if (actual.limited)
             limited = true;
         }
