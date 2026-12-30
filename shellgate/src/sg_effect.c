@@ -12486,9 +12486,16 @@ static SHELL_NONNULL(1) fact_truth_t
                                                              : FACT_NO;
 }
 
-/* The complete direct argv has one statically known head and one
- * whole quoted read of the unchanged entry scalar. Use the same framed
- * command policy on both, never the source spelling as a substitute field. */
+static SHELL_NONNULL(1, 2) bool operand_byte_property_matches(
+    const sg_effect_clause_t *clause, const char *value, size_t length) {
+  return clause->kind == SG_EFFECT_COMMAND_ARG_NO_BYTE
+             ? !memchr(value, (int)clause->forbidden_operand_byte, length)
+             : length >= clause->minimum_operand_bytes &&
+                   length <= clause->maximum_operand_bytes;
+}
+
+/* A reaching scalar can supply one quoted field in an otherwise certified
+ * frame. Apply the same declared byte property as for a decoded literal. */
 static SHELL_NONNULL(1, 2, 3, 4, 5) bool entry_scalar_byte_requirement(
     const shell_dep_node_t *node, const sg_effect_clause_t *clause,
     command_subject_index_t *subjects, sg_error_t *error,
@@ -12555,8 +12562,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool entry_scalar_byte_requirement(
   else if (shape == FACT_YES &&
            modeled_operand_bytes(model, scalar->value, &selected, &length,
                                  true)) {
-    bool meets = length >= clause->minimum_operand_bytes &&
-                 length <= clause->maximum_operand_bytes;
+    bool meets = operand_byte_property_matches(
+        clause, scalar->value + model->operand_prefix.length, length);
     *result = meets ? FACT_NO : subject == FACT_YES ? FACT_YES : FACT_UNKNOWN;
   } else
     *result = FACT_UNKNOWN;
@@ -12597,14 +12604,9 @@ static fact_truth_t modeled_value_requirement(const shell_dep_node_t *node,
     else if (c->kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK)
       proof = octal_mode_test(value, length, c->required_mode_bits,
                               c->allowed_mode_bits);
-    else if (c->kind == SG_EFFECT_COMMAND_ARG_BYTE_COUNT)
-      proof = length >= c->minimum_operand_bytes &&
-                      length <= c->maximum_operand_bytes
-                  ? FACT_YES
-                  : FACT_NO;
-    else if (c->kind == SG_EFFECT_COMMAND_ARG_NO_BYTE)
-      proof = memchr(value, (int)c->forbidden_operand_byte, length) ? FACT_NO
-                                                                    : FACT_YES;
+    else if (scalar_byte_property(c->kind))
+      proof =
+          operand_byte_property_matches(c, value, length) ? FACT_YES : FACT_NO;
     else
       proof = length == c->destination_length &&
                       !memcmp(value, c->destination, length)
@@ -12612,7 +12614,7 @@ static fact_truth_t modeled_value_requirement(const shell_dep_node_t *node,
                   : FACT_NO;
   }
   if (proof == FACT_UNKNOWN && *error == SG_OK &&
-      c->kind == SG_EFFECT_COMMAND_ARG_BYTE_COUNT) {
+      scalar_byte_property(c->kind)) {
     fact_truth_t violation;
     if (entry_scalar_byte_requirement(node, c, subjects, error, &violation))
       return violation;
@@ -46224,7 +46226,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
     }
     if (queries & (SG_FLOW_UNARY_COMMAND | SG_FLOW_SETUP_LIMIT)) {
       if (modeled && commands_indexed && !entry_scalar.flow &&
-          (step->rule.first.kind == SG_EFFECT_COMMAND_ARG_BYTE_COUNT ||
+          (scalar_byte_property(step->rule.first.kind) ||
            step->rule.first.kind == SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT)) {
         const shell_flow_point_t *start = &flow.points[SHELL_FLOW_ENTRY_ID];
         if (start->successor_count == 1u &&
