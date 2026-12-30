@@ -12038,6 +12038,24 @@ static void test_parent_writer_and_all_aliases_release_before_force_wait(void) {
       "alpha & if a=$!; then beta & if b=$!; then "
       "exec 3>channel && exec 3>&- && wait -f -- \"$a\" \"$other\"; fi; fi",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  limits.entry_fixed_no_monitor = true;
+  sg_gate_set_entry_fixed_no_monitor(gate, true);
+  check_with_limits(gate, "drain & exec 3>channel && exec 3>&- && wait",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "drain & exec 3>channel && wait", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "drain & a=$! && exec 3>channel && exec 3>&- && "
+                    "wait -- \"$a\"",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "alpha & a=$!; beta & exec 3>channel && exec 3>&- && "
+                    "wait -n -- \"$a\" \"$!\"",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "alpha & a=$!; beta & exec 3>channel && exec 3>&- && "
+                    "wait -n -- \"$other\" \"$!\"",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(head);
   st_policy_free(wait);
@@ -44747,6 +44765,7 @@ static void test_await_selected_background_launches_at_exit(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *job = command_policy("worker_fixture *");
   st_policy_t *done = command_policy("wait *");
+  add_command_pattern(done, "wait");
   st_policy_t *flow = command_policy("true");
   add_command_pattern(flow, "false");
   add_command_pattern(flow, "other_fixture");
@@ -44772,6 +44791,21 @@ static void test_await_selected_background_launches_at_exit(void) {
   check(gate, "if false; then worker_fixture job & fi; true",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "other_fixture & true", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_set_entry_fixed_no_monitor(gate, true);
+  shell_dep_limits_t monitor_off = SHELL_DEP_LIMITS_DEFAULT;
+  monitor_off.entry_fixed_no_monitor = true;
+  check_with_limits(gate, "worker_fixture job & wait", &monitor_off,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker_fixture job & wait --", &monitor_off,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker_fixture job & wait -n", &monitor_off,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "worker_fixture job & if wait; then true; else true; fi",
+                    &monitor_off, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_gate_set_entry_fixed_no_monitor(gate, false);
+  check(gate, "worker_fixture job & wait", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
   char mostly_foreground[512];
   static const char prefix[] = "true; ";
   static const char all_joined[] =

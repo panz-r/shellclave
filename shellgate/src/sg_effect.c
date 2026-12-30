@@ -34734,12 +34734,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
  * exact source cover used for timing, pending launches and FIFO scheduling.
  * These are invocation facts; the release prerequisite needs no credit
  * for termination or result-variable publication. */
-static SHELL_NONNULL(1) bool selective_forced_pair_request(
-    const shell_dep_cmd_t *cmd) {
+static SHELL_NONNULL(1) bool selective_termination_pair_request(
+    const shell_dep_cmd_t *cmd, bool no_monitor) {
   shell_dep_wait_result_request_t request;
   bool next_job;
   return shell_dep_wait_parent_pair_request(cmd, &request, &next_job) &&
-         request.force;
+         (request.force || no_monitor);
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
@@ -34774,7 +34774,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
       continue;
     uint8_t *shape = &memo->wait_shape[j];
     if (!*shape)
-      *shape = (uint8_t)(shell_dep_wait_termination(&node->cmd) + 1u);
+      *shape = (uint8_t)(shell_dep_wait_termination_profile(
+                             &node->cmd, graph->entry_fixed_no_monitor) +
+                         1u);
     shell_dep_wait_termination_t termination =
         (shell_dep_wait_termination_t)(*shape - 1u);
     if (termination == SHELL_DEP_WAIT_REJECTED)
@@ -34784,7 +34786,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
          termination != SHELL_DEP_WAIT_LAST_TERMINATION &&
          termination != SHELL_DEP_WAIT_SAVED_TERMINATION &&
          !(termination == SHELL_DEP_WAIT_OTHER &&
-           selective_forced_pair_request(&node->cmd))))
+           selective_termination_pair_request(&node->cmd,
+                                              graph->entry_fixed_no_monitor))))
       shell_flow_owner_insert(&uncertain_waits, (uint8_t)j);
     shell_flow_owner_insert(&waits, (uint8_t)j);
   }
@@ -34861,7 +34864,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
       if (error != SG_OK)
         return error;
       if (launch == SHELL_FLOW_NO_OWNER &&
-          selective_forced_pair_request(&graph->nodes[owner].cmd)) {
+          selective_termination_pair_request(&graph->nodes[owner].cmd,
+                                             graph->entry_fixed_no_monitor)) {
         uint8_t pair[2];
         error = prepare_selected_wait_pair(graph, parent, owner, visits, pair,
                                            NULL);
@@ -35736,7 +35740,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
             node->cmd.backgrounded || node->cmd.status_pipeline ||
             (node->cmd.group_kinds & SHELL_GROUP_SUBSHELL))
           continue;
-        if (wait_all && !shell_dep_wait_all_termination_request(&node->cmd))
+        if (wait_all && shell_dep_wait_termination_profile(
+                            &node->cmd, graph->entry_fixed_no_monitor) !=
+                            SHELL_DEP_WAIT_ALL_TERMINATION)
           continue;
         operand_storage_t storage;
         helper_binding_selection_t binding = {.fd = UINT8_MAX};

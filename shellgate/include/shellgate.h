@@ -5010,7 +5010,9 @@ typedef struct {
    * and the result of compound negation are not raw command results. */
   uint8_t background_completion_phases;
   /* In addition to the authored completion selector, require a certified
-   * same-shell Bash wait -f with no job operands and a raw success. This
+   * same-shell Bash termination wait with no job operands and a raw
+   * success: -f, or ordinary wait under the fixed no-job-control profile.
+   * This
    * does not authorize a cut after a failed, partial or isolated wait,
    * and the authored contract must still cover the selected accesses. */
   bool background_completion_requires_wait_all;
