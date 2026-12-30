@@ -4558,6 +4558,8 @@ bool shell_flow_literal_scalar_source_bytes(const shell_dep_graph_t *dep,
 void shell_flow_literal_scalar_catalog_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     shell_flow_literal_scalar_catalog_t *catalog) {
+  catalog->materialized = NULL;
+  memset(catalog->materialized_slot, 0, sizeof catalog->materialized_slot);
   memset(catalog->writes, 0, sizeof catalog->writes);
   memset(catalog->copies, 0, sizeof catalog->copies);
   uint8_t *representatives = catalog->representatives;
@@ -4647,6 +4649,7 @@ void shell_flow_literal_scalar_catalog_build(
       keys[used++].length = (uint16_t)length;
     }
     qsort(keys, used, sizeof(*keys), flow_literal_value_compare);
+    unsigned unique = 0;
     for (unsigned first = 0, end; first < used; first = end) {
       uint8_t representative = keys[first].document;
       for (end = first + 1u;
@@ -4654,12 +4657,39 @@ void shell_flow_literal_scalar_catalog_build(
            ++end)
         if (keys[end].document < representative)
           representative = keys[end].document;
-      for (unsigned j = first; j < end; ++j)
+      for (unsigned j = first; j < end; ++j) {
         representatives[keys[j].document] = representative + 1u;
+        catalog->materialized_slot[keys[j].document] = unique + 1u;
+      }
+      keys[unique++] = keys[first];
     }
-    free(keys);
+    if (unique) {
+      flow_literal_value_key_t *compact = realloc(keys, unique * sizeof *keys);
+      catalog->materialized = compact ? compact : keys;
+    } else
+      free(keys);
   }
   /* Allocation failure leaves distinct documents distinct. */
+}
+
+void shell_flow_literal_scalar_catalog_destroy(
+    shell_flow_literal_scalar_catalog_t *catalog) {
+  free(catalog->materialized);
+  catalog->materialized = NULL;
+}
+
+bool shell_flow_literal_scalar_catalog_bytes(
+    const shell_flow_literal_scalar_catalog_t *catalog, uint8_t source,
+    const char **bytes, size_t *length) {
+  if (!catalog->materialized || source >= SHELL_DEP_MAX_NODES ||
+      !catalog->materialized_slot[source])
+    return false;
+  const flow_literal_value_key_t *keys = catalog->materialized;
+  const flow_literal_value_key_t *key =
+      &keys[catalog->materialized_slot[source] - 1u];
+  *bytes = key->bytes;
+  *length = key->length;
+  return true;
 }
 
 void shell_flow_saved_decimal_capture_sources(
@@ -5110,6 +5140,7 @@ void shell_flow_literal_scalar_origin_index(
   shell_flow_literal_scalar_catalog_build(dep, flow, &catalog);
   shell_flow_literal_scalar_origin_with_catalog(
       dep, flow, commands, schedule, &catalog, name, length, documents);
+  shell_flow_literal_scalar_catalog_destroy(&catalog);
 }
 
 void shell_flow_saved_job_wait_index_build(

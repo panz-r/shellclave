@@ -1564,11 +1564,22 @@ typedef struct {
   uint8_t representatives[SHELL_DEP_MAX_NODES];
   shell_dep_printf_assignment_request_t writes[SHELL_DEP_MAX_NODES];
   shell_dep_printf_scalar_ref_t copies[SHELL_DEP_MAX_NODES];
+  uint8_t
+      materialized_slot[SHELL_DEP_MAX_NODES]; /* Shared byte class slot + 1. */
+  void *materialized; /* Compact demand-owned immutable value classes. */
 } shell_flow_literal_scalar_catalog_t;
 
 void shell_flow_literal_scalar_catalog_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     shell_flow_literal_scalar_catalog_t *catalog) SHELL_NONNULL(1, 2, 3);
+
+/* Destroy after all named queries; borrowed value bytes remain valid until
+ * destruction. A new build requires a fresh or destroyed catalogue. */
+void shell_flow_literal_scalar_catalog_destroy(
+    shell_flow_literal_scalar_catalog_t *catalog) SHELL_NONNULL(1);
+bool shell_flow_literal_scalar_catalog_bytes(
+    const shell_flow_literal_scalar_catalog_t *catalog, uint8_t source,
+    const char **bytes, size_t *length) SHELL_NONNULL(1, 3, 4);
 
 void shell_flow_literal_scalar_origin_with_catalog(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,

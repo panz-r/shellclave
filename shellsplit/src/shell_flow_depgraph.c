@@ -1560,10 +1560,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) unsigned control_refine_scalar_returns(
         pair_values[requests[end].side][owner] = values[owner];
         continue;
       }
-      char value[CONTROL_LITERAL_ENTRY_SCALAR_BYTES];
+      const char *value;
       size_t length;
-      if (shell_flow_literal_scalar_source_bytes(dep, values[owner], value,
-                                                 sizeof value, &length))
+      if (shell_flow_literal_scalar_catalog_bytes(catalog, values[owner],
+                                                  &value, &length))
         masks[owner] = control_bound_scalar_return(
             dep, &dep->nodes[owner].cmd, key.name, key.length, value, length);
     }
@@ -1573,16 +1573,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) unsigned control_refine_scalar_returns(
   for (uint8_t owner = shell_flow_owner_next(&pairs, 0u);
        owner != SHELL_FLOW_NO_OWNER;
        owner = shell_flow_owner_next(&pairs, owner + 1u)) {
-    char left[CONTROL_LITERAL_ENTRY_SCALAR_BYTES],
-        right[CONTROL_LITERAL_ENTRY_SCALAR_BYTES];
+    const char *left, *right;
     size_t left_length, right_length;
     shell_dep_scalar_comparison_t pair;
     const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
     if (shell_dep_scalar_string_comparison(cmd, &pair) &&
-        shell_flow_literal_scalar_source_bytes(dep, pair_values[0][owner], left,
-                                               sizeof left, &left_length) &&
-        shell_flow_literal_scalar_source_bytes(
-            dep, pair_values[1][owner], right, sizeof right, &right_length))
+        shell_flow_literal_scalar_catalog_bytes(catalog, pair_values[0][owner],
+                                                &left, &left_length) &&
+        shell_flow_literal_scalar_catalog_bytes(catalog, pair_values[1][owner],
+                                                &right, &right_length))
       masks[owner] = control_scalar_pair_return(cmd, &pair, left, left_length,
                                                 right, right_length);
   }
@@ -1624,12 +1623,18 @@ static SHELL_NONNULL(1, 2, 3) bool control_emit_scalar_refined(
     bool emitted = fixed_errexit
                        ? shell_flow_program_emit_fixed_errexit(shape, out)
                        : shell_flow_program_emit(shape, out);
-    if (!emitted || !budget)
+    if (!emitted || !budget) {
+      if (catalog_ready)
+        shell_flow_literal_scalar_catalog_destroy(&catalog);
       return emitted;
+    }
     unsigned refined = control_refine_scalar_returns(dep, shape, out, &catalog,
                                                      &catalog_ready);
-    if (!(refined & CONTROL_GUARDS_CHANGED))
+    if (!(refined & CONTROL_GUARDS_CHANGED)) {
+      if (catalog_ready)
+        shell_flow_literal_scalar_catalog_destroy(&catalog);
       return true;
+    }
     if (!(refined & CONTROL_GUARDS_UNRESOLVED))
       budget = 0u; /* Materialize final masks without an unnecessary query. */
     else

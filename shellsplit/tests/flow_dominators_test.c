@@ -5890,6 +5890,20 @@ static void literal_value_catalog_is_shared_across_named_queries(void) {
     const char *expected = *name == 'a' || *name == 'c' ? "red" : "blue";
     CHECK(length == strlen(expected) && !memcmp(bytes, expected, length));
   }
+  const char *left, *right;
+  size_t left_length, right_length;
+  shell_flow_literal_scalar_origin_with_catalog(
+      &dep, &graph, &commands, &schedule, &catalog, "a", 1u, values);
+  CHECK(shell_flow_literal_scalar_catalog_bytes(&catalog, values[owner], &left,
+                                                &left_length));
+  shell_flow_literal_scalar_origin_with_catalog(
+      &dep, &graph, &commands, &schedule, &catalog, "c", 1u, values);
+  CHECK(shell_flow_literal_scalar_catalog_bytes(&catalog, values[owner], &right,
+                                                &right_length));
+  CHECK(left == right && left_length == right_length);
+  shell_flow_literal_scalar_catalog_destroy(&catalog);
+  CHECK(!shell_flow_literal_scalar_catalog_bytes(&catalog, values[owner],
+                                                 &right, &right_length));
 }
 
 static void later_scalar_copy_retains_one_fallible_store(void) {

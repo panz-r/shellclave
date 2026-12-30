@@ -10260,8 +10260,7 @@ typedef struct {
   size_t name_length;
   uint8_t documents[SHELL_DEP_MAX_NODES];
   uint8_t decoded_document;
-  bool decoded;
-  char value[256];
+  const char *value;
   size_t length;
 } entry_scalar_argument_t;
 
@@ -10270,7 +10269,7 @@ typedef struct {
   const shell_flow_command_index_t *phases;
   const shell_flow_schedule_t *schedule;
   uint32_t *visits;
-  shell_flow_literal_scalar_catalog_t catalog;
+  shell_flow_literal_scalar_catalog_t *catalog;
   bool catalog_ready, capture_checked;
   entry_scalar_argument_t slot[2];
   unsigned recent;
@@ -13191,18 +13190,18 @@ static fact_truth_t clause_test(const shell_dep_graph_t *g,
 /* Both byte and assignment requirements use the same named reaching
  * projection. Keep two recent name rows, each with a document per owner,
  * including unknowns. Decode only the document used at this invocation. */
-static SHELL_NONNULL(1, 2) const entry_scalar_argument_t
-    *entry_scalar_argument_value(const shell_dep_graph_t *graph,
-                                 entry_scalar_argument_t *row, uint8_t owner) {
+static SHELL_NONNULL(1, 2) const
+    entry_scalar_argument_t *entry_scalar_argument_value(
+        const shell_flow_literal_scalar_catalog_t *catalog,
+        entry_scalar_argument_t *row, uint8_t owner) {
   uint8_t doc = row->documents[owner];
-  if (doc >= graph->node_count)
-    return NULL;
   if (row->decoded_document != doc) {
     row->decoded_document = doc;
-    row->decoded = shell_flow_literal_scalar_source_bytes(
-        graph, doc, row->value, sizeof row->value, &row->length);
+    row->value = NULL;
+    shell_flow_literal_scalar_catalog_bytes(catalog, doc, &row->value,
+                                            &row->length);
   }
-  return row->decoded ? row : NULL;
+  return row->value ? row : NULL;
 }
 
 static SHELL_NONNULL(1, 2, 3, 6) const entry_scalar_argument_t
@@ -13217,7 +13216,7 @@ static SHELL_NONNULL(1, 2, 3, 6) const entry_scalar_argument_t
     if (row->name && row->name_length == width &&
         !memcmp(row->name, name, width)) {
       memo->recent = slot;
-      return entry_scalar_argument_value(graph, row, owner);
+      return entry_scalar_argument_value(memo->catalog, row, owner);
     }
   }
   if (!memo->catalog_ready) {
@@ -13227,7 +13226,7 @@ static SHELL_NONNULL(1, 2, 3, 6) const entry_scalar_argument_t
       return NULL;
     }
     *memo->visits += cost;
-    shell_flow_literal_scalar_catalog_build(graph, memo->flow, &memo->catalog);
+    shell_flow_literal_scalar_catalog_build(graph, memo->flow, memo->catalog);
     memo->catalog_ready = true;
   }
   uint32_t charge = 8u * memo->flow->point_count;
@@ -13240,12 +13239,12 @@ static SHELL_NONNULL(1, 2, 3, 6) const entry_scalar_argument_t
   entry_scalar_argument_t *row = &memo->slot[memo->recent];
   row->name = name;
   row->name_length = width;
-  row->decoded = false;
+  row->value = NULL;
   row->decoded_document = SHELL_FLOW_NO_OWNER;
   shell_flow_literal_scalar_origin_with_catalog(graph, memo->flow, memo->phases,
-                                                memo->schedule, &memo->catalog,
+                                                memo->schedule, memo->catalog,
                                                 name, width, row->documents);
-  return entry_scalar_argument_value(graph, row, owner);
+  return entry_scalar_argument_value(memo->catalog, row, owner);
 }
 
 static void consider(sg_effect_result_t *best, int *rank,
@@ -14932,12 +14931,18 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
         /* Decode the retained origin rather than re-running the reaching
          * analysis or dereferencing an evicted borrowed scalar buffer. */
         const uint8_t origin = memo->dynamic_origin[owner];
-        char decoded[256];
+        char fallback[256];
+        const char *decoded = fallback;
         size_t length;
-        if (origin < graph->node_count &&
-            shell_flow_literal_scalar_source_bytes(graph, origin, decoded,
-                                                   sizeof decoded, &length) &&
-            length == target.length)
+        bool known = entry_scalar->catalog_ready &&
+                     shell_flow_literal_scalar_catalog_bytes(
+                         entry_scalar->catalog, origin, &decoded, &length);
+        if (!known) {
+          decoded = fallback;
+          known = shell_flow_literal_scalar_source_bytes(
+              graph, origin, fallback, sizeof fallback, &length);
+        }
+        if (known && length == target.length)
           met = !memcmp(decoded, target.data, length) ? FACT_YES : FACT_NO;
       }
     }
@@ -41790,6 +41795,8 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
     scalar->flow = NULL;
     scalar->phases = NULL;
     scalar->schedule = NULL;
+    if (scalar->catalog_ready)
+      shell_flow_literal_scalar_catalog_destroy(scalar->catalog);
     scalar->catalog_ready = false;
     scalar->capture_checked = false;
     scalar->slot[0].name = scalar->slot[1].name = NULL;
@@ -46149,7 +46156,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t
   }
 }
 
-static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13) sg_error_t
+static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
     effect_eval(const sg_effect_plan_t *plan, const shell_dep_graph_t *graph,
                 sg_effect_result_t *out,
                 const shell_command_arguments_t *arguments,
@@ -46159,7 +46166,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13) sg_error_t
                 shell_flow_umask_cover_index_t *covers,
                 effect_argv_cache_status_t *argv_cache,
                 background_reset_schedule_t *reset_schedule,
-                snapshot_restore_memo_t **snapshot_restore) {
+                snapshot_restore_memo_t **snapshot_restore,
+                shell_flow_literal_scalar_catalog_t *scalar_catalog) {
   effect_file_join_t file_join;
   file_join.kind = SG_EFFECT_NONE;
   effect_incidence_t incidence;
@@ -46258,7 +46266,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13) sg_error_t
   }
   shell_flow_exit_trap_index_t exit_trap;
   bool exit_trap_ready = false;
-  entry_scalar_arguments_t entry_scalar = {.visits = &visits};
+  entry_scalar_arguments_t entry_scalar = {.visits = &visits,
+                                           .catalog = scalar_catalog};
   command_subject_index_t subjects = {.graph = graph,
                                       .entry_scalar = &entry_scalar,
                                       .arguments = arguments,
@@ -47872,10 +47881,12 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   effect_argv_cache_status_t argv_cache = {.attempted = plan->count < 2u};
   background_reset_schedule_t reset_schedule = {0};
   snapshot_restore_memo_t *snapshot_restore = NULL;
-  sg_error_t error =
-      effect_eval(plan, graph, out, arguments, can_trace ? &context : NULL,
-                  &keys, &environment_rows, &limit_rows, &setup_limit_rows,
-                  covers, &argv_cache, &reset_schedule, &snapshot_restore);
+  shell_flow_literal_scalar_catalog_t scalar_catalog = {0};
+  sg_error_t error = effect_eval(
+      plan, graph, out, arguments, can_trace ? &context : NULL, &keys,
+      &environment_rows, &limit_rows, &setup_limit_rows, covers, &argv_cache,
+      &reset_schedule, &snapshot_restore, &scalar_catalog);
+  shell_flow_literal_scalar_catalog_destroy(&scalar_catalog);
   if (snapshot_restore)
     free(snapshot_restore->copy_input);
   free(snapshot_restore);
