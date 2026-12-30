@@ -7019,8 +7019,15 @@ static bool flow_getopts_actual_data_read(unsigned index, char *bytes,
             *written = 0u;
             return true;
           }
-          if (count != 1u)
-            return false;
+          if (count != 1u) {
+            shell_flow_positional_frame_t span = {.owner = SHELL_FLOW_NO_OWNER,
+                                                  .count = (uint8_t)count};
+            return flow_selected_replacement_join(
+                actual->dep, actual->flow, actual->schedule, actual->frames,
+                actual->owner, span, bytes, capacity, written,
+                actual->remaining, 0u, actual->lookup, actual->lookup_context,
+                &actual->limited);
+          }
           index = 0u;
           break;
         }
