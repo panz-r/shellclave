@@ -14619,7 +14619,7 @@ static SHELL_NONNULL(1) uint8_t
 
 static shell_dep_getopts_form_t dep_getopts_form(dep_builtin_argv_t argv) {
   unsigned operand = 0;
-  bool end_options = false;
+  bool end_options = false, rejected = false;
   shell_builtin_getopts_t roles = {.phases = SHELL_GETOPTS_OPTIONS};
   dep_token_t token;
   while (dep_builtin_take_word(&argv, &token)) {
@@ -14628,14 +14628,21 @@ static shell_dep_getopts_form_t dep_getopts_form(dep_builtin_argv_t argv) {
     dep_static_word_t decoded;
     if (!word || !dep_static_word(&token, &decoded))
       return SHELL_DEP_GETOPTS_UNPROVED;
+    /* Argument expansion runs even when the first argument will make
+     * the builtin reject. Do not equate that rejection with a pure
+     * pre-scan stage while any remaining operand is unresolved. */
+    if (rejected)
+      continue;
     unsigned role = shell_builtin_getopts_word(&roles, word, width);
     if (!operand && !end_options) {
       if (dep_static_word_is(&decoded, "--")) {
         end_options = true;
         continue;
       }
-      if (!roles.phases)
-        return SHELL_DEP_GETOPTS_REJECTED_BEFORE_SCAN;
+      if (!roles.phases) {
+        rejected = true;
+        continue;
+      }
     }
     if (operand == 1) {
       /* A failed store to a special or malformed name can occur after
@@ -14649,9 +14656,9 @@ static shell_dep_getopts_form_t dep_getopts_form(dep_builtin_argv_t argv) {
     }
     ++operand;
   }
-  return operand < 2    ? SHELL_DEP_GETOPTS_REJECTED_BEFORE_SCAN
-         : operand == 2 ? SHELL_DEP_GETOPTS_POSITIONAL
-                        : SHELL_DEP_GETOPTS_EXPLICIT;
+  return rejected || operand < 2 ? SHELL_DEP_GETOPTS_REJECTED_BEFORE_SCAN
+         : operand == 2          ? SHELL_DEP_GETOPTS_POSITIONAL
+                                 : SHELL_DEP_GETOPTS_EXPLICIT;
 }
 
 static SHELL_NONNULL(1) bool dep_getopts_usage_failure(

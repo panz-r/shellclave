@@ -14259,6 +14259,11 @@ static void test_explicit_option_batches_require_successful_cursor_reset(void) {
   const char arithmetic_read[] = "OPTIND=cursor && getopts q choice -q";
   CHECK(shell_dep_graph_parse(arithmetic_read, sizeof arithmetic_read - 1u,
                               "/project", NULL, &graph) != SHELL_DEP_OK);
+  check(gate, "OPTIND=1 && { getopts -Z q bad -q || getopts q choice -q; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "OPTIND=1 && { getopts -Z q bad \"$next\" || getopts q choice -q; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "false && getopts q choice -q", SG_EFFECT_NO_MATCH, 0, 0);
   st_policy_t *wrapped = command_policy("command -- getopts q choice -q");
   add_command_pattern(wrapped, "builtin getopts q choice -q");
