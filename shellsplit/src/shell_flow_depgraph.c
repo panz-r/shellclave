@@ -1015,7 +1015,9 @@ bool shell_flow_program_from_depgraph(
           (!shell_word_passive_assignment_value(from->doc.value,
                                                 from->doc.value_len) &&
            !shell_word_positional_assignment_reference(
-               from->doc.value, from->doc.value_len, &positional)))
+               from->doc.value, from->doc.value_len, &positional) &&
+           !shell_word_passive_positional_assignment_value(
+               from->doc.value, from->doc.value_len)))
         continue;
     }
     if (passive_store_document[edge->to])

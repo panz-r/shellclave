@@ -1184,6 +1184,13 @@ static SHELL_NONNULL(1, 3) bool visit_passive_assignment(
          !scan->unproved;
 }
 
+bool shell_word_passive_positional_assignment_value(const char *text,
+                                                    size_t length) {
+  return !memchr(text, '~', length) && !memchr(text, '<', length) &&
+         !memchr(text, '>', length) &&
+         shell_word_passive_quoted_positional_argument(text, length);
+}
+
 bool shell_word_passive_assignment_value(const char *text, size_t length) {
   named_reference_scan_t scan = {0};
   return visit_passive_assignment(text, length, &scan);

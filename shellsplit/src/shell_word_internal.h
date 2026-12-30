@@ -381,6 +381,9 @@ bool shell_word_write_bound_quoted_argument(
 
 /* Certify an ordinary assignment RHS containing only passive scalar
  * fragments, without observing its actual value. */
+bool shell_word_passive_positional_assignment_value(const char *text,
+                                                    size_t length)
+    SHELL_NONNULL(1);
 bool shell_word_passive_assignment_value(const char *text, size_t length)
     SHELL_NONNULL(1);
 /* An ordinary completed passive assignment has at least one literal

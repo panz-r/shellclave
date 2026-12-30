@@ -9583,7 +9583,9 @@ static SHELL_NONNULL(1, 3) const shell_dep_doc_t *flow_composed_document(
   unsigned positional;
   return (shell_word_passive_assignment_value(doc->value, doc->value_len) ||
           shell_word_positional_assignment_reference(doc->value, doc->value_len,
-                                                     &positional))
+                                                     &positional) ||
+          shell_word_passive_positional_assignment_value(doc->value,
+                                                         doc->value_len))
              ? doc
              : NULL;
 }
@@ -10025,6 +10027,32 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
         if (exact && written <= sizeof bytes) {
           flow_catalog_intern_composed(catalog, id, actual, written, &used);
         }
+        continue;
+      }
+      if (!shell_word_passive_assignment_value(doc->value, doc->value_len) &&
+          shell_word_passive_positional_assignment_value(doc->value,
+                                                         doc->value_len)) {
+        if (!positional_ready) {
+          if (!shell_flow_positional_frames_limited(dep, flow, &schedule,
+                                                    positional, remaining))
+            return false;
+          positional_ready = true;
+        }
+        selected_replacement_composition_t input = {
+            .dep = dep,
+            .flow = flow,
+            .schedule = &schedule,
+            .frames = positional,
+            .frame = positional[point->owner],
+            .remaining = remaining,
+            .owner = point->owner};
+        if (shell_word_write_completed_positional_value(
+                doc->value, doc->value_len, selected_replacement_named,
+                selected_replacement_position, &input,
+                dep->entry_character_mode, bytes, sizeof bytes, &written))
+          flow_catalog_intern_composed(catalog, id, bytes, written, &used);
+        if (input.limited)
+          return false;
         continue;
       }
       shell_word_reference_set_t contributors;
