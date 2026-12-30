@@ -33993,9 +33993,9 @@ static SHELL_NONNULL(1, 3, 5, 6) bool read_lock_order(
  * Each connected component may mix routes conservatively, but no two
  * launches across components can share any parent walk. Unknown search
  * outcomes are treated exactly like possible co-occurrence. */
-static SHELL_NONNULL(1, 2, 4) bool lock_order_partition_cohorts(
+static SHELL_NONNULL(1, 2, 5) bool lock_order_partition_cohorts(
     const background_parent_cache_t *parent, effect_lock_graph_t *order,
-    bool has_epochs, uint32_t *visits) {
+    bool has_epochs, const shell_flow_point_set_t *cuts, uint32_t *visits) {
   if (parent->schedule.value.acyclic) {
     uint32_t work = 5u * parent->graph.point_count;
     if (work > SG_EFFECT_MAX_VISITS - *visits)
@@ -34008,8 +34008,9 @@ static SHELL_NONNULL(1, 2, 4) bool lock_order_partition_cohorts(
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
     shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_LOCK_COHORT_PAIR);
 #endif
-    if (shell_flow_parent_launch_cohorts(
-            &parent->graph, &parent->schedule.value, &selected, cohorts) < 2u)
+    if (shell_flow_parent_launch_cohorts(&parent->graph,
+                                         &parent->schedule.value, &selected,
+                                         cuts, cohorts) < 2u)
       return false;
     for (uint16_t j = 0; j < order->used; ++j) {
       effect_lock_edge_t *edge = &order->edges[j];
@@ -34130,6 +34131,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   /* Acyclic global orders are safe on every subset. Only refine a
    * genuine residual cycle, borrowing the original edge keys in place. */
   if (witness != SHELL_FLOW_NO_OWNER) {
+    shell_flow_wait_termination_index_t waits;
+    const shell_flow_point_set_t *cuts = NULL;
+    if (modeled)
+      ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
     if (modeled && step->rule.lock_order_credit_wait_all) {
       error = background_parent_commands(parent, visits);
       if (error != SG_OK)
@@ -34141,26 +34146,26 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
       shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_LOCK_EPOCH_INDEX);
 #endif
-      shell_flow_wait_termination_index_t waits;
       shell_flow_wait_termination_index_build(graph, &parent->graph,
                                               &parent->commands, &waits);
-      ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
-      uint16_t origins[SHELL_FLOW_MAX_POINTS];
-      shell_flow_barrier_origin_index(&parent->graph, &parent->schedule.value,
-                                      SHELL_FLOW_ENTRY_ID, &waits.all_success,
-                                      origins);
-      split = true;
-      for (uint16_t j = 0u; j < order.used; ++j) {
-        effect_lock_edge_t *edge = &order.edges[j];
-        edge->epoch = origins[parent->launch_point[edge->owner]];
-        split &= edge->epoch != SHELL_FLOW_MIXED_ORIGIN;
+      if (parent->schedule.value.acyclic) {
+        cuts = &waits.all_success;
+      } else {
+        uint16_t origins[SHELL_FLOW_MAX_POINTS];
+        shell_flow_barrier_origin_index(&parent->graph, &parent->schedule.value,
+                                        SHELL_FLOW_ENTRY_ID, &waits.all_success,
+                                        origins);
+        split = true;
+        for (uint16_t j = 0u; j < order.used; ++j) {
+          effect_lock_edge_t *edge = &order.edges[j];
+          edge->epoch = origins[parent->launch_point[edge->owner]];
+          split &= edge->epoch != SHELL_FLOW_MIXED_ORIGIN;
+        }
       }
     }
-    if (modeled && unknown == SHELL_FLOW_NO_OWNER && order.used > 1u) {
-      ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
-      if (lock_order_partition_cohorts(parent, &order, split, visits))
-        split = true;
-    }
+    if (modeled && unknown == SHELL_FLOW_NO_OWNER && order.used > 1u &&
+        lock_order_partition_cohorts(parent, &order, split, cuts, visits))
+      split = true;
     if (split) {
       charge += order.used * (64u - (unsigned)shell_clz64(order.used));
       if (charge > SG_EFFECT_MAX_VISITS - *visits)

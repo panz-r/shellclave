@@ -3730,11 +3730,10 @@ static SHELL_NONNULL(1, 2, 3) void flow_launch_cohort_join(uint8_t *parent,
   --*components;
 }
 
-unsigned
-shell_flow_parent_launch_cohorts(const shell_flow_graph_t *flow,
-                                 const shell_flow_schedule_t *schedule,
-                                 const shell_flow_owner_set_t *selected,
-                                 uint8_t cohort[SHELL_DEP_MAX_NODES]) {
+unsigned shell_flow_parent_launch_cohorts(
+    const shell_flow_graph_t *flow, const shell_flow_schedule_t *schedule,
+    const shell_flow_owner_set_t *selected, const shell_flow_point_set_t *cuts,
+    uint8_t cohort[SHELL_DEP_MAX_NODES]) {
   if (!schedule->acyclic)
     return 0u;
   shell_flow_point_set_t live = {0};
@@ -3757,6 +3756,8 @@ shell_flow_parent_launch_cohorts(const shell_flow_graph_t *flow,
       ++components;
       continue;
     }
+    if (cuts && shell_flow_point_contains(cuts, at))
+      continue;
     shell_flow_adjacency_t next = shell_flow_outgoing(flow, at);
     for (uint16_t j = 0; j < next.count; ++j)
       if (shell_flow_point_contains(&live, next.points[j])) {
@@ -3783,6 +3784,8 @@ shell_flow_parent_launch_cohorts(const shell_flow_graph_t *flow,
     /* A live merge has a common later selected launch. Every incoming
      * source can share a walk with that suffix, so they are connected
      * even if their own preceding branches are mutually exclusive. */
+    if (cuts && shell_flow_point_contains(cuts, at))
+      continue;
     shell_flow_adjacency_t next = shell_flow_outgoing(flow, at);
     for (uint16_t j = 0; j < next.count; ++j) {
       uint16_t to = next.points[j];

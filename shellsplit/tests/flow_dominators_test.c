@@ -4217,8 +4217,8 @@ static void parent_launch_cohorts_match_pair_connectivity(void) {
     shell_flow_forward_index(&graph, 0u, &reached);
     shell_flow_schedule_build(&graph, &reached, &schedule);
     uint8_t cohort[SHELL_DEP_MAX_NODES];
-    unsigned actual =
-        shell_flow_parent_launch_cohorts(&graph, &schedule, &selected, cohort);
+    unsigned actual = shell_flow_parent_launch_cohorts(&graph, &schedule,
+                                                       &selected, NULL, cohort);
     unsigned expected = 0u;
     for (uint8_t i = 0u; i < N; ++i) {
       if (!pair[i][i])

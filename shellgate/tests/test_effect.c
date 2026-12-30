@@ -13599,6 +13599,14 @@ static void test_declared_worker_lock_order_detects_transitive_cycles(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "wait -f || exit; pair a b & pair b a & wait", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "pair a b & if probe; then wait -f || exit; else wait -f || exit; fi; "
+        "pair b a & wait",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "pair a b & if probe; then wait -f || exit; else :; fi; "
+        "pair b a & wait",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.lock_argument_count = 9;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.first_lock_argument = 2;
