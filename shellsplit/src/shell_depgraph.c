@@ -16591,12 +16591,28 @@ shell_dep_read_scalar_effect(const shell_dep_cmd_t *cmd, const char *name,
   if (dep_read_poll_only(cmd))
     return SHELL_DEP_READ_SCALAR_NONE;
   shell_builtin_read_t roles = {.writing = SHELL_READ_OPTIONS};
-  bool any = false, writes = false;
+  bool any = false, writes = false, zero_count = false;
   for (uint32_t j = head + 1u; j < cmd->token_count; ++j) {
     const char *word = cmd->tokens[j];
     size_t width = cmd->token_lens[j], decoded;
     if (!shell_word_visit_static_argument(word, width, NULL, NULL, &decoded))
       return SHELL_DEP_READ_SCALAR_OPAQUE;
+    if (roles.writing & (SHELL_READ_OPTIONS | SHELL_READ_NUMBER)) {
+      shell_builtin_read_option_t option;
+      if (!shell_builtin_read_scan_word(word, width, &option))
+        return SHELL_DEP_READ_SCALAR_OPAQUE;
+      if (roles.writing == SHELL_READ_NUMBER) {
+        zero_count = shell_builtin_read_number_value(
+                         &option.number, false, true) == SHELL_READ_VALUE_ZERO;
+      } else if (roles.writing == SHELL_READ_OPTIONS && option.option &&
+                 option.valid && option.operand_kind == SHELL_READ_NUMBER) {
+        zero_count = option.attached_static &&
+                     shell_builtin_read_number_value(
+                         &option.payload, false, true) == SHELL_READ_VALUE_ZERO;
+      } else if (roles.writing & SHELL_READ_NUMBER) {
+        zero_count = false; /* Ambiguous pending versus independent role. */
+      }
+    }
     unsigned role = shell_builtin_read_word(&roles, word, width);
     if ((role & (SHELL_BUILTIN_ROLE_UNSUPPORTED | SHELL_BUILTIN_ROLE_DYNAMIC |
                  SHELL_BUILTIN_ROLE_READ_CONTEXT)) ||
@@ -16621,7 +16637,9 @@ shell_dep_read_scalar_effect(const shell_dep_cmd_t *cmd, const char *name,
     return SHELL_DEP_READ_SCALAR_OPAQUE;
   if (!any)
     writes = length == 5u && !memcmp(name, "REPLY", 5u);
-  return writes ? SHELL_DEP_READ_SCALAR_REPLACE : SHELL_DEP_READ_SCALAR_NONE;
+  return !writes      ? SHELL_DEP_READ_SCALAR_NONE
+         : zero_count ? SHELL_DEP_READ_SCALAR_EMPTY
+                      : SHELL_DEP_READ_SCALAR_REPLACE;
 }
 
 bool shell_dep_job_analysis_preserves_scalar(const shell_dep_cmd_t *cmd,

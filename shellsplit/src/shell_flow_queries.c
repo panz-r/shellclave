@@ -7964,7 +7964,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
   else
     memset(launch, SHELL_FLOW_ENV_UNKNOWN, SHELL_DEP_MAX_NODES);
   uint8_t actions[SHELL_DEP_MAX_NODES] = {0};
-  shell_flow_owner_set_t replace = {0}, prefixed;
+  shell_flow_owner_set_t replace = {0}, empty_reads = {0}, prefixed;
   bool prefixes_ready = false;
   uint8_t export_operand[SHELL_DEP_MAX_NODES];
   for (uint16_t i = 0; i < commands->invocation_count; ++i) {
@@ -8089,9 +8089,12 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
         if (shell_flow_owner_contains(&prefixed, owner) ||
             input == SHELL_DEP_READ_SCALAR_OPAQUE)
           actions[owner] = SHELL_FLOW_ENV_UNKNOWN;
-        else if (input == SHELL_DEP_READ_SCALAR_REPLACE) {
+        else if (input == SHELL_DEP_READ_SCALAR_REPLACE ||
+                 input == SHELL_DEP_READ_SCALAR_EMPTY) {
           actions[owner] = SHELL_FLOW_ENV_PRESENT;
           shell_flow_owner_insert(&replace, owner);
+          if (input == SHELL_DEP_READ_SCALAR_EMPTY)
+            shell_flow_owner_insert(&empty_reads, owner);
         }
         continue;
       }
@@ -8167,6 +8170,10 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
     /* Only a reachable raw success consumes the bounded literal pool.
      * The invocation still kills prior proof on a failure-only path. */
     if (shell_flow_owner_contains(&replace, owner)) {
+      if (shell_flow_owner_contains(&empty_reads, owner)) {
+        actions[owner] = flow_env_intern_value("", 0u, exact, table);
+        continue;
+      }
       shell_dep_printf_assignment_request_t write;
       char bytes[SHELL_FLOW_ENV_LITERAL_BYTES];
       size_t written;

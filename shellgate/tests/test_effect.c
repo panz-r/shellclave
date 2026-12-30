@@ -4945,6 +4945,10 @@ static void test_effective_launch_environment(void) {
   add_command_pattern(commands, "read -n0 -n1 *");
   add_command_pattern(commands, "read -r * *");
   add_command_pattern(commands, "read -r");
+  add_command_pattern(commands, "read -n0 * *");
+  add_command_pattern(commands, "read -N 0 * *");
+  add_command_pattern(commands, "read -n0 -n1 * *");
+  add_command_pattern(commands, "read -n0 -t0 * *");
   add_command_pattern(commands, "false");
   st_policy_t *owner = command_policy("publish_fixture");
   add_command_pattern(owner, "command -- publish_fixture");
@@ -4972,6 +4976,18 @@ static void test_effective_launch_environment(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "a=on || b=off; VERIFY=$b publish_fixture", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(
+      gate, "export VERIFY=on && read -n0 other VERIFY && publish_fixture",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(
+      gate, "export VERIFY=on && read -N 0 V'E'RIFY other && publish_fixture",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(
+      gate, "export VERIFY=on && read -n0 -n1 other VERIFY && publish_fixture",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(
+      gate, "export VERIFY=on && read -n0 -t0 other VERIFY && publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(
       gate, "seed=on; export VERIFY=off && VERIFY=$seed && publish_fixture",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);

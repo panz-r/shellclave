@@ -3879,6 +3879,7 @@ typedef enum {
   SHELL_DEP_READ_SCALAR_OPAQUE,
   SHELL_DEP_READ_SCALAR_NONE,
   SHELL_DEP_READ_SCALAR_REPLACE,
+  SHELL_DEP_READ_SCALAR_EMPTY, /* Selected zero count, on raw success only. */
 } shell_dep_read_scalar_effect_t;
 shell_dep_read_scalar_effect_t
 shell_dep_read_scalar_effect(const shell_dep_cmd_t *cmd, const char *name,
