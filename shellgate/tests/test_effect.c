@@ -15173,6 +15173,16 @@ static void test_reaching_positional_vector_command_policy(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "set -- a b; set -- \"$@\" \"$@\" && logtool discard \"$#\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "set -- a b c; set -- pre \"${@:2}\" post && logtool discard \"$#\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "set -- a b c; set -- \"${@:2:1}\" \"${@: -3}\" && logtool discard "
+        "\"$#\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "set -- a b c; set -- \"${@:1:1}\" && logtool discard \"$#\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
   check(gate, "set -- a b; set -- $@ $@ && logtool discard \"$#\"",
         SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.path = "/project/0";

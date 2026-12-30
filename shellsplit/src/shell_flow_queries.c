@@ -2510,6 +2510,7 @@ bool shell_flow_positional_frames_limited(
   shell_flow_owner_set_t setters = {0}, seen = {0};
   uint8_t setter_counts[SHELL_DEP_MAX_NODES];
   uint8_t setter_vectors[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t setter_slices[SHELL_DEP_MAX_NODES] = {0};
   memset(setter_counts, UINT8_MAX, sizeof setter_counts);
   for (uint8_t owner = 0; owner < dep->node_count; ++owner) {
     if (dep->nodes[owner].type != SHELL_NODE_CMD)
@@ -2526,13 +2527,14 @@ bool shell_flow_positional_frames_limited(
         return false;
       *remaining -= (uint32_t)cost;
     }
-    unsigned first, count, vectors;
+    unsigned first, count, vectors, slices;
     if (shell_dep_literal_positional_set(cmd, &first)) {
       shell_flow_owner_insert(&setters, owner);
       setter_counts[owner] = (uint8_t)(cmd->token_count - first);
-    } else if (shell_dep_positional_set_shape(cmd, &count, &vectors)) {
+    } else if (shell_dep_positional_set_shape(cmd, &count, &vectors, &slices)) {
       setter_counts[owner] = (uint8_t)count;
       setter_vectors[owner] = (uint8_t)vectors;
+      setter_slices[owner] = (uint8_t)slices;
     }
   }
   shell_flow_point_set_t reached = {0};
@@ -2565,18 +2567,42 @@ bool shell_flow_positional_frames_limited(
       /* A protected vector in a certified set -- borrows the incoming
        * count/frame before the successful replacement. No other mutator
        * or failed request may carry that observation through. */
-      if (!(cmd && setter_vectors[owner]) &&
+      if (!(cmd && (setter_vectors[owner] || setter_slices[owner])) &&
           !flow_positional_invocation_preserves(cmd, shifting))
         frame = unknown;
       break;
     case SHELL_FLOW_RETURN_FAILURE:
-      if (cmd && setter_vectors[owner])
+      if (cmd && (setter_vectors[owner] || setter_slices[owner]))
         frame = unknown;
       break;
     case SHELL_FLOW_RETURN_SUCCESS:
       if (cmd && setter_counts[owner] != UINT8_MAX) {
         unsigned vectors = setter_vectors[owner], fixed = setter_counts[owner];
-        if (!vectors) {
+        if (setter_slices[owner]) {
+          unsigned count = fixed;
+          bool exact = !vectors || frame.count != UINT8_MAX;
+          if (vectors && exact)
+            count += vectors * frame.count;
+          for (unsigned token = cmd->effective_command_token + 2u;
+               exact && token < cmd->token_count; ++token) {
+            shell_word_positional_slice_t slice;
+            if (!shell_word_quoted_positional_slice(
+                    cmd->tokens[token], cmd->token_lens[token], &slice) ||
+                slice.joined)
+              continue;
+            if (!*remaining)
+              return false;
+            --*remaining;
+            shell_flow_positional_frame_t selected = frame;
+            exact = shell_reached_positional_slice_frame(&selected, slice);
+            if (exact)
+              count += selected.count;
+          }
+          frame = exact && count <= SHELL_DEP_MAX_TOKENS
+                      ? (shell_flow_positional_frame_t){SHELL_FLOW_NO_OWNER, 0u,
+                                                        (uint8_t)count}
+                      : unknown;
+        } else if (!vectors) {
           frame = (shell_flow_positional_frame_t){
               shell_flow_owner_contains(&setters, owner) ? owner
                                                          : SHELL_FLOW_NO_OWNER,
@@ -3642,17 +3668,19 @@ bool shell_flow_positional_field_with_frames_limited(
       bool shifting = cmd && shell_dep_literal_positional_shift(cmd, &shift);
       switch (point->kind) {
       case SHELL_FLOW_INVOKE: {
-        unsigned fixed, vectors;
+        unsigned fixed, vectors, slices;
         if (!flow_positional_invocation_preserves(cmd, shifting) &&
-            !(cmd && shell_dep_positional_set_shape(cmd, &fixed, &vectors)))
+            !(cmd &&
+              shell_dep_positional_set_shape(cmd, &fixed, &vectors, &slices)))
           return true;
         break;
       }
       case SHELL_FLOW_RETURN_FAILURE: {
-        unsigned fixed, vectors;
+        unsigned fixed, vectors, slices;
         /* No selected replacement on a failed raw return. An opaque
          * failed request must not be used as if it preserved all bytes. */
-        if (cmd && shell_dep_positional_set_shape(cmd, &fixed, &vectors))
+        if (cmd &&
+            shell_dep_positional_set_shape(cmd, &fixed, &vectors, &slices))
           return true;
         break;
       }
@@ -3669,10 +3697,12 @@ bool shell_flow_positional_field_with_frames_limited(
               return false;
             *remaining -= (uint32_t)cost;
           }
-          unsigned vectors = 0u;
+          unsigned vectors = 0u, slices = 0u;
           if (!shell_dep_literal_positional_set(cmd, &first)) {
             unsigned fixed;
-            if (!shell_dep_positional_set_shape(cmd, &fixed, &vectors))
+            if (!shell_dep_positional_set_shape(cmd, &fixed, &vectors,
+                                                &slices) ||
+                slices)
               return true;
             /* Exact selected literal fields do not depend on other
              * independently single-field opaque replacement arguments. */

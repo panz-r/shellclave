@@ -17033,7 +17033,7 @@ bool shell_dep_literal_positional_shift(const shell_dep_cmd_t *cmd,
 }
 
 bool shell_dep_positional_set_shape(const shell_dep_cmd_t *cmd, unsigned *fixed,
-                                    unsigned *vectors) {
+                                    unsigned *vectors, unsigned *slices) {
   unsigned head = cmd->effective_command_token;
   if (!cmd->effective_command_known || cmd->kind != SHELL_COMMAND_SIMPLE ||
       !dep_builtin_return_wrapper(cmd->effective_command_wrapper) ||
@@ -17047,7 +17047,7 @@ bool shell_dep_positional_set_shape(const shell_dep_cmd_t *cmd, unsigned *fixed,
           "--"))
     return false;
   unsigned first = head + 2u;
-  unsigned lists = 0u;
+  unsigned lists = 0u, sliced = 0u;
   for (unsigned j = first; j < cmd->token_count; ++j) {
     const char *word = cmd->tokens[j];
     size_t width = cmd->token_lens[j], decoded;
@@ -17058,6 +17058,11 @@ bool shell_dep_positional_set_shape(const shell_dep_cmd_t *cmd, unsigned *fixed,
     }
     unsigned index;
     shell_word_positional_slice_t slice;
+    if (shell_word_quoted_positional_slice(word, width, &slice) &&
+        !slice.joined) {
+      ++sliced;
+      continue;
+    }
     if (!shell_word_visit_static_argument(word, width, NULL, NULL, &decoded) &&
         !shell_word_passive_quoted_scalar_argument(word, width) &&
         !shell_word_quoted_positional_reference(word, width, &index) &&
@@ -17068,8 +17073,9 @@ bool shell_dep_positional_set_shape(const shell_dep_cmd_t *cmd, unsigned *fixed,
           slice.joined))
       return false;
   }
-  *fixed = cmd->token_count - first - lists;
+  *fixed = cmd->token_count - first - lists - sliced;
   *vectors = lists;
+  *slices = sliced;
   return true;
 }
 

@@ -68,9 +68,11 @@ bool shell_dep_literal_positional_shift(const shell_dep_cmd_t *cmd,
                                         unsigned *count) SHELL_NONNULL(1, 2);
 /* A successful explicit set -- may also forward whole protected positional
  * lists. fixed counts scalar fields, vectors counts independently forwarded
- * whole "$@" occurrences. Actual incoming count is a separate CFG fact. */
+ * whole "$@" occurrences; slices counts bounded vector slices. Actual
+ * incoming count is a separate CFG fact. */
 bool shell_dep_positional_set_shape(const shell_dep_cmd_t *cmd, unsigned *fixed,
-                                    unsigned *vectors) SHELL_NONNULL(1, 2, 3);
+                                    unsigned *vectors, unsigned *slices)
+    SHELL_NONNULL(1, 2, 3, 4);
 
 /* Exact literal positional replacement, with the first actual data
  * occurrence (possibly equal to token_count for an empty vector).
