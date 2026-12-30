@@ -19829,18 +19829,15 @@ static SHELL_NONNULL(1, 2) fact_truth_t
                                         width - prefix.length);
 }
 
-static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t helper_argument_test(
-    const sg_effect_clause_t *clause, const shell_netstring_view_t *head,
-    sg_error_t *error, size_t tail_length, const shell_dep_node_t *node,
-    command_subject_index_t *subjects, operand_storage_t *storage,
-    size_t head_index, bool proved_helper_only, size_t argv_fields,
-    const unsigned char *argv, helper_binding_selection_t *selection) {
-  if (!head->payload_length)
-    return proved_helper_only ? FACT_UNKNOWN : FACT_NO;
-  fact_truth_t policy =
-      match_effect_argv(clause->peer_policy, head->record, tail_length, error);
-  if (policy != FACT_YES)
-    return proved_helper_only ? FACT_UNKNOWN : policy;
+static bool helper_wrapper_launch_property_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_DESCRIPTOR_ROUTES ||
+         kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_FILE_IN_TREE ||
+         kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_LACKS_FILE_IN_TREE;
+}
+static SHELL_NONNULL(1, 2, 3) fact_truth_t
+    helper_wrapper_launch_property(const sg_effect_clause_t *clause,
+                                   const shell_dep_node_t *node,
+                                   command_subject_index_t *subjects) {
   if (clause->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_DESCRIPTOR_ROUTES) {
     unsigned fd = clause->wrapper_route_descriptor;
     return fd ? launch_routes_allowed(node->cmd.launch_output_modes[fd - 1u],
@@ -19883,6 +19880,23 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t helper_argument_test(
     return launch_file_test(subjects->graph, &node->cmd, &binding,
                             subjects->document_keys);
   }
+  return FACT_UNKNOWN;
+}
+
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t helper_argument_test(
+    const sg_effect_clause_t *clause, const shell_netstring_view_t *head,
+    sg_error_t *error, size_t tail_length, const shell_dep_node_t *node,
+    command_subject_index_t *subjects, operand_storage_t *storage,
+    size_t head_index, bool proved_helper_only, size_t argv_fields,
+    const unsigned char *argv, helper_binding_selection_t *selection) {
+  if (!head->payload_length)
+    return proved_helper_only ? FACT_UNKNOWN : FACT_NO;
+  fact_truth_t policy =
+      match_effect_argv(clause->peer_policy, head->record, tail_length, error);
+  if (policy != FACT_YES)
+    return proved_helper_only ? FACT_UNKNOWN : policy;
+  if (helper_wrapper_launch_property_kind(clause->kind))
+    return helper_wrapper_launch_property(clause, node, subjects);
   if (helper_glob_kind(clause->kind))
     return helper_glob_window_test(clause, head, tail_length, node, subjects,
                                    storage, head_index, proved_helper_only,
@@ -20314,6 +20328,20 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   return helper_typed_value_test(clause, field->data, field->length);
 }
 
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    shape_helper_wrapper_property(const sg_effect_clause_t *clause,
+                                  const effect_measured_shape_t *shape,
+                                  const shell_dep_node_t *node,
+                                  command_subject_index_t *subjects,
+                                  bool proved_helper_only) {
+  size_t head;
+  fact_truth_t admitted = shape_helper_admission(
+      clause, shape, clause->operand_model->helper_window_marker, false, &head);
+  if (admitted != FACT_YES)
+    return proved_helper_only ? FACT_UNKNOWN : admitted;
+  return helper_wrapper_launch_property(clause, node, subjects);
+}
+
 static SHELL_NONNULL(1, 2, 4, 5) bool shape_declared_window_count(
     const sg_effect_clause_t *clause, const effect_measured_shape_t *shape,
     size_t start, size_t *count, const shell_dep_node_t *node,
@@ -20464,7 +20492,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
        clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER ||
        clause->kind == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL ||
        clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX ||
-       helper_typed_value_kind(clause->kind))) {
+       helper_typed_value_kind(clause->kind) ||
+       helper_wrapper_launch_property_kind(clause->kind))) {
     effect_measured_shape_t candidate;
     if (!build_measured_effect_shape(node, subjects, error, &candidate))
       return FACT_UNKNOWN;
@@ -20480,6 +20509,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
         : helper_typed_value_kind(clause->kind)
             ? shape_helper_typed_property(clause, &candidate,
                                           proved_helper_only)
+        : helper_wrapper_launch_property_kind(clause->kind)
+            ? shape_helper_wrapper_property(clause, &candidate, node, subjects,
+                                            proved_helper_only)
             : shape_data_tail_proof(clause, &candidate, node,
                                     subjects->arguments);
     if (*error != SG_OK || (!positive_scope && proof == FACT_YES))

@@ -55897,6 +55897,15 @@ static void test_admitted_helper_constrains_wrapper_descriptor_routes(void) {
   check_with_limits(
       gate, "delegate_fixture -- publish_fixture artifact <\"$unknown\"",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rules[0].id);
+  limits.capture_launch_env = true;
+  check_with_limits(gate,
+                    "read -r v && delegate_fixture --label \"$v\" -- "
+                    "publish_fixture artifact <input",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "read -r v && delegate_fixture --label \"$v\" -- "
+                    "publish_fixture artifact",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
   rules[0].action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
   check_with_limits(gate, "delegate_fixture -- other_fixture artifact", &limits,
