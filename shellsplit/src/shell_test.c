@@ -3362,6 +3362,49 @@ bool shell_test_scalar_observation(const shell_test_value_t *words,
   return true;
 }
 
+static SHELL_NONNULL(1, 2, 3) bool test_comparison_reference(
+    const shell_test_value_t *word, const char **name, size_t *length) {
+  if (!word->source)
+    return false;
+  if (shell_word_special_reference(word->source, word->length, "!", true)) {
+    *name = NULL;
+    *length = 0u;
+    return true;
+  }
+  return shell_word_quoted_named_parameter(word->source, word->length, name,
+                                           length) &&
+         shell_wait_result_plain_name(*name, *length);
+}
+
+bool shell_test_scalar_comparison(const shell_test_value_t *words, size_t count,
+                                  bool bracket,
+                                  shell_dep_scalar_comparison_t *out,
+                                  unsigned operands[2]) {
+  if (!count || count > 5u ||
+      (bracket && !test_source_equals(&words[count - 1u], "]")))
+    return false;
+  size_t end = count - bracket;
+  unsigned first = end == 4u && test_source_equals(&words[0], "!") ? 1u : 0u;
+  if (end != first + 3u)
+    return false;
+  bool equal = test_source_equals(&words[first + 1u], "=") ||
+               test_source_equals(&words[first + 1u], "==");
+  if (!equal && !test_source_equals(&words[first + 1u], "!="))
+    return false;
+  shell_dep_scalar_comparison_t test = {.unequal = equal == !!first};
+  if (!test_comparison_reference(&words[first], &test.left,
+                                 &test.left_length) ||
+      !test_comparison_reference(&words[first + 2u], &test.right,
+                                 &test.right_length))
+    return false;
+  *out = test;
+  if (operands) {
+    operands[0] = first;
+    operands[1] = first + 2u;
+  }
+  return true;
+}
+
 unsigned shell_test_literal_return(const shell_test_program_t *program,
                                    int8_t *file_polarity,
                                    uint64_t *metadata_lanes) {
@@ -3374,6 +3417,14 @@ unsigned shell_test_literal_return(const shell_test_program_t *program,
       shell_test_scalar_observation(program->words, program->word_count,
                                     program->bracket, &scalar, &operand) &&
       !program->words[operand].known)
+    return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
+  shell_dep_scalar_comparison_t comparison;
+  unsigned operands[2];
+  if (program->word_count && !program->admission_error &&
+      shell_test_scalar_comparison(program->words, program->word_count,
+                                   program->bracket, &comparison, operands) &&
+      (!program->words[operands[0]].known ||
+       !program->words[operands[1]].known))
     return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
   if (program->uncertain || program->proven_error ||
       program->word_count > SHELL_TEST_STATIC_RETURN_WORDS)

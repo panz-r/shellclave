@@ -28779,8 +28779,11 @@ static SHELL_NONNULL(1, 2, 4) bool same_read_recovery_reached(
       continue;
     const shell_dep_cmd_t *cmd = &graph->nodes[point->owner].cmd;
     shell_dep_scalar_string_test_t test;
+    shell_dep_scalar_comparison_t comparison;
     if (shell_dep_literal_builtin_preserves_scalar(cmd, name, length) ||
-        (cmd->has_redirections && shell_dep_scalar_string_test(cmd, &test) &&
+        (cmd->has_redirections &&
+         (shell_dep_scalar_string_test(cmd, &test) ||
+          shell_dep_scalar_string_comparison(cmd, &comparison)) &&
          shell_dep_literal_setup_preserves_scalars(cmd)))
       shell_flow_owner_insert(&transparent, point->owner);
   }

@@ -16386,7 +16386,9 @@ bool shell_dep_job_analysis_preserves_scalar(const shell_dep_cmd_t *cmd,
        dep_token_static_equals(&target, "false")))
     return true;
   shell_dep_scalar_string_test_t scalar_test;
-  if (shell_dep_scalar_string_test(cmd, &scalar_test))
+  shell_dep_scalar_comparison_t comparison;
+  if (shell_dep_scalar_string_test(cmd, &scalar_test) ||
+      shell_dep_scalar_string_comparison(cmd, &comparison))
     return true;
   if (!dep_token_static_equals(&target, "wait"))
     return false;
@@ -16450,7 +16452,9 @@ bool shell_dep_literal_builtin_preserves_scalar(const shell_dep_cmd_t *cmd,
   unsigned head = cmd->effective_command_token;
   dep_token_t target = {cmd->tokens[head], cmd->token_lens[head]};
   shell_dep_scalar_string_test_t scalar_test;
-  if (shell_dep_scalar_string_test(cmd, &scalar_test))
+  shell_dep_scalar_comparison_t comparison;
+  if (shell_dep_scalar_string_test(cmd, &scalar_test) ||
+      shell_dep_scalar_string_comparison(cmd, &comparison))
     return true;
   if (!dep_token_static_equals(&target, "printf") &&
       !dep_token_static_equals(&target, ":") &&
@@ -16516,7 +16520,9 @@ bool shell_dep_literal_setup_preserves_scalars(const shell_dep_cmd_t *cmd) {
         shell_dep_wait_parent_result_request(cmd, &request))
       return true;
     shell_dep_scalar_string_test_t scalar_test;
-    if (shell_dep_scalar_string_test(cmd, &scalar_test))
+    shell_dep_scalar_comparison_t comparison;
+    if (shell_dep_scalar_string_test(cmd, &scalar_test) ||
+        shell_dep_scalar_string_comparison(cmd, &comparison))
       return true;
     shell_dep_getopts_form_t getopts = shell_dep_getopts_form(cmd);
     if (getopts == SHELL_DEP_GETOPTS_EXPLICIT ||
@@ -28796,26 +28802,40 @@ static SHELL_NONNULL(1, 2, 3) bool dep_scalar_string_recipe(
   return true;
 }
 
+static SHELL_NONNULL(1, 2, 3, 4) bool dep_retained_scalar_test_words(
+    const shell_dep_cmd_t *cmd, shell_test_value_t words[5],
+    unsigned *word_count, bool *is_bracket) {
+  if (cmd->kind != SHELL_COMMAND_SIMPLE)
+    return false;
+  unsigned head = cmd->effective_command_token;
+  if (cmd->status_builtin_return != SHELL_DEP_RETURN_EITHER ||
+      !cmd->effective_command_known ||
+      !dep_builtin_return_wrapper(cmd->effective_command_wrapper) ||
+      head >= cmd->token_count || cmd->token_count - head - 1u > 5u)
+    return false;
+  dep_token_t target = {cmd->tokens[head], cmd->token_lens[head]};
+  bool bracket = dep_token_static_equals(&target, "[");
+  if (!bracket && !dep_token_static_equals(&target, "test"))
+    return false;
+  memset(words, 0, sizeof(*words) * 5u);
+  unsigned count = cmd->token_count - head - 1u;
+  for (unsigned j = 0; j < count; ++j) {
+    words[j].source = cmd->tokens[head + 1u + j];
+    words[j].length = cmd->token_lens[head + 1u + j];
+  }
+  *word_count = count;
+  *is_bracket = bracket;
+  return true;
+}
+
 bool shell_dep_scalar_string_test(const shell_dep_cmd_t *cmd,
                                   shell_dep_scalar_string_test_t *out) {
   if (cmd->kind == SHELL_COMMAND_SIMPLE) {
-    unsigned head = cmd->effective_command_token;
-    if (cmd->status_builtin_return != SHELL_DEP_RETURN_EITHER ||
-        !cmd->effective_command_known ||
-        !dep_builtin_return_wrapper(cmd->effective_command_wrapper) ||
-        head >= cmd->token_count || cmd->token_count - head - 1u > 5u)
-      return false;
-    dep_token_t target = {cmd->tokens[head], cmd->token_lens[head]};
-    bool bracket = dep_token_static_equals(&target, "[");
-    if (!bracket && !dep_token_static_equals(&target, "test"))
-      return false;
-    shell_test_value_t words[5] = {{0}};
-    unsigned count = cmd->token_count - head - 1u;
-    for (unsigned j = 0; j < count; ++j) {
-      words[j].source = cmd->tokens[head + 1u + j];
-      words[j].length = cmd->token_lens[head + 1u + j];
-    }
-    return shell_test_scalar_observation(words, count, bracket, out, NULL);
+    shell_test_value_t words[5];
+    unsigned count;
+    bool bracket;
+    return dep_retained_scalar_test_words(cmd, words, &count, &bracket) &&
+           shell_test_scalar_observation(words, count, bracket, out, NULL);
   }
   shell_dep_scalar_string_test_t test;
   dep_token_t literal;
@@ -28944,6 +28964,13 @@ static SHELL_NONNULL(3, 4) bool dep_conditional_comparison_scalar(
 
 bool shell_dep_scalar_string_comparison(const shell_dep_cmd_t *cmd,
                                         shell_dep_scalar_comparison_t *out) {
+  if (cmd->kind == SHELL_COMMAND_SIMPLE) {
+    shell_test_value_t words[5];
+    unsigned count;
+    bool bracket;
+    return dep_retained_scalar_test_words(cmd, words, &count, &bracket) &&
+           shell_test_scalar_comparison(words, count, bracket, out, NULL);
+  }
   if (!cmd->conditional_unresolved || cmd->conditional_arithmetic_unresolved ||
       cmd->kind != SHELL_COMMAND_CONDITIONAL ||
       cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN ||
@@ -53069,7 +53096,9 @@ static SHELL_NONNULL(1) bool dep_prepare_retained_test(
     dep_test_observation_inventory_t *inventory,
     dep_test_return_observation_t *test_result) {
   shell_dep_scalar_string_test_t scalar;
-  if (shell_dep_scalar_string_test(owner, &scalar)) {
+  shell_dep_scalar_comparison_t comparison;
+  if (shell_dep_scalar_string_test(owner, &scalar) ||
+      shell_dep_scalar_string_comparison(owner, &comparison)) {
     /* The shared counted source recipe has no file observations and
      * admits both returns without decoding a runtime operand. */
     if (inventory)

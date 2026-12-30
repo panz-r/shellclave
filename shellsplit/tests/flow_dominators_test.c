@@ -4328,6 +4328,42 @@ static void counted_builtin_scalar_tests_have_passive_raw_return_ports(void) {
   }
 }
 
+static void counted_builtin_two_scalar_comparisons_keep_raw_ports(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source;
+    bool unequal;
+  } cases[] = {
+      {"test \"$left\" = \"$right\" && accept", false},
+      {"[ \"$left\" != \"$right\" ] || accept", true},
+      {"test ! \"$left\" == \"$right\" && accept", true},
+  };
+  for (unsigned j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    CHECK(shellsplit_test_dep_graph_parse(cases[j].source,
+                                          strlen(cases[j].source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    shell_flow_graph_t graph;
+    CHECK(shell_flow_graph_build(&dep, &graph));
+    unsigned returns = 0;
+    for (uint16_t at = 0; at < graph.point_count; ++at) {
+      const shell_flow_point_t *point = &graph.points[at];
+      if (point->owner >= dep.node_count ||
+          dep.nodes[point->owner].type != SHELL_NODE_CMD)
+        continue;
+      shell_dep_scalar_comparison_t c;
+      if (!shell_dep_scalar_string_comparison(&dep.nodes[point->owner].cmd, &c))
+        continue;
+      CHECK(c.left_length == 4u && !memcmp(c.left, "left", 4u));
+      CHECK(c.right_length == 5u && !memcmp(c.right, "right", 5u));
+      CHECK(c.unequal == cases[j].unequal);
+      returns += point->kind == SHELL_FLOW_RETURN_SUCCESS ||
+                 point->kind == SHELL_FLOW_RETURN_FAILURE;
+    }
+    CHECK(returns == 2u);
+  }
+}
+
 static void plain_scalar_comparison_keeps_both_boolean_routes(void) {
   static shell_dep_graph_t dep;
   static const char *const covered[] = {
@@ -22646,6 +22682,7 @@ int main(void) {
   retained_stack_transfer_handles_back_edges();
   parent_launch_cohorts_match_pair_connectivity();
   counted_builtin_scalar_tests_have_passive_raw_return_ports();
+  counted_builtin_two_scalar_comparisons_keep_raw_ports();
   plain_scalar_comparison_keeps_both_boolean_routes();
   wait_termination_index_separates_success_from_failed_setup();
   ordinary_wait_termination_requires_fixed_job_control_profile();

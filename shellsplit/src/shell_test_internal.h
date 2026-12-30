@@ -193,6 +193,13 @@ bool shell_test_scalar_observation(const shell_test_value_t *words,
                                    shell_dep_scalar_string_test_t *out,
                                    unsigned *operand) SHELL_NONNULL(1, 4);
 
+/* Counted byte equality/inequality between two quoted scalar or
+ * latest-child references, optionally negated by a literal builtin !. */
+bool shell_test_scalar_comparison(const shell_test_value_t *words, size_t count,
+                                  bool bracket,
+                                  shell_dep_scalar_comparison_t *out,
+                                  unsigned operands[2]) SHELL_NONNULL(1, 4);
+
 unsigned shell_test_literal_return(const shell_test_program_t *program,
                                    int8_t *file_polarity,
                                    uint64_t *metadata_lanes)

@@ -1040,6 +1040,15 @@ bool shell_flow_program_from_depgraph(
           shell_dep_doc_env_name_equals(&from->doc, test.name,
                                         test.name_length))
         continue;
+      shell_dep_scalar_comparison_t comparison;
+      if (shell_dep_scalar_string_comparison(&to->cmd, &comparison) &&
+          ((comparison.left &&
+            shell_dep_doc_env_name_equals(&from->doc, comparison.left,
+                                          comparison.left_length)) ||
+           (comparison.right &&
+            shell_dep_doc_env_name_equals(&from->doc, comparison.right,
+                                          comparison.right_length))))
+        continue;
     }
     /* The mixed-entry case source certificate includes only fixed
      * external launches and pure quoted argument reads. A retained read
