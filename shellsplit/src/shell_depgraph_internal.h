@@ -24,6 +24,15 @@ bool shell_dep_printf_dynamic_assignment_source(
 
 /* A known dynamic request may be a pure %s copy. The source below is
  * its data field, never the parameter choosing the destination name. */
+/* Plain unmodified %s cycles with non-escaping literal format bytes and
+ * passive quoted named fragments. Every actual data field is used; none
+ * can terminate output or become a format. Return zero for unproved shape
+ * or a source-reference census exceeding its bounded capacity. */
+size_t shell_dep_printf_plain_data_references(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_printf_scalar_ref_t out[SHELL_DEP_PRINTF_MAX_SCALARS])
+    SHELL_NONNULL(1, 3);
+
 bool shell_dep_printf_dynamic_copy_source(const shell_dep_graph_t *graph,
                                           uint32_t owner,
                                           shell_dep_printf_scalar_ref_t *source)

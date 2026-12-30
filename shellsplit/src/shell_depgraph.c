@@ -36505,6 +36505,67 @@ static SHELL_NONNULL(1, 2, 5) bool dep_printf_resolved_dynamic_name(
   return true;
 }
 
+static bool dep_printf_origin_format_byte(unsigned char byte, size_t position,
+                                          void *context) {
+  (void)position;
+  (void)context;
+  return byte && byte != '\\' && byte != 1u && byte != 127u;
+}
+
+size_t shell_dep_printf_plain_data_references(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_printf_scalar_ref_t out[SHELL_DEP_PRINTF_MAX_SCALARS]) {
+  const shell_dep_cmd_t *cmd =
+      dep_stdout_builtin_request(graph, owner, "printf");
+  uint32_t at;
+  bool end;
+  dep_token_t target;
+  if (!cmd)
+    return 0u;
+  if (dep_printf_assignment_target(cmd, &at, &target, &end)) {
+    if (!dep_printf_preserves_parent_scalar(cmd, "", 0u))
+      return 0u;
+  } else {
+    const char *name;
+    size_t width;
+    if (!dep_printf_dynamic_assignment_shape(cmd, &name, &width, &at, &end))
+      return 0u;
+  }
+  dep_token_t format = {cmd->tokens[at], cmd->token_lens[at]};
+  dep_printf_cycle_width_t fields;
+  size_t decoded;
+  if (!shell_word_visit_static_argument(format.start, format.len,
+                                        dep_printf_origin_format_byte, NULL,
+                                        &decoded) ||
+      dep_printf_format_scan(&format, end, &fields, NULL, NULL, NULL) !=
+          DEP_PRINTF_DATA_FORMAT ||
+      !fields.strings)
+    return 0u;
+  size_t used = 0u;
+  for (uint32_t j = at + 1u; j < cmd->token_count; ++j) {
+    shell_word_reference_set_t refs;
+    const char *word = cmd->tokens[j];
+    if (shell_word_collect_quoted_references(word, cmd->token_lens[j], &refs) !=
+        SHELL_WORD_REFERENCES_COMPLETE)
+      return 0u;
+    for (uint8_t k = 0; k < refs.count; ++k) {
+      const char *name = word + refs.spans[k].offset;
+      size_t width = refs.spans[k].length, i = 0u;
+      if (!shell_builtin_plain_scalar_name(name, width))
+        return 0u;
+      for (; i < used; ++i)
+        if (out[i].length == width && !memcmp(out[i].name, name, width))
+          break;
+      if (i == used) {
+        if (used == SHELL_DEP_PRINTF_MAX_SCALARS)
+          return 0u;
+        out[used++] = (shell_dep_printf_scalar_ref_t){name, width};
+      }
+    }
+  }
+  return used;
+}
+
 bool shell_dep_printf_dynamic_copy_source(
     const shell_dep_graph_t *graph, uint32_t owner,
     shell_dep_printf_scalar_ref_t *source) {

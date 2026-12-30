@@ -5919,6 +5919,40 @@ static void literal_value_catalog_is_shared_across_named_queries(void) {
                                                  &right, &right_length));
 }
 
+static void printf_plain_data_origins_do_not_require_other_payload_bytes(void) {
+  static shell_dep_graph_t dep;
+  static const char source[] =
+      "secret=red; inspect; printf -v copy 'prefix%s%s' \"$secret\" "
+      "\"$unknown\" && ordinary_origin \"$copy\"";
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  shell_flow_graph_t graph;
+  CHECK(shell_flow_graph_build(&dep, &graph));
+  shell_flow_literal_scalar_catalog_t cat;
+  shell_flow_literal_scalar_catalog_build(&dep, &graph, &cat);
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  shell_flow_command_index_t commands;
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  shell_flow_command_index_build(&graph, &reached, &commands);
+  uint8_t owner =
+      graph.points[commands.invocation[commands.invocation_count - 1u]].owner;
+  shell_flow_owner_set_t origin;
+  shell_flow_scalar_copy_origin_with_catalog(&dep, &graph, &commands, &schedule,
+                                             &cat, "copy", 4u, "secret", 6u,
+                                             NULL, &origin);
+  CHECK(shell_flow_owner_contains(&origin, owner));
+  uint8_t values[SHELL_DEP_MAX_NODES];
+  shell_flow_literal_scalar_origin_with_catalog(
+      &dep, &graph, &commands, &schedule, &cat, "copy", 4u, values);
+  const char *bytes;
+  size_t width;
+  CHECK(!shell_flow_literal_scalar_catalog_bytes(&cat, values[owner], &bytes,
+                                                 &width));
+  shell_flow_literal_scalar_catalog_destroy(&cat);
+}
+
 static void composed_scalar_catalog_charges_before_named_traversal(void) {
   static shell_dep_graph_t dep;
   static const char source[] = "a=o; b=n; combined=$a$b && consume";
@@ -23860,6 +23894,7 @@ int main(void) {
   finite_process_read_frame_has_no_raw_success_port();
   scalar_copy_origin_is_not_byte_equality();
   scalar_export_copy_uses_incoming_values_and_original_names();
+  printf_plain_data_origins_do_not_require_other_payload_bytes();
   composed_scalar_catalog_charges_before_named_traversal();
   composed_export_catalog_borrows_only_the_selected_operand();
   scalar_export_assignment_documents_share_literal_classes();
