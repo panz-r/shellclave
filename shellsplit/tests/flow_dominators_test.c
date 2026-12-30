@@ -5529,7 +5529,6 @@ static void entry_literal_scalar_store_is_one_source_owned_step(void) {
       {"label='éé'; : after", "éé", true},
       {"label=; : after", "", true},
       {"label+=old; : after", NULL, false},
-      {"label=\"$other\"; : after", NULL, false},
       {"label=x other=y; : after", NULL, false},
       {"label=x >out; : after", NULL, false},
       {"PATH=tmp; : after", NULL, false},
@@ -5755,8 +5754,9 @@ static void later_plain_literal_store_has_a_separate_failure_path(void) {
   shell_flow_forward_cut_index(&graph, &root, &cuts, &without);
   CHECK(!shell_flow_point_contains(&without, commands.invocation[1]));
   CHECK(shell_flow_point_contains(&without, SHELL_FLOW_EXIT_FAILURE_ID));
-  const char *additional[] = {":; label=x; : after",
-                              "if maybe; then :; fi; label=x; : after"};
+  const char *additional[] = {
+      "label=\"$other\"; : after", "inspect; label=\"$other\"; : after",
+      ":; label=x; : after", "if maybe; then :; fi; label=x; : after"};
   for (size_t j = 0; j < sizeof additional / sizeof *additional; ++j) {
     CHECK(shellsplit_test_dep_graph_parse(additional[j], strlen(additional[j]),
                                           "/project", NULL,
@@ -5808,6 +5808,41 @@ static void later_literal_values_use_common_reaching_origin_query(void) {
                     strlen(cases[j].expected)));
     }
   }
+}
+
+static void later_scalar_copy_retains_one_fallible_store(void) {
+  static shell_dep_graph_t dep;
+  const char source[] = "seed=red; inspect; copy=\"$seed\" && consume";
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  shell_flow_graph_t graph;
+  CHECK(shell_flow_graph_build(&dep, &graph));
+  unsigned count = 0;
+  for (uint16_t at = 0; at < graph.point_count; ++at) {
+    const shell_flow_point_t *point = &graph.points[at];
+    if (point->kind != SHELL_FLOW_JOB_CAPTURE)
+      continue;
+    const char *name;
+    size_t length;
+    CHECK(shell_dep_job_copy_document(
+        &dep.nodes[point->job_capture_document].doc, &name, &length));
+    CHECK(length == 4u && !memcmp(name, "seed", 4u));
+    ++count;
+  }
+  CHECK(count == 1u);
+  shell_flow_point_set_t reached, cuts = {0}, without;
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_t commands;
+  shell_flow_command_index_build(&graph, &reached, &commands);
+  CHECK(commands.invocation_count == 2);
+  for (uint16_t at = 0; at < graph.point_count; ++at)
+    if (graph.points[at].kind == SHELL_FLOW_JOB_CAPTURE)
+      shell_flow_point_insert(&cuts, at);
+  shell_flow_point_set_t root = {0};
+  shell_flow_point_insert(&root, SHELL_FLOW_ENTRY_ID);
+  shell_flow_forward_cut_index(&graph, &root, &cuts, &without);
+  CHECK(!shell_flow_point_contains(&without, commands.invocation[1]));
+  CHECK(shell_flow_point_contains(&without, SHELL_FLOW_EXIT_FAILURE_ID));
 }
 
 static void named_entry_scalar_uses_its_latest_prefix_store(void) {
@@ -22838,6 +22873,7 @@ int main(void) {
   entry_literal_scalar_store_is_one_source_owned_step();
   immediate_scalar_guard_keeps_exact_bytes_and_agreeing_counts();
   scalar_length_uses_only_the_attested_exec_locale_lane();
+  later_scalar_copy_retains_one_fallible_store();
   later_plain_literal_store_has_a_separate_failure_path();
   later_literal_values_use_common_reaching_origin_query();
   named_entry_scalar_uses_its_latest_prefix_store();
