@@ -2796,21 +2796,36 @@ static SHELL_NONNULL(1, 2) bool policy_argv_shape_walk(
         const child_entry_t *candidate = &entries[at];
         bool eligible;
         if (at >= node->literal_count) {
-          if (!field->opaque && (!depth || !fields[depth - 1u].opaque)) {
-            const st_argv_shape_field_t *previous =
-                depth ? &fields[depth - 1u] : NULL;
-            st_arg_context_t context =
-                previous
-                    ? st_arg_context_after(previous->data ? previous->data : "",
-                                           previous->length)
-                    : ST_ARG_CONTEXT_NONE;
+          if (!field->opaque) {
+            /* The contextual classifier depends only on the previous actual
+             * field. With unknown bytes, quantify over every possible
+             * classifier context, rather than choosing an invented token. */
+            st_arg_context_t first = ST_ARG_CONTEXT_NONE;
+            st_arg_context_t end = ST_ARG_CONTEXT_COUNT;
+            if (!depth || !fields[depth - 1u].opaque) {
+              const st_argv_shape_field_t *previous =
+                  depth ? &fields[depth - 1u] : NULL;
+              first = previous ? st_arg_context_after(
+                                     previous->data ? previous->data : "",
+                                     previous->length)
+                               : ST_ARG_CONTEXT_NONE;
+              end = first + 1u;
+            }
+            eligible = universal;
             const char *text = field->data ? field->data : "";
-            st_token_type_t type =
-                st_token_classify_context(text, field->length, context);
-            eligible =
-                (runtime_match_mask(type) & (UINT64_C(1) << candidate->type)) &&
-                param_matches(text, field->length, type, candidate->text,
-                              (st_token_type_t)candidate->type);
+            for (st_arg_context_t context = first; context < end; ++context) {
+              st_token_type_t type =
+                  st_token_classify_context(text, field->length, context);
+              bool matches =
+                  (runtime_match_mask(type) &
+                   (UINT64_C(1) << candidate->type)) &&
+                  param_matches(text, field->length, type, candidate->text,
+                                (st_token_type_t)candidate->type);
+              if (matches != universal) {
+                eligible = !universal;
+                break;
+              }
+            }
           } else
             eligible = !universal ||
                        (candidate->type == ST_TYPE_ANY && !candidate->text);
