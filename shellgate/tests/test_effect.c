@@ -4973,6 +4973,19 @@ static void test_effective_launch_environment(void) {
   check_with_limits(gate, "a=on || b=off; VERIFY=$b publish_fixture", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
   check_with_limits(
+      gate, "seed=on; export VERIFY=off && VERIFY=$seed && publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "seed=off; export VERIFY=on && VERIFY=\"$seed\" && publish_fixture",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "export VERIFY=on && VERIFY=$unknown && publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "export VERIFY=off && { if probe; then seed=on; else "
+                    "seed=on; fi && VERIFY=$seed && publish_fixture; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
       gate, "a=o; b=ff; export VERIFY=on && VERIFY=$a$b && publish_fixture",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   check_with_limits(

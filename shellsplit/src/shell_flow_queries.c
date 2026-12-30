@@ -5614,6 +5614,49 @@ static bool flow_catalog_lookup_at(const char *name, size_t width,
                                                  length);
 }
 
+/* A direct copy does not create another byte class. On a request for
+ * that actual store document's value, borrow the source token from its
+ * incoming successful store point, including a converged cyclic graph
+ * when every represented arrival agrees. The result remains in the
+ * caller's immutable catalog, without a new name/point table. */
+bool shell_flow_literal_scalar_document_copy_bytes(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_literal_scalar_catalog_t *catalog, uint8_t document,
+    const char **bytes, size_t *length, uint32_t *remaining, bool *limited) {
+  *limited = false;
+  if (document >= dep->node_count ||
+      dep->nodes[document].type != SHELL_NODE_DOC)
+    return false;
+  const char *name;
+  size_t width;
+  if (!shell_dep_job_copy_document(&dep->nodes[document].doc, &name, &width) ||
+      !flow_catalog_charge(flow->point_count, remaining, limited))
+    return false;
+  uint16_t selected = SHELL_FLOW_NO_POINT;
+  for (uint16_t at = 0; at < flow->point_count; ++at) {
+    const shell_flow_point_t *point = &flow->points[at];
+    if (point->kind != SHELL_FLOW_JOB_CAPTURE ||
+        point->job_capture_document != document)
+      continue;
+    if (selected != SHELL_FLOW_NO_POINT)
+      return false;
+    selected = at;
+  }
+  if (selected == SHELL_FLOW_NO_POINT)
+    return false;
+  unsigned budget = 1u;
+  flow_catalog_lookup_t query = {.dep = dep,
+                                 .flow = flow,
+                                 .schedule = schedule,
+                                 .catalog = catalog,
+                                 .at = selected,
+                                 .budget = &budget,
+                                 .remaining = remaining,
+                                 .limited = limited};
+  return flow_catalog_lookup_at(name, width, bytes, length, &query);
+}
+
 static SHELL_NONNULL(1, 3) const shell_dep_doc_t *flow_composed_document(
     const shell_dep_graph_t *dep, uint8_t id,
     const shell_flow_literal_scalar_catalog_t *catalog) {

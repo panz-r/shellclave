@@ -21571,10 +21571,22 @@ static bool env_bound_scalar_document_value(uint8_t document,
                                             void *context) {
   env_bound_scalar_t *query = context;
   entry_scalar_arguments_t *scalar = env_bound_arguments(query);
-  return scalar &&
-         prepare_scalar_catalog(query->flow->graph, scalar, query->error) &&
-         shell_flow_literal_scalar_catalog_bytes(scalar->catalog, document,
-                                                 value, value_length);
+  if (!scalar ||
+      !prepare_scalar_catalog(query->flow->graph, scalar, query->error))
+    return false;
+  if (shell_flow_literal_scalar_catalog_bytes(scalar->catalog, document, value,
+                                              value_length))
+    return true;
+  uint32_t remaining = SG_EFFECT_MAX_VISITS - *scalar->visits;
+  bool limited;
+  bool known = shell_flow_literal_scalar_document_copy_bytes(
+      query->flow->graph, scalar->flow,
+      query->flow->schedule->ready ? &query->flow->schedule->value : NULL,
+      scalar->catalog, document, value, value_length, &remaining, &limited);
+  *scalar->visits = SG_EFFECT_MAX_VISITS - remaining;
+  if (limited)
+    *query->error = SG_ERR_TRUNC;
+  return known;
 }
 
 static SHELL_NONNULL(1, 3, 4, 5) const env_inherited_entry_t *memo_env_flow(

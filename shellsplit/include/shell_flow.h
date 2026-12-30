@@ -1603,6 +1603,16 @@ bool shell_flow_literal_scalar_catalog_bytes(
     const shell_flow_literal_scalar_catalog_t *catalog, uint8_t source,
     const char **bytes, size_t *length) SHELL_NONNULL(1, 3, 4);
 
+/* Borrow a direct copy's incoming source bytes at its actual successful
+ * store point. No byte class is allocated for the alias. The caller
+ * supplies the additional work budget and observes whether it was hit. */
+bool shell_flow_literal_scalar_document_copy_bytes(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_literal_scalar_catalog_t *catalog, uint8_t document,
+    const char **bytes, size_t *length, uint32_t *remaining, bool *limited)
+    SHELL_NONNULL(1, 2, 4, 6, 7, 8, 9);
+
 /* False means this projection has no modeled producer for the name;
  * avoid scheduling a reaching-value query for such a scalar. */
 bool shell_flow_literal_scalar_catalog_has_target(
