@@ -24918,6 +24918,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.if_status_entry = SHELL_DEP_IF_LIST_NONE;
       node->cmd.status_file_redirections = false;
       node->cmd.status_stdin_copy_fd = 0;
+      node->cmd.status_input_copy_target = 0;
       node->cmd.status_persistent_single_aux_edit = SHELL_DEP_AUX_EDIT_NONE;
       node->cmd.status_persistent_parent_setup = false;
       node->cmd.status_background_path_opens = 0;
@@ -41241,7 +41242,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         !(range->group_kinds & ~(SHELL_GROUP_BRACE | SHELL_GROUP_IF)) &&
         !command && range->kind == SHELL_COMMAND_SIMPLE &&
         effective_wrapper == SHELL_DEP_COMMAND_DIRECT;
-    uint8_t stdin_copy_fd = 0;
+    uint8_t stdin_copy_fd = 0, input_copy_target = 0;
     bool single_aux_open = false;
     for (uint32_t t = 0; t < tokens->count; ++t) {
       const dep_token_t *op = &tokens->tokens[t];
@@ -41257,12 +41258,14 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
             dep_decode_dup_operation(cmd, tokens, &operand, &copy) ==
                 DEP_DUP_PARSED &&
             copy.kind == DEP_FD_OP_DUP && copy.access == DEP_FD_ACCESS_READ &&
-            copy.fd == 0 && copy.target_fd >= 3 &&
+            (copy.fd == 0 || (copy.fd >= 3 && shell_dep_setup_fd(copy.fd))) &&
+            copy.fd != copy.target_fd && copy.target_fd >= 3 &&
             shell_dep_setup_fd(copy.target_fd)) {
           stdin_copy_fd = (uint8_t)copy.target_fd;
+          input_copy_target = (uint8_t)copy.fd;
         } else {
           stdin_copy_candidate = false;
-          stdin_copy_fd = 0;
+          stdin_copy_fd = input_copy_target = 0;
         }
       }
       node->cmd.has_redirections = true;
@@ -41290,6 +41293,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         setup_foreground && node->cmd.has_redirections && file_redirections &&
         !files.used_provisional_pipe;
     node->cmd.status_stdin_copy_fd = stdin_copy_fd;
+    node->cmd.status_input_copy_target = input_copy_target;
     node->cmd.status_persistent_parent_setup =
         node->cmd.status_file_redirections && exec_local_setup &&
         exec_analysis.persistent_redirects && !cwd_isolated &&
@@ -43702,6 +43706,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       node->cmd.status_file_test_polarity = 0;
       node->cmd.status_search_return = false;
       node->cmd.status_stdin_copy_fd = 0;
+      node->cmd.status_input_copy_target = 0;
       node->cmd.status_persistent_single_aux_edit = SHELL_DEP_AUX_EDIT_NONE;
       node->cmd.status_persistent_parent_setup = false;
       node->cmd.status_background_path_opens = 0;
@@ -59540,12 +59545,17 @@ dep_validate_graph(const shell_dep_graph_t *g) {
            !dep_descriptor_exec_return_shape(&n->cmd)))
         dep_validation_error(&r, "CMD node %u: inconsistent auxiliary edit", i);
       uint8_t copy = n->cmd.status_stdin_copy_fd;
-      if (copy &&
-          (copy < 3 || !shell_dep_setup_fd(copy) || !n->cmd.has_redirections ||
-           (n->cmd.group_kinds & ~(SHELL_GROUP_BRACE | SHELL_GROUP_IF)) ||
-           n->cmd.backgrounded || n->execution_ordinal ||
-           n->cmd.kind != SHELL_COMMAND_SIMPLE || n->cmd.status_pipeline ||
-           n->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT))
+      uint8_t copy_target = n->cmd.status_input_copy_target;
+      if ((!copy && copy_target) ||
+          (copy_target &&
+           (copy_target < 3u || !shell_dep_setup_fd(copy_target) ||
+            copy_target == copy)) ||
+          (copy &&
+           (copy < 3 || !shell_dep_setup_fd(copy) || !n->cmd.has_redirections ||
+            (n->cmd.group_kinds & ~(SHELL_GROUP_BRACE | SHELL_GROUP_IF)) ||
+            n->cmd.backgrounded || n->execution_ordinal ||
+            n->cmd.kind != SHELL_COMMAND_SIMPLE || n->cmd.status_pipeline ||
+            n->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)))
         dep_validation_error(&r, "CMD node %u: inconsistent stdin copy", i);
       uint16_t input = n->cmd.launch_stdin_file;
       if (input && (n->cmd.launch_stdin_routes != SHELL_DEP_LAUNCH_STDIN_FILE ||

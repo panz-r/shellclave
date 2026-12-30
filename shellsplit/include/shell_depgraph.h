@@ -1019,11 +1019,12 @@ typedef struct {
    * failure but leaves a local compound predicate's setup failure intact.
    * This bit covers only setup. Imported and lowered commands lack it. */
   bool status_file_redirections;
-  /* Source certificate for exactly one read duplication onto fd 0 from a
-   * numbered auxiliary descriptor (3..9) in a direct shared-shell stage.
-   * Zero is unproved. An independently captured original FILE binding
-   * is still required to use this as a control-flow setup. */
+  /* Source certificate for one read duplication from fd 3–9 in a direct
+   * shared-shell command. The source is nonzero only for a certified copy;
+   * target zero is stdin and targets 3–9 are auxiliary. An independently
+   * captured original FILE binding is still needed for CFG admission. */
   uint8_t status_stdin_copy_fd;
+  uint8_t status_input_copy_target;
   /* Opt-in output capture certificate for a standalone background simple
    * command with bounded literal pathname setup: output opens plus one
    * (combined output counts twice); zero means unproved. Certifiable local

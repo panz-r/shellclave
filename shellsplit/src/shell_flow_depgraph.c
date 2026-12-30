@@ -19,10 +19,19 @@ static control_connector_t control_connector(shell_dep_edge_type_t edge) {
 
 /* A read copy of an already represented open can contribute a setup
  * failure and a subsequent invocation, but is not itself a pathname open. */
-static SHELL_NONNULL(1) bool control_incoming_stdin(
+static SHELL_NONNULL(1) bool control_incoming_input_copy(
     const shell_dep_cmd_t *cmd) {
-  return cmd->status_stdin_copy_fd && cmd->launch_stdin_origin_document &&
-         cmd->launch_stdin_routes == SHELL_DEP_LAUNCH_STDIN_FILE;
+  uint8_t source = cmd->status_stdin_copy_fd;
+  uint8_t target = cmd->status_input_copy_target;
+  if (!source)
+    return false;
+  if (!target)
+    return cmd->launch_stdin_origin_document &&
+           cmd->launch_stdin_routes == SHELL_DEP_LAUNCH_STDIN_FILE;
+  uint8_t origin = shell_dep_auxiliary_launch_open_origin(
+      cmd, source - SHELL_DEP_LAUNCH_FD_FIRST);
+  return origin && origin == shell_dep_auxiliary_launch_open_origin(
+                                 cmd, target - SHELL_DEP_LAUNCH_FD_FIRST);
 }
 
 /* The supported pristine executor has no predeclared readonly, array
@@ -262,7 +271,7 @@ static SHELL_NONNULL(1) bool control_foreground_stage(
          !node->cmd.backgrounded &&
          node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
          (!node->cmd.has_redirections || node->cmd.status_file_redirections ||
-          control_incoming_stdin(&node->cmd)) &&
+          control_incoming_input_copy(&node->cmd)) &&
          !node->execution_ordinal;
 }
 
@@ -448,6 +457,14 @@ static SHELL_NONNULL(1, 2, 3, 4) bool control_retained_binding(
     const shell_dep_node_t *from, const shell_dep_node_t *to) {
   if (edge->dir != SHELL_DIR_FORWARD || edge->flags)
     return false;
+  if (edge->type == SHELL_EDGE_READ && to->type == SHELL_NODE_CMD &&
+      from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_FILE &&
+      to->cmd.status_input_copy_target &&
+      edge->target_fd == to->cmd.status_input_copy_target &&
+      control_incoming_input_copy(&to->cmd))
+    return shell_dep_auxiliary_launch_open_origin(
+               &to->cmd, edge->target_fd - SHELL_DEP_LAUNCH_FD_FIRST) ==
+           edge->from + 1u;
   unsigned index;
   uint16_t common, pair;
   if (edge->type == SHELL_EDGE_READ && edge->target_fd == 0 &&
@@ -547,7 +564,7 @@ static SHELL_NONNULL(1) control_stage_t
             (((node->cmd.status_file_redirections &&
                node->cmd.status_persistent_single_aux_edit !=
                    SHELL_DEP_AUX_EDIT_PRESERVE) ||
-              control_incoming_stdin(&node->cmd))
+              control_incoming_input_copy(&node->cmd))
                  ? CONTROL_SETUP
                  : 0) |
             (node->cmd.pipeline_negated ? CONTROL_NEGATED : 0)};
@@ -1177,7 +1194,8 @@ bool shell_flow_program_from_depgraph(
     if (from->type == SHELL_NODE_CMD && e->from == e->to &&
         e->dir == SHELL_DIR_FORWARD && e->type == SHELL_EDGE_FD_OPEN &&
         e->flags == SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP &&
-        control_incoming_stdin(&from->cmd) && !e->target_fd &&
+        control_incoming_input_copy(&from->cmd) &&
+        e->target_fd == from->cmd.status_input_copy_target &&
         e->source_fd == from->cmd.status_stdin_copy_fd)
       continue;
     /* The source certificate covers these self observations. A move can

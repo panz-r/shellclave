@@ -12796,6 +12796,10 @@ test_selected_worker_auxiliary_access_needs_an_independent_open(void) {
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "{ read -ru3 item; indexer 4<queue; } 3<queue",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ read -ru3 item; indexer 4<&3; } 3<queue", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "{ read -ru3 item; indexer 4<&5; } 3<queue 5<queue",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.second.auxiliary_descriptor = 2u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
