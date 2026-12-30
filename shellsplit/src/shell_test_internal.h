@@ -188,6 +188,19 @@ enum {
  * cannot change argv arity or select a variable-writing interpretation.
  * Reuse the same source recipe in raw-return certification and retained
  * scalar predicates. The returned empty lane is raw, before list negation. */
+typedef struct {
+  shell_dep_scalar_string_test_t test;
+  unsigned operand, literal; /* UINT_MAX means an implicit empty literal. */
+  bool match_success;
+} shell_test_scalar_string_recipe_t;
+
+/* The counted source comparison exposes the literal and exact polarity
+ * for a consumer already holding a known scalar. */
+bool shell_test_scalar_string_recipe(const shell_test_value_t *words,
+                                     size_t count, bool bracket,
+                                     shell_test_scalar_string_recipe_t *out)
+    SHELL_NONNULL(1, 4);
+
 bool shell_test_scalar_observation(const shell_test_value_t *words,
                                    size_t count, bool bracket,
                                    shell_dep_scalar_string_test_t *out,

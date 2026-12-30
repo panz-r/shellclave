@@ -28931,9 +28931,30 @@ uint8_t shell_dep_bound_scalar_string_return(const shell_dep_cmd_t *cmd,
                                              const shell_dep_doc_t *doc,
                                              const char *value, size_t length) {
   shell_dep_scalar_string_test_t test;
-  dep_token_t literal;
-  if (!dep_scalar_string_recipe(cmd, &test, &literal) ||
-      !shell_dep_doc_env_name_equals(doc, test.name, test.name_length))
+  dep_token_t literal = {0};
+  bool match_success;
+  if (cmd->kind == SHELL_COMMAND_SIMPLE) {
+    shell_test_value_t words[5];
+    unsigned count;
+    bool bracket;
+    shell_test_scalar_string_recipe_t recipe;
+    if (!dep_retained_scalar_test_words(cmd, words, &count, &bracket) ||
+        !shell_test_scalar_string_recipe(words, count, bracket, &recipe))
+      return SHELL_DEP_RETURN_UNPROVED;
+    test = recipe.test;
+    match_success = recipe.match_success;
+    if (recipe.literal != UINT_MAX)
+      literal = (dep_token_t){words[recipe.literal].source,
+                              words[recipe.literal].length};
+  } else {
+    if (!dep_scalar_string_recipe(cmd, &test, &literal))
+      return SHELL_DEP_RETURN_UNPROVED;
+    const shell_conditional_predicate_t pred = cmd->conditional_predicate;
+    const bool invert = pred == SHELL_CONDITIONAL_STRING_NONEMPTY ||
+                        pred == SHELL_CONDITIONAL_STRING_NOT_EQUAL;
+    match_success = invert == cmd->conditional_negated;
+  }
+  if (!shell_dep_doc_env_name_equals(doc, test.name, test.name_length))
     return SHELL_DEP_RETURN_UNPROVED;
   bool matches = length == 0;
   if (literal.start) {
@@ -28944,12 +28965,8 @@ uint8_t shell_dep_bound_scalar_string_return(const shell_dep_cmd_t *cmd,
       return SHELL_DEP_RETURN_UNPROVED;
     matches = !comparison.remaining && !comparison.mismatch;
   }
-  const shell_conditional_predicate_t pred = cmd->conditional_predicate;
-  const bool invert = pred == SHELL_CONDITIONAL_STRING_NONEMPTY ||
-                      pred == SHELL_CONDITIONAL_STRING_NOT_EQUAL;
-  return ((matches != invert) != cmd->conditional_negated)
-             ? SHELL_DEP_RETURN_SUCCESS
-             : SHELL_DEP_RETURN_FAILURE;
+  return matches == match_success ? SHELL_DEP_RETURN_SUCCESS
+                                  : SHELL_DEP_RETURN_FAILURE;
 }
 
 shell_dep_capture_state_t

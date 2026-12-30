@@ -177,12 +177,14 @@ static SHELL_NONNULL(1, 2) bool control_scalar_guard_stage(
   if (stage->kind == CONTROL_PREDICATE)
     return !(stage->flags & CONTROL_SETUP);
   shell_dep_scalar_length_test_t test;
+  shell_dep_scalar_string_test_t string;
   return stage->kind == CONTROL_RETURN &&
          dep->nodes[next - 1u].type == SHELL_NODE_CMD &&
          (!(stage->flags & CONTROL_SETUP) ||
           shell_dep_literal_setup_preserves_scalars(
               &dep->nodes[next - 1u].cmd)) &&
-         shell_dep_scalar_length_test(&dep->nodes[next - 1u].cmd, &test);
+         (shell_dep_scalar_length_test(&dep->nodes[next - 1u].cmd, &test) ||
+          shell_dep_scalar_string_test(&dep->nodes[next - 1u].cmd, &string));
 }
 
 /* Follow the normalized list through transparent operations, not a second

@@ -3295,10 +3295,9 @@ static SHELL_NONNULL(1,
          shell_source_word_static_equals(word->source, word->length, literal);
 }
 
-bool shell_test_scalar_observation(const shell_test_value_t *words,
-                                   size_t count, bool bracket,
-                                   shell_dep_scalar_string_test_t *out,
-                                   unsigned *operand) {
+bool shell_test_scalar_string_recipe(const shell_test_value_t *words,
+                                     size_t count, bool bracket,
+                                     shell_test_scalar_string_recipe_t *out) {
   if (!count || count > 5u ||
       (bracket && !test_source_equals(&words[count - 1u], "]")))
     return false;
@@ -3310,7 +3309,7 @@ bool shell_test_scalar_observation(const shell_test_value_t *words,
     ++first;
   }
   size_t arity = end - first;
-  unsigned selected = first;
+  unsigned selected = first, literal = UINT_MAX;
   bool empty = false, distinguishes_empty = true;
   if (arity == 2u) {
     if (test_source_equals(&words[first], "-z"))
@@ -3333,7 +3332,7 @@ bool shell_test_scalar_observation(const shell_test_value_t *words,
         !shell_word_quoted_named_parameter(words[first].source,
                                            words[first].length, &name, &width))
       selected = first + 2u;
-    unsigned literal = selected == first ? first + 2u : first;
+    literal = selected == first ? first + 2u : first;
     size_t bytes;
     if (!words[literal].source ||
         !shell_word_visit_static_argument(
@@ -3352,13 +3351,27 @@ bool shell_test_scalar_observation(const shell_test_value_t *words,
                                          &length) ||
       !shell_wait_result_plain_name(name, length))
     return false;
-  *out = (shell_dep_scalar_string_test_t){
-      name, length,
-      !distinguishes_empty ? SHELL_DEP_RETURN_UNPROVED
-      : empty != invert    ? SHELL_DEP_RETURN_SUCCESS
-                           : SHELL_DEP_RETURN_FAILURE};
+  *out = (shell_test_scalar_string_recipe_t){
+      .operand = selected,
+      .literal = literal,
+      .match_success = empty != invert,
+      .test = {name, length,
+               !distinguishes_empty ? SHELL_DEP_RETURN_UNPROVED
+               : empty != invert    ? SHELL_DEP_RETURN_SUCCESS
+                                    : SHELL_DEP_RETURN_FAILURE}};
+  return true;
+}
+
+bool shell_test_scalar_observation(const shell_test_value_t *words,
+                                   size_t count, bool bracket,
+                                   shell_dep_scalar_string_test_t *out,
+                                   unsigned *operand) {
+  shell_test_scalar_string_recipe_t recipe;
+  if (!shell_test_scalar_string_recipe(words, count, bracket, &recipe))
+    return false;
+  *out = recipe.test;
   if (operand)
-    *operand = selected;
+    *operand = recipe.operand;
   return true;
 }
 
