@@ -34602,15 +34602,20 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
   bool acyclic = parent->schedule.value.acyclic;
   for (uint16_t i = 0; acyclic && i < parent->commands.success_count; ++i) {
     uint16_t at = parent->commands.success[i];
-    if (!shell_flow_point_contains(&waits->saved_success, at))
-      continue;
+    bool retire = shell_flow_point_contains(&waits->saved_success, at);
     uint8_t owner = parent->graph.points[at].owner;
+    const char *name;
+    size_t width;
+    if (!retire && (!shell_flow_point_contains(&waits->may_have_retired, at) ||
+                    !shell_dep_wait_named_job_request(&graph->nodes[owner].cmd,
+                                                      &name, &width)))
+      continue;
     sg_error_t error = prepare_named_wait_owners(graph, parent, owner, visits);
     if (error != SG_OK)
       return error;
     if (shell_flow_owner_contains(&parent->checked_named_waits, owner))
       waits->named_launch[owner] = parent->named_wait_owner[owner];
-    if (shell_flow_owner_contains(&parent->named_wait_latest, owner))
+    if (retire && shell_flow_owner_contains(&parent->named_wait_latest, owner))
       shell_flow_point_insert(&waits->last_success, at);
   }
   /* A certified termination-wait raw success may receive a retirement credit.
@@ -34649,7 +34654,6 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
     uint16_t at = parent->commands.success[i];
     uint8_t owner = parent->graph.points[at].owner;
     older |= waits->named_launch[owner] &&
-             shell_flow_point_contains(&waits->saved_success, at) &&
              !shell_flow_point_contains(&waits->last_success, at);
     older |= waits->pair_launch[0][owner] &&
              waits->pair_launch[0][owner] != waits->pair_launch[1][owner];
@@ -34663,7 +34667,9 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
       uint8_t owner = parent->graph.points[at].owner;
       uint8_t launch = parent->direct_wait.owner[owner];
       if (!waits->named_launch[owner] && launch != SHELL_FLOW_NO_OWNER &&
-          shell_flow_point_contains(&waits->last_success, at))
+          (shell_flow_point_contains(&waits->last_success, at) ||
+           (shell_flow_point_contains(&waits->may_have_retired, at) &&
+            shell_dep_wait_last_job_request(&graph->nodes[owner].cmd))))
         waits->named_launch[owner] = (uint8_t)(launch + 1u);
     }
   }

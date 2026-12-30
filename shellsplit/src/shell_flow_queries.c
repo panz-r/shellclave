@@ -4077,11 +4077,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8) bool pending_launch_step(
     if (second)
       named &= ~(UINT64_C(1) << (second - 1u));
     latest &= latest_source && latest_source != a && latest_source != b;
-  } else if (point->kind == SHELL_FLOW_RETURN_FAILURE &&
+  } else if ((point->kind == SHELL_FLOW_RETURN_FAILURE ||
+              point->kind == SHELL_FLOW_RETURN_SUCCESS) &&
              shell_flow_point_contains(&waits->may_have_retired, at) &&
              waits->named_launch[point->owner] &&
              !waits->pair_launch[0][point->owner]) {
-    /* Nonzero status may mean interruption or a selected child's failure.
+    /* Nonzero status or a non-forced join may not certify termination.
      * Do not credit retirement, but do not invalidate a different child
      * when the same exact pre-invocation source proof is available. */
     uint8_t launch = waits->named_launch[point->owner];

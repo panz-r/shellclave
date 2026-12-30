@@ -13422,6 +13422,18 @@ static void test_background_outstanding_limit_retires_at_most_one_child(void) {
         "render a & if a=$!; then render b & if b=$!; then "
         "wait -f -- \"$a\"; if wait -f -- \"$a\"; then render c & fi; fi; fi",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "render a & if a=$!; then render b & if b=$!; then "
+        "wait -- \"$a\"; if wait -f -- \"$b\"; then render c & fi; fi; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "render a & if a=$!; then render b & "
+        "wait \"$!\"; if wait -f -- \"$a\"; then render c & fi; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "render a & if a=$!; then render b & if b=$!; then "
+        "if wait -- \"$a\"; then render c & fi; fi; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   st_policy_t *wait_head = command_policy("wait");
   sg_effect_rule_t scoped[] = {
       rule,
