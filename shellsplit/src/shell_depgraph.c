@@ -14811,9 +14811,12 @@ static shell_dep_getopts_form_t dep_getopts_form(dep_builtin_argv_t argv,
       ++operand;
       continue;
     }
+    shell_word_positional_slice_t slice;
     if (!rejected && operand >= 2u &&
         (dep_getopts_passive_scalar_field(word, width) ||
-         dep_getopts_positional_scalar_field(word, width))) {
+         dep_getopts_positional_scalar_field(word, width) ||
+         (shell_word_quoted_positional_slice(word, width, &slice) &&
+          !slice.joined))) {
       /* After the destination, these complete single fields remain data
        * even when a value begins with a dash. */
       ++operand;
@@ -17142,19 +17145,24 @@ bool shell_dep_getopts_explicit_vector_data(const shell_dep_cmd_t *cmd,
     return false;
   *first = at;
   *fixed = *vectors = 0u;
-  bool joined = false;
+  bool frame_needed = false;
   for (; at < cmd->token_count; ++at) {
     const char *word = cmd->tokens[at];
     size_t width = cmd->token_lens[at], decoded;
+    shell_word_positional_slice_t slice;
     if (shell_expand_positional_word(word, width) ==
         SHELL_POSITIONAL_WORD_VECTOR)
       ++*vectors;
     else if (shell_expand_positional_word(word, width) ==
              SHELL_POSITIONAL_WORD_JOINED) {
-      joined = true;
+      frame_needed = true;
       ++*fixed;
+    } else if (shell_word_quoted_positional_slice(word, width, &slice) &&
+               !slice.joined) {
+      frame_needed = true; /* Variable-size selected subset, not a scalar. */
     } else if (dep_getopts_positional_scalar_field(word, width)) {
-      joined = true; /* An actual frame is needed even for a fixed field. */
+      frame_needed =
+          true; /* An actual frame is needed even for a fixed field. */
       ++*fixed;
     } else if (shell_word_visit_static_argument(word, width, NULL, NULL,
                                                 &decoded) ||
@@ -17163,7 +17171,7 @@ bool shell_dep_getopts_explicit_vector_data(const shell_dep_cmd_t *cmd,
     else
       return false;
   }
-  return *vectors != 0u || joined;
+  return *vectors != 0u || frame_needed;
 }
 
 typedef struct {

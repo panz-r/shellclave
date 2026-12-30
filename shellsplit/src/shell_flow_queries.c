@@ -7064,104 +7064,176 @@ typedef struct {
   void *lookup_context;
 } flow_getopts_actual_data_t;
 
+typedef enum {
+  FLOW_GETOPTS_SCALAR,
+  FLOW_GETOPTS_VECTOR,
+  FLOW_GETOPTS_JOIN,
+} flow_getopts_data_kind_t;
+typedef struct {
+  flow_getopts_data_kind_t kind;
+  unsigned fields;
+  shell_flow_positional_frame_t span;
+} flow_getopts_data_word_t;
+
+static bool flow_getopts_data_word(const shell_dep_cmd_t *cmd, unsigned token,
+                                   unsigned count,
+                                   flow_getopts_data_word_t *out) {
+  const char *word = cmd->tokens[token];
+  size_t width = cmd->token_lens[token];
+  *out = (flow_getopts_data_word_t){
+      .kind = FLOW_GETOPTS_SCALAR,
+      .fields = 1u,
+      .span = {.owner = SHELL_FLOW_NO_OWNER, .count = (uint8_t)count}};
+  shell_word_positional_slice_t slice;
+  shell_positional_word_t positional =
+      shell_expand_positional_word(word, width);
+  if (shell_word_quoted_positional_slice(word, width, &slice)) {
+    if (!shell_reached_positional_slice_frame(&out->span, slice))
+      return false;
+    out->kind = slice.joined ? FLOW_GETOPTS_JOIN : FLOW_GETOPTS_VECTOR;
+    out->fields = slice.joined ? 1u : out->span.count;
+  } else if (positional == SHELL_POSITIONAL_WORD_VECTOR) {
+    if (count == UINT8_MAX)
+      return false;
+    out->kind = FLOW_GETOPTS_VECTOR;
+    out->fields = count;
+  } else if (positional == SHELL_POSITIONAL_WORD_JOINED) {
+    out->kind = FLOW_GETOPTS_JOIN;
+  }
+  return true;
+}
+
+/* A projected explicit data list can contribute no arguments at all.
+ * Bash then parses the actual current positionals, not an empty substitute.
+ * First compute the explicit field count independently of that fallback. */
+static unsigned
+flow_getopts_explicit_count(const shell_dep_cmd_t *cmd,
+                            shell_flow_positional_frame_t frame) {
+  unsigned first, fixed, vectors;
+  if (!shell_dep_getopts_explicit_vector_data(cmd, &first, &fixed, &vectors))
+    return UINT8_MAX;
+  unsigned count = 0u;
+  for (unsigned token = first; token < cmd->token_count; ++token) {
+    flow_getopts_data_word_t word;
+    if (!flow_getopts_data_word(cmd, token, frame.count, &word) ||
+        word.fields > SHELL_DEP_MAX_TOKENS - count)
+      return UINT8_MAX;
+    count += word.fields;
+  }
+  return count;
+}
+
 static unsigned flow_getopts_actual_count(const shell_dep_cmd_t *cmd,
                                           shell_flow_positional_frame_t frame) {
   if (shell_dep_getopts_form(cmd) == SHELL_DEP_GETOPTS_POSITIONAL)
     return frame.count;
-  unsigned first, fixed, vectors;
-  if (!shell_dep_getopts_explicit_vector_data(cmd, &first, &fixed, &vectors) ||
-      (vectors && frame.count == UINT8_MAX) ||
-      fixed + vectors * frame.count > SHELL_DEP_MAX_TOKENS)
-    return UINT8_MAX;
-  return fixed + vectors * frame.count;
+  unsigned count = flow_getopts_explicit_count(cmd, frame);
+  return count ? count : frame.count;
 }
 
-static bool flow_getopts_actual_data_read(unsigned index, char *bytes,
-                                          size_t capacity, size_t *written,
-                                          void *context) {
-  flow_getopts_actual_data_t *actual = context;
-  const shell_dep_cmd_t *cmd = &actual->dep->nodes[actual->owner].cmd;
-  if (shell_dep_getopts_form(cmd) == SHELL_DEP_GETOPTS_EXPLICIT) {
-    unsigned first, fixed, vectors;
-    if (!shell_dep_getopts_explicit_vector_data(cmd, &first, &fixed, &vectors))
-      return false;
-    unsigned count = actual->frames[actual->owner].count;
-    for (unsigned token = first; token < cmd->token_count; ++token) {
-      uint64_t cost = (uint64_t)cmd->token_lens[token] + 1u;
-      if (cost > *actual->remaining) {
-        actual->limited = true;
-        return false;
-      }
-      *actual->remaining -= (uint32_t)cost;
-      bool list = shell_expand_positional_word(cmd->tokens[token],
-                                               cmd->token_lens[token]) ==
-                  SHELL_POSITIONAL_WORD_VECTOR;
-      unsigned fields = list ? count : 1u;
-      if (index < fields) {
-        if (list)
-          break; /* Actual input positional coordinate, not lexical token
-                    number. */
-        shell_word_positional_slice_t slice;
-        bool joined_slice =
-            shell_word_quoted_positional_slice(
-                cmd->tokens[token], cmd->token_lens[token], &slice) &&
-            slice.joined;
-        if (joined_slice || shell_expand_positional_word(
-                                cmd->tokens[token], cmd->token_lens[token]) ==
-                                SHELL_POSITIONAL_WORD_JOINED) {
-          shell_flow_positional_frame_t span = {.owner = SHELL_FLOW_NO_OWNER,
-                                                .count = (uint8_t)count};
-          if (joined_slice &&
-              !shell_reached_positional_slice_frame(&span, slice))
-            return false;
-          if (!span.count) {
-            *written = 0u;
-            return true;
-          }
-          if (span.count != 1u) {
-            return flow_selected_replacement_join(
-                actual->dep, actual->flow, actual->schedule, actual->frames,
-                actual->owner, span, bytes, capacity, written,
-                actual->remaining, 0u, false, actual->lookup,
-                actual->lookup_context, &actual->limited);
-          }
-          index = span.skipped;
-          break;
-        }
-        if (shell_word_write_static_argument(cmd->tokens[token],
-                                             cmd->token_lens[token], bytes,
-                                             capacity, written))
-          return true;
-        selected_replacement_composition_t input = {
-            .dep = actual->dep,
-            .flow = actual->flow,
-            .schedule = actual->schedule,
-            .frames = actual->frames,
-            .frame = actual->frames[actual->owner],
-            .owner = actual->owner,
-            .remaining = actual->remaining,
-            .lookup = actual->lookup,
-            .lookup_context = actual->lookup_context};
-        bool exact = shell_word_write_completed_positional_value(
-            cmd->tokens[token], cmd->token_lens[token],
-            selected_replacement_named, selected_replacement_position, &input,
-            actual->dep->entry_character_mode, bytes, capacity, written);
-        if (input.limited)
-          actual->limited = true;
-        return exact;
-      }
-      index -= fields;
-    }
-  }
+static bool flow_getopts_position_read(flow_getopts_actual_data_t *actual,
+                                       unsigned index, char *bytes,
+                                       size_t capacity, size_t *written) {
   bool known;
   if (!shell_reached_positional_field_with_bindings_limited(
           actual->dep, actual->flow, actual->schedule, actual->frames,
-          actual->owner, index + 1u, bytes, capacity, written, &known,
+          actual->owner, index, bytes, capacity, written, &known,
           actual->remaining, actual->lookup, actual->lookup_context)) {
     actual->limited = true;
     return false;
   }
   return known;
+}
+
+static bool flow_getopts_selected_word(flow_getopts_actual_data_t *actual,
+                                       unsigned index, unsigned *selected,
+                                       unsigned *offset,
+                                       flow_getopts_data_word_t *out) {
+  const shell_dep_cmd_t *cmd = &actual->dep->nodes[actual->owner].cmd;
+  shell_flow_positional_frame_t frame = actual->frames[actual->owner];
+  if (shell_dep_getopts_form(cmd) == SHELL_DEP_GETOPTS_EXPLICIT) {
+    unsigned expanded = flow_getopts_explicit_count(cmd, frame);
+    if (expanded == UINT8_MAX)
+      return false;
+    if (expanded) {
+      unsigned first, fixed, vectors;
+      if (!shell_dep_getopts_explicit_vector_data(cmd, &first, &fixed,
+                                                  &vectors))
+        return false;
+      for (unsigned token = first; token < cmd->token_count; ++token) {
+        uint64_t cost = (uint64_t)cmd->token_lens[token] + 1u;
+        if (cost > *actual->remaining) {
+          actual->limited = true;
+          return false;
+        }
+        *actual->remaining -= (uint32_t)cost;
+        flow_getopts_data_word_t word;
+        if (!flow_getopts_data_word(cmd, token, frame.count, &word))
+          return false;
+        if (index >= word.fields) {
+          index -= word.fields;
+          continue;
+        }
+        *selected = token;
+        *offset = index;
+        *out = word;
+        return true;
+      }
+      return false;
+    }
+  }
+  *selected = SHELL_FLOW_NO_OWNER;
+  *offset = index;
+  return true;
+}
+
+static bool flow_getopts_actual_data_read(unsigned selected, char *bytes,
+                                          size_t capacity, size_t *written,
+                                          void *context) {
+  flow_getopts_actual_data_t *actual = context;
+  const shell_dep_cmd_t *cmd = &actual->dep->nodes[actual->owner].cmd;
+  shell_flow_positional_frame_t frame = actual->frames[actual->owner];
+  unsigned token, index;
+  flow_getopts_data_word_t word;
+  if (!flow_getopts_selected_word(actual, selected, &token, &index, &word))
+    return false;
+  if (token == SHELL_FLOW_NO_OWNER)
+    return flow_getopts_position_read(actual, index + 1u, bytes, capacity,
+                                      written);
+  switch (word.kind) {
+  case FLOW_GETOPTS_VECTOR:
+    return flow_getopts_position_read(actual, word.span.skipped + index + 1u,
+                                      bytes, capacity, written);
+  case FLOW_GETOPTS_JOIN:
+    return flow_selected_replacement_join(
+        actual->dep, actual->flow, actual->schedule, actual->frames,
+        actual->owner, word.span, bytes, capacity, written, actual->remaining,
+        0u, false, actual->lookup, actual->lookup_context, &actual->limited);
+  case FLOW_GETOPTS_SCALAR: {
+    if (shell_word_write_static_argument(cmd->tokens[token],
+                                         cmd->token_lens[token], bytes,
+                                         capacity, written))
+      return true;
+    selected_replacement_composition_t input = {.dep = actual->dep,
+                                                .flow = actual->flow,
+                                                .schedule = actual->schedule,
+                                                .frames = actual->frames,
+                                                .frame = frame,
+                                                .owner = actual->owner,
+                                                .remaining = actual->remaining,
+                                                .lookup = actual->lookup,
+                                                .lookup_context =
+                                                    actual->lookup_context};
+    bool exact = shell_word_write_completed_positional_value(
+        cmd->tokens[token], cmd->token_lens[token], selected_replacement_named,
+        selected_replacement_position, &input,
+        actual->dep->entry_character_mode, bytes, capacity, written);
+    if (input.limited)
+      actual->limited = true;
+    return exact;
+  }
+  }
+  return false;
 }
 
 static bool
