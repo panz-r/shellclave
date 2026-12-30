@@ -1132,6 +1132,82 @@ bool shell_word_passive_quoted_positional_argument(const char *text,
          !rejected;
 }
 
+typedef struct {
+  shell_word_named_reference_visitor_t named;
+  shell_word_positional_reference_visitor_t positional;
+  void *context;
+  bool rejected;
+} passive_positional_reference_scan_t;
+
+static SHELL_NONNULL(1, 4) void passive_positional_reference_fragment(
+    const char *source, size_t length, bool quoted, void *context) {
+  passive_positional_reference_scan_t *scan = context;
+  if (!quoted || !passive_quoted_transform_mode(source, length, true)) {
+    scan->rejected = true;
+    return;
+  }
+  if (shell_source_dollar_arithmetic_open(source, length, 0, NULL))
+    return;
+  unsigned index;
+  if (shell_word_special_reference(source, length, "#", false))
+    index = 0u;
+  else if (shell_word_special_reference(source, length, "*", false))
+    index = SHELL_WORD_POSITIONAL_JOINED_REQUEST;
+  else if (!positional_reference_fragment(source, length, &index)) {
+    const char *name;
+    size_t width;
+    if (named_parameter_fragment(source, length, &name, &width)) {
+      scan->named(name, width, scan->context);
+      return;
+    }
+    size_t start;
+    if (!shell_scalar_transform_head(source, length, &start)) {
+      scan->rejected = true;
+      return;
+    }
+    size_t end = length - 1u;
+    start += source[start] == '#';
+    if (start < end && shell_ascii_digit((unsigned char)source[start])) {
+      size_t at = start;
+      while (at < end && shell_ascii_digit((unsigned char)source[at])) {
+        if (!shell_source_work_charge(1u)) {
+          scan->rejected = true;
+          return;
+        }
+        ++at;
+      }
+      if (!positional_decimal_span(source + start, at - start, &index)) {
+        scan->rejected = true;
+        return;
+      }
+    } else {
+      size_t at = shell_scalar_transform_name_end(source, end, start, &width);
+      if (!width || at - start != width) {
+        scan->rejected = true;
+        return;
+      }
+      scan->named(source + start, width, scan->context);
+      return;
+    }
+  }
+  scan->positional(index, scan->context);
+}
+
+bool shell_word_visit_passive_positional_references(
+    const char *text, size_t length, shell_word_named_reference_visitor_t named,
+    shell_word_positional_reference_visitor_t positional, void *context) {
+  passive_positional_reference_scan_t scan = {named, positional, context,
+                                              false};
+  return shell_builtin_visit_word_mode(
+             text, length, origin_ignore_literal,
+             passive_positional_reference_fragment, &scan,
+             SHELL_WORD_VISIT_POSITIONAL_TRANSFORMS |
+                 SHELL_WORD_VISIT_TEST_TRANSFORMS |
+                 SHELL_WORD_VISIT_REJECT_EMPTY_PROCESS,
+             NULL) &&
+         !scan.rejected;
+}
+
 static SHELL_NONNULL(1, 4) void passive_assignment_fragment(const char *source,
                                                             size_t length,
                                                             bool quoted,

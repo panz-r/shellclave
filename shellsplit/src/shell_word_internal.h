@@ -336,6 +336,15 @@ bool shell_word_write_completed_positional_value(
 
 /* Measure a completed positional composition without an actual byte
  * representative when the selected fields have common extents. */
+typedef void (*shell_word_positional_reference_visitor_t)(unsigned index,
+                                                          void *context);
+/* Visit only references in a certified passive one-field positional word.
+ * Ordinary and indexed references remain different kinds of evidence. */
+bool shell_word_visit_passive_positional_references(
+    const char *text, size_t length, shell_word_named_reference_visitor_t named,
+    shell_word_positional_reference_visitor_t positional, void *context)
+    SHELL_NONNULL(1, 3, 4);
+
 bool shell_word_measure_completed_positional_value(
     const char *text, size_t length, shell_word_scalar_binding_lookup_fn lookup,
     shell_word_positional_lookup_fn positional, void *context,

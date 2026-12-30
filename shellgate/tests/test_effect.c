@@ -18681,6 +18681,15 @@ static void test_label_bounds_actual_argv_bytes(void) {
                     &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "read -r v && label \"$v\" tail", &shape_limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, member.id);
+  check_with_limits(gate, "set -- \"$unknown\" && label \"pre$1\" tail",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, member.id);
+  check_with_limits(gate, "set -- \"$unknown\" && label \"$1$unknown\" tail",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "set -- \"$unknown\" && label \"$1$2\" tail",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "label \"$*\" tail", &shape_limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, member.id);
+
   check_with_limits(gate,
                     "set -- drop \"$unknown\" xyz && label \"${@:2}\" tail",
                     &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, member.id);

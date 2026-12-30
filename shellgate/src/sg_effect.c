@@ -13294,16 +13294,30 @@ static void check_actual_opaque_reference(const char *name, size_t width,
   word->seen_opaque |= binding == SHELL_WORD_SCALAR_SET_NONEMPTY ||
                        binding == SHELL_WORD_SCALAR_SET_OPAQUE;
 }
-/* A selected existing indexed positional parameter, unlike an arbitrary
- * unquoted expansion, contributes exactly one field on every invocation.
- * Neither common bytes nor a common extent are needed for that fact. */
+static void check_actual_opaque_positional(unsigned index, void *context) {
+  actual_opaque_word_t *word = context;
+  if (word->rejected)
+    return;
+  /* Count and the whole joined scalar always contribute one quoted field.
+   * An indexed source is only admitted when that actual position exists. */
+  if (index && index != SHELL_WORD_POSITIONAL_JOINED_REQUEST) {
+    const shell_flow_positional_frame_t *frame =
+        bound_positional_reaching(word->query);
+    if (!frame || frame->count == UINT8_MAX || index > frame->count) {
+      word->rejected = true;
+      return;
+    }
+  }
+  word->seen_opaque = true;
+}
+
 static SHELL_NONNULL(1, 3) bool actual_opaque_positional_word(
     const char *text, size_t length, effect_bound_scalar_lookup_t *query) {
-  unsigned index;
-  if (!shell_word_quoted_positional_reference(text, length, &index))
-    return false;
-  const shell_flow_positional_frame_t *frame = bound_positional_reaching(query);
-  return frame && frame->count != UINT8_MAX && index <= frame->count;
+  actual_opaque_word_t word = {.query = query};
+  return shell_word_visit_passive_positional_references(
+             text, length, check_actual_opaque_reference,
+             check_actual_opaque_positional, &word) &&
+         word.seen_opaque && !word.rejected;
 }
 
 static SHELL_NONNULL(1, 3) bool actual_opaque_scalar_word(
