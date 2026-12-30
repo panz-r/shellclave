@@ -18424,6 +18424,19 @@ static void env_export_copy_establishes_presence_without_value_guess(void) {
                     "TRACK") == SHELL_FLOW_ENV_PRESENT);
   CHECK(last_export("export TRACK=old && unset TRACK && export TRACK && build",
                     "TRACK") == SHELL_FLOW_ENV_ABSENT);
+  CHECK(last_export("unset TRACK && TRACK=new && export TRACK && build",
+                    "TRACK") == SHELL_FLOW_ENV_PRESENT);
+  CHECK(last_export(
+            "export TRACK=old && export -n TRACK && export TRACK && build",
+            "TRACK") == SHELL_FLOW_ENV_PRESENT);
+  CHECK(last_export("unset TRACK && export TRACK && export -n TRACK && export "
+                    "TRACK && build",
+                    "TRACK") == SHELL_FLOW_ENV_ABSENT);
+  CHECK(last_export(
+            "unset TRACK && export -n TRACK=new TRACK && export TRACK && build",
+            "TRACK") == SHELL_FLOW_ENV_PRESENT);
+  CHECK(last_export("unset TRACK && export -n TRACK && export TRACK && build",
+                    "TRACK") == SHELL_FLOW_ENV_ABSENT);
   CHECK(last_export("export TRACK && build", "TRACK") ==
         SHELL_FLOW_ENV_UNKNOWN);
   CHECK(last_export("if probe; then export TRACK=old; else export TRACK; fi && "
@@ -18534,7 +18547,7 @@ static void env_cycle_opaque(void) {
                       "build") == SHELL_FLOW_ENV_ABSENT);
   CHECK(cyclic_export(
             "unset -v TRACK && { build; export -n TRACK OTHER || true; }",
-            "build") == SHELL_FLOW_ENV_UNKNOWN);
+            "build") == SHELL_FLOW_ENV_ABSENT);
 }
 
 static void env_cycle_pipeline(void) {

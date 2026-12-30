@@ -5408,6 +5408,18 @@ static void test_effective_launch_environment(void) {
                     "export VERIFY=on && unset OTHER && export OTHER && "
                     "OTHER=secret && publish_fixture",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY_ESCALATE, 60102);
+  check_with_limits(gate,
+                    "export VERIFY=on && unset OTHER && export -n OTHER=secret "
+                    "OTHER && export OTHER && publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY_ESCALATE, 60102);
+  check_with_limits(gate,
+                    "export VERIFY=on && unset OTHER && export OTHER && export "
+                    "-n OTHER && export OTHER && publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export VERIFY=on && unset OTHER && OTHER=secret && export "
+                    "OTHER && publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY_ESCALATE, 60102);
   presence[1].first.environment_name = "VERIFY";
   presence[1].first.environment_name_length = sizeof("VERIFY") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, presence, 2) == SG_OK);

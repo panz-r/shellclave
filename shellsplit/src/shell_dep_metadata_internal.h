@@ -216,7 +216,7 @@ static inline SHELL_NONNULL(1, 3) uint32_t
         word[length] == '=' && !memcmp(word, name, length))
       return i;
     if (length == size && !memcmp(word, name, length)) {
-      if (operation != SHELL_DEP_ENV_EXPORT)
+      if (operation == SHELL_DEP_ENV_UNSET)
         return i;
       bare = i;
     }
