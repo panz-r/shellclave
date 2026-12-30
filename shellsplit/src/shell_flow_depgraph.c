@@ -1,3 +1,4 @@
+#include "shell_avl_index_internal.h"
 #include "shell_builtin_internal.h"
 #include "shell_depgraph_internal.h"
 #include "shell_flow_program_internal.h"
@@ -79,6 +80,65 @@ static SHELL_NONNULL(1, 2, 3) uint8_t
   return next;
 }
 
+typedef struct {
+  const char *name;
+  size_t length;
+} control_scalar_name_t;
+
+typedef struct {
+  const shell_dep_graph_t *dep;
+  uint8_t document[SHELL_DEP_MAX_NODES];
+  shell_avl_node_t nodes[SHELL_DEP_MAX_NODES];
+  uint32_t root, used;
+} control_prefix_scalar_index_t;
+
+static SHELL_NONNULL(1,
+                     3) int control_prefix_scalar_compare(const void *context,
+                                                          uint32_t slot,
+                                                          const void *lookup) {
+  const control_prefix_scalar_index_t *index = context;
+  const control_scalar_name_t *key = lookup;
+  const shell_dep_doc_t *doc =
+      &index->dep->nodes[index->document[slot] - 1u].doc;
+  if (doc->name_len != key->length)
+    return doc->name_len < key->length ? -1 : 1;
+  return memcmp(doc->name, key->name, key->length);
+}
+
+static SHELL_NONNULL(1) void control_prefix_scalar_record(
+    control_prefix_scalar_index_t *index, uint8_t document) {
+  const shell_dep_doc_t *store = &index->dep->nodes[document - 1u].doc;
+  control_scalar_name_t key = {store->name, store->name_len};
+  uint32_t candidate = index->used + 1u, match = 0;
+  index->root = shell_avl_insert(
+      index->nodes, index->root, candidate, SHELL_DEP_MAX_NODES,
+      control_prefix_scalar_compare, index, &key, &match);
+  if (match) {
+    index->used += match == candidate;
+    index->document[match - 1u] = document;
+  }
+}
+
+static SHELL_NONNULL(1, 2) const shell_dep_doc_t *control_prefix_scalar_lookup(
+    control_prefix_scalar_index_t *index, const control_scalar_name_t *key) {
+  uint32_t match = 0;
+  (void)shell_avl_insert(index->nodes, index->root, UINT32_MAX,
+                         SHELL_DEP_MAX_NODES, control_prefix_scalar_compare,
+                         index, key, &match);
+  return match ? &index->dep->nodes[index->document[match - 1u] - 1u].doc
+               : NULL;
+}
+
+static SHELL_NONNULL(1, 2) bool control_guard_scalar_name(
+    const shell_dep_cmd_t *cmd, control_scalar_name_t *key) {
+  shell_dep_scalar_length_test_t length;
+  if (shell_dep_scalar_length_test(cmd, &length)) {
+    *key = (control_scalar_name_t){length.name, length.name_length};
+    return true;
+  }
+  return shell_dep_scalar_string_test_name(cmd, &key->name, &key->length);
+}
+
 /* Follow the normalized list through transparent operations, not a second
  * scalar-state pass. Both admitted locale outcomes must agree before the
  * default length comparison can exclude a route. */
@@ -89,43 +149,25 @@ static SHELL_NONNULL(1, 2) void control_entry_scalar_guard(
   uint8_t from = model->head - 1u;
   if (model->stages[from].kind != CONTROL_ENTRY_SCALAR_STORE)
     return;
-  uint8_t next = model->next[from];
+  control_prefix_scalar_index_t stores = {.dep = dep};
+  uint8_t next = model->head;
   for (; next && model->stages[next - 1u].kind == CONTROL_ENTRY_SCALAR_STORE;
-       next = model->next[next - 1u]) {
-  }
+       next = model->next[next - 1u])
+    control_prefix_scalar_record(&stores,
+                                 model->stages[next - 1u].job_capture_document);
   if (!next || model->connector[next - 1u] == CONTROL_ON_FAILURE)
     return;
 
-  /* Select a name from the actual first observer, not from the source
-   * order of unrelated assignments. An opaque operation before that
-   * observer must still satisfy the existing preservation proof. */
   uint8_t observation = next;
   if (model->stages[observation - 1u].kind == CONTROL_IF &&
       !(model->stages[observation - 1u].flags & CONTROL_SETUP))
     observation = model->body[observation - 1u];
   const shell_dep_doc_t *first =
       &dep->nodes[model->stages[from].job_capture_document - 1u].doc;
-  const char *name = first->name;
-  size_t name_length = first->name_len;
-  if (observation &&
-      model->stages[observation - 1u].kind == CONTROL_PREDICATE) {
-    const shell_dep_cmd_t *cmd = &dep->nodes[observation - 1u].cmd;
-    shell_dep_scalar_length_test_t test;
-    if (shell_dep_scalar_length_test(cmd, &test)) {
-      name = test.name;
-      name_length = test.name_length;
-    } else {
-      (void)shell_dep_scalar_string_test_name(cmd, &name, &name_length);
-    }
-  }
-  const shell_dep_doc_t *doc = NULL;
-  for (uint8_t at = model->head; at != next; at = model->next[at - 1u]) {
-    const control_stage_t *stage = &model->stages[at - 1u];
-    const shell_dep_doc_t *store =
-        &dep->nodes[stage->job_capture_document - 1u].doc;
-    if (shell_dep_doc_env_name_equals(store, name, name_length))
-      doc = store;
-  }
+  control_scalar_name_t key = {first->name, first->name_len};
+  if (observation && model->stages[observation - 1u].kind == CONTROL_PREDICATE)
+    (void)control_guard_scalar_name(&dep->nodes[observation - 1u].cmd, &key);
+  const shell_dep_doc_t *doc = control_prefix_scalar_lookup(&stores, &key);
   if (!doc)
     return;
   char value[CONTROL_LITERAL_ENTRY_SCALAR_BYTES];
@@ -139,12 +181,22 @@ static SHELL_NONNULL(1, 2) void control_entry_scalar_guard(
       !(model->stages[next - 1u].flags & CONTROL_SETUP))
     next =
         control_scalar_first_observer(dep, model, doc, model->body[next - 1u]);
+  /* Pure adjacent guards leave the whole prefix intact. A skipped
+   * command may preserve only the selected name; don't switch afterward. */
+  bool can_switch = next == observation;
   while (next && model->stages[next - 1u].kind == CONTROL_PREDICATE &&
          !(model->stages[next - 1u].flags & CONTROL_SETUP)) {
     const shell_dep_node_t *node = &dep->nodes[next - 1u];
     if (node->type != SHELL_NODE_CMD)
       return;
     const shell_dep_cmd_t *cmd = &node->cmd;
+    control_scalar_name_t read;
+    if (can_switch && control_guard_scalar_name(cmd, &read) &&
+        !shell_dep_doc_env_name_equals(doc, read.name, read.length)) {
+      doc = control_prefix_scalar_lookup(&stores, &read);
+      if (!doc || !control_literal_entry_scalar(doc, value, &length))
+        return;
+    }
     uint8_t selected =
         shell_dep_bound_scalar_string_return(cmd, doc, value, length);
     if (!selected) {
@@ -168,8 +220,9 @@ static SHELL_NONNULL(1, 2) void control_entry_scalar_guard(
     /* Every traversed predicate used only the unchanged entry value. Its
      * selected or bypassed branch cannot modify that value; the ordinary CFG
      * emitter still owns short-circuiting and negation. */
-    next =
-        control_scalar_first_observer(dep, model, doc, model->next[next - 1u]);
+    uint8_t following = model->next[next - 1u];
+    next = control_scalar_first_observer(dep, model, doc, following);
+    can_switch &= next == following;
   }
 }
 
