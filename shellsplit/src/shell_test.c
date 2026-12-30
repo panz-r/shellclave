@@ -3405,6 +3405,67 @@ bool shell_test_scalar_comparison(const shell_test_value_t *words, size_t count,
   return true;
 }
 
+static SHELL_NONNULL(3) bool test_bound_digit(unsigned char byte,
+                                              size_t position, void *context) {
+  (void)position;
+  shell_test_number_byte(context, byte);
+  return true;
+}
+
+bool shell_test_scalar_length(const shell_test_value_t *words, size_t count,
+                              bool bracket, shell_dep_scalar_length_test_t *out,
+                              unsigned *operand) {
+  if (!count || count > 5u ||
+      (bracket && !test_source_equals(&words[count - 1u], "]")))
+    return false;
+  size_t end = count - bracket;
+  unsigned first = end == 4u && test_source_equals(&words[0], "!") ? 1u : 0u;
+  if (end != first + 3u)
+    return false;
+  shell_numeric_comparison_t comparison = SHELL_NUMERIC_NONE;
+#define MATCH_LENGTH_OPERATOR(kind, spelling)                                  \
+  if (test_source_equals(&words[first + 1u], spelling))                        \
+    comparison = SHELL_NUMERIC_##kind;
+  SHELL_NUMERIC_COMPARISONS(MATCH_LENGTH_OPERATOR)
+#undef MATCH_LENGTH_OPERATOR
+  if (comparison == SHELL_NUMERIC_NONE)
+    return false;
+  for (unsigned side = 0; side < 2u; ++side) {
+    unsigned at = first + 2u * side;
+    const shell_test_value_t *word = &words[at];
+    if (!word->source || word->length < 7u ||
+        memcmp(word->source, "\"${#", 4u) ||
+        memcmp(word->source + word->length - 2u, "}\"", 2u))
+      continue;
+    const char *name = word->source + 4u;
+    size_t width = word->length - 6u;
+    if (!shell_wait_result_plain_name(name, width))
+      return false;
+    const shell_test_value_t *bound = &words[first + 2u * (side ^ 1u)];
+    shell_test_number_t number = {0};
+    size_t decoded;
+    if (!bound->source ||
+        !shell_word_visit_static_argument(bound->source, bound->length,
+                                          test_bound_digit, &number,
+                                          &decoded) ||
+        !number.digits || number.invalid || number.negative)
+      return false;
+    *out = (shell_dep_scalar_length_test_t){
+        .name = name,
+        .name_length = width,
+        .limit = number.magnitude,
+        .predicate =
+            (shell_conditional_predicate_t)(SHELL_CONDITIONAL_NUMERIC_EQUAL +
+                                            comparison - SHELL_NUMERIC_EQUAL),
+        .length_on_left = side == 0u,
+        .negated = first != 0u};
+    if (operand)
+      *operand = at;
+    return true;
+  }
+  return false;
+}
+
 unsigned shell_test_literal_return(const shell_test_program_t *program,
                                    int8_t *file_polarity,
                                    uint64_t *metadata_lanes) {
@@ -3425,6 +3486,12 @@ unsigned shell_test_literal_return(const shell_test_program_t *program,
                                    program->bracket, &comparison, operands) &&
       (!program->words[operands[0]].known ||
        !program->words[operands[1]].known))
+    return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
+  shell_dep_scalar_length_test_t length;
+  if (program->word_count && !program->admission_error &&
+      shell_test_scalar_length(program->words, program->word_count,
+                               program->bracket, &length, &operand) &&
+      !program->words[operand].known)
     return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
   if (program->uncertain || program->proven_error ||
       program->word_count > SHELL_TEST_STATIC_RETURN_WORDS)

@@ -20136,6 +20136,38 @@ TEST(literal_decimal_regex_publishes_typed_conditional_status) {
   pass_count++;
 }
 
+TEST(ordinary_test_character_count_preserves_decimal_comparison) {
+  static const struct {
+    const char *source;
+    bool covered, left, negated;
+    uint64_t limit;
+  } cases[] = {
+      {"test \"${#item}\" -le 003", true, true, false, 3u},
+      {"[ ! 3 -lt \"${#item}\" ]", true, false, true, 3u},
+      {"builtin test \"${#item}\" -ge ' +08 '", true, true, false, 8u},
+      {"command -- [ \"${#item}\" -eq 0 ]", true, true, false, 0u},
+      {"test \"${#item}\" -eq 0x3", false, false, false, 0u},
+      {"test \"${#item}\" -eq \"$limit\"", false, false, false, 0u},
+  };
+  static shell_dep_graph_t graph;
+  for (size_t j = 0; j < sizeof(cases) / sizeof(*cases); ++j) {
+    ASSERT(parse(cases[j].source, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_nth_cmd(&graph, 0);
+    ASSERT(owner >= 0);
+    shell_dep_scalar_length_test_t length;
+    ASSERT(shell_dep_scalar_length_test(&graph.nodes[owner].cmd, &length) ==
+           cases[j].covered);
+    if (cases[j].covered) {
+      ASSERT(length.name_length == 4u && !memcmp(length.name, "item", 4u));
+      ASSERT(length.length_on_left == cases[j].left);
+      ASSERT(length.negated == cases[j].negated);
+      ASSERT(length.limit == cases[j].limit);
+    }
+  }
+  pass_count++;
+}
+
 TEST(getopts_proves_only_a_bounded_parent_request_shape) {
   static const struct {
     const char *source;
@@ -43108,6 +43140,7 @@ int main(int argc, char **argv) {
   RUN(whole_capture_assignment_requires_one_direct_literal_child);
   RUN(whole_capture_index_keeps_occurrences_with_the_same_scalar_separate);
   RUN(saved_match_slot_retains_its_ordinary_assignment_source);
+  RUN(ordinary_test_character_count_preserves_decimal_comparison);
   RUN(getopts_proves_only_a_bounded_parent_request_shape);
   RUN(read_local_inline_line_does_not_infer_an_inherited_cursor);
   RUN(read_local_process_source_is_one_whole_child_on_the_read_descriptor);

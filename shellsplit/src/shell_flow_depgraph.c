@@ -1049,6 +1049,11 @@ bool shell_flow_program_from_depgraph(
           shell_dep_doc_env_name_equals(&from->doc, test.name,
                                         test.name_length))
         continue;
+      shell_dep_scalar_length_test_t length;
+      if (shell_dep_scalar_length_test(&to->cmd, &length) &&
+          shell_dep_doc_env_name_equals(&from->doc, length.name,
+                                        length.name_length))
+        continue;
       shell_dep_scalar_comparison_t comparison;
       if (shell_dep_scalar_string_comparison(&to->cmd, &comparison) &&
           ((comparison.left &&

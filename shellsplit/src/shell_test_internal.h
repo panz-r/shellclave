@@ -200,6 +200,13 @@ bool shell_test_scalar_comparison(const shell_test_value_t *words, size_t count,
                                   shell_dep_scalar_comparison_t *out,
                                   unsigned operands[2]) SHELL_NONNULL(1, 4);
 
+/* A counted integer comparison of the character count of one quoted
+ * ordinary scalar. The bound is Bash test's signed decimal grammar, not
+ * the arithmetic grammar used by [[ or ((. */
+bool shell_test_scalar_length(const shell_test_value_t *words, size_t count,
+                              bool bracket, shell_dep_scalar_length_test_t *out,
+                              unsigned *operand) SHELL_NONNULL(1, 4);
+
 unsigned shell_test_literal_return(const shell_test_program_t *program,
                                    int8_t *file_polarity,
                                    uint64_t *metadata_lanes)

@@ -11640,6 +11640,10 @@ static void printed_option_routes(void) {
 }
 
 static void quiet_option_routes(void) {
+  literal_builtin_route("test", "test \"${#item}\" -le 3 && follow",
+                        SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
+  literal_builtin_route("[", "! [ 3 -lt \"${#item}\" ] >report || fallback",
+                        SHELL_DEP_RETURN_EITHER, 2, 1, true, true);
   literal_builtin_route("test", "test ready '<' ready",
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
   literal_builtin_route("[", "[ 'work tree' '>' 'work tree' ]",
