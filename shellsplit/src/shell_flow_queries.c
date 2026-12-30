@@ -6894,14 +6894,20 @@ static bool flow_getopts_actual_cursor_compatible(
       !cursor.offset)
     return false;
   unsigned compared = cursor.argument + (cursor.offset > 1u);
-  unsigned left_count = left ? frames[previous].count : batches[previous].count;
-  unsigned right_count = right ? frames[next].count : batches[next].count;
+  unsigned left_count = left ? flow_getopts_actual_count(
+                                   &dep->nodes[previous].cmd, frames[previous])
+                             : batches[previous].count;
+  unsigned right_count =
+      right ? flow_getopts_actual_count(&dep->nodes[next].cmd, frames[next])
+            : batches[next].count;
   if (compared > left_count || compared > right_count)
     return false;
   /* A unique unchanged actual vector on every represented route proves
    * a traversed opaque payload's identity too; no byte equality is guessed. */
-  if ((left || batches[previous].form == SHELL_DEP_GETOPTS_POSITIONAL) &&
-      (right || batches[next].form == SHELL_DEP_GETOPTS_POSITIONAL) &&
+  if (shell_dep_getopts_form(&dep->nodes[previous].cmd) ==
+          SHELL_DEP_GETOPTS_POSITIONAL &&
+      shell_dep_getopts_form(&dep->nodes[next].cmd) ==
+          SHELL_DEP_GETOPTS_POSITIONAL &&
       frames[previous].identity &&
       frames[previous].identity == frames[next].identity &&
       frames[previous].identity_skipped == frames[next].identity_skipped)
@@ -6984,6 +6990,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) bool flow_getopts_progress_limited(
                                           &batches[owner], remaining, &limited);
     if (limited)
       return false;
+    if (!batches[owner].data &&
+        flow_getopts_actual_count(cmd, positional[owner]) != UINT8_MAX)
+      shell_flow_owner_insert(&mixed, owner);
   }
   const flow_getopts_progress_t unknown = {SHELL_FLOW_NO_OWNER, 0u, {0u, 0u}};
   const shell_dep_getopts_cursor_t initial = {0u, 1u};
@@ -7035,8 +7044,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) bool flow_getopts_progress_limited(
                 dep, flow, schedule, positional, remaining, owner, false};
             shell_dep_getopts_fresh_result_t result;
             if (shell_dep_getopts_reached_result_at(
-                    cmd, positional[owner].count, flow_getopts_actual_data_read,
-                    &actual, cursor, &result))
+                    cmd, flow_getopts_actual_count(cmd, positional[owner]),
+                    flow_getopts_actual_data_read, &actual, cursor, &result))
               state = (flow_getopts_progress_t){owner, result.raw_return,
                                                 result.next};
             if (actual.limited)
@@ -7602,14 +7611,11 @@ bool shell_flow_literal_scalar_catalog_build_limited(
                           SHELL_DEP_GETOPTS_POSITIONAL
                   ? &dep->nodes[positional[doc].owner].cmd
                   : NULL;
-          if (!setter && needs_positional &&
-              positional[doc].count != UINT8_MAX &&
-              shell_dep_getopts_form(&dep->nodes[doc].cmd) ==
-                  SHELL_DEP_GETOPTS_POSITIONAL) {
+          if (!setter && actual_count != UINT8_MAX) {
             flow_getopts_actual_data_t actual = {
                 dep, flow, &cursor_schedule, positional, remaining, doc, false};
             exact = shell_dep_getopts_reached_result_at(
-                &dep->nodes[doc].cmd, positional[doc].count,
+                &dep->nodes[doc].cmd, actual_count,
                 flow_getopts_actual_data_read, &actual, progress[doc], &option);
             if (actual.limited) {
               free(keys);
