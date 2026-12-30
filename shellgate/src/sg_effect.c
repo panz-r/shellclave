@@ -16076,10 +16076,10 @@ static SHELL_NONNULL(1, 2, 3, 5) void classify_bound_origin_references(
       subjects, (uint8_t)(node - subjects->graph->nodes), error};
   char scratch[EFFECT_ARGV_CAPACITY];
   size_t written;
-  entry->status = shell_word_collect_bound_quoted_references(
-      word, width, effect_bound_scalar_lookup, &query,
-      subjects->graph->entry_character_mode, scratch, sizeof scratch, &written,
-      &entry->set);
+  entry->status = shell_word_collect_bound_binding_references(
+      word, width, effect_bound_scalar_binding_lookup, &query,
+      subjects->graph->entry_character_mode, false, scratch, sizeof scratch,
+      &written, &entry->set);
   if (entry->status != SHELL_WORD_REFERENCES_UNPROVED && exact_observation &&
       (written != observed->first_length ||
        memcmp(scratch, observed->first, written)))

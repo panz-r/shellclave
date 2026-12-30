@@ -62150,6 +62150,25 @@ static void test_ordinary_scalar_copy_origin(void) {
         "secret=red; seed=\"$secret\" && dest=copy && printf \"-v$dest\" '%s' "
         "\"$seed\" && ordinary_origin \"$copy\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  shell_dep_limits_t unset_origins = SHELL_DEP_LIMITS_DEFAULT;
+  unset_origins.capture_launch_env = true;
+  check_with_limits(gate,
+                    "secret=red; unset -v optional && ordinary_origin "
+                    "\"${optional:-prefix}$secret\"",
+                    &unset_origins, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "secret=red; unset -v optional && copy=$secret && "
+                    "ordinary_origin \"${optional:+local}${copy:1}\"",
+                    &unset_origins, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "unset -v secret && ordinary_origin \"${secret:-local}\"",
+                    &unset_origins, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "unset -v secret && ordinary_origin \"${secret+local}\"",
+                    &unset_origins, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "secret=red; ordinary_origin \"${unknown:-prefix}$secret\"",
+                    &unset_origins, SG_EFFECT_NO_MATCH, 0, 0);
   shell_dep_limits_t export_limits = SHELL_DEP_LIMITS_DEFAULT;
   export_limits.capture_launch_env = true;
   check_with_limits(gate,
