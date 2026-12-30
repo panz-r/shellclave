@@ -12722,6 +12722,22 @@ effect_bound_scalar_binding_lookup(const char *name, size_t length,
 
 #define SG_EFFECT_MAX_VISITS (UINT32_C(1) << 22)
 
+static shell_word_scalar_binding_t effect_replacement_named_lookup(
+    uint8_t owner, const char *name, size_t width, const char **value,
+    size_t *length, uint32_t *remaining, bool *limited, void *context) {
+  effect_bound_scalar_lookup_t selected =
+      *(effect_bound_scalar_lookup_t *)context;
+  selected.owner = owner;
+  entry_scalar_arguments_t *memo = selected.subjects->entry_scalar;
+  *memo->visits = SG_EFFECT_MAX_VISITS - *remaining;
+  shell_word_scalar_binding_t binding =
+      effect_bound_scalar_binding_lookup(name, width, value, length, &selected);
+  *remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
+  if (*selected.error == SG_ERR_TRUNC)
+    *limited = true;
+  return *selected.error == SG_OK ? binding : SHELL_WORD_SCALAR_UNKNOWN;
+}
+
 /* Query the single reaching positional-frame fact shared by all positional
  * parameter projections. No value or invocation is inferred from $0. */
 static SHELL_NONNULL(1) const shell_flow_positional_frame_t
@@ -12927,10 +12943,10 @@ static SHELL_NONNULL(1, 3, 5) bool bound_positional_index(
       return false;
     uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
     bool known;
-    if (!shell_flow_positional_field_with_frames_limited(
+    if (!shell_reached_positional_field_with_bindings_limited(
             query->subjects->graph, memo->flow, memo->schedule,
             memo->positional, query->owner, index, scratch, capacity, width,
-            &known, &remaining)) {
+            &known, &remaining, effect_replacement_named_lookup, query)) {
       *query->error = SG_ERR_TRUNC;
       return false;
     }

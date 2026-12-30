@@ -3381,6 +3381,15 @@ typedef struct {
   char value[SHELL_REACHED_VECTOR_CAPACITY];
 } reached_composition_t;
 
+static shell_word_scalar_binding_t reached_replacement_named_lookup(
+    uint8_t owner, const char *name, size_t width, const char **value,
+    size_t *length, uint32_t *remaining, bool *limited, void *context) {
+  reached_composition_t *c = context;
+  return shell_reached_named_binding(c->dep, c->flow, c->commands, c->schedule,
+                                     c->view, name, width, owner, value, length,
+                                     remaining, limited);
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9, 10, 11) bool reached_ifs_join(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_command_index_t *commands,
@@ -3447,10 +3456,11 @@ reached_composed_positional(unsigned index, const char **value, size_t *length,
     return SHELL_WORD_SCALAR_UNSET;
   bool exact = false;
   if (c->frame.owner == SHELL_FLOW_NO_OWNER &&
-      !shell_flow_positional_field_with_frames_limited(
+      !shell_reached_positional_field_with_bindings_limited(
           c->dep, c->flow, c->schedule,
           c->view->frames_ready ? c->view->frames : NULL, c->owner, index,
-          c->value, sizeof c->value, length, &exact, c->remaining))
+          c->value, sizeof c->value, length, &exact, c->remaining,
+          reached_replacement_named_lookup, c))
     *c->limited = true;
   if (exact)
     return SHELL_WORD_SCALAR_SET;
@@ -3648,9 +3658,19 @@ bool shell_reached_positional_prepare(
         if (!exact && !limited && positional && index &&
             index != SHELL_WORD_POSITIONAL_JOINED_REQUEST &&
             frame.owner == SHELL_FLOW_NO_OWNER) {
-          if (!shell_flow_positional_field_with_frames_limited(
+          if (!commands_ready) {
+            shell_flow_command_index_build(&flow, &reached, &commands);
+            commands_ready = true;
+          }
+          reached_composition_t input = {.dep = dep,
+                                         .flow = &flow,
+                                         .commands = &commands,
+                                         .schedule = &schedule,
+                                         .view = out};
+          if (!shell_reached_positional_field_with_bindings_limited(
                   dep, &flow, &schedule, out->frames, owner, index, scratch,
-                  sizeof scratch, &written, &exact, remaining))
+                  sizeof scratch, &written, &exact, remaining,
+                  reached_replacement_named_lookup, &input))
             return false;
         }
         const char *name;
@@ -3777,7 +3797,8 @@ static bool flow_positional_field_impl(
     const shell_flow_schedule_t *schedule,
     const shell_flow_positional_frame_t *frames, uint8_t owner, unsigned index,
     char *destination, size_t capacity, size_t *written, bool *known,
-    uint32_t *remaining, unsigned depth);
+    uint32_t *remaining, unsigned depth,
+    shell_reached_positional_named_lookup_fn lookup, void *lookup_context);
 
 typedef struct {
   const shell_dep_graph_t *dep;
@@ -3788,6 +3809,8 @@ typedef struct {
   uint32_t *remaining;
   uint8_t owner;
   unsigned depth;
+  shell_reached_positional_named_lookup_fn lookup;
+  void *lookup_context;
   bool limited;
   char value[SHELL_REACHED_VECTOR_CAPACITY];
 } selected_replacement_composition_t;
@@ -3795,12 +3818,10 @@ typedef struct {
 static shell_word_scalar_binding_t
 selected_replacement_named(const char *name, size_t width, const char **value,
                            size_t *length, void *context) {
-  (void)name;
-  (void)width;
-  (void)value;
-  (void)length;
-  (void)context;
-  return SHELL_WORD_SCALAR_UNKNOWN;
+  selected_replacement_composition_t *c = context;
+  return c->lookup ? c->lookup(c->owner, name, width, value, length,
+                               c->remaining, &c->limited, c->lookup_context)
+                   : SHELL_WORD_SCALAR_UNKNOWN;
 }
 
 static shell_word_scalar_binding_t
@@ -3814,9 +3835,10 @@ selected_replacement_position(unsigned index, const char **value,
   if (index && index != SHELL_WORD_POSITIONAL_JOINED_REQUEST && !c->limited &&
       (c->frame.count == UINT8_MAX || index <= c->frame.count)) {
     bool known;
-    if (!flow_positional_field_impl(
-            c->dep, c->flow, c->schedule, c->frames, c->owner, index, c->value,
-            sizeof c->value, length, &known, c->remaining, c->depth + 1u))
+    if (!flow_positional_field_impl(c->dep, c->flow, c->schedule, c->frames,
+                                    c->owner, index, c->value, sizeof c->value,
+                                    length, &known, c->remaining, c->depth + 1u,
+                                    c->lookup, c->lookup_context))
       c->limited = true;
     else if (known)
       return SHELL_WORD_SCALAR_SET;
@@ -3833,7 +3855,8 @@ static bool flow_positional_field_impl(
     const shell_flow_schedule_t *schedule,
     const shell_flow_positional_frame_t *frames, uint8_t owner, unsigned index,
     char *destination, size_t capacity, size_t *written, bool *known,
-    uint32_t *remaining, unsigned depth) {
+    uint32_t *remaining, unsigned depth,
+    shell_reached_positional_named_lookup_fn lookup, void *lookup_context) {
   *known = false;
   *written = 0u;
   if (depth >= 8u || !schedule->acyclic || !index ||
@@ -3990,7 +4013,8 @@ static bool flow_positional_field_impl(
                           if (!flow_positional_field_impl(
                                   dep, flow, schedule, frames, point->owner,
                                   source, field, sizeof field, &length, &known,
-                                  remaining, depth + 1u))
+                                  remaining, depth + 1u, lookup,
+                                  lookup_context))
                             return false;
                           if (!known)
                             return true;
@@ -4041,7 +4065,8 @@ static bool flow_positional_field_impl(
                           if (!flow_positional_field_impl(
                                   dep, flow, schedule, frames, point->owner,
                                   selected + 1u, actual, sizeof actual, &width,
-                                  &known, remaining, depth + 1u))
+                                  &known, remaining, depth + 1u, lookup,
+                                  lookup_context))
                             return false;
                           if (!known)
                             return true;
@@ -4185,6 +4210,8 @@ static bool flow_positional_field_impl(
                   .frames = frames,
                   .owner = point->owner,
                   .depth = depth,
+                  .lookup = lookup,
+                  .lookup_context = lookup_context,
                   .frame = frames[point->owner],
                   .remaining = remaining};
               char actual[SHELL_REACHED_VECTOR_CAPACITY];
@@ -4263,7 +4290,19 @@ bool shell_flow_positional_field_with_frames_limited(
     uint32_t *remaining) {
   return flow_positional_field_impl(dep, flow, schedule, frames, owner, index,
                                     destination, capacity, written, known,
-                                    remaining, 0u);
+                                    remaining, 0u, NULL, NULL);
+}
+
+bool shell_reached_positional_field_with_bindings_limited(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner, unsigned index,
+    char *destination, size_t capacity, size_t *written, bool *known,
+    uint32_t *remaining, shell_reached_positional_named_lookup_fn lookup,
+    void *context) {
+  return flow_positional_field_impl(dep, flow, schedule, frames, owner, index,
+                                    destination, capacity, written, known,
+                                    remaining, 0u, lookup, context);
 }
 
 bool shell_flow_positional_field_limited(const shell_dep_graph_t *dep,

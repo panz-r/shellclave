@@ -17,6 +17,20 @@ const shell_dep_word_value_t *shell_reached_vector_materialize(
     const shell_dep_graph_t *dep, shell_flow_positional_frame_t frame,
     shell_reached_vector_cache_t *cache, uint32_t *remaining, bool *limited)
     SHELL_NONNULL(1, 3, 4, 5);
+/* An optional already-owned named catalog can supply actual selected
+ * replacement operands. The callback receives the original input owner,
+ * never the eventual command's later named binding. Catalog construction
+ * itself calls the no-binding positional lane, avoiding recursion. */
+typedef shell_word_scalar_binding_t (*shell_reached_positional_named_lookup_fn)(
+    uint8_t owner, const char *name, size_t width, const char **value,
+    size_t *length, uint32_t *remaining, bool *limited, void *context);
+bool shell_reached_positional_field_with_bindings_limited(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner, unsigned index,
+    char *destination, size_t capacity, size_t *written, bool *known,
+    uint32_t *remaining, shell_reached_positional_named_lookup_fn lookup,
+    void *context) SHELL_NONNULL(1, 2, 3, 7, 9, 10, 11);
 /* Demand all fields only for an actually selected complete vector. The
  * independently certified count bounds the sparse exact-field queries. */
 const shell_dep_word_value_t *shell_reached_selected_vector_materialize(
