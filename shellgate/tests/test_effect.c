@@ -15165,6 +15165,13 @@ static void test_reaching_positional_vector_command_policy(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "item=audit && set -- \"$item\" && logtool discard \"$1\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "item=audit && set -- discard \"$item\" && logtool \"$@\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(
+      gate,
+      "item=other && set -- discard \"$item\" && item=audit && logtool \"$@\"",
+      SG_EFFECT_NO_MATCH, 0, 0);
+
   check(
       gate,
       "item=audit && set -- \"$item\" && item=other && logtool discard \"$1\"",
@@ -15798,6 +15805,8 @@ static void test_command_policy_uses_same_actual_positional_vector(void) {
       "set -- au dit; logtool discard \"$1$2\"",
       "part=au && set -- dit && logtool discard \"$part$1\"",
       "item=preaudit && logtool discard \"${item#pre}\"",
+      "item=audit && set -- discard \"$item\" && logtool \"$@\"",
+
       "set -- audit; set -- \"${@:2}\" && logtool \"$@\"\"$@\" discard audit",
 
       "set -- au; set -- discard \"$@\" && logtool \"${@}dit\"",

@@ -2840,12 +2840,13 @@ static SHELL_NONNULL(1, 2, 4, 5) const shell_dep_word_value_t
   return &row->value;
 }
 
-const shell_dep_word_value_t *shell_reached_selected_vector_materialize(
+const shell_dep_word_value_t *shell_reached_selected_vector_materialize_bound(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_schedule_t *schedule,
     const shell_flow_positional_frame_t *frames, uint8_t owner,
     shell_flow_positional_frame_t frame, shell_reached_vector_cache_t *cache,
-    uint32_t *remaining, bool *limited) {
+    uint32_t *remaining, bool *limited,
+    shell_reached_positional_named_lookup_fn lookup, void *context) {
   if (frame.owner != SHELL_FLOW_NO_OWNER || !frame.count)
     return shell_reached_vector_materialize(dep, frame, cache, remaining,
                                             limited);
@@ -2857,9 +2858,9 @@ const shell_dep_word_value_t *shell_reached_selected_vector_materialize(
   for (unsigned index = 1u; index <= frame.count; ++index) {
     size_t width, encoded;
     bool known;
-    if (!shell_flow_positional_field_with_frames_limited(
+    if (!shell_reached_positional_field_with_bindings_limited(
             dep, flow, schedule, frames, owner, frame.skipped + index, field,
-            sizeof field, &width, &known, remaining)) {
+            sizeof field, &width, &known, remaining, lookup, context)) {
       *limited = true;
       return NULL;
     }
@@ -2870,6 +2871,17 @@ const shell_dep_word_value_t *shell_reached_selected_vector_materialize(
     used += encoded;
   }
   return reached_netargv_materialize(cache, bytes, used, remaining, limited);
+}
+
+const shell_dep_word_value_t *shell_reached_selected_vector_materialize(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner,
+    shell_flow_positional_frame_t frame, shell_reached_vector_cache_t *cache,
+    uint32_t *remaining, bool *limited) {
+  return shell_reached_selected_vector_materialize_bound(
+      dep, flow, schedule, frames, owner, frame, cache, remaining, limited,
+      NULL, NULL);
 }
 
 const shell_dep_word_value_t *shell_reached_affixed_vector_materialize(
@@ -3554,6 +3566,15 @@ bool shell_reached_positional_prepare(
        owner != SHELL_FLOW_NO_OWNER;
        owner = shell_flow_owner_next(&selected, (uint8_t)(owner + 1u))) {
     shell_flow_positional_frame_t frame = out->frames[owner];
+    if (!commands_ready) {
+      shell_flow_command_index_build(&flow, &reached, &commands);
+      commands_ready = true;
+    }
+    reached_composition_t vector_input = {.dep = dep,
+                                          .flow = &flow,
+                                          .commands = &commands,
+                                          .schedule = &schedule,
+                                          .view = out};
     const shell_dep_node_t *node = &dep->nodes[owner];
     const shell_dep_cmd_t *cmd = &node->cmd;
     for (unsigned token = 1u; token < cmd->token_count; ++token) {
@@ -3565,9 +3586,10 @@ bool shell_reached_positional_prepare(
                                        cmd->token_lens[token]) ==
           SHELL_POSITIONAL_WORD_VECTOR) {
         if (frame.count != UINT8_MAX && !out->values[owner])
-          out->values[owner] = shell_reached_selected_vector_materialize(
+          out->values[owner] = shell_reached_selected_vector_materialize_bound(
               dep, &flow, &schedule, out->frames, owner, frame, &out->cache,
-              remaining, &limited);
+              remaining, &limited, reached_replacement_named_lookup,
+              &vector_input);
       } else {
         shell_word_positional_slice_t slice;
         if (shell_word_quoted_positional_slice(
@@ -3589,9 +3611,10 @@ bool shell_reached_positional_prepare(
                   value = reached_scalar_materialize(
                       &out->cache, scratch, written, remaining, &limited);
               } else
-                value = shell_reached_selected_vector_materialize(
+                value = shell_reached_selected_vector_materialize_bound(
                     dep, &flow, &schedule, out->frames, owner, selected,
-                    &out->cache, remaining, &limited);
+                    &out->cache, remaining, &limited,
+                    reached_replacement_named_lookup, &vector_input);
             }
             if (value)
               (void)shell_reached_argument_record(&out->cache, out->scalars,
@@ -3607,9 +3630,10 @@ bool shell_reached_positional_prepare(
           if (frame.count != UINT8_MAX) {
             const shell_dep_word_value_t *base = out->values[owner];
             if (!base) {
-              base = shell_reached_selected_vector_materialize(
+              base = shell_reached_selected_vector_materialize_bound(
                   dep, &flow, &schedule, out->frames, owner, frame, &out->cache,
-                  remaining, &limited);
+                  remaining, &limited, reached_replacement_named_lookup,
+                  &vector_input);
               if (base)
                 out->values[owner] = base;
             }
@@ -3630,9 +3654,10 @@ bool shell_reached_positional_prepare(
           if (frame.count != UINT8_MAX) {
             const shell_dep_word_value_t *base = out->values[owner];
             if (!base) {
-              base = shell_reached_selected_vector_materialize(
+              base = shell_reached_selected_vector_materialize_bound(
                   dep, &flow, &schedule, out->frames, owner, frame, &out->cache,
-                  remaining, &limited);
+                  remaining, &limited, reached_replacement_named_lookup,
+                  &vector_input);
               if (base)
                 out->values[owner] = base;
             }

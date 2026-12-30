@@ -12846,10 +12846,10 @@ static SHELL_NONNULL(1, 2) const shell_dep_word_value_t
   if (affixed || repeated) {
     base = memo->positional_value[query->owner];
     if (!base) {
-      base = shell_reached_selected_vector_materialize(
+      base = shell_reached_selected_vector_materialize_bound(
           query->subjects->graph, memo->flow, memo->schedule, memo->positional,
           query->owner, frame, &query->subjects->argv_cache->positional_rows,
-          &remaining, &limited);
+          &remaining, &limited, effect_replacement_named_lookup, query);
       if (base)
         memo->positional_value[query->owner] = base;
     }
@@ -12864,11 +12864,11 @@ static SHELL_NONNULL(1, 2) const shell_dep_word_value_t
                 base, &affix, &query->subjects->argv_cache->positional_rows,
                 &remaining, &limited)
       : (whole || sliced)
-          ? shell_reached_selected_vector_materialize(
+          ? shell_reached_selected_vector_materialize_bound(
                 query->subjects->graph, memo->flow, memo->schedule,
                 memo->positional, query->owner, frame,
                 &query->subjects->argv_cache->positional_rows, &remaining,
-                &limited)
+                &limited, effect_replacement_named_lookup, query)
           : shell_reached_vector_materialize(
                 query->subjects->graph, frame,
                 &query->subjects->argv_cache->positional_rows, &remaining,
