@@ -5587,7 +5587,7 @@ static void immediate_scalar_guard_keeps_exact_bytes_and_agreeing_counts(void) {
       {"label=normal; : \"$other\"; [[ $label == urgent ]] && show",
        SHELL_STATUS_EITHER},
       {"label=normal; : >out; [[ $label == urgent ]] && show",
-       SHELL_STATUS_EITHER},
+       SHELL_STATUS_FAILURE},
       {"label=abc; [[ ${#label} -le 3 ]] && show", SHELL_STATUS_SUCCESS},
       {"label=abcd; [[ ${#label} -le 3 ]] && show", SHELL_STATUS_FAILURE},
       {"label='éé'; [[ ${#label} -le 3 ]] && show", SHELL_STATUS_EITHER},
@@ -5629,6 +5629,9 @@ static void immediate_scalar_guard_keeps_exact_bytes_and_agreeing_counts(void) {
       }
       if (point->kind == SHELL_FLOW_PREDICATE) {
         ++found;
+        if (point->returning_status != cases[j].status)
+          fprintf(stderr, "scalar status: %s: got %u expected %u\n",
+                  cases[j].source, point->returning_status, cases[j].status);
         CHECK(point->returning_status == cases[j].status);
       }
     }

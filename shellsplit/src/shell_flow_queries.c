@@ -4962,8 +4962,16 @@ void shell_flow_literal_scalar_origin_with_catalog(
   free(histories);
   memset(documents, SHELL_FLOW_NO_OWNER, SHELL_DEP_MAX_NODES);
   shell_flow_owner_set_t mixed = {0}, seen = {0};
-  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
-    uint16_t at = commands->invocation[j];
+  for (uint16_t j = 0; j < commands->invocation_count + flow->point_count;
+       ++j) {
+    uint16_t at;
+    if (j < commands->invocation_count) {
+      at = commands->invocation[j];
+    } else {
+      at = j - commands->invocation_count;
+      if (flow->points[at].kind != SHELL_FLOW_PREDICATE || !state.last[at])
+        continue;
+    }
     uint8_t owner = flow->points[at].owner;
     const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
     uint8_t doc = saved[at] && saved[at] <= dep->node_count &&

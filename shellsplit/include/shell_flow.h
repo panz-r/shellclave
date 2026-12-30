@@ -1574,7 +1574,8 @@ void shell_flow_literal_scalar_origin_with_catalog(
     SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8);
 
 /* Exact literal value source for a selected ordinary scalar at each
- * reached parent invocation. Source is a retained literal ENVVAR document
+ * reached parent invocation or passive local predicate. Source is a
+ * retained literal ENVVAR document
  * or an independently certified literal Bash printf -v command. Equal
  * decoded values share one representative, not a store identity. */
 void shell_flow_literal_scalar_origin_index(

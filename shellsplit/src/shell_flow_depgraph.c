@@ -1676,7 +1676,7 @@ static SHELL_NONNULL(1, 2, 3) void control_refine_scalar_returns(
     if (stage->kind == CONTROL_ENTRY_SCALAR_STORE ||
         stage->kind == CONTROL_JOB_CAPTURE)
       stores = true;
-    if (stage->kind != CONTROL_RETURN ||
+    if ((stage->kind != CONTROL_RETURN && stage->kind != CONTROL_PREDICATE) ||
         shell_flow_returning_mask(stage->flags) != SHELL_STATUS_EITHER ||
         !control_scalar_guard_stage(dep, shape, owner + 1u))
       continue;
@@ -1720,10 +1720,24 @@ static SHELL_NONNULL(1, 2, 3) void control_refine_scalar_returns(
   }
   for (uint16_t at = 0; at < out->point_count; ++at) {
     shell_flow_point_t *point = &out->points[at];
-    if (point->kind != SHELL_FLOW_INVOKE || point->successor_count != 2u)
+    if (point->kind != SHELL_FLOW_INVOKE && point->kind != SHELL_FLOW_PREDICATE)
       continue;
     uint8_t selected = masks[point->owner];
     if (selected != SHELL_STATUS_SUCCESS && selected != SHELL_STATUS_FAILURE)
+      continue;
+    if (point->kind == SHELL_FLOW_PREDICATE) {
+      /* The local comparison has already incorporated the internal !
+       * syntax. The emitter's list/pipeline negation is a separate step. */
+      if (shape->stages[point->owner].flags & CONTROL_NEGATED)
+        selected = shell_status_invert(selected);
+      if (point->successor_count == 2u)
+        point->successor[0] =
+            point->successor[selected == SHELL_STATUS_FAILURE];
+      point->successor_count = 1u;
+      point->returning_status = selected;
+      continue;
+    }
+    if (point->successor_count != 2u)
       continue;
     for (uint8_t e = 0; e < 2u; ++e) {
       const shell_flow_point_t *target = &out->points[point->successor[e]];
