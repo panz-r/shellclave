@@ -33795,6 +33795,22 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
         events[at].kind =
             exact_last ? SHELL_FLOW_TIME_JOIN_LATEST : SHELL_FLOW_TIME_JOIN_ALL;
         if (!exact_last && schedule->acyclic && parent->complete_launch_index) {
+          uint8_t a = waits->pair_launch[0][point->owner];
+          uint8_t b = waits->pair_launch[1][point->owner];
+          /* This table is indexed by the exact invocation. A nonzero
+           * raw result need not identify a winner, but does not permit
+           * waiting for a worker outside the certified pair. */
+          if (a && b &&
+              (point->kind == SHELL_FLOW_RETURN_SUCCESS ||
+               point->kind == SHELL_FLOW_RETURN_FAILURE)) {
+            uint16_t first = parent->launch_point[a - 1u];
+            uint16_t second = parent->launch_point[b - 1u];
+            if (first != SHELL_FLOW_NO_POINT && second != SHELL_FLOW_NO_POINT) {
+              events[at] = (shell_flow_time_event_t){
+                  ((uint32_t)second << 16u) | first, SHELL_FLOW_TIME_JOIN_PAIR};
+              continue;
+            }
+          }
           uint8_t launch = 0u;
           if (shell_flow_point_contains(&waits->saved_success, at))
             launch = waits->named_launch[point->owner];
@@ -34382,10 +34398,15 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
         shell_flow_wait_result_candidate_owners(
             graph, &parent->graph, &parent->commands, &parent->schedule.value,
             invocation[owner], &relation) &&
-        relation.latest_mask == 3u &&
-        relation.owners[0] == relation.owners[1]) {
-      shell_flow_point_insert(&waits->last_success, at);
-      shell_flow_point_insert(&waits->saved_success, at);
+        relation.owners[0] != SHELL_FLOW_NO_OWNER &&
+        relation.owners[1] != SHELL_FLOW_NO_OWNER) {
+      waits->pair_launch[0][owner] = (uint8_t)(relation.owners[0] + 1u);
+      waits->pair_launch[1][owner] = (uint8_t)(relation.owners[1] + 1u);
+      if (relation.latest_mask == 3u &&
+          relation.owners[0] == relation.owners[1]) {
+        shell_flow_point_insert(&waits->last_success, at);
+        shell_flow_point_insert(&waits->saved_success, at);
+      }
     }
   }
   /* Reuse the same direct-last provenance only when an older saved

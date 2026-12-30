@@ -1353,6 +1353,9 @@ typedef enum {
    * prove that instance on every route to the join. Cyclic/invalid
    * requests conservatively charge an all-join. */
   SHELL_FLOW_TIME_JOIN_NAMED,
+  /* Select one of two proved launches; units packs their 16-bit point
+   * IDs. Their maximum bounds the wait, not proof both terminated. */
+  SHELL_FLOW_TIME_JOIN_PAIR,
 
 } shell_flow_time_kind_t;
 
@@ -1503,6 +1506,10 @@ typedef struct {
    * Saved and direct last-child requests may share this provenance.
    * Nonzero is the exact launch owner plus one, never a PID value. */
   uint8_t named_launch[SHELL_DEP_MAX_NODES];
+  /* Complete authored two-candidate force-wait source cover; this is
+   * not a retirement credit or a claim that both candidates remain live. */
+  uint8_t pair_launch[2][SHELL_DEP_MAX_NODES];
+
 } shell_flow_wait_termination_index_t;
 
 /* Project the reached parent raw-success ports of certified whole-set or

@@ -13724,6 +13724,60 @@ test_declared_maintenance_time_composes_parent_forks_and_waits(void) {
   st_policy_free(scope);
 }
 
+static void test_declared_maintenance_waits_for_selected_worker_pair(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_BACKGROUND) == SG_OK);
+  st_policy_t *scope = command_policy("alpha");
+  add_command_pattern(scope, "beta");
+  add_command_pattern(scope, "heavy");
+  add_command_pattern(scope, "publish");
+  st_policy_t *alpha = command_policy("alpha"), *beta = command_policy("beta");
+  st_policy_t *heavy = command_policy("heavy"),
+              *publish = command_policy("publish");
+  const sg_effect_timed_task_t tasks[] = {
+      {alpha, 1u}, {beta, 2u}, {heavy, 10u}, {publish, 6u}};
+  const sg_effect_rule_t rule = {
+      .id = 606791,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = scope},
+      .action = SG_EFFECT_REQUIRE_MODELED_TIME_BOUND,
+      .outcome = SG_VERDICT_DENY,
+      .timing = {.tasks = tasks,
+                 .maximum = 10u,
+                 .task_count = 4u,
+                 .scope_head_only = true},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "alpha & if a=$!; then beta & if b=$!; then heavy & "
+        "if wait -fn -p id -- \"$a\" \"$b\"; then publish; fi; fi; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "alpha & if a=$!; then beta & if b=$!; then heavy & "
+        "if wait -f; then publish; fi; fi; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "alpha & if a=$!; then beta & if b=$!; then heavy & "
+        "if wait -fn -p id -- \"$a\" \"$other\"; then publish; fi; fi; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "alpha & if a=$!; then beta & if b=$!; then heavy & "
+        "wait -fn -p id -- \"$a\" \"$b\"; publish; fi; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "alpha & if a=$!; then beta & if b=$!; then heavy & "
+        "wait -fn -p id -- \"$a\" \"$other\"; publish; fi; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(alpha);
+  st_policy_free(beta);
+  st_policy_free(heavy);
+  st_policy_free(publish);
+  st_policy_free(scope);
+}
+
 static void
 test_upgrade_protocol_checks_live_clients_and_independent_phases(void) {
   sg_gate_t *gate = sg_gate_new();
@@ -74139,6 +74193,7 @@ int main(void) {
   test_declared_rehearsal_protocol_restores_correlated_entry_state();
   test_upgrade_protocol_checks_live_clients_and_independent_phases();
   test_declared_maintenance_time_composes_parent_forks_and_waits();
+  test_declared_maintenance_waits_for_selected_worker_pair();
   test_declared_worker_lock_order_detects_transitive_cycles();
   test_declared_pipe_records_require_single_atomic_write_for_overlap();
   test_catalogue_protects_only_reached_prior_retention_dependencies();

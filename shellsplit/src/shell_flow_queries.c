@@ -3439,6 +3439,7 @@ static flow_time_prefix_t flow_time_step(flow_time_prefix_t now,
       now.worker = now.latest;
     break;
   }
+  case SHELL_FLOW_TIME_JOIN_PAIR:
   case SHELL_FLOW_TIME_JOIN_NAMED: /* Fallback without a proved earlier point.
                                     */
   case SHELL_FLOW_TIME_JOIN_ALL:
@@ -3490,14 +3491,21 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_flow_time_bound_t
     uint16_t at = order->points[i];
     shell_flow_time_event_t event = events[at];
     flow_time_prefix_t now = incoming[at];
-    if (event.kind == SHELL_FLOW_TIME_JOIN_NAMED &&
-        event.units < graph->point_count &&
-        shell_flow_point_contains(&projected_launches, (uint16_t)event.units)) {
-      /* The retained parent upper bound at this exact source yields its
-       * completion bound. Reuse the already retained incoming row; no per-owner
-       * clocks or copies of the schedule are required. */
-      uint64_t completion = flow_time_add(incoming[event.units].parent,
-                                          events[event.units].units);
+    uint16_t a = (uint16_t)event.units;
+    uint16_t b = event.kind == SHELL_FLOW_TIME_JOIN_PAIR
+                     ? (uint16_t)(event.units >> 16u)
+                     : a;
+    if (((event.kind == SHELL_FLOW_TIME_JOIN_NAMED &&
+          event.units <= UINT16_MAX) ||
+         event.kind == SHELL_FLOW_TIME_JOIN_PAIR) &&
+        a < graph->point_count && b < graph->point_count &&
+        shell_flow_point_contains(&projected_launches, a) &&
+        shell_flow_point_contains(&projected_launches, b)) {
+      /* Reuse the already retained incoming row for each exact candidate.
+       * The later completion bounds the wait without asserting which won. */
+      uint64_t first = flow_time_add(incoming[a].parent, events[a].units);
+      uint64_t second = flow_time_add(incoming[b].parent, events[b].units);
+      uint64_t completion = first > second ? first : second;
       if (completion > now.parent)
         now.parent = completion;
     } else {
@@ -3546,7 +3554,8 @@ static SHELL_NONNULL(1, 4) flow_time_prefix_t
     }
     join |= event.kind == SHELL_FLOW_TIME_JOIN_ALL ||
             event.kind == SHELL_FLOW_TIME_JOIN_LATEST ||
-            event.kind == SHELL_FLOW_TIME_JOIN_NAMED;
+            event.kind == SHELL_FLOW_TIME_JOIN_NAMED ||
+            event.kind == SHELL_FLOW_TIME_JOIN_PAIR;
   }
   if (join && longest)
     prefix.parent = UINT64_MAX;
