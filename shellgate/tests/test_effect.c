@@ -12506,6 +12506,29 @@ test_read_inline_delivery_waives_only_empty_or_complete_records(void) {
   rule.read_recovery_preserve_scalar = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.read_recovery_preserve_scalar = true;
+  shell_dep_limits_t c = SHELL_DEP_LIMITS_DEFAULT;
+  c.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  CHECK(sg_gate_set_entry_character_mode(
+            gate, SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) == SG_OK);
+  check_with_limits(gate, "IFS= read -rn2 -d : item <<<'é'", &c,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "IFS= read -rN2 item < <(printf 'é')", &c,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "IFS= read -rN3 item < <(printf 'é')", &c,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  c.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+  CHECK(sg_gate_set_entry_character_mode(
+            gate, SHELL_DEP_ENTRY_CHARACTERS_UTF8) == SG_OK);
+  check_with_limits(gate, "IFS= read -rn2 -d : item <<<'é'", &c,
+                    SG_EFFECT_NO_MATCH, 0, 0); /* LF is the second character. */
+  check_with_limits(gate, "IFS= read -rn3 -d : item <<<'é'", &c,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "IFS= read -rN3 item <<<'é🦊'", &c,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "IFS= read -rN3 item <<<$'\\303\\377'", &c,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  CHECK(sg_gate_set_entry_character_mode(
+            gate, SHELL_DEP_ENTRY_CHARACTERS_EITHER) == SG_OK);
   enum { read_delivery_rule_count = 512 };
   sg_effect_rule_t *many = malloc(sizeof(rule) * read_delivery_rule_count);
   CHECK(many);

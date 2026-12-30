@@ -15015,8 +15015,10 @@ bool shell_dep_read_plain_target(const shell_dep_cmd_t *cmd, const char **name,
 
 typedef struct {
   shell_dep_text_first_record_t first;
-  uint8_t delimiter;
-  uint32_t count;
+  uint8_t delimiter, character_mode;
+  uint32_t count, characters;
+  char utf8[4];
+  uint8_t utf8_bytes;
   bool ignore_delimiter, ignore_nul_in_text;
 } dep_read_record_t;
 
@@ -15027,12 +15029,32 @@ static SHELL_NONNULL(1, 3) bool dep_read_record_prefix(const char *data,
   if (record->count) {
     for (size_t j = 0; j < length && !record->first.terminated; ++j) {
       unsigned char byte = (unsigned char)data[j];
-      if (byte > 127u)
-        return false; /* Do not mistake byte length for character length. */
-      if (!record->ignore_delimiter && byte == record->delimiter)
-        record->first.terminated = true;
-      else if (byte && ++record->first.bytes == record->count)
-        record->first.terminated = true;
+      if (record->utf8_bytes ||
+          (byte > 127u &&
+           record->character_mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8)) {
+        record->utf8[record->utf8_bytes++] = (char)byte;
+        const size_t width =
+            shell_scalar_utf8_width(record->utf8, record->utf8_bytes);
+        if (!width) {
+          if (record->utf8_bytes == sizeof(record->utf8) || byte < 128u)
+            return false;
+          continue;
+        }
+        record->first.bytes += width;
+        record->utf8_bytes = 0u;
+      } else {
+        if (byte > 127u &&
+            record->character_mode != SHELL_DEP_ENTRY_CHARACTERS_C_POSIX)
+          return false;
+        if (!record->ignore_delimiter && byte == record->delimiter) {
+          record->first.terminated = true;
+          continue;
+        }
+        if (!byte)
+          continue;
+        ++record->first.bytes;
+      }
+      record->first.terminated = ++record->characters == record->count;
     }
   } else if (!record->first.terminated) {
     const char *end = memchr(data, record->delimiter, length);
@@ -15066,6 +15088,7 @@ static SHELL_NONNULL(1, 3) const shell_dep_cmd_t *dep_read_plain_raw_command(
     return NULL;
   uint8_t *delimiter = &record->delimiter;
   *delimiter = '\n';
+  record->character_mode = graph->entry_character_mode;
   bool raw = false, fd_operand = false, delimiter_operand = false;
   bool count_operand = false;
   for (unsigned at = cmd->effective_command_token + 1u; at < target; ++at) {
@@ -15154,7 +15177,9 @@ static SHELL_NONNULL(1, 3) bool dep_read_local_inline_record(
   const shell_dep_doc_t *doc = &graph->nodes[origin].doc;
   if (doc->kind != SHELL_DOC_HEREDOC && doc->kind != SHELL_DOC_HERESTRING)
     return false;
-  return shell_dep_doc_visit_literal_input(doc, dep_read_record_prefix, record);
+  return shell_dep_doc_visit_literal_input(doc, dep_read_record_prefix,
+                                           record) &&
+         !record->utf8_bytes;
 }
 
 bool shell_dep_read_local_inline_record(const shell_dep_graph_t *graph,
@@ -35252,7 +35277,10 @@ static SHELL_NONNULL(1, 3) bool dep_read_local_process_record(
   const uint16_t delimiter =
       (record->ignore_delimiter ? DEP_PRINTF_RECORD_NO_DELIMITER
                                 : record->delimiter) |
-      (record->count ? DEP_PRINTF_RECORD_ASCII : 0u) |
+      (record->count &&
+               record->character_mode != SHELL_DEP_ENTRY_CHARACTERS_C_POSIX
+           ? DEP_PRINTF_RECORD_ASCII
+           : 0u) |
       ((record->count || record->ignore_nul_in_text) &&
                (record->ignore_delimiter || record->delimiter)
            ? DEP_PRINTF_RECORD_SKIP_NUL
