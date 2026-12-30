@@ -5067,14 +5067,28 @@ static void capture_flow_retains_scalar_copy_success_not_its_failure(void) {
     shell_flow_point_insert(&copy_success, at);
   }
   CHECK(stores == 1u);
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build(&flow, &reached, &schedule);
+  uint32_t direct[SHELL_FLOW_MAX_POINTS], with_copy[SHELL_FLOW_MAX_POINTS];
+  shell_flow_saved_capture_cover(&dep, &flow, &schedule, "copy", 4u, direct);
+  shell_flow_saved_scalar_store_cover(&dep, &flow, &schedule, "copy", 4u,
+                                      with_copy, true);
   shell_flow_point_set_t roots = {0}, without_copy;
   shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
   shell_flow_forward_cut_index(&flow, &roots, &copy_success, &without_copy);
   for (uint16_t j = 0; j < commands.invocation_count; ++j) {
     uint16_t at = commands.invocation[j];
     const shell_dep_cmd_t *cmd = &dep.nodes[flow.points[at].owner].cmd;
-    if (cmd->token_lens[0] == 7u && !memcmp(cmd->tokens[0], "restore", 7u))
+    if (cmd->token_lens[0] == 7u && !memcmp(cmd->tokens[0], "restore", 7u)) {
       CHECK(!shell_flow_point_contains(&without_copy, at));
+      CHECK(!direct[at] && with_copy[at] && !(with_copy[at] >> 16u));
+      uint16_t source = (uint16_t)with_copy[at] - 1u;
+      const char *name;
+      size_t length;
+      CHECK(shell_flow_scalar_copy_source(&dep, &flow.points[source], &name,
+                                          &length));
+      CHECK(length == 3u && !memcmp(name, "old", 3u));
+    }
   }
 }
 

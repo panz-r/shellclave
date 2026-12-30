@@ -4276,11 +4276,11 @@ void shell_flow_saved_capture_origins(const shell_dep_graph_t *dep,
       origins[at] = SHELL_FLOW_NO_POINT;
 }
 
-void shell_flow_saved_capture_cover(const shell_dep_graph_t *dep,
-                                    const shell_flow_graph_t *graph,
-                                    const shell_flow_schedule_t *schedule,
-                                    const char *name, size_t length,
-                                    uint32_t *origins) {
+void shell_flow_saved_scalar_store_cover(const shell_dep_graph_t *dep,
+                                         const shell_flow_graph_t *graph,
+                                         const shell_flow_schedule_t *schedule,
+                                         const char *name, size_t length,
+                                         uint32_t *origins, bool include_copy) {
   shell_flow_point_set_t barriers;
   uint16_t pristine[SHELL_FLOW_MAX_POINTS];
   flow_capture_pristine_names(dep, graph, schedule, name, length, pristine);
@@ -4291,13 +4291,38 @@ void shell_flow_saved_capture_cover(const shell_dep_graph_t *dep,
     for (uint32_t pair = origins[at]; pair; pair >>= 16u) {
       unsigned point = (uint16_t)pair;
       if (!point || point > graph->point_count ||
-          graph->points[point - 1u].kind != SHELL_FLOW_CAPTURE_SUCCESS ||
           pristine[point - 1u] != SHELL_FLOW_ENTRY_ID) {
+        origins[at] = 0u;
+        break;
+      }
+      const shell_flow_point_t *store = &graph->points[point - 1u];
+      if (store->kind == SHELL_FLOW_CAPTURE_SUCCESS)
+        continue;
+      if (!(include_copy && store->kind == SHELL_FLOW_JOB_CAPTURE &&
+            dep->nodes[store->owner].cmd.status_job_handle_copy)) {
         origins[at] = 0u; /* An overwrite on any lane defeats the proof. */
         break;
       }
     }
   }
+}
+
+void shell_flow_saved_capture_cover(const shell_dep_graph_t *dep,
+                                    const shell_flow_graph_t *graph,
+                                    const shell_flow_schedule_t *schedule,
+                                    const char *name, size_t length,
+                                    uint32_t *origins) {
+  shell_flow_saved_scalar_store_cover(dep, graph, schedule, name, length,
+                                      origins, false);
+}
+
+bool shell_flow_scalar_copy_source(const shell_dep_graph_t *dep,
+                                   const shell_flow_point_t *point,
+                                   const char **name, size_t *length) {
+  return point->kind == SHELL_FLOW_JOB_CAPTURE &&
+         dep->nodes[point->owner].cmd.status_job_handle_copy &&
+         shell_dep_job_copy_document(
+             &dep->nodes[point->job_capture_document].doc, name, length);
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 6) void flow_project_entry_scalar(

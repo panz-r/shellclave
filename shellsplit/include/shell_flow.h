@@ -1471,6 +1471,20 @@ void shell_flow_saved_capture_cover(const shell_dep_graph_t *dep,
                                     uint32_t *origins)
     SHELL_NONNULL(1, 2, 3, 4, 6);
 
+/* With include_copy, also accept independently admitted whole-scalar
+ * stores. The caller must still check the source at the store point; this
+ * cover certifies identity of the write, not the value it read. */
+void shell_flow_saved_scalar_store_cover(const shell_dep_graph_t *dep,
+                                         const shell_flow_graph_t *graph,
+                                         const shell_flow_schedule_t *schedule,
+                                         const char *name, size_t length,
+                                         uint32_t *origins, bool include_copy)
+    SHELL_NONNULL(1, 2, 3, 4, 6);
+bool shell_flow_scalar_copy_source(const shell_dep_graph_t *dep,
+                                   const shell_flow_point_t *point,
+                                   const char **name, size_t *length)
+    SHELL_NONNULL(1, 2, 3, 4);
+
 /* Most recent reached operation that may define or invalidate the parent
  * match register, before each point. A unique regex-origin point supplies
  * its owner's capture slot observation. Entry, mixed, and opaque
