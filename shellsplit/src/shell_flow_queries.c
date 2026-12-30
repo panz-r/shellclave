@@ -3918,7 +3918,7 @@ typedef struct {
   unsigned depth;
   shell_reached_positional_named_lookup_fn lookup;
   void *lookup_context;
-  bool limited;
+  bool limited, measure;
   char value[SHELL_REACHED_VECTOR_CAPACITY];
 } selected_replacement_composition_t;
 
@@ -3958,6 +3958,18 @@ selected_replacement_position(unsigned index, const char **value,
       c->limited = true;
     else if (known)
       return SHELL_WORD_SCALAR_SET;
+    if (c->measure && !c->limited) {
+      if (!flow_positional_field_impl(
+              c->dep, c->flow, c->schedule, c->frames, c->owner, index,
+              c->value, sizeof c->value, length, &known, c->remaining,
+              c->depth + 1u, true, c->lookup, c->lookup_context))
+        c->limited = true;
+      else if (known) {
+        *value = *length ? NULL : "";
+        return *length ? SHELL_WORD_SCALAR_SET_BYTE_COUNT
+                       : SHELL_WORD_SCALAR_SET;
+      }
+    }
   }
   if (index && index != SHELL_WORD_POSITIONAL_JOINED_REQUEST &&
       c->frame.count != UINT8_MAX)
@@ -10200,6 +10212,18 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
           flow_catalog_intern_composed(catalog, id, bytes, written, &used);
           if (rendered == SHELL_WORD_REFERENCES_COMPLETE)
             flow_catalog_add_contributors(dep, catalog, id, &contributors);
+        } else if (!input.limited) {
+          input.measure = true;
+          if (shell_word_measure_completed_positional_value(
+                  doc->value, doc->value_len, selected_replacement_named,
+                  selected_replacement_position, &input,
+                  dep->entry_character_mode, true, &written)) {
+            if (!written)
+              flow_catalog_intern_composed(catalog, id, "", 0u, &used);
+            else if (written <= FLOW_SCALAR_BYTE_COUNT_MAX)
+              catalog->representatives[id] =
+                  (uint8_t)(FLOW_SCALAR_BYTE_COUNT_BASE + written);
+          }
         }
         if (input.limited)
           return false;
