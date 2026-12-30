@@ -17868,6 +17868,24 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
                   actual, groups, stop,
                   clause->operand_model->window_stop_at_double_dash))
             continue;
+          if (pending_profile && !optional_profile_next &&
+              !installed->profile_count &&
+              (actual->prefix_length || actual->suffix_length ||
+               (actual->length != SIZE_MAX && actual->length))) {
+            /* The authored configuration selector has a complete nonempty
+             * value but no declared named profiles. It supplies opacity,
+             * rather than an invented named row or fallback. */
+            if (!selection.first_configuration || !selection.opaque) {
+              selection.opaque = true;
+              selection.opaque_wins =
+                  !installed->spec.setting_explicit_over_opaque;
+              selection.opaque_value = (sg_effect_operand_bytes_t){0};
+              selection.named_row = 0u;
+            }
+            pending_profile = 0u;
+            optional_profile_next = false;
+            continue;
+          }
           /* An independently known non-option can end an operand-stopped
            * scan, but cannot end a pending value's consumption. */
           opaque_stop = stop_at_operand && !expect_value && !pending_profile &&

@@ -59597,6 +59597,18 @@ static void test_declared_last_setting_set(void) {
   model.setting_opaque_value_options =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("8:--config,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "read -r v && transport_fixture peer --config \"unknown$v\" --strict",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "read -r v && transport_fixture peer --strict --config \"unknown$v\"",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "read -r v && PROFILE=strict transport_fixture peer "
+                    "--config \"unknown$v\"",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate,
                     "PROFILE=modern transport_fixture peer --config "
                     "--strict",
