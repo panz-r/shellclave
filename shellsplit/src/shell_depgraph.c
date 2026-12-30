@@ -15498,11 +15498,14 @@ static SHELL_NONNULL(1, 3, 4, 6, 7) bool dep_read_literal_value(
       empty = true;
     }
   }
-  if (!empty && !implicit)
-    return false; /* Explicit named targets require a proved unsplit frame. */
   char scratch[256];
   dep_read_record_t record = {.output = scratch, .capacity = sizeof scratch};
   if (!frame(graph, owner, &record) || record.first.bytes > capacity)
+    return false;
+  /* Bash -N ignores IFS splitting as well as the delimiter. A certified
+   * exact-count frame (including an incomplete assigned frame) is already
+   * an unsplit value even when the caller supplied no IFS premise. */
+  if (!empty && !implicit && !record.ignore_delimiter)
     return false;
   memcpy(bytes, scratch, record.first.bytes);
   *length = record.first.bytes;
