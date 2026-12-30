@@ -36,6 +36,11 @@ bool shell_dep_read_static_target_index(const shell_dep_cmd_t *cmd,
 bool shell_dep_read_later_target(const shell_dep_cmd_t *cmd, const char *name,
                                  size_t width) SHELL_NONNULL(1, 2);
 
+/* Actual source-certified ordinary getopts destination, not parser
+ * freshness, a successful scan, OPTARG, or the special OPTIND cursor. */
+bool shell_dep_getopts_ordinary_target(const shell_dep_cmd_t *cmd,
+                                       const char **name, size_t *width)
+    SHELL_NONNULL(1, 2, 3);
 bool shell_dep_printf_dynamic_assignment_source(
     const shell_dep_graph_t *graph, uint32_t owner,
     shell_dep_printf_scalar_ref_t *source) SHELL_NONNULL(1, 3);

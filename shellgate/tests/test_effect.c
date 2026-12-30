@@ -4970,6 +4970,20 @@ static void test_effective_launch_environment(void) {
   check_with_limits(gate, "export VERIFY=off && publish_fixture", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 60100);
+  check_with_limits(
+      gate,
+      "OPTIND=1; getopts ab choice -a && VERIFY=${choice:+on} publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "getopts ab choice -a && VERIFY=${choice+on} publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "getopts ab choice -a || VERIFY=${choice+on} publish_fixture",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "OPTARG=on; OPTIND=1; getopts a choice -a && "
+                    "VERIFY=$OPTARG publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
   check_with_limits(gate,
                     "first=; second=; IFS= read -r -N5 first second <<< ab || "
                     "VERIFY=${second-on} publish_fixture",

@@ -16490,6 +16490,19 @@ shell_dep_getopts_form_t shell_dep_getopts_form(const shell_dep_cmd_t *cmd) {
   return dep_getopts_parent_form(cmd, NULL);
 }
 
+bool shell_dep_getopts_ordinary_target(const shell_dep_cmd_t *cmd,
+                                       const char **name, size_t *width) {
+  dep_token_t destination = {0};
+  shell_dep_getopts_form_t form = dep_getopts_parent_form(cmd, &destination);
+  if ((form != SHELL_DEP_GETOPTS_POSITIONAL &&
+       form != SHELL_DEP_GETOPTS_EXPLICIT) ||
+      !destination.start)
+    return false;
+  *name = destination.start;
+  *width = destination.len;
+  return shell_test_static_presence_name(name, width);
+}
+
 shell_dep_getopts_scalar_effect_t
 shell_dep_getopts_scalar_effect(const shell_dep_cmd_t *cmd, const char *name,
                                 size_t length) {

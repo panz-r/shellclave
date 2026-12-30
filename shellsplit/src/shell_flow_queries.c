@@ -5169,6 +5169,11 @@ bool shell_flow_literal_scalar_catalog_build_limited(
               continue;
             }
           }
+          if (shell_dep_getopts_ordinary_target(cmd, &target, &width)) {
+            writes[doc] =
+                (shell_dep_printf_assignment_request_t){target, width};
+            continue;
+          }
           shell_dep_printf_scalar_ref_t dynamic;
           if (!shell_dep_printf_scalar_copy_request(dep, doc, &writes[doc],
                                                     &catalog->copies[doc]) &&
@@ -5780,6 +5785,22 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
   if (exact_writer && copy_writer && !state->protected_name &&
       state->literal_catalog && copied == SHELL_FLOW_NO_OWNER)
     copied = FLOW_SCALAR_SET_OPAQUE_TOKEN;
+  bool getopts_writer =
+      write && write->name && state->literal_catalog &&
+      shell_dep_getopts_scalar_effect(&dep->nodes[point->owner].cmd,
+                                      write->name, write->name_length) ==
+          SHELL_DEP_GETOPTS_SCALAR_REPLACE;
+  if (getopts_writer && exact_writer) {
+    /* The ordinary target and implicit OPTARG are independent writes.
+     * Even a failing parser attempt cannot borrow stale OPTARG bytes. */
+    if (state->saved && state->length == 6u &&
+        !memcmp(state->name, "OPTARG", 6u))
+      saved = SHELL_FLOW_NO_OWNER;
+    for (unsigned j = 0; j < state->copy_count; ++j)
+      if (state->copy[j].length == 6u &&
+          !memcmp(state->copy[j].name, "OPTARG", 6u))
+        copy[j] = SHELL_FLOW_NO_OWNER;
+  }
   bool assigned_read_failure =
       state->literal_catalog &&
       shell_flow_owner_contains(&state->literal_catalog->assigned_read_failures,
@@ -5794,6 +5815,10 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
     uint8_t value = exact_writer || state->protected_name
                         ? SHELL_FLOW_NO_OWNER
                         : state->literal_values[point->owner];
+    if (!exact_writer && getopts_writer && !state->protected_name &&
+        point->kind == SHELL_FLOW_RETURN_SUCCESS &&
+        value == SHELL_FLOW_NO_OWNER)
+      value = FLOW_SCALAR_SET_NONEMPTY_TOKEN;
     if (!exact_writer && state->literal_catalog && !state->protected_name &&
         value == SHELL_FLOW_NO_OWNER &&
         (point->kind == SHELL_FLOW_RETURN_SUCCESS || assigned_read_failure) &&
