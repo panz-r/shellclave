@@ -1827,12 +1827,52 @@ static bool control_positional_numeric_path(const char *bytes, size_t length,
   return true;
 }
 
+typedef struct {
+  const shell_dep_graph_t *dep;
+  const shell_flow_graph_t *flow;
+  const shell_flow_schedule_t *schedule;
+  const shell_flow_command_index_t *commands;
+  shell_flow_literal_scalar_catalog_t *catalog;
+  bool *catalog_ready;
+  bool failed;
+  shell_reached_positional_arguments_t view;
+} control_positional_binding_query_t;
+
+/* Borrow the same canonical named catalogue already used by the guard
+ * refinement round. Only the original reached replacement owner is queried;
+ * ordinary later assignments cannot stand in for its earlier source bytes. */
+static shell_word_scalar_binding_t control_positional_named_lookup(
+    uint8_t owner, const char *name, size_t width, const char **value,
+    size_t *length, uint32_t *remaining, bool *limited, void *context) {
+  control_positional_binding_query_t *query = context;
+  if (query->failed) {
+    *limited = true;
+    return SHELL_WORD_SCALAR_UNKNOWN;
+  }
+  if (!*query->catalog_ready) {
+    *query->catalog_ready = true;
+    if (!shell_flow_literal_scalar_catalog_build_limited(
+            query->dep, query->flow, query->catalog, remaining)) {
+      shell_flow_literal_scalar_catalog_destroy(query->catalog);
+      *query->catalog_ready = false;
+      query->failed = true;
+      *limited = true;
+      return SHELL_WORD_SCALAR_UNKNOWN;
+    }
+  }
+  query->view.literal_catalog = query->catalog;
+  return shell_reached_named_binding(query->dep, query->flow, query->commands,
+                                     query->schedule, &query->view, name, width,
+                                     owner, value, length, remaining, limited);
+}
+
 /* Positional count guards query only the selected reached fields. Byte
  * and character bounds stay distinct; a missing or opaque input cannot
  * remove a possible raw return. The original emitter still owns inversion. */
-static SHELL_NONNULL(1, 2, 3) unsigned control_refine_positional_returns(
+static SHELL_NONNULL(1, 2, 3, 4, 5) unsigned control_refine_positional_returns(
     const shell_dep_graph_t *dep, control_shape_t *shape,
-    const shell_flow_graph_t *flow) {
+    const shell_flow_graph_t *flow,
+    shell_flow_literal_scalar_catalog_t *catalog, bool *catalog_ready) {
   shell_flow_owner_set_t guards = {0};
   for (uint8_t owner = 0; owner < dep->node_count; ++owner) {
     const control_stage_t *stage = &shape->stages[owner];
@@ -1866,6 +1906,15 @@ static SHELL_NONNULL(1, 2, 3) unsigned control_refine_positional_returns(
   if (!shell_flow_positional_frames_limited(dep, flow, &schedule, frames,
                                             &remaining))
     return CONTROL_GUARDS_UNRESOLVED;
+  shell_flow_command_index_t commands;
+  shell_flow_command_index_build(flow, &reached, &commands);
+  control_positional_binding_query_t bindings = {.dep = dep,
+                                                 .flow = flow,
+                                                 .schedule = &schedule,
+                                                 .commands = &commands,
+                                                 .catalog = catalog,
+                                                 .catalog_ready =
+                                                     catalog_ready};
   unsigned result = 0u;
   for (uint8_t owner = shell_flow_owner_next(&guards, 0u);
        owner != SHELL_FLOW_NO_OWNER;
@@ -1899,13 +1948,15 @@ static SHELL_NONNULL(1, 2, 3) unsigned control_refine_positional_returns(
       char left[8192], right[8192];
       size_t ln, rn;
       bool known;
-      if (!shell_flow_positional_field_with_frames_limited(
+      if (!shell_reached_positional_field_with_bindings_limited(
               dep, flow, &schedule, frames, owner, positional_indices[0], left,
-              sizeof left, &ln, &known, &remaining) ||
+              sizeof left, &ln, &known, &remaining,
+              control_positional_named_lookup, &bindings) ||
           !known ||
-          !shell_flow_positional_field_with_frames_limited(
+          !shell_reached_positional_field_with_bindings_limited(
               dep, flow, &schedule, frames, owner, positional_indices[1], right,
-              sizeof right, &rn, &known, &remaining) ||
+              sizeof right, &rn, &known, &remaining,
+              control_positional_named_lookup, &bindings) ||
           !known) {
         result |= CONTROL_GUARDS_UNRESOLVED;
         continue;
@@ -1931,8 +1982,8 @@ static SHELL_NONNULL(1, 2, 3) unsigned control_refine_positional_returns(
       bool known;
       if (!shell_reached_positional_field_project_limited(
               dep, flow, &schedule, frames, owner, index, &verdict, &known,
-              &remaining, control_positional_numeric_path, &numeric, NULL,
-              NULL) ||
+              &remaining, control_positional_numeric_path, &numeric,
+              control_positional_named_lookup, &bindings) ||
           !known) {
         result |= CONTROL_GUARDS_UNRESOLVED;
         continue;
@@ -1959,7 +2010,7 @@ static SHELL_NONNULL(1, 2, 3) unsigned control_refine_positional_returns(
               &known, &remaining, control_positional_string_path,
               &(control_positional_string_projection_t){
                   literal, literal_length, string.equal_on_success},
-              NULL, NULL) ||
+              control_positional_named_lookup, &bindings) ||
           !known) {
         result |= CONTROL_GUARDS_UNRESOLVED;
         continue;
@@ -1996,9 +2047,10 @@ static SHELL_NONNULL(1, 2, 3) unsigned control_refine_positional_returns(
     shell_dep_scalar_length_outcomes_t outcomes;
     if (!shell_dep_positional_length_test(&dep->nodes[owner].cmd, &test,
                                           &index) ||
-        !shell_flow_positional_field_with_frames_limited(
+        !shell_reached_positional_field_with_bindings_limited(
             dep, flow, &schedule, frames, owner, index, bytes, sizeof bytes,
-            &written, &known, &remaining)) {
+            &written, &known, &remaining, control_positional_named_lookup,
+            &bindings)) {
       result |= CONTROL_GUARDS_UNRESOLVED;
       continue;
     }
@@ -2026,7 +2078,8 @@ static SHELL_NONNULL(1, 2, 3) unsigned control_refine_positional_returns(
       size_t verdict;
       if (shell_reached_positional_field_project_limited(
               dep, flow, &schedule, frames, owner, index, &verdict, &known,
-              &remaining, control_positional_length_path, &query, NULL, NULL) &&
+              &remaining, control_positional_length_path, &query,
+              control_positional_named_lookup, &bindings) &&
           known)
         selected = (uint8_t)verdict;
     }
@@ -2040,6 +2093,9 @@ static SHELL_NONNULL(1, 2, 3) unsigned control_refine_positional_returns(
                    shell_flow_returning_flags(selected);
     result |= CONTROL_GUARDS_CHANGED;
   }
+  /* The borrowed catalogue remains owned by the refinement round. */
+  bindings.view.literal_catalog = NULL;
+  shell_reached_positional_destroy(&bindings.view);
   return result;
 }
 
@@ -2069,7 +2125,8 @@ static SHELL_NONNULL(1, 2, 3) bool control_emit_scalar_refined(
     }
     unsigned refined = control_refine_scalar_returns(dep, shape, out, &catalog,
                                                      &catalog_ready);
-    refined |= control_refine_positional_returns(dep, shape, out);
+    refined |= control_refine_positional_returns(dep, shape, out, &catalog,
+                                                 &catalog_ready);
     if (!(refined & CONTROL_GUARDS_CHANGED)) {
       if (catalog_ready)
         shell_flow_literal_scalar_catalog_destroy(&catalog);

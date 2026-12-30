@@ -20279,6 +20279,28 @@ test_byte_policy_respects_attested_character_guard_reachability(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "set -- 'éé'; [[ ${#1} -le 3 ]] && label 'éé'",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "part=éé && set -- \"$part\" && part=abc && "
+                    "[[ ${#1} -le 3 ]] && label 'éé'",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "part=one && set -- \"$part\" && part=four && "
+                    "[[ $1 == four ]] && label 'éé'",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "part=2 && set -- \"$part\" 3 && part=9 && "
+                    "test \"$1\" -gt \"$2\" && label 'éé'",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "part=abc && set -- \"$part\" && part=éé && "
+                    "[[ ${#1} -le 3 ]] && label 'éé'",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "IFS='' && part=é && set -- \"$part\" é && set -- \"$*\" && "
+      "[[ ${#1} -le 3 ]] && label 'éé'",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+
   check_with_limits(gate, "set -- 'éé'; test \"${#1}\" -le 3 && label 'éé'",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "set -- 'éé'; [ ! 3 -lt \"${#1}\" ] && label 'éé'",
