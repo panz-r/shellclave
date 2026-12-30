@@ -14999,6 +14999,18 @@ static void test_absent_status_is_not_generic_failure(void) {
         rule.id);
   check(gate, "lookup key >report || create key", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
+  check(gate, "lookup key; [[ $? -gt 0 ]] || create key", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "lookup key; [[ $? -gt 1 ]] || create key", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  rule.prior_status_byte = 255u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "lookup key; [[ $? -gt 254 ]] && create key", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "lookup key; (( 255 <= $? )) && create key", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "lookup key; [[ $? -ge 254 ]] && create key", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
   st_policy_t *failing = command_policy("false");
   add_command_pattern(failing, "builtin false");
   rule.second.owner_policy = failing;

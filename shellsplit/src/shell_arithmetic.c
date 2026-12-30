@@ -1,6 +1,7 @@
 #include "shell_arithmetic_internal.h"
 #include "shell_bits_internal.h"
 #include "shell_builtin_internal.h"
+#include "shell_conditional_internal.h"
 #include "shell_source_internal.h"
 
 typedef struct {
@@ -2253,13 +2254,12 @@ bool shell_arithmetic_length_comparison(
 bool shell_arithmetic_status_comparison(const char *source, size_t length,
                                         uint8_t *status, bool *unequal) {
   shell_arithmetic_length_comparison_t test;
+  bool equal_on_true;
   if (!arithmetic_bounded_comparison(source, length, true, &test) ||
-      test.limit > UINT8_MAX ||
-      (test.comparison != SHELL_NUMERIC_EQUAL &&
-       test.comparison != SHELL_NUMERIC_NOT_EQUAL))
+      !shell_status_byte_singleton(test.comparison, test.length_on_left,
+                                   test.limit, status, &equal_on_true))
     return false;
-  *status = (uint8_t)test.limit;
-  *unequal = test.comparison == SHELL_NUMERIC_NOT_EQUAL;
+  *unequal = !equal_on_true;
   return true;
 }
 

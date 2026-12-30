@@ -28427,8 +28427,7 @@ bool shell_dep_exact_status_guard(const shell_dep_cmd_t *cmd, uint8_t *value,
       cmd->status_pipeline)
     return false;
   shell_conditional_predicate_t pred = cmd->conditional_predicate;
-  const bool numeric = pred == SHELL_CONDITIONAL_NUMERIC_EQUAL ||
-                       pred == SHELL_CONDITIONAL_NUMERIC_NOT_EQUAL;
+  const bool numeric = shell_conditional_numeric(pred);
   if (!numeric && pred != SHELL_CONDITIONAL_STRING_EQUAL &&
       pred != SHELL_CONDITIONAL_STRING_NOT_EQUAL)
     return false;
@@ -28442,6 +28441,7 @@ bool shell_dep_exact_status_guard(const shell_dep_cmd_t *cmd, uint8_t *value,
   }
   const char *literal = cmd->conditional_operands[literal_side];
   size_t width = cmd->conditional_operand_lengths[literal_side];
+  bool equal;
   if (numeric) {
     /* The incoming byte expands to canonical decimal, never arithmetic
      * source. The other side must already be a pure exact byte constant. */
@@ -28454,7 +28454,11 @@ bool shell_dep_exact_status_guard(const shell_dep_cmd_t *cmd, uint8_t *value,
         constant.unresolved || constant.references || constant.mutation ||
         constant.result.value < 0 || constant.result.value > UINT8_MAX)
       return false;
-    *value = (uint8_t)constant.result.value;
+    if (!shell_status_byte_singleton(
+            (shell_numeric_comparison_t)(SHELL_NUMERIC_EQUAL + pred -
+                                         SHELL_CONDITIONAL_NUMERIC_EQUAL),
+            literal_side == 1u, (uint64_t)constant.result.value, value, &equal))
+      return false;
   } else {
     dep_case_status_decimal_t decimal = {0};
     if (!shell_source_visit_static_argument(literal, width,
@@ -28462,9 +28466,8 @@ bool shell_dep_exact_status_guard(const shell_dep_cmd_t *cmd, uint8_t *value,
         !decimal.digits)
       return false;
     *value = (uint8_t)decimal.value;
+    equal = pred == SHELL_CONDITIONAL_STRING_EQUAL;
   }
-  bool equal = pred == SHELL_CONDITIONAL_STRING_EQUAL ||
-               pred == SHELL_CONDITIONAL_NUMERIC_EQUAL;
   *equal_on_success =
       (equal != cmd->conditional_negated) != cmd->pipeline_negated;
   return true;

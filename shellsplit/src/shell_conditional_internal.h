@@ -629,4 +629,54 @@ bool shell_conditional_evaluate_intrinsic_numeric(
     const char *source, const shell_conditional_primary_t *condition,
     bool *truth) SHELL_NONNULL(1, 2, 3);
 
+/* Domain of the last Bash status is exactly 0..255. Only one of the
+ * Boolean lanes of these comparisons determines a unique byte. */
+static inline SHELL_NONNULL(4, 5) bool shell_status_byte_singleton(
+    shell_numeric_comparison_t comparison, bool status_left, uint64_t bound,
+    uint8_t *byte, bool *equal_on_true) {
+  if (!status_left) {
+    switch (comparison) {
+    case SHELL_NUMERIC_LESS:
+      comparison = SHELL_NUMERIC_GREATER;
+      break;
+    case SHELL_NUMERIC_LESS_EQUAL:
+      comparison = SHELL_NUMERIC_GREATER_EQUAL;
+      break;
+    case SHELL_NUMERIC_GREATER:
+      comparison = SHELL_NUMERIC_LESS;
+      break;
+    case SHELL_NUMERIC_GREATER_EQUAL:
+      comparison = SHELL_NUMERIC_LESS_EQUAL;
+      break;
+    default:
+      break;
+    }
+  }
+  if (bound > UINT8_MAX)
+    return false;
+  switch (comparison) {
+  case SHELL_NUMERIC_EQUAL:
+  case SHELL_NUMERIC_NOT_EQUAL:
+    *byte = (uint8_t)bound;
+    *equal_on_true = comparison == SHELL_NUMERIC_EQUAL;
+    return true;
+  case SHELL_NUMERIC_LESS:
+  case SHELL_NUMERIC_GREATER_EQUAL:
+    if (bound != 1u && bound != UINT8_MAX)
+      return false;
+    *byte = bound == 1u ? 0u : UINT8_MAX;
+    *equal_on_true = (comparison == SHELL_NUMERIC_LESS) == (bound == 1u);
+    return true;
+  case SHELL_NUMERIC_LESS_EQUAL:
+  case SHELL_NUMERIC_GREATER:
+    if (bound != 0u && bound != UINT8_MAX - 1u)
+      return false;
+    *byte = bound == 0u ? 0u : UINT8_MAX;
+    *equal_on_true = (comparison == SHELL_NUMERIC_LESS_EQUAL) == (bound == 0u);
+    return true;
+  default:
+    return false;
+  }
+}
+
 #endif
