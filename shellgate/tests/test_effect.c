@@ -14068,6 +14068,21 @@ static void test_declared_getter_restores_the_original_scalar(void) {
         "old=$(get_mode one) || old=$(get_mode two); "
         "set_mode test; set_mode \"$old\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(
+      gate,
+      "if probe; then old=$(get_mode one) || exit; "
+      "else old=$(get_mode two) || exit; fi; set_mode test; set_mode \"$old\"",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "{ old=$(get_mode one) || exit; }; set_mode test; set_mode \"$old\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "( old=$(get_mode one) || exit ); set_mode test; set_mode \"$old\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "if probe; then old=$(get_mode one); else old=$(get_mode two) || exit; "
+        "fi; set_mode test; set_mode \"$old\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   st_policy_free(alternatives);
   rule.snapshot_getter = NULL;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);

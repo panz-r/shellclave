@@ -744,8 +744,8 @@ bool shell_flow_program_from_depgraph(
     if (shell_flow_owner_contains(&capture_children, (uint8_t)i))
       continue; /* Runs in the substitution, not in this parent region. */
     if (captures && captures->document[i]) {
-      if (node->cmd.group_depth)
-        return false; /* A later scoped proof can admit owned inner stores. */
+      if (node->cmd.group_kinds & SHELL_GROUP_SUBSHELL)
+        return false; /* Its store is not a parent binding. */
       stage[i] = CONTROL_STAGE;
       model->stages[i] = (control_stage_t){
           .kind = CONTROL_CAPTURE_ASSIGNMENT,
