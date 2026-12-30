@@ -10318,9 +10318,11 @@ typedef struct {
   uint8_t replace;
 } command_subject_index_t;
 
-static SHELL_NONNULL(1, 2, 3, 4) bool measured_command_shape(
-    const shell_dep_node_t *node, const st_policy_t *policy,
-    command_subject_index_t *subjects, sg_error_t *error);
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    measured_command_shape(const shell_dep_node_t *node,
+                           const st_policy_t *policy,
+                           command_subject_index_t *subjects,
+                           sg_error_t *error);
 
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7) bool append_bound_effect_argv(
     const shell_dep_node_t *node, command_subject_index_t *subjects,
@@ -10424,8 +10426,8 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
           !st_policy_may_match_argv_prefix_view(
               policy, (st_netargv_view_t){(const char *)argv, cursor.used}))
         return FACT_NO;
-      if (*error == SG_OK && measured_command_shape(node, policy, index, error))
-        return FACT_YES;
+      if (*error == SG_OK)
+        return measured_command_shape(node, policy, index, error);
       return FACT_UNKNOWN;
     }
   }
@@ -12859,13 +12861,18 @@ static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
   return true;
 }
 
-static bool measured_command_shape(const shell_dep_node_t *node,
-                                   const st_policy_t *policy,
-                                   command_subject_index_t *subjects,
-                                   sg_error_t *error) {
+static fact_truth_t measured_command_shape(const shell_dep_node_t *node,
+                                           const st_policy_t *policy,
+                                           command_subject_index_t *subjects,
+                                           sg_error_t *error) {
   effect_measured_shape_t shape;
-  return build_measured_effect_shape(node, subjects, error, &shape) &&
-         st_policy_proves_argv_shape(policy, shape.fields, shape.used);
+  if (!build_measured_effect_shape(node, subjects, error, &shape))
+    return FACT_UNKNOWN;
+  if (st_policy_proves_argv_shape(policy, shape.fields, shape.used))
+    return FACT_YES;
+  return st_policy_may_match_argv_shape(policy, shape.fields, shape.used)
+             ? FACT_UNKNOWN
+             : FACT_NO;
 }
 
 /* A byte-count property retains the same independently certified shape
