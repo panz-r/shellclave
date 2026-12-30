@@ -5913,6 +5913,65 @@ static void literal_value_catalog_is_shared_across_named_queries(void) {
                                                  &right, &right_length));
 }
 
+static void scalar_copy_origin_is_not_byte_equality(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source;
+    bool expected;
+  } cases[] = {
+      {"secret=red; inspect; copy=\"$secret\" && consume", true},
+      {"secret=red; copy=\"$secret\"; consume", true},
+      {"secret=red; inspect; copy=red && consume", false},
+      {"secret=red; inspect; copy=\"$secret\" && copy=red && consume", false},
+      {"secret=red; inspect; seed=\"$secret\" && copy=\"$seed\" && consume",
+       true},
+      {"secret=red; inspect; seed=\"$secret\" && copy=\"$seed\" && seed=red && "
+       "consume",
+       true},
+      {"secret=red; copy=red; if inspect; then copy=\"$secret\"; fi; consume",
+       false},
+      {"secret=red; if inspect; then copy=\"$secret\" || exit; else "
+       "copy=\"$secret\" || exit; fi; consume",
+       true},
+      {"secret=red; inspect; printf -v copy '%s' \"$secret\" && consume", true},
+      {"secret=red; copy=\"$secret\"; inspect; printf -v copy red && consume",
+       false},
+      {"secret=red; inspect; copy=\"$secret\" || consume", false},
+  };
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    CHECK(shellsplit_test_dep_graph_parse(cases[j].source,
+                                          strlen(cases[j].source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    shell_flow_graph_t graph;
+    CHECK(shell_flow_graph_build(&dep, &graph));
+    shell_flow_point_set_t reached;
+    shell_flow_schedule_t schedule;
+    shell_flow_command_index_t commands;
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_schedule_build(&graph, &reached, &schedule);
+    shell_flow_command_index_build(&graph, &reached, &commands);
+    shell_flow_literal_scalar_catalog_t catalog;
+    shell_flow_literal_scalar_catalog_build(&dep, &graph, &catalog);
+    shell_flow_owner_set_t owners;
+    shell_flow_scalar_copy_origin_with_catalog(&dep, &graph, &commands,
+                                               &schedule, &catalog, "copy", 4,
+                                               "secret", 6, &owners);
+    bool found = false;
+    for (uint16_t k = 0; k < commands.invocation_count; ++k) {
+      uint8_t owner = graph.points[commands.invocation[k]].owner;
+      if (dep.nodes[owner].cmd.token_lens[0] == 7u &&
+          !memcmp(dep.nodes[owner].cmd.tokens[0], "consume", 7u)) {
+        found = true;
+        if (shell_flow_owner_contains(&owners, owner) != cases[j].expected)
+          fprintf(stderr, "copy origin case %zu: %s\n", j, cases[j].source);
+        CHECK(shell_flow_owner_contains(&owners, owner) == cases[j].expected);
+      }
+    }
+    CHECK(found);
+    shell_flow_literal_scalar_catalog_destroy(&catalog);
+  }
+}
+
 static void later_scalar_copy_retains_one_fallible_store(void) {
   static shell_dep_graph_t dep;
   const char source[] = "seed=red; inspect; copy=\"$seed\" && consume";
@@ -23058,6 +23117,7 @@ int main(void) {
   entry_literal_scalar_store_is_one_source_owned_step();
   immediate_scalar_guard_keeps_exact_bytes_and_agreeing_counts();
   scalar_length_uses_only_the_attested_exec_locale_lane();
+  scalar_copy_origin_is_not_byte_equality();
   literal_value_catalog_is_shared_across_named_queries();
   later_scalar_copy_retains_one_fallible_store();
   later_plain_literal_store_has_a_separate_failure_path();

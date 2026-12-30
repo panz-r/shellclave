@@ -1598,6 +1598,19 @@ void shell_flow_literal_scalar_origin_with_catalog(
     size_t length, uint8_t sources[SHELL_DEP_MAX_NODES])
     SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8);
 
+/* At each invocation, prove the selected scalar's value was copied from
+ * the supplied ordinary protected name, directly or through a bounded chain
+ * of admitted successful scalar copies on every represented incoming route.
+ * Equality of bytes is not origin. A missing owner means no proof, not
+ * proof of independence. The caller separately admits the argv field. */
+void shell_flow_scalar_copy_origin_with_catalog(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_literal_scalar_catalog_t *catalog, const char *name,
+    size_t length, const char *protected_name, size_t protected_length,
+    shell_flow_owner_set_t *out) SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 10);
+
 /* Exact literal value source for a selected ordinary scalar at each
  * reached parent invocation or passive local predicate. Source is a
  * retained literal ENVVAR document

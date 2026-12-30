@@ -4200,8 +4200,11 @@ static uint8_t flow_job_join(uint8_t old, uint8_t after) {
 /* A selected scalar can demand a transitive set of saved-child copies.
  * Track no more than logarithmically many additional names and allocate
  * their histories only when this query actually discovers them. */
-enum { FLOW_JOB_WAIT_RESULT_TOKEN = SHELL_FLOW_NO_OWNER - 1u };
-_Static_assert(SHELL_DEP_MAX_NODES < FLOW_JOB_WAIT_RESULT_TOKEN,
+enum {
+  FLOW_JOB_WAIT_RESULT_TOKEN = SHELL_FLOW_NO_OWNER - 1u,
+  FLOW_JOB_PROTECTED_ORIGIN_TOKEN = SHELL_FLOW_NO_OWNER - 2u,
+};
+_Static_assert(SHELL_DEP_MAX_NODES < FLOW_JOB_PROTECTED_ORIGIN_TOKEN,
                "symbolic result token is distinct from biased launch IDs");
 enum { FLOW_JOB_COPY_LANES = 10 };
 _Static_assert(SHELL_FLOW_MAX_POINTS < (1u << FLOW_JOB_COPY_LANES),
@@ -4226,6 +4229,10 @@ typedef struct {
   const uint8_t *literal_values;
   const shell_dep_printf_assignment_request_t *literal_writes;
   const shell_dep_printf_scalar_ref_t *literal_copies;
+  /* A separate symbolic fact over the same transfer: a selected value
+   * was obtained by reading this protected name, not merely equal to it. */
+  const char *protected_name;
+  size_t protected_length;
   shell_dep_wait_scalar_t result_seed;
   uint16_t result_point;
   unsigned copy_count;
@@ -4804,6 +4811,9 @@ static SHELL_NONNULL(1, 2, 6) uint8_t
     flow_named_scalar_transfer(const flow_job_state_t *state, const char *name,
                                size_t length, uint16_t attributes,
                                uint8_t saved, const uint8_t *copy) {
+  if (state->protected_name && length == state->protected_length &&
+      !memcmp(name, state->protected_name, length))
+    return FLOW_JOB_PROTECTED_ORIGIN_TOKEN;
   if (length == state->length && !memcmp(name, state->name, length))
     return attributes & 1u ? SHELL_FLOW_NO_OWNER : saved;
   for (unsigned j = 0; j < state->copy_count; ++j)
@@ -4858,8 +4868,9 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
     /* The invocation may replace the value even on failure. Only its
      * independent successful return establishes the exact rendered bytes.
      * Neither phase installs scalar attributes. */
-    uint8_t value = exact_writer ? SHELL_FLOW_NO_OWNER
-                                 : state->literal_values[point->owner];
+    uint8_t value = exact_writer || state->protected_name
+                        ? SHELL_FLOW_NO_OWNER
+                        : state->literal_values[point->owner];
     if (state->saved && state->length == write->name_length &&
         !memcmp(state->name, write->name, state->length))
       saved = attributes & 1u ? SHELL_FLOW_NO_OWNER : value;
@@ -4882,7 +4893,11 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
     uint8_t transferred = SHELL_FLOW_NO_OWNER;
     const char *source;
     size_t length;
-    if (captured_store) {
+    if (state->protected_name) {
+      if (!captured_store && shell_dep_job_copy_document(doc, &source, &length))
+        transferred = flow_named_scalar_transfer(state, source, length,
+                                                 attributes, saved, copy);
+    } else if (captured_store) {
       transferred =
           state->literal_values[graph->capture_producer[point->owner] - 1u];
     } else if (literal_store) {
@@ -5092,7 +5107,9 @@ static SHELL_NONNULL(1, 2, 3) uint8_t *flow_prepare_job_copies(
       const shell_flow_point_t *point = &graph->points[at];
       const char *source;
       size_t width;
-      if (point->kind == SHELL_FLOW_JOB_CAPTURE &&
+      if ((point->kind == SHELL_FLOW_JOB_CAPTURE ||
+           (state->protected_name &&
+            point->kind == SHELL_FLOW_ENTRY_SCALAR_STORE)) &&
           flow_job_capture_matches(dep, point, name, length)) {
         if (!shell_dep_job_copy_document(
                 &dep->nodes[point->job_capture_document].doc, &source, &width))
@@ -5186,6 +5203,49 @@ void shell_flow_literal_scalar_origin_with_catalog(
        owner != SHELL_FLOW_NO_OWNER;
        owner = shell_flow_owner_next(&mixed, (uint8_t)(owner + 1u)))
     documents[owner] = SHELL_FLOW_NO_OWNER;
+}
+
+/* A protected source read is a symbolic origin, not a byte-class token.
+ * Equal literal assignments and opaque writes cannot establish it. Use the
+ * same bounded name closure and raw-success transfers as reaching values. */
+void shell_flow_scalar_copy_origin_with_catalog(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_literal_scalar_catalog_t *catalog, const char *name,
+    size_t length, const char *protected_name, size_t protected_length,
+    shell_flow_owner_set_t *out) {
+  *out = (shell_flow_owner_set_t){0};
+  if (!shell_flow_literal_scalar_catalog_has_target(catalog, name, length))
+    return;
+  uint8_t saved[SHELL_FLOW_MAX_POINTS] = {0};
+  uint16_t attributes[SHELL_FLOW_MAX_POINTS] = {0};
+  flow_job_state_t state = {.saved = saved,
+                            .attributes = attributes,
+                            .name = name,
+                            .length = length,
+                            .literal_values = catalog->representatives,
+                            .literal_writes = catalog->writes,
+                            .literal_copies = catalog->copies,
+                            .protected_name = protected_name,
+                            .protected_length = protected_length};
+  uint8_t *histories = flow_prepare_job_copies(dep, flow, &state);
+  flow_job_propagate(dep, flow, schedule, &state);
+  free(histories);
+  shell_flow_owner_set_t unproved = {0};
+  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+    uint16_t at = commands->invocation[j];
+    uint8_t owner = flow->points[at].owner;
+    const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+    if (saved[at] == FLOW_JOB_PROTECTED_ORIGIN_TOKEN &&
+        !(attributes[at] & 1u) && !cmd->status_pipeline &&
+        !(cmd->group_kinds & SHELL_GROUP_SUBSHELL))
+      shell_flow_owner_insert(out, owner);
+    else
+      shell_flow_owner_insert(&unproved, owner);
+  }
+  for (size_t byte = 0; byte < sizeof out->bits; ++byte)
+    out->bits[byte] &= (uint8_t)~unproved.bits[byte];
 }
 
 void shell_flow_literal_scalar_origin_index(
