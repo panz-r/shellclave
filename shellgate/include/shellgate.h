@@ -4772,6 +4772,9 @@ typedef struct {
     uint8_t key_route_exits; /* Alias for byte-key callers. */
     /* Same completion scope for distinct-target caps. Different branches
      * only spend the same budget when one modeled route contains both. */
+    /* LIFO restore: restrict only the exit balance check to these
+     * classes. Wrong pops remain forbidden on every modeled prefix and
+     * explicit checkpoint balance applies in all exit classes. */
     uint8_t budget_exits;
   };
   /* Either total pathname budget with a declared COMMAND_FILE_TAIL, alone

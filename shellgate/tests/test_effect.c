@@ -11890,6 +11890,19 @@ static void test_declared_restore_pops_the_latest_save_key(void) {
         SG_VERDICT_DENY, rule.id);
   rule.restore_checkpoint = NULL;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.restore_checkpoint_phase = SG_EFFECT_PROTOCOL_DEFAULT_PHASE;
+  rule.cleanup_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "push_env A; if probe; then pop_env A; true; else false; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "push_env A; if probe; then pop_env A; else true; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "push_env A; pop_env B; false", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  rule.restore_checkpoint = publish;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "push_env A; publish; false", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
   sg_gate_free(gate);
   st_policy_free(publish);
   st_policy_free(save);

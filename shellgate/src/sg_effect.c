@@ -6546,6 +6546,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       ((!observation && !creator_cleanup_action(r->action) &&
         !open_budget_action(r->action) && !route_exclusion_action(r->action) &&
         r->action != SG_EFFECT_REQUIRE_BACKGROUND_JOIN_AT_COMPLETION &&
+        r->action != SG_EFFECT_REQUIRE_LIFO_RESTORE &&
         r->action != SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT &&
         !(background_output_action(r->action) &&
           r->background_use_parent_routes)) ||
@@ -41350,7 +41351,12 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_lifo_restore(
   const uint64_t *transitions[SHELL_FLOW_MAX_POINTS] = {0};
   project_phase_transition_rows(flow, commands, &events, rows, transitions);
   shell_flow_point_set_t exits = {0};
-  uint16_t roots[3], nroots = shell_flow_completion_roots(flow, roots);
+  uint16_t roots[3];
+  uint16_t nroots = select_flow_exit_roots(flow,
+                                           step->rule.cleanup_exits
+                                               ? step->rule.cleanup_exits
+                                               : SG_EFFECT_CLEANUP_EXIT_ALL,
+                                           roots);
   for (uint16_t i = 0; i < nroots; ++i)
     shell_flow_point_insert(&exits, roots[i]);
   if (step->rule.restore_checkpoint) {
