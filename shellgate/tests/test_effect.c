@@ -17106,6 +17106,27 @@ static void test_label_bounds_actual_argv_bytes(void) {
       .action = SG_EFFECT_REQUIRE,
       .outcome = SG_VERDICT_DENY,
   };
+  sg_effect_rule_t member = {
+      .id = 62020,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = label},
+      .action = SG_EFFECT_DENY_IF,
+      .outcome = SG_VERDICT_DENY};
+  CHECK(sg_gate_set_effect_rules(gate, &member, 1) == SG_OK);
+  shell_dep_limits_t shape_limits = SHELL_DEP_LIMITS_DEFAULT;
+  shape_limits.capture_launch_env = true;
+  check_with_limits(gate, "v=abc; if probe; then v=xyz; fi; label \"$v\" tail",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, member.id);
+  check_with_limits(gate,
+                    "v=abc; if probe; then v=xyz; fi; label \"$v\" other tail",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, member.id);
+  check_with_limits(gate, "v=abc; if probe; then v=xyz; fi; other \"$v\" tail",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  st_policy_t *literal = command_policy("label abc tail");
+  member.first.owner_policy = literal;
+  CHECK(sg_gate_set_effect_rules(gate, &member, 1) == SG_OK);
+  check_with_limits(gate, "v=abc; if probe; then v=xyz; fi; label \"$v\" tail",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  st_policy_free(literal);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   shell_dep_limits_t unset_limits = SHELL_DEP_LIMITS_DEFAULT;
   unset_limits.capture_launch_env = true;

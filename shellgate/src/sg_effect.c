@@ -10318,6 +10318,10 @@ typedef struct {
   uint8_t replace;
 } command_subject_index_t;
 
+static SHELL_NONNULL(1, 2, 3, 4) bool measured_command_shape(
+    const shell_dep_node_t *node, const st_policy_t *policy,
+    command_subject_index_t *subjects, sg_error_t *error);
+
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7) bool append_bound_effect_argv(
     const shell_dep_node_t *node, command_subject_index_t *subjects,
     uint32_t first, unsigned char *argv, effect_argv_cursor_t *cursor,
@@ -10420,6 +10424,8 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
           !st_policy_may_match_argv_prefix_view(
               policy, (st_netargv_view_t){(const char *)argv, cursor.used}))
         return FACT_NO;
+      if (*error == SG_OK && measured_command_shape(node, policy, index, error))
+        return FACT_YES;
       return FACT_UNKNOWN;
     }
   }
@@ -12743,27 +12749,30 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
                        shell_netstring_view_t *first,
                        sg_effect_operand_bytes_t marker, size_t *field_index);
 
-/* A known byte count can satisfy this property without making an
- * opaque field into an invented argv value. The same installed trie must
- * certify a complete shape; known prefix and suffix fields retain their
- * actual logical coordinates, including resolved multi-field words. */
-static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_byte_count(
-    const shell_dep_node_t *node, const sg_effect_clause_t *clause,
-    command_subject_index_t *subjects, sg_error_t *error, fact_truth_t *proof,
-    uint32_t *slot) {
-  const sg_effect_operand_model_t *model = clause->operand_model;
+/* Borrow one actual complete logical shape, including exact field bytes
+ * on both sides of any measured opaque field. The shape is policy-neutral
+ * and its known bytes live in the caller's nonmoving scratch frame. */
+typedef struct {
+  unsigned char known[EFFECT_ARGV_CAPACITY];
+  st_argv_shape_field_t fields[ST_MAX_CMD_TOKENS];
+  uint8_t tokens[ST_MAX_CMD_TOKENS];
+  effect_argv_cursor_t cursor, exact_prefix;
+  size_t used, opaque_fields;
+} effect_measured_shape_t;
+
+static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
+    const shell_dep_node_t *node, command_subject_index_t *subjects,
+    sg_error_t *error, effect_measured_shape_t *shape) {
   const shell_dep_cmd_t *cmd = &node->cmd;
   entry_scalar_arguments_t *scalar = subjects->entry_scalar;
-  if (clause->kind != SG_EFFECT_COMMAND_ARG_BYTE_COUNT || !scalar ||
-      !direct_operand_owner(cmd) || cmd->token_count < 2u)
+  if (!scalar || !direct_operand_owner(cmd) || cmd->token_count < 2u)
     return false;
   effect_bound_scalar_lookup_t query = {
       subjects, (uint8_t)(node - subjects->graph->nodes), error};
-  unsigned char known[EFFECT_ARGV_CAPACITY];
+  unsigned char *known = shape->known;
   effect_argv_cursor_t cursor = {0}, exact_prefix = {0};
   char scratch[EFFECT_ARGV_CAPACITY];
-  st_argv_shape_field_t fields[ST_MAX_CMD_TOKENS];
-  uint8_t opaque_tokens[ST_MAX_CMD_TOKENS] = {0};
+  st_argv_shape_field_t *fields = shape->fields;
   size_t used = 0u, opaque_encoded = 0u, opaque_fields = 0u;
   for (uint32_t i = 0; i < cmd->token_count; ++i) {
     const shell_dep_word_value_t *argument =
@@ -12802,7 +12811,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_byte_count(
         if (!opaque_fields)
           exact_prefix = cursor; /* no fabricated frame beyond this point */
         ++opaque_fields;
-        opaque_tokens[used] = (uint8_t)i;
+        shape->tokens[used] = (uint8_t)i;
         fields[used++] = (st_argv_shape_field_t){NULL, width, true};
         continue;
       }
@@ -12824,6 +12833,41 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_byte_count(
                                                field.payload_length, false};
     }
   }
+  if (!opaque_fields || opaque_encoded > EFFECT_ARGV_CAPACITY - cursor.used)
+    return false;
+  shape->cursor = cursor;
+  shape->exact_prefix = exact_prefix;
+  shape->used = used;
+  shape->opaque_fields = opaque_fields;
+  return true;
+}
+
+static bool measured_command_shape(const shell_dep_node_t *node,
+                                   const st_policy_t *policy,
+                                   command_subject_index_t *subjects,
+                                   sg_error_t *error) {
+  effect_measured_shape_t shape;
+  return build_measured_effect_shape(node, subjects, error, &shape) &&
+         st_policy_proves_argv_shape(policy, shape.fields, shape.used);
+}
+
+/* A byte-count property retains the same independently certified shape
+ * as command membership; it never constructs placeholder argv bytes. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_byte_count(
+    const shell_dep_node_t *node, const sg_effect_clause_t *clause,
+    command_subject_index_t *subjects, sg_error_t *error, fact_truth_t *proof,
+    uint32_t *slot) {
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  effect_measured_shape_t shape;
+  if (clause->kind != SG_EFFECT_COMMAND_ARG_BYTE_COUNT ||
+      !build_measured_effect_shape(node, subjects, error, &shape))
+    return false;
+  const unsigned char *known = shape.known;
+  const st_argv_shape_field_t *fields = shape.fields;
+  const uint8_t *opaque_tokens = shape.tokens;
+  size_t used = shape.used;
+  effect_argv_cursor_t exact_prefix = shape.exact_prefix;
   size_t selected = operand_slot_for_width(model, used);
   if (model->data_window_marker.length) {
     /* Use precisely the installed grammar on the real exact prefix.
@@ -12834,15 +12878,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_byte_count(
     layout.setting_short_alias = (sg_effect_operand_bytes_t){0};
     shell_netstring_view_t first;
     size_t index;
-    if (!opaque_fields ||
-        option_window_tail(&layout, known, &exact_prefix, &first,
+    if (option_window_tail(&layout, known, &exact_prefix, &first,
                            model->data_window_marker, &index) != FACT_YES ||
         index >= used || model->data_window_offset >= used - index)
       return false;
     selected = index + model->data_window_offset;
   }
-  if (!opaque_fields || !selected || selected >= used ||
-      opaque_encoded > EFFECT_ARGV_CAPACITY - cursor.used ||
+  if (!selected || selected >= used ||
       !st_policy_proves_argv_shape(model->shape_policy, fields, used))
     return false;
   size_t count = fields[selected].length, skip = model->operand_prefix.length;
