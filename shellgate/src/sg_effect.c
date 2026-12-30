@@ -41640,8 +41640,8 @@ static SHELL_NONNULL(1, 2, 3, 5) const uint32_t *snapshot_restore_origins(
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_RESTORE_SCALAR_ORIGINS);
 #endif
-  shell_flow_saved_capture_cover(dep, &memo->graph, &memo->schedule, name,
-                                 width, memo->value[j].origins);
+  shell_flow_saved_scalar_store_cover(dep, &memo->graph, &memo->schedule, name,
+                                      width, memo->value[j].origins, true);
   return memo->value[j].origins;
 }
 
@@ -41673,6 +41673,46 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool snapshot_restore_operand(
   }
   return match_effect_argv(rule->snapshot_restore_skeleton, argv, cursor.used,
                            error) == FACT_YES;
+}
+
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7) bool observe_snapshot_cover(
+    const shell_dep_graph_t *dep, snapshot_restore_memo_t *memo, uint32_t cover,
+    const uint8_t *approved, shell_flow_point_set_t *observed, uint32_t *visits,
+    sg_error_t *error) {
+  if (!cover)
+    return false;
+  const shell_flow_graph_t *flow = &memo->graph;
+  for (; cover; cover >>= 16u) {
+    uint16_t at = (uint16_t)cover - 1u;
+    const shell_flow_point_t *point = &flow->points[at];
+    if (point->kind == SHELL_FLOW_CAPTURE_SUCCESS) {
+      if (!approved[point->owner])
+        return false;
+      shell_flow_point_insert(observed, at);
+      continue;
+    }
+    const char *name;
+    size_t width;
+    if (!shell_flow_scalar_copy_source(dep, point, &name, &width))
+      return false;
+    const uint32_t *origins =
+        snapshot_restore_origins(dep, memo, name, width, visits);
+    if (!origins) {
+      *error = SG_ERR_TRUNC;
+      return false;
+    }
+    uint32_t original = origins[at]; /* The copy reads the pre-store value. */
+    if (!original)
+      return false;
+    for (; original; original >>= 16u) {
+      uint16_t saved = (uint16_t)original - 1u;
+      if (flow->points[saved].kind != SHELL_FLOW_CAPTURE_SUCCESS ||
+          !approved[flow->points[saved].owner])
+        return false; /* Do not chase an unbounded chain or cycle. */
+      shell_flow_point_insert(observed, saved);
+    }
+  }
+  return true;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
@@ -41835,15 +41875,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
         snapshot_restore_origins(dep, memo, name, width, visits);
     if (!origins)
       return SG_ERR_TRUNC;
-    if (!origins[at])
+    if (!observe_snapshot_cover(dep, memo, origins[at], approved, &observed,
+                                visits, &error)) {
+      if (error != SG_OK)
+        return error;
       goto unproved;
-    /* Every alternative reaches a declared getter that must have
-     * observed entry state, even if the spelling or store differs. */
-    for (uint32_t cover = origins[at]; cover; cover >>= 16u) {
-      uint16_t saved = (uint16_t)cover - 1u;
-      if (!approved[flow->points[saved].owner])
-        goto unproved;
-      shell_flow_point_insert(&observed, saved);
     }
     if (step->rule.snapshot_restore_on_invocation)
       events[at] = SHELL_FLOW_REVERSIBLE_RESTORE;

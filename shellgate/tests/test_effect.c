@@ -14229,6 +14229,26 @@ static void test_declared_getter_restores_the_original_scalar(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, different_guarantees[1].id);
   rule.snapshot_getter_returns_success = false;
   check(gate,
+        "old=$(get_mode) || exit; copy=\"$old\" || exit; "
+        "set_mode test; set_mode \"$copy\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "old=$(get_mode) || exit; copy=\"$old\"; set_mode test; set_mode "
+        "\"$copy\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "old=$(get_mode) || exit; copy=\"$elsewhere\" || exit; "
+        "set_mode test; set_mode \"$copy\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "old=$(get_mode) || exit; copy=\"$old\" || exit; "
+        "set_mode test; old=$(get_mode); set_mode \"$copy\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "old=$(get_mode) || exit; copy=\"$old\" || exit; "
+        "later=\"$copy\" || exit; set_mode test; set_mode \"$later\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
         "old=$(get_mode) || exit; set_mode test; "
         "set_mode \"$old\" >receipt || set_mode \"$old\"",
         SG_EFFECT_NO_MATCH, 0, 0);
