@@ -33900,8 +33900,14 @@ static SHELL_NONNULL(3) bool dep_printf_string_byte(unsigned char byte,
       return true;
     }
     if (!dep_printf_simple_escape(&byte)) {
-      format->literal_data_rejected = true;
-      return false;
+      /* A non-special printable escape in %b remains two bytes. The
+       * malformed numeric lanes above stay unknown rather than inventing
+       * a successful decode past a Bash diagnostic. */
+      if (byte < 0x20u || byte > 0x7eu ||
+          !dep_printf_literal_emit(format, '\\')) {
+        format->literal_data_rejected = true;
+        return false;
+      }
     }
   } else if (format->literal_conversion == 'b' && byte == '\\') {
     format->pending_operand_escape = true;
@@ -33946,7 +33952,9 @@ static SHELL_NONNULL(1) bool dep_printf_literal_operand(
       data->command->tokens[at], data->command->token_lens[at],
       dep_printf_string_byte, format, &decoded);
   return (decoded_all || format->literal_stopped) &&
-         !format->literal_data_rejected && !format->pending_operand_escape &&
+         !format->literal_data_rejected &&
+         (!format->pending_operand_escape ||
+          dep_printf_literal_emit(format, '\\')) &&
          (!format->operand_radix || dep_printf_operand_number_emit(format)) &&
          (conversion != 'c' || format->first_operand_byte);
 }
