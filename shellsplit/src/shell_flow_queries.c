@@ -5481,6 +5481,9 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
       copied == SHELL_FLOW_NO_OWNER && state->literal_catalog &&
       state->literal_catalog->materialized_slot[point->owner])
     copied = state->literal_values[point->owner];
+  if (exact_writer && copy_writer && !state->protected_name &&
+      state->literal_catalog && copied == SHELL_FLOW_NO_OWNER)
+    copied = FLOW_SCALAR_SET_OPAQUE_TOKEN;
   bool assigned_read_failure =
       state->literal_catalog &&
       shell_flow_owner_contains(&state->literal_catalog->assigned_read_failures,
@@ -5495,6 +5498,12 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
     uint8_t value = exact_writer || state->protected_name
                         ? SHELL_FLOW_NO_OWNER
                         : state->literal_values[point->owner];
+    if (!exact_writer && state->literal_catalog && !state->protected_name &&
+        value == SHELL_FLOW_NO_OWNER &&
+        point->kind == SHELL_FLOW_RETURN_SUCCESS &&
+        shell_flow_owner_contains(&state->literal_catalog->bound_printf,
+                                  point->owner))
+      value = FLOW_SCALAR_SET_OPAQUE_TOKEN;
     if (state->saved && state->length == write->name_length &&
         !memcmp(state->name, write->name, state->length))
       saved = attributes & 1u ? SHELL_FLOW_NO_OWNER : value;
