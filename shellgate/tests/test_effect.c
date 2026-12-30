@@ -40973,6 +40973,14 @@ static void test_declared_data_tail(void) {
   check(gate, "collect_items -- \"$payload\"", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 7313);
   check(gate, "false && collect_items --mode input", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  shell_dep_limits_t shape_limits = SHELL_DEP_LIMITS_DEFAULT;
+  shape_limits.capture_launch_env = true;
+  check_with_limits(gate, "read -r v && collect_items -- \"$v\"", &shape_limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "read -r v && collect_items -q \"$v\"", &shape_limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   field_resolution_t fields = {.argv = "2:-x,2:-y,"};
   CHECK(sg_gate_set_expand_word_netargv(gate, resolve_effect_fields, &fields) ==
         SG_OK);
@@ -40996,6 +41004,10 @@ static void test_declared_data_tail(void) {
         7313);
   check(gate, "collect_items -- \"$payload\"", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 7313);
+  check_with_limits(gate, "read -r v && collect_items --mode -- \"$v\"",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "read -r v && collect_items --mode \"$v\"",
+                    &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "collect_items --mode -literal", SG_EFFECT_MATCH, SG_VERDICT_DENY,

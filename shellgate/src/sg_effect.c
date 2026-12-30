@@ -20263,6 +20263,25 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   return framed_argv_tail_membership(clause, argv, &cursor, true, error);
 }
 
+/* A selected actual data suffix can contain opaque fields. Only the
+ * configured boundary, complete logical cardinality and independent
+ * command shape establish placement. */
+static SHELL_NONNULL(1, 2) fact_truth_t
+    shape_data_tail_proof(const sg_effect_clause_t *clause,
+                          const effect_measured_shape_t *shape) {
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  sg_effect_operand_bytes_t marker = {clause->argument_marker,
+                                      clause->argument_marker_length};
+  if (clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA) {
+    size_t index = operand_slot_for_width(model, shape->used);
+    return index > 1u && index < shape->used
+               ? shape_field_equality(&shape->fields[index - 1u], marker)
+               : FACT_UNKNOWN;
+  }
+  size_t index = SIZE_MAX;
+  return shape_option_window_tail(model, shape, marker, &index);
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     framed_argv_projection(const shell_dep_node_t *node,
                            const sg_effect_clause_t *clause,
@@ -20279,7 +20298,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   if (scope == EFFECT_ARGV_OUTSIDE)
     return FACT_NO;
   if (scope == EFFECT_ARGV_INEXACT && *error == SG_OK &&
-      clause->kind == SG_EFFECT_COMMAND_ARGV_TAIL) {
+      (clause->kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
+       clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA ||
+       clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER)) {
     effect_measured_shape_t candidate;
     if (!build_measured_effect_shape(node, subjects, error, &candidate))
       return FACT_UNKNOWN;
@@ -20289,9 +20310,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
             ? FACT_YES
             : FACT_UNKNOWN;
     fact_truth_t proof =
-        shape == FACT_YES
+        shape != FACT_YES ? FACT_UNKNOWN
+        : clause->kind == SG_EFFECT_COMMAND_ARGV_TAIL
             ? shape_helper_membership(clause, &candidate, positive_scope)
-            : FACT_UNKNOWN;
+            : shape_data_tail_proof(clause, &candidate);
     if (*error != SG_OK || (!positive_scope && proof == FACT_YES))
       return FACT_NO;
     fact_truth_t subject =
