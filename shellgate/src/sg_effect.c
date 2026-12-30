@@ -10271,6 +10271,8 @@ typedef struct {
   uint32_t *visits;
   shell_flow_literal_scalar_catalog_t *catalog;
   bool catalog_ready, capture_checked;
+  void (*prepare_main)(void *context);
+  void *main_context;
   entry_scalar_argument_t slot[2];
   unsigned recent;
 } entry_scalar_arguments_t;
@@ -10292,6 +10294,11 @@ typedef struct {
   uint8_t truth[2][SHELL_DEP_MAX_NODES];
   uint8_t replace;
 } command_subject_index_t;
+
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7) bool append_bound_effect_argv(
+    const shell_dep_node_t *node, command_subject_index_t *subjects,
+    uint32_t first, unsigned char *argv, effect_argv_cursor_t *cursor,
+    sg_error_t *error, bool *borrowed);
 
 /* Cached bytes borrow this evaluation's nonmoving arena until it returns.
  * A miss leaves the cursor empty and the caller may build an exact frame. */
@@ -10358,7 +10365,12 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
         !st_policy_may_match_argv_prefix_view(
             policy, (st_netargv_view_t){(const char *)argv, cursor.used}))
       return FACT_NO;
-    return FACT_UNKNOWN;
+    cursor = (effect_argv_cursor_t){0};
+    bool borrowed = false;
+    if (!append_bound_effect_argv(node, index, 0u, argv, &cursor, error,
+                                  &borrowed) ||
+        !borrowed)
+      return FACT_UNKNOWN;
   }
   /* Plain membership alone does not allocate optional framing storage.
    * If an operand projection created the arena, share its reuse budget. */
@@ -12575,6 +12587,11 @@ static bool effect_bound_scalar_lookup(const char *name, size_t length,
                                        const char **value, size_t *width,
                                        void *context) {
   effect_bound_scalar_lookup_t *query = context;
+  entry_scalar_arguments_t *memo = query->subjects->entry_scalar;
+  if (!memo->flow && memo->prepare_main)
+    memo->prepare_main(memo->main_context);
+  if (!memo->flow)
+    return false;
   const entry_scalar_argument_t *scalar = entry_scalar_argument(
       query->subjects->graph, query->subjects->entry_scalar, name, length,
       query->owner, query->error);
@@ -12583,6 +12600,51 @@ static bool effect_bound_scalar_lookup(const char *name, size_t length,
   *value = scalar->value;
   *width = scalar->length;
   return true;
+}
+
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7) bool append_bound_effect_argv(
+    const shell_dep_node_t *node, command_subject_index_t *subjects,
+    uint32_t first, unsigned char *argv, effect_argv_cursor_t *cursor,
+    sg_error_t *error, bool *borrowed) {
+  entry_scalar_arguments_t *scalar = subjects->entry_scalar;
+  if (!scalar)
+    return false;
+  char word[EFFECT_ARGV_CAPACITY];
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  effect_bound_scalar_lookup_t query = {
+      subjects, (uint8_t)(node - subjects->graph->nodes), error};
+  for (uint32_t i = first; i < cmd->token_count; ++i) {
+    const shell_dep_word_value_t *argument =
+        shell_command_argument_value(node, subjects->arguments, i);
+    size_t width = 0u;
+    if (argument && argument->resolved) {
+      if (!append_effect_word(argv, cursor, argument, word, 0u))
+        return false;
+      continue;
+    }
+    const char *value = word;
+    if (!decode_arg(cmd, i, word, sizeof word, &width, argument)) {
+      if (!i)
+        return false;
+      const char *name;
+      size_t name_length;
+      if (shell_word_quoted_named_parameter(cmd->tokens[i], cmd->token_lens[i],
+                                            &name, &name_length)) {
+        if (!effect_bound_scalar_lookup(name, name_length, &value, &width,
+                                        &query))
+          return false;
+      } else if (!shell_word_write_bound_quoted_argument(
+                     cmd->tokens[i], cmd->token_lens[i],
+                     effect_bound_scalar_lookup, &query, word, sizeof word,
+                     &width)) {
+        return false;
+      }
+      *borrowed = true;
+    }
+    if (!append_effect_word(argv, cursor, NULL, value, width))
+      return false;
+  }
+  return cursor->fields != 0u;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5) bool marked_operand_view(
@@ -12599,7 +12661,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool entry_scalar_value_requirement(
     command_subject_index_t *subjects, sg_error_t *error, fact_truth_t *result,
     uint32_t *slot) {
   const sg_effect_operand_model_t *model = clause->operand_model;
-  const shell_dep_cmd_t *cmd = &node->cmd;
   if (!subjects->entry_scalar || !subjects->entry_scalar->flow)
     return false;
   char word[EFFECT_ARGV_CAPACITY];
@@ -12608,42 +12669,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool entry_scalar_value_requirement(
   if (modeled_operand_scope(node, model, subjects->arguments, word, sizeof word,
                             &head_length, &head_value) != FACT_YES)
     return false;
-  effect_bound_scalar_lookup_t query = {
-      subjects, (uint8_t)(node - subjects->graph->nodes), error};
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   effect_argv_cursor_t cursor = {0};
   if (!append_effect_word(argv, &cursor, head_value, word, head_length))
     return false;
   bool borrowed = false;
-  for (uint32_t i = 1u; i < cmd->token_count; ++i) {
-    const shell_dep_word_value_t *argument =
-        shell_command_argument_value(node, subjects->arguments, i);
-    size_t width = 0u;
-    if (argument && argument->resolved) {
-      if (!append_effect_word(argv, &cursor, argument, word, 0u))
-        return false;
-      continue;
-    }
-    const char *value = word;
-    if (!decode_arg(cmd, i, word, sizeof word, &width, argument)) {
-      const char *name;
-      size_t name_length;
-      if (shell_word_quoted_named_parameter(cmd->tokens[i], cmd->token_lens[i],
-                                            &name, &name_length)) {
-        if (!effect_bound_scalar_lookup(name, name_length, &value, &width,
-                                        &query))
-          return false;
-      } else if (!shell_word_write_bound_quoted_argument(
-                     cmd->tokens[i], cmd->token_lens[i],
-                     effect_bound_scalar_lookup, &query, word, sizeof word,
-                     &width)) {
-        return false;
-      }
-      borrowed = true;
-    }
-    if (!append_effect_word(argv, &cursor, NULL, value, width))
-      return false;
-  }
+  if (!append_bound_effect_argv(node, subjects, 1u, argv, &cursor, error,
+                                &borrowed))
+    return false;
   if (!borrowed)
     return false; /* The ordinary frame owns an all-static replay. */
   fact_truth_t shape =
@@ -15283,6 +15316,19 @@ static bool admitted_static_source_word(const shell_dep_word_value_t *value) {
   return !value || !value->resolved;
 }
 
+/* An unresolved value can now contribute an exactly bound quoted scalar.
+ * Actual argv membership does not certify its source spelling as literal.
+ * Use the shared source decoder for controls which explicitly require it. */
+static SHELL_NONNULL(1) bool admitted_literal_token(
+    const shell_dep_node_t *node, uint32_t token,
+    const shell_dep_word_value_t *value) {
+  size_t decoded;
+  return admitted_static_source_word(value) &&
+         shell_word_visit_static_argument(node->cmd.tokens[token],
+                                          node->cmd.token_lens[token], NULL,
+                                          NULL, &decoded);
+}
+
 static bool
 admitted_source_excludes_pathname(const shell_dep_word_value_t *value) {
   return admitted_static_source_word(value) || value->pathname_quote_protected;
@@ -15866,8 +15912,18 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
   const shell_dep_word_value_t *value =
       shell_command_argument_value(node, subjects->arguments, token);
   /* Positive exact-argv membership already certified the static words. */
-  if (admitted_static_source_word(value))
-    return FACT_YES;
+  if (admitted_static_source_word(value)) {
+    if (admitted_literal_token(node, token, value))
+      return FACT_YES;
+    if (prove_nonliteral)
+      return FACT_NO;
+    if (protected_parameter_kind(clause->kind) &&
+        shell_word_quoted_scalar_uses(
+            node->cmd.tokens[token], node->cmd.token_lens[token],
+            clause->protected_parameter, clause->protected_parameter_length))
+      return FACT_NO;
+    return FACT_UNKNOWN;
+  }
   size_t word_length = node->cmd.token_lens[token];
   if (!value->count || word_length > EFFECT_ARGV_CAPACITY)
     return FACT_UNKNOWN;
@@ -15945,7 +16001,9 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
           shell_command_argument_value(node, subjects->arguments, token);
       /* Exact membership certified every unresolved static word during
        * framing. Erased words are also irrelevant to the suffix proof. */
-      if (value && value->resolved && value->count)
+      if ((value && value->resolved && value->count) ||
+          (admitted_static_source_word(value) &&
+           !admitted_literal_token(node, token, value)))
         mask |= UINT64_C(1) << token;
     }
     *known = mask;
@@ -16652,7 +16710,8 @@ static SHELL_NONNULL(1, 4) fact_truth_t
   if (!position ||
       !shell_command_seek_certified_field(node, arguments, position, cursor))
     return FACT_UNKNOWN;
-  return admitted_static_source_word(cursor->value) ? FACT_YES : FACT_NO;
+  return admitted_literal_token(node, cursor->token, cursor->value) ? FACT_YES
+                                                                    : FACT_NO;
 }
 
 static SHELL_NONNULL(4) bool setting_source_literal(
@@ -16684,7 +16743,7 @@ static SHELL_NONNULL(3, 5) bool setting_control_source(
   if (!shell_command_seek_certified_field(origin.node, origin.arguments,
                                           position, cursor))
     return false;
-  if (admitted_static_source_word(cursor->value))
+  if (admitted_literal_token(origin.node, cursor->token, cursor->value))
     return true;
   if (!width || width > field->payload_length || field->payload[0] != '-')
     return false;
@@ -16721,7 +16780,7 @@ static SHELL_NONNULL(1) fact_truth_t
   for (; mask; mask &= mask - 1u)
     if (!shell_command_seek_certified_field(node, arguments, shell_ctz64(mask),
                                             &cursor) ||
-        !admitted_static_source_word(cursor.value))
+        !admitted_literal_token(node, cursor.token, cursor.value))
       return FACT_NO;
   return FACT_YES;
 }
@@ -17467,7 +17526,7 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   if (!shell_command_seek_certified_field(node, arguments, position, &cursor))
     return FACT_UNKNOWN;
   if ((clause->helper_directory_require_source_literal &&
-       !admitted_static_source_word(cursor.value)) ||
+       !admitted_literal_token(node, cursor.token, cursor.value)) ||
       (clause->helper_directory_prefix_requires_literal &&
        !raw_argv_source_prefix(node, &cursor, clause->helper_directory_prefix)))
     return FACT_NO;
@@ -20724,7 +20783,8 @@ static SHELL_NONNULL(1, 2) fact_truth_t
       if (clause->path_tail_requires_whole_source_words &&
           (field < first || last > end))
         return FACT_NO;
-      if (literal_footer && last > end && !admitted_static_source_word(value))
+      if (literal_footer && last > end &&
+          !admitted_literal_token(node, token, value))
         return FACT_NO;
       size_t low = field > first ? field : first;
       size_t high = last < end ? last : end;
@@ -20747,7 +20807,7 @@ static SHELL_NONNULL(1, 2) fact_truth_t
               value, low - field, high - low,
               clause->path_tail_requires_pathname_matches ||
                   (clause->path_tail_requires_literal_or_pathname_match &&
-                   !admitted_static_source_word(value)));
+                   !admitted_literal_token(node, token, value)));
         }
         if (proof == FACT_NO)
           return FACT_NO;
@@ -20819,7 +20879,7 @@ static SHELL_NONNULL(1, 2) fact_truth_t
       }
     }
     if (literal_footer && width && field >= end &&
-        !admitted_static_source_word(value))
+        !admitted_literal_token(node, token, value))
       return FACT_NO;
     field = last;
   }
@@ -21206,6 +21266,35 @@ static SHELL_NONNULL(1, 2, 3) void ensure_flow_schedule(
     shell_flow_schedule_build(flow, reached, &cache->value);
     cache->ready = true;
   }
+}
+
+typedef struct {
+  const shell_dep_graph_t *dep;
+  entry_scalar_arguments_t *scalar;
+  shell_flow_graph_t *flow;
+  shell_flow_point_set_t *reached;
+  shell_flow_command_index_t *commands;
+  flow_schedule_cache_t *schedule;
+  bool *checked, *modeled, *indexed;
+} lazy_scalar_main_t;
+
+static void prepare_scalar_main(void *context) {
+  lazy_scalar_main_t *main = context;
+  if (!*main->checked) {
+    *main->modeled = shell_flow_graph_build(main->dep, main->flow);
+    *main->checked = true;
+  }
+  if (!*main->modeled)
+    return;
+  if (!*main->indexed) {
+    shell_flow_forward_index(main->flow, SHELL_FLOW_ENTRY_ID, main->reached);
+    shell_flow_command_index_build(main->flow, main->reached, main->commands);
+    *main->indexed = true;
+  }
+  ensure_flow_schedule(main->flow, main->reached, main->schedule);
+  main->scalar->flow = main->flow;
+  main->scalar->phases = main->commands;
+  main->scalar->schedule = &main->schedule->value;
 }
 
 /* Allow a reused schedule but keep the historical logical charge at each
@@ -40385,7 +40474,8 @@ static SHELL_NONNULL(1, 2, 4, 6) fact_truth_t read_workspace_checkpoint_operand(
   if (!direct_operand_owner(cmd) ||
       !shell_command_seek_certified_field(node, arguments, position, &cursor))
     return FACT_UNKNOWN;
-  if (checkpoint->literal_root && !admitted_static_source_word(cursor.value))
+  if (checkpoint->literal_root &&
+      !admitted_literal_token(node, cursor.token, cursor.value))
     return FACT_NO;
   if (checkpoint->literal_prefix &&
       !raw_argv_source_prefix(node, &cursor, checkpoint->root_prefix))
@@ -46407,6 +46497,11 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
   cleanup_index.reverse_ready = false;
   cleanup_index.last_cut_ready = false;
   cleanup_index.completion_ready = false;
+  lazy_scalar_main_t main_scalar = {
+      graph,     &entry_scalar,  &flow,    &reached,         &commands,
+      &schedule, &model_checked, &modeled, &commands_indexed};
+  entry_scalar.prepare_main = prepare_scalar_main;
+  entry_scalar.main_context = &main_scalar;
   for (size_t p = 0; p < plan->count; ++p) {
     const sg_effect_step_t *step = &plan->steps[p];
     if (step->rank < rank ||

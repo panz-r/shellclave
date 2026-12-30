@@ -2459,6 +2459,32 @@ static void test_file_retry_routes(void) {
   st_policy_free(commands);
 }
 
+static void test_reaching_scalar_command_policy_prior_success(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *deploy = command_policy("deploy production");
+  st_policy_t *verify = command_policy("verify production");
+  sg_effect_rule_t rule = {
+      .id = 606814u,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = deploy},
+      .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = verify},
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "mode=production; verify \"$mode\" && deploy \"$mode\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "mode=production; deploy \"$mode\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "mode=staging; deploy \"$mode\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "deploy \"$unknown\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  sg_gate_free(gate);
+  st_policy_free(deploy);
+  st_policy_free(verify);
+}
+
 static void test_command_retry_class(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -75682,6 +75708,7 @@ int main(void) {
   test_two_file_budget();
   test_two_target_order_promotion();
   test_file_retry_routes();
+  test_reaching_scalar_command_policy_prior_success();
   test_command_retry_class();
   test_retry_schedule_promotion();
   test_keyed_command_retry();
