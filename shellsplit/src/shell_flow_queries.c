@@ -5115,6 +5115,15 @@ bool shell_flow_literal_scalar_catalog_build_limited(
           (shell_dep_printf_scalar_ref_t){peer->right, peer->right_length};
     }
   }
+  for (uint8_t owner = 0; owner < dep->node_count; ++owner) {
+    shell_dep_scalar_string_test_t presence;
+    if (dep->nodes[owner].type == SHELL_NODE_CMD &&
+        shell_dep_scalar_string_test(&dep->nodes[owner].cmd, &presence) &&
+        (presence.empty_return == SHELL_DEP_RETURN_SUCCESS ||
+         presence.empty_return == SHELL_DEP_RETURN_FAILURE))
+      flow_catalog_add_target_name(catalog, presence.name,
+                                   presence.name_length);
+  }
   catalog->unset_writers = unset_success;
   for (uint8_t owner = shell_flow_owner_next(&unset_success, 0u);
        owner != SHELL_FLOW_NO_OWNER;
@@ -5681,6 +5690,22 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
               point->owner < dep->node_count
           ? &state->literal_catalog->peer_equalities[point->owner]
           : NULL;
+  shell_dep_scalar_string_test_t presence;
+  bool presence_test =
+      state->literal_catalog && !state->protected_name &&
+      (point->kind == SHELL_FLOW_PREDICATE ||
+       point->kind == SHELL_FLOW_RETURN_SUCCESS ||
+       point->kind == SHELL_FLOW_RETURN_FAILURE) &&
+      shell_dep_flow_passive_scalar_predicate(&dep->nodes[point->owner].cmd) &&
+      shell_dep_scalar_string_test(&dep->nodes[point->owner].cmd, &presence) &&
+      (presence.empty_return == SHELL_DEP_RETURN_SUCCESS ||
+       presence.empty_return == SHELL_DEP_RETURN_FAILURE);
+  if (presence_test &&
+      dep->nodes[point->owner].cmd.kind == SHELL_COMMAND_CONDITIONAL &&
+      dep->nodes[point->owner].cmd.conditional_negated)
+    presence.empty_return = presence.empty_return == SHELL_DEP_RETURN_SUCCESS
+                                ? SHELL_DEP_RETURN_FAILURE
+                                : SHELL_DEP_RETURN_SUCCESS;
   shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
   for (uint16_t e = 0; e < next.count; ++e) {
     uint16_t to = next.points[e];
@@ -5690,6 +5715,10 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
     bool peer_edge =
         peer && peer->left &&
         flow_scalar_equality_edge(dep, point, (uint8_t)e, !peer->unequal);
+    bool nonempty_edge =
+        presence_test && flow_scalar_equality_edge(
+                             dep, point, (uint8_t)e,
+                             presence.empty_return == SHELL_DEP_RETURN_FAILURE);
     uint8_t old = state->last[to];
     uint8_t joined = flow_job_join(old, last);
     bool changed = old != joined;
@@ -5717,6 +5746,11 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
       if (peer_edge && !(attributes & 1u))
         value = flow_scalar_peer_value(state, peer, state->name, state->length,
                                        attributes, saved, copy, value);
+      if (nonempty_edge && !(attributes & 1u) &&
+          state->length == presence.name_length &&
+          !memcmp(state->name, presence.name, state->length) &&
+          !flow_scalar_nonempty_token(state->literal_catalog, value, true))
+        value = FLOW_SCALAR_SET_NONEMPTY_TOKEN;
       joined = state->literal_catalog && !state->protected_name
                    ? flow_scalar_join(state->literal_catalog, old, value, true)
                    : flow_job_join(old, value);
@@ -5741,6 +5775,11 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
         value = flow_scalar_peer_value(state, peer, state->copy[j].name,
                                        state->copy[j].length, attributes, saved,
                                        copy, value);
+      if (nonempty_edge && !(attributes & (2u << j)) &&
+          state->copy[j].length == presence.name_length &&
+          !memcmp(state->copy[j].name, presence.name, state->copy[j].length) &&
+          !flow_scalar_nonempty_token(state->literal_catalog, value, true))
+        value = FLOW_SCALAR_SET_NONEMPTY_TOKEN;
       joined = state->literal_catalog && !state->protected_name
                    ? flow_scalar_join(state->literal_catalog, old, value, true)
                    : flow_job_join(old, value);
