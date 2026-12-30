@@ -33789,7 +33789,7 @@ typedef struct {
   unsigned char modifier;
   bool leading_dash, only_dashes;
   bool other_conversion;
-  size_t string_fields;
+  size_t string_fields, character_fields;
   shell_dep_text_extent_t *literal_extent;
   shell_dep_text_first_line_t *literal_first_line;
   dep_printf_literal_args_t *literal_args;
@@ -34155,6 +34155,8 @@ static SHELL_NONNULL(3) bool dep_loop_printf_format_byte(unsigned char byte,
   if (format->state == DEP_PRINTF_PERCENT) {
     if (byte == 's')
       ++format->string_fields;
+    else if (byte == 'c')
+      ++format->character_fields;
     else if (byte != '%')
       format->other_conversion = true;
   }
@@ -34176,9 +34178,14 @@ typedef enum {
   DEP_PRINTF_END_OPTIONS,
 } dep_printf_format_kind_t;
 
+typedef struct {
+  uint32_t strings, text;
+} dep_printf_cycle_width_t;
+
 static SHELL_NONNULL(1) dep_printf_format_kind_t
     dep_printf_format_scan(const dep_token_t *word, bool after_options,
-                           uint32_t *fields, shell_dep_text_extent_t *extent,
+                           dep_printf_cycle_width_t *fields,
+                           shell_dep_text_extent_t *extent,
                            shell_dep_text_first_line_t *first,
                            dep_printf_literal_args_t *data) {
   dep_printf_format_t format = {.only_dashes = true,
@@ -34209,10 +34216,15 @@ static SHELL_NONNULL(1) dep_printf_format_kind_t
       !dep_printf_literal_emit(&format, (unsigned char)format.field))
     return DEP_PRINTF_INVALID_FORMAT;
   if (after_options || !format.leading_dash) {
-    if (fields)
-      *fields = !format.other_conversion && format.string_fields <= UINT32_MAX
-                    ? (uint32_t)format.string_fields
-                    : 0;
+    if (fields) {
+      size_t text = format.string_fields + format.character_fields;
+      *fields = (dep_printf_cycle_width_t){0};
+      if (!format.other_conversion && text <= UINT32_MAX) {
+        fields->text = (uint32_t)text;
+        if (!format.character_fields)
+          fields->strings = (uint32_t)text;
+      }
+    }
     return DEP_PRINTF_DATA_FORMAT;
   }
   return decoded == 2 && format.only_dashes ? DEP_PRINTF_END_OPTIONS
@@ -34587,11 +34599,11 @@ static SHELL_NONNULL(1, 7, 8) bool dep_printf_assignment_evidence_at(
     /* With bare %s, an unresolved whole quoted scalar contributes exactly
      * one data field and cannot become a format or another destination. */
     dep_token_t format = {cmd->tokens[at], cmd->token_lens[at]};
-    uint32_t fields = 0;
+    dep_printf_cycle_width_t fields;
     if (shell_source_argument_has_dynamic_syntax(format.start, format.len) ||
         dep_printf_format_scan(&format, after_options, &fields, NULL, NULL,
                                NULL) != DEP_PRINTF_DATA_FORMAT ||
-        !fields)
+        !fields.strings)
       return false;
     for (uint32_t j = at + 1u; j < cmd->token_count; ++j) {
       const char *name;
@@ -34975,12 +34987,13 @@ bool shell_dep_printf_string_cycle(const shell_dep_graph_t *graph,
       dep_printf_request(graph, owner, &first, &after_options);
   if (!cmd)
     return false;
-  uint32_t fields = 0;
+  dep_printf_cycle_width_t width;
   dep_token_t format = {cmd->tokens[first], cmd->token_lens[first]};
-  if (dep_printf_format_scan(&format, after_options, &fields, NULL, NULL,
+  if (dep_printf_format_scan(&format, after_options, &width, NULL, NULL,
                              NULL) != DEP_PRINTF_DATA_FORMAT ||
-      !fields)
+      !width.text)
     return false;
+  uint32_t fields = width.text;
   unsigned supplied = cmd->token_count - first - 1u;
   for (uint32_t i = first + 1u; i < cmd->token_count; ++i) {
     dep_token_t data = {cmd->tokens[i], cmd->token_lens[i]};
