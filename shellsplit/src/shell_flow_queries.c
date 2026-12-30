@@ -2279,13 +2279,14 @@ void shell_flow_forward_edge_cut_index(const shell_flow_graph_t *graph,
   (void)flow_forward_filtered_search(graph, roots, NULL, cuts, out, NULL, NULL);
 }
 
-void shell_flow_getopts_fresh_batches(const shell_dep_graph_t *dep,
-                                      const shell_flow_graph_t *flow,
-                                      const shell_flow_point_set_t *reached,
-                                      shell_flow_owner_set_t *out) {
+void shell_flow_getopts_index_build(const shell_dep_graph_t *dep,
+                                    const shell_flow_graph_t *flow,
+                                    const shell_flow_point_set_t *reached,
+                                    shell_flow_getopts_index_t *out) {
   shell_flow_point_set_t roots = {0}, resets = {0}, batches = {0}, stale;
   shell_flow_owner_set_t blocked = {0};
   uint8_t forms[SHELL_DEP_MAX_NODES] = {0};
+  memset(out, 0, sizeof(*out));
   shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
   for (uint16_t at = 0; at < flow->point_count; ++at) {
     if (!shell_flow_point_contains(reached, at))
@@ -2314,6 +2315,8 @@ void shell_flow_getopts_fresh_batches(const shell_dep_graph_t *dep,
         if (form == SHELL_DEP_GETOPTS_EXPLICIT ||
             form == SHELL_DEP_GETOPTS_POSITIONAL)
           shell_flow_point_insert(&batches, at);
+        if (form == SHELL_DEP_GETOPTS_REJECTED_BEFORE_SCAN)
+          shell_flow_owner_insert(&out->rejected_before_scan, owner);
         if (form == SHELL_DEP_GETOPTS_REJECTED_BEFORE_SCAN ||
             (form == SHELL_DEP_GETOPTS_NOT_PARENT &&
              shell_dep_job_analysis_preserves_scalar(cmd, "OPTIND", 6u)))
@@ -2362,16 +2365,25 @@ void shell_flow_getopts_fresh_batches(const shell_dep_graph_t *dep,
         stale.bits[to / 8u] &= (uint8_t)~(1u << (to % 8u));
     }
   }
-  memset(out, 0, sizeof(*out));
   for (uint16_t at = 0; at < flow->point_count; ++at) {
     if (!shell_flow_point_contains(&batches, at))
       continue;
     uint8_t owner = flow->points[at].owner;
     shell_flow_owner_insert(
-        shell_flow_point_contains(&stale, at) ? &blocked : out, owner);
+        shell_flow_point_contains(&stale, at) ? &blocked : &out->fresh_batches,
+        owner);
   }
-  for (unsigned j = 0; j < sizeof(out->bits); ++j)
-    out->bits[j] &= (uint8_t)~blocked.bits[j];
+  for (unsigned j = 0; j < sizeof(out->fresh_batches.bits); ++j)
+    out->fresh_batches.bits[j] &= (uint8_t)~blocked.bits[j];
+}
+
+void shell_flow_getopts_fresh_batches(const shell_dep_graph_t *dep,
+                                      const shell_flow_graph_t *flow,
+                                      const shell_flow_point_set_t *reached,
+                                      shell_flow_owner_set_t *out) {
+  shell_flow_getopts_index_t index;
+  shell_flow_getopts_index_build(dep, flow, reached, &index);
+  *out = index.fresh_batches;
 }
 
 bool shell_flow_walk_reverse(const shell_flow_graph_t *graph,

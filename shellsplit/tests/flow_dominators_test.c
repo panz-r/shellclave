@@ -10990,6 +10990,29 @@ static void temporary_getopts_setup_is_not_a_persistent_cursor_store(void) {
 }
 
 static void getopts_usage_routes(void) {
+  {
+    static shell_dep_graph_t dep;
+    const char source[] =
+        "OPTIND=1 && { getopts -Z q bad -q; getopts q choice; }";
+    CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u,
+                                          "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    shell_flow_graph_t graph;
+    CHECK(shell_flow_graph_build(&dep, &graph));
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t commands;
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&graph, &reached, &commands);
+    shell_flow_getopts_index_t index;
+    shell_flow_getopts_index_build(&dep, &graph, &reached, &index);
+    CHECK(commands.invocation_count == 2);
+    unsigned rejected = graph.points[commands.invocation[0]].owner;
+    unsigned batch = graph.points[commands.invocation[1]].owner;
+    CHECK(shell_flow_owner_contains(&index.rejected_before_scan, rejected));
+    CHECK(!shell_flow_owner_contains(&index.fresh_batches, rejected));
+    CHECK(!shell_flow_owner_contains(&index.rejected_before_scan, batch));
+    CHECK(shell_flow_owner_contains(&index.fresh_batches, batch));
+  }
   literal_builtin_route("unset", "unset -v scratch OPTIND && follow",
                         SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
   literal_builtin_route("getopts", "getopts && no_launch",

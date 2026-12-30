@@ -29150,7 +29150,7 @@ verify_origin:
 
 typedef struct {
   bool ready;
-  shell_flow_owner_set_t fresh_batches;
+  shell_flow_getopts_index_t index;
 } getopts_cursor_memo_t;
 
 static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_fresh_getopts_batch(
@@ -29191,11 +29191,11 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_fresh_getopts_batch(
         if (charge > SG_EFFECT_MAX_VISITS - *visits)
           return SG_ERR_TRUNC;
         *visits += charge;
-        shell_flow_getopts_fresh_batches(dep, flow, reached,
-                                         &memo->fresh_batches);
+        shell_flow_getopts_index_build(dep, flow, reached, &memo->index);
         memo->ready = true;
       }
-      if (shell_flow_owner_contains(&memo->fresh_batches, owner))
+      if (shell_flow_owner_contains(&memo->index.fresh_batches, owner) ||
+          shell_flow_owner_contains(&memo->index.rejected_before_scan, owner))
         continue;
     }
     consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, owner,

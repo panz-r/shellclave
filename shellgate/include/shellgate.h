@@ -4494,7 +4494,8 @@ typedef enum {
   /* A selected Bash getopts batch must observe a successful OPTIND=1
    * store with no intervening cursor-consuming or opaque event on every
    * modeled route. The COMMAND trie selects batch-start requests, not
-   * every iteration in the same batch. Explicit literal arguments and
+   * every iteration in the same batch. A certified pre-scan usage
+   * rejection starts no batch. Explicit literal arguments and
    * implicit positional inputs share the cursor proof; the latter supplies
    * no evidence of argument count or content. Neither form predicts an
    * option, scanner success, or behavior in an unmodeled function frame. */

@@ -2156,6 +2156,19 @@ void shell_flow_forward_cut_index(const shell_flow_graph_t *graph,
                                   shell_flow_point_set_t *out)
     SHELL_NONNULL(1, 2, 3, 4);
 
+typedef struct {
+  shell_flow_owner_set_t fresh_batches;
+  shell_flow_owner_set_t rejected_before_scan;
+} shell_flow_getopts_index_t;
+
+/* Both projections use one parser-request census and closure. A certified
+ * rejection before scanning is not a fresh batch and does not start one. */
+void shell_flow_getopts_index_build(const shell_dep_graph_t *dep,
+                                    const shell_flow_graph_t *flow,
+                                    const shell_flow_point_set_t *reached,
+                                    shell_flow_getopts_index_t *out)
+    SHELL_NONNULL(1, 2, 3, 4);
+
 /* Index supported Bash parser batches whose invocation can only be
  * reached with a fresh cursor. Resets on alternate routes can jointly
  * cover a merge. The caller supplies the full reached set. One forward

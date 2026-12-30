@@ -15358,6 +15358,10 @@ static void test_positional_option_batch_needs_its_own_cursor_restart(void) {
   forwarded.first.owner_policy = head;
   forwarded.getopts_batch_head_only = true;
   CHECK(sg_gate_set_effect_rules(gate, &forwarded, 1) == SG_OK);
+  check(gate, "getopts -Z q bad -q", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "getopts -- q", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "getopts -Z q bad \"$next\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
   check(gate, "OPTIND=1 && getopts q choice \"$@\"", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "OPTIND=1 && builtin getopts q choice \"${@}\"",
         SG_EFFECT_NO_MATCH, 0, 0);
