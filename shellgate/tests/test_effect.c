@@ -15927,6 +15927,54 @@ static void test_bound_scalar_frame_uses_logical_operand_coordinates(void) {
   st_policy_free(label);
 }
 
+static void test_declared_scalar_numeric_and_destination_value(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("bounded_fixture --value *");
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("bounded_fixture"),
+      .operand_prefix = OPERAND_TEXT("seconds="),
+      .argument = 2,
+  };
+  sg_effect_rule_t rule = {
+      .id = 606813u,
+      .first = {.kind = SG_EFFECT_COMMAND_DECIMAL_IN_RANGE,
+                .owner_policy = owner,
+                .operand_model = &model,
+                .minimum_decimal = 1u,
+                .maximum_decimal = 30u},
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "value=30; bounded_fixture --value seconds=\"$value\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "value=31; bounded_fixture --value seconds=\"$value\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "value=31x; bounded_fixture --value seconds=\"$value\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "a=3; b=0; bounded_fixture --value seconds=\"$a$b\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.kind = SG_EFFECT_COMMAND_DESTINATION_IS;
+  rule.first.minimum_decimal = rule.first.maximum_decimal = 0u;
+  rule.first.destination = "https://internal.invalid/release";
+  rule.first.destination_length = strlen(rule.first.destination);
+  model.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("registry=");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "root=https://internal.invalid; bounded_fixture --value "
+        "registry=\"$root/release\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "root=https://outside.invalid; bounded_fixture --value "
+        "registry=\"$root/release\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+}
+
 static void
 test_byte_policy_respects_attested_character_guard_reachability(void) {
   sg_gate_t *gate = sg_gate_new();
@@ -75709,6 +75757,7 @@ int main(void) {
   test_seek_input_requires_admitted_literal_path_word();
   test_raw_record_operand_excludes_actual_delimiter();
   test_label_bounds_actual_argv_bytes();
+  test_declared_scalar_numeric_and_destination_value();
   test_bound_scalar_frame_uses_logical_operand_coordinates();
   test_byte_policy_respects_attested_character_guard_reachability();
   test_c_range_capture_survives_fresh_store_but_not_overwrite();

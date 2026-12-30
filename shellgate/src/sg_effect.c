@@ -12536,6 +12536,35 @@ static SHELL_NONNULL(1, 2) bool operand_byte_property_matches(
                    length <= clause->maximum_operand_bytes;
 }
 
+static bool scalar_value_property(sg_effect_kind_t kind) {
+  return scalar_byte_property(kind) || destination_kind(kind) ||
+         kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE ||
+         kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK;
+}
+
+/* Static operands and reaching scalar operands share exactly the authored
+ * numeric units, mode masks, bytes and destination comparison. */
+static SHELL_NONNULL(1, 2) fact_truth_t
+    modeled_operand_value_property(const sg_effect_clause_t *clause,
+                                   const char *value, size_t length) {
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  if (clause->kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE)
+    return decimal_quantity_test(value, length, clause->minimum_decimal,
+                                 clause->maximum_decimal, model->decimal_units,
+                                 model->maximum_fraction_digits,
+                                 model->decimal_unbounded_values);
+  if (clause->kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK)
+    return octal_mode_test(value, length, clause->required_mode_bits,
+                           clause->allowed_mode_bits);
+  if (scalar_byte_property(clause->kind))
+    return operand_byte_property_matches(clause, value, length) ? FACT_YES
+                                                                : FACT_NO;
+  return length == clause->destination_length &&
+                 !memcmp(value, clause->destination, length)
+             ? FACT_YES
+             : FACT_NO;
+}
+
 typedef struct {
   command_subject_index_t *subjects;
   uint8_t owner;
@@ -12560,10 +12589,10 @@ static bool effect_bound_scalar_lookup(const char *name, size_t length,
  * Resolved word vectors retain zero/multiple fields; unresolved ordinary
  * quoted scalar fragments borrow their actual per-invocation values.
  * Never reinterpret a resolved word or equate token count with argv width. */
-static SHELL_NONNULL(1, 2, 3, 4, 5) bool entry_scalar_byte_requirement(
+static SHELL_NONNULL(1, 2, 3, 4, 5) bool entry_scalar_value_requirement(
     const shell_dep_node_t *node, const sg_effect_clause_t *clause,
-    command_subject_index_t *subjects, sg_error_t *error,
-    fact_truth_t *result) {
+    command_subject_index_t *subjects, sg_error_t *error, fact_truth_t *result,
+    uint32_t *slot) {
   const sg_effect_operand_model_t *model = clause->operand_model;
   const shell_dep_cmd_t *cmd = &node->cmd;
   if (!subjects->entry_scalar || !subjects->entry_scalar->flow ||
@@ -12634,11 +12663,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool entry_scalar_byte_requirement(
            modeled_operand_bytes(
                model, (const char *)field.payload,
                &(operand_selection_t){.length = field.payload_length}, &length,
-               true)) {
-    bool meets = operand_byte_property_matches(
+               scalar_byte_property(clause->kind))) {
+    if (slot)
+      *slot = (uint32_t)index;
+    fact_truth_t proof = modeled_operand_value_property(
         clause, (const char *)field.payload + model->operand_prefix.length,
         length);
-    *result = meets ? FACT_NO : subject == FACT_YES ? FACT_YES : FACT_UNKNOWN;
+    *result = proof == FACT_YES                         ? FACT_NO
+              : proof == FACT_NO && subject == FACT_YES ? FACT_YES
+                                                        : FACT_UNKNOWN;
   } else
     *result = FACT_UNKNOWN;
   return true;
@@ -12669,28 +12702,14 @@ static fact_truth_t modeled_value_requirement(const shell_dep_node_t *node,
                             scalar_byte_property(c->kind))) {
     if (slot)
       *slot = selection.slot;
-    const char *value = storage->data + model->operand_prefix.length;
-    if (c->kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE)
-      proof = decimal_quantity_test(value, length, c->minimum_decimal,
-                                    c->maximum_decimal, model->decimal_units,
-                                    model->maximum_fraction_digits,
-                                    model->decimal_unbounded_values);
-    else if (c->kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK)
-      proof = octal_mode_test(value, length, c->required_mode_bits,
-                              c->allowed_mode_bits);
-    else if (scalar_byte_property(c->kind))
-      proof =
-          operand_byte_property_matches(c, value, length) ? FACT_YES : FACT_NO;
-    else
-      proof = length == c->destination_length &&
-                      !memcmp(value, c->destination, length)
-                  ? FACT_YES
-                  : FACT_NO;
+    proof = modeled_operand_value_property(
+        c, storage->data + model->operand_prefix.length, length);
   }
   if (proof == FACT_UNKNOWN && *error == SG_OK &&
-      scalar_byte_property(c->kind)) {
+      scalar_value_property(c->kind)) {
     fact_truth_t violation;
-    if (entry_scalar_byte_requirement(node, c, subjects, error, &violation))
+    if (entry_scalar_value_requirement(node, c, subjects, error, &violation,
+                                       slot))
       return violation;
   }
   if (proof == FACT_YES)
@@ -47322,7 +47341,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
     }
     if (queries & (SG_FLOW_UNARY_COMMAND | SG_FLOW_SETUP_LIMIT)) {
       if (!entry_scalar.flow &&
-          (scalar_byte_property(step->rule.first.kind) ||
+          (scalar_value_property(step->rule.first.kind) ||
+           scalar_value_property(step->rule.second.kind) ||
            step->rule.first.kind == SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT)) {
         if (modeled && commands_indexed) {
           ensure_flow_schedule(&flow, &reached, &schedule);
