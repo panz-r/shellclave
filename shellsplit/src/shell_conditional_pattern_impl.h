@@ -5673,28 +5673,43 @@ static SHELL_NONNULL(1, 2, 3) shell_case_match_t
 }
 
 /* This first mixed-entry shape needs no descriptor/CWD join or
- * expansion-status merge at the second arm: its bodies are only literal,
- * operandless external launches. The common Bash builtin registry excludes
+ * expansion-status merge at the second arm: its bodies are only static
+ * external launches. The common Bash builtin registry excludes
  * commands that could change the current interpreter. */
-static SHELL_NONNULL(1, 2) bool case_plain_launch_body(
-    const char *source, const shell_case_clause_t *clause) {
-  if (clause->command_count != 1u || clause->group_count)
+static SHELL_NONNULL(1, 2, 3) bool case_plain_launch_body(
+    const char *source, const shell_parse_result_t *parsed,
+    const shell_case_clause_t *clause) {
+  if (clause->command_count != 1u || clause->group_count ||
+      parsed->cmds[clause->first_command].pipeline_time_mode !=
+          SHELL_PIPE_TIME_NONE)
     return false;
   size_t first = clause->body_start, end = clause->body_end;
+  if (!shell_source_work_charge(end - first))
+    return false;
   while (first < end && shell_ascii_space((unsigned char)source[first]))
     ++first;
   while (end > first && shell_ascii_space((unsigned char)source[end - 1u]))
     --end;
-  if (first == end ||
-      (!shell_ascii_alpha((unsigned char)source[first]) &&
-       source[first] != '_') ||
-      !shell_source_work_charge(clause->body_end - clause->body_start))
+  if (first == end || (!shell_ascii_alpha((unsigned char)source[first]) &&
+                       source[first] != '_'))
     return false;
-  for (size_t j = first + 1u; j < end; ++j)
+  size_t head_end = first + 1u;
+  while (head_end < end &&
+         (shell_ascii_alnum((unsigned char)source[head_end]) ||
+          shell_ascii_in("_.-/", (unsigned char)source[head_end])))
+    ++head_end;
+  if (shell_source_word_is_builtin(source + first, head_end - first) ||
+      (head_end < end &&
+       !shell_ascii_in(" \t", (unsigned char)source[head_end])))
+    return false;
+  /* After the fixed executable, inert unquoted argument bytes cannot
+   * read or modify parent shell state. Do not treat other whitespace as
+   * an argument separator and never cross a newline or metacharacter. */
+  for (size_t j = head_end; j < end; ++j)
     if (!shell_ascii_alnum((unsigned char)source[j]) &&
-        !shell_ascii_in("_.-", (unsigned char)source[j]))
+        !shell_ascii_in(" \t_.-/+=:@%,", (unsigned char)source[j]))
       return false;
-  return !shell_source_word_is_builtin(source + first, end - first);
+  return true;
 }
 
 static SHELL_NONNULL(1, 2, 3) bool case_optional_fallthrough_pair(
@@ -5708,8 +5723,8 @@ static SHELL_NONNULL(1, 2, 3) bool case_optional_fallthrough_pair(
   return first->terminator == SHELL_CASE_END_FALLTHROUGH &&
          (second->terminator == SHELL_CASE_END_BREAK ||
           second->terminator == SHELL_CASE_END_IMPLICIT) &&
-         case_plain_launch_body(source, first) &&
-         case_plain_launch_body(source, second);
+         case_plain_launch_body(source, parsed, first) &&
+         case_plain_launch_body(source, parsed, second);
 }
 
 shell_error_t shell_case_select_arms(const char *source,

@@ -11614,6 +11614,8 @@ test_case_handler_policy_distinguishes_exclusive_and_forced_arms(void) {
                                           ~SHELL_FEAT_CASE) == SG_OK);
   st_policy_t *urgent = command_policy("page_team");
   st_policy_t *ordinary = command_policy("enqueue");
+  add_command_pattern(urgent, "page_team --level=urgent");
+  add_command_pattern(ordinary, "enqueue inbox/normal");
   sg_effect_rule_t rule = {
       .id = 60648,
       .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = urgent},
@@ -11646,6 +11648,14 @@ test_case_handler_policy_distinguishes_exclusive_and_forced_arms(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "case $state in urgent) page_team ;& normal) enqueue ;; esac",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "case $state in urgent) page_team --level=urgent ;& "
+        "normal) enqueue inbox/normal ;; esac",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "case $state in urgent) page_team --level=urgent ;; "
+        "normal) enqueue inbox/normal ;; esac",
+        SG_EFFECT_NO_MATCH, 0, 0);
   const char *argv = "6:urgent,";
   CHECK(sg_gate_set_expand_word_netargv(gate, resolve_case_policy_value,
                                         &argv) == SG_OK);
