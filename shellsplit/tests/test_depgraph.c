@@ -20448,6 +20448,12 @@ TEST(literal_inline_read_value_preserves_data_and_separates_eof) {
   } cases[] = {
       {"IFS= read item <<< 'é\\ x'", "é x", true},
       {"IFS= read -d : item <<< 'é\\:x:'", "é:x", true},
+      {"IFS=' ' read -r item <<< ' a b '", "a b", true},
+      {"IFS=' ' read -r item <<< '  '", "", true},
+      {"IFS=$'\\t' read -r item <<< $'\\ta b\\t'", "a b", true},
+      {"IFS=' ' read item <<< ' \\ a\\  '", " a ", true},
+      {"IFS=' ' read item <<< '\\ a '", " a", true},
+      {"IFS=' ' read item <<< ' a\\ '", "a ", true},
       {"IFS= read -r item <<< ' a b '", " a b ", true},
       {"IFS='' read -r -d : item <<< 'a:b'", "a", true},
       {"IFS= read -d : item <<< 'a\\:b:'", "a:b", true},
@@ -20492,6 +20498,12 @@ TEST(literal_process_read_value_uses_the_same_record_stream) {
       {"IFS= read item < <(printf '%s\\n' 'é\\ x')", "é x", true},
       {"IFS= read -d : item < <(printf '%s' 'é\\:x:')", "é:x", true},
       {"IFS= read item < <(printf '\\377\\n')", NULL, false},
+      {"IFS=' ' read -r item < <(printf '  a b  \\n')", "a b", true},
+      {"IFS=' ' read -r item < <(printf '  a b  ')", "a b", false},
+      {"IFS=' ' read -r item < <(printf '   \\n')", "", true},
+      {"IFS=$'\\t' read -r item < <(printf '\\ta b\\t\\n')", "a b", true},
+      {"IFS=' ' read item < <(printf '%s%s' ' ' '\\ a\\  ') ", " a ", false},
+      {"IFS=' ' read item < <(printf '%s\\n' ' \\  ')", " ", true},
       {"IFS= read -r item < <(echo é)", "é", true},
       {"IFS= read -d : item < <(printf '%s%s' 'a\\' ':b:')", "a:b", true},
       {"read -N 3 item < <(printf ' a ')", " a ", true},
@@ -20525,6 +20537,26 @@ TEST(literal_process_read_value_uses_the_same_record_stream) {
            !memcmp(bytes, cases[j].expected, length) &&
            request.complete == cases[j].complete);
   }
+  pass_count++;
+}
+
+TEST(literal_read_capacity_applies_after_ifs_trimming) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("IFS=' ' read -r item <<< '   a   '", &graph) == SHELL_DEP_OK);
+  int owner = find_nth_cmd(&graph, 0);
+  ASSERT(owner >= 0);
+  shell_dep_read_literal_value_t request = {.name_length = 777u};
+  char bytes[2] = {'x', 'y'};
+  size_t length = 999u;
+  ASSERT(shell_dep_read_local_inline_value(&graph, owner, &request, bytes, 1,
+                                           &length));
+  ASSERT(length == 1u && bytes[0] == 'a' && bytes[1] == 'y' &&
+         request.complete);
+  request = (shell_dep_read_literal_value_t){.name_length = 777u};
+  length = 999u;
+  ASSERT(!shell_dep_read_local_inline_value(&graph, owner, &request, bytes, 0,
+                                            &length));
+  ASSERT(length == 999u && request.name_length == 777u && bytes[0] == 'a');
   pass_count++;
 }
 
@@ -43280,6 +43312,7 @@ int main(int argc, char **argv) {
   RUN(literal_process_read_value_uses_the_same_record_stream);
   RUN(counted_scalar_equality_supplies_literal_on_one_raw_lane);
   RUN(literal_inline_read_value_preserves_data_and_separates_eof);
+  RUN(literal_read_capacity_applies_after_ifs_trimming);
   RUN(read_target_proof_excludes_split_or_restored_destinations);
   RUN(validation_rejects_wrong_side_of_local_pipe);
   RUN(validation_rejects_list_neighbor_pipe_flow);

@@ -1021,10 +1021,10 @@ bool shell_flow_program_from_depgraph(
         stage[e->to] == CONTROL_STAGE)
       continue;
     /* The selected read evaluator already applied command-local IFS to
-     * the input and assignment alternatives. Its exact empty prefix is
+     * the input and assignment alternatives. Its literal whitespace prefix is
      * neither a parent assignment nor a second control stage. Retain the
      * edge, but do not reject the otherwise certified read continuation. */
-    if (shell_dep_read_empty_ifs_prefix(from, to, e) &&
+    if (shell_dep_read_literal_ifs_prefix(from, to, e) &&
         stage[e->to] == CONTROL_STAGE)
       continue;
     /* The cohort producer independently certified that each retained

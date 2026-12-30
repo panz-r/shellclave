@@ -15166,20 +15166,24 @@ typedef struct {
   char utf8[4];
   uint8_t utf8_bytes;
   bool ignore_delimiter, ignore_nul_in_text, count_selected;
-  bool raw, escaped;
-  char *output; /* Optional bounded exact payload sink. */
+  bool raw, escaped, utf8_escaped;
+  uint8_t *quoted; /* Optional bitset of escaped actual payload bytes. */
+  char *output;    /* Optional bounded exact payload sink. */
   size_t capacity;
 } dep_read_record_t;
 
 static SHELL_NONNULL(1,
                      2) bool dep_read_record_append(dep_read_record_t *record,
                                                     const char *bytes,
-                                                    size_t count) {
+                                                    size_t count, bool quoted) {
   if (record->output) {
     if (count > record->capacity - record->first.bytes ||
         memchr(bytes, 0, count))
       return false;
     memcpy(record->output + record->first.bytes, bytes, count);
+    if (quoted && record->quoted)
+      for (size_t j = record->first.bytes; j < record->first.bytes + count; ++j)
+        record->quoted[j / 8u] |= (uint8_t)(1u << (j % 8u));
   }
   record->first.bytes += count;
   return true;
@@ -15228,6 +15232,8 @@ static SHELL_NONNULL(1, 3) bool dep_read_record_prefix(const char *data,
           (byte > 127u &&
            (record->character_mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8 ||
             consensus_text))) {
+        if (!record->utf8_bytes)
+          record->utf8_escaped = escaped;
         record->utf8[record->utf8_bytes++] = (char)byte;
         const size_t width =
             shell_scalar_utf8_width(record->utf8, record->utf8_bytes);
@@ -15236,7 +15242,8 @@ static SHELL_NONNULL(1, 3) bool dep_read_record_prefix(const char *data,
             return false;
           continue;
         }
-        if (!dep_read_record_append(record, record->utf8, width))
+        if (!dep_read_record_append(record, record->utf8, width,
+                                    record->utf8_escaped))
           return false;
         record->utf8_bytes = 0u;
       } else {
@@ -15246,7 +15253,7 @@ static SHELL_NONNULL(1, 3) bool dep_read_record_prefix(const char *data,
         if (!byte)
           continue;
         char text = (char)byte;
-        if (!dep_read_record_append(record, &text, 1u))
+        if (!dep_read_record_append(record, &text, 1u, escaped))
           return false;
       }
       record->first.terminated =
@@ -15261,7 +15268,7 @@ static SHELL_NONNULL(1, 3) bool dep_read_record_prefix(const char *data,
     while (width) {
       const char *nul = memchr(data, 0, width);
       size_t span = nul ? (size_t)(nul - data) : width;
-      if (span && !dep_read_record_append(record, data, span))
+      if (span && !dep_read_record_append(record, data, span, false))
         return false;
       if (!nul)
         break;
@@ -15443,19 +15450,85 @@ bool shell_dep_read_local_inline_record(const shell_dep_graph_t *graph,
   return true;
 }
 
-bool shell_dep_read_empty_ifs_prefix(const shell_dep_node_t *from,
-                                     const shell_dep_node_t *to,
-                                     const shell_dep_edge_t *edge) {
+/* A temporary read IFS operand is distinct from an inherited binding.
+ * Decode only the retained, literal assignment value. */
+static SHELL_NONNULL(1, 2,
+                     3) bool dep_read_ifs_edge(const shell_dep_node_t *from,
+                                               const shell_dep_node_t *to,
+                                               const shell_dep_edge_t *edge) {
   return edge->type == SHELL_EDGE_ENV && edge->dir == SHELL_DIR_FORWARD &&
          !edge->flags && from->type == SHELL_NODE_DOC &&
          from->doc.kind == SHELL_DOC_ENVVAR && !from->doc.flags &&
          from->doc.name_len == 3u && !memcmp(from->doc.name, "IFS", 3u) &&
-         (!from->doc.value_len ||
-          (from->doc.value && shell_dep_read_empty_ifs_value(
-                                  from->doc.value, from->doc.value_len))) &&
          to->type == SHELL_NODE_CMD && to->cmd.kind == SHELL_COMMAND_SIMPLE &&
          to->cmd.read_outcomes &&
          !(to->cmd.read_outcomes & SHELL_DEP_READ_UNPROVED);
+}
+
+bool shell_dep_read_empty_ifs_prefix(const shell_dep_node_t *from,
+                                     const shell_dep_node_t *to,
+                                     const shell_dep_edge_t *edge) {
+  return dep_read_ifs_edge(from, to, edge) &&
+         (!from->doc.value_len ||
+          (from->doc.value && shell_dep_read_empty_ifs_value(
+                                  from->doc.value, from->doc.value_len)));
+}
+
+typedef struct {
+  uint64_t bits[2];
+  bool nonwhite, rejected;
+} dep_read_ifs_t;
+
+static bool dep_read_ifs_white(unsigned char byte) {
+  return byte == ' ' || byte == '\t' || byte == '\n';
+}
+
+static SHELL_NONNULL(3) bool dep_read_ifs_byte(unsigned char byte,
+                                               size_t position, void *context) {
+  (void)position;
+  dep_read_ifs_t *ifs = context;
+  if (!byte || byte >= 128u) {
+    ifs->rejected = true;
+    return false;
+  }
+  ifs->bits[byte / 64u] |= UINT64_C(1) << (byte % 64u);
+  ifs->nonwhite |= !dep_read_ifs_white(byte);
+  return true;
+}
+
+static SHELL_NONNULL(1) bool dep_read_ifs_contains(const dep_read_ifs_t *ifs,
+                                                   unsigned char byte) {
+  return byte < 128u && (ifs->bits[byte / 64u] & (UINT64_C(1) << (byte % 64u)));
+}
+
+static SHELL_NONNULL(1, 3) bool dep_read_ifs_value(const char *text,
+                                                   size_t length,
+                                                   dep_read_ifs_t *ifs) {
+  size_t decoded;
+  *ifs = (dep_read_ifs_t){0};
+  return !length || (shell_word_visit_static_value(
+                         text, length, dep_read_ifs_byte, ifs, &decoded) &&
+                     !ifs->rejected);
+}
+
+static SHELL_NONNULL(1, 2) bool dep_read_ifs_literal(const shell_dep_doc_t *doc,
+                                                     dep_read_ifs_t *ifs) {
+  return dep_read_ifs_value(doc->value_len ? doc->value : "", doc->value_len,
+                            ifs);
+}
+
+static SHELL_NONNULL(1) bool dep_read_whitespace_ifs_value(const char *text,
+                                                           size_t length) {
+  dep_read_ifs_t ifs;
+  return dep_read_ifs_value(text, length, &ifs) && !ifs.nonwhite;
+}
+
+bool shell_dep_read_literal_ifs_prefix(const shell_dep_node_t *from,
+                                       const shell_dep_node_t *to,
+                                       const shell_dep_edge_t *edge) {
+  return dep_read_ifs_edge(from, to, edge) &&
+         dep_read_whitespace_ifs_value(
+             from->doc.value_len ? from->doc.value : "", from->doc.value_len);
 }
 
 typedef bool (*dep_read_literal_frame_t)(const shell_dep_graph_t *, uint32_t,
@@ -15497,27 +15570,47 @@ static SHELL_NONNULL(1, 3, 4, 6, 7) bool dep_read_literal_value(
         return false;
     }
   }
-  bool empty = false;
+  bool local_ifs = false;
+  dep_read_ifs_t ifs = {0};
   for (uint32_t j = 0; j < graph->edge_count; ++j) {
     const shell_dep_edge_t *edge = &graph->edges[j];
-    if (edge->to == owner && shell_dep_read_empty_ifs_prefix(
-                                 &graph->nodes[edge->from], node, edge)) {
-      if (empty)
-        return false;
-      empty = true;
-    }
+    if (edge->to != owner ||
+        !dep_read_ifs_edge(&graph->nodes[edge->from], node, edge))
+      continue;
+    if (local_ifs || !dep_read_ifs_literal(&graph->nodes[edge->from].doc, &ifs))
+      return false;
+    local_ifs = true;
   }
+  bool empty = local_ifs && !ifs.bits[0] && !ifs.bits[1];
   char scratch[256];
-  dep_read_record_t record = {.output = scratch, .capacity = sizeof scratch};
-  if (!frame(graph, owner, &record) || record.first.bytes > capacity)
+  uint8_t quoted[sizeof scratch / 8u] = {0};
+  dep_read_record_t record = {
+      .output = scratch, .capacity = sizeof scratch, .quoted = quoted};
+  if (!frame(graph, owner, &record))
     return false;
   /* Bash -N ignores IFS splitting as well as the delimiter. A certified
    * exact-count frame (including an incomplete assigned frame) is already
    * an unsplit value even when the caller supplied no IFS premise. */
-  if (!empty && !implicit && !record.ignore_delimiter)
+  size_t begin = 0, end = record.first.bytes;
+  if (!empty && !implicit && !record.ignore_delimiter) {
+    if (!local_ifs || ifs.nonwhite || !node->cmd.read_plain_target_argument)
+      return false;
+    /* With one named target and only IFS whitespace, Bash keeps the
+     * internal separators and removes only the outer unquoted IFS run. */
+    while (begin < end && !(quoted[begin / 8u] & (1u << (begin % 8u))) &&
+           dep_read_ifs_contains(&ifs, (unsigned char)scratch[begin]))
+      ++begin;
+    while (end > begin &&
+           !(quoted[(end - 1u) / 8u] & (1u << ((end - 1u) % 8u))) &&
+           dep_read_ifs_contains(&ifs, (unsigned char)scratch[end - 1u]))
+      --end;
+  }
+  /* The caller receives the assigned value, not the pre-split record.
+   * Check its capacity only after trimming, and commit all outputs together. */
+  if (end - begin > capacity)
     return false;
-  memcpy(bytes, scratch, record.first.bytes);
-  *length = record.first.bytes;
+  memcpy(bytes, scratch + begin, end - begin);
+  *length = end - begin;
   *out = (shell_dep_read_literal_value_t){name, width, record.first.terminated};
   return true;
 }
@@ -43025,21 +43118,21 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
      * operands. Snapshot phases still exclude these own redirects from argv
      * expansion and exclude later redirects from earlier operand expansion. */
     uint32_t setup_token = 0;
-    /* The read's own decoded-empty IFS prefix is temporary and contains no
-     * expression effect. Publish its literal input setup as with an
+    /* The read's own literal whitespace-only IFS prefix is temporary and
+     * contains no expression effect. Publish its literal input setup as with an
      * ordinary direct stage, without admitting arbitrary prefixes. */
-    bool empty_ifs_read =
+    bool literal_ifs_read =
         command == 1u && effective_command == command && effective_builtin &&
         dep_token_static_equals(effective_builtin, "read") &&
         tokens->tokens[0].len >= 4u &&
         !memcmp(tokens->tokens[0].start, "IFS=", 4) &&
-        shell_dep_read_empty_ifs_value(tokens->tokens[0].start + 4u,
-                                       tokens->tokens[0].len - 4u);
+        dep_read_whitespace_ifs_value(tokens->tokens[0].start + 4u,
+                                      tokens->tokens[0].len - 4u);
     bool input_setup =
         has_inline_input &&
         (setup_background ||
          (setup_foreground &&
-          (compound_command || command == 0 || empty_ifs_read) &&
+          (compound_command || command == 0 || literal_ifs_read) &&
           argv_presence == DEP_ARGV_PRESENT && local_setup_owner));
     dep_setup_open_counts_t *inline_open_counts =
         setup_background ? &background_open_counts : NULL;

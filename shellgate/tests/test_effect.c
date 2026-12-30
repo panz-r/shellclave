@@ -5292,6 +5292,13 @@ static void test_effective_launch_environment(void) {
       gate, "read -r -N 2 same same <<< on && VERIFY=$same publish_fixture",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   check_with_limits(
+      gate, "IFS=' ' read -r first <<< ' on ' && VERIFY=$first publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "IFS=' ' read -r first <<< ' off ' && VERIFY=$first publish_fixture",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(
       gate,
       "IFS= read -r first second <<< on && VERIFY=${second-on} publish_fixture",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);

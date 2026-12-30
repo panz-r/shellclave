@@ -396,6 +396,13 @@ bool shell_dep_job_capture_document(const shell_dep_doc_t *doc)
 bool shell_dep_read_exact_count_ignores_ifs(const shell_dep_graph_t *graph,
                                             uint32_t owner) SHELL_NONNULL(1);
 
+/* A literal temporary IFS containing only Bash IFS whitespace is an
+ * admitted read setup prefix, not a parent scalar assignment. */
+bool shell_dep_read_literal_ifs_prefix(const shell_dep_node_t *from,
+                                       const shell_dep_node_t *to,
+                                       const shell_dep_edge_t *edge)
+    SHELL_NONNULL(1, 2, 3);
+
 bool shell_dep_read_empty_ifs_prefix(const shell_dep_node_t *from,
                                      const shell_dep_node_t *to,
                                      const shell_dep_edge_t *edge)
