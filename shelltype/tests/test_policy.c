@@ -2797,6 +2797,13 @@ static int policy_test_positive_opaque_field_shape(void) {
   ASSERT(st_policy_proves_argv_shape(policy, numeric, 3));
   ASSERT(!st_policy_proves_argv_shape(policy, malformed, 3));
   ASSERT(!st_policy_may_match_argv_shape(policy, malformed, 3));
+  ASSERT_OK(test_st_policy_add(policy, "typed #n *"));
+  const st_argv_shape_field_t known_number[] = {
+      {"typed", 5, false}, {"42", 2, false}, {NULL, 3, true}};
+  const st_argv_shape_field_t not_number[] = {
+      {"typed", 5, false}, {"no", 2, false}, {NULL, 3, true}};
+  ASSERT(st_policy_proves_argv_shape(policy, known_number, 3));
+  ASSERT(!st_policy_may_match_argv_shape(policy, not_number, 3));
   st_policy_free(policy);
   st_policy_ctx_release(ctx);
   return 1;

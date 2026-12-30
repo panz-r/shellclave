@@ -17930,6 +17930,20 @@ static void test_declared_scalar_numeric_and_destination_value(void) {
                     "v=abc; if probe; then v=xyz; fi; bounded_fixture --value "
                     "seconds=31 \"$v\"",
                     &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  st_policy_t *typed_shape = command_policy("bounded_fixture --value #n *");
+  model.shape_policy = typed_shape;
+  rule.first.owner_policy = typed_shape;
+  model.operand_prefix = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "v=abc; if probe; then v=xyz; fi; bounded_fixture --value 30 \"$v\"",
+      &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "v=abc; if probe; then v=xyz; fi; bounded_fixture --value 31 \"$v\"",
+      &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  model.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("seconds=");
   model.shape_policy = owner;
   rule.first.owner_policy = owner;
   rule.first.kind = SG_EFFECT_COMMAND_DESTINATION_IS;
@@ -17955,6 +17969,7 @@ static void test_declared_scalar_numeric_and_destination_value(void) {
                     "registry=https://outside.invalid/release \"$v\"",
                     &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
+  st_policy_free(typed_shape);
   st_policy_free(narrow_shape);
   st_policy_free(owner);
 }
