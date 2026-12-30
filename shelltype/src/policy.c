@@ -2755,13 +2755,19 @@ static SHELL_NONNULL(1, 2) bool compound_shape_candidate(
   size_t symbol = candidate->compound_capture_length;
   size_t suffix = candidate->text_length - prefix - symbol - 2u;
   size_t shared = field->prefix_length < prefix ? field->prefix_length : prefix;
+  size_t trailing =
+      field->suffix_length < suffix ? field->suffix_length : suffix;
   if ((field->length != SIZE_MAX &&
        (prefix > field->length || suffix > field->length - prefix)) ||
-      (shared && memcmp(field->prefix, candidate->text, shared)))
+      (shared && memcmp(field->prefix, candidate->text, shared)) ||
+      (trailing &&
+       memcmp(field->suffix + field->suffix_length - trailing,
+              candidate->text + candidate->text_length - trailing, trailing)))
     return false;
-  return !universal || (!suffix && field->prefix_length >= prefix &&
-                        candidate->compound_capture_type == ST_TYPE_ANY &&
-                        symbol == 1u && candidate->text[prefix + 1u] == '*');
+  return !universal ||
+         (field->prefix_length >= prefix && field->suffix_length >= suffix &&
+          candidate->compound_capture_type == ST_TYPE_ANY && symbol == 1u &&
+          candidate->text[prefix + 1u] == '*');
 }
 
 static SHELL_NONNULL(1, 2) bool policy_argv_shape_walk(
@@ -2774,7 +2780,11 @@ static SHELL_NONNULL(1, 2) bool policy_argv_shape_walk(
         (fields[j].opaque && fields[j].data) ||
         (fields[j].prefix_length &&
          (!fields[j].opaque || !fields[j].prefix ||
-          fields[j].prefix_length > fields[j].length)))
+          fields[j].prefix_length > fields[j].length)) ||
+        (fields[j].suffix_length &&
+         (!fields[j].opaque || !fields[j].suffix ||
+          fields[j].suffix_length >
+              fields[j].length - fields[j].prefix_length)))
       return !universal;
   uint32_t path[ST_MAX_CMD_TOKENS + 1u] = {0};
   uint32_t next[ST_MAX_CMD_TOKENS] = {0};
@@ -2876,7 +2886,14 @@ static SHELL_NONNULL(1, 2) bool policy_argv_shape_walk(
                      field->prefix_length <= candidate->text_length &&
                      (!field->prefix_length ||
                       !memcmp(field->prefix, candidate->text,
-                              field->prefix_length)))
+                              field->prefix_length)) &&
+                     field->suffix_length <=
+                         candidate->text_length - field->prefix_length &&
+                     (!field->suffix_length ||
+                      !memcmp(field->suffix,
+                              candidate->text + candidate->text_length -
+                                  field->suffix_length,
+                              field->suffix_length)))
                   : bytes_equal(field->data ? field->data : "", field->length,
                                 candidate->text, candidate->text_length);
         if (eligible)

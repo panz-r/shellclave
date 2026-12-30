@@ -681,8 +681,8 @@ bool st_policy_may_match_argv_prefix_view(const st_policy_t *policy,
  * an exact literal edge for known fields or an unparameterized whole-field
  * ANY edge. A known complete field can also match its compound pattern or a
  * typed wildcard under an exact predecessor context or all possible contexts.
- * Opaque fields can prove a prefix-only unparameterized ANY compound with
- * certified leading bytes, but not a typed wildcard or arbitrary suffix. False
+ * Opaque fields can prove an unparameterized ANY compound with certified
+ * nonoverlapping literal affixes, but not a typed wildcard capture. False
  * means no witness was found within the bounded traversal, not that no actual
  * argv could match. Known fields follow netargv preprocessing. */
 typedef struct {
@@ -693,6 +693,10 @@ typedef struct {
    * not a substitute for its unknown remaining payload. */
   const char *prefix;
   size_t prefix_length;
+  /* Optional certified nonoverlapping trailing literal bytes. Together
+   * prefix and suffix are disjoint segments of the real field. */
+  const char *suffix;
+  size_t suffix_length;
 } st_argv_shape_field_t;
 bool st_policy_proves_argv_shape(const st_policy_t *policy,
                                  const st_argv_shape_field_t *fields,

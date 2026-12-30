@@ -2895,6 +2895,23 @@ static int policy_test_positive_opaque_field_shape(void) {
       {.opaque = true, .length = 13, .prefix = "--label=", .prefix_length = 8}};
   ASSERT(!st_policy_proves_argv_shape(policy, unresolved_suffix, 2));
   ASSERT(st_policy_may_match_argv_shape(policy, unresolved_suffix, 2));
+  const st_argv_shape_field_t known_suffix[] = {{.data = "suffix", .length = 6},
+                                                {.opaque = true,
+                                                 .length = 13,
+                                                 .prefix = "--label=",
+                                                 .prefix_length = 8,
+                                                 .suffix = ".txt",
+                                                 .suffix_length = 4}};
+  const st_argv_shape_field_t wrong_suffix_ending[] = {
+      {.data = "suffix", .length = 6},
+      {.opaque = true,
+       .length = 13,
+       .prefix = "--label=",
+       .prefix_length = 8,
+       .suffix = ".log",
+       .suffix_length = 4}};
+  ASSERT(st_policy_proves_argv_shape(policy, known_suffix, 2));
+  ASSERT(!st_policy_may_match_argv_shape(policy, wrong_suffix_ending, 2));
   st_policy_free(policy);
   st_policy_ctx_release(ctx);
   return 1;
