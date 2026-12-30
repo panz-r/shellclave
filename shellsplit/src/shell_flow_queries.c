@@ -2974,6 +2974,19 @@ shell_word_scalar_binding_t shell_reached_named_binding(
              : SHELL_WORD_SCALAR_UNKNOWN;
 }
 
+typedef struct {
+  const shell_dep_graph_t *dep;
+  const shell_flow_graph_t *flow;
+  const shell_flow_command_index_t *commands;
+  const shell_flow_schedule_t *schedule;
+  shell_reached_positional_arguments_t *view;
+  shell_flow_positional_frame_t frame;
+  uint8_t owner;
+  uint32_t *remaining;
+  bool *limited;
+  char value[SHELL_REACHED_VECTOR_CAPACITY];
+} reached_composition_t;
+
 static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9, 10, 11) bool reached_ifs_join(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_command_index_t *commands,
@@ -3000,6 +3013,60 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9, 10, 11) bool reached_ifs_join(
                                        remaining, limited);
 }
 
+static shell_word_scalar_binding_t
+reached_composed_name(const char *name, size_t width, const char **value,
+                      size_t *length, void *context) {
+  reached_composition_t *c = context;
+  return shell_reached_named_binding(c->dep, c->flow, c->commands, c->schedule,
+                                     c->view, name, width, c->owner, value,
+                                     length, c->remaining, c->limited);
+}
+
+static shell_word_scalar_binding_t
+reached_composed_positional(unsigned index, const char **value, size_t *length,
+                            void *context) {
+  reached_composition_t *c = context;
+  *value = c->value;
+  if (reached_positional_scalar_bytes(c->dep, c->frame, index, c->value, length,
+                                      c->remaining, c->limited))
+    return SHELL_WORD_SCALAR_SET;
+  if (*c->limited)
+    return SHELL_WORD_SCALAR_UNKNOWN;
+  if (index == SHELL_WORD_POSITIONAL_JOINED_REQUEST) {
+    return reached_ifs_join(c->dep, c->flow, c->commands, c->schedule, c->owner,
+                            c->frame, c->view, c->value, length, c->remaining,
+                            c->limited)
+               ? SHELL_WORD_SCALAR_SET
+               : SHELL_WORD_SCALAR_UNKNOWN;
+  }
+  if (!index)
+    return SHELL_WORD_SCALAR_UNKNOWN;
+  if (c->frame.count != UINT8_MAX && index > c->frame.count)
+    return SHELL_WORD_SCALAR_UNSET;
+  bool exact = false;
+  if (c->frame.owner == SHELL_FLOW_NO_OWNER &&
+      !shell_flow_positional_field_limited(
+          c->dep, c->flow, c->schedule, c->owner, index, c->value,
+          sizeof c->value, length, &exact, c->remaining))
+    *c->limited = true;
+  if (exact)
+    return SHELL_WORD_SCALAR_SET;
+  return c->frame.count != UINT8_MAX && index <= c->frame.count
+             ? SHELL_WORD_SCALAR_SET_OPAQUE
+             : SHELL_WORD_SCALAR_UNKNOWN;
+}
+
+/* Source admission already isolated this word. A remaining unresolved
+ * quote-containing argument may have a passive scalar composition; the
+ * shared complete composer, not this cheap candidate check, certifies it. */
+static SHELL_NONNULL(1) bool reached_composition_candidate(
+    const shell_dep_cmd_t *cmd, unsigned token,
+    const shell_dep_word_value_t *original) {
+  return original && original->dynamic && !original->resolved &&
+         !original->abstract_kind &&
+         memchr(cmd->tokens[token], '"', cmd->token_lens[token]);
+}
+
 bool shell_reached_positional_prepare(
     const shell_dep_graph_t *dep, const shell_command_arguments_t *arguments,
     shell_reached_positional_arguments_t *out, uint32_t *remaining) {
@@ -3019,15 +3086,17 @@ bool shell_reached_positional_prepare(
                                        node->cmd.token_lens[token]) ==
               SHELL_POSITIONAL_WORD_VECTOR ||
           reached_positional_scalar(&node->cmd, token, &index);
-      if (!positional && !shell_word_quoted_named_parameter(
-                             node->cmd.tokens[token],
-                             node->cmd.token_lens[token], &name, &width))
-        continue;
       const shell_dep_word_value_t *value =
           shell_command_argument_value(node, arguments, token);
+      bool composed = reached_composition_candidate(&node->cmd, token, value);
+      if (!positional && !composed &&
+          !shell_word_quoted_named_parameter(node->cmd.tokens[token],
+                                             node->cmd.token_lens[token], &name,
+                                             &width))
+        continue;
       if (!value || (!value->resolved && !value->abstract_kind)) {
         shell_flow_owner_insert(&selected, owner);
-        needs_positional |= positional;
+        needs_positional |= positional || composed;
       }
     }
   }
@@ -3122,6 +3191,28 @@ bool shell_reached_positional_prepare(
               exact = true;
             }
           }
+        }
+        if (!exact && !limited && !positional && !named &&
+            reached_composition_candidate(cmd, token, base)) {
+          if (!commands_ready) {
+            shell_flow_command_index_build(&flow, &reached, &commands);
+            commands_ready = true;
+          }
+          reached_composition_t composition;
+          composition.dep = dep;
+          composition.flow = &flow;
+          composition.commands = &commands;
+          composition.schedule = &schedule;
+          composition.view = out;
+          composition.frame = frame;
+          composition.owner = owner;
+          composition.remaining = remaining;
+          composition.limited = &limited;
+          actual = scratch;
+          exact = shell_word_write_completed_positional_value(
+              cmd->tokens[token], cmd->token_lens[token], reached_composed_name,
+              reached_composed_positional, &composition,
+              dep->entry_character_mode, scratch, sizeof scratch, &written);
         }
         if (exact) {
           const shell_dep_word_value_t *value = reached_scalar_materialize(
