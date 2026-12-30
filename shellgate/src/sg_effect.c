@@ -12944,7 +12944,7 @@ static SHELL_NONNULL(1, 3, 5) bool bound_positional_join_frame(
     *width = 0u;
     return true;
   }
-  if (frame.owner == SHELL_FLOW_NO_OWNER)
+  if (frame.count == UINT8_MAX)
     return false;
   entry_scalar_arguments_t *memo = query->subjects->entry_scalar;
   char separator[4] = {' '};
@@ -12967,9 +12967,10 @@ static SHELL_NONNULL(1, 3, 5) bool bound_positional_join_frame(
   }
   uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
   bool limited = false;
-  bool exact = shell_reached_positional_join(
-      query->subjects->graph, frame, separator, separator_width, scratch,
-      capacity, width, &remaining, &limited);
+  bool exact = shell_reached_positional_join_selected(
+      query->subjects->graph, memo->flow, memo->schedule, memo->positional,
+      query->owner, frame, separator, separator_width, scratch, capacity, width,
+      &remaining, &limited);
   *memo->visits = SG_EFFECT_MAX_VISITS - remaining;
   if (limited)
     *query->error = SG_ERR_TRUNC;

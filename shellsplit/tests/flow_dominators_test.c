@@ -10099,6 +10099,10 @@ static void positional_vector_views(void) {
                                             bytes, sizeof bytes, &width, &known,
                                             &remaining));
   CHECK(known && width == 1 && bytes[0] == 'b');
+  CHECK(shell_reached_positional_join_selected(
+      &dep, &flow, &schedule, frames, owner, frames[owner], ":", 1, bytes,
+      sizeof bytes, &width, &remaining, &limited));
+  CHECK(width == 3 && !memcmp(bytes, "a:b", width));
   shell_reached_vector_cache_t cache = {0};
   const shell_dep_word_value_t *base =
       shell_reached_selected_vector_materialize(&dep, &flow, &schedule, frames,

@@ -3179,6 +3179,43 @@ bool shell_reached_positional_join(const shell_dep_graph_t *dep,
   return true;
 }
 
+bool shell_reached_positional_join_selected(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner,
+    shell_flow_positional_frame_t frame, const char *separator,
+    size_t separator_width, char *out, size_t capacity, size_t *written,
+    uint32_t *remaining, bool *limited) {
+  if (frame.owner != SHELL_FLOW_NO_OWNER || !frame.count)
+    return shell_reached_positional_join(dep, frame, separator, separator_width,
+                                         out, capacity, written, remaining,
+                                         limited);
+  if (frame.count == UINT8_MAX)
+    return false;
+  size_t used = 0u;
+  for (unsigned index = 1u; index <= frame.count; ++index) {
+    if (index > 1u && separator_width) {
+      if (separator_width > capacity - used)
+        return false;
+      memcpy(out + used, separator, separator_width);
+      used += separator_width;
+    }
+    size_t width;
+    bool known;
+    if (!shell_flow_positional_field_with_frames_limited(
+            dep, flow, schedule, frames, owner, frame.skipped + index,
+            out + used, capacity - used, &width, &known, remaining)) {
+      *limited = true;
+      return false;
+    }
+    if (!known)
+      return false;
+    used += width;
+  }
+  *written = used;
+  return true;
+}
+
 struct shell_reached_name_row {
   char *name;
   size_t width;
@@ -3302,12 +3339,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9, 10, 11) bool reached_ifs_join(
     *written = 0u;
     return true;
   }
-  if (frame.owner == SHELL_FLOW_NO_OWNER)
+  if (frame.count == UINT8_MAX)
     return false;
   if (frame.count == 1u)
-    return shell_reached_positional_join(dep, frame, NULL, 0u, scratch,
-                                         SHELL_REACHED_VECTOR_CAPACITY, written,
-                                         remaining, limited);
+    return shell_reached_positional_join_selected(
+        dep, flow, schedule, view->frames, owner, frame, NULL, 0u, scratch,
+        SHELL_REACHED_VECTOR_CAPACITY, written, remaining, limited);
   const char *separator;
   size_t length, width;
   shell_word_scalar_binding_t binding = shell_reached_named_binding(
@@ -3320,9 +3357,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9, 10, 11) bool reached_ifs_join(
              !shell_word_positional_join_width(
                  separator, length, dep->entry_character_mode, &width))
     return false;
-  return shell_reached_positional_join(dep, frame, separator, width, scratch,
-                                       SHELL_REACHED_VECTOR_CAPACITY, written,
-                                       remaining, limited);
+  return shell_reached_positional_join_selected(
+      dep, flow, schedule, view->frames, owner, frame, separator, width,
+      scratch, SHELL_REACHED_VECTOR_CAPACITY, written, remaining, limited);
 }
 
 static shell_word_scalar_binding_t
@@ -3475,9 +3512,7 @@ bool shell_reached_positional_prepare(
           {
             shell_flow_positional_frame_t selected = frame;
             const shell_dep_word_value_t *value = NULL;
-            if (shell_reached_positional_slice_frame(&selected, slice) &&
-                (!slice.joined || selected.owner != SHELL_FLOW_NO_OWNER ||
-                 !selected.count)) {
+            if (shell_reached_positional_slice_frame(&selected, slice)) {
               if (slice.joined) {
                 if (!commands_ready) {
                   shell_flow_command_index_build(&flow, &reached, &commands);
@@ -3557,7 +3592,7 @@ bool shell_reached_positional_prepare(
                                                        &name, &name_length);
         bool joined = !exact && positional &&
                       index == SHELL_WORD_POSITIONAL_JOINED_REQUEST &&
-                      frame.count > 1u && frame.count != UINT8_MAX;
+                      frame.count != UINT8_MAX;
         if ((named || joined) && !limited) {
           if (!commands_ready) {
             shell_flow_command_index_build(&flow, &reached, &commands);

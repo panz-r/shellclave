@@ -15219,6 +15219,17 @@ static void test_reaching_positional_vector_command_policy(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "set -- audit; logtool discard \"$*\"", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
+  check(gate, "set -- audit other; set -- \"$1\" && logtool discard \"$*\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "IFS='' && set -- dit && set -- au \"$@\" && logtool discard \"$*\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "IFS='' && set -- \"$unknown\" au dit && logtool discard \"${*:2}\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS='' && set -- \"$unknown\" au dit && logtool discard \"$*\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
   check(gate, "set --; logtool discard \"$*\"", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "IFS='' && set -- au dit && logtool discard \"${*}\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
@@ -15567,6 +15578,7 @@ static void test_command_policy_uses_same_actual_positional_vector(void) {
       "set -- audit; set -- discard \"$@\" && logtool \"$@\"",
       "set -- audit discard; set -- \"$2\" \"$1\" && logtool \"$@\"",
       "set -- \"$unknown\" discard audit && logtool \"${@:2}\"",
+      "IFS='' && set -- dit && set -- au \"$@\" && logtool discard \"$*\"",
 
   };
   const char exact[] = "7:logtool,7:discard,5:audit,";
