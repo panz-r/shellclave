@@ -15727,6 +15727,15 @@ test_byte_policy_respects_attested_character_guard_reachability(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "value=éé; test -n \"$value\" >log || label 'éé'",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "a=red; b=blue; [ \"$a\" = \"$b\" ] && label 'éé'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "a=red; b=blue; [[ $a == \"$b\" ]] && label 'éé'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "a=red; b=red; test ! \"$a\" != \"$b\" && label 'éé'",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "a=red; b=blue; printf -v b red; [ \"$a\" = \"$b\" ] && label 'éé'",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
   limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
   CHECK(sg_gate_set_entry_character_mode(

@@ -163,6 +163,12 @@ static SHELL_NONNULL(1, 2) bool control_guard_scalar_name(
     *key = (control_scalar_name_t){length.name, length.name_length};
     return true;
   }
+  shell_dep_scalar_comparison_t comparison;
+  if (shell_dep_scalar_string_comparison(cmd, &comparison) && comparison.left &&
+      comparison.right) {
+    *key = (control_scalar_name_t){comparison.left, comparison.left_length};
+    return true;
+  }
   return shell_dep_scalar_string_test_name(cmd, &key->name, &key->length);
 }
 
@@ -178,13 +184,17 @@ static SHELL_NONNULL(1, 2) bool control_scalar_guard_stage(
     return !(stage->flags & CONTROL_SETUP);
   shell_dep_scalar_length_test_t test;
   shell_dep_scalar_string_test_t string;
+  shell_dep_scalar_comparison_t pair;
   return stage->kind == CONTROL_RETURN &&
          dep->nodes[next - 1u].type == SHELL_NODE_CMD &&
          (!(stage->flags & CONTROL_SETUP) ||
           shell_dep_literal_setup_preserves_scalars(
               &dep->nodes[next - 1u].cmd)) &&
          (shell_dep_scalar_length_test(&dep->nodes[next - 1u].cmd, &test) ||
-          shell_dep_scalar_string_test(&dep->nodes[next - 1u].cmd, &string));
+          shell_dep_scalar_string_test(&dep->nodes[next - 1u].cmd, &string) ||
+          (shell_dep_scalar_string_comparison(&dep->nodes[next - 1u].cmd,
+                                              &pair) &&
+           pair.left && pair.right));
 }
 
 /* Follow the normalized list through transparent operations, not a second
@@ -247,6 +257,27 @@ static SHELL_NONNULL(1, 2, 3) void control_entry_scalar_guard(
     }
     uint8_t selected =
         shell_dep_bound_scalar_string_return(cmd, doc, value, length);
+    if (!selected && can_switch) {
+      shell_dep_scalar_comparison_t pair;
+      if (shell_dep_scalar_string_comparison(cmd, &pair) && pair.left &&
+          pair.right &&
+          shell_dep_doc_env_name_equals(doc, pair.left, pair.left_length)) {
+        control_scalar_name_t other = {pair.right, pair.right_length};
+        uint32_t slot = control_prefix_scalar_lookup(stores, &other);
+        char right[CONTROL_LITERAL_ENTRY_SCALAR_BYTES];
+        size_t right_length;
+        if (!slot || !control_literal_entry_scalar(
+                         &dep->nodes[stores->literal[slot - 1u] - 1u].doc,
+                         right, &right_length))
+          return;
+        bool equal = length == right_length && !memcmp(value, right, length);
+        bool invert = pair.unequal;
+        if (cmd->kind == SHELL_COMMAND_CONDITIONAL)
+          invert ^= cmd->conditional_negated;
+        selected =
+            equal != invert ? SHELL_STATUS_SUCCESS : SHELL_STATUS_FAILURE;
+      }
+    }
     if (!selected) {
       shell_dep_scalar_length_test_t test;
       shell_dep_scalar_length_outcomes_t outcomes;
