@@ -8726,6 +8726,25 @@ static void test_pipe_effective_option_keys(void) {
         "launch_fixture -- render_fixture --layout=/jobs/work 2>&1 >out | "
         "ingest_fixture -C/jobs/work 3<&0 <input",
         SG_EFFECT_NO_MATCH, 0, 0);
+  helper_directory.first.operand_model = &shaped_helper;
+  add_command_pattern(wrapper, "launch_fixture * -- * * * *");
+  CHECK(sg_gate_set_effect_rules(gate, &helper_directory, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "read -r v && launch_fixture /jobs -- render_fixture --label \"$v\" "
+      "--layout=./work 2>&1 >out | ingest_fixture -C/jobs/work 3<&0 <input",
+      &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "read -r v && launch_fixture /jobs -- render_fixture --label \"$v\" "
+      "--layout=./work 2>&1 >out | ingest_fixture -C/project/work 3<&0 <input",
+      &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, helper_directory.id);
+  check_with_limits(
+      gate,
+      "read -r v && OUT_LAYOUT=./work launch_fixture /jobs -- render_fixture "
+      "--label \"$v\" 2>&1 >out | ingest_fixture -C/jobs/work 3<&0 <input",
+      &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  helper_directory.first.operand_model = &helper;
   helper_directory.pipe_key_lexical_directory = false;
   CHECK(sg_gate_set_effect_rules(gate, &helper_directory, 1) == SG_ERR_INVALID);
   CHECK(sg_gate_set_effect_rules(gate, &directory, 1) == SG_OK);

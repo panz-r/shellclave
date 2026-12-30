@@ -20091,21 +20091,28 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
     return st_policy_may_match_argv_shape(clause->peer_policy, tail, width)
                ? SETTING_UNPROVED
                : SETTING_WRONG_HELPER;
-  if (helper_pathname_setting(clause)) {
+  bool profile_path = helper_pathname_setting(clause);
+  if (profile_path)
     origin.profile_in_helper = !model->helper_file_relative_to_invocation;
-    if (clause->helper_directory_argument) {
-      uint8_t local_word;
-      uint8_t *word =
-          clause->helper_directory_argument ==
-                  SG_EFFECT_HELPER_DIRECTORY_OPTION_FIELD
-              ? (origin.helper_directory_word ? origin.helper_directory_word
-                                              : &local_word)
-              : NULL;
-      if (shape_helper_directory(clause, shape, head, origin.node,
-                                 origin.arguments,
-                                 &origin.profile_helper_directory, word,
-                                 origin.helper_directory_joined) != FACT_YES)
+  if ((profile_path || origin.key_helper_directory) &&
+      clause->helper_directory_argument) {
+    uint8_t local_word;
+    uint8_t *word =
+        profile_path && clause->helper_directory_argument ==
+                            SG_EFFECT_HELPER_DIRECTORY_OPTION_FIELD
+            ? (origin.helper_directory_word ? origin.helper_directory_word
+                                            : &local_word)
+            : NULL;
+    sg_effect_operand_bytes_t directory = {0};
+    if (shape_helper_directory(clause, shape, head, origin.node,
+                               origin.arguments, &directory, word,
+                               origin.helper_directory_joined) != FACT_YES) {
+      if (profile_path)
         return SETTING_UNPROVED;
+    } else {
+      origin.profile_helper_directory = directory;
+      if (origin.key_helper_directory)
+        *origin.key_helper_directory = directory;
     }
   }
   origin.first = head + 1u;
@@ -43539,8 +43546,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) setting_evidence_t
   effect_argv_cursor_t cursor = {0};
   effect_argv_scope_t scope =
       frame_modeled_argv(node, model, storage, subjects, argv, &cursor, error);
-  if (scope == EFFECT_ARGV_INEXACT && *error == SG_OK &&
-      !clause->helper_directory_argument) {
+  if (scope == EFFECT_ARGV_INEXACT && *error == SG_OK) {
     effect_measured_shape_t shape;
     if (!build_measured_effect_shape(node, subjects, error, &shape) ||
         !st_policy_proves_argv_shape(model->shape_policy, shape.fields,
@@ -43549,11 +43555,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) setting_evidence_t
       return SETTING_UNPROVED;
     sg_effect_clause_t grammar = *clause;
     grammar.kind = option_key_direct_grammar(model);
-    setting_origin_view_t measured = {.node = node,
-                                      .arguments = subjects->arguments,
-                                      .graph = subjects->graph,
-                                      .shape = &shape,
-                                      .first = model->argument};
+    sg_effect_operand_bytes_t selected_directory = {0};
+    setting_origin_view_t measured = {
+        .node = node,
+        .arguments = subjects->arguments,
+        .graph = subjects->graph,
+        .shape = &shape,
+        .first = model->argument,
+        .key_helper_directory = key_directory ? &selected_directory : NULL};
     sg_effect_operand_bytes_t selected = {0};
     setting_evidence_t evidence =
         helper_last_setting_kind(clause->kind)
@@ -43561,15 +43570,23 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) setting_evidence_t
             : scan_setting_lanes(&grammar, shape.known, shape.known_used,
                                  (const sg_installed_operand_model_t *)model,
                                  measured, &selected);
-    if (evidence != SETTING_MATCH)
-      return evidence;
-    if (!selected.data || selected.length > EFFECT_ARGV_CAPACITY)
+    size_t width = evidence == SETTING_MATCH ? selected.length : 0u;
+    if ((evidence == SETTING_MATCH && !selected.data) ||
+        width > EFFECT_ARGV_CAPACITY ||
+        selected_directory.length > EFFECT_ARGV_CAPACITY - width)
       return SETTING_UNPROVED;
-    /* The shape is ephemeral. Return the exact key in the caller's
-     * scratch arena, never a pointer into this stack frame. */
-    memcpy(argv, selected.data, selected.length);
-    *key = (sg_effect_operand_bytes_t){(const char *)argv, selected.length};
-    return SETTING_MATCH;
+    /* Both borrowed views must survive the ephemeral shape, including
+     * the directory that qualifies an absent key's environment fallback. */
+    if (selected_directory.data) {
+      memcpy(argv + width, selected_directory.data, selected_directory.length);
+      *key_directory = (sg_effect_operand_bytes_t){(const char *)argv + width,
+                                                   selected_directory.length};
+    }
+    if (evidence == SETTING_MATCH) {
+      memcpy(argv, selected.data, width);
+      *key = (sg_effect_operand_bytes_t){(const char *)argv, width};
+    }
+    return evidence;
   }
   if (scope != EFFECT_ARGV_EXACT ||
       framed_command_test(node, model->shape_policy, argv, cursor.used,
