@@ -10390,8 +10390,16 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     bool borrowed = false;
     if (!append_bound_effect_argv(node, index, 0u, argv, &cursor, error,
                                   &borrowed) ||
-        !borrowed)
+        !borrowed) {
+      /* Every field emitted before the first unresolved token is exact.
+       * Preserve a definite trie-prefix exclusion discovered after a
+       * reaching scalar, even when a later argument remains unknown. */
+      if (*error == SG_OK && cursor.fields &&
+          !st_policy_may_match_argv_prefix_view(
+              policy, (st_netargv_view_t){(const char *)argv, cursor.used}))
+        return FACT_NO;
       return FACT_UNKNOWN;
+    }
   }
   /* Plain membership alone does not allocate optional framing storage.
    * If an operand projection created the arena, share its reuse budget. */

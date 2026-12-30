@@ -2475,6 +2475,7 @@ static void test_reaching_scalar_command_policy_prior_success(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *deploy = command_policy("deploy production");
   st_policy_t *verify = command_policy("verify production");
+  add_command_pattern(deploy, "deploy production *");
   sg_effect_rule_t rule = {
       .id = 606814u,
       .outcome = SG_VERDICT_DENY,
@@ -2490,6 +2491,12 @@ static void test_reaching_scalar_command_policy_prior_success(void) {
   check(gate, "mode=staging; deploy \"$mode\"", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "deploy \"$unknown\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         rule.id);
+  check(gate, "mode=staging; deploy \"$mode\" \"$unknown\"", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "mode=production; deploy \"$mode\" \"$unknown\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "mode=production; unknown_cmd \"$mode\" \"$unknown\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(deploy);
   st_policy_free(verify);
