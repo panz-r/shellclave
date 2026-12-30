@@ -41244,15 +41244,15 @@ unproved:
 }
 
 /* Pack each distinct stack into a state of the existing finite transfer
- * engine. In the ternary heap, children 3*s+1..3*s+3 append the key;
- * (s-1)/3 removes it. No path stack or per-route allocation is required. */
+ * engine. Use the actual installed event alphabet for the heap fanout,
+ * trading depth for distinct keys without materializing per-route stacks. */
 static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_lifo_restore(
     const sg_effect_step_t *step, const shell_dep_graph_t *graph,
     const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
     const shell_flow_command_index_t *commands, flow_schedule_cache_t *schedule,
     command_subject_index_t *subjects, uint32_t *visits,
     sg_effect_result_t *best, int *rank) {
-  enum { KEYS = 3, STACKS = 40, BAD = STACKS };
+  enum { LIMIT = 63u, POP_TAG = 64u };
   phase_transition_ids_t events = {0};
   shell_flow_owner_set_t checkpoint_owners = {0};
   unsigned push_phase = protocol_phase(step->rule.restore_phase[0], false) -
@@ -41304,40 +41304,50 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_lifo_restore(
       continue;
     if (first == SHELL_FLOW_NO_OWNER)
       first = owner;
-    if ((push && pop && push_phase == pop_phase) || push > KEYS || pop > KEYS ||
-        status != SHELL_FLOW_INVOCATION_REACHED) {
+    if ((push && pop && push_phase == pop_phase) || push >= LIMIT ||
+        pop >= LIMIT || status != SHELL_FLOW_INVOCATION_REACHED) {
       witness = owner;
       goto report;
     }
     if (push)
       events.owner[push_phase][owner] = push;
     if (pop)
-      events.owner[pop_phase][owner] = KEYS + pop;
+      events.owner[pop_phase][owner] = POP_TAG + pop;
   }
   if (first == SHELL_FLOW_NO_OWNER)
     return SG_OK;
   ensure_flow_schedule(flow, reached, schedule);
+  const unsigned fanout = keys.count;
+  unsigned stacks = 1u, layer = 1u;
+  while (layer * fanout <= LIMIT - stacks) {
+    layer *= fanout;
+    stacks += layer;
+  }
+  const unsigned bad = stacks;
   uint32_t charge =
-      2u * KEYS * (STACKS + 1u) +
-      flow->point_count * (schedule->value.acyclic ? 4u : 4u * (STACKS + 1u));
+      2u * fanout * (stacks + 1u) +
+      flow->point_count * (schedule->value.acyclic ? 4u : 4u * (stacks + 1u));
   if (charge > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += charge;
-  uint64_t table[2u * KEYS][STACKS + 1u];
-  for (unsigned key = 1u; key <= KEYS; ++key)
-    for (unsigned state = 0; state <= STACKS; ++state) {
-      unsigned child = KEYS * state + key;
+  uint64_t (*table)[LIMIT + 1u] = malloc(2u * fanout * sizeof(*table));
+  if (!table)
+    return SG_ERR_MEMORY;
+  const uint64_t *rows[POP_TAG + LIMIT] = {0};
+  for (unsigned key = 1u; key <= fanout; ++key) {
+    rows[key - 1u] = table[key - 1u];
+    rows[POP_TAG + key - 1u] = table[fanout + key - 1u];
+    for (unsigned state = 0; state <= stacks; ++state) {
+      unsigned child = fanout * state + key;
       unsigned parent =
-          state && state < STACKS && (state - 1u) % KEYS + 1u == key
-              ? (state - 1u) / KEYS
-              : BAD;
-      table[key - 1u][state] = UINT64_C(1) << (child < STACKS ? child : BAD);
-      table[KEYS + key - 1u][state] = UINT64_C(1) << parent;
+          state && state < stacks && (state - 1u) % fanout + 1u == key
+              ? (state - 1u) / fanout
+              : bad;
+      table[key - 1u][state] = UINT64_C(1) << (child < stacks ? child : bad);
+      table[fanout + key - 1u][state] = UINT64_C(1) << parent;
     }
+  }
   const uint64_t *transitions[SHELL_FLOW_MAX_POINTS] = {0};
-  const uint64_t *rows[KEYS * 2u];
-  for (unsigned event = 0; event < KEYS * 2u; ++event)
-    rows[event] = table[event];
   project_phase_transition_rows(flow, commands, &events, rows, transitions);
   shell_flow_point_set_t exits = {0};
   uint16_t roots[3], nroots = shell_flow_completion_roots(flow, roots);
@@ -41351,9 +41361,10 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_lifo_restore(
   }
   uint16_t at = shell_flow_state_violation(
       flow, &schedule->value, SHELL_FLOW_ENTRY_ID, 1u,
-      (shell_flow_state_observation_t){UINT64_C(1) << BAD,
-                                       (UINT64_C(1) << STACKS) - 2u, &exits},
+      (shell_flow_state_observation_t){UINT64_C(1) << bad,
+                                       (UINT64_C(1) << stacks) - 2u, &exits},
       transitions);
+  free(table);
   if (at == SHELL_FLOW_NO_POINT)
     return SG_OK;
   witness = flow->points[at].owner;
