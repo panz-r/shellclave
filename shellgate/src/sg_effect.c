@@ -20861,15 +20861,14 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t helper_argument_test(
   helper_directory_field_t directory_selection;
   sg_effect_operand_bytes_t directory = helper_declared_directory_operand(
       clause, argv, head, head_index, NULL, &directory_selection);
-  if (!directory.data &&
-      (clause->helper_directory_argument ||
-       clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE))
+  bool tree = clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE;
+  if (!directory.data && (clause->helper_directory_argument || tree))
     return FACT_UNKNOWN;
   fact_truth_t directory_origin = helper_directory_source(
       clause, node, subjects->arguments, directory_selection, NULL, NULL);
   if (directory_origin != FACT_YES)
     return directory_origin;
-  if (clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE)
+  if (tree)
     return helper_directory_covered(subjects->graph, &node->cmd, clause,
                                     directory);
   if (helper_executable_kind(clause->kind))
