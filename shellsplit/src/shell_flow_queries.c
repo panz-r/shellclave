@@ -4123,6 +4123,48 @@ static SHELL_NONNULL(1, 2, 3) bool flow_job_clobbers_scalar(
               &dep->nodes[point->owner].cmd, name, length));
 }
 
+void shell_flow_saved_capture_origins(const shell_dep_graph_t *dep,
+                                      const shell_flow_graph_t *graph,
+                                      const shell_flow_schedule_t *schedule,
+                                      const char *name, size_t length,
+                                      uint16_t *origins) {
+  shell_flow_point_set_t barriers = {0};
+  for (uint16_t at = 0; at < graph->point_count; ++at) {
+    const shell_flow_point_t *point = &graph->points[at];
+    bool overwritten = false;
+    switch (point->kind) {
+    case SHELL_FLOW_CAPTURE_ATTEMPT:
+    case SHELL_FLOW_CAPTURE_SUCCESS:
+      overwritten = shell_dep_doc_env_name_equals(
+          &dep->nodes[point->capture_document].doc, name, length);
+      break;
+    case SHELL_FLOW_SCOPE_ENTRY:
+    case SHELL_FLOW_SCOPE_RESTORE:
+    case SHELL_FLOW_TEMP_OPTIND_SETUP:
+      overwritten = true; /* This query tracks only the admitted root scope. */
+      break;
+    case SHELL_FLOW_FILE_SETUP:
+      overwritten = !shell_dep_literal_setup_preserves_scalars(
+          &dep->nodes[point->owner].cmd);
+      break;
+    default:
+      overwritten = flow_job_clobbers_scalar(dep, point, name, length);
+      break;
+    }
+    if (overwritten)
+      shell_flow_point_insert(&barriers, at);
+  }
+  shell_flow_barrier_origin_index(graph, schedule, SHELL_FLOW_ENTRY_ID,
+                                  &barriers, origins);
+  /* A failed capture and any other write supersede a prior snapshot but
+   * provide no usable new value. The shared barrier index represents
+   * mixed paths, and also owns ties in the incoming route relation. */
+  for (uint16_t at = 0; at < graph->point_count; ++at)
+    if (origins[at] >= graph->point_count ||
+        graph->points[origins[at]].kind != SHELL_FLOW_CAPTURE_SUCCESS)
+      origins[at] = SHELL_FLOW_NO_POINT;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 6) void flow_project_entry_scalar(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_command_index_t *commands,

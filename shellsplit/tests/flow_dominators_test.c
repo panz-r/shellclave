@@ -4885,6 +4885,50 @@ static void single_capture_is_an_opt_in_parent_recipe(void) {
   CHECK(!graph.point_count);
 }
 
+static void saved_capture_liveness_requires_a_successful_unchanged_store(void) {
+  static shell_dep_graph_t dep;
+  const struct {
+    const char *source;
+    bool live;
+  } forms[] = {
+      {"old=$(get_mode) && restore \"$old\"", true},
+      {"old=$(get_mode) || restore \"$old\"", false},
+      {"old=$(get_mode); restore \"$old\"", false},
+      {"old=$(get_mode) && log && restore \"$old\"", true},
+      {"old=$(get_mode) && other=$(probe) && restore \"$old\"", true},
+      {"old=$(get_mode) && old=$(probe) || restore \"$old\"", false},
+  };
+  for (size_t j = 0; j < sizeof forms / sizeof forms[0]; ++j) {
+    CHECK(shellsplit_test_dep_graph_parse(forms[j].source,
+                                          strlen(forms[j].source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    shell_dep_capture_assignment_index_t captures;
+    shell_dep_capture_assignment_index_build(&dep, &captures);
+    shell_flow_graph_t flow;
+    CHECK(shell_flow_capture_graph_build(&dep, &captures, &flow));
+    shell_flow_point_set_t reached;
+    shell_flow_schedule_t schedule;
+    uint16_t origins[SHELL_FLOW_MAX_POINTS];
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_schedule_build(&flow, &reached, &schedule);
+    shell_flow_saved_capture_origins(&dep, &flow, &schedule, "old", 3u,
+                                     origins);
+    unsigned matched = 0;
+    for (uint16_t at = 0; at < flow.point_count; ++at) {
+      const shell_flow_point_t *point = &flow.points[at];
+      if (point->kind != SHELL_FLOW_INVOKE ||
+          !shell_flow_point_contains(&reached, at))
+        continue;
+      const shell_dep_cmd_t *cmd = &dep.nodes[point->owner].cmd;
+      if (cmd->token_lens[0] != 7u || memcmp(cmd->tokens[0], "restore", 7u))
+        continue;
+      ++matched;
+      CHECK((origins[at] != SHELL_FLOW_NO_POINT) == forms[j].live);
+    }
+    CHECK(matched == 1u);
+  }
+}
+
 static void scalar_length_predicate_keeps_both_routes_and_live_registers(void) {
   static shell_dep_graph_t dep;
   static const char source[] =
@@ -22076,6 +22120,7 @@ int main(void) {
   fixed_errexit_distinguishes_entered_failure_from_bypass();
   scalar_length_request_borrows_name_and_preserves_operator();
   scalar_length_retains_distinct_byte_and_character_outcomes();
+  saved_capture_liveness_requires_a_successful_unchanged_store();
   single_capture_is_an_opt_in_parent_recipe();
   capture_attempt_precedes_both_raw_status_routes();
   scalar_length_predicate_keeps_both_routes_and_live_registers();

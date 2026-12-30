@@ -1431,6 +1431,17 @@ void shell_flow_barrier_origin_index(const shell_flow_graph_t *graph,
                                      uint16_t *origins)
     SHELL_NONNULL(1, 2, 4, 5);
 
+/* Before each point, identify one reaching successful capture store for
+ * this scalar, or NO_POINT. An attempted assignment, possible clobber,
+ * mixed origins, and a scope transition cannot supply a saved capture.
+ * graph must use the exact capture continuation and matching schedule. */
+void shell_flow_saved_capture_origins(const shell_dep_graph_t *dep,
+                                      const shell_flow_graph_t *graph,
+                                      const shell_flow_schedule_t *schedule,
+                                      const char *name, size_t length,
+                                      uint16_t *origins)
+    SHELL_NONNULL(1, 2, 3, 4, 6);
+
 /* Most recent reached operation that may define or invalidate the parent
  * match register, before each point. A unique regex-origin point supplies
  * its owner's capture slot observation. Entry, mixed, and opaque
