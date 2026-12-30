@@ -12821,19 +12821,32 @@ static SHELL_NONNULL(1, 2) const shell_dep_word_value_t
   if (sliced && !shell_reached_positional_slice_frame(&frame, slice))
     return NULL;
   if (frame.count == UINT8_MAX ||
-      (!whole && !sliced && frame.owner == SHELL_FLOW_NO_OWNER && frame.count))
+      (!whole && !sliced && !affixed && frame.owner == SHELL_FLOW_NO_OWNER &&
+       frame.count))
     return NULL;
   uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
   bool limited = false;
+  const shell_dep_word_value_t *base = NULL;
+  if (affixed) {
+    base = memo->positional_value[query->owner];
+    if (!base) {
+      base = shell_reached_selected_vector_materialize(
+          query->subjects->graph, memo->flow, memo->schedule, memo->positional,
+          query->owner, frame, &query->subjects->argv_cache->positional_rows,
+          &remaining, &limited);
+      if (base)
+        memo->positional_value[query->owner] = base;
+    }
+  }
   const shell_dep_word_value_t *value =
-      repeated  ? shell_reached_repeated_vector_materialize(
-                      query->subjects->graph, frame, repetitions,
-                      &query->subjects->argv_cache->positional_rows, &remaining,
-                      &limited)
-      : affixed ? shell_reached_affixed_vector_materialize(
-                      query->subjects->graph, frame, &affix,
-                      &query->subjects->argv_cache->positional_rows, &remaining,
-                      &limited)
+      repeated ? shell_reached_repeated_vector_materialize(
+                     query->subjects->graph, frame, repetitions,
+                     &query->subjects->argv_cache->positional_rows, &remaining,
+                     &limited)
+      : affixed
+          ? shell_reached_affixed_value_materialize(
+                base, &affix, &query->subjects->argv_cache->positional_rows,
+                &remaining, &limited)
       : (whole || sliced)
           ? shell_reached_selected_vector_materialize(
                 query->subjects->graph, memo->flow, memo->schedule,

@@ -15324,6 +15324,10 @@ static void test_reaching_positional_vector_command_policy(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "set -- junk audit; logtool discard \"${*: -1}\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "set -- au; set -- discard \"$@\" && logtool \"${@}dit\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "set -- oth; set -- discard \"$@\" && logtool \"${@}er\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "set -- discard au; logtool \"${@}dit\"", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
   check(gate, "set -- iscard audit; logtool d\"$@\"", SG_EFFECT_MATCH,
@@ -15568,6 +15572,9 @@ static void test_command_policy_uses_same_actual_positional_vector(void) {
       "set -- au dit; logtool discard \"$1$2\"",
       "part=au && set -- dit && logtool discard \"$part$1\"",
       "item=preaudit && logtool discard \"${item#pre}\"",
+      "set -- au; set -- discard \"$@\" && logtool \"${@}dit\"",
+      "set -- x; set -- \"${@:2}\" && logtool discard \"au$@dit\"",
+
       "set -- junk discard audit tail; logtool \"${@:2:2}\"",
       "set -- x; logtool \"${@:2}\" discard audit",
       "set -- junk discard audit; logtool \"${@: -2}\"",

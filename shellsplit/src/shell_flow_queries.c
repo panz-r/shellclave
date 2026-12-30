@@ -2837,8 +2837,15 @@ const shell_dep_word_value_t *shell_reached_affixed_vector_materialize(
     const shell_dep_graph_t *dep, shell_flow_positional_frame_t frame,
     const shell_word_positional_affix_t *affix,
     shell_reached_vector_cache_t *cache, uint32_t *remaining, bool *limited) {
-  const shell_dep_word_value_t *base =
-      shell_reached_vector_materialize(dep, frame, cache, remaining, limited);
+  return shell_reached_affixed_value_materialize(
+      shell_reached_vector_materialize(dep, frame, cache, remaining, limited),
+      affix, cache, remaining, limited);
+}
+
+const shell_dep_word_value_t *shell_reached_affixed_value_materialize(
+    const shell_dep_word_value_t *base,
+    const shell_word_positional_affix_t *affix,
+    shell_reached_vector_cache_t *cache, uint32_t *remaining, bool *limited) {
   if (!base)
     return NULL;
   size_t cost = base->length + affix->prefix_length + affix->suffix_length + 1u;
@@ -3556,10 +3563,18 @@ bool shell_reached_positional_prepare(
         shell_word_positional_affix_t affix;
         if (shell_word_positional_affixes(cmd->tokens[token],
                                           cmd->token_lens[token], &affix)) {
-          if (frame.owner != SHELL_FLOW_NO_OWNER || !frame.count) {
+          if (frame.count != UINT8_MAX) {
+            const shell_dep_word_value_t *base = out->values[owner];
+            if (!base) {
+              base = shell_reached_selected_vector_materialize(
+                  dep, &flow, &schedule, out->frames, owner, frame, &out->cache,
+                  remaining, &limited);
+              if (base)
+                out->values[owner] = base;
+            }
             const shell_dep_word_value_t *value =
-                shell_reached_affixed_vector_materialize(
-                    dep, frame, &affix, &out->cache, remaining, &limited);
+                shell_reached_affixed_value_materialize(
+                    base, &affix, &out->cache, remaining, &limited);
             if (value)
               (void)shell_reached_argument_record(&out->cache, out->scalars,
                                                   owner, token, value);
