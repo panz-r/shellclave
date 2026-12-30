@@ -20488,7 +20488,10 @@ TEST(literal_process_read_value_uses_the_same_record_stream) {
       {"IFS= read -d : item < <(printf '%s%s' 'a\\' ':b:')", "a:b", true},
       {"IFS= read -N 7 item < <(printf 'ab')", "ab", false},
       {"IFS= read -r item < <(printf 'abc')", "abc", false},
-      {"IFS= read -r item < <(printf 'a\\000b\\n')", NULL, false},
+      {"IFS= read -r item < <(printf 'a\\000b\\n')", "ab", true},
+      {"IFS= read -r item < <(printf '\\000a\\000')", "a", false},
+      {"IFS= read -r -d '' item < <(printf 'a\\000b\\n')", "a", true},
+      {"IFS= read -r item < <(printf '%b' 'a\\000' 'b\\n')", "ab", true},
       {"read -r item < <(printf ' a b \\n')", NULL, false},
       {"IFS= read -r item < <(produce)", NULL, false},
   };

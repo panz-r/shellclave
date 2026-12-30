@@ -15246,9 +15246,20 @@ static SHELL_NONNULL(1, 3) bool dep_read_record_prefix(const char *data,
     }
   } else if (!record->first.terminated) {
     const char *end = memchr(data, record->delimiter, length);
-    if (!dep_read_record_append(record, data,
-                                end ? (size_t)(end - data) : length))
-      return false;
+    size_t width = end ? (size_t)(end - data) : length;
+    /* Bash discards NUL bytes even in raw read. Only an explicit NUL
+     * delimiter terminates the frame there; count or store the same
+     * surviving spans for both the census and the exact-value sink. */
+    while (width) {
+      const char *nul = memchr(data, 0, width);
+      size_t span = nul ? (size_t)(nul - data) : width;
+      if (span && !dep_read_record_append(record, data, span))
+        return false;
+      if (!nul)
+        break;
+      data += span + 1u;
+      width -= span + 1u;
+    }
     record->first.terminated = end != NULL;
   }
   return true;
