@@ -5,6 +5,7 @@
 #include "alloc.h"
 #include "shell_builtin_word_internal.h"
 #include "shell_depgraph.h"
+#include "shell_scalar_pattern_internal.h"
 #include "shell_source_admission_internal.h"
 #include "shell_source_internal.h"
 #include "shell_test_grammar_internal.h"
@@ -471,6 +472,56 @@ static SHELL_NONNULL(1, 3, 4, 5) bool bound_quoted_substring(
   return true;
 }
 
+/* Use the established shell pattern matcher for plain bounded trim
+ * patterns, including shortest vs. longest and prefix vs. suffix. Unlike
+ * replacement, Bash trim is not affected by nocasematch. When the character
+ * contract admits both C and UTF-8, compare the actual resulting spans. */
+static SHELL_NONNULL(1, 3, 4, 5) bool bound_quoted_trim(
+    const char *source, size_t length, bound_quoted_word_t *word,
+    const char **value, size_t *count) {
+  size_t start, width;
+  if (!shell_scalar_transform_head(source, length, &start))
+    return false;
+  size_t end = length - 1u;
+  size_t op = shell_scalar_transform_name_end(source, end, start, &width);
+  if (!width || width != op - start || op == end ||
+      (source[op] != '#' && source[op] != '%'))
+    return false;
+  bool prefix = source[op] == '#';
+  bool longest = op + 1u < end && source[op] == source[op + 1u];
+  size_t pattern_start = op + 1u + longest;
+  size_t pattern_length = end - pattern_start;
+  const char *pattern = source + pattern_start;
+  if (pattern_length > SHELL_SCALAR_PATTERN_BYTES ||
+      !shell_scalar_trim_pattern(pattern, pattern_length) ||
+      !word->lookup(source + start, width, value, count, word->context))
+    return false;
+  shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+  size_t atoms_count =
+      shell_scalar_pattern_atoms(pattern, pattern_length, atoms);
+  const char *byte_value = *value, *utf8_value = *value;
+  size_t byte_count = *count, utf8_count = *count;
+  if (word->characters != SHELL_DEP_ENTRY_CHARACTERS_UTF8 &&
+      !shell_scalar_pattern_match(atoms, atoms_count, prefix, longest, false,
+                                  &byte_value, &byte_count, NULL))
+    return false;
+  if (word->characters != SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) {
+    if (!shell_scalar_valid_literal_utf8(*value, *count) ||
+        !shell_scalar_pattern_match(atoms, atoms_count, prefix, longest, true,
+                                    &utf8_value, &utf8_count, NULL))
+      return false;
+    if (word->characters == SHELL_DEP_ENTRY_CHARACTERS_UTF8) {
+      byte_value = utf8_value;
+      byte_count = utf8_count;
+    } else if (byte_count != utf8_count ||
+               !shell_test_span_equal(byte_value, utf8_value, byte_count))
+      return false;
+  }
+  *value = byte_value;
+  *count = byte_count;
+  return true;
+}
+
 static SHELL_NONNULL(1, 4) void bound_quoted_fragment(const char *source,
                                                       size_t length,
                                                       bool quoted,
@@ -488,7 +539,8 @@ static SHELL_NONNULL(1, 4) void bound_quoted_fragment(const char *source,
       known = bound_quoted_length(source, length, word, decimal, &count);
     } else
       known = bound_quoted_selection(source, length, word, &value, &count) ||
-              bound_quoted_substring(source, length, word, &value, &count);
+              bound_quoted_substring(source, length, word, &value, &count) ||
+              bound_quoted_trim(source, length, word, &value, &count);
   }
   if (!known || count > word->capacity - word->used ||
       memchr(value, 0, count)) {
