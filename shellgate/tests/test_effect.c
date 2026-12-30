@@ -57942,6 +57942,30 @@ static void test_direct_typed_value_in_declared_data_tail(void) {
         "bounded_fixture --label registry=https://packages.invalid/stage "
         "context registry=https://outside.invalid",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 61131);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_ARG_BYTE_COUNT,
+                                    .owner_policy = shape,
+                                    .operand_model = &value,
+                                    .maximum_operand_bytes = 3u};
+  value.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("seconds=");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t measured_limits = SHELL_DEP_LIMITS_DEFAULT;
+  measured_limits.capture_launch_env = true;
+  check_with_limits(gate,
+                    "v=abc; if probe; then v=xyz; fi; bounded_fixture --label "
+                    "--value --value context seconds=\"$v\"",
+                    &measured_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "v=abcd; if probe; then v=wxyz; fi; bounded_fixture "
+                    "--label --value --value context seconds=\"$v\"",
+                    &measured_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  check_with_limits(gate,
+                    "v=abc; if probe; then v=xyz; fi; bounded_fixture --label "
+                    "--value -- context seconds=\"$v\"",
+                    &measured_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    rule.id);
   sg_gate_free(gate);
   st_policy_free(shape);
 }

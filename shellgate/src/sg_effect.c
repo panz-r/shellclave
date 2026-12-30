@@ -12736,6 +12736,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) bool append_bound_effect_argv(
 
 #define SG_EFFECT_MAX_VISITS (UINT32_C(1) << 22)
 
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    option_window_tail(const sg_effect_operand_model_t *model,
+                       const unsigned char *argv,
+                       const effect_argv_cursor_t *cursor,
+                       shell_netstring_view_t *first,
+                       sg_effect_operand_bytes_t marker, size_t *field_index);
+
 /* A known byte count can satisfy this property without making an
  * opaque field into an invented argv value. The same installed trie must
  * certify a complete shape; known prefix and suffix fields retain their
@@ -12748,13 +12755,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_byte_count(
   const shell_dep_cmd_t *cmd = &node->cmd;
   entry_scalar_arguments_t *scalar = subjects->entry_scalar;
   if (clause->kind != SG_EFFECT_COMMAND_ARG_BYTE_COUNT || !scalar ||
-      !direct_operand_owner(cmd) || cmd->token_count < 2u ||
-      model->data_window_marker.length)
+      !direct_operand_owner(cmd) || cmd->token_count < 2u)
     return false;
   effect_bound_scalar_lookup_t query = {
       subjects, (uint8_t)(node - subjects->graph->nodes), error};
   unsigned char known[EFFECT_ARGV_CAPACITY];
-  effect_argv_cursor_t cursor = {0};
+  effect_argv_cursor_t cursor = {0}, exact_prefix = {0};
   char scratch[EFFECT_ARGV_CAPACITY];
   st_argv_shape_field_t fields[ST_MAX_CMD_TOKENS];
   uint8_t opaque_tokens[ST_MAX_CMD_TOKENS] = {0};
@@ -12793,6 +12799,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_byte_count(
         if (width + digits + 2u > EFFECT_ARGV_CAPACITY - opaque_encoded)
           return false;
         opaque_encoded += width + digits + 2u;
+        if (!opaque_fields)
+          exact_prefix = cursor; /* no fabricated frame beyond this point */
         ++opaque_fields;
         opaque_tokens[used] = (uint8_t)i;
         fields[used++] = (st_argv_shape_field_t){NULL, width, true};
@@ -12817,6 +12825,22 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_byte_count(
     }
   }
   size_t selected = operand_slot_for_width(model, used);
+  if (model->data_window_marker.length) {
+    /* Use precisely the installed grammar on the real exact prefix.
+     * An already recognized data boundary owns all subsequent measured
+     * fields. A marker hidden inside opaque earlier data is not guessed. */
+    sg_effect_operand_model_t layout = *model;
+    layout.setting_option = (sg_effect_operand_bytes_t){0};
+    layout.setting_short_alias = (sg_effect_operand_bytes_t){0};
+    shell_netstring_view_t first;
+    size_t index;
+    if (!opaque_fields ||
+        option_window_tail(&layout, known, &exact_prefix, &first,
+                           model->data_window_marker, &index) != FACT_YES ||
+        index >= used || model->data_window_offset >= used - index)
+      return false;
+    selected = index + model->data_window_offset;
+  }
   if (!opaque_fields || !selected || selected >= used ||
       opaque_encoded > EFFECT_ARGV_CAPACITY - cursor.used ||
       !st_policy_proves_argv_shape(model->shape_policy, fields, used))
