@@ -7272,8 +7272,9 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
     if (point->kind == SHELL_FLOW_INVOKE &&
         shell_flow_owner_contains(&catalog->fresh_getopts, point->owner) &&
         catalog->writes[point->owner].name &&
-        !catalog->materialized_slot[point->owner])
-      ++candidates;
+        (!catalog->materialized_slot[point->owner] ||
+         catalog->getopts_optarg[point->owner] == FLOW_SCALAR_SET_OPAQUE_TOKEN))
+      candidates += 2u; /* Selected option plus its optional exact OPTARG. */
     for (uint8_t link = flow_composed_first(dep, point, catalog); link;
          link = flow_composed_next(point, link, catalog)) {
       uint8_t id = link - 1u;
@@ -7341,7 +7342,9 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
     if (point->kind == SHELL_FLOW_INVOKE && !limited && used < capacity &&
         shell_flow_owner_contains(&catalog->fresh_getopts, point->owner) &&
         catalog->writes[point->owner].name &&
-        !catalog->materialized_slot[point->owner]) {
+        (!catalog->materialized_slot[point->owner] ||
+         catalog->getopts_optarg[point->owner] ==
+             FLOW_SCALAR_SET_OPAQUE_TOKEN)) {
       const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
       for (uint32_t token = cmd->effective_command_token + 1u;
            token < cmd->token_count; ++token)
@@ -7361,6 +7364,10 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
         catalog->getopts_optarg[point->owner] =
             flow_getopts_optarg_token(&result);
         flow_catalog_intern_composed(catalog, point->owner, &option, 1u, &used);
+        if (result.optarg_bytes_known)
+          catalog->getopts_optarg[point->owner] = flow_catalog_intern_auxiliary(
+              dep, catalog, result.optarg_bytes, result.optarg_length, &used,
+              capacity, remaining, &limited);
         if (result.raw_return == SHELL_DEP_RETURN_FAILURE)
           shell_flow_owner_insert(&catalog->getopts_terminal_failures,
                                   point->owner);
