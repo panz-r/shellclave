@@ -3668,7 +3668,7 @@ static void parent_saved_job_wait_owner(void) {
       {"first & pid=$!; wait -- \"$pid\"", "first"},
       {"first & if probe; then pid=$!; fi; wait -- \"$pid\"", NULL},
       {"first & pid=$! && wait -- \"$other\"", NULL},
-      {"first & if pid=$!; then set -- value; wait -- \"$pid\"; fi", NULL},
+      {"first & if pid=$!; then set -- value; wait -- \"$pid\"; fi", "first"},
       {"first & pid=$! && wait -nf -- \"$pid\"", "first"},
       {"first & pid=$! && wait -nf -- \"$pid\" \"$pid\"", NULL},
   };
@@ -3702,7 +3702,7 @@ static void parent_saved_job_wait_owner(void) {
       ++waits;
       CHECK(!shell_flow_owner_contains(&cold.saved_is_latest, owner));
       CHECK(shell_flow_owner_contains(&ordered.saved_is_latest, owner) ==
-            (t == 0u || t == 2u || t == 3u || t == 7u));
+            (t == 0u || t == 2u || t == 3u || t == 6u || t == 7u));
       if (!cases[t].owner) {
         CHECK(ordered.owner[owner] == SHELL_FLOW_NO_OWNER);
         continue;

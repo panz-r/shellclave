@@ -2353,9 +2353,11 @@ void shell_flow_getopts_index_build(const shell_dep_graph_t *dep,
           shell_flow_point_insert(&batches, at);
         if (form == SHELL_DEP_GETOPTS_REJECTED_BEFORE_SCAN)
           shell_flow_owner_insert(&out->rejected_before_scan, owner);
+        unsigned first_positional;
         if (form == SHELL_DEP_GETOPTS_REJECTED_BEFORE_SCAN ||
             (form == SHELL_DEP_GETOPTS_NOT_PARENT &&
-             shell_dep_job_analysis_preserves_scalar(cmd, "OPTIND", 6u)))
+             (shell_dep_job_analysis_preserves_scalar(cmd, "OPTIND", 6u) ||
+              shell_dep_literal_positional_set(cmd, &first_positional))))
           continue;
       }
       break;
@@ -4528,7 +4530,7 @@ static SHELL_NONNULL(1, 2, 3) bool flow_pristine_name_clobbered(
     shell_dep_wait_result_request_t request;
     if (operation == SHELL_DEP_ENV_EXPORT ||
         operation == SHELL_DEP_ENV_REMOVE_EXPORT ||
-        operation == SHELL_DEP_ENV_UNSET ||
+        operation == SHELL_DEP_ENV_UNSET || shell_dep_optind_unset_reset(cmd) ||
         shell_dep_wait_parent_result_request(cmd, &request))
       opaque =
           false; /* These certified writes install no converting attributes. */
@@ -5369,13 +5371,17 @@ bool shell_flow_literal_scalar_catalog_build_limited(
   bool needs_cursor = false;
   for (uint8_t owner = shell_flow_owner_next(&selected, 0u);
        owner != SHELL_FLOW_NO_OWNER;
-       owner = shell_flow_owner_next(&selected, (uint8_t)(owner + 1u)))
-    if (dep->nodes[owner].type == SHELL_NODE_CMD &&
-        shell_dep_getopts_form(&dep->nodes[owner].cmd) ==
-            SHELL_DEP_GETOPTS_EXPLICIT) {
+       owner = shell_flow_owner_next(&selected, (uint8_t)(owner + 1u))) {
+    if (dep->nodes[owner].type != SHELL_NODE_CMD)
+      continue;
+    shell_dep_getopts_form_t form =
+        shell_dep_getopts_form(&dep->nodes[owner].cmd);
+    if (form == SHELL_DEP_GETOPTS_EXPLICIT ||
+        form == SHELL_DEP_GETOPTS_POSITIONAL) {
       needs_cursor = true;
       break;
     }
+  }
   if (needs_cursor) {
     uint32_t charge = 4u * flow->point_count;
     if (charge > *remaining)
@@ -5384,6 +5390,27 @@ bool shell_flow_literal_scalar_catalog_build_limited(
     shell_flow_point_set_t reached = {0};
     shell_flow_forward_index(flow, SHELL_FLOW_ENTRY_ID, &reached);
     shell_flow_getopts_fresh_batches(dep, flow, &reached, &fresh_options);
+  }
+  shell_flow_positional_frame_t positional[SHELL_DEP_MAX_NODES];
+  for (uint8_t owner = 0; owner < dep->node_count; ++owner)
+    positional[owner] =
+        (shell_flow_positional_frame_t){SHELL_FLOW_NO_OWNER, 0u};
+  bool needs_positional = false;
+  for (uint8_t owner = shell_flow_owner_next(&fresh_options, 0u);
+       owner != SHELL_FLOW_NO_OWNER;
+       owner = shell_flow_owner_next(&fresh_options, (uint8_t)(owner + 1u)))
+    needs_positional |= shell_dep_getopts_form(&dep->nodes[owner].cmd) ==
+                        SHELL_DEP_GETOPTS_POSITIONAL;
+  if (needs_positional) {
+    uint32_t charge = 5u * flow->point_count + dep->node_count;
+    if (charge > *remaining)
+      return false;
+    *remaining -= charge;
+    shell_flow_point_set_t reached;
+    shell_flow_schedule_t schedule;
+    shell_flow_forward_index(flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_schedule_build(flow, &reached, &schedule);
+    shell_flow_positional_frames(dep, flow, &schedule, positional);
   }
   catalog->fresh_getopts = fresh_options;
   unsigned key_capacity = count;
@@ -5405,8 +5432,15 @@ bool shell_flow_literal_scalar_catalog_build_limited(
       } else {
         shell_dep_getopts_fresh_result_t option;
         exact = shell_flow_owner_contains(&fresh_options, doc) &&
-                shell_dep_getopts_fresh_literal_result(&dep->nodes[doc].cmd,
-                                                       &option) &&
+                (positional[doc].owner != SHELL_FLOW_NO_OWNER &&
+                         shell_dep_getopts_form(&dep->nodes[doc].cmd) ==
+                             SHELL_DEP_GETOPTS_POSITIONAL
+                     ? shell_dep_getopts_fresh_positional_result(
+                           &dep->nodes[doc].cmd,
+                           &dep->nodes[positional[doc].owner].cmd,
+                           positional[doc].skipped, &option)
+                     : shell_dep_getopts_fresh_literal_result(
+                           &dep->nodes[doc].cmd, &option)) &&
                 (option.raw_return == SHELL_DEP_RETURN_SUCCESS ||
                  option.raw_return == SHELL_DEP_RETURN_FAILURE);
         if (exact) {

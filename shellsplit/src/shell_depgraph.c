@@ -17450,8 +17450,25 @@ bool shell_dep_job_analysis_preserves_scalar(const shell_dep_cmd_t *cmd,
   if (!cmd->effective_command_known ||
       cmd->effective_command_token >= cmd->token_count)
     return false;
+  unsigned first_positional;
+  if (shell_dep_literal_positional_set(cmd, &first_positional))
+    return true; /* Exact set -- changes positional data, not named scalars. */
   unsigned head = cmd->effective_command_token;
   const dep_token_t target = {cmd->tokens[head], cmd->token_lens[head]};
+  /* The independently certified -v list may unset its actual names,
+   * but it cannot write another named scalar or change positional data. */
+  if (shell_dep_optind_unset_reset(cmd)) {
+    unsigned first = head + 2u;
+    if (first < cmd->token_count &&
+        dep_token_static_equals(
+            &(dep_token_t){cmd->tokens[first], cmd->token_lens[first]}, "--"))
+      ++first;
+    for (unsigned j = first; j < cmd->token_count; ++j)
+      if (dep_token_static_span_equals(
+              &(dep_token_t){cmd->tokens[j], cmd->token_lens[j]}, name, length))
+        return false;
+    return true;
+  }
   uint16_t operation = shell_dep_env_operation(cmd->status_env);
   if (operation == SHELL_DEP_ENV_EXPORT ||
       operation == SHELL_DEP_ENV_REMOVE_EXPORT ||

@@ -5145,6 +5145,39 @@ static void test_effective_launch_environment(void) {
       "&& VERIFY=${OPTARG#1234567890123456789012345678901234} publish_fixture",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   check_with_limits(gate,
+                    "set -- -a on; OPTIND=1 && getopts a: choice && "
+                    "VERIFY=$OPTARG publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "OPTIND=1 && set -- -a off && getopts a: choice \"$@\" && "
+                    "VERIFY=$OPTARG publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "set -- -a \"$unknown\"; OPTIND=1 && getopts a: choice && "
+                    "VERIFY=$OPTARG publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "OPTIND=1; set -- -a off; getopts a: choice \"$@\" && "
+                    "VERIFY=$OPTARG publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "set -- -a on; unset OPTIND && getopts a: choice && "
+                    "VERIFY=$OPTARG publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "set -- -a on; unset -v OPTIND && getopts a: choice && "
+                    "VERIFY=$OPTARG publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "set -- -a on; OPTIND=1 && getopts a: choice && :; "
+                    "OPTIND=1 && getopts a: "
+                    "choice -aoff && VERIFY=$OPTARG publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "set --; OPTIND=1 && { getopts a: choice || "
+                    "VERIFY=${OPTARG-on} publish_fixture; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
                     "OPTIND=1 && getopts a: choice -a '' && "
                     "VERIFY=${OPTARG-on} publish_fixture",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
