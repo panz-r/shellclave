@@ -33996,6 +33996,29 @@ static SHELL_NONNULL(1, 3, 5, 6) bool read_lock_order(
 static SHELL_NONNULL(1, 2, 4) bool lock_order_partition_cohorts(
     const background_parent_cache_t *parent, effect_lock_graph_t *order,
     bool has_epochs, uint32_t *visits) {
+  if (parent->schedule.value.acyclic) {
+    uint32_t work = 5u * parent->graph.point_count;
+    if (work > SG_EFFECT_MAX_VISITS - *visits)
+      return false;
+    *visits += work;
+    shell_flow_owner_set_t selected = {0};
+    for (uint16_t j = 0; j < order->used; ++j)
+      shell_flow_owner_insert(&selected, order->edges[j].owner);
+    uint8_t cohorts[SHELL_DEP_MAX_NODES];
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_LOCK_COHORT_PAIR);
+#endif
+    if (shell_flow_parent_launch_cohorts(
+            &parent->graph, &parent->schedule.value, &selected, cohorts) < 2u)
+      return false;
+    for (uint16_t j = 0; j < order->used; ++j) {
+      effect_lock_edge_t *edge = &order->edges[j];
+      edge->cohort = cohorts[edge->owner];
+      if (!has_epochs)
+        edge->epoch = 0u;
+    }
+    return true;
+  }
   enum { LIMIT = 6 };
   uint8_t owners[SHELL_DEP_MAX_NODES] = {0}, group[LIMIT], launch[LIMIT];
   unsigned count = 0u;
@@ -34133,9 +34156,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
         split &= edge->epoch != SHELL_FLOW_MIXED_ORIGIN;
       }
     }
-    if (modeled && unknown == SHELL_FLOW_NO_OWNER && order.used > 1u &&
-        lock_order_partition_cohorts(parent, &order, split, visits))
-      split = true;
+    if (modeled && unknown == SHELL_FLOW_NO_OWNER && order.used > 1u) {
+      ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
+      if (lock_order_partition_cohorts(parent, &order, split, visits))
+        split = true;
+    }
     if (split) {
       charge += order.used * (64u - (unsigned)shell_clz64(order.used));
       if (charge > SG_EFFECT_MAX_VISITS - *visits)

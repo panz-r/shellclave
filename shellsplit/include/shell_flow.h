@@ -2192,6 +2192,16 @@ shell_flow_pair_search_t shell_flow_parent_distinct_route_search_indexed(
     const shell_flow_owner_set_t *first, const shell_flow_owner_set_t *second,
     const uint16_t *launch_points, const shell_flow_edge_cuts_t *cuts,
     uint32_t *remaining, uint8_t witness[2]) SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8);
+/* Partition selected acyclic parent launches into connected components
+ * of possible co-occurrence on a walk. Launch points and order must
+ * come from the same complete rooted graph. Each pair across components
+ * is excluded; membership within one component is not a pairwise proof.
+ * Returns zero if no owner is selected, or if the schedule is cyclic.
+ * Scratch is linear in points and at most one label per selected owner. */
+unsigned shell_flow_parent_launch_cohorts(
+    const shell_flow_graph_t *flow, const shell_flow_schedule_t *schedule,
+    const shell_flow_owner_set_t *selected, uint8_t cohort[SHELL_DEP_MAX_NODES])
+    SHELL_NONNULL(1, 2, 3, 4);
 
 /* Conservative access screen: after a selected launch, a later writer or
  * reader must have a role compatible with the earlier launch. Same-owner

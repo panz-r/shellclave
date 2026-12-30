@@ -4175,6 +4175,66 @@ static void exit_visit_count_range_handles_branching_and_cycles(void) {
   CHECK(count.reached && count.minimum == 0 && count.maximum == 0);
 }
 
+static void parent_launch_cohorts_match_pair_connectivity(void) {
+  enum { N = 14 };
+  uint32_t rng = 0xc36d0a7eu;
+  for (unsigned trial = 0u; trial < 400u; ++trial) {
+    shell_flow_graph_t graph = {.point_count = N};
+    bool path[N][N] = {{false}}, pair[N][N] = {{false}};
+    for (uint16_t at = 0u; at + 1u < N; ++at) {
+      shell_flow_point_t *point = &graph.points[at];
+      point->owner = (uint8_t)at;
+      point->kind =
+          (next_random(&rng) & 1u) ? SHELL_FLOW_ASYNC_LAUNCH : SHELL_FLOW_ROUTE;
+      point->successor_count = (uint8_t)(next_random(&rng) % 3u);
+      for (uint8_t e = 0u; e < point->successor_count; ++e) {
+        uint16_t to = (uint16_t)(at + 1u + next_random(&rng) % (N - at - 1u));
+        point->successor[e] = to;
+        path[at][to] = true;
+      }
+    }
+    for (unsigned k = 0u; k < N; ++k)
+      for (unsigned i = 0u; i < N; ++i)
+        for (unsigned j = 0u; j < N; ++j)
+          path[i][j] |= path[i][k] && path[k][j];
+    shell_flow_owner_set_t selected = {0};
+    for (uint8_t i = 0u; i + 1u < N; ++i)
+      if ((!i || path[0][i]) &&
+          graph.points[i].kind == SHELL_FLOW_ASYNC_LAUNCH &&
+          (next_random(&rng) % 3u))
+        shell_flow_owner_insert(&selected, i);
+    for (uint8_t i = 0u; i < N; ++i)
+      for (uint8_t j = 0u; j < N; ++j)
+        pair[i][j] = shell_flow_owner_contains(&selected, i) &&
+                     shell_flow_owner_contains(&selected, j) &&
+                     (i == j || path[i][j] || path[j][i]);
+    for (unsigned k = 0u; k < N; ++k)
+      for (unsigned i = 0u; i < N; ++i)
+        for (unsigned j = 0u; j < N; ++j)
+          pair[i][j] |= pair[i][k] && pair[k][j];
+    shell_flow_point_set_t reached;
+    shell_flow_schedule_t schedule;
+    shell_flow_forward_index(&graph, 0u, &reached);
+    shell_flow_schedule_build(&graph, &reached, &schedule);
+    uint8_t cohort[SHELL_DEP_MAX_NODES];
+    unsigned actual =
+        shell_flow_parent_launch_cohorts(&graph, &schedule, &selected, cohort);
+    unsigned expected = 0u;
+    for (uint8_t i = 0u; i < N; ++i) {
+      if (!pair[i][i])
+        continue;
+      bool earlier = false;
+      for (uint8_t j = 0u; j < i; ++j)
+        if (pair[j][j]) {
+          earlier |= pair[i][j];
+          CHECK((cohort[i] == cohort[j]) == pair[i][j]);
+        }
+      expected += !earlier;
+    }
+    CHECK(actual == expected);
+  }
+}
+
 static void retained_stack_transfer_handles_back_edges(void) {
   shell_flow_graph_t graph = {
       .point_count = 5,
@@ -21921,6 +21981,7 @@ int main(void) {
   barrier_origins_split_only_definite_wait_epochs();
   finite_protocol_checks_each_reached_commit();
   retained_stack_transfer_handles_back_edges();
+  parent_launch_cohorts_match_pair_connectivity();
   plain_scalar_comparison_keeps_both_boolean_routes();
   wait_termination_index_separates_success_from_failed_setup();
   pending_launch_limit_credits_each_eligible_wait_once();

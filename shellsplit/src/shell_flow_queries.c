@@ -3702,6 +3702,105 @@ void shell_flow_wait_termination_index_build(
   }
 }
 
+static SHELL_NONNULL(1) uint8_t
+    flow_launch_cohort_root(uint8_t *parent, uint8_t owner) {
+  while (parent[owner] != owner) {
+    parent[owner] = parent[parent[owner]];
+    owner = parent[owner];
+  }
+  return owner;
+}
+
+static SHELL_NONNULL(1, 2, 3) void flow_launch_cohort_join(uint8_t *parent,
+                                                           uint8_t *rank,
+                                                           unsigned *components,
+                                                           uint8_t left,
+                                                           uint8_t right) {
+  left = flow_launch_cohort_root(parent, left);
+  right = flow_launch_cohort_root(parent, right);
+  if (left == right)
+    return;
+  if (rank[left] < rank[right]) {
+    uint8_t swap = left;
+    left = right;
+    right = swap;
+  }
+  parent[right] = left;
+  rank[left] += rank[left] == rank[right];
+  --*components;
+}
+
+unsigned
+shell_flow_parent_launch_cohorts(const shell_flow_graph_t *flow,
+                                 const shell_flow_schedule_t *schedule,
+                                 const shell_flow_owner_set_t *selected,
+                                 uint8_t cohort[SHELL_DEP_MAX_NODES]) {
+  if (!schedule->acyclic)
+    return 0u;
+  shell_flow_point_set_t live = {0};
+  uint8_t incoming[SHELL_FLOW_MAX_POINTS];
+  memset(incoming, SHELL_FLOW_NO_OWNER, flow->point_count);
+  uint8_t rank[SHELL_DEP_MAX_NODES] = {0};
+  shell_flow_owner_set_t seen = {0};
+  const shell_flow_order_t *order = &schedule->order;
+  unsigned components = 0u;
+  for (uint16_t i = order->count; i > 0u; --i) {
+    uint16_t at = order->points[i - 1u];
+    const shell_flow_point_t *point = &flow->points[at];
+    if (point->kind == SHELL_FLOW_ASYNC_LAUNCH &&
+        shell_flow_owner_contains(selected, point->owner)) {
+      if (shell_flow_owner_contains(&seen, point->owner))
+        return 0u;
+      shell_flow_owner_insert(&seen, point->owner);
+      shell_flow_point_insert(&live, at);
+      cohort[point->owner] = point->owner;
+      ++components;
+      continue;
+    }
+    shell_flow_adjacency_t next = shell_flow_outgoing(flow, at);
+    for (uint16_t j = 0; j < next.count; ++j)
+      if (shell_flow_point_contains(&live, next.points[j])) {
+        shell_flow_point_insert(&live, at);
+        break;
+      }
+  }
+  if (memcmp(&seen, selected, sizeof seen))
+    return 0u;
+  for (uint16_t i = 0u; i < order->count; ++i) {
+    uint16_t at = order->points[i];
+    if (!shell_flow_point_contains(&live, at))
+      continue;
+    const shell_flow_point_t *point = &flow->points[at];
+    uint8_t from = incoming[at];
+    if (point->kind == SHELL_FLOW_ASYNC_LAUNCH &&
+        shell_flow_owner_contains(selected, point->owner)) {
+      if (from != SHELL_FLOW_NO_OWNER)
+        flow_launch_cohort_join(cohort, rank, &components, from, point->owner);
+      from = point->owner;
+    }
+    if (from == SHELL_FLOW_NO_OWNER)
+      continue;
+    /* A live merge has a common later selected launch. Every incoming
+     * source can share a walk with that suffix, so they are connected
+     * even if their own preceding branches are mutually exclusive. */
+    shell_flow_adjacency_t next = shell_flow_outgoing(flow, at);
+    for (uint16_t j = 0; j < next.count; ++j) {
+      uint16_t to = next.points[j];
+      if (!shell_flow_point_contains(&live, to))
+        continue;
+      if (incoming[to] == SHELL_FLOW_NO_OWNER)
+        incoming[to] = from;
+      else
+        flow_launch_cohort_join(cohort, rank, &components, incoming[to], from);
+    }
+  }
+  for (uint8_t owner = shell_flow_owner_next(selected, 0u);
+       owner != SHELL_FLOW_NO_OWNER;
+       owner = shell_flow_owner_next(selected, (uint8_t)(owner + 1u)))
+    cohort[owner] = flow_launch_cohort_root(cohort, owner);
+  return components;
+}
+
 typedef struct {
   uint16_t maximum[SHELL_FLOW_MAX_POINTS];
   shell_flow_point_set_t latest_pending;

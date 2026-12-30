@@ -13569,6 +13569,14 @@ static void test_declared_worker_lock_order_detects_transitive_cycles(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_LOCK_COHORT_PAIR) !=
         0u);
+  check(gate,
+        "if probe; then pair a b & pair b c & pair c d & pair d e & "
+        "else pair b a & pair c b & pair d c & pair e d & fi; wait",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then pair a b & pair b c & pair c d & pair d e & "
+        "else pair b a & pair c b & pair d c & pair e d & fi; pair e a & wait",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "pair a a & wait", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "pair a b; pair b a", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "pair a \"$next\" & wait", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
