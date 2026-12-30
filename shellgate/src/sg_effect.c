@@ -12668,13 +12668,6 @@ effect_bound_scalar_binding_lookup(const char *name, size_t length,
                               query->owner, query->error, value, width);
 }
 
-static bool effect_bound_scalar_lookup(const char *name, size_t length,
-                                       const char **value, size_t *width,
-                                       void *context) {
-  return effect_bound_scalar_binding_lookup(name, length, value, width,
-                                            context) == SHELL_WORD_SCALAR_SET;
-}
-
 /* A single unresolved lexical token can contribute one exact field only
  * through the shared quoted scalar composer. Never override an authorized
  * resolved vector, nor guess unquoted splitting or pathname expansion. */
@@ -12686,10 +12679,18 @@ static SHELL_NONNULL(1, 3, 5, 6, 7) bool bound_effect_field(
   const char *name;
   size_t name_length;
   if (shell_word_quoted_named_parameter(
-          cmd->tokens[token], cmd->token_lens[token], &name, &name_length))
-    return effect_bound_scalar_lookup(name, name_length, value, width, query);
+          cmd->tokens[token], cmd->token_lens[token], &name, &name_length)) {
+    shell_word_scalar_binding_t binding = effect_bound_scalar_binding_lookup(
+        name, name_length, value, width, query);
+    if (binding == SHELL_WORD_SCALAR_UNSET) {
+      *value = "";
+      *width = 0u;
+      return true; /* an actual reached quoted field, not a split word */
+    }
+    return binding == SHELL_WORD_SCALAR_SET;
+  }
   *value = scratch;
-  return shell_word_write_bound_binding_value(
+  return shell_word_write_completed_binding_value(
       cmd->tokens[token], cmd->token_lens[token],
       effect_bound_scalar_binding_lookup, query,
       query->subjects->graph->entry_character_mode, false, scratch, capacity,
@@ -21976,7 +21977,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool materialize_prefix_operand(
   nested.before = (uintptr_t)doc->name;
   if (!shell_dep_doc_write_exact_scalar_value(doc, bytes, sizeof bytes,
                                               &written) &&
-      !shell_word_write_bound_binding_value(
+      !shell_word_write_completed_binding_value(
           doc->value, doc->value_len, prefix_assignment_lookup, &nested,
           query->parent.flow->graph->entry_character_mode, true, bytes,
           sizeof bytes, &written)) {
@@ -22048,7 +22049,7 @@ static SHELL_NONNULL(1, 2, 6, 7) shell_flow_env_alternatives_t
     goto opaque;
   if (count == 1u) {
     local_assignment_value_t query = {{&view, scalar, error}, owner};
-    if (!shell_word_write_bound_binding_value(
+    if (!shell_word_write_completed_binding_value(
             local->value, local->value_len, local_assignment_lookup, &query,
             ctx->graph->entry_character_mode, true, storage,
             SG_EFFECT_MAX_OPERAND_TEXT, &length))
