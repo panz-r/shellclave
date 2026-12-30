@@ -19030,6 +19030,12 @@ static SHELL_NONNULL(1, 2, 3, 4) setting_evidence_t
                           setting_origin_view_t origin,
                           sg_effect_operand_bytes_t *key);
 
+static SHELL_NONNULL(1, 2) setting_evidence_t
+    shape_helper_setting(const sg_effect_clause_t *clause,
+                         const effect_measured_shape_t *shape,
+                         setting_origin_view_t origin,
+                         sg_effect_operand_bytes_t *key);
+
 static SHELL_NONNULL(1, 2, 3, 4, 5) setting_projection_t
     observe_declared_setting(const shell_dep_node_t *node,
                              const sg_effect_clause_t *clause,
@@ -19048,7 +19054,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) setting_projection_t
         modeled_operand_subject(node, clause, SHAPE_UNPROVED, error, subjects)};
   if (scope == EFFECT_ARGV_INEXACT) {
     effect_measured_shape_t candidate;
-    if (helper_last_setting_kind(clause->kind) || *error != SG_OK ||
+    if (*error != SG_OK ||
         !build_measured_effect_shape(node, subjects, error, &candidate))
       return (setting_projection_t){SETTING_UNPROVED, FACT_UNKNOWN};
     bool proved = st_policy_proves_argv_shape(model->shape_policy,
@@ -19066,9 +19072,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) setting_projection_t
                                     .shape = &candidate,
                                     .first = model->argument,
                                     .alternate_evidence = &alternate};
-    setting_evidence_t evidence = scan_setting_lanes(
-        clause, candidate.known, candidate.known_used,
-        (const sg_installed_operand_model_t *)model, origin, NULL);
+    setting_evidence_t evidence =
+        helper_last_setting_kind(clause->kind)
+            ? shape_helper_setting(clause, &candidate, origin, NULL)
+            : scan_setting_lanes(clause, candidate.known, candidate.known_used,
+                                 (const sg_installed_operand_model_t *)model,
+                                 origin, NULL);
     fact_truth_t subject =
         evidence == SETTING_MATCH && alternate == SETTING_UNTESTED
             ? FACT_UNKNOWN
@@ -20003,6 +20012,50 @@ static SHELL_NONNULL(1, 2, 3, 4) setting_evidence_t
                                                      argv, origin, key)
          : peer == FACT_NO ? SETTING_WRONG_HELPER
                            : SETTING_UNPROVED;
+}
+
+/* A helper setting has separate wrapper and helper command policies.
+ * The wrapper's own marked window may consume opaque metadata, but the
+ * selected executable and its inner occurrence must be known. */
+static SHELL_NONNULL(1, 2) setting_evidence_t
+    shape_helper_setting(const sg_effect_clause_t *clause,
+                         const effect_measured_shape_t *shape,
+                         setting_origin_view_t origin,
+                         sg_effect_operand_bytes_t *key) {
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  size_t head = operand_slot_for_width(model, shape->used);
+  if (model->helper_window_marker.length) {
+    sg_effect_operand_model_t wrapper = *model;
+    wrapper.setting_stop_at_operand = wrapper_stops_at_operand(clause);
+    if (shape_option_window_tail(&wrapper, shape, model->helper_window_marker,
+                                 &head) != FACT_YES)
+      return SETTING_UNPROVED;
+    if (clause->helper_setting_require_literal_boundary) {
+      shell_command_field_cursor_t source_cursor = shell_command_field_cursor();
+      if (!head ||
+          !setting_source_literal(origin, head - 1u, true, &source_cursor))
+        return SETTING_UNPROVED;
+    }
+  }
+  if (!head || head >= shape->used || shape->fields[head].opaque ||
+      !shape->fields[head].length)
+    return SETTING_UNPROVED;
+  const st_argv_shape_field_t *tail = shape->fields + head;
+  size_t width = shape->used - head;
+  if (!st_policy_proves_argv_shape(clause->peer_policy, tail, width))
+    return st_policy_may_match_argv_shape(clause->peer_policy, tail, width)
+               ? SETTING_UNPROVED
+               : SETTING_WRONG_HELPER;
+  if (helper_pathname_setting(clause))
+    return SETTING_UNPROVED;
+  origin.first = head + 1u;
+  sg_effect_operand_model_t inner = normalized_helper_setting(model);
+  sg_effect_clause_t setting = *clause;
+  setting.kind = helper_setting_projection_kind(clause);
+  setting.operand_model = &inner;
+  return scan_setting_lanes(&setting, shape->known, shape->known_used,
+                            (const sg_installed_operand_model_t *)model, origin,
+                            key);
 }
 
 /* The helper has already passed its own exact argv policy. Use the same

@@ -62422,6 +62422,30 @@ static void test_helper_setting_environment_fallback(void) {
                     "launcher_fixture -- inspect_fixture --registry; "
                     "produce_fixture | produce_fixture",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_operand_model_t shaped = model;
+  shaped.window_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,");
+  shaped.helper_data_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("6:--note,");
+  rule.first.operand_model = &shaped;
+  add_command_pattern(wrapper, "launcher_fixture * * * * * *");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "read -r v && REGISTRY=external launcher_fixture --label "
+                    "\"$v\" -- inspect_fixture --registry=internal",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "read -r v && REGISTRY=internal launcher_fixture --label "
+                    "\"$v\" -- inspect_fixture --registry=external",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "read -r v && REGISTRY=internal launcher_fixture --label "
+                    "\"$v\" -- publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "read -r v && REGISTRY=external launcher_fixture -- "
+                    "inspect_fixture --note \"$v\" --registry=internal",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_effect_operand_model_t first = model;
   first.setting_first_explicit_wins = true;
   rule.first.operand_model = &first;
