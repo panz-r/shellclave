@@ -10271,7 +10271,7 @@ typedef struct {
   const shell_flow_schedule_t *schedule;
   uint32_t *visits;
   shell_flow_literal_scalar_catalog_t catalog;
-  bool catalog_ready;
+  bool catalog_ready, capture_checked;
   entry_scalar_argument_t slot[2];
   unsigned recent;
 } entry_scalar_arguments_t;
@@ -41782,6 +41782,18 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
   if (charge > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += charge;
+  entry_scalar_arguments_t *scalar = subjects->entry_scalar;
+  if (scalar->flow == &memo->graph) {
+    /* The only alternate projection is the same memo's default graph.
+     * A strengthened getter policy may never leak into a later scalar
+     * request. Discard its named rows before the graph is replaced. */
+    scalar->flow = NULL;
+    scalar->phases = NULL;
+    scalar->schedule = NULL;
+    scalar->catalog_ready = false;
+    scalar->capture_checked = false;
+    scalar->slot[0].name = scalar->slot[1].name = NULL;
+  }
   if (!memo->checked)
     shell_dep_capture_assignment_index_build(dep, &memo->captures);
   memo->checked = true;
@@ -41819,6 +41831,44 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
   shell_flow_schedule_build(&memo->graph, &memo->reached, &memo->schedule);
   shell_flow_command_index_build(&memo->graph, &memo->reached, &memo->commands);
   return SG_OK;
+}
+
+static SHELL_NONNULL(1, 2) sg_error_t
+    prepare_entry_scalar_capture(const shell_dep_graph_t *dep,
+                                 snapshot_restore_memo_t **scratch,
+                                 command_subject_index_t *subjects,
+                                 uint32_t *visits) {
+  entry_scalar_arguments_t *scalar = subjects->entry_scalar;
+  if (scalar->capture_checked)
+    return SG_OK;
+  scalar->capture_checked = true;
+  bool has_capture = false;
+  for (uint32_t j = 0; j < dep->edge_count; ++j)
+    if (dep->edges[j].type == SHELL_EDGE_SUBST &&
+        dep->edges[j].dir == SHELL_DIR_FORWARD) {
+      has_capture = true;
+      break;
+    }
+  if (!has_capture)
+    return SG_OK;
+  if (!*scratch) {
+    *scratch = calloc(1u, sizeof(**scratch));
+    if (!*scratch)
+      return SG_ERR_MEMORY;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_RESTORE_SCRATCH);
+#endif
+  }
+  snapshot_restore_memo_t *memo = *scratch;
+  sg_error_t error =
+      prepare_snapshot_restore(dep, memo, NULL, subjects, visits);
+  scalar->capture_checked = true;
+  if (error == SG_OK && memo->available) {
+    scalar->flow = &memo->graph;
+    scalar->phases = &memo->commands;
+    scalar->schedule = &memo->schedule;
+  }
+  return error;
 }
 
 static SHELL_NONNULL(1, 2, 3, 5) const uint32_t *snapshot_restore_origins(
@@ -47227,13 +47277,20 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13) sg_error_t
       continue;
     }
     if (queries & (SG_FLOW_UNARY_COMMAND | SG_FLOW_SETUP_LIMIT)) {
-      if (modeled && commands_indexed && !entry_scalar.flow &&
+      if (!entry_scalar.flow &&
           (scalar_byte_property(step->rule.first.kind) ||
            step->rule.first.kind == SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT)) {
-        ensure_flow_schedule(&flow, &reached, &schedule);
-        entry_scalar.flow = &flow;
-        entry_scalar.phases = &commands;
-        entry_scalar.schedule = &schedule.value;
+        if (modeled && commands_indexed) {
+          ensure_flow_schedule(&flow, &reached, &schedule);
+          entry_scalar.flow = &flow;
+          entry_scalar.phases = &commands;
+          entry_scalar.schedule = &schedule.value;
+        } else {
+          error = prepare_entry_scalar_capture(graph, snapshot_restore,
+                                               &subjects, &visits);
+          if (error != SG_OK)
+            return error;
+        }
       }
       if (command_test_context_action(step->rule.action) ||
           command_exit_trap_action(step->rule.action)) {
