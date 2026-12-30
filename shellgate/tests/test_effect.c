@@ -14079,6 +14079,19 @@ test_byte_policy_respects_attested_character_guard_reachability(void) {
   static const char source[] = "value=éé; [[ ${#value} -le 3 ]] && label 'éé'";
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, source, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "value=éé; [[ -n $value ]] && [[ $value == other ]] && label 'éé'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "value=éé; [[ -n $value ]] && [[ $value == 'éé' ]] && label 'éé'",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "value=éé; if [[ -z $value ]] || [[ $value == other ]]; then label "
+        "'éé'; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "value=éé; [[ -n $value ]] && : \"$other\"; "
+        "[[ $value == other ]] && label 'éé'",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
   limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
   CHECK(sg_gate_set_entry_character_mode(

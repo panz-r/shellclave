@@ -54,9 +54,30 @@ static SHELL_NONNULL(1, 2, 3) bool control_literal_entry_scalar(
       doc, value, CONTROL_LITERAL_ENTRY_SCALAR_BYTES, used);
 }
 
-/* No second scalar-state pass: the first successful store feeds its
- * immediately following ordinary predicate. Both admitted locale outcomes
- * must agree before the default projection can exclude a route. */
+/* Use the same scalar-preservation certificate as the reaching-owner
+ * queries, but only on decoded operandless Bash builtins without setup.
+ * A dynamic argument to even a no-op could assign the scalar. */
+static SHELL_NONNULL(1, 2, 3) uint8_t
+    control_scalar_first_observer(const shell_dep_graph_t *dep,
+                                  const control_shape_t *model,
+                                  const shell_dep_doc_t *doc, uint8_t next) {
+  while (next) {
+    const shell_dep_node_t *node = &dep->nodes[next - 1u];
+    const control_stage_t *stage = &model->stages[next - 1u];
+    if (node->type != SHELL_NODE_CMD || stage->kind != CONTROL_RETURN ||
+        (stage->flags & CONTROL_SETUP) || !node->cmd.status_builtin_return ||
+        node->cmd.token_count != node->cmd.effective_command_token + 1u ||
+        !shell_dep_job_analysis_preserves_scalar(&node->cmd, doc->name,
+                                                 doc->name_len))
+      break;
+    next = model->next[next - 1u];
+  }
+  return next;
+}
+
+/* Follow the normalized list through transparent operations, not a second
+ * scalar-state pass. Both admitted locale outcomes must agree before the
+ * default length comparison can exclude a route. */
 static SHELL_NONNULL(1, 2, 3) void control_entry_scalar_guard(
     const shell_dep_graph_t *dep, control_shape_t *model, const char *value,
     size_t length) {
@@ -67,41 +88,49 @@ static SHELL_NONNULL(1, 2, 3) void control_entry_scalar_guard(
     return;
   uint8_t document = model->stages[from].job_capture_document;
   uint8_t next = model->next[from];
-  if (!document || !next || model->connector[next - 1u] == CONTROL_ON_FAILURE)
+  if (!document || !next ||
+      model->connector[next - 1u] == CONTROL_ON_FAILURE)
     return;
-  /* Dispatch itself performs no scalar operation. A redirection setup
-   * outside the test, a later elif, or any intervening statement does
-   * not qualify as the immediate first predicate. */
-  if (model->stages[next - 1u].kind == CONTROL_IF &&
-      !(model->stages[next - 1u].flags & CONTROL_SETUP))
-    next = model->body[next - 1u];
-  if (!next || model->stages[next - 1u].kind != CONTROL_PREDICATE ||
-      (model->stages[next - 1u].flags & CONTROL_SETUP))
-    return;
-  const shell_dep_node_t *node = &dep->nodes[next - 1u];
   const shell_dep_doc_t *doc = &dep->nodes[document - 1u].doc;
-  if (node->type != SHELL_NODE_CMD)
-    return;
-  const shell_dep_cmd_t *cmd = &node->cmd;
-  uint8_t selected =
-      shell_dep_bound_scalar_string_return(cmd, doc, value, length);
-  if (!selected) {
-    shell_dep_scalar_length_test_t test;
-    shell_dep_scalar_length_outcomes_t outcomes;
-    if (!shell_dep_scalar_length_test(cmd, &test) ||
-        !shell_dep_doc_env_name_equals(doc, test.name, test.name_length) ||
-        !shell_dep_scalar_length_outcomes(&test, value, length, &outcomes))
+  next = control_scalar_first_observer(dep, model, doc, next);
+  /* Opening setup, a later elif, or an opaque intervening statement does
+   * not qualify as the first predicate. */
+  if (next && model->stages[next - 1u].kind == CONTROL_IF &&
+      !(model->stages[next - 1u].flags & CONTROL_SETUP))
+    next =
+        control_scalar_first_observer(dep, model, doc, model->body[next - 1u]);
+  while (next && model->stages[next - 1u].kind == CONTROL_PREDICATE &&
+         !(model->stages[next - 1u].flags & CONTROL_SETUP)) {
+    const shell_dep_node_t *node = &dep->nodes[next - 1u];
+    if (node->type != SHELL_NODE_CMD)
       return;
-    selected = dep->entry_character_mode == SHELL_DEP_ENTRY_CHARACTERS_C_POSIX
-                   ? outcomes.c_posix
-               : dep->entry_character_mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8
-                   ? outcomes.utf8
-                   : outcomes.c_posix | outcomes.utf8;
+    const shell_dep_cmd_t *cmd = &node->cmd;
+    uint8_t selected =
+        shell_dep_bound_scalar_string_return(cmd, doc, value, length);
+    if (!selected) {
+      shell_dep_scalar_length_test_t test;
+      shell_dep_scalar_length_outcomes_t outcomes;
+      if (!shell_dep_scalar_length_test(cmd, &test) ||
+          !shell_dep_doc_env_name_equals(doc, test.name, test.name_length) ||
+          !shell_dep_scalar_length_outcomes(&test, value, length, &outcomes))
+        return;
+      selected = dep->entry_character_mode == SHELL_DEP_ENTRY_CHARACTERS_C_POSIX
+                     ? outcomes.c_posix
+                 : dep->entry_character_mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8
+                     ? outcomes.utf8
+                     : outcomes.c_posix | outcomes.utf8;
+    }
+    control_stage_t *guard = &model->stages[next - 1u];
+    guard->flags = (uint8_t)(guard->flags & ~(CONTROL_RETURNS_SUCCESS |
+                                              CONTROL_RETURNS_FAILURE)) |
+                   shell_flow_returning_flags(selected);
+
+    /* Every traversed predicate used only the unchanged entry value. Its
+     * selected or bypassed branch cannot modify that value; the ordinary CFG
+     * emitter still owns short-circuiting and negation. */
+    next =
+        control_scalar_first_observer(dep, model, doc, model->next[next - 1u]);
   }
-  control_stage_t *guard = &model->stages[next - 1u];
-  guard->flags = (uint8_t)(guard->flags & ~(CONTROL_RETURNS_SUCCESS |
-                                            CONTROL_RETURNS_FAILURE)) |
-                 shell_flow_returning_flags(selected);
 }
 
 static SHELL_NONNULL(1) bool control_foreground_stage(
