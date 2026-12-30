@@ -12437,6 +12437,35 @@ test_read_inline_delivery_waives_only_empty_or_complete_records(void) {
   check(gate, "IFS= read -rN8 item <<<'payload'", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "IFS= read -rN9 item <<<'payload'", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS= read -rN2 item < <(printf '%b' 'a\\000b')",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "IFS= read -rN3 item < <(printf '%b' 'a\\000b')",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS= read -rn3 -d '' item < <(printf '%b' 'a\\000b')",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "IFS= read -rn3 item < <(printf '%b' 'a\\000b')",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS= read -rN3 -d : item < <(printf 'a:b')", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "IFS= read -rN4 -d : item < <(printf 'a:b')", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS= read -rN3 item < <(printf '%b' 'a\nb')", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "IFS= read -rN4 item < <(echo 'a:b')", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "IFS= read -rn4 item < <(printf '%s' ab cd)", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "IFS= read -rn5 item < <(printf '%s' ab cd)", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS= read -rn8 -d : item < <(echo 'a:b')", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "IFS= read -r item < <(printf '%b' '\\000')", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "IFS= read -r item < <(printf '%b' 'a\\000b')", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS= read -r item < <(printf '%b' 'a\\000b\\n')",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "IFS= read -rn2 item < <(printf '\303\251')", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
   check(gate, "IFS= read -rn2 item <<<'payload'", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "IFS= read -r -n 9 -d : item <<<'payload'", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
