@@ -12798,8 +12798,9 @@ static SHELL_NONNULL(1, 2) const shell_dep_word_value_t
                                             cmd->token_lens[token]) ==
                SHELL_POSITIONAL_WORD_VECTOR;
   shell_word_positional_slice_t slice;
-  if (!whole && !shell_word_quoted_positional_slice(
-                    cmd->tokens[token], cmd->token_lens[token], &slice))
+  if (!whole && (!shell_word_quoted_positional_slice(
+                     cmd->tokens[token], cmd->token_lens[token], &slice) ||
+                 slice.joined))
     return NULL;
   const shell_flow_positional_frame_t *reached =
       bound_positional_reaching(query);
@@ -12908,17 +12909,19 @@ static SHELL_NONNULL(1, 3, 5) bool bound_positional_index(
       setter->tokens[at], setter->token_lens[at], scratch, capacity, width);
 }
 
-static SHELL_NONNULL(1, 2, 4) bool bound_positional_joined(
-    effect_bound_scalar_lookup_t *query, char *scratch, size_t capacity,
-    size_t *width) {
-  unsigned first;
-  const shell_dep_cmd_t *setter = bound_positional_frame(query, &first);
-  if (!setter)
+static SHELL_NONNULL(1, 3, 5) bool bound_positional_join_frame(
+    effect_bound_scalar_lookup_t *query, shell_flow_positional_frame_t frame,
+    char *scratch, size_t capacity, size_t *width) {
+  if (!frame.count) {
+    *width = 0u;
+    return true;
+  }
+  if (frame.owner == SHELL_FLOW_NO_OWNER)
     return false;
   entry_scalar_arguments_t *memo = query->subjects->entry_scalar;
   char separator[4] = {' '};
   size_t separator_width = 0u;
-  if (setter->token_count - first > 1u) {
+  if (frame.count > 1u) {
     const char *ifs;
     size_t length;
     shell_word_scalar_binding_t binding =
@@ -12937,12 +12940,20 @@ static SHELL_NONNULL(1, 2, 4) bool bound_positional_joined(
   uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
   bool limited = false;
   bool exact = shell_reached_positional_join(
-      query->subjects->graph, memo->positional[query->owner], separator,
-      separator_width, scratch, capacity, width, &remaining, &limited);
+      query->subjects->graph, frame, separator, separator_width, scratch,
+      capacity, width, &remaining, &limited);
   *memo->visits = SG_EFFECT_MAX_VISITS - remaining;
   if (limited)
     *query->error = SG_ERR_TRUNC;
   return exact;
+}
+
+static SHELL_NONNULL(1, 2, 4) bool bound_positional_joined(
+    effect_bound_scalar_lookup_t *query, char *scratch, size_t capacity,
+    size_t *width) {
+  const shell_flow_positional_frame_t *frame = bound_positional_reaching(query);
+  return frame &&
+         bound_positional_join_frame(query, *frame, scratch, capacity, width);
 }
 
 /* An isolated quoted indexed reference contributes one actual field when
@@ -12959,6 +12970,18 @@ static SHELL_NONNULL(1, 3, 5, 6) bool bound_positional_field(
                                    cmd->token_lens[token]) ==
       SHELL_POSITIONAL_WORD_JOINED) {
     return bound_positional_joined(query, scratch, capacity, width);
+  }
+  shell_word_positional_slice_t slice;
+  if (shell_word_quoted_positional_slice(cmd->tokens[token],
+                                         cmd->token_lens[token], &slice) &&
+      slice.joined) {
+    const shell_flow_positional_frame_t *reached =
+        bound_positional_reaching(query);
+    if (!reached)
+      return false;
+    shell_flow_positional_frame_t frame = *reached;
+    return shell_reached_positional_slice_frame(&frame, slice) &&
+           bound_positional_join_frame(query, frame, scratch, capacity, width);
   }
   unsigned index;
   bool vector = shell_expand_positional_word(cmd->tokens[token],

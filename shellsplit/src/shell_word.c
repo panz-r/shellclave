@@ -311,7 +311,8 @@ bool shell_word_quoted_positional_slice(const char *text, size_t length,
   const char *source = text + 1u;
   size_t end = length - 3u, start;
   if (!shell_scalar_transform_head(source, length - 2u, &start) ||
-      start + 2u >= end || source[start] != '@' || source[start + 1u] != ':')
+      start + 2u >= end || (source[start] != '@' && source[start] != '*') ||
+      source[start + 1u] != ':')
     return false;
   size_t offset, limit;
   bool negative, bounded, negative_limit;
@@ -320,7 +321,8 @@ bool shell_word_quoted_positional_slice(const char *text, size_t length,
                                        &negative_limit) ||
       (!offset && (!bounded || limit)) || negative_limit)
     return false;
-  *out = (shell_word_positional_slice_t){offset, limit, bounded, negative};
+  *out = (shell_word_positional_slice_t){offset, limit, bounded, negative,
+                                         source[start] == '*'};
   return true;
 }
 

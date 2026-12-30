@@ -2901,10 +2901,14 @@ bool shell_reached_positional_join(const shell_dep_graph_t *dep,
                                    size_t capacity, size_t *written,
                                    uint32_t *remaining, bool *limited) {
   /* The caller supplied an actual representative of the remaining frame. */
+  if (!frame.count) {
+    *written = 0u;
+    return true;
+  }
   const shell_dep_cmd_t *setter = &dep->nodes[frame.owner].cmd;
   unsigned first = setter->effective_command_token + 2u + frame.skipped;
   size_t used = 0u;
-  for (unsigned j = first; j < setter->token_count; ++j) {
+  for (unsigned j = first; j < first + frame.count; ++j) {
     uint64_t cost = (uint64_t)setter->token_lens[j] + 1u;
     if (cost > *remaining) {
       *limited = true;
@@ -3047,8 +3051,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9, 10, 11) bool reached_ifs_join(
     shell_flow_positional_frame_t frame,
     shell_reached_positional_arguments_t *view, char *scratch, size_t *written,
     uint32_t *remaining, bool *limited) {
+  if (!frame.count) {
+    *written = 0u;
+    return true;
+  }
   if (frame.owner == SHELL_FLOW_NO_OWNER)
     return false;
+  if (frame.count == 1u)
+    return shell_reached_positional_join(dep, frame, NULL, 0u, scratch,
+                                         SHELL_REACHED_VECTOR_CAPACITY, written,
+                                         remaining, limited);
   const char *separator;
   size_t length, width;
   shell_word_scalar_binding_t binding = shell_reached_named_binding(
@@ -3207,13 +3219,25 @@ bool shell_reached_positional_prepare(
                 cmd->tokens[token], cmd->token_lens[token], &slice)) {
           {
             shell_flow_positional_frame_t selected = frame;
-            const shell_dep_word_value_t *value =
-                shell_reached_positional_slice_frame(&selected, slice) &&
-                        (selected.owner != SHELL_FLOW_NO_OWNER ||
-                         !selected.count)
-                    ? shell_reached_vector_materialize(
-                          dep, selected, &out->cache, remaining, &limited)
-                    : NULL;
+            const shell_dep_word_value_t *value = NULL;
+            if (shell_reached_positional_slice_frame(&selected, slice) &&
+                (selected.owner != SHELL_FLOW_NO_OWNER || !selected.count)) {
+              if (slice.joined) {
+                if (!commands_ready) {
+                  shell_flow_command_index_build(&flow, &reached, &commands);
+                  commands_ready = true;
+                }
+                char scratch[SHELL_REACHED_VECTOR_CAPACITY];
+                size_t written;
+                if (reached_ifs_join(dep, &flow, &commands, &schedule, owner,
+                                     selected, out, scratch, &written,
+                                     remaining, &limited))
+                  value = reached_scalar_materialize(
+                      &out->cache, scratch, written, remaining, &limited);
+              } else
+                value = shell_reached_vector_materialize(
+                    dep, selected, &out->cache, remaining, &limited);
+            }
             if (value)
               (void)shell_reached_argument_record(&out->cache, out->scalars,
                                                   owner, token, value);

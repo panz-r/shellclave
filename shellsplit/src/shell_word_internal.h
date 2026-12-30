@@ -119,7 +119,7 @@ bool shell_word_quoted_positional_reference(const char *text, size_t length,
 /* A bounded contiguous parameter slice of the actual positional list. */
 typedef struct {
   size_t offset, limit;
-  bool bounded, negative;
+  bool bounded, negative, joined;
 } shell_word_positional_slice_t;
 bool shell_word_quoted_positional_slice(const char *text, size_t length,
                                         shell_word_positional_slice_t *out)
