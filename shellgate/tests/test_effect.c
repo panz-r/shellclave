@@ -14048,10 +14048,16 @@ static void test_declared_getter_restores_the_original_scalar(void) {
   }
   CHECK(sg_gate_set_effect_rules(gate, repeated, 48u) == SG_OK);
   shellsplit_test_source_scan_reset();
+  check(gate, "inspect; observe", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_RESTORE_SCRATCH) ==
+        0u);
+  shellsplit_test_source_scan_reset();
   check(gate, "old=$(get_mode) || exit; set_mode test; set_mode \"$old\"",
         SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(shellsplit_test_metadata_work(
             SHELLSPLIT_TEST_WORK_RESTORE_SCALAR_ORIGINS) == 2u);
+  CHECK(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_RESTORE_SCRATCH) ==
+        2u);
   st_policy_t *alternatives = command_policy("get_mode one");
   add_command_pattern(alternatives, "get_mode two");
   rule.snapshot_getter = alternatives;

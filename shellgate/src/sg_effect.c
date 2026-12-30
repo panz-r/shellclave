@@ -41562,10 +41562,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool snapshot_restore_operand(
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     eval_snapshot_restore(const sg_effect_step_t *step,
                           const shell_dep_graph_t *dep,
-                          snapshot_restore_memo_t *memo,
+                          snapshot_restore_memo_t **scratch,
                           command_subject_index_t *subjects, uint32_t *visits,
                           sg_effect_result_t *best, int *rank) {
   sg_error_t error = SG_OK;
+  snapshot_restore_memo_t *memo = *scratch;
   uint8_t first = SHELL_FLOW_NO_OWNER;
   uint8_t roles[SHELL_DEP_MAX_NODES] = {0};
   uint8_t events[SHELL_FLOW_MAX_POINTS] = {0};
@@ -41590,6 +41591,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
       return error;
     if (mutation == FACT_NO && restore == FACT_NO)
       continue;
+    if (!memo) {
+      /* Most installed rules will not select an invocation in this
+       * script. Do not initialize (or reserve) another full flow graph
+       * on the common path just because a restoration rule exists. */
+      memo = calloc(1u, sizeof(*memo));
+      if (!memo)
+        return SG_ERR_MEMORY;
+      *scratch = memo;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+      shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_RESTORE_SCRATCH);
+#endif
+    }
     error = prepare_snapshot_restore(dep, memo, visits);
     if (error != SG_OK)
       return error;
@@ -45676,7 +45689,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t
   }
 }
 
-static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
+static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13) sg_error_t
     effect_eval(const sg_effect_plan_t *plan, const shell_dep_graph_t *graph,
                 sg_effect_result_t *out,
                 const shell_command_arguments_t *arguments,
@@ -45685,7 +45698,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
                 limit_rows_t *limit_rows, limit_rows_t *setup_limit_rows,
                 shell_flow_umask_cover_index_t *covers,
                 effect_argv_cache_status_t *argv_cache,
-                background_reset_schedule_t *reset_schedule) {
+                background_reset_schedule_t *reset_schedule,
+                snapshot_restore_memo_t **snapshot_restore) {
   effect_file_join_t file_join;
   file_join.kind = SG_EFFECT_NONE;
   effect_incidence_t incidence;
@@ -45801,7 +45815,6 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
   memset(writer_release.wait_shape, 0, graph->node_count);
   wait_result_route_memo_t wait_results = {0};
   getopts_cursor_memo_t getopts_cursor = {0};
-  snapshot_restore_memo_t snapshot_restore = {0};
   path_word_memo_t path_word = {0};
   each_argument_memo_t each_argument = {0};
   printf_cycle_memo_t printf_cycle = {0};
@@ -46094,7 +46107,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       continue;
     }
     if (step->rule.action == SG_EFFECT_REQUIRE_SNAPSHOT_RESTORATION) {
-      error = eval_snapshot_restore(step, graph, &snapshot_restore, &subjects,
+      error = eval_snapshot_restore(step, graph, snapshot_restore, &subjects,
                                     &visits, &best, &rank);
       if (error != SG_OK)
         return error;
@@ -47398,10 +47411,12 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
     return SG_ERR_MEMORY;
   effect_argv_cache_status_t argv_cache = {.attempted = plan->count < 2u};
   background_reset_schedule_t reset_schedule = {0};
+  snapshot_restore_memo_t *snapshot_restore = NULL;
   sg_error_t error =
       effect_eval(plan, graph, out, arguments, can_trace ? &context : NULL,
                   &keys, &environment_rows, &limit_rows, &setup_limit_rows,
-                  covers, &argv_cache, &reset_schedule);
+                  covers, &argv_cache, &reset_schedule, &snapshot_restore);
+  free(snapshot_restore);
   free(reset_schedule.value[0]);
   free(reset_schedule.value[1]);
   free(reset_schedule.frontiers);
