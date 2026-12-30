@@ -5214,6 +5214,12 @@ bool shell_flow_literal_scalar_catalog_build_limited(
                                        &success))
       flow_catalog_add_target_name(catalog, name, width);
   }
+  for (uint8_t owner = 0; owner < dep->node_count; ++owner) {
+    shell_dep_scalar_length_test_t test;
+    if (dep->nodes[owner].type == SHELL_NODE_CMD &&
+        shell_dep_scalar_length_test(&dep->nodes[owner].cmd, &test))
+      flow_catalog_add_target_name(catalog, test.name, test.name_length);
+  }
   catalog->unset_writers = unset_success;
   for (uint8_t owner = shell_flow_owner_next(&unset_success, 0u);
        owner != SHELL_FLOW_NO_OWNER;
@@ -5873,6 +5879,17 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
                       shell_dep_scalar_presence_test(
                           &dep->nodes[point->owner].cmd, &presence_name,
                           &presence_width, &set_on_success);
+  shell_dep_scalar_length_test_t measured;
+  bool count_test =
+      state->literal_catalog && !state->protected_name &&
+      dep->entry_character_mode == SHELL_DEP_ENTRY_CHARACTERS_C_POSIX &&
+      (point->kind == SHELL_FLOW_PREDICATE ||
+       point->kind == SHELL_FLOW_RETURN_SUCCESS ||
+       point->kind == SHELL_FLOW_RETURN_FAILURE) &&
+      shell_dep_scalar_length_test(&dep->nodes[point->owner].cmd, &measured) &&
+      measured.limit > 0u && measured.limit <= FLOW_SCALAR_BYTE_COUNT_MAX &&
+      (measured.predicate == SHELL_CONDITIONAL_NUMERIC_EQUAL ||
+       measured.predicate == SHELL_CONDITIONAL_NUMERIC_NOT_EQUAL);
   shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
   for (uint16_t e = 0; e < next.count; ++e) {
     uint16_t to = next.points[e];
@@ -5898,6 +5915,12 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
     bool unset_edge =
         binding_test &&
         flow_scalar_equality_edge(dep, point, (uint8_t)e, !set_on_success);
+    bool count_edge =
+        count_test &&
+        flow_scalar_equality_edge(
+            dep, point, (uint8_t)e,
+            (measured.predicate == SHELL_CONDITIONAL_NUMERIC_EQUAL) !=
+                measured.negated);
     uint8_t old = state->last[to];
     uint8_t joined = flow_job_join(old, last);
     bool changed = old != joined;
@@ -5947,6 +5970,15 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
         else if (!flow_scalar_set_token(value, true))
           value = FLOW_SCALAR_SET_OPAQUE_TOKEN;
       }
+      if (count_edge && !(attributes & 1u) &&
+          state->length == measured.name_length &&
+          !memcmp(state->name, measured.name, state->length)) {
+        size_t count;
+        if (!flow_scalar_token_byte_count(state->literal_catalog, value, true,
+                                          &count) ||
+            count != measured.limit)
+          value = (uint8_t)(FLOW_SCALAR_BYTE_COUNT_BASE + measured.limit);
+      }
       joined = state->literal_catalog && !state->protected_name
                    ? flow_scalar_join(state->literal_catalog, old, value, true)
                    : flow_job_join(old, value);
@@ -5991,6 +6023,15 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
           value = FLOW_SCALAR_SET_EMPTY_TOKEN;
         else if (!flow_scalar_set_token(value, true))
           value = FLOW_SCALAR_SET_OPAQUE_TOKEN;
+      }
+      if (count_edge && !(attributes & (2u << j)) &&
+          state->copy[j].length == measured.name_length &&
+          !memcmp(state->copy[j].name, measured.name, state->copy[j].length)) {
+        size_t count;
+        if (!flow_scalar_token_byte_count(state->literal_catalog, value, true,
+                                          &count) ||
+            count != measured.limit)
+          value = (uint8_t)(FLOW_SCALAR_BYTE_COUNT_BASE + measured.limit);
       }
       joined = state->literal_catalog && !state->protected_name
                    ? flow_scalar_join(state->literal_catalog, old, value, true)
