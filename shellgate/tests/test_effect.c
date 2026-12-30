@@ -61804,6 +61804,28 @@ static void test_ordinary_scalar_copy_origin(void) {
                 .owner_policy = shape,
                 .operand_model = &model}};
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t export_limits = SHELL_DEP_LIMITS_DEFAULT;
+  export_limits.capture_launch_env = true;
+  check_with_limits(gate,
+                    "secret=red; inspect; export copy=pre:$secret && "
+                    "ordinary_origin \"$copy\"",
+                    &export_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "secret=red; seed=\"$secret\" && export seed=local "
+                    "copy=pre:$seed && ordinary_origin \"$copy\"",
+                    &export_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "secret=red; seed=local; export seed=$secret "
+                    "copy=pre:$seed && ordinary_origin \"$copy\"",
+                    &export_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "secret=red; export copy=pre:$secret copy=local && "
+                    "ordinary_origin \"$copy\"",
+                    &export_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "secret=red; export -n copy=pre:$secret && ordinary_origin \"$copy\"",
+      &export_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate,
         "secret=red; inspect; copy=pre:$secret && ordinary_origin \"$copy\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);

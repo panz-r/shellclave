@@ -444,6 +444,8 @@ typedef enum {
    * value of its source variable in the loop body. An unmodeled write or
    * origin does not prove independence. No runtime bytes or arbitrary value
    * routes are inferred.
+   * Retained graphs request capture_launch_env for export-assignment
+   * data origin; absent capture cannot establish that source transfer.
    */
   SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER,
   /* Unary REQUIRE. A declared direct invocation shape identifies the first

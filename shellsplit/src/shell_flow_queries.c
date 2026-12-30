@@ -5183,8 +5183,11 @@ static SHELL_NONNULL(1, 2, 4) void flow_scalar_export_literal(
   const char *source;
   size_t width;
   if (doc == SHELL_FLOW_NO_OWNER ||
-      shell_dep_job_copy_document(&dep->nodes[doc].doc, &source, &width))
-    return; /* Direct copies were projected on the incoming success edge. */
+      shell_dep_job_copy_document(&dep->nodes[doc].doc, &source, &width) ||
+      (state->protected_name &&
+       flow_catalog_contributors(state->literal_catalog, doc)))
+    return; /* Named data contributors were projected on the incoming success
+               edge. */
   *saved = attributes || state->protected_name ||
                    !state->literal_catalog->materialized_slot[doc]
                ? SHELL_FLOW_NO_OWNER
@@ -5202,12 +5205,19 @@ static SHELL_NONNULL(1, 2, 4, 8, 9) bool flow_scalar_export_copy(
                                             name, length);
   const char *source;
   size_t width;
-  if (doc == SHELL_FLOW_NO_OWNER ||
-      !shell_dep_job_copy_document(&dep->nodes[doc].doc, &source, &width))
+  if (doc == SHELL_FLOW_NO_OWNER)
     return false;
-  *value =
-      flow_named_scalar_transfer(state, source, width, attributes, saved, copy);
-  return true;
+  if (shell_dep_job_copy_document(&dep->nodes[doc].doc, &source, &width)) {
+    *value = flow_named_scalar_transfer(state, source, width, attributes, saved,
+                                        copy);
+    return true;
+  }
+  if (state->protected_name &&
+      flow_catalog_contributors(state->literal_catalog, doc)) {
+    *value = flow_composed_origin(dep, state, doc, attributes, saved, copy);
+    return true;
+  }
+  return false;
 }
 
 static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
@@ -5568,6 +5578,21 @@ static SHELL_NONNULL(1, 2) void flow_add_copy_lane(flow_job_state_t *state,
   }
 }
 
+static SHELL_NONNULL(1, 2) void flow_add_document_copy_lanes(
+    const shell_dep_graph_t *dep, flow_job_state_t *state, uint8_t document,
+    unsigned budget) {
+  const shell_word_reference_set_t *refs =
+      state->protected_name && state->literal_catalog
+          ? flow_catalog_contributors(state->literal_catalog, document)
+          : NULL;
+  if (!refs)
+    return;
+  for (uint8_t j = 0; j < refs->count; ++j)
+    flow_add_copy_lane(state,
+                       dep->nodes[document].doc.value + refs->spans[j].offset,
+                       refs->spans[j].length, budget);
+}
+
 static SHELL_NONNULL(1, 2, 3) uint8_t *flow_prepare_job_copies(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     flow_job_state_t *state) {
@@ -5590,15 +5615,7 @@ static SHELL_NONNULL(1, 2, 3) uint8_t *flow_prepare_job_copies(
                                : point->job_capture_document;
         if (!shell_dep_job_copy_document(&dep->nodes[document].doc, &source,
                                          &width)) {
-          const shell_word_reference_set_t *refs =
-              state->protected_name && state->literal_catalog
-                  ? flow_catalog_contributors(state->literal_catalog, document)
-                  : NULL;
-          if (refs)
-            for (uint8_t j = 0; j < refs->count; ++j)
-              flow_add_copy_lane(
-                  state, dep->nodes[document].doc.value + refs->spans[j].offset,
-                  refs->spans[j].length, budget);
+          flow_add_document_copy_lanes(dep, state, document, budget);
           continue;
         }
       } else if (point->kind == SHELL_FLOW_RETURN_SUCCESS &&
@@ -5606,9 +5623,13 @@ static SHELL_NONNULL(1, 2, 3) uint8_t *flow_prepare_job_copies(
                  state->literal_catalog->export_head[point->owner]) {
         uint8_t doc = flow_scalar_export_document(dep, state->literal_catalog,
                                                   point->owner, name, length);
-        if (doc == SHELL_FLOW_NO_OWNER ||
-            !shell_dep_job_copy_document(&dep->nodes[doc].doc, &source, &width))
+        if (doc == SHELL_FLOW_NO_OWNER)
           continue;
+        if (!shell_dep_job_copy_document(&dep->nodes[doc].doc, &source,
+                                         &width)) {
+          flow_add_document_copy_lanes(dep, state, doc, budget);
+          continue;
+        }
       } else if (point->kind == SHELL_FLOW_RETURN_SUCCESS &&
                  state->literal_copies &&
                  state->literal_copies[point->owner].name) {
