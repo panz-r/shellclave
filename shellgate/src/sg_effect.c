@@ -17856,6 +17856,18 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
                                  : SETTING_UNPROVED);
             continue;
           }
+          /* Neither complete marker can be supplied by this field. Do
+           * not require its value merely to establish absence or preserve
+           * the last explicit marker across a non-control field. */
+          if (!pending_profile && (whole_marker || absent_marker) &&
+              !short_grammar && !stop_at_operand &&
+              shape_field_equality(actual, prefix) == FACT_NO &&
+              (absent_marker ||
+               shape_field_equality(actual, rejecting) == FACT_NO) &&
+              opaque_setting_controls_disjoint(
+                  actual, groups, stop,
+                  clause->operand_model->window_stop_at_double_dash))
+            continue;
           /* An independently known non-option can end an operand-stopped
            * scan, but cannot end a pending value's consumption. */
           opaque_stop = stop_at_operand && !expect_value && !pending_profile &&

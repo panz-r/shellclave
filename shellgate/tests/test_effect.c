@@ -59253,6 +59253,16 @@ static void test_declared_last_verification_marker(void) {
   check_with_limits(
       gate, "read -r v && marker_fixture peer --no-verify \"item$v\" --verify",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  model.setting_stop_at_operand = false;
+  model.window_short_option_clusters = false;
+  model.window_value_options = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "read -r v && marker_fixture peer --verify \"item$v\" --no-verify",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "read -r v && marker_fixture peer --no-verify \"item$v\" --verify",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(owner);
@@ -60092,6 +60102,16 @@ static void test_declared_marker_absence(void) {
         SG_VERDICT_DENY, 4919);
   check(gate, "false && marker_fixture peer --no-verify", SG_EFFECT_NO_MATCH, 0,
         0);
+  add_command_pattern(shape, "marker_fixture peer item{*}");
+  add_command_pattern(shape, "marker_fixture peer item{*} --no-verify");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  check_with_limits(gate, "read -r v && marker_fixture peer \"item$v\"",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "read -r v && marker_fixture peer \"item$v\" --no-verify",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "marker_fixture peer --no-verify", SG_EFFECT_MATCH,
