@@ -14925,6 +14925,10 @@ static void test_declared_protocol_checks_intermediate_weight_totals(void) {
   rows[1][0] =
       4; /* Published table owns the prior row and selector bindings. */
   events[1].selector = green;
+  check(gate, "blue=80; green=20; set_weights \"blue=$blue\" \"green=$green\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "blue=80; set_weights \"blue=$blue\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
   check(gate, "set_weights blue=80 green=20", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "set_weights blue=80; set_weights green=20", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
@@ -15656,6 +15660,12 @@ static void test_ordered_copy_requires_intact_source(void) {
   check(gate, "copy_blocks vol --from 0 --to 1 --count 0 --forward",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "false && copy_blocks vol --from 0 --to 1 --count 4 --forward",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "next=0; copy_blocks vol --from \"$next\" --to 1 --count 4 --forward",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
+  check(gate,
+        "next=4; copy_blocks vol --from \"$next\" --to 1 --count 4 --forward",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "copy_blocks vol --from \"$next\" --to 1 --count 4 --forward",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rules[0].id);

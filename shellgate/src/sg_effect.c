@@ -10348,6 +10348,26 @@ static SHELL_NONNULL(1, 2, 3, 4) void effect_argv_cache_record(
   arena->used += frame->length;
 }
 
+/* A selected complete frame can be shared by every full-argv effect
+ * relation. Partial frames are never cached. The caller owns scratch. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) const unsigned char *complete_effect_argv(
+    command_subject_index_t *subjects, const shell_dep_node_t *node,
+    unsigned char *frame, effect_argv_cursor_t *cursor, sg_error_t *error) {
+  const unsigned char *saved = effect_argv_cache_lookup(subjects, node, cursor);
+  if (saved)
+    return saved;
+  if (!append_effect_argv(node, subjects->arguments, 0, frame, cursor)) {
+    *cursor = (effect_argv_cursor_t){0};
+    bool borrowed = false;
+    if (!append_bound_effect_argv(node, subjects, 0, frame, cursor, error,
+                                  &borrowed) ||
+        !borrowed)
+      return NULL;
+  }
+  effect_argv_cache_record(subjects, node, frame, cursor);
+  return frame;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     command_test(const shell_dep_node_t *node, const st_policy_t *policy,
                  sg_error_t *error, command_subject_index_t *index) {
@@ -14715,13 +14735,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
     effect_argv_cursor_t cursor = {0};
     unsigned char frame[EFFECT_ARGV_CAPACITY];
     const unsigned char *argv =
-        effect_argv_cache_lookup(subjects, node, &cursor);
+        complete_effect_argv(subjects, node, frame, &cursor, &error);
     fact_truth_t proof = FACT_UNKNOWN;
-    if (!argv &&
-        append_effect_argv(node, subjects->arguments, 0, frame, &cursor)) {
-      argv = frame;
-      effect_argv_cache_record(subjects, node, frame, &cursor);
-    }
     if (argv) {
       fact_truth_t shape =
           framed_command_test(node, step->rule.second.owner_policy, argv,
@@ -29808,12 +29823,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_protocol_invariant(
     unsigned char frame[EFFECT_ARGV_CAPACITY];
     effect_argv_cursor_t cursor = {0};
     const unsigned char *argv =
-        effect_argv_cache_lookup(subjects, node, &cursor);
-    if (!argv &&
-        append_effect_argv(node, subjects->arguments, 0, frame, &cursor)) {
-      argv = frame;
-      effect_argv_cache_record(subjects, node, argv, &cursor);
-    }
+        complete_effect_argv(subjects, node, frame, &cursor, &error);
+
     fact_truth_t subject =
         argv ? framed_command_test(node, step->rule.first.owner_policy, argv,
                                    cursor.used, subjects, &error)
@@ -34214,12 +34225,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     const unsigned char *argv;
     unsigned char frame[EFFECT_ARGV_CAPACITY];
     effect_argv_cursor_t cursor = {0};
-    argv = effect_argv_cache_lookup(subjects, node, &cursor);
-    if (!argv &&
-        append_effect_argv(node, subjects->arguments, 0, frame, &cursor)) {
-      argv = frame;
-      effect_argv_cache_record(subjects, node, argv, &cursor);
-    }
+    argv = complete_effect_argv(subjects, node, frame, &cursor, &error);
     fact_truth_t scope =
         spec.scope_head_only
             ? request_head_policy(&node->cmd, step->rule.first.owner_policy,
@@ -34618,12 +34624,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     unsigned char frame[EFFECT_ARGV_CAPACITY];
     effect_argv_cursor_t cursor = {0};
     const unsigned char *argv =
-        effect_argv_cache_lookup(subjects, node, &cursor);
-    if (!argv &&
-        append_effect_argv(node, subjects->arguments, 0, frame, &cursor)) {
-      argv = frame;
-      effect_argv_cache_record(subjects, node, argv, &cursor);
-    }
+        complete_effect_argv(subjects, node, frame, &cursor, &error);
+
     fact_truth_t scope =
         argv ? framed_command_test(node, step->rule.first.owner_policy, argv,
                                    cursor.used, subjects, &error)
@@ -34782,12 +34784,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
     effect_argv_cursor_t cursor = {0};
     unsigned char frame[EFFECT_ARGV_CAPACITY];
     const unsigned char *argv =
-        effect_argv_cache_lookup(subjects, node, &cursor);
-    if (!argv &&
-        append_effect_argv(node, subjects->arguments, 0, frame, &cursor)) {
-      argv = frame;
-      effect_argv_cache_record(subjects, node, argv, &cursor);
-    }
+        complete_effect_argv(subjects, node, frame, &cursor, &error);
+
     fact_truth_t scope =
         argv ? framed_command_test(node, step->rule.first.owner_policy, argv,
                                    cursor.used, subjects, &error)
