@@ -13189,6 +13189,66 @@ static fact_truth_t modeled_value_requirement(const shell_dep_node_t *node,
                                        subjects);
 }
 
+/* Literal/opaque equality and prefix tests preserve the three-valued
+ * distinction, including an independently measured exact field width. */
+static SHELL_NONNULL(1) fact_truth_t
+    shape_field_equality(const st_argv_shape_field_t *field,
+                         sg_effect_operand_bytes_t literal) {
+  if (!field->opaque)
+    return same_operand_word(field->data, field->length, literal) ? FACT_YES
+                                                                  : FACT_NO;
+  if ((field->length != SIZE_MAX && field->length != literal.length) ||
+      field->prefix_length > literal.length ||
+      field->suffix_length > literal.length - field->prefix_length ||
+      (field->prefix_length &&
+       memcmp(field->prefix, literal.data, field->prefix_length)) ||
+      (field->suffix_length &&
+       memcmp(field->suffix,
+              literal.data + literal.length - field->suffix_length,
+              field->suffix_length)))
+    return FACT_NO;
+  return field->length != SIZE_MAX &&
+                 field->prefix_length + field->suffix_length == field->length
+             ? FACT_YES
+             : FACT_UNKNOWN;
+}
+static SHELL_NONNULL(1) fact_truth_t
+    shape_field_prefix(const st_argv_shape_field_t *field,
+                       sg_effect_operand_bytes_t prefix) {
+  if (!field->opaque)
+    return operand_prefix(field->data, field->length, prefix) ? FACT_YES
+                                                              : FACT_NO;
+  if (field->length < prefix.length)
+    return FACT_NO;
+  size_t shared = field->prefix_length < prefix.length ? field->prefix_length
+                                                       : prefix.length;
+  if (shared && memcmp(field->prefix, prefix.data, shared))
+    return FACT_NO;
+  return field->prefix_length >= prefix.length ? FACT_YES : FACT_UNKNOWN;
+}
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    opaque_data_argument_proof(const shell_dep_node_t *node,
+                               const sg_effect_clause_t *clause,
+                               command_subject_index_t *subjects,
+                               sg_error_t *error) {
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  effect_measured_shape_t shape;
+  if (!build_measured_effect_shape(node, subjects, error, &shape) ||
+      !st_policy_proves_argv_shape(model->shape_policy, shape.fields,
+                                   shape.used))
+    return FACT_UNKNOWN;
+  size_t slot = operand_slot_for_width(model, shape.used);
+  if (!slot || slot >= shape.used)
+    return FACT_UNKNOWN;
+  if (clause->argument_marker_length)
+    return slot > 1u ? shape_field_equality(&shape.fields[slot - 1u],
+                                            (sg_effect_operand_bytes_t){
+                                                clause->argument_marker,
+                                                clause->argument_marker_length})
+                     : FACT_NO;
+  return shape_field_prefix(&shape.fields[slot], model->operand_prefix);
+}
+
 /* The declared grammar is certified by shape membership; mismatched
  * placements violate this configured rule, not a generic assertion about
  * how a command would have parsed an arbitrary option. */
@@ -13209,10 +13269,17 @@ data_argument_requirement(const shell_dep_node_t *node,
                               : operand_prefix(storage->data, selection.length,
                                                model->operand_prefix)))
     return FACT_NO;
+  fact_truth_t proof = known ? FACT_NO : FACT_UNKNOWN;
+  if (!known && *error == SG_OK) {
+    proof = opaque_data_argument_proof(node, c, subjects, error);
+    if (proof == FACT_YES)
+      return FACT_NO;
+    if (proof == FACT_NO)
+      selection.shape = SHAPE_MATCHED;
+  }
   if (*error != SG_OK || !direct_operand_owner(&node->cmd))
     return FACT_UNKNOWN;
-  return operand_requirement_violation(node, c, selection.shape,
-                                       known ? FACT_NO : FACT_UNKNOWN, error,
+  return operand_requirement_violation(node, c, selection.shape, proof, error,
                                        subjects);
 }
 

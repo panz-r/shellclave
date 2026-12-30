@@ -41095,6 +41095,20 @@ static void test_declared_data_argument(void) {
   check(gate, "probe && record_value -q -data", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 830);
   check(gate, "probe || record_value -- -data", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  shell_dep_limits_t shape_limits = SHELL_DEP_LIMITS_DEFAULT;
+  shape_limits.capture_launch_env = true;
+  check_with_limits(gate, "read -r v && record_value -- \"$v\"", &shape_limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "read -r v && record_value -q \"$v\"", &shape_limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "v=a; if probe; then v=b; fi; record_value \"x$v\" -data",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "v=--; if probe; then v=-q; fi; record_value \"$v\" -data",
+                    &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   st_policy_t *tail_shape = command_policy("record_value * * *");
   model.shape_policy = tail_shape;
   model.from_end = true;
@@ -41118,6 +41132,10 @@ static void test_declared_data_argument(void) {
   check(gate, "record_value --value", SG_EFFECT_MATCH, SG_VERDICT_DENY, 830);
   check(gate, "record_value --other=-data", SG_EFFECT_MATCH, SG_VERDICT_DENY,
         830);
+  check_with_limits(gate, "read -r v && record_value \"--value=$v\"",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "read -r v && record_value \"--other=$v\"",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.first.argument_marker = "--";
   rule.first.argument_marker_length = 2;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
