@@ -2807,15 +2807,24 @@ void shell_reached_argument_map_clear(
     }
 }
 
-void shell_reached_positional_slice_frame(shell_flow_positional_frame_t *frame,
+bool shell_reached_positional_slice_frame(shell_flow_positional_frame_t *frame,
                                           shell_word_positional_slice_t slice) {
-  size_t start = slice.offset - 1u;
-  if (start > frame->count)
-    start = frame->count;
+  size_t count = frame->count;
+  size_t start;
+  if (slice.negative) {
+    /* Bash measures negative offsets from one past the last positional
+     * argument. Exactly -($#+1) includes the independent $0, not entry argv.
+     * More negative offsets instead select no actual fields. */
+    if (slice.offset == count + 1u)
+      return false;
+    start = slice.offset > count + 1u ? count : count - slice.offset;
+  } else
+    start = slice.offset > count ? count : slice.offset - 1u;
   frame->skipped += (uint8_t)start;
   frame->count -= (uint8_t)start;
   if (slice.bounded && slice.limit < frame->count)
     frame->count = (uint8_t)slice.limit;
+  return true;
 }
 
 static SHELL_NONNULL(1, 3) bool reached_positional_scalar(
@@ -3189,10 +3198,11 @@ bool shell_reached_positional_prepare(
                 cmd->tokens[token], cmd->token_lens[token], &slice)) {
           if (frame.owner != SHELL_FLOW_NO_OWNER) {
             shell_flow_positional_frame_t selected = frame;
-            shell_reached_positional_slice_frame(&selected, slice);
             const shell_dep_word_value_t *value =
-                shell_reached_vector_materialize(dep, selected, &out->cache,
-                                                 remaining, &limited);
+                shell_reached_positional_slice_frame(&selected, slice)
+                    ? shell_reached_vector_materialize(
+                          dep, selected, &out->cache, remaining, &limited)
+                    : NULL;
             if (value)
               (void)shell_reached_argument_record(&out->cache, out->scalars,
                                                   owner, token, value);

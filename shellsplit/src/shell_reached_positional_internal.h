@@ -35,7 +35,7 @@ void shell_reached_argument_map_clear(
     shell_reached_vector_cache_t *cache,
     shell_reached_scalar_argument_t *map[SHELL_DEP_MAX_NODES])
     SHELL_NONNULL(1, 2);
-void shell_reached_positional_slice_frame(shell_flow_positional_frame_t *frame,
+bool shell_reached_positional_slice_frame(shell_flow_positional_frame_t *frame,
                                           shell_word_positional_slice_t slice)
     SHELL_NONNULL(1);
 

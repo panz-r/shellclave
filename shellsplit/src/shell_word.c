@@ -318,9 +318,9 @@ bool shell_word_quoted_positional_slice(const char *text, size_t length,
   if (!shell_scalar_constant_substring(source, end, start + 2u, &offset,
                                        &negative, &bounded, &limit,
                                        &negative_limit) ||
-      !offset || negative || negative_limit)
+      !offset || negative_limit)
     return false;
-  *out = (shell_word_positional_slice_t){offset, limit, bounded};
+  *out = (shell_word_positional_slice_t){offset, limit, bounded, negative};
   return true;
 }
 

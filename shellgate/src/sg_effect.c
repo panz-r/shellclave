@@ -12807,8 +12807,8 @@ static SHELL_NONNULL(1, 2) const shell_dep_word_value_t
     return NULL;
   entry_scalar_arguments_t *memo = query->subjects->entry_scalar;
   shell_flow_positional_frame_t frame = memo->positional[query->owner];
-  if (!whole)
-    shell_reached_positional_slice_frame(&frame, slice);
+  if (!whole && !shell_reached_positional_slice_frame(&frame, slice))
+    return NULL;
   uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
   bool limited = false;
   const shell_dep_word_value_t *value = shell_reached_vector_materialize(
