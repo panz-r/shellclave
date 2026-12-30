@@ -12436,6 +12436,18 @@ test_recovery_origin_does_not_confuse_setup_and_assigned_failure(void) {
   check(gate, "read -r item || ingest \"$item\"", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "read -r item || { [[ -z $item ]] || ingest \"$item\"; }",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "read -r item || { test -z \"$item\" || ingest \"$item\"; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "read -r item || if [ \"$a\" = \"$b\" ]; then ingest \"$item\"; "
+        "else ingest \"$item\"; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "read -r item || { test -z \"$item\" >log || ingest \"$item\"; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(
+      gate,
+      "read -r item || { test -z \"$item\" >\"$opaque\" || ingest \"$item\"; }",
+      SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "read -r item <list || ingest \"$item\"", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
   check(gate, "false | true", SG_EFFECT_NO_MATCH, 0, 0);

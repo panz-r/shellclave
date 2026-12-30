@@ -3980,6 +3980,11 @@ bool shell_dep_scalar_string_comparison(const shell_dep_cmd_t *cmd,
                                         shell_dep_scalar_comparison_t *out)
     SHELL_NONNULL(1, 2);
 
+/* A source-certified scalar or status observer whose predicate itself
+ * cannot write scalar state. Any physical setup is assessed separately. */
+bool shell_dep_flow_passive_scalar_predicate(const shell_dep_cmd_t *cmd)
+    SHELL_NONNULL(1);
+
 typedef struct {
   const char *name;
   size_t name_length;

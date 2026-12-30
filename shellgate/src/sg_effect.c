@@ -28909,6 +28909,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint8_t
   shell_flow_point_set_t barriers = {0}, origins = {0};
   for (uint16_t at = 0; at < flow->point_count; ++at) {
     const shell_flow_point_t *point = &flow->points[at];
+    const shell_dep_node_t *node =
+        point->owner < graph->node_count ? &graph->nodes[point->owner] : NULL;
+    bool passive = node && node->type == SHELL_NODE_CMD &&
+                   shell_dep_flow_passive_scalar_predicate(&node->cmd);
+    /* A certified passive observer does not replace the record origin on
+     * either of its raw Boolean returns. Its file setup can still fail,
+     * but literal, scalar-preserving setup does not overwrite that origin. */
+    if (passive && (point->kind == SHELL_FLOW_INVOKE ||
+                    point->kind == SHELL_FLOW_RETURN_SUCCESS ||
+                    point->kind == SHELL_FLOW_RETURN_FAILURE ||
+                    (point->kind == SHELL_FLOW_FILE_SETUP &&
+                     shell_dep_literal_setup_preserves_scalars(&node->cmd))))
+      continue;
     switch ((shell_flow_point_kind_t)point->kind) {
     case SHELL_FLOW_FILE_SETUP:
       if (!shell_flow_owner_contains(handlers, point->owner) ||
