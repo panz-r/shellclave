@@ -21622,7 +21622,8 @@ static SHELL_NONNULL(3) void prepare_env_presence(
 }
 
 /* A temporary local assignment replaces the whole inherited set, not just
- * one candidate. A nonliteral local value is present but opaque. */
+ * one candidate. A certified exact scalar value may be computed without
+ * affecting the source-literal policy; all other local values stay opaque. */
 static SHELL_NONNULL(4) shell_flow_env_alternatives_t
     launch_env_alternatives(const shell_dep_doc_t *local,
                             const env_inherited_entry_t *inherited,
@@ -21635,8 +21636,8 @@ static SHELL_NONNULL(4) shell_flow_env_alternatives_t
                                                  .opaque_value = true};
   shell_flow_env_alternatives_t out = {0};
   size_t length;
-  if (shell_dep_doc_write_literal_prefix(local, storage,
-                                         SG_EFFECT_MAX_OPERAND_TEXT, &length)) {
+  if (shell_dep_doc_write_exact_scalar_value(
+          local, storage, SG_EFFECT_MAX_OPERAND_TEXT, &length)) {
     out.literals[0] = (shell_flow_env_literal_t){storage, length};
     out.count = 1;
   } else {

@@ -56481,6 +56481,14 @@ static void test_declared_deadline_operand(void) {
       .environment_precedence = "TIMEOUT:MAX_WAIT",
       .environment_precedence_length = sizeof("TIMEOUT:MAX_WAIT") - 1u};
   CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_ARITH) == SG_OK);
+  check(gate, "TIMEOUT=$((2+2)) deadline_fixture build", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "TIMEOUT=$((50+49)) deadline_fixture build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4892);
+  check(gate, "TIMEOUT=pre\"$((2+2))\" MAX_WAIT=5 deadline_fixture build",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4892);
   check(gate, "TIMEOUT=4 deadline_fixture build", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "TIMEOUT=99 deadline_fixture build", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 4892);
