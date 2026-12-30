@@ -12838,6 +12838,15 @@ static void test_scans_require_independent_stdin_opens(void) {
                     "exec <data || exit; if probe; then scan; else scan; fi",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "scan; scan", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ scan <&3; scan <&3; } 3<data", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "{ scan <&3; scan <data; } 3<data", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "{ if probe; then scan <&3; else scan <&3; fi; } 3<data",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ scan <&3 || exit; scan <other; } 3<data", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   rule.action = SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "scan; scan", &limits, SG_EFFECT_UNKNOWN,

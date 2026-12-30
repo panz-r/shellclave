@@ -1020,7 +1020,7 @@ typedef struct {
    * This bit covers only setup. Imported and lowered commands lack it. */
   bool status_file_redirections;
   /* Source certificate for exactly one read duplication onto fd 0 from a
-   * numbered auxiliary descriptor (3..9) in a direct top-level stage.
+   * numbered auxiliary descriptor (3..9) in a direct shared-shell stage.
    * Zero is unproved. An independently captured original FILE binding
    * is still required to use this as a control-flow setup. */
   uint8_t status_stdin_copy_fd;

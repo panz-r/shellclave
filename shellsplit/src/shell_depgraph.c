@@ -41237,7 +41237,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     dep_setup_open_counts_t background_open_counts = {0};
     bool stdin_copy_candidate =
         limits->capture_launch_stdin && setup_foreground &&
-        !setup_in_pipeline && !has_inline_input && !range->group_depth &&
+        !setup_in_pipeline && !has_inline_input &&
+        !(range->group_kinds & ~(SHELL_GROUP_BRACE | SHELL_GROUP_IF)) &&
         !command && range->kind == SHELL_COMMAND_SIMPLE &&
         effective_wrapper == SHELL_DEP_COMMAND_DIRECT;
     uint8_t stdin_copy_fd = 0;
@@ -59541,7 +59542,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       uint8_t copy = n->cmd.status_stdin_copy_fd;
       if (copy &&
           (copy < 3 || !shell_dep_setup_fd(copy) || !n->cmd.has_redirections ||
-           n->cmd.group_depth || n->cmd.backgrounded || n->execution_ordinal ||
+           (n->cmd.group_kinds & ~(SHELL_GROUP_BRACE | SHELL_GROUP_IF)) ||
+           n->cmd.backgrounded || n->execution_ordinal ||
            n->cmd.kind != SHELL_COMMAND_SIMPLE || n->cmd.status_pipeline ||
            n->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT))
         dep_validation_error(&r, "CMD node %u: inconsistent stdin copy", i);
