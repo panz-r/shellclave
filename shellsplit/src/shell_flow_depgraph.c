@@ -890,22 +890,31 @@ bool shell_flow_program_from_depgraph(
       return false;
     stage[i] = CONTROL_STAGE;
     model->stages[i] = control_status_recipe(node, local_status);
-    /* A read of its own complete literal inline input cannot return raw
-     * success when neither its delimiter nor positive count completes a
-     * record. Setup failure and possible interruption remain failures;
-     * this does not assert which bytes were assigned or why it failed. */
-    if (node->type == SHELL_NODE_CMD && node->cmd.read_input_origin_local &&
+    /* A read of its own finite literal input cannot return raw success
+     * when neither its delimiter nor positive count completes a record.
+     * For process input, the independently certified producer supplies at
+     * most the modeled complete literal stream. The framing census already
+     * belongs to that read; do not reparse or conflate setup with failure.
+     * This says nothing about which bytes were assigned. */
+    if (node->type == SHELL_NODE_CMD &&
         model->stages[i].kind == CONTROL_RETURN && !node->cmd.backgrounded &&
         !node->cmd.status_pipeline &&
         !(node->cmd.group_kinds & SHELL_GROUP_SUBSHELL)) {
       shell_dep_text_first_record_t record;
-      if (shell_dep_read_local_inline_record(g, i, &record) &&
-          !record.terminated) {
+      bool incomplete = node->cmd.read_input_origin_local &&
+                        shell_dep_read_local_inline_record(g, i, &record) &&
+                        !record.terminated;
+      if (process_writer[i]) {
+        unsigned framing =
+            (model->read_process_framing[i / 4u] >> (2u * (i % 4u))) & 3u;
+        incomplete |= framing == SHELL_FLOW_READ_FRAMING_PARTIAL ||
+                      framing == SHELL_FLOW_READ_FRAMING_EMPTY;
+      }
+      if (incomplete) {
         model->stages[i].flags &= (uint8_t)~CONTROL_RETURNS_SUCCESS;
         model->stages[i].flags |= CONTROL_RETURNS_FAILURE;
       }
     }
-
     if (process_writer[i])
       model->stages[i].flags |= CONTROL_SETUP;
     scoped_state |= node->type == SHELL_NODE_CMD &&

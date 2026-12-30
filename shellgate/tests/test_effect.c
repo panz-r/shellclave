@@ -15930,6 +15930,14 @@ static void test_label_bounds_actual_argv_bytes(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "IFS= read -r -N 6 item <list && label abcd", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS= read -r item < <(printf record) && label abcd",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "IFS= read -r item < <(printf record) || label abcd",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS= read -r item < <(printf 'record\\n') && label abcd",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS= read -r -N 7 item < <(printf abc) && label abcd",
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "label 'éa'", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "label 'éé'", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "label $'\\xc3\\xa9\\xc3\\xa9'", SG_EFFECT_MATCH, SG_VERDICT_DENY,
