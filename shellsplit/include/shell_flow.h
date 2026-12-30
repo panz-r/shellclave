@@ -1622,7 +1622,9 @@ void shell_flow_scalar_copy_origin_with_catalog(
     shell_flow_owner_set_t *out) SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 10);
 
 /* Exact literal value source for a selected ordinary scalar at each
- * reached parent invocation or passive local predicate. Source is a
+ * reached parent invocation or passive local predicate. A parent-only
+ * projection also supplies admitted simple root launches with no setup:
+ * these are inherited scalar snapshots, not child invocation facts. Source is a
  * retained literal ENVVAR document
  * or an independently certified literal Bash printf -v, complete own
  * inline read or captured stdout producer. Equal

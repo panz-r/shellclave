@@ -5207,13 +5207,26 @@ void shell_flow_literal_scalar_origin_with_catalog(
   free(histories);
   memset(documents, SHELL_FLOW_NO_OWNER, SHELL_DEP_MAX_NODES);
   shell_flow_owner_set_t mixed = {0}, seen = {0};
-  for (uint16_t j = 0; j < commands->invocation_count + flow->point_count;
-       ++j) {
+  unsigned invocation_end = commands->invocation_count;
+  unsigned launch_end = invocation_end + commands->async_launch_count;
+  for (uint16_t j = 0; j < launch_end + flow->point_count; ++j) {
     uint16_t at;
-    if (j < commands->invocation_count) {
+    if (j < invocation_end) {
       at = commands->invocation[j];
+    } else if (j < launch_end) {
+      at = commands->async_launch[j - invocation_end];
+      const shell_dep_cmd_t *cmd = &dep->nodes[flow->points[at].owner].cmd;
+      /* An isolated simple root launch inherits the parent scalar snapshot.
+       * Do not interpret setup, compound/sibling execution or child writes.
+       * This is a launch-time value observation, not an invocation claim. */
+      if (!cmd->status_async_atom || !cmd->backgrounded || cmd->group_depth ||
+          cmd->status_pipeline || cmd->has_redirections ||
+          cmd->kind != SHELL_COMMAND_SIMPLE || !cmd->effective_command_known ||
+          cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
+          cmd->effective_command_token)
+        continue;
     } else {
-      at = j - commands->invocation_count;
+      at = j - launch_end;
       if (flow->points[at].kind != SHELL_FLOW_PREDICATE || !state.last[at])
         continue;
     }

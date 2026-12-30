@@ -5978,6 +5978,50 @@ static void scalar_copy_origin_is_not_byte_equality(void) {
   }
 }
 
+static void parent_launch_inherits_exact_scalar_snapshot(void) {
+  static shell_dep_graph_t dep;
+  const char source[] = "value=first; consume \"$value\" & value=second || "
+                        "exit; consume \"$value\" &";
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  shell_flow_graph_t graph;
+  CHECK(shell_flow_parent_graph_build(&dep, &graph));
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  shell_flow_command_index_t commands;
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  shell_flow_command_index_build(&graph, &reached, &commands);
+  uint8_t values[SHELL_DEP_MAX_NODES];
+  shell_flow_literal_scalar_origin_index(&dep, &graph, &commands, &schedule,
+                                         "value", 5u, values);
+  CHECK(commands.async_launch_count == 2u);
+  for (unsigned j = 0; j < 2; ++j) {
+    uint8_t owner = graph.points[commands.async_launch[j]].owner;
+    char bytes[16];
+    size_t length;
+    CHECK(values[owner] < dep.node_count);
+    CHECK(shell_flow_literal_scalar_source_bytes(&dep, values[owner], bytes,
+                                                 sizeof bytes, &length));
+    const char *expected = j ? "second" : "first";
+    CHECK(length == strlen(expected) && !memcmp(bytes, expected, length));
+  }
+  const char redir[] = "value=first; consume \"$value\" >out &";
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  CHECK(shellsplit_test_dep_graph_parse(redir, sizeof redir - 1u, "/project",
+                                        &limits, &dep) == SHELL_DEP_OK);
+  CHECK(shell_flow_parent_graph_build(&dep, &graph));
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  shell_flow_command_index_build(&graph, &reached, &commands);
+  shell_flow_literal_scalar_origin_index(&dep, &graph, &commands, &schedule,
+                                         "value", 5u, values);
+  CHECK(commands.async_launch_count == 1u);
+  CHECK(values[graph.points[commands.async_launch[0]].owner] ==
+        SHELL_FLOW_NO_OWNER);
+}
+
 static void later_scalar_copy_retains_one_fallible_store(void) {
   static shell_dep_graph_t dep;
   const char source[] = "seed=red; inspect; copy=\"$seed\" && consume";
@@ -23123,6 +23167,7 @@ int main(void) {
   entry_literal_scalar_store_is_one_source_owned_step();
   immediate_scalar_guard_keeps_exact_bytes_and_agreeing_counts();
   scalar_length_uses_only_the_attested_exec_locale_lane();
+  parent_launch_inherits_exact_scalar_snapshot();
   scalar_copy_origin_is_not_byte_equality();
   literal_value_catalog_is_shared_across_named_queries();
   later_scalar_copy_retains_one_fallible_store();
