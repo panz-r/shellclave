@@ -789,6 +789,22 @@ uint8_t shell_flow_status_case_producer(const shell_dep_graph_t *depgraph,
              : SHELL_FLOW_NO_OWNER;
 }
 
+bool shell_flow_raw_status_byte(const shell_dep_graph_t *dep,
+                                const shell_flow_graph_t *flow, uint16_t at,
+                                uint8_t *byte) {
+  const shell_flow_point_t *point = &flow->points[at];
+  if (point->kind == SHELL_FLOW_RETURN_SUCCESS) {
+    *byte = 0u;
+    return true;
+  }
+  if (point->kind == SHELL_FLOW_RETURN_FAILURE &&
+      shell_dep_raw_one_return(&dep->nodes[point->owner].cmd)) {
+    *byte = 1u;
+    return true;
+  }
+  return false;
+}
+
 void shell_flow_status_guard_index_build(const shell_dep_graph_t *dep,
                                          const shell_flow_graph_t *flow,
                                          const shell_flow_reverse_t *reverse,

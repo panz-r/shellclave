@@ -15916,6 +15916,15 @@ static SHELL_NONNULL(1) bool dep_direct_external(const shell_dep_cmd_t *cmd) {
          !shell_source_word_is_builtin(cmd->tokens[0], cmd->token_lens[0]);
 }
 
+bool shell_dep_raw_one_return(const shell_dep_cmd_t *cmd) {
+  unsigned head = cmd->effective_command_token;
+  return cmd->status_builtin_return == SHELL_DEP_RETURN_FAILURE &&
+         cmd->effective_command_known && cmd->token_count == head + 1u &&
+         dep_builtin_return_wrapper(cmd->effective_command_wrapper) &&
+         dep_token_static_equals(
+             &(dep_token_t){cmd->tokens[head], cmd->token_lens[head]}, "false");
+}
+
 bool shell_dep_job_analysis_preserves_parent(const shell_dep_cmd_t *cmd) {
   /* No reinvention of command lookup or external operand interpretations.
    * Direct static external commands and the existing search/return

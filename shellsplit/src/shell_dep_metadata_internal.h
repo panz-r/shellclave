@@ -407,6 +407,10 @@ bool shell_dep_optind_reset_document(const shell_dep_doc_t *doc)
 
 /* Whether this reached invocation is outside the parent shell or has
  * a bounded command certificate that excludes a hidden async launch. */
+/* True only where a certified nonzero raw Bash return has the byte 1,
+ * not merely a failure-class status. */
+bool shell_dep_raw_one_return(const shell_dep_cmd_t *cmd) SHELL_NONNULL(1);
+
 bool shell_dep_job_analysis_preserves_parent(const shell_dep_cmd_t *cmd)
     SHELL_NONNULL(1);
 

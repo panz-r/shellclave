@@ -8203,7 +8203,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   switch (rule->action) {
   case SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS:
     return SG_FLOW_PRIOR |
-           ((!rule->prior_status_byte || rule->prior_status_latest)
+           ((rule->prior_status_byte <= 1u || rule->prior_status_latest)
                 ? SG_FLOW_UNARY_COMMAND
                 : 0u);
   case SG_EFFECT_REQUIRE_PRIOR_RETURN:
@@ -29749,12 +29749,18 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11) sg_error_t
                                   guard->point);
         link = guard->next;
       }
-      /* A raw success port establishes the exact status zero even when
-       * source does not explicitly compare it. Setup and aggregate status
-       * ports do not identify their underlying invocation's raw byte. */
-      if (!byte && commands) {
-        for (uint16_t j = 0; j < commands->success_count; ++j) {
-          uint16_t at = commands->success[j];
+      /* Raw success establishes zero. Failure supplies a known byte
+       * only for the Shellsplit-certified Bash return recipe. */
+      if (byte <= 1u && commands) {
+        const uint16_t *ports = byte ? commands->failure : commands->success;
+        unsigned count =
+            byte ? commands->failure_count : commands->success_count;
+        for (unsigned j = 0; j < count; ++j) {
+          uint16_t at = ports[j];
+          uint8_t exact;
+          if (!shell_flow_raw_status_byte(graph, flow, at, &exact) ||
+              exact != byte)
+            continue;
           uint8_t owner = flow->points[at].owner;
           fact_truth_t source = memoized_command_test(
               subjects, &graph->nodes[owner], producer, &query.error);

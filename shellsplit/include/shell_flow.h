@@ -443,6 +443,12 @@ uint8_t shell_flow_status_case_producer(const shell_dep_graph_t *depgraph,
                                         const shell_flow_reverse_t *reverse,
                                         uint16_t at) SHELL_NONNULL(1, 2, 3);
 
+/* Exact byte of an ordinary raw return, when the phase itself
+ * proves it. Never substitutes setup, pipeline or aggregate status. */
+bool shell_flow_raw_status_byte(const shell_dep_graph_t *dep,
+                                const shell_flow_graph_t *flow, uint16_t at,
+                                uint8_t *byte) SHELL_NONNULL(1, 2, 4);
+
 /* Sparse status-case observations by byte. Heads and next links are biased
  * by one; zero ends the list. Only a certified producer appears. Entries
  * are in increasing control-point order within each byte's list. */
