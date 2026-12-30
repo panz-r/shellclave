@@ -29791,6 +29791,21 @@ static SHELL_NONNULL(1) uint8_t
   return yes != test->negated ? SHELL_STATUS_SUCCESS : SHELL_STATUS_FAILURE;
 }
 
+uint8_t shell_dep_scalar_length_empty_return(
+    const shell_dep_scalar_length_test_t *test) {
+  shell_dep_scalar_length_test_t raw = *test;
+  raw.negated = false;
+  uint8_t empty = dep_scalar_length_outcome(&raw, 0u);
+  /* Monotone comparisons over positive lengths take either endpoint's
+   * result. For equality/inequality at most one interior value differs;
+   * if both endpoints differ from zero the bound itself must be zero. */
+  return empty != SHELL_STATUS_EITHER &&
+                 empty != dep_scalar_length_outcome(&raw, 1u) &&
+                 empty != dep_scalar_length_outcome(&raw, UINT64_MAX)
+             ? empty
+             : 0u;
+}
+
 bool shell_dep_scalar_length_outcomes(
     const shell_dep_scalar_length_test_t *test, const char *value,
     size_t length, shell_dep_scalar_length_outcomes_t *out) {

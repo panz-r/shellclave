@@ -28783,6 +28783,18 @@ static SHELL_NONNULL(1, 2, 4) bool same_read_recovery_reached(
          * this obligation, but their certified passive test preserves it. */
         continue;
       }
+      shell_dep_scalar_length_test_t length_test;
+      if (shell_dep_scalar_length_test(cmd, &length_test)) {
+        uint8_t empty = shell_dep_scalar_length_empty_return(&length_test);
+        if (empty && length_test.name_length == length &&
+            !memcmp(length_test.name, name, length))
+          for (uint8_t e = 0; e < sizeof(cuts.edge) / sizeof(*cuts.edge) &&
+                              e < point->successor_count;
+               ++e)
+            if (shell_flow_file_predicate_edge_status(cmd, point, e) == empty)
+              shell_flow_point_insert(&cuts.edge[e], at);
+        continue;
+      }
       shell_dep_scalar_comparison_t comparison;
       if (shell_dep_scalar_string_comparison(cmd, &comparison))
         continue; /* Passive; neither result proves the record empty. */

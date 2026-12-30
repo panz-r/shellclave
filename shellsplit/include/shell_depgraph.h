@@ -3917,6 +3917,11 @@ typedef struct {
 bool shell_dep_scalar_length_test(const shell_dep_cmd_t *cmd,
                                   shell_dep_scalar_length_test_t *out)
     SHELL_NONNULL(1, 2);
+/* Raw outcome that uniquely implies zero length, before negation.
+ * An ordinary upper bound covering nonempty values proves no empty lane. */
+uint8_t
+shell_dep_scalar_length_empty_return(const shell_dep_scalar_length_test_t *test)
+    SHELL_NONNULL(1);
 
 typedef struct {
   uint8_t c_posix;

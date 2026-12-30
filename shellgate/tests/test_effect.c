@@ -12309,8 +12309,8 @@ test_read_inline_delivery_waives_only_empty_or_complete_records(void) {
   CHECK(sg_gate_set_reject_mask(
             gate, SG_REJECT_MASK_DEFAULT &
                       ~(SHELL_FEAT_HERESTRING | SHELL_FEAT_HEREDOC |
-                        SHELL_FEAT_PROCESS_SUB | SHELL_FEAT_CONDITIONALS)) ==
-        SG_OK);
+                        SHELL_FEAT_PROCESS_SUB | SHELL_FEAT_CONDITIONALS |
+                        SHELL_FEAT_ARITH)) == SG_OK);
   st_policy_t *read = command_policy("read");
   st_policy_t *recover = command_policy("ingest");
   sg_effect_rule_t rule = {
@@ -12418,6 +12418,18 @@ test_read_inline_delivery_waives_only_empty_or_complete_records(void) {
       gate,
       "IFS= read -r item < <(printf record) || { false && ingest \"$item\"; }",
       SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "IFS= read -r item < <(printf record) || "
+        "{ [[ ${#item} -ne 0 ]] && ingest \"$item\"; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "IFS= read -r item < <(printf record) || "
+        "{ ! (( ${#item} <= 0 )) && ingest \"$item\"; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "IFS= read -r item < <(printf record) || "
+        "{ [[ ${#item} -ge 2 ]] && ingest \"$item\"; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "IFS= read -r item < <(printf record) || ingest \"$other\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "IFS= read -r item < <(printf '%s')", SG_EFFECT_NO_MATCH, 0, 0);
