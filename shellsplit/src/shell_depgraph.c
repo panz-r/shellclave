@@ -32056,75 +32056,6 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_locale_independent_slice(
   return true;
 }
 
-/* Compute substring bounds in one character interpretation. Outside-range
- * starts yield empty; an in-range negative endpoint preceding the start is
- * an expansion error, not empty output. */
-static SHELL_NONNULL(1, 3, 4) bool dep_for_slice_indices(
-    const dep_loop_parameter_t *p, size_t count, size_t *start, size_t *end) {
-  if (p->offset > count) {
-    *start = *end = count;
-    return true;
-  }
-  *start = p->negative_offset ? count - p->offset : p->offset;
-  if (!p->bounded)
-    *end = count;
-  else if (p->negative_limit) {
-    if (p->limit > count - *start)
-      return false;
-    *end = count - p->limit;
-  } else
-    *end = p->limit >= count - *start ? count : *start + p->limit;
-  return true;
-}
-
-/* Resolve two character boundaries in a strictly valid UTF-8 span. The
- * census already proved the ASCII anchors, so jump over those runs. Walk
- * only the intervening characters needed to locate unknown boundaries. */
-static SHELL_NONNULL(1, 3, 6, 7) bool dep_for_utf8_slice(
-    const char *value, size_t length, const shell_scalar_character_bounds_t *b,
-    size_t start, size_t end, size_t *first, size_t *last) {
-  size_t indexes[2] = {start, end};
-  size_t *out[2] = {first, last};
-  size_t unknown[2], n = 0;
-  for (size_t j = 0; j < 2; ++j) {
-    size_t index = indexes[j];
-    if (index <= b->prefix)
-      *out[j] = index;
-    else if (index >= b->lower - b->suffix)
-      *out[j] = length - (b->lower - index);
-    else
-      unknown[n++] = j;
-  }
-  if (!n)
-    return true;
-  size_t right = b->lower - b->suffix;
-  bool reverse =
-      right - indexes[unknown[0]] < indexes[unknown[n - 1]] - b->prefix;
-  size_t at = reverse ? length - b->suffix : b->prefix;
-  size_t index = reverse ? right : b->prefix;
-  for (size_t k = 0; k < n; ++k) {
-    size_t j = unknown[reverse ? n - k - 1u : k];
-    while (index != indexes[j]) {
-      if (reverse) {
-        size_t old = at--;
-        while (((unsigned char)value[at] & 0xc0u) == 0x80u)
-          --at;
-        if (!shell_source_work_charge(old - at))
-          return false;
-        --index;
-      } else {
-        size_t width = shell_scalar_utf8_width(value + at, length - at);
-        if (!shell_source_work_charge(width))
-          return false;
-        at += width;
-        ++index;
-      }
-    }
-    *out[j] = at;
-  }
-  return true;
-}
-
 /* The two selected spans need not have the same offsets: only their bytes
  * must agree. Restrict this optional proof to strictly valid UTF-8 input;
  * malformed byte spans keep the established invariant-boundary path. */
@@ -32133,12 +32064,16 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_slice_mode_agreement(
     const char **value, size_t *length) {
   size_t byte_start, byte_end, char_start, char_end;
   if (!b->utf8_valid ||
-      !dep_for_slice_indices(p, *length, &byte_start, &byte_end) ||
-      !dep_for_slice_indices(p, b->lower, &char_start, &char_end))
+      !shell_scalar_slice_indices(p->offset, p->negative_offset, p->bounded,
+                                  p->limit, p->negative_limit, *length,
+                                  &byte_start, &byte_end) ||
+      !shell_scalar_slice_indices(p->offset, p->negative_offset, p->bounded,
+                                  p->limit, p->negative_limit, b->lower,
+                                  &char_start, &char_end))
     return false;
   size_t utf8_start, utf8_end;
-  if (!dep_for_utf8_slice(*value, *length, b, char_start, char_end, &utf8_start,
-                          &utf8_end))
+  if (!shell_scalar_utf8_slice(*value, *length, b, char_start, char_end,
+                               &utf8_start, &utf8_end))
     return false;
   size_t output = byte_end - byte_start;
   if (output != utf8_end - utf8_start ||
@@ -32503,7 +32438,9 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_mode(
   }
   if (p->op == 'S') {
     size_t start, end;
-    if (!dep_for_slice_indices(p, count, &start, &end))
+    if (!shell_scalar_slice_indices(p->offset, p->negative_offset, p->bounded,
+                                    p->limit, p->negative_limit, count, &start,
+                                    &end))
       return false;
     if (!utf8) {
       *value += start;
@@ -32511,8 +32448,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_for_resolve_parameter_mode(
       return true;
     }
     size_t first, last;
-    if (!dep_for_utf8_slice(*value, *length, &bounds, start, end, &first,
-                            &last))
+    if (!shell_scalar_utf8_slice(*value, *length, &bounds, start, end, &first,
+                                 &last))
       return false;
     *value += first;
     *length = last - first;

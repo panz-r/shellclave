@@ -616,6 +616,76 @@ static inline SHELL_NONNULL(1, 3) bool shell_scalar_character_bounds(
   return true;
 }
 
+/* Compute substring bounds in one character interpretation. Outside-range
+ * starts yield empty; an in-range negative endpoint preceding the start is
+ * an expansion error, not empty output. */
+static inline SHELL_NONNULL(7, 8) bool shell_scalar_slice_indices(
+    size_t offset, bool negative_offset, bool bounded, size_t limit,
+    bool negative_limit, size_t count, size_t *start, size_t *end) {
+  if (offset > count) {
+    *start = *end = count;
+    return true;
+  }
+  *start = negative_offset ? count - offset : offset;
+  if (!bounded)
+    *end = count;
+  else if (negative_limit) {
+    if (limit > count - *start)
+      return false;
+    *end = count - limit;
+  } else
+    *end = limit >= count - *start ? count : *start + limit;
+  return true;
+}
+
+/* Resolve two character boundaries in a strictly valid UTF-8 span. The
+ * census already proved the ASCII anchors, so jump over those runs. Walk
+ * only the intervening characters needed to locate unknown boundaries. */
+static inline SHELL_NONNULL(1, 3, 6, 7) bool shell_scalar_utf8_slice(
+    const char *value, size_t length, const shell_scalar_character_bounds_t *b,
+    size_t start, size_t end, size_t *first, size_t *last) {
+  size_t indexes[2] = {start, end};
+  size_t *out[2] = {first, last};
+  size_t unknown[2], n = 0;
+  for (size_t j = 0; j < 2; ++j) {
+    size_t index = indexes[j];
+    if (index <= b->prefix)
+      *out[j] = index;
+    else if (index >= b->lower - b->suffix)
+      *out[j] = length - (b->lower - index);
+    else
+      unknown[n++] = j;
+  }
+  if (!n)
+    return true;
+  size_t right = b->lower - b->suffix;
+  bool reverse =
+      right - indexes[unknown[0]] < indexes[unknown[n - 1]] - b->prefix;
+  size_t at = reverse ? length - b->suffix : b->prefix;
+  size_t index = reverse ? right : b->prefix;
+  for (size_t k = 0; k < n; ++k) {
+    size_t j = unknown[reverse ? n - k - 1u : k];
+    while (index != indexes[j]) {
+      if (reverse) {
+        size_t old = at--;
+        while (((unsigned char)value[at] & 0xc0u) == 0x80u)
+          --at;
+        if (!shell_source_work_charge(old - at))
+          return false;
+        --index;
+      } else {
+        size_t width = shell_scalar_utf8_width(value + at, length - at);
+        if (!shell_source_work_charge(width))
+          return false;
+        at += width;
+        ++index;
+      }
+    }
+    *out[j] = at;
+  }
+  return true;
+}
+
 /* A literal non-ASCII pattern is supported only with strict UTF-8
  * spelling. Its matcher separately establishes valid input boundaries. */
 static inline SHELL_NONNULL(1) bool shell_scalar_valid_literal_utf8(
