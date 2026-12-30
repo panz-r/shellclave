@@ -14591,6 +14591,14 @@ test_printf_assignment_destination_is_a_request_not_a_binding(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "data=red; printf '%s' \"$other\"; label \"$data\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "data=red; printf -v other '%s' debug; label \"$data\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "data=red; printf -v data -v other '%s' debug; label \"$data\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "data=red; printf -v other -v data '%s' debug; label \"$data\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "data=red; printf -v other '%n' data; label \"$data\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "data=red; printf -v data changed; label \"$data\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);

@@ -15928,8 +15928,8 @@ bool shell_dep_job_analysis_preserves_parent(const shell_dep_cmd_t *cmd) {
          dep_direct_external(cmd);
 }
 
-static SHELL_NONNULL(1) bool dep_printf_preserves_parent_scalars(
-    const shell_dep_cmd_t *cmd);
+static SHELL_NONNULL(1, 2) bool dep_printf_preserves_parent_scalar(
+    const shell_dep_cmd_t *cmd, const char *name, size_t length);
 
 bool shell_dep_job_analysis_preserves_scalar(const shell_dep_cmd_t *cmd,
                                              const char *name, size_t length) {
@@ -15939,10 +15939,18 @@ bool shell_dep_job_analysis_preserves_scalar(const shell_dep_cmd_t *cmd,
       cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC ||
       dep_direct_external(cmd))
     return true;
-  if (!cmd->status_builtin_return || !cmd->effective_command_known)
+  if (!cmd->effective_command_known ||
+      cmd->effective_command_token >= cmd->token_count)
     return false;
   unsigned head = cmd->effective_command_token;
   const dep_token_t target = {cmd->tokens[head], cmd->token_lens[head]};
+  /* Assignment output can fail without changing its only possible
+   * destination. The scoped mutation proof does not need a return byte. */
+  if (dep_builtin_return_wrapper(cmd->effective_command_wrapper) &&
+      dep_token_static_equals(&target, "printf"))
+    return dep_printf_preserves_parent_scalar(cmd, name, length);
+  if (!cmd->status_builtin_return)
+    return false;
   /* A source-certified no-operand Boolean builtin has no scalar effect.
    * Do not infer this across unsupported argument expansion or wrappers. */
   if (cmd->token_count == head + 1u &&
@@ -15950,8 +15958,6 @@ bool shell_dep_job_analysis_preserves_scalar(const shell_dep_cmd_t *cmd,
        dep_token_static_equals(&target, "true") ||
        dep_token_static_equals(&target, "false")))
     return true;
-  if (dep_token_static_equals(&target, "printf"))
-    return dep_printf_preserves_parent_scalars(cmd);
   if (!dep_token_static_equals(&target, "wait"))
     return false;
   unsigned flags = 0;
@@ -15998,26 +16004,6 @@ bool shell_dep_literal_command_preserves_scalar(const shell_dep_cmd_t *cmd,
          cmd->effective_command_token < cmd->token_count &&
          dep_pipeline_literal_arguments(cmd) &&
          shell_dep_job_analysis_preserves_scalar(cmd, name, length);
-}
-
-/* A fixed stdout format with no %n and no -v destination cannot clobber
- * a reaching scalar. Static argument shape separately excludes expansions
- * that might write even though the formatter does not. */
-static SHELL_NONNULL(1) bool dep_printf_preserves_parent_scalars(
-    const shell_dep_cmd_t *cmd) {
-  shell_builtin_printf_t request = {0};
-  for (uint32_t j = cmd->effective_command_token + 1u; j < cmd->token_count;
-       ++j) {
-    unsigned role =
-        shell_builtin_printf_word(&request, cmd->tokens[j], cmd->token_lens[j]);
-    if ((role & (SHELL_BUILTIN_ROLE_TARGET | SHELL_BUILTIN_ROLE_DYNAMIC |
-                 SHELL_BUILTIN_ROLE_UNSUPPORTED)) ||
-        request.phase == SHELL_PRINTF_ERROR)
-      return false;
-    if (role & SHELL_BUILTIN_ROLE_FORMAT)
-      return !request.format.has_count && dep_pipeline_literal_arguments(cmd);
-  }
-  return false;
 }
 
 /* A wrapped builtin return still needs literal arguments and admitted
@@ -34698,9 +34684,10 @@ static SHELL_NONNULL(1, 4) bool dep_printf_plain_target_name(
   return true;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4) bool dep_printf_assignment_target(
+static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_printf_target_roles(
     const shell_dep_cmd_t *cmd, uint32_t *format, dep_token_t *identifier,
-    bool *after_options) {
+    bool *after_options, bool *writes_count) {
+  *identifier = (dep_token_t){0};
   shell_builtin_printf_t roles = {0};
   bool seen = false;
   for (uint32_t j = cmd->effective_command_token + 1u; j < cmd->token_count;
@@ -34714,8 +34701,9 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_printf_assignment_target(
         roles.phase == SHELL_PRINTF_ERROR)
       return false;
     if (role & SHELL_BUILTIN_ROLE_FORMAT) {
-      if (!seen || !(role & SHELL_BUILTIN_ROLE_WRITE))
+      if (seen && !(role & SHELL_BUILTIN_ROLE_WRITE))
         return false;
+      *writes_count = roles.format.has_count;
       *format = j;
       *after_options = before == SHELL_PRINTF_FORMAT;
       return true;
@@ -34729,6 +34717,30 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_printf_assignment_target(
     }
   }
   return false;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4) bool dep_printf_assignment_target(
+    const shell_dep_cmd_t *cmd, uint32_t *format, dep_token_t *identifier,
+    bool *after_options) {
+  bool writes_count;
+  return dep_printf_target_roles(cmd, format, identifier, after_options,
+                                 &writes_count) &&
+         identifier->start;
+}
+
+/* Once both the operand grammar and the final literal destination have
+ * been certified, only that ordinary scalar can be changed. A %n event
+ * or any effectful expansion spoils the separation. */
+static SHELL_NONNULL(1, 2) bool dep_printf_preserves_parent_scalar(
+    const shell_dep_cmd_t *cmd, const char *name, size_t length) {
+  dep_token_t target;
+  uint32_t format;
+  bool after_options, writes_count;
+  return dep_printf_target_roles(cmd, &format, &target, &after_options,
+                                 &writes_count) &&
+         !writes_count && dep_pipeline_literal_arguments(cmd) &&
+         (!target.start || target.len != length ||
+          memcmp(target.start, name, length));
 }
 
 static SHELL_NONNULL(1, 7, 8) bool dep_printf_assignment_evidence_at(

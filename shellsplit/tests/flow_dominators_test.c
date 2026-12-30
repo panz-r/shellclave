@@ -4990,7 +4990,7 @@ static void named_entry_scalar_uses_its_latest_prefix_store(void) {
   CHECK(shell_flow_owner_contains(&label.live, before));
   CHECK(!shell_flow_owner_contains(&label.live, after));
   CHECK(shell_flow_owner_contains(&other.live, before));
-  CHECK(!shell_flow_owner_contains(&other.live, after));
+  CHECK(shell_flow_owner_contains(&other.live, after));
 }
 
 static void unproved_decimal_range_replaces_but_does_not_attest_register(void) {
