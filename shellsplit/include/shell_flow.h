@@ -3196,6 +3196,22 @@ uint16_t shell_flow_state_violation(const shell_flow_graph_t *graph,
                                     const uint64_t *const *transitions)
     SHELL_NONNULL(1, 2, 6);
 
+typedef enum {
+  SHELL_FLOW_REVERSIBLE_IDENTITY,
+  SHELL_FLOW_REVERSIBLE_MUTATE,
+  SHELL_FLOW_REVERSIBLE_RESTORE,
+} shell_flow_reversible_event_t;
+
+/* A small projection of the common finite-state transfer. The service
+ * starts unchanged; authored mutations may depart, while a separately
+ * proved restore resets the entry-state obligation. Inspect selected
+ * observations after each point (snapshot-success points and exits);
+ * the caller provides already qualified events and exact capture facts. */
+uint16_t shell_flow_reversible_state_witness(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    uint16_t start, const uint8_t *events,
+    const shell_flow_point_set_t *observations) SHELL_NONNULL(1, 2, 4, 5);
+
 /* Check ordered push/pop keys in the shared forward schedule. Events
  * encode 0 (identity), 1..63 (push) or 65..127 (pop of event - 64).
  * At most 62 distinct reached nonempty stacks are interned. An unmodeled

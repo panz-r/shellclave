@@ -7392,6 +7392,34 @@ uint16_t shell_flow_state_violation(const shell_flow_graph_t *graph,
       1u);
 }
 
+uint16_t shell_flow_reversible_state_witness(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    uint16_t start, const uint8_t *events,
+    const shell_flow_point_set_t *observations) {
+  enum { ENTRY = 1u, CHANGED = 2u };
+  static const uint64_t mutate[] = {CHANGED, CHANGED};
+  static const uint64_t restore[] = {ENTRY, ENTRY};
+  const uint64_t *transitions[SHELL_FLOW_MAX_POINTS] = {0};
+  for (uint16_t at = 0; at < graph->point_count; ++at) {
+    switch ((shell_flow_reversible_event_t)events[at]) {
+    case SHELL_FLOW_REVERSIBLE_IDENTITY:
+      break;
+    case SHELL_FLOW_REVERSIBLE_RESTORE:
+      transitions[at] = restore;
+      break;
+    case SHELL_FLOW_REVERSIBLE_MUTATE:
+    default: /* An unrecognized event cannot establish restoration. */
+      transitions[at] = mutate;
+      break;
+    }
+  }
+  return shell_flow_state_violation(
+      graph, schedule, start, ENTRY,
+      (shell_flow_state_observation_t){.at_selected = CHANGED,
+                                       .selected = observations},
+      transitions);
+}
+
 enum { FLOW_STACK_CAP = 62u, FLOW_STACK_POP = 64u };
 
 typedef struct {

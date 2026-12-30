@@ -4303,6 +4303,43 @@ static void retained_stack_meter_consumes_each_cyclic_input_once(void) {
   CHECK(units == 2 && !exhausted);
 }
 
+static void reversible_state_observes_snapshots_and_completions(void) {
+  shell_flow_graph_t flow = {
+      .point_count = 6,
+      .points = {{.successor_count = 1u, .successor = {1u}},
+                 {.successor_count = 1u, .successor = {2u}},
+                 {.successor_count = 2u, .successor = {3u, 4u}},
+                 {.successor_count = 1u, .successor = {4u}},
+                 {.successor_count = 1u, .successor = {5u}},
+                 {.successor_count = 0u}}};
+  uint8_t events[] = {
+      0, 0, SHELL_FLOW_REVERSIBLE_MUTATE, 0, SHELL_FLOW_REVERSIBLE_RESTORE, 0};
+  shell_flow_point_set_t observed = {0}, reached;
+  shell_flow_point_insert(&observed, 1u); /* Observe a saved entry snapshot. */
+  shell_flow_point_insert(&observed, 5u); /* Observe completion. */
+  shell_flow_forward_index(&flow, 0, &reached);
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build(&flow, &reached, &schedule);
+  CHECK(shell_flow_reversible_state_witness(&flow, &schedule, 0, events,
+                                            &observed) == SHELL_FLOW_NO_POINT);
+  shell_flow_point_insert(&observed, 3u);
+  CHECK(shell_flow_reversible_state_witness(&flow, &schedule, 0, events,
+                                            &observed) == 3u);
+  observed = (shell_flow_point_set_t){0};
+  shell_flow_point_insert(&observed, 5u);
+  events[4] = SHELL_FLOW_REVERSIBLE_IDENTITY;
+  CHECK(shell_flow_reversible_state_witness(&flow, &schedule, 0, events,
+                                            &observed) == 5u);
+  flow.points[4].successor_count = 2u;
+  flow.points[4].successor[1] = 1u;
+  shell_flow_schedule_build(&flow, &reached, &schedule);
+  events[4] = SHELL_FLOW_REVERSIBLE_RESTORE;
+  shell_flow_point_insert(&observed, 1u);
+  CHECK(!schedule.acyclic);
+  CHECK(shell_flow_reversible_state_witness(&flow, &schedule, 0, events,
+                                            &observed) == SHELL_FLOW_NO_POINT);
+}
+
 static void finite_protocol_checks_each_reached_commit(void) {
   shell_flow_graph_t graph = {
       .point_count = 5,
@@ -22133,6 +22170,7 @@ int main(void) {
   decimal_range_attests_register_only_under_c_posix();
   retained_errexit_contract_controls_all_compatible_projections();
   barrier_origins_split_only_definite_wait_epochs();
+  reversible_state_observes_snapshots_and_completions();
   finite_protocol_checks_each_reached_commit();
   retained_stack_meter_consumes_each_cyclic_input_once();
   retained_stack_transfer_handles_back_edges();
