@@ -17712,7 +17712,8 @@ static SHELL_NONNULL(1) fact_truth_t
  * every installed configuration name followed by its actual delimiter. */
 static SHELL_NONNULL(1, 2) bool opaque_setting_controls_disjoint(
     const st_argv_shape_field_t *field, const installed_setting_group_t *groups,
-    sg_effect_operand_bytes_t stop, bool double_dash) {
+    sg_effect_operand_bytes_t stop, bool double_dash,
+    unsigned selected_profile) {
   if ((stop.length && shape_field_equality(field, stop) != FACT_NO) ||
       (double_dash && shape_field_equality(field, (sg_effect_operand_bytes_t){
                                                       "--", 2}) != FACT_NO))
@@ -17720,6 +17721,8 @@ static SHELL_NONNULL(1, 2) bool opaque_setting_controls_disjoint(
   for (unsigned group = 0; group < SETTING_GROUP_COUNT; ++group) {
     for (size_t j = 0; j < groups[group].count;
          j += group == SETTING_VALUE_FLAG ? 2u : 1u) {
+      if (group == SETTING_OPAQUE_OPTION && j + 1u == selected_profile)
+        continue;
       sg_effect_operand_bytes_t control = setting_group_field(groups[group], j);
       if (shape_field_equality(field, control) != FACT_NO)
         return false;
@@ -17731,6 +17734,57 @@ static SHELL_NONNULL(1, 2) bool opaque_setting_controls_disjoint(
     }
   }
   return true;
+}
+
+static SHELL_NONNULL(1, 2) void select_unknown_profile(
+    setting_selection_t *selection,
+    const sg_installed_operand_model_t *installed) {
+  if (installed->spec.setting_requires_declared_argv_profiles ||
+      installed->spec.setting_allowed_requested_profile_rows)
+    selection->unproved_profile_request = true;
+  if (!selection->first_configuration || !selection->opaque) {
+    selection->opaque = true;
+    selection->opaque_wins = !installed->spec.setting_explicit_over_opaque;
+    selection->opaque_value = (sg_effect_operand_bytes_t){0};
+    selection->named_row = 0u;
+  }
+}
+
+/* A long configuration operand has one independently identified control and
+ * one nonempty value. Only a definitely unmatched name can be reduced to the
+ * ordinary opaque configuration layer. */
+static SHELL_NONNULL(1, 2, 3, 4) bool opaque_attached_profile(
+    const st_argv_shape_field_t *field, const installed_setting_group_t *groups,
+    const sg_installed_operand_model_t *installed,
+    setting_selection_t *selection, sg_effect_operand_bytes_t stop,
+    bool double_dash) {
+  if (field->prefix_length < 4u || field->prefix[0] != '-' ||
+      field->prefix[1] != '-')
+    return false;
+  installed_setting_group_t options = groups[SETTING_OPAQUE_OPTION];
+  for (size_t j = 0; j < options.count; ++j) {
+    sg_effect_operand_bytes_t name = setting_group_field(options, j);
+    if (name.length >= field->prefix_length ||
+        field->prefix[name.length] != '=' ||
+        shape_field_prefix(field, name) != FACT_YES)
+      continue;
+    if (opaque_value_form(opaque_mode_at(installed->opaque_modes, j), true) !=
+            OPAQUE_OPTION_WITH_VALUE ||
+        !opaque_setting_controls_disjoint(field, groups, stop, double_dash,
+                                          (unsigned)j + 1u))
+      return false;
+    st_argv_shape_field_t payload =
+        opaque_setting_payload(field, name.length + 1u);
+    if ((!payload.length ||
+         (payload.length == SIZE_MAX && !payload.prefix_length &&
+          !payload.suffix_length)) ||
+        !opaque_profile_has_no_named_row(installed, (uint8_t)(j + 1u),
+                                         &payload))
+      return false;
+    select_unknown_profile(selection, installed);
+    return true;
+  }
+  return false;
 }
 
 /* The admitted shape declares the option grammar and precedence. Scan
@@ -17868,7 +17922,7 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
               shape_field_prefix(actual, prefix) == FACT_YES &&
               opaque_setting_controls_disjoint(
                   actual, groups, stop,
-                  clause->operand_model->window_stop_at_double_dash)) {
+                  clause->operand_model->window_stop_at_double_dash, 0u)) {
             size_t width = prefix.length + 1u;
             st_argv_shape_field_t payload =
                 opaque_setting_payload(actual, width);
@@ -17900,7 +17954,7 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
                shape_field_equality(actual, rejecting) == FACT_NO) &&
               opaque_setting_controls_disjoint(
                   actual, groups, stop,
-                  clause->operand_model->window_stop_at_double_dash))
+                  clause->operand_model->window_stop_at_double_dash, 0u))
             continue;
           bool non_option = actual->length <= 1u ||
                             (actual->prefix_length && actual->prefix[0] != '-');
@@ -17915,20 +17969,16 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
             /* The authored configuration selector has a complete nonempty
              * value but no declared named profiles. It supplies opacity,
              * rather than an invented named row or fallback. */
-            if (installed->spec.setting_requires_declared_argv_profiles ||
-                installed->spec.setting_allowed_requested_profile_rows)
-              selection.unproved_profile_request = true;
-            if (!selection.first_configuration || !selection.opaque) {
-              selection.opaque = true;
-              selection.opaque_wins =
-                  !installed->spec.setting_explicit_over_opaque;
-              selection.opaque_value = (sg_effect_operand_bytes_t){0};
-              selection.named_row = 0u;
-            }
+            select_unknown_profile(&selection, installed);
             pending_profile = 0u;
             optional_profile_next = false;
             continue;
           }
+          if (!pending_profile && !literal_controls &&
+              opaque_attached_profile(
+                  actual, groups, installed, &selection, stop,
+                  clause->operand_model->window_stop_at_double_dash))
+            continue;
           /* An independently known non-option can end an operand-stopped
            * scan, but cannot end a pending value's consumption. */
           opaque_stop = stop_at_operand && !expect_value && !pending_profile &&

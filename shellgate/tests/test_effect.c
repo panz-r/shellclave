@@ -61618,6 +61618,15 @@ static void test_declared_named_setting_profiles(void) {
   check_with_limits(gate,
                     "read -r v && transport --config \"m$v\" --profile=strict",
                     &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "read -r v && transport \"--config=x$v\" --profile=strict",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "read -r v && transport \"--config=m$v\" --profile=strict",
+                    &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "read -r v && transport --profile=strict \"--config=x$v\"",
+                    &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   model.setting_requires_declared_argv_profiles = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,
