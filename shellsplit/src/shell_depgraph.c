@@ -24838,6 +24838,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.read_input_local_process_source = 0;
       node->cmd.read_plain_target_argument = 0;
       node->cmd.status_last_job_capture = false;
+      node->cmd.status_job_handle_copy = false;
       node->cmd.status_optind_reset = false;
       node->cmd.status_decimal_capture_save = false;
       node->cmd.status_redirect_only = false;
@@ -28711,6 +28712,18 @@ bool shell_dep_job_capture_document(const shell_dep_doc_t *doc) {
          (shell_word_special_reference(doc->value, doc->value_len, "!",
                                        false) ||
           shell_word_special_reference(doc->value, doc->value_len, "!", true));
+}
+
+bool shell_dep_job_copy_document(const shell_dep_doc_t *doc, const char **name,
+                                 size_t *length) {
+  return doc->kind == SHELL_DOC_ENVVAR && !doc->flags && doc->name &&
+         doc->name_len && doc->value &&
+         shell_builtin_plain_scalar_name(doc->name, doc->name_len) &&
+         (shell_word_quoted_named_parameter(doc->value, doc->value_len, name,
+                                            length) ||
+          shell_source_word_parameter_name(doc->value, doc->value_len, name,
+                                           length)) &&
+         shell_builtin_plain_scalar_name(*name, *length);
 }
 
 static SHELL_NONNULL(1) bool dep_loop_scalar_name_allowed(const char *name,
@@ -41054,6 +41067,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.group_kinds = range->group_kinds;
     node->cmd.backgrounded = range_backgrounded;
     node->cmd.status_last_job_capture = false;
+    node->cmd.status_job_handle_copy = false;
     node->cmd.status_optind_reset = false;
     node->cmd.status_decimal_capture_save = false;
     node->cmd.pipeline_negation_count = range->pipeline_negation_count;
@@ -41123,6 +41137,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       node->cmd.read_input_local_process_source = 0;
       node->cmd.read_plain_target_argument = 0;
       node->cmd.status_last_job_capture = false;
+      node->cmd.status_job_handle_copy = false;
       node->cmd.status_optind_reset = false;
       node->cmd.status_decimal_capture_save = false;
       node->cmd.status_redirect_only = false;
@@ -42063,6 +42078,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           const shell_dep_doc_t *doc = &out->nodes[out->node_count - 1u].doc;
           node->cmd.status_last_job_capture =
               shell_dep_job_capture_document(doc);
+          const char *copy_name;
+          size_t copy_length;
+          node->cmd.status_job_handle_copy =
+              shell_dep_job_copy_document(doc, &copy_name, &copy_length);
           node->cmd.status_optind_reset = shell_dep_optind_reset_document(doc);
           unsigned capture_slot;
           node->cmd.status_decimal_capture_save =
@@ -43373,6 +43392,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       node->cmd.read_input_local_process_source = 0;
       node->cmd.read_plain_target_argument = 0;
       node->cmd.status_last_job_capture = false;
+      node->cmd.status_job_handle_copy = false;
       node->cmd.status_optind_reset = false;
       node->cmd.status_decimal_capture_save = false;
       node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
@@ -59283,6 +59303,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         dep_validation_error(&r, "CMD node %u: invalid launch output relation",
                              i);
       unsigned scalar_stores = (unsigned)n->cmd.status_last_job_capture +
+                               n->cmd.status_job_handle_copy +
                                n->cmd.status_optind_reset +
                                n->cmd.status_decimal_capture_save;
       if (scalar_stores &&

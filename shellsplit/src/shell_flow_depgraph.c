@@ -632,7 +632,9 @@ static SHELL_NONNULL(1, 2) void control_fresh_initial_capture_save(
     for (; next; next = model->next[next - 1u]) {
       uint8_t owner = next - 1u;
       control_stage_t *stage = &model->stages[owner];
-      if (stage->kind == CONTROL_JOB_CAPTURE && stage->job_capture_document) {
+      if (stage->kind == CONTROL_JOB_CAPTURE && stage->job_capture_document &&
+          shell_dep_job_capture_document(
+              &dep->nodes[stage->job_capture_document - 1u].doc)) {
         stage->flags &= (uint8_t)~CONTROL_RETURNS_FAILURE;
         return;
       }
@@ -844,7 +846,8 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
     if (node->type == SHELL_NODE_CMD && !node->execution_ordinal &&
         (node->cmd.status_optind_reset ||
          node->cmd.status_decimal_capture_save ||
-         (parent_only && node->cmd.status_last_job_capture))) {
+         (parent_only && (node->cmd.status_last_job_capture ||
+                          node->cmd.status_job_handle_copy)))) {
       stage[i] = CONTROL_STAGE;
       model->stages[i] = (control_stage_t){
           .kind = node->cmd.status_optind_reset ? CONTROL_OPTIND_RESET
@@ -968,6 +971,11 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         to->type == SHELL_NODE_CMD && to->cmd.status_pipeline_launch_cohort &&
         (stage[e->to] == CONTROL_STAGE || stage[e->to] == CONTROL_PIPE_MEMBER))
       continue;
+    if (e->type == SHELL_EDGE_ENV && e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ &&
+        from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
+        to->type == SHELL_NODE_CMD && to->cmd.status_job_handle_copy &&
+        model->stages[e->to].kind == CONTROL_JOB_CAPTURE)
+      continue; /* Pure source operand of the same scalar store. */
     /* A certified local scalar query reads state, but it does not add
      * an invocation or a control connector. Retain the dependency edge. */
     if (e->type == SHELL_EDGE_ENV && e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ &&
@@ -1090,7 +1098,11 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
       } else if (capture->kind == CONTROL_DECIMAL_CAPTURE_SAVE) {
         bound = shell_dep_decimal_capture_save_document(&from->doc, &slot);
       } else {
-        bound = shell_dep_job_capture_document(&from->doc);
+        const char *copy_name;
+        size_t copy_length;
+        bound =
+            shell_dep_job_capture_document(&from->doc) ||
+            shell_dep_job_copy_document(&from->doc, &copy_name, &copy_length);
       }
       if (!bound)
         return false;
@@ -1357,9 +1369,27 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
   unsigned prefix_stores = 0;
   control_prefix_scalar_index_t stores = {.dep = g};
   uint8_t at = model->head;
-  for (; at && model->stages[at - 1u].kind == CONTROL_ENTRY_SCALAR_STORE;
-       at = model->next[at - 1u]) {
+  for (; at; at = model->next[at - 1u]) {
     control_stage_t *stage = &model->stages[at - 1u];
+    if (stage->kind == CONTROL_JOB_CAPTURE && stage->job_capture_document &&
+        g->nodes[at - 1u].cmd.status_job_handle_copy &&
+        control_entry_scalar_candidate(&g->nodes[at - 1u])) {
+      const shell_dep_doc_t *target =
+          &g->nodes[stage->job_capture_document - 1u].doc;
+      control_scalar_name_t source;
+      if (!control_entry_scalar_copy(target, &source) ||
+          (at != model->head && model->connector[at - 1u] != CONTROL_SEQUENCE))
+        break;
+      uint32_t earlier = control_prefix_scalar_lookup(&stores, &source);
+      if (!earlier)
+        break;
+      stage->kind = CONTROL_ENTRY_SCALAR_STORE;
+      stage->flags = CONTROL_RETURNS_SUCCESS;
+      stage->entry_value_document = stores.literal[earlier - 1u];
+      ++entry_scalar_stores;
+    }
+    if (stage->kind != CONTROL_ENTRY_SCALAR_STORE)
+      break;
     if (++prefix_stores > entry_scalar_stores || !stage->job_capture_document ||
         (at != model->head && model->connector[at - 1u] != CONTROL_SEQUENCE))
       return false;

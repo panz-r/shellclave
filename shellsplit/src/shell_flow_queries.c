@@ -3778,6 +3778,9 @@ static uint8_t flow_job_join(uint8_t old, uint8_t after) {
 typedef struct {
   uint8_t last[SHELL_FLOW_MAX_POINTS];
   uint8_t *saved; /* Optional second lane for one named scalar. */
+  uint8_t *copy;  /* One separately queried source, only for direct copies. */
+  const char *copy_name;
+  size_t copy_length;
   const char *name;
   size_t length;
 } flow_job_state_t;
@@ -3954,16 +3957,23 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
   if (point->kind == SHELL_FLOW_ASYNC_LAUNCH &&
       !(dep->nodes[point->owner].cmd.group_kinds & SHELL_GROUP_SUBSHELL))
     last = (uint8_t)(point->owner + 1u);
-  uint8_t saved = 0;
-  if (state->saved) {
-    saved = state->saved[at];
-    if (point->kind == SHELL_FLOW_JOB_CAPTURE) {
-      if (flow_job_capture_matches(dep, point, state->name, state->length))
-        saved = last;
-    } else if (flow_job_clobbers_scalar(dep, point, state->name,
-                                        state->length)) {
+  uint8_t saved = state->saved ? state->saved[at] : 0u;
+  uint8_t copy = state->copy ? state->copy[at] : 0u;
+  if (state->saved && point->kind == SHELL_FLOW_JOB_CAPTURE) {
+    const shell_dep_doc_t *doc = &dep->nodes[point->job_capture_document].doc;
+    bool last_capture = shell_dep_job_capture_document(doc);
+    if (shell_dep_doc_env_name_equals(doc, state->name, state->length))
+      saved = last_capture ? last : state->copy ? copy : SHELL_FLOW_NO_OWNER;
+    if (state->copy && shell_dep_doc_env_name_equals(doc, state->copy_name,
+                                                     state->copy_length))
+      copy = last_capture ? last : SHELL_FLOW_NO_OWNER;
+  } else {
+    if (state->saved &&
+        flow_job_clobbers_scalar(dep, point, state->name, state->length))
       saved = SHELL_FLOW_NO_OWNER;
-    }
+    if (state->copy && flow_job_clobbers_scalar(dep, point, state->copy_name,
+                                                state->copy_length))
+      copy = SHELL_FLOW_NO_OWNER;
   }
   shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
   for (uint16_t e = 0; e < next.count; ++e) {
@@ -3977,6 +3987,12 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
       joined = flow_job_join(old, saved);
       changed |= old != joined;
       state->saved[to] = joined;
+    }
+    if (state->copy) {
+      old = state->copy[to];
+      joined = flow_job_join(old, copy);
+      changed |= old != joined;
+      state->copy[to] = joined;
     }
     if (changed && work)
       flow_scheduled_queue(work, to);
@@ -4002,6 +4018,8 @@ static SHELL_NONNULL(1, 2, 4) void flow_job_propagate(
   state->last[SHELL_FLOW_ENTRY_ID] = SHELL_FLOW_NO_OWNER;
   if (state->saved)
     state->saved[SHELL_FLOW_ENTRY_ID] = SHELL_FLOW_NO_OWNER;
+  if (state->copy)
+    state->copy[SHELL_FLOW_ENTRY_ID] = SHELL_FLOW_NO_OWNER;
   if (schedule && schedule->acyclic) {
     const shell_flow_order_t *order = &schedule->order;
     for (uint16_t i = 0; i < order->count; ++i)
@@ -4072,6 +4090,27 @@ void shell_flow_saved_job_wait_index_build(
     shell_flow_last_job_wait_index_t *out) {
   uint8_t saved[SHELL_FLOW_MAX_POINTS] = {0};
   flow_job_state_t state = {.saved = saved, .name = name, .length = length};
+  uint8_t copy[SHELL_FLOW_MAX_POINTS] = {0};
+  for (uint16_t at = 0; at < graph->point_count; ++at) {
+    const shell_flow_point_t *point = &graph->points[at];
+    if (point->kind != SHELL_FLOW_JOB_CAPTURE ||
+        !flow_job_capture_matches(dep, point, name, length))
+      continue;
+    const char *source;
+    size_t width;
+    if (!shell_dep_job_copy_document(
+            &dep->nodes[point->job_capture_document].doc, &source, &width))
+      continue;
+    if ((width == length && !memcmp(name, source, width)) ||
+        (state.copy && (width != state.copy_length ||
+                        memcmp(source, state.copy_name, width)))) {
+      state.copy = NULL;
+      break; /* Unrelated sources do not inherit a shared PID lane. */
+    }
+    state.copy = copy;
+    state.copy_name = source;
+    state.copy_length = width;
+  }
   flow_job_wait_index(dep, graph, commands, schedule, &state, out);
 }
 

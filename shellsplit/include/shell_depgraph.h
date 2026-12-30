@@ -1130,6 +1130,9 @@ typedef struct {
    * Its existing ENVVAR occurrence holds the target name and RHS.
    * This certifies the request, not writability or the PID value. */
   bool status_last_job_capture : 1;
+  /* A sole plain scalar assignment requests an ordinary named scalar.
+   * In parent job flow this may carry an already proved saved PID. */
+  bool status_job_handle_copy : 1;
   /* A source-certified member of a synchronous launch cohort containing
    * multiple external candidates and optionally certified passive, fixed
    * Bash, or descriptor-only stages. Only external members
