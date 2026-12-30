@@ -20361,6 +20361,62 @@ TEST(literal_getopts_long_cluster_keeps_selected_suffix_capacity) {
   pass_count++;
 }
 
+TEST(literal_getopts_distinguishes_end_marker_and_special_option_bytes) {
+  static const struct {
+    const char *script;
+    unsigned char option, optarg;
+    unsigned next_argument, next_offset;
+  } cases[] = {
+      {"getopts :a choice -:", '?', ':', 1u, 1u},
+      {"getopts ':?' choice '-?'", '?', '?', 1u, 1u},
+      {"getopts :- choice --foo", '-', 0, 0u, 2u},
+      {"getopts :a choice --foo", '?', '-', 0u, 2u},
+  };
+  shell_dep_graph_t graph;
+  for (unsigned j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    ASSERT(parse(cases[j].script, &graph) == SHELL_DEP_OK);
+    int owner = find_nth_cmd(&graph, 0);
+    shell_dep_getopts_fresh_result_t result;
+    ASSERT(owner >= 0);
+    ASSERT(shell_dep_getopts_fresh_literal_result(&graph.nodes[owner].cmd,
+                                                  &result));
+    ASSERT(result.raw_return == SHELL_DEP_RETURN_SUCCESS &&
+           result.option == cases[j].option &&
+           result.next.argument == cases[j].next_argument &&
+           result.next.offset == cases[j].next_offset);
+    ASSERT(result.optarg_present == (cases[j].optarg != 0));
+    if (cases[j].optarg)
+      ASSERT(result.optarg_bytes_known && result.optarg_length == 1u &&
+             (unsigned char)result.optarg_bytes[0] == cases[j].optarg);
+  }
+  pass_count++;
+}
+
+TEST(literal_getopts_preserves_actual_high_option_bytes) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("getopts :a choice $'-\\303\\251'", &graph) == SHELL_DEP_OK);
+  const shell_dep_cmd_t *cmd = &graph.nodes[find_nth_cmd(&graph, 0)].cmd;
+  shell_dep_getopts_fresh_result_t result;
+  ASSERT(shell_dep_getopts_fresh_literal_result(cmd, &result));
+  ASSERT(result.option == '?' && result.optarg_length == 1u &&
+         result.optarg_bytes_known &&
+         (unsigned char)result.optarg_bytes[0] == 0xc3u);
+  ASSERT(
+      shell_dep_getopts_literal_result_at(cmd, NULL, 0u, result.next, &result));
+  ASSERT(result.option == '?' && result.optarg_length == 1u &&
+         result.optarg_bytes_known &&
+         (unsigned char)result.optarg_bytes[0] == 0xa9u);
+  ASSERT(parse("getopts $':\\303\\251' choice $'-\\303\\251'", &graph) ==
+         SHELL_DEP_OK);
+  cmd = &graph.nodes[find_nth_cmd(&graph, 0)].cmd;
+  ASSERT(shell_dep_getopts_fresh_literal_result(cmd, &result));
+  ASSERT(result.option == 0xc3u && !result.optarg_present);
+  ASSERT(
+      shell_dep_getopts_literal_result_at(cmd, NULL, 0u, result.next, &result));
+  ASSERT(result.option == 0xa9u && !result.optarg_present);
+  pass_count++;
+}
+
 TEST(fresh_getopts_retains_actual_bounded_optarg_bytes) {
   static const struct {
     const char *script, *value;
@@ -43814,6 +43870,8 @@ int main(int argc, char **argv) {
   RUN(literal_getopts_advances_selected_cluster_and_argument_cursor);
   RUN(literal_getopts_batch_identity_is_actual_field_vector);
   RUN(literal_getopts_long_cluster_keeps_selected_suffix_capacity);
+  RUN(literal_getopts_distinguishes_end_marker_and_special_option_bytes);
+  RUN(literal_getopts_preserves_actual_high_option_bytes);
   RUN(fresh_getopts_retains_actual_bounded_optarg_bytes);
   RUN(read_local_inline_line_does_not_infer_an_inherited_cursor);
   RUN(read_local_process_source_is_one_whole_child_on_the_read_descriptor);

@@ -17204,8 +17204,8 @@ static SHELL_NONNULL(1, 2) bool dep_getopts_fresh_result(
   out->next = cursor;
   if (!cursor.offset)
     return false;
-  if (cursor.offset != 1u && (first.length <= cursor.offset ||
-                              first.head[0] != '-' || first.head[1] == '-'))
+  if (cursor.offset != 1u &&
+      (first.length <= cursor.offset || first.head[0] != '-'))
     return false;
   if (!first.length || first.head[0] != '-' || first.length == 1u ||
       (first.length == 2u && first.head[1] == '-')) {
@@ -17228,8 +17228,7 @@ static SHELL_NONNULL(1, 2) bool dep_getopts_fresh_result(
       return false;
     current = selected.byte;
   }
-  if (current == '-' || current == ':' || current == '?' || current > 127u)
-    return false;
+  /* Bash getopts scans option bytes even under a UTF-8 locale. */
   /* A no-argument or invalid option advances one byte in its cluster;
    * finishing the cluster advances one actual argument. */
   size_t after = (size_t)cursor.offset + 1u;
@@ -17240,7 +17239,13 @@ static SHELL_NONNULL(1, 2) bool dep_getopts_fresh_result(
   } else
     out->next =
         (shell_dep_getopts_cursor_t){(uint8_t)(cursor.argument + 1u), 1u};
-  const char *selected = memchr(optstring.head, current, optstring.length);
+  /* Bash treats colon and question mark as invalid option bytes even
+   * when they occur in the optstring. An exact "--" is the end marker;
+   * a hyphen in a larger cluster is an ordinary selectable byte. */
+  const char *selected =
+      current == ':' || current == '?'
+          ? NULL
+          : memchr(optstring.head, current, optstring.length);
   if (!selected) {
     /* Unknown option is a successful parser step with question mark.
      * Leading colon changes the implicit argument, not the return. */
