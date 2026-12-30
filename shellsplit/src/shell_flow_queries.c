@@ -4953,6 +4953,7 @@ bool shell_flow_literal_scalar_catalog_build_limited(
   memset(catalog->materialized_slot, 0, sizeof catalog->materialized_slot);
   memset(catalog->writes, 0, sizeof catalog->writes);
   catalog->assigned_read_failures = (shell_flow_owner_set_t){0};
+  catalog->getopts_terminal_failures = (shell_flow_owner_set_t){0};
   catalog->nullish_observers = (shell_flow_owner_set_t){0};
   catalog->multi_read_success = (shell_flow_owner_set_t){0};
   catalog->multi_read_assigned_failures = (shell_flow_owner_set_t){0};
@@ -5143,11 +5144,14 @@ bool shell_flow_literal_scalar_catalog_build_limited(
         exact = shell_flow_owner_contains(&fresh_options, doc) &&
                 shell_dep_getopts_fresh_literal_result(&dep->nodes[doc].cmd,
                                                        &option) &&
-                option.raw_return == SHELL_DEP_RETURN_SUCCESS;
+                (option.raw_return == SHELL_DEP_RETURN_SUCCESS ||
+                 option.raw_return == SHELL_DEP_RETURN_FAILURE);
         if (exact) {
           writes[doc] = option.target;
           keys[used].bytes[0] = (char)option.option;
           length = 1u;
+          if (option.raw_return == SHELL_DEP_RETURN_FAILURE)
+            shell_flow_owner_insert(&catalog->getopts_terminal_failures, doc);
         } else
           exact = shell_dep_printf_literal_assignment_bytes(
               dep, doc, &writes[doc], keys[used].bytes, sizeof keys[used].bytes,
@@ -5837,10 +5841,15 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
       state->literal_catalog &&
       shell_flow_owner_contains(&state->literal_catalog->assigned_read_failures,
                                 point->owner);
+  bool result_failure =
+      assigned_read_failure ||
+      (state->literal_catalog &&
+       shell_flow_owner_contains(
+           &state->literal_catalog->getopts_terminal_failures, point->owner));
   if (exact_writer ||
       (write && write->name && !copy_writer &&
-       point->kind == (assigned_read_failure ? SHELL_FLOW_RETURN_FAILURE
-                                             : SHELL_FLOW_RETURN_SUCCESS))) {
+       point->kind == (result_failure ? SHELL_FLOW_RETURN_FAILURE
+                                      : SHELL_FLOW_RETURN_SUCCESS))) {
     /* The invocation may replace the value even on failure. Only the
      * independent certified raw-return lane supplies rendered bytes,
      * including a finite frame whose failure necessarily assigned. */

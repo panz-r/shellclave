@@ -16536,9 +16536,15 @@ bool shell_dep_getopts_fresh_literal_result(
   dep_static_word_t optstring, first;
   unsigned following;
   if (!dep_getopts_fresh_literal_fields(cmd, out, &optstring, &first,
-                                        &following) ||
-      first.length < 2u || first.head[0] != '-' || first.head[1] == '-' ||
-      first.head[1] == ':' || first.head[1] == '?' ||
+                                        &following))
+    return false;
+  if (!first.length || first.head[0] != '-' || first.length == 1u ||
+      (first.length == 2u && first.head[1] == '-')) {
+    out->option = '?';
+    out->raw_return = SHELL_DEP_RETURN_FAILURE;
+    return true;
+  }
+  if (first.head[1] == '-' || first.head[1] == ':' || first.head[1] == '?' ||
       (unsigned char)first.head[1] > 127u)
     return false;
   const char *selected =
