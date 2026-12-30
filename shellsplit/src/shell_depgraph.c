@@ -14377,6 +14377,23 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
   return result;
 }
 
+/* A literal explicit -- installs positional data, not options. This
+ * ordinary raw-return certificate is intentionally separate from the
+ * state-preserving report test used by finite loop lowering. */
+static SHELL_NONNULL(1) uint8_t
+    dep_set_literal_positional_return(const dep_token_list_t *tokens,
+                                      uint32_t command) {
+  for (uint32_t j = command + 1u; j < tokens->count; ++j) {
+    if (dep_skip_nonargument(tokens, &j))
+      continue;
+    if (dep_token_static_equals(&tokens->tokens[j], "--") &&
+        dep_static_argv_tail(tokens, command))
+      return SHELL_DEP_RETURN_SUCCESS;
+    break;
+  }
+  return SHELL_DEP_RETURN_UNPROVED;
+}
+
 /* Use the state-preserving request scan which admitted this builtin.
  * Entering the positional phase does not certify a report. A bare plus
  * continues the option scan without changing flags or positional values. */
@@ -14958,8 +14975,10 @@ static SHELL_NONNULL(1, 2, 4) uint8_t dep_static_builtin_argv_return(
   if (dep_token_static_equals(target, "history") &&
       dep_history_report(tokens, command))
     return SHELL_DEP_RETURN_EITHER;
-  if (dep_token_static_equals(target, "set"))
-    return dep_set_literal_return(tokens, command);
+  if (dep_token_static_equals(target, "set")) {
+    uint8_t positional = dep_set_literal_positional_return(tokens, command);
+    return positional ? positional : dep_set_literal_return(tokens, command);
+  }
   if (dep_token_static_equals(target, "getopts")) {
     if (dep_getopts_usage_failure(tokens, command))
       return SHELL_DEP_RETURN_FAILURE;
