@@ -1561,6 +1561,10 @@ void shell_flow_entry_scalar_named_index_build(
  * immutable catalogue across all selected names in one graph evaluation;
  * no per-name rendering or second byte-class table is required. */
 typedef struct {
+  /* Sparse owner-to-assignment document incidence for certified export
+   * attribute builtins. Each document belongs to its actual source
+   * operand. IDs are biased by one; zero ends the borrowed list. */
+  uint8_t export_head[SHELL_DEP_MAX_NODES], export_next[SHELL_DEP_MAX_NODES];
   uint8_t representatives[SHELL_DEP_MAX_NODES];
   shell_dep_printf_assignment_request_t writes[SHELL_DEP_MAX_NODES];
   shell_dep_printf_scalar_ref_t copies[SHELL_DEP_MAX_NODES];

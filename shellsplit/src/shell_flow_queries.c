@@ -4670,6 +4670,8 @@ void shell_flow_literal_scalar_catalog_build(
   catalog->materialized = NULL;
   catalog->target_count = 0u;
   catalog->copy_source_count = 0u;
+  memset(catalog->export_head, 0, sizeof catalog->export_head);
+  memset(catalog->export_next, 0, sizeof catalog->export_next);
   memset(catalog->materialized_slot, 0, sizeof catalog->materialized_slot);
   memset(catalog->writes, 0, sizeof catalog->writes);
   memset(catalog->copies, 0, sizeof catalog->copies);
@@ -4679,6 +4681,7 @@ void shell_flow_literal_scalar_catalog_build(
   shell_dep_printf_assignment_request_t *writes = catalog->writes;
   shell_flow_owner_set_t prefixed = flow_scalar_prefixed_owners(dep);
   shell_flow_owner_set_t selected = {0}, captured = {0}, targets = {0};
+  shell_flow_owner_set_t export_success = {0}, export_targets = {0};
   memset(representatives, SHELL_FLOW_NO_OWNER, SHELL_DEP_MAX_NODES);
   unsigned count = 0;
   for (uint16_t at = 0; at < flow->point_count; ++at) {
@@ -4717,8 +4720,14 @@ void shell_flow_literal_scalar_catalog_build(
            shell_flow_read_process_framing(flow, point->owner) ==
                SHELL_FLOW_READ_FRAMING_COMPLETE) &&
           !(cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
-          !shell_flow_owner_contains(&prefixed, point->owner))
-        doc = point->owner;
+          !shell_flow_owner_contains(&prefixed, point->owner)) {
+        uint16_t operation = shell_dep_env_operation(cmd->status_env);
+        if (operation == SHELL_DEP_ENV_EXPORT ||
+            operation == SHELL_DEP_ENV_REMOVE_EXPORT)
+          shell_flow_owner_insert(&export_success, point->owner);
+        else
+          doc = point->owner;
+      }
     }
     if ((point->kind == SHELL_FLOW_PREDICATE ||
          point->kind == SHELL_FLOW_RETURN_SUCCESS ||
@@ -4747,6 +4756,31 @@ void shell_flow_literal_scalar_catalog_build(
     if (dep->nodes[doc].type == SHELL_NODE_DOC)
       representatives[doc] = doc + 1u;
     ++count;
+  }
+  /* Reuse the actual assignment document identities, not another
+   * owner/name/value table or a decoded copy of the builtin argv. */
+  for (uint32_t j = 0; j < dep->edge_count; ++j) {
+    const shell_dep_edge_t *edge = &dep->edges[j];
+    if (edge->type != SHELL_EDGE_ENV || edge->flags ||
+        !shell_flow_owner_contains(&export_success, edge->to) ||
+        dep->nodes[edge->from].type != SHELL_NODE_DOC)
+      continue;
+    const shell_dep_doc_t *doc = &dep->nodes[edge->from].doc;
+    if (doc->kind != SHELL_DOC_ENVVAR || doc->flags || !doc->name ||
+        !shell_dep_env_owns_assignment(&dep->nodes[edge->to].cmd, doc->name,
+                                       doc->name_len) ||
+        shell_flow_owner_contains(&export_targets, edge->from))
+      continue;
+    uint8_t source = (uint8_t)edge->from;
+    catalog->export_next[source] = catalog->export_head[edge->to];
+    catalog->export_head[edge->to] = source + 1u;
+    shell_flow_owner_insert(&export_targets, source);
+    shell_flow_owner_insert(&targets, source);
+    if (!shell_flow_owner_contains(&selected, source)) {
+      shell_flow_owner_insert(&selected, source);
+      representatives[source] = source + 1u;
+      ++count;
+    }
   }
   flow_literal_value_key_t *keys = count ? malloc(count * sizeof(*keys)) : NULL;
   if (keys) {
@@ -4846,6 +4880,7 @@ void shell_flow_literal_scalar_catalog_build(
     const char *name;
     size_t length;
     if (shell_flow_owner_contains(&targets, owner) &&
+        !shell_flow_owner_contains(&export_targets, owner) &&
         shell_dep_job_copy_document(&dep->nodes[owner].doc, &name, &length))
       catalog->copy_source[catalog->copy_source_count++] =
           (shell_dep_printf_scalar_ref_t){name, length};
@@ -5009,6 +5044,40 @@ static SHELL_NONNULL(1, 2, 3) uint8_t
   return token;
 }
 
+static SHELL_NONNULL(1, 2, 4) uint8_t flow_scalar_export_document(
+    const shell_dep_graph_t *dep,
+    const shell_flow_literal_scalar_catalog_t *catalog, uint8_t owner,
+    const char *name, size_t length) {
+  if (!catalog->export_head[owner])
+    return SHELL_FLOW_NO_OWNER;
+  const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+  uint16_t operation = shell_dep_env_operation(cmd->status_env);
+  uint32_t operand =
+      shell_dep_env_matching_operand(cmd, operation, name, length);
+  if (operand == cmd->token_count || cmd->token_lens[operand] == length)
+    return SHELL_FLOW_NO_OWNER;
+  for (uint8_t link = catalog->export_head[owner]; link;
+       link = catalog->export_next[link - 1u]) {
+    uint8_t source = link - 1u;
+    if (dep->nodes[source].doc.name == cmd->tokens[operand])
+      return source;
+  }
+  return SHELL_FLOW_NO_OWNER;
+}
+
+static SHELL_NONNULL(1, 2, 4) void flow_scalar_export_literal(
+    const shell_dep_graph_t *dep, const flow_job_state_t *state, uint8_t owner,
+    const char *name, size_t length, bool attributes, uint8_t *saved) {
+  uint8_t doc = flow_scalar_export_document(dep, state->literal_catalog, owner,
+                                            name, length);
+  if (doc == SHELL_FLOW_NO_OWNER)
+    return;
+  *saved = attributes || state->protected_name ||
+                   !state->literal_catalog->materialized_slot[doc]
+               ? SHELL_FLOW_NO_OWNER
+               : state->literal_values[doc];
+}
+
 static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph, uint16_t at,
     flow_job_state_t *state, flow_scheduled_work_t *work) {
@@ -5064,6 +5133,19 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
       if (state->copy[j].length == write->name_length &&
           !memcmp(state->copy[j].name, write->name, write->name_length))
         copy[j] = attributes & (2u << j) ? SHELL_FLOW_NO_OWNER : value;
+  }
+  if (state->saved && state->literal_catalog &&
+      point->kind == SHELL_FLOW_RETURN_SUCCESS &&
+      state->literal_catalog->export_head[point->owner]) {
+    /* Earlier operands may have succeeded on a failing list. Only the
+     * independent successful return establishes each selected final
+     * literal assignment, including remove-export assignments. */
+    flow_scalar_export_literal(dep, state, point->owner, state->name,
+                               state->length, (attributes & 1u) != 0, &saved);
+    for (unsigned j = 0; j < state->copy_count; ++j)
+      flow_scalar_export_literal(dep, state, point->owner, state->copy[j].name,
+                                 state->copy[j].length,
+                                 (attributes & (2u << j)) != 0, &copy[j]);
   }
   bool literal_store =
       state->literal_values && point->kind == SHELL_FLOW_ENTRY_SCALAR_STORE;

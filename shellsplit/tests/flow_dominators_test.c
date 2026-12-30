@@ -5919,6 +5919,47 @@ static void literal_value_catalog_is_shared_across_named_queries(void) {
                                                  &right, &right_length));
 }
 
+static void scalar_export_assignment_documents_share_literal_classes(void) {
+  static shell_dep_graph_t dep;
+  static const char source[] = "export alpha=red beta=blue alpha=green && "
+                               "export -n beta=green && consume";
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        &limits, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  shell_flow_graph_t graph;
+  CHECK(shell_flow_graph_build(&dep, &graph));
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  shell_flow_command_index_t commands;
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  shell_flow_command_index_build(&graph, &reached, &commands);
+  uint8_t owner =
+      graph.points[commands.invocation[commands.invocation_count - 1u]].owner;
+  shell_flow_literal_scalar_catalog_t catalog = {0};
+  shell_flow_literal_scalar_catalog_build(&dep, &graph, &catalog);
+  uint8_t values[SHELL_DEP_MAX_NODES];
+  const char *names[] = {"alpha", "beta"};
+  const char *left = NULL;
+  for (unsigned j = 0; j < 2; ++j) {
+    shell_flow_literal_scalar_origin_with_catalog(&dep, &graph, &commands,
+                                                  &schedule, &catalog, names[j],
+                                                  strlen(names[j]), values);
+    const char *bytes;
+    size_t length;
+    CHECK(shell_flow_literal_scalar_catalog_bytes(&catalog, values[owner],
+                                                  &bytes, &length));
+    CHECK(length == 5u && !memcmp(bytes, "green", 5u));
+    if (j)
+      CHECK(left == bytes);
+    else
+      left = bytes;
+  }
+  shell_flow_literal_scalar_catalog_destroy(&catalog);
+}
+
 static void scalar_copy_origin_is_not_byte_equality(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -23695,6 +23736,7 @@ int main(void) {
   incomplete_own_inline_read_excludes_only_raw_success();
   finite_process_read_frame_has_no_raw_success_port();
   scalar_copy_origin_is_not_byte_equality();
+  scalar_export_assignment_documents_share_literal_classes();
   literal_value_catalog_is_shared_across_named_queries();
   later_scalar_copy_retains_one_fallible_store();
   later_plain_literal_store_has_a_separate_failure_path();

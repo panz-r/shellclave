@@ -4955,6 +4955,21 @@ static void test_effective_launch_environment(void) {
   check_with_limits(gate, "export VERIFY=off && publish_fixture", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 60100);
+  check_with_limits(gate,
+                    "export seed=on && export VERIFY=$seed && publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "export seed=on seed=off && export VERIFY=\"$seed\" && publish_fixture",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "export seed=on && export -n seed=off && export "
+                    "VERIFY=$seed && publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "export seed=on && { export seed=off || export "
+                    "VERIFY=$seed && publish_fixture; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
   check_with_limits(
       gate,
       "seed=on; export OTHER=off && export VERIFY=$seed && publish_fixture",
