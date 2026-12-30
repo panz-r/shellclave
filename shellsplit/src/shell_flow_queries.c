@@ -7075,10 +7075,11 @@ typedef enum {
   FLOW_GETOPTS_VECTOR,
   FLOW_GETOPTS_JOIN,
   FLOW_GETOPTS_AFFIX,
+  FLOW_GETOPTS_REPEAT
 } flow_getopts_data_kind_t;
 typedef struct {
   flow_getopts_data_kind_t kind;
-  unsigned fields;
+  unsigned fields, repetitions;
   shell_flow_positional_frame_t span;
   shell_word_positional_affix_t affix;
 } flow_getopts_data_word_t;
@@ -7107,6 +7108,12 @@ static bool flow_getopts_data_word(const shell_dep_cmd_t *cmd, unsigned token,
     out->fields = count;
   } else if (positional == SHELL_POSITIONAL_WORD_JOINED) {
     out->kind = FLOW_GETOPTS_JOIN;
+  } else if (shell_word_repeated_positional_vectors(word, width,
+                                                    &out->repetitions)) {
+    if (count == UINT8_MAX)
+      return false;
+    out->kind = FLOW_GETOPTS_REPEAT;
+    out->fields = count ? 1u + out->repetitions * (count - 1u) : 0u;
   } else if (shell_word_positional_affixes(word, width, &out->affix)) {
     if (count == UINT8_MAX)
       return false;
@@ -7258,6 +7265,22 @@ static bool flow_getopts_actual_data_read(unsigned selected, char *bytes,
     memcpy(bytes, word.affix.prefix, prefix);
     memcpy(bytes + prefix + width, word.affix.suffix, suffix);
     *written = prefix + width + suffix;
+    return true;
+  }
+  case FLOW_GETOPTS_REPEAT: {
+    unsigned first, second, copies;
+    if (!shell_reached_positional_repeated_field(
+            frame.count, word.repetitions, index, &first, &second, &copies))
+      return false;
+    size_t used = 0u;
+    for (unsigned j = 0; j < copies; ++j) {
+      size_t width;
+      if (!flow_getopts_position_read(actual, j ? second : first, bytes + used,
+                                      capacity - used, &width))
+        return false;
+      used += width;
+    }
+    *written = used;
     return true;
   }
   case FLOW_GETOPTS_SCALAR: {

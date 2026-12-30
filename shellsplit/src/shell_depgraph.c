@@ -14813,8 +14813,10 @@ static shell_dep_getopts_form_t dep_getopts_form(dep_builtin_argv_t argv,
     }
     shell_word_positional_slice_t slice;
     shell_word_positional_affix_t affix;
+    unsigned repetitions;
     if (!rejected && operand >= 2u &&
         (dep_getopts_passive_scalar_field(word, width) ||
+         shell_word_repeated_positional_vectors(word, width, &repetitions) ||
          shell_word_positional_affixes(word, width, &affix) ||
          dep_getopts_positional_scalar_field(word, width) ||
          (shell_word_quoted_positional_slice(word, width, &slice) &&
@@ -17153,6 +17155,7 @@ bool shell_dep_getopts_explicit_vector_data(const shell_dep_cmd_t *cmd,
     size_t width = cmd->token_lens[at], decoded;
     shell_word_positional_slice_t slice;
     shell_word_positional_affix_t affix;
+    unsigned repetitions;
     if (shell_expand_positional_word(word, width) ==
         SHELL_POSITIONAL_WORD_VECTOR)
       ++*vectors;
@@ -17160,7 +17163,9 @@ bool shell_dep_getopts_explicit_vector_data(const shell_dep_cmd_t *cmd,
              SHELL_POSITIONAL_WORD_JOINED) {
       frame_needed = true;
       ++*fixed;
-    } else if (shell_word_positional_affixes(word, width, &affix) ||
+    } else if (shell_word_repeated_positional_vectors(word, width,
+                                                      &repetitions) ||
+               shell_word_positional_affixes(word, width, &affix) ||
                (shell_word_quoted_positional_slice(word, width, &slice) &&
                 !slice.joined)) {
       frame_needed = true; /* Variable-size selected subset, not a scalar. */
