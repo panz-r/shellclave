@@ -10265,6 +10265,7 @@ typedef struct {
   const char *name;
   size_t name_length;
   uint8_t documents[SHELL_DEP_MAX_NODES];
+  shell_flow_owner_set_t unset;
   uint8_t decoded_document;
   const char *value;
   size_t length;
@@ -10295,6 +10296,12 @@ static SHELL_NONNULL(1, 2, 3, 6) const entry_scalar_argument_t
     *entry_scalar_argument(const shell_dep_graph_t *graph,
                            entry_scalar_arguments_t *memo, const char *name,
                            size_t width, uint8_t owner, sg_error_t *error);
+
+static SHELL_NONNULL(1, 2, 3, 6, 7, 8) shell_word_scalar_binding_t
+    entry_scalar_binding(const shell_dep_graph_t *graph,
+                         entry_scalar_arguments_t *memo, const char *name,
+                         size_t width, uint8_t owner, sg_error_t *error,
+                         const char **value, size_t *length);
 
 typedef struct {
   const shell_dep_graph_t *graph;
@@ -12644,26 +12651,28 @@ typedef struct {
   sg_error_t *error;
 } effect_bound_scalar_lookup_t;
 
-static bool effect_bound_scalar_lookup(const char *name, size_t length,
-                                       const char **value, size_t *width,
-                                       void *context) {
+static shell_word_scalar_binding_t
+effect_bound_scalar_binding_lookup(const char *name, size_t length,
+                                   const char **value, size_t *width,
+                                   void *context) {
   effect_bound_scalar_lookup_t *query = context;
   entry_scalar_arguments_t *memo = query->subjects->entry_scalar;
   if (!memo->flow && memo->prepare_main) {
     *query->error = memo->prepare_main(memo->main_context);
     if (*query->error != SG_OK)
-      return false;
+      return SHELL_WORD_SCALAR_UNKNOWN;
   }
   if (!memo->flow)
-    return false;
-  const entry_scalar_argument_t *scalar = entry_scalar_argument(
-      query->subjects->graph, query->subjects->entry_scalar, name, length,
-      query->owner, query->error);
-  if (!scalar)
-    return false;
-  *value = scalar->value;
-  *width = scalar->length;
-  return true;
+    return SHELL_WORD_SCALAR_UNKNOWN;
+  return entry_scalar_binding(query->subjects->graph, memo, name, length,
+                              query->owner, query->error, value, width);
+}
+
+static bool effect_bound_scalar_lookup(const char *name, size_t length,
+                                       const char **value, size_t *width,
+                                       void *context) {
+  return effect_bound_scalar_binding_lookup(name, length, value, width,
+                                            context) == SHELL_WORD_SCALAR_SET;
 }
 
 /* A single unresolved lexical token can contribute one exact field only
@@ -12680,9 +12689,10 @@ static SHELL_NONNULL(1, 3, 5, 6, 7) bool bound_effect_field(
           cmd->tokens[token], cmd->token_lens[token], &name, &name_length))
     return effect_bound_scalar_lookup(name, name_length, value, width, query);
   *value = scratch;
-  return shell_word_write_bound_quoted_argument(
-      cmd->tokens[token], cmd->token_lens[token], effect_bound_scalar_lookup,
-      query, query->subjects->graph->entry_character_mode, scratch, capacity,
+  return shell_word_write_bound_binding_value(
+      cmd->tokens[token], cmd->token_lens[token],
+      effect_bound_scalar_binding_lookup, query,
+      query->subjects->graph->entry_character_mode, false, scratch, capacity,
       width);
 }
 
@@ -13316,10 +13326,9 @@ static SHELL_NONNULL(1, 2, 3) bool prepare_scalar_catalog(
   return true;
 }
 
-static SHELL_NONNULL(1, 2, 3, 6) const entry_scalar_argument_t
-    *entry_scalar_argument(const shell_dep_graph_t *graph,
-                           entry_scalar_arguments_t *memo, const char *name,
-                           size_t width, uint8_t owner, sg_error_t *error) {
+static SHELL_NONNULL(1, 2, 3, 6) entry_scalar_argument_t *entry_scalar_row(
+    const shell_dep_graph_t *graph, entry_scalar_arguments_t *memo,
+    const char *name, size_t width, uint8_t owner, sg_error_t *error) {
   if (!memo->flow || owner >= graph->node_count)
     return NULL;
   unsigned slot = memo->recent;
@@ -13328,7 +13337,7 @@ static SHELL_NONNULL(1, 2, 3, 6) const entry_scalar_argument_t
     if (row->name && row->name_length == width &&
         !memcmp(row->name, name, width)) {
       memo->recent = slot;
-      return entry_scalar_argument_value(memo->catalog, row, owner);
+      return row;
     }
   }
   if (!prepare_scalar_catalog(graph, memo, error))
@@ -13347,10 +13356,37 @@ static SHELL_NONNULL(1, 2, 3, 6) const entry_scalar_argument_t
   row->name_length = width;
   row->value = NULL;
   row->decoded_document = SHELL_FLOW_NO_OWNER;
-  shell_flow_literal_scalar_origin_scoped(
+  shell_flow_literal_scalar_binding_scoped(
       graph, memo->flow, memo->phases, memo->schedule, memo->catalog, name,
-      width, memo->launch_setup, row->documents);
-  return entry_scalar_argument_value(memo->catalog, row, owner);
+      width, memo->launch_setup, row->documents, &row->unset);
+  return row;
+}
+
+static SHELL_NONNULL(1, 2, 3, 6) const entry_scalar_argument_t
+    *entry_scalar_argument(const shell_dep_graph_t *graph,
+                           entry_scalar_arguments_t *memo, const char *name,
+                           size_t width, uint8_t owner, sg_error_t *error) {
+  entry_scalar_argument_t *row =
+      entry_scalar_row(graph, memo, name, width, owner, error);
+  return row ? entry_scalar_argument_value(memo->catalog, row, owner) : NULL;
+}
+
+static SHELL_NONNULL(1, 2, 3, 6, 7, 8) shell_word_scalar_binding_t
+    entry_scalar_binding(const shell_dep_graph_t *graph,
+                         entry_scalar_arguments_t *memo, const char *name,
+                         size_t width, uint8_t owner, sg_error_t *error,
+                         const char **value, size_t *length) {
+  entry_scalar_argument_t *row =
+      entry_scalar_row(graph, memo, name, width, owner, error);
+  if (!row)
+    return SHELL_WORD_SCALAR_UNKNOWN;
+  if (shell_flow_owner_contains(&row->unset, owner))
+    return SHELL_WORD_SCALAR_UNSET;
+  if (!entry_scalar_argument_value(memo->catalog, row, owner))
+    return SHELL_WORD_SCALAR_UNKNOWN;
+  *value = row->value;
+  *length = row->length;
+  return SHELL_WORD_SCALAR_SET;
 }
 
 static void consider(sg_effect_result_t *best, int *rank,

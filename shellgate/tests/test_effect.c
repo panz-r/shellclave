@@ -16321,6 +16321,22 @@ static void test_label_bounds_actual_argv_bytes(void) {
       .outcome = SG_VERDICT_DENY,
   };
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t unset_limits = SHELL_DEP_LIMITS_DEFAULT;
+  unset_limits.capture_launch_env = true;
+  check_with_limits(gate, "unset -v value && label \"${value:-ok}\"",
+                    &unset_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "unset -v value && label \"${value:-long}\"",
+                    &unset_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "unset -v value && label \"${value+long}\"",
+                    &unset_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "unset -v value && label \"${value-long}\"",
+                    &unset_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "value=; label \"${value-long}\"", &unset_limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "value=old; if probe; then unset -v value; fi; label \"${value:-ok}\"",
+      &unset_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   shell_dep_limits_t export_limits = SHELL_DEP_LIMITS_DEFAULT;
   export_limits.capture_launch_env = true;
   check_with_limits(gate, "a=x; b=y; export value=$a$b && label \"$value\"",
