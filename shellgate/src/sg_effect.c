@@ -33573,7 +33573,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) sg_error_t
     return SG_OK;
   sg_effect_operand_bytes_t requested = {name, length};
   if (!memo->saved_ready || !equal_operand_bytes(memo->saved_name, requested)) {
-    unsigned charge = 12u * parent->graph.point_count;
+    unsigned charge = 16u * parent->graph.point_count;
     if (charge > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += charge;
@@ -34250,7 +34250,7 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
     if (!shell_dep_wait_named_job_request(&graph->nodes[owner].cmd, &name,
                                           &length))
       continue;
-    unsigned charge = 13u * points;
+    unsigned charge = 17u * points;
     if (charge > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += charge;
