@@ -6178,6 +6178,34 @@ static void external_pipeline_preserves_scalar_but_mixed_cohort_does_not(void) {
   }
 }
 
+static void incomplete_own_inline_read_excludes_only_raw_success(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source;
+    bool success;
+  } cases[] = {
+      {"IFS= read -r -N 6 item <<< ab", false},
+      {"IFS= read -r -N 2 item <<< ab", true},
+      {"IFS= read -r -d '' item <<< ab", false},
+      {"IFS= read -r -d : item <<< ab:", true},
+      {"IFS= read -r -N 6 item <list", true},
+  };
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    CHECK(shellsplit_test_dep_graph_parse(cases[j].source,
+                                          strlen(cases[j].source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    shell_flow_graph_t graph;
+    CHECK(shell_flow_graph_build(&dep, &graph));
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t commands;
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&graph, &reached, &commands);
+    CHECK(commands.invocation_count == 1u && commands.failure_count == 1u);
+    CHECK((commands.success_count != 0u) == cases[j].success);
+    CHECK(commands.setup_count == 1u);
+  }
+}
+
 static void later_scalar_copy_retains_one_fallible_store(void) {
   static shell_dep_graph_t dep;
   const char source[] = "seed=red; inspect; copy=\"$seed\" && consume";
@@ -23328,6 +23356,7 @@ int main(void) {
   concurrent_pipeline_scalar_snapshot_has_no_child_order();
   concurrent_pipeline_scalar_copy_origin_isolated();
   external_pipeline_preserves_scalar_but_mixed_cohort_does_not();
+  incomplete_own_inline_read_excludes_only_raw_success();
   scalar_copy_origin_is_not_byte_equality();
   literal_value_catalog_is_shared_across_named_queries();
   later_scalar_copy_retains_one_fallible_store();

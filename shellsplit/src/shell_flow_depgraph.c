@@ -890,6 +890,22 @@ bool shell_flow_program_from_depgraph(
       return false;
     stage[i] = CONTROL_STAGE;
     model->stages[i] = control_status_recipe(node, local_status);
+    /* A read of its own complete literal inline input cannot return raw
+     * success when neither its delimiter nor positive count completes a
+     * record. Setup failure and possible interruption remain failures;
+     * this does not assert which bytes were assigned or why it failed. */
+    if (node->type == SHELL_NODE_CMD && node->cmd.read_input_origin_local &&
+        model->stages[i].kind == CONTROL_RETURN && !node->cmd.backgrounded &&
+        !node->cmd.status_pipeline &&
+        !(node->cmd.group_kinds & SHELL_GROUP_SUBSHELL)) {
+      shell_dep_text_first_record_t record;
+      if (shell_dep_read_local_inline_record(g, i, &record) &&
+          !record.terminated) {
+        model->stages[i].flags &= (uint8_t)~CONTROL_RETURNS_SUCCESS;
+        model->stages[i].flags |= CONTROL_RETURNS_FAILURE;
+      }
+    }
+
     if (process_writer[i])
       model->stages[i].flags |= CONTROL_SETUP;
     scoped_state |= node->type == SHELL_NODE_CMD &&
