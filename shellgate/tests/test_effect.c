@@ -17769,6 +17769,21 @@ static void test_label_bounds_actual_argv_bytes(void) {
   check_with_limits(gate, "v=abc; if probe; then v=xyz; fi; label \"wrong=$v\"",
                     &prefix_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
                     rule.id);
+  model.unresolved_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("unknown=");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "v=abc; if probe; then v=xyz; fi; label \"--label=$v\"",
+                    &prefix_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  model.operand_prefix = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "v=abc; if probe; then v=xyz; fi; label \"$v\"",
+                    &prefix_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  model.unresolved_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("ab");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "v=abc; if probe; then v=xyz; fi; label \"$v\"",
+                    &prefix_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    rule.id);
+  model.unresolved_prefix = (sg_effect_operand_bytes_t){0};
   rule.first.minimum_operand_bytes = 4;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

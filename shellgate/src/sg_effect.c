@@ -12749,7 +12749,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_byte_count(
   entry_scalar_arguments_t *scalar = subjects->entry_scalar;
   if (clause->kind != SG_EFFECT_COMMAND_ARG_BYTE_COUNT || !scalar ||
       !direct_operand_owner(cmd) || cmd->token_count < 2u ||
-      model->unresolved_prefix.length || model->data_window_marker.length)
+      model->data_window_marker.length)
     return false;
   effect_bound_scalar_lookup_t query = {
       subjects, (uint8_t)(node - subjects->graph->nodes), error};
@@ -12821,23 +12821,36 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_byte_count(
       opaque_encoded > EFFECT_ARGV_CAPACITY - cursor.used ||
       !st_policy_proves_argv_shape(model->shape_policy, fields, used))
     return false;
-  size_t count = fields[selected].length;
-  size_t skip = model->operand_prefix.length;
+  size_t count = fields[selected].length, skip = model->operand_prefix.length;
+  size_t sentinel = model->unresolved_prefix.length;
   if (skip > count)
     return false;
-  if (skip) {
-    if (fields[selected].opaque) {
-      uint8_t token = opaque_tokens[selected];
-      char prefix[SG_EFFECT_MAX_OPERAND_TEXT];
-      size_t width;
-      if (skip > sizeof prefix ||
-          !shell_word_passive_literal_prefix(cmd->tokens[token],
-                                             cmd->token_lens[token], prefix,
-                                             skip, &width) ||
-          width != skip || memcmp(prefix, model->operand_prefix.data, skip))
+  if (fields[selected].opaque) {
+    /* A sentinel is excluded by an actual different fixed byte or by
+     * insufficient total length, not by the mere fact a count is known. */
+    size_t need = skip;
+    if (sentinel <= count && sentinel > need)
+      need = sentinel;
+    char prefix[SG_EFFECT_MAX_OPERAND_TEXT];
+    size_t width = 0u;
+    uint8_t token = opaque_tokens[selected];
+    if (need && !shell_word_passive_literal_prefix(
+                    cmd->tokens[token], cmd->token_lens[token], prefix,
+                    need < sizeof prefix ? need : sizeof prefix, &width))
+      return false;
+    if (skip &&
+        (width < skip || memcmp(prefix, model->operand_prefix.data, skip)))
+      return false;
+    if (sentinel && sentinel <= count) {
+      size_t shared = width < sentinel ? width : sentinel;
+      if (!shared || !memcmp(prefix, model->unresolved_prefix.data, shared))
         return false;
-    } else if (!operand_prefix(fields[selected].data, count,
-                               model->operand_prefix))
+    }
+  } else {
+    if (operand_prefix(fields[selected].data, count,
+                       model->unresolved_prefix) ||
+        (skip &&
+         !operand_prefix(fields[selected].data, count, model->operand_prefix)))
       return false;
   }
   count -= skip;
