@@ -43540,7 +43540,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) setting_evidence_t
   effect_argv_scope_t scope =
       frame_modeled_argv(node, model, storage, subjects, argv, &cursor, error);
   if (scope == EFFECT_ARGV_INEXACT && *error == SG_OK &&
-      !helper_last_setting_kind(clause->kind)) {
+      !clause->helper_directory_argument) {
     effect_measured_shape_t shape;
     if (!build_measured_effect_shape(node, subjects, error, &shape) ||
         !st_policy_proves_argv_shape(model->shape_policy, shape.fields,
@@ -43555,9 +43555,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) setting_evidence_t
                                       .shape = &shape,
                                       .first = model->argument};
     sg_effect_operand_bytes_t selected = {0};
-    setting_evidence_t evidence = scan_setting_lanes(
-        &grammar, shape.known, shape.known_used,
-        (const sg_installed_operand_model_t *)model, measured, &selected);
+    setting_evidence_t evidence =
+        helper_last_setting_kind(clause->kind)
+            ? shape_helper_setting(clause, &shape, measured, &selected)
+            : scan_setting_lanes(&grammar, shape.known, shape.known_used,
+                                 (const sg_installed_operand_model_t *)model,
+                                 measured, &selected);
     if (evidence != SETTING_MATCH)
       return evidence;
     if (!selected.data || selected.length > EFFECT_ARGV_CAPACITY)

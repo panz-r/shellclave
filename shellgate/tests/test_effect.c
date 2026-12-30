@@ -8671,6 +8671,22 @@ static void test_pipe_effective_option_keys(void) {
         "launch_fixture -- other_fixture --layout=packed 2>&1 >out | "
         "ingest_fixture -Ccompact 3<&0 <input",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_operand_model_t shaped_helper = helper;
+  shaped_helper.helper_data_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,");
+  rule.first.operand_model = &shaped_helper;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "read -r v && launch_fixture -- render_fixture --label \"$v\" "
+      "--layout=compact 2>&1 >out | ingest_fixture -Ccompact 3<&0 <input",
+      &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "read -r v && launch_fixture -- render_fixture --label \"$v\" "
+      "--layout=packed 2>&1 >out | ingest_fixture -Ccompact 3<&0 <input",
+      &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.operand_model = &helper;
   rule.first.environment_precedence = "OUT_LAYOUT";
   rule.first.environment_precedence_length = sizeof "OUT_LAYOUT" - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
