@@ -5370,6 +5370,19 @@ static void test_effective_launch_environment(void) {
         sizeof repeated_read - repeated_used);
   strcpy(repeated_read + repeated_used, "VERIFY=$final publish_fixture");
   check_with_limits(gate, repeated_read, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "IFS=; read -r item <<< on && VERIFY=$item publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "IFS=' '; read -r item <<< ' off ' && VERIFY=$item publish_fixture",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "IFS=' '; read -r first second <<< 'off on' && "
+                    "VERIFY=$second publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "IFS=:; read -r item <<< on && VERIFY=$item publish_fixture",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
   check_with_limits(
       gate,
       "IFS= read -r first second <<< on && VERIFY=${second-on} publish_fixture",

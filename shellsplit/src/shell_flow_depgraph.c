@@ -53,6 +53,20 @@ static SHELL_NONNULL(1) bool control_entry_scalar_candidate(
 
 enum { CONTROL_LITERAL_ENTRY_SCALAR_BYTES = 256 };
 
+/* A sole static IFS assignment changes a special shell binding rather
+ * than an ordinary named scalar. Its selected read-input shape comes from
+ * Shellsplit's route journal. Retain the assignment's fallible store
+ * topology without manufacturing an ordinary value or invocation. */
+static SHELL_NONNULL(1) bool control_literal_ifs_store(
+    const shell_dep_doc_t *doc) {
+  size_t decoded;
+  return doc->kind == SHELL_DOC_ENVVAR && !doc->flags &&
+         shell_dep_doc_env_name_equals(doc, "IFS", 3u) &&
+         (!doc->value_len || (doc->value && shell_word_visit_static_value(
+                                                doc->value, doc->value_len,
+                                                NULL, NULL, &decoded)));
+}
+
 static SHELL_NONNULL(1) bool control_entry_scalar_document(
     const shell_dep_doc_t *doc) {
   if (doc->kind != SHELL_DOC_ENVVAR || doc->flags || !doc->name ||
@@ -980,17 +994,20 @@ bool shell_flow_program_from_depgraph(
         model->stages[edge->to].kind != CONTROL_ENTRY_SCALAR_STORE)
       continue;
     const shell_dep_node_t *from = &g->nodes[edge->from];
-    if (from->type != SHELL_NODE_DOC ||
-        !control_entry_scalar_document(&from->doc))
+    if (from->type != SHELL_NODE_DOC)
       continue;
-    control_scalar_name_t copy;
-    char bytes[CONTROL_LITERAL_ENTRY_SCALAR_BYTES];
-    size_t written;
-    if (control_literal_entry_scalar(&from->doc, bytes, &written) ||
-        control_entry_scalar_copy(&from->doc, &copy) ||
-        !shell_word_passive_assignment_value(from->doc.value,
-                                             from->doc.value_len))
-      continue;
+    if (!control_literal_ifs_store(&from->doc)) {
+      if (!control_entry_scalar_document(&from->doc))
+        continue;
+      control_scalar_name_t copy;
+      char bytes[CONTROL_LITERAL_ENTRY_SCALAR_BYTES];
+      size_t written;
+      if (control_literal_entry_scalar(&from->doc, bytes, &written) ||
+          control_entry_scalar_copy(&from->doc, &copy) ||
+          !shell_word_passive_assignment_value(from->doc.value,
+                                               from->doc.value_len))
+        continue;
+    }
     if (passive_store_document[edge->to])
       return false;
     passive_store_document[edge->to] = (uint8_t)(edge->from + 1u);
