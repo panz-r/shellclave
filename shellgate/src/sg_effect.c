@@ -12495,14 +12495,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool entry_scalar_byte_requirement(
     fact_truth_t *result) {
   const sg_effect_operand_model_t *model = clause->operand_model;
   const shell_dep_cmd_t *cmd = &node->cmd;
-  if (!subjects->entry_scalar || cmd->token_count != 2u ||
-      model->data_window_marker.length ||
-      operand_slot_for_width(model, 2u) != 1u)
+  if (!subjects->entry_scalar || model->data_window_marker.length)
     return false;
+  size_t slot = operand_slot_for_width(model, cmd->token_count);
+  if (!slot || slot >= cmd->token_count)
+    return false;
+  const shell_dep_word_value_t *argument =
+      shell_command_argument_value(node, subjects->arguments, (uint32_t)slot);
   const char *name;
   size_t name_length;
-  if (!shell_word_quoted_named_parameter(cmd->tokens[1], cmd->token_lens[1],
-                                         &name, &name_length))
+  if ((argument && argument->resolved) ||
+      !shell_word_quoted_named_parameter(
+          cmd->tokens[slot], cmd->token_lens[slot], &name, &name_length))
     return false;
   char head[EFFECT_ARGV_CAPACITY];
   size_t head_length;
@@ -12518,9 +12522,22 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool entry_scalar_byte_requirement(
     return false;
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   effect_argv_cursor_t cursor = {0};
-  if (!append_effect_word(argv, &cursor, head_value, head, head_length) ||
-      !append_effect_word(argv, &cursor, NULL, scalar->value, scalar->length))
+  if (!append_effect_word(argv, &cursor, head_value, head, head_length))
     return false;
+  for (uint32_t i = 1u; i < cmd->token_count; ++i) {
+    if (i == slot) {
+      if (!append_effect_word(argv, &cursor, NULL, scalar->value,
+                              scalar->length))
+        return false;
+      continue;
+    }
+    const shell_dep_word_value_t *word =
+        shell_command_argument_value(node, subjects->arguments, i);
+    size_t width;
+    if (!decode_arg(cmd, i, head, sizeof head, &width, word) ||
+        !append_effect_word(argv, &cursor, NULL, head, width))
+      return false;
+  }
   fact_truth_t shape =
       match_effect_argv(model->shape_policy, argv, cursor.used, error);
   if (*error != SG_OK)

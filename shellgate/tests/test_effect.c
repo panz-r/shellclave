@@ -14300,6 +14300,18 @@ test_byte_policy_respects_attested_character_guard_reachability(void) {
   limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
   check_with_limits(gate, arithmetic, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
                     rule.id);
+  st_policy_t *tagged = command_policy("label --tag * fixed");
+  model.shape_policy = tagged;
+  model.argument = 2u;
+  rule.first.owner_policy = tagged;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "other=bad; value=éa; label --tag \"$value\" fixed",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "other=ok; value=éé; label --tag \"$value\" fixed",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "value=éa; label \"$unknown\" \"$value\" fixed",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  st_policy_free(tagged);
   sg_gate_free(gate);
   st_policy_free(label);
 }
