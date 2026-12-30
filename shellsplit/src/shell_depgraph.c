@@ -17106,6 +17106,58 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_getopts_fresh_fields(
   return true;
 }
 
+typedef struct {
+  size_t skip, seen, length, capacity;
+  char *bytes;
+  bool overflow;
+} dep_getopts_suffix_t;
+
+/* A long already traversed option cluster does not consume the retained
+ * OPTARG capacity. Visit only the selected suffix bytes into its arena. */
+static bool dep_getopts_suffix_byte(unsigned char byte, size_t offset,
+                                    void *context) {
+  (void)offset;
+  dep_getopts_suffix_t *suffix = context;
+  if (suffix->seen++ < suffix->skip)
+    return true;
+  if (suffix->length == suffix->capacity) {
+    suffix->overflow = true;
+    return false;
+  }
+  suffix->bytes[suffix->length++] = (char)byte;
+  return true;
+}
+
+static SHELL_NONNULL(1, 4) bool dep_getopts_literal_suffix(
+    const shell_dep_cmd_t *cmd, unsigned token, size_t skip, char *bytes,
+    size_t count) {
+  dep_getopts_suffix_t suffix = {
+      .skip = skip, .capacity = count, .bytes = bytes};
+  size_t total;
+  return shell_word_visit_static_argument(
+             cmd->tokens[token], cmd->token_lens[token],
+             dep_getopts_suffix_byte, &suffix, &total) &&
+         !suffix.overflow && suffix.seen == total && total == skip + count &&
+         suffix.length == count;
+}
+
+typedef struct {
+  size_t offset, at;
+  unsigned char byte;
+  bool found;
+} dep_getopts_byte_t;
+
+static bool dep_getopts_selected_byte(unsigned char byte, size_t offset,
+                                      void *context) {
+  (void)offset;
+  dep_getopts_byte_t *selected = context;
+  if (selected->at++ == selected->offset) {
+    selected->byte = byte;
+    selected->found = true;
+  }
+  return true;
+}
+
 /* The selected OPTARG role can exceed the quick option head without
  * exceeding the existing exact scalar arena. Only this one actual word
  * is decoded, and its complete count must agree with the selected scan. */
@@ -17116,6 +17168,11 @@ static SHELL_NONNULL(1, 4) void dep_getopts_long_optarg(
     shell_dep_entry_character_mode_t characters) {
   if (out->optarg_length > sizeof out->optarg_bytes)
     return;
+  if (dep_getopts_literal_suffix(cmd, at, skip, out->optarg_bytes,
+                                 out->optarg_length)) {
+    out->optarg_bytes_known = true;
+    return;
+  }
   char value[sizeof out->optarg_bytes + sizeof(((dep_static_word_t *)0)->head)];
   size_t written;
   bool known = shell_word_write_static_argument(
@@ -17145,7 +17202,7 @@ static SHELL_NONNULL(1, 2) bool dep_getopts_fresh_result(
   const shell_dep_cmd_t *data = setter ? setter : cmd;
   shell_word_scalar_binding_lookup_fn data_binding = setter ? NULL : binding;
   out->next = cursor;
-  if (!cursor.offset || cursor.offset >= sizeof first.head)
+  if (!cursor.offset)
     return false;
   if (cursor.offset != 1u && (first.length <= cursor.offset ||
                               first.head[0] != '-' || first.head[1] == '-'))
@@ -17158,15 +17215,29 @@ static SHELL_NONNULL(1, 2) bool dep_getopts_fresh_result(
     out->raw_return = SHELL_DEP_RETURN_FAILURE;
     return true;
   }
-  unsigned char current = (unsigned char)first.head[cursor.offset];
+  unsigned char current;
+  if (cursor.offset < sizeof first.head)
+    current = (unsigned char)first.head[cursor.offset];
+  else {
+    dep_getopts_byte_t selected = {.offset = cursor.offset};
+    size_t decoded;
+    if (!shell_word_visit_static_argument(
+            data->tokens[following - 1u], data->token_lens[following - 1u],
+            dep_getopts_selected_byte, &selected, &decoded) ||
+        !selected.found || decoded != first.length)
+      return false;
+    current = selected.byte;
+  }
   if (current == '-' || current == ':' || current == '?' || current > 127u)
     return false;
   /* A no-argument or invalid option advances one byte in its cluster;
    * finishing the cluster advances one actual argument. */
   size_t after = (size_t)cursor.offset + 1u;
-  if (first.length > after)
+  if (first.length > after) {
+    if (after > UINT16_MAX)
+      return false;
     out->next.offset = (uint16_t)after;
-  else
+  } else
     out->next =
         (shell_dep_getopts_cursor_t){(uint8_t)(cursor.argument + 1u), 1u};
   const char *selected = memchr(optstring.head, current, optstring.length);

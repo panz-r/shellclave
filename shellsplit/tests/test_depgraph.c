@@ -20332,6 +20332,35 @@ TEST(literal_getopts_batch_identity_is_actual_field_vector) {
   pass_count++;
 }
 
+TEST(literal_getopts_long_cluster_keeps_selected_suffix_capacity) {
+  shell_dep_graph_t graph;
+  char script[400];
+  const char *prefix = "getopts ab: choice -";
+  size_t used = strlen(prefix);
+  memcpy(script, prefix, used);
+  memset(script + used, 'a', 65u);
+  used += 65u;
+  script[used++] = 'b';
+  memset(script + used, 'x', 256u);
+  used += 256u;
+  script[used] = 0;
+  ASSERT(parse(script, &graph) == SHELL_DEP_OK);
+  int owner = find_nth_cmd(&graph, 0);
+  ASSERT(owner >= 0);
+  shell_dep_getopts_fresh_result_t result;
+  ASSERT(shell_dep_getopts_literal_result_at(
+      &graph.nodes[owner].cmd, NULL, 0u, (shell_dep_getopts_cursor_t){0u, 65u},
+      &result));
+  ASSERT(result.option == 'a' && result.next.offset == 66u);
+  ASSERT(shell_dep_getopts_literal_result_at(&graph.nodes[owner].cmd, NULL, 0u,
+                                             result.next, &result));
+  ASSERT(result.option == 'b' && result.optarg_bytes_known &&
+         result.optarg_length == 256u && result.next.argument == 1u);
+  for (size_t j = 0; j < result.optarg_length; ++j)
+    ASSERT(result.optarg_bytes[j] == 'x');
+  pass_count++;
+}
+
 TEST(fresh_getopts_retains_actual_bounded_optarg_bytes) {
   static const struct {
     const char *script, *value;
@@ -43784,6 +43813,7 @@ int main(int argc, char **argv) {
   RUN(fresh_getopts_reports_actual_next_cursor);
   RUN(literal_getopts_advances_selected_cluster_and_argument_cursor);
   RUN(literal_getopts_batch_identity_is_actual_field_vector);
+  RUN(literal_getopts_long_cluster_keeps_selected_suffix_capacity);
   RUN(fresh_getopts_retains_actual_bounded_optarg_bytes);
   RUN(read_local_inline_line_does_not_infer_an_inherited_cursor);
   RUN(read_local_process_source_is_one_whole_child_on_the_read_descriptor);
