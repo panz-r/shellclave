@@ -3947,6 +3947,14 @@ selected_replacement_position(unsigned index, const char **value,
             sizeof c->value, length, c->remaining, c->depth, false, c->lookup,
             c->lookup_context, &c->limited))
       return SHELL_WORD_SCALAR_SET;
+    if (c->measure && !c->limited &&
+        flow_selected_replacement_join(
+            c->dep, c->flow, c->schedule, c->frames, c->owner, span, c->value,
+            sizeof c->value, length, c->remaining, c->depth, true, c->lookup,
+            c->lookup_context, &c->limited)) {
+      *value = *length ? NULL : "";
+      return *length ? SHELL_WORD_SCALAR_SET_BYTE_COUNT : SHELL_WORD_SCALAR_SET;
+    }
   }
   if (index && index != SHELL_WORD_POSITIONAL_JOINED_REQUEST && !c->limited &&
       (c->frame.count == UINT8_MAX || index <= c->frame.count)) {
