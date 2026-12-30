@@ -12585,6 +12585,11 @@ static bool effect_bound_scalar_lookup(const char *name, size_t length,
   return true;
 }
 
+static SHELL_NONNULL(1, 2, 3, 4, 5) bool marked_operand_view(
+    const sg_effect_operand_model_t *model, const unsigned char *argv,
+    const effect_argv_cursor_t *cursor, shell_netstring_view_t *field,
+    size_t *index);
+
 /* Build one exact logical argv with the normal netstring builder.
  * Resolved word vectors retain zero/multiple fields; unresolved ordinary
  * quoted scalar fragments borrow their actual per-invocation values.
@@ -12595,8 +12600,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool entry_scalar_value_requirement(
     uint32_t *slot) {
   const sg_effect_operand_model_t *model = clause->operand_model;
   const shell_dep_cmd_t *cmd = &node->cmd;
-  if (!subjects->entry_scalar || !subjects->entry_scalar->flow ||
-      model->data_window_marker.length)
+  if (!subjects->entry_scalar || !subjects->entry_scalar->flow)
     return false;
   char word[EFFECT_ARGV_CAPACITY];
   size_t head_length;
@@ -12657,9 +12661,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool entry_scalar_value_requirement(
   size_t length;
   if (subject == FACT_NO)
     *result = FACT_NO;
-  else if (shape == FACT_YES && index &&
-           framed_operand_view((const char *)argv, cursor.used, index, &field,
-                               NULL) &&
+  else if (shape == FACT_YES &&
+           (model->data_window_marker.length
+                ? marked_operand_view(model, argv, &cursor, &field, &index)
+                : index && framed_operand_view((const char *)argv, cursor.used,
+                                               index, &field, NULL)) &&
            modeled_operand_bytes(
                model, (const char *)field.payload,
                &(operand_selection_t){.length = field.payload_length}, &length,
@@ -26860,6 +26866,24 @@ static SHELL_NONNULL(1, 2, 4) bool project_command_key_bytes(
   return strip_command_key_suffix(key, model->key_suffix);
 }
 
+/* Both literal and reached-value frames use the installed option window
+ * scanner, never a separate search for a marker-shaped string. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) bool marked_operand_view(
+    const sg_effect_operand_model_t *model, const unsigned char *argv,
+    const effect_argv_cursor_t *cursor, shell_netstring_view_t *field,
+    size_t *index) {
+  sg_effect_operand_model_t layout = *model;
+  layout.setting_option = (sg_effect_operand_bytes_t){0};
+  layout.setting_short_alias = (sg_effect_operand_bytes_t){0};
+  if (option_window_tail(&layout, argv, cursor, field,
+                         model->data_window_marker, index) != FACT_YES ||
+      advance_data_window_field(argv + cursor->used, model->data_window_offset,
+                                field) != FACT_YES)
+    return false;
+  *index += model->data_window_offset;
+  return true;
+}
+
 /* Locate marked data in the exact admitted argv. Extraction prefixes are
  * not option declarations. Keep the two interpretations separate. This
  * produces the same shape and logical slot as fixed-operand projection. */
@@ -26881,18 +26905,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) bool read_marked_operand(
   if (shape != FACT_YES)
     return true;
   selection->shape = SHAPE_MATCHED;
+  shell_netstring_view_t field;
+  size_t index;
+  if (!marked_operand_view(model, argv, &cursor, &field, &index))
+    return true;
   sg_effect_operand_model_t layout = *model;
   layout.setting_option = (sg_effect_operand_bytes_t){0};
   layout.setting_short_alias = (sg_effect_operand_bytes_t){0};
-  shell_netstring_view_t field;
-  size_t index;
-  if (option_window_tail(&layout, argv, &cursor, &field,
-                         model->data_window_marker, &index) != FACT_YES)
-    return true;
-  if (advance_data_window_field(argv + cursor.used, model->data_window_offset,
-                                &field) != FACT_YES)
-    return true;
-  index += model->data_window_offset;
   if (source_only) {
     layout.argument = (uint32_t)index;
     select_certified_operand(node, &layout, subjects->arguments, storage->data,

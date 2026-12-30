@@ -55877,6 +55877,22 @@ static void test_direct_typed_value_in_declared_data_tail(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 61131);
   check(gate, "bounded_fixture --label --value -- context seconds=30",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 61131);
+  check(gate,
+        "count=30; bounded_fixture --label --value --value context "
+        "seconds=\"$count\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "count=31; bounded_fixture --label --value --value context "
+        "seconds=\"$count\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "marker=--value; count=31; bounded_fixture --label \"$marker\" --value "
+        "context seconds=\"$count\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(
+      gate,
+      "count=31; bounded_fixture --label --value -- context seconds=\"$count\"",
+      SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.first.kind = SG_EFFECT_COMMAND_DESTINATION_IS;
   rule.first.destination = "https://packages.invalid/stage";
   rule.first.destination_length = sizeof("https://packages.invalid/stage") - 1u;
