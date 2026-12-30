@@ -16543,16 +16543,30 @@ bool shell_dep_getopts_fresh_literal_result(
     return false;
   const char *selected =
       memchr(optstring.head, first.head[1], optstring.length);
-  if (!selected)
-    return false;
+  if (!selected) {
+    /* Unknown option is a successful parser step with question mark.
+     * Leading colon changes the implicit argument, not the return. */
+    out->option = '?';
+    out->raw_return = SHELL_DEP_RETURN_SUCCESS;
+    out->optarg_present = optstring.length && optstring.head[0] == ':';
+    out->optarg_length = out->optarg_present ? 1u : 0u;
+    return true;
+  }
   if (selected + 1u < optstring.head + optstring.length && selected[1] == ':') {
     if (first.length > 2u) {
       out->optarg_present = true;
       out->optarg_length = first.length - 2u;
     } else {
       dep_static_word_t argument;
-      if (following >= cmd->token_count ||
-          !dep_static_word(&(dep_token_t){cmd->tokens[following],
+      if (following >= cmd->token_count) {
+        bool silent = optstring.length && optstring.head[0] == ':';
+        out->option = silent ? ':' : '?';
+        out->raw_return = SHELL_DEP_RETURN_SUCCESS;
+        out->optarg_present = silent;
+        out->optarg_length = silent ? 1u : 0u;
+        return true;
+      }
+      if (!dep_static_word(&(dep_token_t){cmd->tokens[following],
                                           cmd->token_lens[following]},
                            &argument))
         return false;
