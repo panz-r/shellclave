@@ -3770,7 +3770,8 @@ void shell_flow_wait_termination_index_build(
     const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
     enum { OPAQUE = UINT8_MAX };
     wait[owner] = shell_dep_job_analysis_preserves_parent(cmd)
-                      ? (uint8_t)shell_dep_wait_termination(cmd)
+                      ? (uint8_t)shell_dep_wait_termination_profile(
+                            cmd, dep->entry_fixed_no_monitor)
                       : OPAQUE;
     if (wait[owner] == OPAQUE)
       shell_flow_point_insert(&out->may_have_retired, at);

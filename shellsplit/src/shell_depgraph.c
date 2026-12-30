@@ -15339,7 +15339,8 @@ bool shell_dep_wait_parent_pair_request(const shell_dep_cmd_t *cmd,
   return true;
 }
 
-bool shell_dep_wait_all_termination_request(const shell_dep_cmd_t *cmd) {
+static SHELL_NONNULL(1) bool dep_wait_all_request(const shell_dep_cmd_t *cmd,
+                                                  bool require_force) {
   if (cmd->status_builtin_return != SHELL_DEP_RETURN_EITHER ||
       !cmd->effective_command_known ||
       cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC ||
@@ -15366,7 +15367,11 @@ bool shell_dep_wait_all_termination_request(const shell_dep_cmd_t *cmd) {
     else
       termination = true;
   }
-  return termination;
+  return termination || !require_force;
+}
+
+bool shell_dep_wait_all_termination_request(const shell_dep_cmd_t *cmd) {
+  return dep_wait_all_request(cmd, true);
 }
 
 /* last_pid receives true for a raw "$!" read. A named argument is safe
@@ -15448,7 +15453,8 @@ bool shell_dep_wait_named_job_request(const shell_dep_cmd_t *cmd,
  * a quoted scalar qualifies, but a quoted list may supply several. */
 
 shell_dep_wait_termination_t
-shell_dep_wait_termination(const shell_dep_cmd_t *cmd) {
+shell_dep_wait_termination_profile(const shell_dep_cmd_t *cmd,
+                                   bool no_monitor) {
   if (!cmd->effective_command_known || cmd->backgrounded ||
       cmd->status_pipeline || (cmd->group_kinds & SHELL_GROUP_SUBSHELL) ||
       cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC)
@@ -15461,15 +15467,21 @@ shell_dep_wait_termination(const shell_dep_cmd_t *cmd) {
    * In particular, a real selected job could itself return nonzero. */
   if (cmd->status_builtin_return == SHELL_DEP_RETURN_FAILURE)
     return SHELL_DEP_WAIT_REJECTED;
-  if (shell_dep_wait_all_termination_request(cmd))
+  if (dep_wait_all_request(cmd, !no_monitor))
     return SHELL_DEP_WAIT_ALL_TERMINATION;
   bool last, force;
   const char *name;
   size_t length;
-  if (dep_wait_job_reference(cmd, &last, &name, &length, &force) && force)
+  if (dep_wait_job_reference(cmd, &last, &name, &length, &force) &&
+      (force || no_monitor))
     return last ? SHELL_DEP_WAIT_LAST_TERMINATION
                 : SHELL_DEP_WAIT_SAVED_TERMINATION;
   return SHELL_DEP_WAIT_OTHER;
+}
+
+shell_dep_wait_termination_t
+shell_dep_wait_termination(const shell_dep_cmd_t *cmd) {
+  return shell_dep_wait_termination_profile(cmd, false);
 }
 
 static SHELL_NONNULL(1) bool dep_getopts_missing_operand(
@@ -25598,6 +25610,7 @@ static SHELL_NONNULL(1) shell_dep_error_t
   out->entry_umask = 0;
   out->entry_editor_options = 0;
   out->entry_fixed_errexit = false;
+  out->entry_fixed_no_monitor = false;
   out->entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_EITHER;
   out->sair_source = NULL;
   out->output_opens_captured = false;
@@ -49826,6 +49839,7 @@ static SHELL_NONNULL(1, 7) shell_dep_error_t dep_graph_parse_root(
   out->entry_umask = 0;
   out->entry_editor_options = 0;
   out->entry_fixed_errexit = false;
+  out->entry_fixed_no_monitor = false;
   out->entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_EITHER;
   out->sair_source = NULL;
   out->output_opens_captured = false;
@@ -49964,6 +49978,7 @@ static SHELL_NONNULL(1, 7) shell_dep_error_t dep_graph_parse_root(
     out->entry_umask = limits->entry_umask;
     out->entry_editor_options = limits->entry_editor_options;
     out->entry_fixed_errexit = limits->entry_fixed_errexit;
+    out->entry_fixed_no_monitor = limits->entry_fixed_no_monitor;
     out->entry_character_mode = limits->entry_character_mode;
   }
   if (unresolved_paths) {
@@ -51652,6 +51667,7 @@ shell_dep_error_t shell_dep_graph_parse_resolved(
     out->entry_umask = 0;
     out->entry_editor_options = 0;
     out->entry_fixed_errexit = false;
+    out->entry_fixed_no_monitor = false;
     out->entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_EITHER;
     out->sair_source = NULL;
     out->output_opens_captured = false;

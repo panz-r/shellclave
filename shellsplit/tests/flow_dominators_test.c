@@ -4023,6 +4023,53 @@ static bool expect_brace_product_field(const char *field, size_t length,
   return !test->stop;
 }
 
+static void ordinary_wait_termination_requires_fixed_job_control_profile(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source;
+    bool all, last, saved;
+  } cases[] = {
+      {"first & wait", true, false, false},
+      {"first & wait --", true, false, false},
+      {"first & wait \"$!\"", false, true, false},
+      {"first & pid=$!; wait -- \"$pid\"", false, false, true},
+      {"first & wait -n", false, false, false},
+      {"first & wait 17", false, false, false},
+      {"first & ( wait )", false, false, false},
+      {"first & wait -n -p done -- \"$!\"", false, true, false},
+  };
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t)
+    for (unsigned fixed = 0; fixed < 2u; ++fixed) {
+      shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+      limits.entry_fixed_no_monitor = fixed != 0u;
+      const char *source = cases[t].source;
+      CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                            &limits, &dep) == SHELL_DEP_OK);
+      CHECK(dep.entry_fixed_no_monitor == (fixed != 0u));
+      shell_flow_graph_t graph;
+      shell_flow_point_set_t reached;
+      shell_flow_command_index_t commands;
+      shell_flow_wait_termination_index_t waits;
+      CHECK(shell_flow_parent_graph_build(&dep, &graph));
+      shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+      shell_flow_command_index_build(&graph, &reached, &commands);
+      shell_flow_wait_termination_index_build(&dep, &graph, &commands, &waits);
+      unsigned all = 0u, last = 0u, saved = 0u;
+      for (uint16_t at = 0; at < graph.point_count; ++at) {
+        all += shell_flow_point_contains(&waits.all_success, at);
+        last += shell_flow_point_contains(&waits.last_success, at);
+        saved += shell_flow_point_contains(&waits.saved_success, at);
+        if (shell_flow_point_contains(&waits.all_success, at) ||
+            shell_flow_point_contains(&waits.last_success, at) ||
+            shell_flow_point_contains(&waits.saved_success, at))
+          CHECK(graph.points[at].kind == SHELL_FLOW_RETURN_SUCCESS);
+      }
+      CHECK(all == (unsigned)(fixed && cases[t].all));
+      CHECK(last == (unsigned)(fixed && cases[t].last));
+      CHECK(saved == (unsigned)(fixed && cases[t].saved));
+    }
+}
+
 static void pending_launch_limit_credits_each_eligible_wait_once(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -22482,6 +22529,7 @@ int main(void) {
   parent_launch_cohorts_match_pair_connectivity();
   plain_scalar_comparison_keeps_both_boolean_routes();
   wait_termination_index_separates_success_from_failed_setup();
+  ordinary_wait_termination_requires_fixed_job_control_profile();
   pending_launch_limit_credits_each_eligible_wait_once();
   path_words_keep_process_capability_origin();
   launch_literal_heredoc();

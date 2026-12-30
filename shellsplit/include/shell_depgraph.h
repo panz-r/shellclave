@@ -593,6 +593,9 @@ typedef struct {
   bool entry_fixed_errexit;
   /* Optional caller-enforced frozen LC_ALL mode, not a locale mutation. */
   uint8_t entry_character_mode; /* shell_dep_entry_character_mode_t */
+  /* The executor guarantees that Bash job control is disabled throughout.
+   * This assertion does not apply or authorize a shell option mutation. */
+  bool entry_fixed_no_monitor;
 } shell_dep_limits_t;
 
 static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
@@ -615,7 +618,8 @@ static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
     false,
     false,
     false,
-    SHELL_DEP_ENTRY_CHARACTERS_EITHER};
+    SHELL_DEP_ENTRY_CHARACTERS_EITHER,
+    false};
 
 /**
  * Get human-readable error string for depgraph error code.
@@ -1927,6 +1931,7 @@ typedef struct {
   /* Immutable caller assertion, copied only on successful source parse. */
   bool entry_fixed_errexit;
   uint8_t entry_character_mode;
+  bool entry_fixed_no_monitor;
 } shell_dep_graph_t;
 
 /**
@@ -4018,6 +4023,13 @@ typedef enum {
  * Neither a request nor its raw failure proves a job was retired. */
 shell_dep_wait_termination_t
 shell_dep_wait_termination(const shell_dep_cmd_t *cmd) SHELL_NONNULL(1);
+
+/* Same selector proof with the executor's immutable no-job-control
+ * assertion. Bash ordinary wait then waits for termination as well.
+ * Raw failure never qualifies; no actual child status is inferred. */
+shell_dep_wait_termination_t
+shell_dep_wait_termination_profile(const shell_dep_cmd_t *cmd, bool no_monitor)
+    SHELL_NONNULL(1);
 
 typedef enum {
   SHELL_DEP_GETOPTS_NOT_PARENT,
