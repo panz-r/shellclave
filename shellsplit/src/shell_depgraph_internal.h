@@ -83,6 +83,14 @@ bool shell_dep_getopts_fresh_positional_result(
     const shell_dep_cmd_t *cmd, const shell_dep_cmd_t *setter, unsigned skipped,
     shell_dep_getopts_fresh_result_t *out) SHELL_NONNULL(1, 2, 4);
 
+/* Explicit post-destination argv with whole protected positional splices
+ * and independently single-field data. Fixed and vector contributions
+ * never stand in for the actual reached count. */
+bool shell_dep_getopts_explicit_vector_data(const shell_dep_cmd_t *cmd,
+                                            unsigned *first, unsigned *fixed,
+                                            unsigned *vectors)
+    SHELL_NONNULL(1, 2, 3, 4);
+
 /* An independent actual positional count establishes each logical field's
  * existence even if its value cannot be decoded. A selected read reports
  * exact bytes only; it never creates fake source syntax or a fake argument. */

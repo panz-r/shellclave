@@ -17115,6 +17115,39 @@ bool shell_dep_literal_positional_set(const shell_dep_cmd_t *cmd,
   return true;
 }
 
+bool shell_dep_getopts_explicit_vector_data(const shell_dep_cmd_t *cmd,
+                                            unsigned *first, unsigned *fixed,
+                                            unsigned *vectors) {
+  if (shell_dep_getopts_form(cmd) != SHELL_DEP_GETOPTS_EXPLICIT)
+    return false;
+  unsigned at = cmd->effective_command_token + 1u;
+  if (at < cmd->token_count &&
+      dep_token_static_equals(
+          &(dep_token_t){cmd->tokens[at], cmd->token_lens[at]}, "--"))
+    ++at;
+  at += 2u;
+  if (at >= cmd->token_count)
+    return false;
+  *first = at;
+  *fixed = *vectors = 0u;
+  for (; at < cmd->token_count; ++at) {
+    const char *word = cmd->tokens[at];
+    size_t width = cmd->token_lens[at], decoded;
+    if (shell_expand_positional_word(word, width) ==
+        SHELL_POSITIONAL_WORD_VECTOR)
+      ++*vectors;
+    else if (shell_word_visit_static_argument(word, width, NULL, NULL,
+                                              &decoded) ||
+             dep_getopts_passive_scalar_field(word, width) ||
+             shell_expand_positional_word(word, width) ==
+                 SHELL_POSITIONAL_WORD_JOINED)
+      ++*fixed;
+    else
+      return false;
+  }
+  return *vectors != 0u;
+}
+
 typedef struct {
   shell_dep_getopts_data_read_fn read;
   void *context;
@@ -17143,8 +17176,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_getopts_fresh_fields(
     unsigned skipped, shell_dep_getopts_cursor_t cursor,
     const dep_getopts_actual_data_t *actual) {
   shell_dep_getopts_form_t form = dep_getopts_parent_form(cmd, NULL);
-  if (form != ((setter || actual) ? SHELL_DEP_GETOPTS_POSITIONAL
-                                  : SHELL_DEP_GETOPTS_EXPLICIT) ||
+  if ((actual ? (form != SHELL_DEP_GETOPTS_POSITIONAL &&
+                 form != SHELL_DEP_GETOPTS_EXPLICIT)
+              : form != (setter ? SHELL_DEP_GETOPTS_POSITIONAL
+                                : SHELL_DEP_GETOPTS_EXPLICIT)) ||
       !shell_dep_getopts_ordinary_target(cmd, &out->target.name,
                                          &out->target.name_length))
     return false;

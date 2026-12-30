@@ -6802,10 +6802,51 @@ typedef struct {
   bool limited;
 } flow_getopts_actual_data_t;
 
+static unsigned flow_getopts_actual_count(const shell_dep_cmd_t *cmd,
+                                          shell_flow_positional_frame_t frame) {
+  if (frame.count == UINT8_MAX)
+    return UINT8_MAX;
+  if (shell_dep_getopts_form(cmd) == SHELL_DEP_GETOPTS_POSITIONAL)
+    return frame.count;
+  unsigned first, fixed, vectors;
+  if (!shell_dep_getopts_explicit_vector_data(cmd, &first, &fixed, &vectors) ||
+      fixed + vectors * frame.count > SHELL_DEP_MAX_TOKENS)
+    return UINT8_MAX;
+  return fixed + vectors * frame.count;
+}
+
 static bool flow_getopts_actual_data_read(unsigned index, char *bytes,
                                           size_t capacity, size_t *written,
                                           void *context) {
   flow_getopts_actual_data_t *actual = context;
+  const shell_dep_cmd_t *cmd = &actual->dep->nodes[actual->owner].cmd;
+  if (shell_dep_getopts_form(cmd) == SHELL_DEP_GETOPTS_EXPLICIT) {
+    unsigned first, fixed, vectors;
+    if (!shell_dep_getopts_explicit_vector_data(cmd, &first, &fixed, &vectors))
+      return false;
+    unsigned count = actual->frames[actual->owner].count;
+    for (unsigned token = first; token < cmd->token_count; ++token) {
+      uint64_t cost = (uint64_t)cmd->token_lens[token] + 1u;
+      if (cost > *actual->remaining) {
+        actual->limited = true;
+        return false;
+      }
+      *actual->remaining -= (uint32_t)cost;
+      bool list = shell_expand_positional_word(cmd->tokens[token],
+                                               cmd->token_lens[token]) ==
+                  SHELL_POSITIONAL_WORD_VECTOR;
+      unsigned fields = list ? count : 1u;
+      if (index < fields) {
+        if (list)
+          break; /* Actual input positional coordinate, not lexical token
+                    number. */
+        return shell_word_write_static_argument(cmd->tokens[token],
+                                                cmd->token_lens[token], bytes,
+                                                capacity, written);
+      }
+      index -= fields;
+    }
+  }
   bool known;
   if (!shell_flow_positional_field_with_frames_limited(
           actual->dep, actual->flow, actual->schedule, actual->frames,
@@ -7469,9 +7510,14 @@ bool shell_flow_literal_scalar_catalog_build_limited(
   bool needs_positional = false;
   if (needs_cursor)
     for (uint8_t owner = 0; owner < dep->node_count; ++owner)
-      if (dep->nodes[owner].type == SHELL_NODE_CMD)
-        needs_positional |= shell_dep_getopts_form(&dep->nodes[owner].cmd) ==
-                            SHELL_DEP_GETOPTS_POSITIONAL;
+      if (dep->nodes[owner].type == SHELL_NODE_CMD) {
+        unsigned first, fixed, vectors;
+        needs_positional |=
+            shell_dep_getopts_form(&dep->nodes[owner].cmd) ==
+                SHELL_DEP_GETOPTS_POSITIONAL ||
+            shell_dep_getopts_explicit_vector_data(&dep->nodes[owner].cmd,
+                                                   &first, &fixed, &vectors);
+      }
   if (needs_positional) {
     uint32_t charge = 5u * flow->point_count + dep->node_count;
     if (charge > *remaining)
@@ -7533,16 +7579,17 @@ bool shell_flow_literal_scalar_catalog_build_limited(
                            &dep->nodes[doc].cmd, &option)) &&
                 (option.raw_return == SHELL_DEP_RETURN_SUCCESS ||
                  option.raw_return == SHELL_DEP_RETURN_FAILURE);
-        if (!exact && needs_positional && positional[doc].count != UINT8_MAX &&
-            shell_flow_owner_contains(&fresh_options, doc) &&
-            shell_dep_getopts_form(&dep->nodes[doc].cmd) ==
-                SHELL_DEP_GETOPTS_POSITIONAL) {
+        unsigned actual_count =
+            needs_positional ? flow_getopts_actual_count(&dep->nodes[doc].cmd,
+                                                         positional[doc])
+                             : UINT8_MAX;
+        if (!exact && actual_count != UINT8_MAX &&
+            shell_flow_owner_contains(&fresh_options, doc)) {
           flow_getopts_actual_data_t actual = {
               dep, flow, &cursor_schedule, positional, remaining, doc, false};
           exact = shell_dep_getopts_reached_result_at(
-              &dep->nodes[doc].cmd, positional[doc].count,
-              flow_getopts_actual_data_read, &actual,
-              (shell_dep_getopts_cursor_t){0u, 1u}, &option);
+              &dep->nodes[doc].cmd, actual_count, flow_getopts_actual_data_read,
+              &actual, (shell_dep_getopts_cursor_t){0u, 1u}, &option);
           if (actual.limited) {
             free(keys);
             return false;
