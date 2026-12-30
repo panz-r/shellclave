@@ -5876,6 +5876,12 @@ static void literal_value_catalog_is_shared_across_named_queries(void) {
   shell_flow_literal_scalar_catalog_build(&dep, &graph, &catalog);
   uint8_t values[SHELL_DEP_MAX_NODES], initial[SHELL_DEP_MAX_NODES];
   CHECK(catalog.target_count == 4u);
+  CHECK(catalog.copy_source_count == 2u);
+  CHECK(shell_flow_literal_scalar_catalog_has_copy_source(&catalog, "a", 1u));
+  CHECK(shell_flow_literal_scalar_catalog_has_copy_source(&catalog, "b", 1u));
+  CHECK(!shell_flow_literal_scalar_catalog_has_copy_source(&catalog, "c", 1u));
+  CHECK(!shell_flow_literal_scalar_catalog_has_copy_source(&catalog, "absent",
+                                                           6u));
   CHECK(!shell_flow_literal_scalar_catalog_has_target(&catalog, "absent", 6u));
   shell_flow_literal_scalar_origin_with_catalog(
       &dep, &graph, &commands, &schedule, &catalog, "absent", 6u, values);

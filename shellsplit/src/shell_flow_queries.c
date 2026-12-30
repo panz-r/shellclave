@@ -4569,11 +4569,25 @@ static int flow_scalar_target_compare(const void *left, const void *right) {
   return memcmp(a->name, b->name, a->length);
 }
 
+/* The source and destination name indexes use the same borrowed key
+ * order. Intern each distinct name once, never a copy of its bytes. */
+static SHELL_NONNULL(1) uint8_t
+    flow_scalar_names_unique(shell_dep_printf_scalar_ref_t *names,
+                             uint8_t count) {
+  qsort(names, count, sizeof *names, flow_scalar_target_compare);
+  unsigned unique = 0u;
+  for (unsigned j = 0; j < count; ++j)
+    if (!unique || flow_scalar_target_compare(&names[unique - 1u], &names[j]))
+      names[unique++] = names[j];
+  return (uint8_t)unique;
+}
+
 void shell_flow_literal_scalar_catalog_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     shell_flow_literal_scalar_catalog_t *catalog) {
   catalog->materialized = NULL;
   catalog->target_count = 0u;
+  catalog->copy_source_count = 0u;
   memset(catalog->materialized_slot, 0, sizeof catalog->materialized_slot);
   memset(catalog->writes, 0, sizeof catalog->writes);
   memset(catalog->copies, 0, sizeof catalog->copies);
@@ -4713,14 +4727,21 @@ void shell_flow_literal_scalar_catalog_build(
       catalog->target[catalog->target_count++] =
           (shell_dep_printf_scalar_ref_t){name, width};
   }
-  qsort(catalog->target, catalog->target_count, sizeof catalog->target[0],
-        flow_scalar_target_compare);
-  unsigned unique = 0u;
-  for (unsigned j = 0; j < catalog->target_count; ++j)
-    if (!unique || flow_scalar_target_compare(&catalog->target[unique - 1u],
-                                              &catalog->target[j]))
-      catalog->target[unique++] = catalog->target[j];
-  catalog->target_count = (uint8_t)unique;
+  catalog->target_count =
+      flow_scalar_names_unique(catalog->target, catalog->target_count);
+  for (uint8_t owner = 0; owner < dep->node_count; ++owner) {
+    const char *name;
+    size_t length;
+    if (shell_flow_owner_contains(&targets, owner) &&
+        shell_dep_job_copy_document(&dep->nodes[owner].doc, &name, &length))
+      catalog->copy_source[catalog->copy_source_count++] =
+          (shell_dep_printf_scalar_ref_t){name, length};
+    else if (catalog->copies[owner].name)
+      catalog->copy_source[catalog->copy_source_count++] =
+          catalog->copies[owner];
+  }
+  catalog->copy_source_count = flow_scalar_names_unique(
+      catalog->copy_source, catalog->copy_source_count);
   /* Allocation failure leaves distinct documents distinct. */
 }
 
@@ -4750,6 +4771,15 @@ bool shell_flow_literal_scalar_catalog_has_target(
   shell_dep_printf_scalar_ref_t key = {name, length};
   return bsearch(&key, catalog->target, catalog->target_count,
                  sizeof catalog->target[0], flow_scalar_target_compare) != NULL;
+}
+
+bool shell_flow_literal_scalar_catalog_has_copy_source(
+    const shell_flow_literal_scalar_catalog_t *catalog, const char *name,
+    size_t length) {
+  shell_dep_printf_scalar_ref_t key = {name, length};
+  return bsearch(&key, catalog->copy_source, catalog->copy_source_count,
+                 sizeof catalog->copy_source[0],
+                 flow_scalar_target_compare) != NULL;
 }
 
 void shell_flow_saved_decimal_capture_sources(
@@ -5216,7 +5246,9 @@ void shell_flow_scalar_copy_origin_with_catalog(
     size_t length, const char *protected_name, size_t protected_length,
     shell_flow_owner_set_t *out) {
   *out = (shell_flow_owner_set_t){0};
-  if (!shell_flow_literal_scalar_catalog_has_target(catalog, name, length))
+  if (!shell_flow_literal_scalar_catalog_has_target(catalog, name, length) ||
+      !shell_flow_literal_scalar_catalog_has_copy_source(
+          catalog, protected_name, protected_length))
     return;
   uint8_t saved[SHELL_FLOW_MAX_POINTS] = {0};
   uint16_t attributes[SHELL_FLOW_MAX_POINTS] = {0};

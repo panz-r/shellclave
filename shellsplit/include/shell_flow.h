@@ -1569,6 +1569,10 @@ typedef struct {
   void *materialized; /* Compact demand-owned immutable value classes. */
   shell_dep_printf_scalar_ref_t target[SHELL_DEP_MAX_NODES];
   uint8_t target_count;
+  /* Complete census of admitted direct copy operands, independent of
+   * whether their current bytes can be resolved. */
+  shell_dep_printf_scalar_ref_t copy_source[SHELL_DEP_MAX_NODES];
+  uint8_t copy_source_count;
 
 } shell_flow_literal_scalar_catalog_t;
 
@@ -1587,6 +1591,12 @@ bool shell_flow_literal_scalar_catalog_bytes(
 /* False means this projection has no modeled producer for the name;
  * avoid scheduling a reaching-value query for such a scalar. */
 bool shell_flow_literal_scalar_catalog_has_target(
+    const shell_flow_literal_scalar_catalog_t *catalog, const char *name,
+    size_t length) SHELL_NONNULL(1, 2);
+
+/* False excludes a modeled direct copy from that name in this exact
+ * projection, not an arbitrary unmodeled data dependency. */
+bool shell_flow_literal_scalar_catalog_has_copy_source(
     const shell_flow_literal_scalar_catalog_t *catalog, const char *name,
     size_t length) SHELL_NONNULL(1, 2);
 
