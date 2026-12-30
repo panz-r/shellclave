@@ -52753,6 +52753,22 @@ static void test_helper_declared_decimal_interval(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60267);
   check(gate, "schedule_fixture -- other_fixture --seconds=10", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 60267);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  shell_dep_limits_t shape_limits = SHELL_DEP_LIMITS_DEFAULT;
+  shape_limits.capture_launch_env = true;
+  check_with_limits(gate,
+                    "read -r v && schedule_fixture --label \"$v\" -- "
+                    "time_limit_fixture --seconds=30",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "read -r v && schedule_fixture --label \"$v\" -- "
+                    "time_limit_fixture --seconds=61",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "read -r v && schedule_fixture --label \"$v\" -- "
+                    "other_fixture --seconds=30",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_effect_rule_t both[] = {rule, rule};
   both[1].id = 60268;
   both[1].first.maximum_decimal = 20;
@@ -52776,6 +52792,14 @@ static void test_helper_declared_decimal_interval(void) {
   model.helper_data_value_options =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "read -r v && schedule_fixture -- time_limit_fixture "
+                    "--label \"$v\" --limit --seconds=60",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "read -r v && schedule_fixture -- time_limit_fixture "
+                    "--label \"$v\" --limit --seconds=61",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate,
         "schedule_fixture -- time_limit_fixture --label --limit --limit "
         "--seconds=60",

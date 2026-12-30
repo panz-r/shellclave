@@ -19804,6 +19804,23 @@ static SHELL_NONNULL(1, 2, 3, 6) sg_effect_operand_bytes_t
 /* A helper command policy must admit the exact logical suffix before any
  * selected operand bears its declared role. The default admits only canonical
  * absolute filenames because helper CWD is not inferred from wrapper argv. */
+static SHELL_NONNULL(1, 2) fact_truth_t
+    helper_typed_value_test(const sg_effect_clause_t *clause, const char *value,
+                            size_t width) {
+  sg_effect_operand_bytes_t prefix = clause->operand_model->helper_value_prefix;
+  if (width <= prefix.length ||
+      (prefix.length && !operand_prefix(value, width, prefix)))
+    return FACT_UNKNOWN;
+  sg_effect_clause_t direct = *clause;
+  direct.kind = clause->kind == SG_EFFECT_COMMAND_HELPER_OCTAL_MODE_MASK
+                    ? SG_EFFECT_COMMAND_OCTAL_MODE_MASK
+                : clause->kind == SG_EFFECT_COMMAND_HELPER_DESTINATION_IS
+                    ? SG_EFFECT_COMMAND_DESTINATION_IS
+                    : SG_EFFECT_COMMAND_DECIMAL_IN_RANGE;
+  return modeled_operand_value_property(&direct, value + prefix.length,
+                                        width - prefix.length);
+}
+
 static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t helper_argument_test(
     const sg_effect_clause_t *clause, const shell_netstring_view_t *head,
     sg_error_t *error, size_t tail_length, const shell_dep_node_t *node,
@@ -20094,31 +20111,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t helper_argument_test(
      * A proved invalid root cannot borrow safety from unknown provenance. */
     return combine_path_tail_truth(origin, first);
   }
-  if (helper_typed_value_kind(clause->kind)) {
-    sg_effect_operand_bytes_t prefix =
-        clause->operand_model->helper_value_prefix;
-    const char *value = (const char *)field.payload;
-    if (field.payload_length <= prefix.length ||
-        (prefix.length && !operand_prefix(value, field.payload_length, prefix)))
-      return FACT_UNKNOWN;
-    if (clause->kind == SG_EFFECT_COMMAND_HELPER_OCTAL_MODE_MASK)
-      return octal_mode_test(
-          value + prefix.length, field.payload_length - prefix.length,
-          clause->required_mode_bits, clause->allowed_mode_bits);
-    if (clause->kind == SG_EFFECT_COMMAND_HELPER_DESTINATION_IS)
-      return equal_operand_bytes(
-                 (sg_effect_operand_bytes_t){value + prefix.length,
-                                             field.payload_length -
-                                                 prefix.length},
-                 (sg_effect_operand_bytes_t){clause->destination,
-                                             clause->destination_length})
-                 ? FACT_YES
-                 : FACT_NO;
-    return decimal_quantity_test(
-        value + prefix.length, field.payload_length - prefix.length,
-        clause->minimum_decimal, clause->maximum_decimal, model->decimal_units,
-        model->maximum_fraction_digits, model->decimal_unbounded_values);
-  }
+  if (helper_typed_value_kind(clause->kind))
+    return helper_typed_value_test(clause, (const char *)field.payload,
+                                   field.payload_length);
   size_t remaining;
   size_t tail = tail_length - (size_t)(field.record - head->record);
   if (!declared_window_count(clause, &field, tail, argv_fields,
@@ -20206,13 +20201,12 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
 /* Wrapper and helper are independent trie subjects over one actual
  * logical shape. The helper head must be an exact nonempty field, not a
  * wildcard claim about a dynamically selected executable. */
-static SHELL_NONNULL(1, 2) fact_truth_t
-    shape_helper_membership(const sg_effect_clause_t *clause,
-                            const effect_measured_shape_t *shape,
-                            bool as_scope) {
+static SHELL_NONNULL(1, 2, 5) fact_truth_t
+    shape_helper_admission(const sg_effect_clause_t *clause,
+                           const effect_measured_shape_t *shape,
+                           sg_effect_operand_bytes_t marker, bool as_scope,
+                           size_t *head) {
   const sg_effect_operand_model_t *model = clause->operand_model;
-  sg_effect_operand_bytes_t marker = {clause->argument_marker,
-                                      clause->argument_marker_length};
   size_t index = operand_slot_for_width(model, shape->used);
   if (marker.length) {
     fact_truth_t located =
@@ -20224,6 +20218,7 @@ static SHELL_NONNULL(1, 2) fact_truth_t
     return FACT_UNKNOWN;
   if (!shape->fields[index].length)
     return as_scope || !marker.length ? FACT_UNKNOWN : FACT_NO;
+  *head = index;
   const st_argv_shape_field_t *tail = shape->fields + index;
   size_t width = shape->used - index;
   if (st_policy_proves_argv_shape(clause->peer_policy, tail, width))
@@ -20231,6 +20226,72 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   return st_policy_may_match_argv_shape(clause->peer_policy, tail, width)
              ? FACT_UNKNOWN
              : FACT_NO;
+}
+
+static SHELL_NONNULL(1, 2) fact_truth_t
+    shape_helper_membership(const sg_effect_clause_t *clause,
+                            const effect_measured_shape_t *shape,
+                            bool as_scope) {
+  size_t head;
+  return shape_helper_admission(
+      clause, shape,
+      (sg_effect_operand_bytes_t){clause->argument_marker,
+                                  clause->argument_marker_length},
+      as_scope, &head);
+}
+
+/* The helper's own option window starts at a relative helper position,
+ * never in the wrapper's option grammar. */
+static SHELL_NONNULL(1, 2, 5) fact_truth_t
+    shape_locate_helper_field(const sg_effect_operand_model_t *model,
+                              const effect_measured_shape_t *shape, size_t head,
+                              size_t position, size_t *selected) {
+  if (head >= shape->used || position >= shape->used - head)
+    return FACT_UNKNOWN;
+  size_t at = head + position;
+  if (model->helper_data_marker.length) {
+    sg_effect_operand_model_t inner = {
+        .argument = (uint32_t)at,
+        .window_value_options = model->helper_data_value_options,
+        .setting_stop_at_operand = model->helper_data_stop_at_operand,
+        .window_positional_data = model->helper_data_positional,
+        .window_stop_at_double_dash = model->helper_data_stop_at_double_dash,
+        .window_short_option_clusters =
+            model->helper_data_short_option_clusters,
+    };
+    fact_truth_t proof =
+        shape_option_window_tail(&inner, shape, model->helper_data_marker, &at);
+    if (proof != FACT_YES)
+      return proof;
+    if (at >= shape->used ||
+        model->helper_data_window_offset >= shape->used - at)
+      return FACT_UNKNOWN;
+    at += model->helper_data_window_offset;
+  }
+  *selected = at;
+  return FACT_YES;
+}
+
+static SHELL_NONNULL(1, 2) fact_truth_t
+    shape_helper_typed_property(const sg_effect_clause_t *clause,
+                                const effect_measured_shape_t *shape,
+                                bool proved_helper_only) {
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  if (clause->helper_directory_argument)
+    return FACT_UNKNOWN; /* Directory scope has its own proof. */
+  size_t head, selected;
+  fact_truth_t admitted = shape_helper_admission(
+      clause, shape, model->helper_window_marker, false, &head);
+  if (admitted != FACT_YES)
+    return proved_helper_only ? FACT_UNKNOWN : admitted;
+  fact_truth_t located = shape_locate_helper_field(
+      model, shape, head, clause->helper_value_argument, &selected);
+  if (located != FACT_YES)
+    return proved_helper_only ? FACT_UNKNOWN : located;
+  const st_argv_shape_field_t *field = &shape->fields[selected];
+  if (field->opaque)
+    return FACT_UNKNOWN;
+  return helper_typed_value_test(clause, field->data, field->length);
 }
 
 static SHELL_NONNULL(1, 2, 4, 5) bool shape_declared_window_count(
@@ -20382,7 +20443,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
        clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA ||
        clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER ||
        clause->kind == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL ||
-       clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX)) {
+       clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX ||
+       helper_typed_value_kind(clause->kind))) {
     effect_measured_shape_t candidate;
     if (!build_measured_effect_shape(node, subjects, error, &candidate))
       return FACT_UNKNOWN;
@@ -20395,6 +20457,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
         shape != FACT_YES ? FACT_UNKNOWN
         : clause->kind == SG_EFFECT_COMMAND_ARGV_TAIL
             ? shape_helper_membership(clause, &candidate, positive_scope)
+        : helper_typed_value_kind(clause->kind)
+            ? shape_helper_typed_property(clause, &candidate,
+                                          proved_helper_only)
             : shape_data_tail_proof(clause, &candidate, node,
                                     subjects->arguments);
     if (*error != SG_OK || (!positive_scope && proof == FACT_YES))
