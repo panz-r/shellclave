@@ -2784,6 +2784,12 @@ static SHELL_NONNULL(1, 4) void reached_scalar_occurrence(
 
 static SHELL_NONNULL(1, 3) bool reached_positional_scalar(
     const shell_dep_cmd_t *cmd, unsigned token, unsigned *index) {
+  if (shell_expand_positional_word(cmd->tokens[token],
+                                   cmd->token_lens[token]) ==
+      SHELL_POSITIONAL_WORD_JOINED) {
+    *index = SHELL_WORD_POSITIONAL_JOINED_REQUEST;
+    return true;
+  }
   if (shell_word_special_reference(cmd->tokens[token], cmd->token_lens[token],
                                    "#", true)) {
     *index = 0u;
@@ -2797,6 +2803,18 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) bool reached_positional_scalar_bytes(
     const shell_dep_graph_t *dep, shell_flow_positional_frame_t frame,
     unsigned index, char scratch[SHELL_REACHED_VECTOR_CAPACITY],
     size_t *written, uint32_t *remaining, bool *limited) {
+  if (index == SHELL_WORD_POSITIONAL_JOINED_REQUEST) {
+    /* No separator is needed for zero or one position, independently
+     * of the current IFS and its character mode. Both cases contribute
+     * one actual quoted scalar, not a possibly empty vector. */
+    if (!frame.count) {
+      *written = 0u;
+      return true;
+    }
+    if (frame.count != 1u)
+      return false;
+    index = 1u;
+  }
   if (!index) {
     if (frame.count == UINT8_MAX)
       return false;
@@ -2894,6 +2912,7 @@ bool shell_reached_positional_prepare(
                                             &written, remaining, &limited);
         if (!exact && !limited &&
             reached_positional_scalar(cmd, token, &index) && index &&
+            index != SHELL_WORD_POSITIONAL_JOINED_REQUEST &&
             frame.owner == SHELL_FLOW_NO_OWNER) {
           if (!shell_flow_positional_field_limited(
                   dep, &flow, &schedule, owner, index, scratch, sizeof scratch,

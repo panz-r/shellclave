@@ -15355,6 +15355,7 @@ static void test_command_policy_uses_same_actual_positional_vector(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *shape = command_policy("logtool discard audit");
   add_command_pattern(shape, "logtool discard 2");
+  add_command_pattern(shape, "logtool discard \"\"");
   CHECK(sg_gate_add_policy_borrowed(gate, shape, SG_VERDICT_DENY) == SG_OK);
   const char *scripts[] = {
       "set -- discard audit; logtool \"$@\"",
@@ -15362,6 +15363,8 @@ static void test_command_policy_uses_same_actual_positional_vector(void) {
       "set -- discard other; logtool \"$@\"",
       "set -- other audit; logtool discard \"$2\"",
       "set -- one two; logtool discard \"$#\"",
+      "set -- audit; logtool discard \"$*\"",
+      "set --; logtool discard \"$*\"",
 
   };
   const char exact[] = "7:logtool,7:discard,5:audit,";
@@ -15376,11 +15379,11 @@ static void test_command_policy_uses_same_actual_positional_vector(void) {
     const sg_subcommand_result_t *command = &result.subcommands[1];
     CHECK(
         !(command->unresolved_expansion_flags & SG_EXPANSION_UNRESOLVED_ARGV));
-    if (j < 2u || j == 3u) {
+    if (j < 2u || j == 3u || j == 5u) {
       CHECK(command->verdict == SG_VERDICT_DENY &&
             command->netargv_length == sizeof exact - 1u &&
             !memcmp(command->netargv, exact, sizeof exact - 1u));
-    } else if (j == 4u)
+    } else if (j == 4u || j == 6u)
       CHECK(command->verdict == SG_VERDICT_DENY);
     else
       CHECK(command->verdict != SG_VERDICT_DENY);
