@@ -7077,8 +7077,13 @@ static uint32_t flow_env_replace_value(uint32_t before, uint8_t value) {
  * for the matching scalar only. Reaching an open cannot commit a change. */
 static inline uint32_t flow_env_after(const shell_flow_point_t *point,
                                       const uint8_t *actions, uint32_t before) {
+  /* A substitution may assign data even when it returns failure. Only
+   * the separate successful store port establishes materialized bytes. */
+  if (point->kind == SHELL_FLOW_CAPTURE_ATTEMPT && actions[point->owner])
+    return flow_env_replace_value(before, SHELL_FLOW_ENV_PRESENT);
   if ((point->kind == SHELL_FLOW_ENTRY_SCALAR_STORE ||
-       point->kind == SHELL_FLOW_JOB_CAPTURE) &&
+       point->kind == SHELL_FLOW_JOB_CAPTURE ||
+       point->kind == SHELL_FLOW_CAPTURE_SUCCESS) &&
       actions[point->owner])
     return flow_env_replace_value(before, actions[point->owner]);
   if (point->kind == SHELL_FLOW_INVOKE) {
@@ -7178,9 +7183,15 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) bool flow_env_scalar_stores(
   bool ready = false, generates = false;
   for (uint16_t at = 0; at < graph->point_count; ++at) {
     const shell_flow_point_t *point = &graph->points[at];
-    if ((point->kind != SHELL_FLOW_ENTRY_SCALAR_STORE &&
-         point->kind != SHELL_FLOW_JOB_CAPTURE) ||
-        !flow_job_capture_matches(dep, point, name, length))
+    bool captured = point->kind == SHELL_FLOW_CAPTURE_ATTEMPT ||
+                    point->kind == SHELL_FLOW_CAPTURE_SUCCESS;
+    if (captured) {
+      if (!shell_dep_doc_env_name_equals(
+              &dep->nodes[point->capture_document].doc, name, length))
+        continue;
+    } else if ((point->kind != SHELL_FLOW_ENTRY_SCALAR_STORE &&
+                point->kind != SHELL_FLOW_JOB_CAPTURE) ||
+               !flow_job_capture_matches(dep, point, name, length))
       continue;
     if (!ready) {
       shell_flow_forward_index(graph, SHELL_FLOW_ENTRY_ID, &reached);
@@ -7188,6 +7199,12 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) bool flow_env_scalar_stores(
     }
     if (!shell_flow_point_contains(&reached, at))
       continue;
+    if (point->kind == SHELL_FLOW_CAPTURE_ATTEMPT) {
+      if (!actions[point->owner])
+        actions[point->owner] = SHELL_FLOW_ENV_PRESENT;
+      generates = true;
+      continue;
+    }
     uint8_t target = point->kind == SHELL_FLOW_ENTRY_SCALAR_STORE
                          ? point->entry_scalar_document
                          : point->job_capture_document;
@@ -7197,8 +7214,14 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) bool flow_env_scalar_stores(
     char bytes[SHELL_FLOW_ENV_LITERAL_BYTES];
     size_t written;
     uint8_t value = SHELL_FLOW_ENV_PRESENT;
-    if (shell_dep_doc_write_exact_scalar_value(&dep->nodes[target].doc, bytes,
-                                               sizeof bytes, &written))
+    bool known =
+        captured ? graph->capture_producer[point->owner] &&
+                       flow_literal_captured_bytes(
+                           dep, graph->capture_producer[point->owner] - 1u,
+                           bytes, sizeof bytes, &written)
+                 : shell_dep_doc_write_exact_scalar_value(
+                       &dep->nodes[target].doc, bytes, sizeof bytes, &written);
+    if (known)
       value = flow_env_intern_value(bytes, written, exact, table);
     actions[point->owner] = value;
     generates = true;
