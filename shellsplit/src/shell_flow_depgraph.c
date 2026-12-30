@@ -40,8 +40,8 @@ static SHELL_NONNULL(1) bool control_entry_scalar_candidate(
 
 enum { CONTROL_LITERAL_ENTRY_SCALAR_BYTES = 256 };
 
-static SHELL_NONNULL(1, 2, 3) bool control_literal_entry_scalar(
-    const shell_dep_doc_t *doc, char *value, size_t *used) {
+static SHELL_NONNULL(1) bool control_entry_scalar_document(
+    const shell_dep_doc_t *doc) {
   if (doc->kind != SHELL_DOC_ENVVAR || doc->flags || !doc->name ||
       !doc->name_len || !doc->value ||
       (!shell_ascii_alpha((unsigned char)doc->name[0]) &&
@@ -51,8 +51,14 @@ static SHELL_NONNULL(1, 2, 3) bool control_literal_entry_scalar(
   for (uint32_t j = 1u; j < doc->name_len; ++j)
     if (!shell_ascii_alnum((unsigned char)doc->name[j]) && doc->name[j] != '_')
       return false;
-  return shell_dep_doc_write_literal_prefix(
-      doc, value, CONTROL_LITERAL_ENTRY_SCALAR_BYTES, used);
+  return true;
+}
+
+static SHELL_NONNULL(1, 2, 3) bool control_literal_entry_scalar(
+    const shell_dep_doc_t *doc, char *value, size_t *used) {
+  return control_entry_scalar_document(doc) &&
+         shell_dep_doc_write_literal_prefix(
+             doc, value, CONTROL_LITERAL_ENTRY_SCALAR_BYTES, used);
 }
 
 /* Use the same scalar-preservation facts as the reaching-owner queries.
@@ -85,9 +91,20 @@ typedef struct {
   size_t length;
 } control_scalar_name_t;
 
+static SHELL_NONNULL(1, 2) bool control_entry_scalar_copy(
+    const shell_dep_doc_t *doc, control_scalar_name_t *read) {
+  return control_entry_scalar_document(doc) &&
+         (shell_word_quoted_named_parameter(doc->value, doc->value_len,
+                                            &read->name, &read->length) ||
+          shell_source_word_parameter_name(doc->value, doc->value_len,
+                                           &read->name, &read->length)) &&
+         shell_builtin_plain_scalar_name(read->name, read->length) &&
+         !shell_ascii_digit((unsigned char)read->name[0]);
+}
+
 typedef struct {
   const shell_dep_graph_t *dep;
-  uint8_t document[SHELL_DEP_MAX_NODES];
+  uint8_t document[SHELL_DEP_MAX_NODES], literal[SHELL_DEP_MAX_NODES];
   shell_avl_node_t nodes[SHELL_DEP_MAX_NODES];
   uint32_t root, used;
 } control_prefix_scalar_index_t;
@@ -106,7 +123,7 @@ static SHELL_NONNULL(1,
 }
 
 static SHELL_NONNULL(1) void control_prefix_scalar_record(
-    control_prefix_scalar_index_t *index, uint8_t document) {
+    control_prefix_scalar_index_t *index, uint8_t document, uint8_t literal) {
   const shell_dep_doc_t *store = &index->dep->nodes[document - 1u].doc;
   control_scalar_name_t key = {store->name, store->name_len};
   uint32_t candidate = index->used + 1u, match = 0;
@@ -116,17 +133,18 @@ static SHELL_NONNULL(1) void control_prefix_scalar_record(
   if (match) {
     index->used += match == candidate;
     index->document[match - 1u] = document;
+    index->literal[match - 1u] = literal;
   }
 }
 
-static SHELL_NONNULL(1, 2) const shell_dep_doc_t *control_prefix_scalar_lookup(
-    control_prefix_scalar_index_t *index, const control_scalar_name_t *key) {
+static SHELL_NONNULL(1, 2) uint32_t
+    control_prefix_scalar_lookup(control_prefix_scalar_index_t *index,
+                                 const control_scalar_name_t *key) {
   uint32_t match = 0;
   (void)shell_avl_insert(index->nodes, index->root, UINT32_MAX,
                          SHELL_DEP_MAX_NODES, control_prefix_scalar_compare,
                          index, key, &match);
-  return match ? &index->dep->nodes[index->document[match - 1u] - 1u].doc
-               : NULL;
+  return match;
 }
 
 static SHELL_NONNULL(1, 2) bool control_guard_scalar_name(
@@ -142,19 +160,12 @@ static SHELL_NONNULL(1, 2) bool control_guard_scalar_name(
 /* Follow the normalized list through transparent operations, not a second
  * scalar-state pass. Both admitted locale outcomes must agree before the
  * default length comparison can exclude a route. */
-static SHELL_NONNULL(1, 2) void control_entry_scalar_guard(
-    const shell_dep_graph_t *dep, control_shape_t *model) {
-  if (!model->head)
+static SHELL_NONNULL(1, 2, 3) void control_entry_scalar_guard(
+    const shell_dep_graph_t *dep, control_shape_t *model,
+    control_prefix_scalar_index_t *stores, uint8_t next) {
+  if (!model->head || !stores->used)
     return;
   uint8_t from = model->head - 1u;
-  if (model->stages[from].kind != CONTROL_ENTRY_SCALAR_STORE)
-    return;
-  control_prefix_scalar_index_t stores = {.dep = dep};
-  uint8_t next = model->head;
-  for (; next && model->stages[next - 1u].kind == CONTROL_ENTRY_SCALAR_STORE;
-       next = model->next[next - 1u])
-    control_prefix_scalar_record(&stores,
-                                 model->stages[next - 1u].job_capture_document);
   if (!next || model->connector[next - 1u] == CONTROL_ON_FAILURE)
     return;
 
@@ -167,12 +178,16 @@ static SHELL_NONNULL(1, 2) void control_entry_scalar_guard(
   control_scalar_name_t key = {first->name, first->name_len};
   if (observation && model->stages[observation - 1u].kind == CONTROL_PREDICATE)
     (void)control_guard_scalar_name(&dep->nodes[observation - 1u].cmd, &key);
-  const shell_dep_doc_t *doc = control_prefix_scalar_lookup(&stores, &key);
-  if (!doc)
+  uint32_t selected_store = control_prefix_scalar_lookup(stores, &key);
+  if (!selected_store)
     return;
+  const shell_dep_doc_t *doc =
+      &dep->nodes[stores->document[selected_store - 1u] - 1u].doc;
+  const shell_dep_doc_t *literal =
+      &dep->nodes[stores->literal[selected_store - 1u] - 1u].doc;
   char value[CONTROL_LITERAL_ENTRY_SCALAR_BYTES];
   size_t length;
-  if (!control_literal_entry_scalar(doc, value, &length))
+  if (!control_literal_entry_scalar(literal, value, &length))
     return;
   next = control_scalar_first_observer(dep, model, doc, next);
   /* Opening setup, a later elif, or an opaque intervening statement does
@@ -193,8 +208,12 @@ static SHELL_NONNULL(1, 2) void control_entry_scalar_guard(
     control_scalar_name_t read;
     if (can_switch && control_guard_scalar_name(cmd, &read) &&
         !shell_dep_doc_env_name_equals(doc, read.name, read.length)) {
-      doc = control_prefix_scalar_lookup(&stores, &read);
-      if (!doc || !control_literal_entry_scalar(doc, value, &length))
+      selected_store = control_prefix_scalar_lookup(stores, &read);
+      if (!selected_store)
+        return;
+      doc = &dep->nodes[stores->document[selected_store - 1u] - 1u].doc;
+      literal = &dep->nodes[stores->literal[selected_store - 1u] - 1u].doc;
+      if (!control_literal_entry_scalar(literal, value, &length))
         return;
     }
     uint8_t selected =
@@ -1015,15 +1034,21 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
           capture->job_capture_document)
         return false;
       unsigned slot;
-      bool bound =
-          capture->kind == CONTROL_ENTRY_SCALAR_STORE
-              ? control_literal_entry_scalar(&from->doc, entry_scalar,
-                                             &entry_scalar_length)
-          : capture->kind == CONTROL_OPTIND_RESET
-              ? shell_dep_optind_reset_document(&from->doc)
-          : capture->kind == CONTROL_DECIMAL_CAPTURE_SAVE
-              ? shell_dep_decimal_capture_save_document(&from->doc, &slot)
-              : shell_dep_job_capture_document(&from->doc);
+      bool bound;
+      if (capture->kind == CONTROL_ENTRY_SCALAR_STORE) {
+        control_scalar_name_t copy;
+        bool literal = control_literal_entry_scalar(&from->doc, entry_scalar,
+                                                    &entry_scalar_length);
+        if (literal)
+          capture->entry_value_document = (uint8_t)(e->from + 1u);
+        bound = literal || control_entry_scalar_copy(&from->doc, &copy);
+      } else if (capture->kind == CONTROL_OPTIND_RESET) {
+        bound = shell_dep_optind_reset_document(&from->doc);
+      } else if (capture->kind == CONTROL_DECIMAL_CAPTURE_SAVE) {
+        bound = shell_dep_decimal_capture_save_document(&from->doc, &slot);
+      } else {
+        bound = shell_dep_job_capture_document(&from->doc);
+      }
       if (!bound)
         return false;
       capture->job_capture_document = (uint8_t)(e->from + 1u);
@@ -1287,17 +1312,31 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
     }
   }
   unsigned prefix_stores = 0;
-  for (uint8_t at = model->head;
-       at && model->stages[at - 1u].kind == CONTROL_ENTRY_SCALAR_STORE;
+  control_prefix_scalar_index_t stores = {.dep = g};
+  uint8_t at = model->head;
+  for (; at && model->stages[at - 1u].kind == CONTROL_ENTRY_SCALAR_STORE;
        at = model->next[at - 1u]) {
-    if (++prefix_stores > entry_scalar_stores ||
-        !model->stages[at - 1u].job_capture_document ||
+    control_stage_t *stage = &model->stages[at - 1u];
+    if (++prefix_stores > entry_scalar_stores || !stage->job_capture_document ||
         (at != model->head && model->connector[at - 1u] != CONTROL_SEQUENCE))
       return false;
+    if (!stage->entry_value_document) {
+      const shell_dep_doc_t *target =
+          &g->nodes[stage->job_capture_document - 1u].doc;
+      control_scalar_name_t source;
+      if (!control_entry_scalar_copy(target, &source))
+        return false;
+      uint32_t earlier = control_prefix_scalar_lookup(&stores, &source);
+      if (!earlier)
+        return false;
+      stage->entry_value_document = stores.literal[earlier - 1u];
+    }
+    control_prefix_scalar_record(&stores, stage->job_capture_document,
+                                 stage->entry_value_document);
   }
   if (prefix_stores != entry_scalar_stores)
     return false;
-  control_entry_scalar_guard(g, model);
+  control_entry_scalar_guard(g, model, &stores, at);
   control_fresh_initial_capture_save(g, model);
   return true;
 }

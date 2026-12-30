@@ -13180,8 +13180,10 @@ static SHELL_NONNULL(1, 2, 3, 5) const entry_scalar_argument_t
                                             &row->projection);
   if (row->projection.document < graph->node_count) {
     const shell_dep_doc_t *doc = &graph->nodes[row->projection.document].doc;
-    if (shell_dep_doc_write_literal_prefix(doc, row->value, sizeof row->value,
-                                           &row->length))
+    const shell_dep_doc_t *literal =
+        &graph->nodes[row->projection.value_document].doc;
+    if (shell_dep_doc_write_literal_prefix(literal, row->value,
+                                           sizeof row->value, &row->length))
       row->document = doc;
   }
   return row->document ? row : NULL;

@@ -3809,12 +3809,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) void flow_project_entry_scalar(
     const shell_flow_command_index_t *commands,
     const shell_flow_schedule_t *schedule, uint16_t store,
     shell_flow_entry_scalar_index_t *out) {
-  *out = (shell_flow_entry_scalar_index_t){.document = SHELL_FLOW_NO_OWNER};
+  *out = (shell_flow_entry_scalar_index_t){
+      .document = SHELL_FLOW_NO_OWNER, .value_document = SHELL_FLOW_NO_OWNER};
   if (store == SHELL_FLOW_NO_POINT)
     return;
   const shell_flow_point_t *first = &flow->points[store];
   const shell_dep_doc_t *doc = &dep->nodes[first->entry_scalar_document].doc;
   out->document = first->entry_scalar_document;
+  uint8_t literal = flow->entry_scalar_alias_value[first->owner];
+  out->value_document = literal ? literal - 1u : out->document;
   shell_flow_point_set_t barriers = {0};
   uint16_t origins[SHELL_FLOW_MAX_POINTS];
   shell_flow_point_insert(&barriers, store);

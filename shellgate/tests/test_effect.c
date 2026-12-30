@@ -14300,6 +14300,16 @@ test_byte_policy_respects_attested_character_guard_reachability(void) {
                     "ready=yes; value=éé; [[ -n $ready ]] && "
                     "printf -v value tiny; (( ${#value} <= 3 )) && label 'éé'",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "input=éa; value=\"$input\"; input=unrelated; label \"$value\"",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "input=éé; value=$input; input=x; label \"$value\"",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "input=éé; value=\"$input\"; (( ${#value} <= 3 )) && label 'éé'",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "value=\"$unknown\"; label \"$value\"", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   static const char arithmetic[] =
       "value=éé; (( ${#value} <= 3 )) && label \"$value\"";
   check_with_limits(gate, arithmetic, &limits, SG_EFFECT_NO_MATCH, 0, 0);

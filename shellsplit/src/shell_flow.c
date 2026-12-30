@@ -789,6 +789,8 @@ static SHELL_NONNULL(1,
                                                   bool fixed_errexit) {
   out->point_count = 0;
   memset(out->tested_context, 0, sizeof out->tested_context);
+  memset(out->entry_scalar_alias_value, 0,
+         sizeof out->entry_scalar_alias_value);
   control_builder_t build = {
       .out = out, .shape = shape, .fixed_errexit = fixed_errexit};
   uint16_t used = 3;
@@ -834,6 +836,8 @@ static SHELL_NONNULL(1,
       if (!recipe.job_capture_document)
         return false;
       if (recipe.kind == CONTROL_ENTRY_SCALAR_STORE) {
+        if (recipe.entry_value_document != recipe.job_capture_document)
+          out->entry_scalar_alias_value[i] = recipe.entry_value_document;
         out->points[used++] = (shell_flow_point_t){
             .owner = (uint8_t)i,
             .kind = SHELL_FLOW_ENTRY_SCALAR_STORE,

@@ -97,7 +97,11 @@ typedef struct {
     uint8_t pipeline_kind;
     uint8_t job_capture_document;
   };
-  uint8_t case_optional_prefix;
+  union {
+    uint8_t case_optional_prefix;
+    uint8_t
+        entry_value_document; /* Literal origin of a prefix store, plus one. */
+  };
   uint16_t case_status_literal; /* Nonzero byte plus one. */
   uint16_t case_status_secondary;
   uint8_t case_status_empty_exact;

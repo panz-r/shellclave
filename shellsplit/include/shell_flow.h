@@ -118,6 +118,9 @@ typedef struct {
   /* Immediate represented lexical group owner plus one, or zero at root.
    * Copied from the same normalized ownership used to emit continuations. */
   uint8_t owner_parent[SHELL_DEP_MAX_NODES];
+  /* Known prefix copies borrow a literal origin, biased by one. Zero
+   * leaves the store's own document as the value source. */
+  uint8_t entry_scalar_alias_value[SHELL_DEP_MAX_NODES];
 } shell_flow_graph_t;
 
 typedef enum {
@@ -1429,7 +1432,8 @@ void shell_flow_saved_decimal_capture_sources(
     SHELL_NONNULL(1, 2, 3, 4, 5, 7);
 
 typedef struct {
-  uint8_t document; /* ENVVAR literal store; NO_OWNER when unavailable. */
+  uint8_t document;       /* ENVVAR target store; NO_OWNER when unavailable. */
+  uint8_t value_document; /* Literal whose bytes reached that store. */
   shell_flow_owner_set_t live;
 } shell_flow_entry_scalar_index_t;
 
