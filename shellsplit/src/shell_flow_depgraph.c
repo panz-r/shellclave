@@ -166,6 +166,25 @@ static SHELL_NONNULL(1, 2) bool control_guard_scalar_name(
   return shell_dep_scalar_string_test_name(cmd, &key->name, &key->length);
 }
 
+/* A counted ordinary test retains its invocation and raw result ports,
+ * but the same known scalar can refine those ports. Do not convert it to
+ * a conditional predicate, which would erase the invocation identity. */
+static SHELL_NONNULL(1, 2) bool control_scalar_guard_stage(
+    const shell_dep_graph_t *dep, const control_shape_t *model, uint8_t next) {
+  if (!next)
+    return false;
+  const control_stage_t *stage = &model->stages[next - 1u];
+  if (stage->kind == CONTROL_PREDICATE)
+    return !(stage->flags & CONTROL_SETUP);
+  shell_dep_scalar_length_test_t test;
+  return stage->kind == CONTROL_RETURN &&
+         dep->nodes[next - 1u].type == SHELL_NODE_CMD &&
+         (!(stage->flags & CONTROL_SETUP) ||
+          shell_dep_literal_setup_preserves_scalars(
+              &dep->nodes[next - 1u].cmd)) &&
+         shell_dep_scalar_length_test(&dep->nodes[next - 1u].cmd, &test);
+}
+
 /* Follow the normalized list through transparent operations, not a second
  * scalar-state pass. Both admitted locale outcomes must agree before the
  * default length comparison can exclude a route. */
@@ -185,7 +204,7 @@ static SHELL_NONNULL(1, 2, 3) void control_entry_scalar_guard(
   const shell_dep_doc_t *first =
       &dep->nodes[model->stages[from].job_capture_document - 1u].doc;
   control_scalar_name_t key = {first->name, first->name_len};
-  if (observation && model->stages[observation - 1u].kind == CONTROL_PREDICATE)
+  if (control_scalar_guard_stage(dep, model, observation))
     (void)control_guard_scalar_name(&dep->nodes[observation - 1u].cmd, &key);
   uint32_t selected_store = control_prefix_scalar_lookup(stores, &key);
   if (!selected_store)
@@ -208,8 +227,7 @@ static SHELL_NONNULL(1, 2, 3) void control_entry_scalar_guard(
   /* Pure adjacent guards leave the whole prefix intact. A skipped
    * command may preserve only the selected name; don't switch afterward. */
   bool can_switch = next == observation;
-  while (next && model->stages[next - 1u].kind == CONTROL_PREDICATE &&
-         !(model->stages[next - 1u].flags & CONTROL_SETUP)) {
+  while (control_scalar_guard_stage(dep, model, next)) {
     const shell_dep_node_t *node = &dep->nodes[next - 1u];
     if (node->type != SHELL_NODE_CMD)
       return;

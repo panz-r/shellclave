@@ -15763,6 +15763,10 @@ test_byte_policy_respects_attested_character_guard_reachability(void) {
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "value=éé; (( (3) < (${#value}) )) && label 'éé'",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "value=éé; [ \"${#value}\" -le 3 ] && label 'éé'",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "value=éé; test ! \"${#value}\" -le 3 && label 'éé'",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   static const char bound[] =
       "value=éé; [[ ${#value} -le 3 ]] && label \"$value\"";
   check_with_limits(gate, bound, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
@@ -15776,6 +15780,22 @@ test_byte_policy_respects_attested_character_guard_reachability(void) {
   CHECK(sg_gate_set_entry_character_mode(
             gate, SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) == SG_OK);
   limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  check_with_limits(gate, "value=éé; [ \"${#value}\" -le 3 ] && label 'éé'",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "value=éé; ! test 3 -lt \"${#value}\" && label 'éé'",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "value=éé; if test \"${#value}\" -le 3; then label 'éé'; fi",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "value=éé; [ \"${#value}\" -le 3 ] >log && label 'éé'",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "value=éé; [ \"${#value}\" -gt 3 ] >log || label 'éé'",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "value=éé; ! [ \"${#value}\" -gt 3 ] >log && label 'éé'",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, bound, &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate,
                     "value=éé; if [[ ${#value} -le 3 ]]; "
