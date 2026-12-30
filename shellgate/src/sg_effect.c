@@ -8201,7 +8201,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_UNARY_COMMAND;
   switch (rule->action) {
   case SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS:
-    return SG_FLOW_PRIOR;
+    return SG_FLOW_PRIOR |
+           (!rule->prior_status_byte ? SG_FLOW_UNARY_COMMAND : 0u);
   case SG_EFFECT_REQUIRE_PRIOR_RETURN:
   case SG_EFFECT_REQUIRE_PRIOR_FAILURE:
   case SG_EFFECT_REQUIRE_PRIOR_SUCCESS:
@@ -29686,11 +29687,15 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_prior_multiplicity(
   return SG_OK;
 }
 
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t eval_prior_exact_status(
-    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
-    const shell_flow_graph_t *flow, shell_flow_reverse_t *reverse,
-    bool *reverse_ready, uint32_t *visits, command_subject_index_t *subjects,
-    sg_effect_result_t *best, int *rank, prior_exact_status_memo_t *memo) {
+static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11) sg_error_t
+    eval_prior_exact_status(const sg_effect_step_t *step,
+                            const shell_dep_graph_t *graph,
+                            const shell_flow_graph_t *flow,
+                            const shell_flow_command_index_t *commands,
+                            shell_flow_reverse_t *reverse, bool *reverse_ready,
+                            uint32_t *visits, command_subject_index_t *subjects,
+                            sg_effect_result_t *best, int *rank,
+                            prior_exact_status_memo_t *memo) {
   prior_success_query_t query = {.step = step,
                                  .graph = graph,
                                  .subjects = subjects,
@@ -29737,6 +29742,21 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t eval_prior_exact_status(
           shell_flow_point_insert(&cuts.edge[guard->matching_edge],
                                   guard->point);
         link = guard->next;
+      }
+      /* A raw success port establishes the exact status zero even when
+       * source does not explicitly compare it. Setup and aggregate status
+       * ports do not identify their underlying invocation's raw byte. */
+      if (!byte && commands) {
+        for (uint16_t j = 0; j < commands->success_count; ++j) {
+          uint16_t at = commands->success[j];
+          uint8_t owner = flow->points[at].owner;
+          fact_truth_t source = memoized_command_test(
+              subjects, &graph->nodes[owner], producer, &query.error);
+          if (query.error != SG_OK)
+            return query.error;
+          if (source == FACT_YES)
+            shell_flow_point_insert(&cuts.edge[0], at);
+        }
       }
       shell_flow_point_set_t roots = {0};
       shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
@@ -45417,6 +45437,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
     if (queries & SG_FLOW_PRIOR) {
       if (step->rule.action == SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS) {
         error = eval_prior_exact_status(step, graph, modeled ? &flow : NULL,
+                                        commands_indexed ? &commands : NULL,
                                         &cleanup_index.reverse,
                                         &cleanup_index.reverse_ready, &visits,
                                         &subjects, &best, &rank, &exact_status);

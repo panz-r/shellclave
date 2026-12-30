@@ -4279,11 +4279,11 @@ typedef enum {
    * Unresolved identities cannot prove a cap satisfied or identify a job. */
   SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT,
 
-  /* Before reaching the first COMMAND, require an exact status case edge
-   * for an unmodified return of the separately selected second COMMAND.
-   * The rule author assigns meaning to prior_status_byte (0..255). A Boolean
-   * failure branch, an unrelated command's status, or imprecise control flow
-   * cannot establish the requirement. This checks static route evidence. */
+  /* Before reaching the first COMMAND, require a guard proving the
+   * selected raw byte of the separately selected second COMMAND. A raw
+   * success return itself establishes byte zero. A nonzero Boolean
+   * return does not establish a particular nonzero byte. The author
+   * assigns the interpretation of prior_status_byte (0..255). */
   SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS,
 
   /* Require each selected wait request to have one exact selected async

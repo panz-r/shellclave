@@ -14958,6 +14958,15 @@ static void test_absent_status_is_not_generic_failure(void) {
   CHECK(sg_gate_set_effect_rules(gate, pair, 2) == SG_OK);
   check(gate, "lookup key; case $? in 1) create key;; esac", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, pair[1].id);
+  rule.prior_status_byte = 0u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "lookup key && create key", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if lookup key >report; then create key; fi", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "lookup key; create key", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "lookup key >report || create key", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(create);
   st_policy_free(lookup);
