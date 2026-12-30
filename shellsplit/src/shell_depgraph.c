@@ -16515,6 +16515,9 @@ bool shell_dep_literal_setup_preserves_scalars(const shell_dep_cmd_t *cmd) {
         shell_dep_wait_parent_pair_request(cmd, &request, &next) ||
         shell_dep_wait_parent_result_request(cmd, &request))
       return true;
+    shell_dep_scalar_string_test_t scalar_test;
+    if (shell_dep_scalar_string_test(cmd, &scalar_test))
+      return true;
     shell_dep_getopts_form_t getopts = shell_dep_getopts_form(cmd);
     if (getopts == SHELL_DEP_GETOPTS_EXPLICIT ||
         getopts == SHELL_DEP_GETOPTS_POSITIONAL ||

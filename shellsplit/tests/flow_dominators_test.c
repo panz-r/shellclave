@@ -4287,6 +4287,10 @@ static void counted_builtin_scalar_tests_have_passive_raw_return_ports(void) {
       {"test \"$value\" && accept", SHELL_DEP_RETURN_FAILURE},
       {"[ \"$value\" = '' ] || accept", SHELL_DEP_RETURN_SUCCESS},
       {"command -- test '' != \"$value\" && accept", SHELL_DEP_RETURN_FAILURE},
+      {"test \"$value\" = known && accept", SHELL_DEP_RETURN_UNPROVED},
+      {"[ known != \"$value\" ] && accept", SHELL_DEP_RETURN_UNPROVED},
+      {"test ! \"$value\" = '' && accept", SHELL_DEP_RETURN_FAILURE},
+      {"[ ! '' != \"$value\" ] || accept", SHELL_DEP_RETURN_SUCCESS},
   };
   for (unsigned j = 0; j < sizeof cases / sizeof *cases; ++j) {
     const char *source = cases[j].source;

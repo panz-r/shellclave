@@ -3311,25 +3311,35 @@ bool shell_test_scalar_observation(const shell_test_value_t *words,
   }
   size_t arity = end - first;
   unsigned selected = first;
-  bool empty = false;
+  bool empty = false, distinguishes_empty = true;
   if (arity == 2u) {
     if (test_source_equals(&words[first], "-z"))
       empty = true;
     else if (!test_source_equals(&words[first], "-n"))
       return false;
     selected = first + 1u;
-  } else if (arity == 3u && !invert) {
-    /* The three-argument shortcut tests string equality, not patterns and
-     * not the possibly operator-looking scalar value. Empty literal only:
-     * that result can exclude a nonempty record on a particular route. */
+  } else if (arity == 3u) {
+    /* The three-argument shortcut (or four arguments beginning with !)
+     * tests string equality, not patterns and not the possibly
+     * operator-looking scalar value. A nonempty literal remains a
+     * passive test but neither result exclusively establishes emptiness. */
     bool equal = test_source_equals(&words[first + 1u], "=") ||
                  test_source_equals(&words[first + 1u], "==");
     if (!equal && !test_source_equals(&words[first + 1u], "!="))
       return false;
-    if (test_source_equals(&words[first], ""))
+    const char *name;
+    size_t width;
+    if (!words[first].source ||
+        !shell_word_quoted_named_parameter(words[first].source,
+                                           words[first].length, &name, &width))
       selected = first + 2u;
-    else if (!test_source_equals(&words[first + 2u], ""))
+    unsigned literal = selected == first ? first + 2u : first;
+    size_t bytes;
+    if (!words[literal].source ||
+        !shell_word_visit_static_argument(
+            words[literal].source, words[literal].length, NULL, NULL, &bytes))
       return false;
+    distinguishes_empty = !bytes;
     empty = equal;
   } else if (arity != 1u) {
     return false;
@@ -3344,7 +3354,9 @@ bool shell_test_scalar_observation(const shell_test_value_t *words,
     return false;
   *out = (shell_dep_scalar_string_test_t){
       name, length,
-      empty != invert ? SHELL_DEP_RETURN_SUCCESS : SHELL_DEP_RETURN_FAILURE};
+      !distinguishes_empty ? SHELL_DEP_RETURN_UNPROVED
+      : empty != invert    ? SHELL_DEP_RETURN_SUCCESS
+                           : SHELL_DEP_RETURN_FAILURE};
   if (operand)
     *operand = selected;
   return true;

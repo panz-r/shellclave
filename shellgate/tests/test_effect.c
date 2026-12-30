@@ -12294,6 +12294,24 @@ static void test_declared_read_recovery_is_required_on_assigned_failure(void) {
                                           ~SHELL_FEAT_CONDITIONALS) == SG_OK);
   rule.read_recovery_preserve_scalar = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "read -r item || { test \"$item\" != none && ingest \"$item\"; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "read -r item || { [ ! \"$item\" = '' ] && ingest \"$item\"; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "read -r item || { test \"$item\" = none; ingest \"$item\"; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "read -r item || { test -z \"$item\" || ingest \"$item\"; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "read -r item || { [ -n \"$item\" ] && ingest \"$item\"; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "read -r item || { ! test \"$item\" != '' || ingest \"$item\"; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "read -r item || { test -n \"$other\" && ingest \"$item\"; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "read -r item || { test -z \"$item\" >log || ingest \"$item\"; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "read -r item || { [ -n \"$item\" ] >log && ingest \"$item\"; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "IFS= read -r item <list || ingest \"$item\"", SG_EFFECT_NO_MATCH,
         0, 0);
   check(gate, "read -r item <list || ingest \"$other\"", SG_EFFECT_UNKNOWN,

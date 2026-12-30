@@ -28775,9 +28775,13 @@ static SHELL_NONNULL(1, 2, 4) bool same_read_recovery_reached(
   shell_flow_owner_set_t transparent = {0};
   for (uint16_t at = 0; at < flow->point_count; ++at) {
     const shell_flow_point_t *point = &flow->points[at];
-    if (point->kind == SHELL_FLOW_INVOKE &&
-        shell_dep_literal_builtin_preserves_scalar(
-            &graph->nodes[point->owner].cmd, name, length))
+    if (point->kind != SHELL_FLOW_INVOKE)
+      continue;
+    const shell_dep_cmd_t *cmd = &graph->nodes[point->owner].cmd;
+    shell_dep_scalar_string_test_t test;
+    if (shell_dep_literal_builtin_preserves_scalar(cmd, name, length) ||
+        (cmd->has_redirections && shell_dep_scalar_string_test(cmd, &test) &&
+         shell_dep_literal_setup_preserves_scalars(cmd)))
       shell_flow_owner_insert(&transparent, point->owner);
   }
   shell_flow_point_set_t roots = {0}, deadlines = {0}, reached;
@@ -28794,7 +28798,8 @@ static SHELL_NONNULL(1, 2, 4) bool same_read_recovery_reached(
      * recovery. Follow its success to the actual handler and its failure
      * to any fallback through the same continuation graph. */
     if (point->kind == SHELL_FLOW_FILE_SETUP &&
-        shell_flow_owner_contains(handlers, point->owner) &&
+        (shell_flow_owner_contains(handlers, point->owner) ||
+         shell_flow_owner_contains(&transparent, point->owner)) &&
         shell_dep_literal_setup_preserves_scalars(
             &graph->nodes[point->owner].cmd))
       continue;
@@ -28840,6 +28845,24 @@ static SHELL_NONNULL(1, 2, 4) bool same_read_recovery_reached(
       shell_dep_scalar_comparison_t comparison;
       if (shell_dep_scalar_string_comparison(cmd, &comparison))
         continue; /* Passive; neither result proves the record empty. */
+    }
+    if (!complete &&
+        (point->kind == SHELL_FLOW_RETURN_SUCCESS ||
+         point->kind == SHELL_FLOW_RETURN_FAILURE) &&
+        shell_flow_owner_contains(&transparent, point->owner)) {
+      shell_dep_scalar_string_test_t test;
+      const shell_dep_cmd_t *cmd = &graph->nodes[point->owner].cmd;
+      if (shell_dep_scalar_string_test(cmd, &test) &&
+          test.name_length == length && !memcmp(test.name, name, length) &&
+          test.empty_return == (point->kind == SHELL_FLOW_RETURN_SUCCESS
+                                    ? SHELL_DEP_RETURN_SUCCESS
+                                    : SHELL_DEP_RETURN_FAILURE)) {
+        /* Raw builtin return ports precede list negation. A failed
+         * redirection setup has no tested result and cannot enter here. */
+        for (uint8_t e = 0; e < point->successor_count; ++e)
+          shell_flow_point_insert(&cuts.edge[e], at);
+      }
+      continue;
     }
     if (!complete &&
         (point->kind == SHELL_FLOW_INVOKE ||
