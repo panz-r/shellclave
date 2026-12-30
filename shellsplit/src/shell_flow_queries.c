@@ -5676,6 +5676,8 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
     } else if (captured_store) {
       transferred =
           state->literal_values[graph->capture_producer[point->owner] - 1u];
+      if (state->literal_catalog && transferred == SHELL_FLOW_NO_OWNER)
+        transferred = FLOW_SCALAR_SET_OPAQUE_TOKEN;
     } else if (literal_store) {
       uint8_t alias = graph->entry_scalar_alias_value[point->owner];
       transferred = state->literal_values[alias ? alias - 1u : target];
