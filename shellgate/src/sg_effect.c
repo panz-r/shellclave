@@ -8204,10 +8204,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_UNARY_COMMAND;
   switch (rule->action) {
   case SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS:
-    return SG_FLOW_PRIOR |
-           ((rule->prior_status_byte <= 1u || rule->prior_status_latest)
-                ? SG_FLOW_UNARY_COMMAND
-                : 0u);
+    return SG_FLOW_PRIOR | SG_FLOW_UNARY_COMMAND;
   case SG_EFFECT_REQUIRE_PRIOR_RETURN:
   case SG_EFFECT_REQUIRE_PRIOR_FAILURE:
   case SG_EFFECT_REQUIRE_PRIOR_SUCCESS:
@@ -29875,12 +29872,31 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11) sg_error_t
       cached->latest_setup = latest_setup;
     }
     memo->most_recent = slot;
-    for (uint16_t at = 0; at < flow->point_count; ++at) {
-      const shell_flow_point_t *point = &flow->points[at];
-      if (point->kind == SHELL_FLOW_INVOKE &&
-          shell_flow_point_contains(&cached->uncovered, at) &&
-          (prior_success_target(&query, point->owner) || query.error != SG_OK))
-        break;
+    if (commands) {
+      for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+        uint16_t at = commands->invocation[j];
+        if (shell_flow_point_contains(&cached->uncovered, at) &&
+            (prior_success_target(&query, flow->points[at].owner) ||
+             query.error != SG_OK))
+          break;
+      }
+    }
+    /* A retained possible command without an invocation port is not a
+     * discharged obligation. In particular a private producer may have
+     * only its parent read's setup represented in this flow graph. */
+    if (query.witness == SHELL_FLOW_NO_OWNER && query.error == SG_OK) {
+      for (uint8_t owner = 0; owner < graph->node_count; ++owner) {
+        const shell_dep_node_t *node = &graph->nodes[owner];
+        if (node->type != SHELL_NODE_CMD ||
+            node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
+            node->cmd.execution_excluded ||
+            (commands &&
+             shell_flow_command_invocation_status(commands, owner) !=
+                 SHELL_FLOW_INVOCATION_UNMODELED))
+          continue;
+        if (prior_success_target(&query, owner) || query.error != SG_OK)
+          break;
+      }
     }
   }
   if (query.witness != SHELL_FLOW_NO_OWNER)

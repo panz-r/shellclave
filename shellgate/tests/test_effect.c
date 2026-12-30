@@ -15010,7 +15010,23 @@ static void test_absent_status_is_not_generic_failure(void) {
   check(gate, "true; true <input && create key", SG_EFFECT_NO_MATCH, 0, 0);
   rule.prior_status_latest = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  st_policy_t *private_writer = command_policy("printf *");
+  rule.first.owner_policy = private_writer;
+  rule.second.owner_policy = lookup;
+  rule.prior_status_byte = 1u;
+  rule.prior_status_latest = rule.prior_status_latest_setup = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~(SHELL_FEAT_CASE |
+                                            SHELL_FEAT_CONDITIONALS |
+                                            SHELL_FEAT_PROCESS_SUB)) == SG_OK);
+  const char inline_read[] =
+      "lookup key; IFS= read -r item < <(printf 'row\\n')";
+  check(gate, inline_read, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  shell_flow_graph_t reader_flow;
+  CHECK(shell_flow_graph_build(&graph, &reader_flow));
   sg_gate_free(gate);
+  st_policy_free(private_writer);
   st_policy_free(truth);
   st_policy_free(failing);
   st_policy_free(create);
