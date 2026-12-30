@@ -19883,6 +19883,35 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
   return FACT_UNKNOWN;
 }
 
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t helper_executable_property(
+    const sg_effect_clause_t *clause, const shell_dep_node_t *node,
+    command_subject_index_t *subjects, const char *path, size_t length,
+    size_t head_index, sg_effect_operand_bytes_t directory) {
+  if (clause->helper_executable_require_source_literal) {
+    fact_truth_t origin =
+        source_literal_argv_field(node, subjects->arguments, head_index);
+    if (origin != FACT_YES)
+      return origin;
+  }
+  if (executable_spelling_form(path, length, clause->executable_request_form) ==
+      FACT_NO)
+    return FACT_NO;
+  bool relative = directory.data ||
+                  clause->operand_model->helper_file_relative_to_invocation;
+  if (!length || (path[0] != '/' && (!relative || !memchr(path, '/', length))))
+    return FACT_NO;
+  if (length > SG_EFFECT_MAX_PATH || memchr(path, 0, length))
+    return FACT_UNKNOWN;
+  if (directory.data && path[0] != '/') {
+    char combined[2u * SG_EFFECT_MAX_PATH + 2u];
+    size_t width = helper_directory_request(path, length, directory, combined);
+    return width ? executable_request_covered(subjects->graph, &node->cmd,
+                                              combined, width, clause)
+                 : FACT_UNKNOWN;
+  }
+  return executable_request_covered(subjects->graph, &node->cmd, path, length,
+                                    clause);
+}
 static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t helper_argument_test(
     const sg_effect_clause_t *clause, const shell_netstring_view_t *head,
     sg_error_t *error, size_t tail_length, const shell_dep_node_t *node,
@@ -19980,36 +20009,10 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t helper_argument_test(
   if (clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE)
     return helper_directory_covered(subjects->graph, &node->cmd, clause,
                                     directory);
-  if (helper_executable_kind(clause->kind)) {
-    if (clause->helper_executable_require_source_literal) {
-      fact_truth_t origin =
-          source_literal_argv_field(node, subjects->arguments, head_index);
-      if (origin != FACT_YES)
-        return origin;
-    }
-    const char *path = (const char *)head->payload;
-    size_t length = head->payload_length;
-    if (executable_spelling_form(path, length,
-                                 clause->executable_request_form) == FACT_NO)
-      return FACT_NO;
-    bool relative = directory.data ||
-                    clause->operand_model->helper_file_relative_to_invocation;
-    if (!length ||
-        (path[0] != '/' && (!relative || !memchr(path, '/', length))))
-      return FACT_NO;
-    if (length > SG_EFFECT_MAX_PATH || memchr(path, 0, length))
-      return FACT_UNKNOWN;
-    if (directory.data && path[0] != '/') {
-      char combined[2u * SG_EFFECT_MAX_PATH + 2u];
-      size_t width =
-          helper_directory_request(path, length, directory, combined);
-      return width ? executable_request_covered(subjects->graph, &node->cmd,
-                                                combined, width, clause)
-                   : FACT_UNKNOWN;
-    }
-    return executable_request_covered(subjects->graph, &node->cmd, path, length,
-                                      clause);
-  }
+  if (helper_executable_kind(clause->kind))
+    return helper_executable_property(
+        clause, node, subjects, (const char *)head->payload,
+        head->payload_length, head_index, directory);
   const sg_effect_operand_model_t *model = clause->operand_model;
   bool pair = helper_path_pair_kind(clause->kind);
   bool use_wrapper_cwd = clause->scope_path_at_command_cwd ||
@@ -20342,6 +20345,25 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   return helper_wrapper_launch_property(clause, node, subjects);
 }
 
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    shape_helper_executable_property(const sg_effect_clause_t *clause,
+                                     const effect_measured_shape_t *shape,
+                                     const shell_dep_node_t *node,
+                                     command_subject_index_t *subjects,
+                                     bool proved_helper_only) {
+  if (clause->helper_directory_argument)
+    return FACT_UNKNOWN;
+  size_t head;
+  fact_truth_t admitted = shape_helper_admission(
+      clause, shape, clause->operand_model->helper_window_marker, false, &head);
+  if (admitted != FACT_YES)
+    return proved_helper_only ? FACT_UNKNOWN : admitted;
+  const st_argv_shape_field_t *field = &shape->fields[head];
+  return helper_executable_property(clause, node, subjects, field->data,
+                                    field->length, head,
+                                    (sg_effect_operand_bytes_t){0});
+}
+
 static SHELL_NONNULL(1, 2, 4, 5) bool shape_declared_window_count(
     const sg_effect_clause_t *clause, const effect_measured_shape_t *shape,
     size_t start, size_t *count, const shell_dep_node_t *node,
@@ -20493,7 +20515,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
        clause->kind == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL ||
        clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX ||
        helper_typed_value_kind(clause->kind) ||
-       helper_wrapper_launch_property_kind(clause->kind))) {
+       helper_wrapper_launch_property_kind(clause->kind) ||
+       helper_executable_kind(clause->kind))) {
     effect_measured_shape_t candidate;
     if (!build_measured_effect_shape(node, subjects, error, &candidate))
       return FACT_UNKNOWN;
@@ -20512,6 +20535,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
         : helper_wrapper_launch_property_kind(clause->kind)
             ? shape_helper_wrapper_property(clause, &candidate, node, subjects,
                                             proved_helper_only)
+        : helper_executable_kind(clause->kind)
+            ? shape_helper_executable_property(clause, &candidate, node,
+                                               subjects, proved_helper_only)
             : shape_data_tail_proof(clause, &candidate, node,
                                     subjects->arguments);
     if (*error != SG_OK || (!positive_scope && proof == FACT_YES))

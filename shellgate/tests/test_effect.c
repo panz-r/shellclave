@@ -53429,6 +53429,19 @@ static void test_helper_declared_executable_scope(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "delegate_fixture -- /opt/tools publish", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
+  shell_dep_limits_t shape_limits = SHELL_DEP_LIMITS_DEFAULT;
+  shape_limits.capture_launch_env = true;
+  check_with_limits(gate,
+                    "read -r v && delegate_fixture --label \"$v\" -- "
+                    "/opt/tools/release publish",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "read -r v && delegate_fixture --label \"$v\" -- "
+                    "/opt/tools-old/release publish",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "read -r v && delegate_fixture --label \"$v\" -- release publish",
+      &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_effect_rule_t roots = rule;
   roots.id = 60320;
   roots.first.launch_root_union = true;
