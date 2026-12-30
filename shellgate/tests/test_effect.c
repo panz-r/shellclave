@@ -15349,6 +15349,41 @@ static void test_literal_getopts_continuation_observes_selected_option(void) {
   st_policy_free(shape);
 }
 
+static void test_command_policy_uses_same_actual_positional_vector(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *shape = command_policy("logtool discard audit");
+  CHECK(sg_gate_add_policy_borrowed(gate, shape, SG_VERDICT_DENY) == SG_OK);
+  const char *scripts[] = {
+      "set -- discard audit; logtool \"$@\"",
+      "set --; logtool \"$@\" discard audit",
+      "set -- discard other; logtool \"$@\"",
+  };
+  const char exact[] = "7:logtool,7:discard,5:audit,";
+  for (unsigned j = 0; j < sizeof scripts / sizeof *scripts; ++j) {
+    size_t length = strlen(scripts[j]);
+    size_t capacity = sg_gate_evaluate_size_hint(length);
+    char *buffer = malloc(capacity);
+    CHECK(buffer);
+    CHECK(sg_gate_evaluate(gate, scripts[j], length, buffer, capacity,
+                           &result) == SG_OK);
+    CHECK(result.subcommand_count == 2u);
+    const sg_subcommand_result_t *command = &result.subcommands[1];
+    CHECK(
+        !(command->unresolved_expansion_flags & SG_EXPANSION_UNRESOLVED_ARGV));
+    if (j < 2u) {
+      CHECK(command->verdict == SG_VERDICT_DENY &&
+            command->netargv_length == sizeof exact - 1u &&
+            !memcmp(command->netargv, exact, sizeof exact - 1u));
+    } else
+      CHECK(command->verdict != SG_VERDICT_DENY);
+    free(buffer);
+  }
+  sg_gate_free(gate);
+  st_policy_free(shape);
+}
+
 static void test_entry_positional_forwarding(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -80122,6 +80157,7 @@ int main(void) {
   test_reaching_positional_vector_command_policy();
   test_positional_vector_with_independent_opaque_field();
   test_literal_getopts_continuation_observes_selected_option();
+  test_command_policy_uses_same_actual_positional_vector();
   test_entry_positional_forwarding();
   test_absent_status_is_not_generic_failure();
   test_wait_source_is_same_shell_launch();

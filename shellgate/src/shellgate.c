@@ -15,6 +15,7 @@
 #include "shell_netstring.h"
 #include "shell_processor.h"
 #include "shell_processor_internal.h"
+#include "shell_reached_positional_internal.h"
 #include "shell_sequence.h"
 #include "shell_source.h"
 #include "shell_source_runtime_internal.h"
@@ -1628,7 +1629,8 @@ typedef struct {
 static SHELL_NONNULL(1, 2, 3, 4) uint32_t
     sg_expansion_flags_prepare(const shell_dep_graph_t *graph,
                                const shell_expand_cache_t *cache,
-                               const shell_analysis_ir_t *ir, uint32_t *flags) {
+                               const shell_command_arguments_t *arguments,
+                               uint32_t *flags) {
   memset(flags, 0, SHELL_DEP_MAX_NODES * sizeof(*flags));
   uint32_t aggregate = 0;
   for (uint32_t ni = 0; ni < graph->node_count; ni++) {
@@ -1658,8 +1660,8 @@ static SHELL_NONNULL(1, 2, 3, 4) uint32_t
       flags[ni] |= SG_EXPANSION_UNRESOLVED_ARITHMETIC;
     for (uint32_t token = 0; token < node->cmd.token_count; token++) {
       SG_EXPANSION_WORK();
-      const shell_dep_word_value_t *value = shell_command_argument_value(
-          node, &(shell_command_arguments_t){.cache = cache, .ir = ir}, token);
+      const shell_dep_word_value_t *value =
+          shell_command_argument_value(node, arguments, token);
       if (value && value->dynamic && !value->resolved)
         flags[ni] |= SG_EXPANSION_UNRESOLVED_ARGV;
     }
@@ -1702,11 +1704,11 @@ static SHELL_NONNULL(1, 2, 3, 4) uint32_t
 
 /* node/cache are unchanged parsed/prevalidated views. bw is initialized over
  * the writable result prefix; all outputs are distinct writable storage. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) const
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) const
     char *build_cmd_string(const shell_dep_node_t *node, buf_writer_t *bw,
-                           const shell_expand_cache_t *cache,
-                           const shell_analysis_ir_t *ir, const char **netargv,
-                           size_t *netargv_length, sg_error_t *build_error) {
+                           const shell_command_arguments_t *arguments,
+                           const char **netargv, size_t *netargv_length,
+                           sg_error_t *build_error) {
   const shell_dep_cmd_t *cmd = &node->cmd;
   command_word_t words[SHELL_DEP_MAX_TOKENS];
   size_t display_total = 0;
@@ -1726,8 +1728,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) const
     word->text = cmd->tokens[i];
     word->text_length = cmd->token_lens[i];
 
-    const shell_dep_word_value_t *value = shell_command_argument_value(
-        node, &(shell_command_arguments_t){.cache = cache, .ir = ir}, i);
+    const shell_dep_word_value_t *value =
+        shell_command_argument_value(node, arguments, i);
     word->expanded = value && value->resolved;
     if (word->expanded) {
       word->expansion_netargv = value->netargv;
@@ -2417,9 +2419,10 @@ static SHELL_NONNULL(1) sg_error_t
   return error;
 }
 
-static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
-                                        size_t cmd_len, char *buf,
-                                        size_t buf_size, sg_result_t *out);
+static sg_error_t
+sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd, size_t cmd_len,
+                      char *buf, size_t buf_size, sg_result_t *out,
+                      shell_reached_positional_arguments_t *reached);
 
 /* Paths that end before the policies are resolved report only a scalar
  * verdict. Give them the vector shape: each output is that verdict. */
@@ -2523,8 +2526,10 @@ static sg_error_t sg_anomaly_learn(sg_gate_t *gate, sg_result_t *out,
 sg_error_t sg_gate_evaluate(sg_gate_t *gate, const char *cmd, size_t cmd_len,
                             char *buf, size_t buf_size, sg_result_t *out) {
   shell_source_work_begin(cmd_len);
+  shell_reached_positional_arguments_t reached = {0};
   sg_error_t status =
-      sg_gate_evaluate_body(gate, cmd, cmd_len, buf, buf_size, out);
+      sg_gate_evaluate_body(gate, cmd, cmd_len, buf, buf_size, out, &reached);
+  shell_reached_vector_destroy(&reached.cache);
   if (status != SG_ERR_INVALID && shell_source_work_exhausted()) {
     memset(out, 0, sizeof(*out));
     out->verdict = SG_VERDICT_UNDETERMINED;
@@ -2538,9 +2543,10 @@ sg_error_t sg_gate_evaluate(sg_gate_t *gate, const char *cmd, size_t cmd_len,
   return status;
 }
 
-static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
-                                        size_t cmd_len, char *buf,
-                                        size_t buf_size, sg_result_t *out) {
+static sg_error_t
+sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd, size_t cmd_len,
+                      char *buf, size_t buf_size, sg_result_t *out,
+                      shell_reached_positional_arguments_t *reached) {
   if (buf_size == 0)
     return SG_ERR_INVALID;
   if (cmd_len == 0 || cmd_len > UINT32_MAX ||
@@ -2740,8 +2746,17 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
   memset(cmd_write_count, 0, sizeof(cmd_write_count));
   memset(cmd_read_count, 0, sizeof(cmd_read_count));
   memset(cmd_env_count, 0, sizeof(cmd_env_count));
+  shell_command_arguments_t arguments = {.cache = &expansion_cache, .ir = &ir};
+  uint32_t positional_work = UINT32_C(1) << 22;
+  if (!shell_reached_positional_prepare(&graph, &arguments, reached,
+                                        &positional_work))
+    return sg_fail_undetermined(out, SG_ERR_TRUNC);
+  if (reached->ready) {
+    arguments.reached = shell_reached_positional_lookup;
+    arguments.reached_context = reached;
+  }
   out->unresolved_expansion_flags = sg_expansion_flags_prepare(
-      &graph, &expansion_cache, &ir, node_expansion_flags);
+      &graph, &expansion_cache, &arguments, node_expansion_flags);
   sg_edge_context_counts(&graph, cmd_write_count, cmd_read_count,
                          cmd_env_count);
 
@@ -2940,7 +2955,7 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
     const char *policy_netargv = NULL;
     sg_error_t build_error = SG_OK;
     sr->display_command =
-        build_cmd_string(node, &bw, &expansion_cache, &ir, &policy_netargv,
+        build_cmd_string(node, &bw, &arguments, &policy_netargv,
                          &sr->netargv_length, &build_error);
     /* Rendering can return a partial command entry; uncertainty was already
      * collected for the retained graph independently of output capacity. */
@@ -3156,9 +3171,8 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
     return evaluation_error;
   }
   if (gate->effect_plan && !out->truncated) {
-    sg_error_t status = sg_gate_evaluate_effects_impl(
-        gate, &graph, derr, &out->effect,
-        &(shell_command_arguments_t){.cache = &expansion_cache, .ir = &ir});
+    sg_error_t status = sg_gate_evaluate_effects_impl(gate, &graph, derr,
+                                                      &out->effect, &arguments);
     if (shell_source_work_exhausted())
       status = SG_ERR_TRUNC;
     if (status != SG_OK) {

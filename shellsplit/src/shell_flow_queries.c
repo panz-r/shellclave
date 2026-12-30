@@ -2697,6 +2697,73 @@ void shell_reached_vector_destroy(shell_reached_vector_cache_t *cache) {
   cache->bytes = 0u;
 }
 
+bool shell_reached_positional_prepare(
+    const shell_dep_graph_t *dep, const shell_command_arguments_t *arguments,
+    shell_reached_positional_arguments_t *out, uint32_t *remaining) {
+  out->dep = dep;
+  shell_flow_owner_set_t selected = {0};
+  for (uint8_t owner = 0; owner < dep->node_count; ++owner) {
+    const shell_dep_node_t *node = &dep->nodes[owner];
+    if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE)
+      continue;
+    for (unsigned token = 1u; token < node->cmd.token_count; ++token) {
+      if (shell_expand_positional_word(node->cmd.tokens[token],
+                                       node->cmd.token_lens[token]) !=
+          SHELL_POSITIONAL_WORD_VECTOR)
+        continue;
+      const shell_dep_word_value_t *value =
+          shell_command_argument_value(node, arguments, token);
+      if (!value || (!value->resolved && !value->abstract_kind)) {
+        shell_flow_owner_insert(&selected, owner);
+        break;
+      }
+    }
+  }
+  if (shell_flow_owner_next(&selected, 0u) == SHELL_FLOW_NO_OWNER)
+    return true;
+  shell_flow_graph_t flow;
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  if (!shell_flow_graph_build(dep, &flow))
+    return true;
+  uint32_t charge = 5u * flow.point_count + dep->node_count;
+  if (charge > *remaining)
+    return false;
+  *remaining -= charge;
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_schedule_build(&flow, &reached, &schedule);
+  if (!shell_flow_positional_frames_limited(dep, &flow, &schedule, out->frames,
+                                            remaining))
+    return false;
+  if (!schedule.acyclic)
+    return true;
+  out->ready = true;
+  bool limited = false;
+  for (uint8_t owner = shell_flow_owner_next(&selected, 0u);
+       owner != SHELL_FLOW_NO_OWNER;
+       owner = shell_flow_owner_next(&selected, (uint8_t)(owner + 1u))) {
+    shell_flow_positional_frame_t frame = out->frames[owner];
+    if (frame.owner != SHELL_FLOW_NO_OWNER)
+      out->values[owner] = shell_reached_vector_materialize(
+          dep, frame, &out->cache, remaining, &limited);
+    if (limited)
+      return false;
+  }
+  return true;
+}
+
+const shell_dep_word_value_t *
+shell_reached_positional_lookup(const shell_dep_node_t *node, uint32_t token,
+                                void *context) {
+  const shell_reached_positional_arguments_t *view = context;
+  if (!view->ready || !token ||
+      shell_expand_positional_word(node->cmd.tokens[token],
+                                   node->cmd.token_lens[token]) !=
+          SHELL_POSITIONAL_WORD_VECTOR)
+    return NULL;
+  return view->values[node - view->dep->nodes];
+}
+
 typedef struct {
   const char *bytes;
   size_t length, at;

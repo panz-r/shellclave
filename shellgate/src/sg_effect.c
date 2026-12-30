@@ -10308,6 +10308,8 @@ typedef struct {
   /* Exact positional frames are requested only for a forwarded vector.
    * The same CFG and work budget own all later argument projections. */
   const shell_flow_graph_t *positional_flow;
+  const shell_flow_graph_t *ordinary_flow;
+  const shell_command_arguments_t *upstream_arguments;
   shell_flow_positional_frame_t positional[SHELL_DEP_MAX_NODES];
   const shell_dep_word_value_t *positional_value[SHELL_DEP_MAX_NODES];
 
@@ -12731,6 +12733,20 @@ static SHELL_NONNULL(1) const shell_flow_positional_frame_t
     return NULL;
   const shell_dep_graph_t *dep = query->subjects->graph;
   if (memo->positional_flow != memo->flow) {
+    const shell_command_arguments_t *upstream = memo->upstream_arguments;
+    if (memo->ordinary_flow == memo->flow && upstream &&
+        upstream->reached == shell_reached_positional_lookup) {
+      const shell_reached_positional_arguments_t *view =
+          upstream->reached_context;
+      if (view->ready && view->dep == dep) {
+        memcpy(memo->positional, view->frames,
+               dep->node_count * sizeof(*memo->positional));
+        memcpy(memo->positional_value, view->values,
+               dep->node_count * sizeof(*memo->positional_value));
+        memo->positional_flow = memo->flow;
+        return &memo->positional[query->owner];
+      }
+    }
     uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
     uint32_t charge = 5u * memo->flow->point_count + dep->node_count;
     if (charge > remaining) {
@@ -12797,6 +12813,13 @@ reached_positional_argument(const shell_dep_node_t *node, uint32_t token,
                             void *context) {
   const command_subject_index_t *subjects = context;
   const entry_scalar_arguments_t *memo = subjects->entry_scalar;
+  const shell_command_arguments_t *upstream = memo->upstream_arguments;
+  if (upstream && upstream->reached) {
+    const shell_dep_word_value_t *value =
+        upstream->reached(node, token, upstream->reached_context);
+    if (value)
+      return value;
+  }
   if (!memo->positional_flow || memo->positional_flow != memo->flow ||
       memo->capture_building ||
       shell_expand_positional_word(node->cmd.tokens[token],
@@ -23907,6 +23930,7 @@ static void prepare_scalar_main(void *context) {
     *main->indexed = true;
   }
   ensure_flow_schedule(main->flow, main->reached, main->schedule);
+  main->scalar->ordinary_flow = main->flow;
   main->scalar->flow = main->flow;
   main->scalar->phases = main->commands;
   main->scalar->schedule = &main->schedule->value;
@@ -49594,6 +49618,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
                                       .argv_cache = argv_cache};
   shell_command_arguments_t reached_arguments =
       arguments ? *arguments : (shell_command_arguments_t){0};
+  entry_scalar.upstream_arguments = arguments;
   reached_arguments.reached = reached_positional_argument;
   reached_arguments.reached_context = &subjects;
   subjects.arguments = &reached_arguments;
