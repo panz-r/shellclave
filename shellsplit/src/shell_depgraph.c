@@ -34132,6 +34132,13 @@ enum {
   DEP_PRINTF_RECORD_DELIMITER_MASK = 511u,
 };
 
+/* A bounded source recipe for a counted UTF-8 frame. Store literal bytes
+ * once, only when this observable needs them, not in every format run. */
+typedef struct {
+  char bytes[256];
+  uint16_t end[SHELL_DEP_MAX_TOKENS], used;
+} dep_printf_record_recipe_t;
+
 typedef struct {
   const shell_dep_cmd_t *command;
   uint32_t next;
@@ -34139,6 +34146,7 @@ typedef struct {
   uint16_t first_delimiter; /* Encoded delimiter and record constraints. */
   const dep_printf_scalar_set_t *scalars;
   dep_read_record_t *read_record;
+  dep_printf_record_recipe_t *record_recipe;
   dep_printf_literal_run_t *runs; /* Optional format recipe, never argv. */
   unsigned separators, run_limit;
   bool too_wide;
@@ -34183,6 +34191,13 @@ static SHELL_NONNULL(1) void dep_text_extent_append(
 
 static SHELL_NONNULL(1) bool dep_printf_literal_emit(
     dep_printf_format_t *format, unsigned char byte) {
+  if (format->literal_args && format->literal_args->record_recipe) {
+    dep_printf_record_recipe_t *recipe = format->literal_args->record_recipe;
+    if (recipe->used == sizeof(recipe->bytes))
+      return false;
+    recipe->bytes[recipe->used++] = (char)byte;
+    return true;
+  }
   if (format->read_record) {
     char value = (char)byte;
     return dep_read_record_prefix(&value, 1u, format->read_record);
@@ -34405,6 +34420,8 @@ static SHELL_NONNULL(1) bool dep_printf_literal_operand(
       data->too_wide = true;
       return false;
     }
+    if (data->record_recipe)
+      data->record_recipe->end[data->separators] = data->record_recipe->used;
     data->runs[data->separators].conversion = conversion;
     dep_printf_literal_run_t *run = &data->runs[++data->separators];
     *run = (dep_printf_literal_run_t){0};
@@ -34855,6 +34872,52 @@ static SHELL_NONNULL(1, 2) void dep_printf_append_run(
   }
 }
 
+/* Only already expanded static argv can be ignored once %b stops output. */
+static SHELL_NONNULL(1) bool dep_printf_record_unread_static(
+    const dep_printf_literal_args_t *args) {
+  for (uint32_t j = args->next; j < args->command->token_count; ++j) {
+    const dep_token_t tail = {args->command->tokens[j],
+                              args->command->token_lens[j]};
+    dep_static_word_t decoded;
+    if (!dep_static_word(&tail, &decoded))
+      return false;
+  }
+  return true;
+}
+
+static SHELL_NONNULL(1, 2, 5) bool dep_printf_replay_cycles(
+    const dep_printf_literal_run_t *runs, dep_printf_literal_args_t *args,
+    shell_dep_text_extent_t *extent, shell_dep_text_first_line_t *first,
+    const dep_printf_literal_args_t *recipe) {
+  dep_printf_format_t text = {.literal_extent = extent,
+                              .literal_first_line = first,
+                              .first_delimiter = args->first_delimiter,
+                              .literal_args = args,
+                              .read_record = args->read_record};
+  dep_printf_record_recipe_t *bytes = recipe->record_recipe;
+  do {
+    uint16_t from = 0u;
+    for (unsigned j = 0; j <= recipe->separators; ++j) {
+      if (bytes) {
+        uint16_t end = bytes->end[j];
+        if (!dep_read_record_prefix(bytes->bytes + from, end - from,
+                                    args->read_record))
+          return false;
+        from = end;
+      } else {
+        dep_printf_append_run(&text, &runs[j]);
+      }
+      if (j != recipe->separators &&
+          !dep_printf_literal_operand(&text, runs[j].conversion))
+        return false;
+      if (text.literal_stopped)
+        return !bytes || (dep_printf_record_unread_static(args) &&
+                          !args->read_record->utf8_bytes);
+    }
+  } while (args->next < args->command->token_count);
+  return !bytes || !args->read_record->utf8_bytes;
+}
+
 /* Decode the finite literal recipe once. Replay summary fragments, not the
  * source format or emitted bytes, between the actual string operands.
  * A short last cycle supplies Bash's implicit empty string fields. */
@@ -34879,21 +34942,7 @@ static SHELL_NONNULL(1, 3) bool dep_printf_literal_cycles(
   }
   if (!recipe.separators)
     return false; /* No consuming directive to anchor repeated output. */
-  dep_printf_format_t output = {.literal_extent = extent,
-                                .literal_first_line = first,
-                                .first_delimiter = args->first_delimiter,
-                                .literal_args = args};
-  do {
-    for (unsigned j = 0; j < recipe.separators; ++j) {
-      dep_printf_append_run(&output, &runs[j]);
-      if (!dep_printf_literal_operand(&output, runs[j].conversion))
-        return false;
-      if (output.literal_stopped)
-        return true;
-    }
-    dep_printf_append_run(&output, &runs[recipe.separators]);
-  } while (args->next < args->command->token_count);
-  return true;
+  return dep_printf_replay_cycles(runs, args, extent, first, &recipe);
 }
 
 static SHELL_NONNULL(1) bool dep_printf_literal_shape_at(
@@ -35302,9 +35351,29 @@ bool shell_dep_literal_stdout_extent(const shell_dep_graph_t *graph,
   return true;
 }
 
-/* UTF-8 bytes may cross operand boundaries. Stream one complete use of
- * the ordinary formatter into the same validated frame used by inline input.
- * A format requiring a second cycle is not given a partial proof. */
+static SHELL_NONNULL(1, 3) bool dep_printf_record_cycles(
+    const dep_token_t *format, bool after_options,
+    dep_printf_literal_args_t *args) {
+  dep_printf_literal_run_t runs[SHELL_DEP_MAX_TOKENS];
+  runs[0] = (dep_printf_literal_run_t){0};
+  dep_printf_record_recipe_t bytes;
+  bytes.used = 0u;
+  dep_printf_literal_args_t recipe = {.runs = runs,
+                                      .record_recipe = &bytes,
+                                      .character_mode = args->character_mode,
+                                      .run_limit = SHELL_DEP_MAX_TOKENS};
+  if (dep_printf_format_scan(format, after_options, NULL, &runs[0].extent,
+                             &runs[0].first,
+                             &recipe) != DEP_PRINTF_DATA_FORMAT ||
+      !recipe.separators)
+    return false;
+  bytes.end[recipe.separators] = bytes.used;
+  return dep_printf_replay_cycles(runs, args, NULL, NULL, &recipe);
+}
+
+/* UTF-8 bytes may cross operand boundaries. Stream supported output into
+ * the same validated frame used by inline input; repeated formats compile
+ * literal fragments once into a bounded recipe. */
 static SHELL_NONNULL(1, 3) bool dep_read_utf8_printf_record(
     const shell_dep_graph_t *graph, uint32_t owner, dep_read_record_t *record) {
   uint32_t at;
@@ -35331,23 +35400,16 @@ static SHELL_NONNULL(1, 3) bool dep_read_utf8_printf_record(
     do {
       if (!dep_printf_literal_operand(&text, conversion))
         return false;
-      if (text.literal_stopped) {
-        /* Bash already expanded these argv fields, but never interprets
-         * their escapes after a preceding %b terminates production. */
-        while (args.next < cmd->token_count) {
-          const dep_token_t tail = {cmd->tokens[args.next],
-                                    cmd->token_lens[args.next]};
-          dep_static_word_t decoded;
-          if (!dep_static_word(&tail, &decoded))
-            return false;
-          ++args.next;
-        }
-      }
+      if (text.literal_stopped)
+        return dep_printf_record_unread_static(&args) && !record->utf8_bytes;
     } while (args.next < cmd->token_count);
     return !record->utf8_bytes;
   }
-  return !shell_source_argument_has_dynamic_syntax(format.start, format.len) &&
-         dep_printf_format_scan(&format, after_options, NULL, NULL, NULL,
+  if (shell_source_argument_has_dynamic_syntax(format.start, format.len))
+    return false;
+  if (cmd->token_count - args.next > 1u)
+    return dep_printf_record_cycles(&format, after_options, &args);
+  return dep_printf_format_scan(&format, after_options, NULL, NULL, NULL,
                                 &args) == DEP_PRINTF_DATA_FORMAT &&
          args.next == cmd->token_count && !record->utf8_bytes;
 }
