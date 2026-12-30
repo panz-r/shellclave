@@ -5941,6 +5941,25 @@ static SHELL_NONNULL(1, 3, 5) void flow_catalog_intern_composed(
   catalog->materialized_slot[id] = (uint8_t)(++*used);
 }
 
+/* Publish the actual writer name independently of rendered data. The
+ * target borrows a stable incoming byte class in this catalog; its
+ * successful value can still remain unknown. */
+static SHELL_NONNULL(1, 3) bool flow_catalog_bind_printf_writer(
+    shell_flow_literal_scalar_catalog_t *catalog, uint8_t owner,
+    const shell_dep_printf_assignment_request_t *write) {
+  if (catalog->writes[owner].name)
+    return true;
+  if (catalog->target_count ==
+      sizeof catalog->target / sizeof catalog->target[0])
+    return false;
+  catalog->writes[owner] = *write;
+  catalog->target[catalog->target_count++] =
+      (shell_dep_printf_scalar_ref_t){write->name, write->name_length};
+  catalog->target_count =
+      flow_scalar_names_unique(catalog->target, catalog->target_count);
+  return true;
+}
+
 /* This runs only when a reaching-value catalog has been requested and
  * actual composed store occurrences exist. One reachable DAG schedule
  * orders the write recipes; RHS names borrow the same scalar transfer
@@ -6004,27 +6023,19 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
         if (!flow_catalog_charge(cmd->token_lens[token] + 1u, remaining,
                                  &limited))
           break;
+      shell_dep_printf_assignment_request_t write;
+      if (!limited && !catalog->writes[point->owner].name &&
+          shell_dep_printf_resolved_dynamic_assignment_request(
+              dep, point->owner, &write, flow_catalog_lookup_at, &query))
+        (void)flow_catalog_bind_printf_writer(catalog, point->owner, &write);
       char bytes[sizeof(((flow_literal_value_key_t *)0)->bytes)];
       size_t written;
-      shell_dep_printf_assignment_request_t write;
-      if (!limited && shell_dep_printf_bound_assignment_bytes(
-                          dep, point->owner, &write, bytes, sizeof bytes,
-                          &written, flow_catalog_lookup_at, &query)) {
-        if (!catalog->writes[point->owner].name) {
-          if (catalog->target_count ==
-              sizeof catalog->target / sizeof catalog->target[0])
-            continue;
-          /* This name is the actual incoming canonical scalar data, not
-           * a variable name guessed from the lexical -v operand. */
-          catalog->writes[point->owner] = write;
-          catalog->target[catalog->target_count++] =
-              (shell_dep_printf_scalar_ref_t){write.name, write.name_length};
-          catalog->target_count =
-              flow_scalar_names_unique(catalog->target, catalog->target_count);
-        }
+      if (!limited && catalog->writes[point->owner].name &&
+          shell_dep_printf_bound_assignment_bytes(
+              dep, point->owner, &write, bytes, sizeof bytes, &written,
+              flow_catalog_lookup_at, &query))
         flow_catalog_intern_composed(catalog, point->owner, bytes, written,
                                      &used);
-      }
     }
     for (uint8_t link = flow_composed_first(dep, point, catalog);
          link && budget && !limited;

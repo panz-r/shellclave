@@ -36505,6 +36505,21 @@ static SHELL_NONNULL(1, 2, 5) bool dep_printf_resolved_dynamic_name(
   return true;
 }
 
+bool shell_dep_printf_resolved_dynamic_assignment_request(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_printf_assignment_request_t *request,
+    shell_word_scalar_lookup_fn lookup, void *context) {
+  shell_dep_printf_scalar_ref_t source;
+  dep_token_t identifier;
+  if (!shell_dep_printf_dynamic_assignment_source(graph, owner, &source) ||
+      !dep_printf_resolved_dynamic_name(source.name, lookup, context,
+                                        source.length, &identifier))
+    return false;
+  *request =
+      (shell_dep_printf_assignment_request_t){identifier.start, identifier.len};
+  return true;
+}
+
 bool shell_dep_printf_bound_assignment_bytes(
     const shell_dep_graph_t *graph, uint32_t owner,
     shell_dep_printf_assignment_request_t *request, char *bytes,
