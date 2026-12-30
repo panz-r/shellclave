@@ -1567,6 +1567,8 @@ typedef struct {
   uint8_t export_head[SHELL_DEP_MAX_NODES], export_next[SHELL_DEP_MAX_NODES];
   uint8_t representatives[SHELL_DEP_MAX_NODES];
   shell_dep_printf_assignment_request_t writes[SHELL_DEP_MAX_NODES];
+  shell_flow_owner_set_t
+      assigned_read_failures; /* Exact values on raw failure only. */
   shell_dep_printf_scalar_ref_t copies[SHELL_DEP_MAX_NODES];
   shell_dep_scalar_equality_witness_t equalities[SHELL_DEP_MAX_NODES];
   shell_dep_scalar_comparison_t peer_equalities[SHELL_DEP_MAX_NODES];

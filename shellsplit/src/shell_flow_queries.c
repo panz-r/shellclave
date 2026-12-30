@@ -4636,6 +4636,8 @@ bool shell_flow_literal_scalar_source_bytes(const shell_dep_graph_t *dep,
                                                     bytes, capacity, length) ||
           flow_literal_read_bytes(dep, source, &request, bytes, capacity,
                                   length) ||
+          flow_literal_read_assigned_failure_bytes(dep, source, &request, bytes,
+                                                   capacity, length) ||
           flow_literal_captured_bytes(dep, source, bytes, capacity, length) ||
           shell_dep_scalar_equality_witness_bytes(&node->cmd, &equal, bytes,
                                                   capacity, length));
@@ -4755,6 +4757,7 @@ bool shell_flow_literal_scalar_catalog_build_limited(
   memset(catalog->export_next, 0, sizeof catalog->export_next);
   memset(catalog->materialized_slot, 0, sizeof catalog->materialized_slot);
   memset(catalog->writes, 0, sizeof catalog->writes);
+  catalog->assigned_read_failures = (shell_flow_owner_set_t){0};
   memset(catalog->copies, 0, sizeof catalog->copies);
   memset(catalog->equalities, 0, sizeof catalog->equalities);
   memset(catalog->peer_equalities, 0, sizeof catalog->peer_equalities);
@@ -4762,7 +4765,8 @@ bool shell_flow_literal_scalar_catalog_build_limited(
   shell_dep_printf_assignment_request_t *writes = catalog->writes;
   shell_flow_owner_set_t prefixed = flow_scalar_prefixed_owners(dep);
   shell_flow_owner_set_t selected = {0}, captured = {0}, targets = {0};
-  shell_flow_owner_set_t export_success = {0}, export_targets = {0};
+  shell_flow_owner_set_t export_success = {0}, export_targets = {0},
+                         failure_candidates = {0};
   memset(representatives, SHELL_FLOW_NO_OWNER, SHELL_DEP_MAX_NODES);
   unsigned count = 0;
   for (uint16_t at = 0; at < flow->point_count; ++at) {
@@ -4791,23 +4795,37 @@ bool shell_flow_literal_scalar_catalog_build_limited(
       if (doc < SHELL_DEP_MAX_NODES && doc < dep->node_count)
         shell_flow_owner_insert(&captured, doc);
     }
-    if (point->kind == SHELL_FLOW_RETURN_SUCCESS &&
+    if ((point->kind == SHELL_FLOW_RETURN_SUCCESS ||
+         point->kind == SHELL_FLOW_RETURN_FAILURE) &&
         dep->nodes[point->owner].type == SHELL_NODE_CMD) {
       const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
-      if (!cmd->status_pipeline && !cmd->backgrounded &&
+      unsigned framing = shell_flow_read_process_framing(flow, point->owner);
+      bool failure = point->kind == SHELL_FLOW_RETURN_FAILURE;
+      bool assigned =
+          failure && cmd->read_plain_target_argument &&
+          (cmd->read_outcomes & SHELL_DEP_READ_ASSIGNED_FAILURE) &&
+          !(cmd->read_outcomes &
+            (SHELL_DEP_READ_UNASSIGNED_FAILURE | SHELL_DEP_READ_UNPROVED)) &&
+          (cmd->read_input_origin_local ||
+           framing == SHELL_FLOW_READ_FRAMING_PARTIAL ||
+           framing == SHELL_FLOW_READ_FRAMING_EMPTY);
+      if ((!failure || assigned) && !cmd->status_pipeline &&
+          !cmd->backgrounded &&
           (!cmd->has_redirections ||
            shell_dep_literal_setup_preserves_scalars(cmd) ||
            (cmd->status_file_redirections && cmd->read_input_origin_local) ||
-           shell_flow_read_process_framing(flow, point->owner) ==
-               SHELL_FLOW_READ_FRAMING_COMPLETE) &&
+           framing == SHELL_FLOW_READ_FRAMING_COMPLETE || assigned) &&
           !(cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
           !shell_flow_owner_contains(&prefixed, point->owner)) {
         uint16_t operation = shell_dep_env_operation(cmd->status_env);
-        if (operation == SHELL_DEP_ENV_EXPORT ||
-            operation == SHELL_DEP_ENV_REMOVE_EXPORT)
+        if (!failure && (operation == SHELL_DEP_ENV_EXPORT ||
+                         operation == SHELL_DEP_ENV_REMOVE_EXPORT))
           shell_flow_owner_insert(&export_success, point->owner);
-        else
+        else {
           doc = point->owner;
+          if (assigned)
+            shell_flow_owner_insert(&failure_candidates, doc);
+        }
       }
     }
     if ((point->kind == SHELL_FLOW_PREDICATE ||
@@ -4892,6 +4910,13 @@ bool shell_flow_literal_scalar_catalog_build_limited(
         exact =
             flow_literal_read_bytes(dep, doc, &writes[doc], keys[used].bytes,
                                     sizeof keys[used].bytes, &length);
+      if (!exact && shell_flow_owner_contains(&failure_candidates, doc) &&
+          flow_literal_read_assigned_failure_bytes(
+              dep, doc, &writes[doc], keys[used].bytes, sizeof keys[used].bytes,
+              &length)) {
+        exact = true;
+        shell_flow_owner_insert(&catalog->assigned_read_failures, doc);
+      }
       if (!exact && dep->nodes[doc].type == SHELL_NODE_CMD &&
           !shell_flow_owner_contains(&captured, doc))
         exact = shell_dep_scalar_equality_witness_bytes(
@@ -5314,11 +5339,17 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
     copied = flow_named_scalar_transfer(state, source_write->name,
                                         source_write->length, attributes, saved,
                                         copy);
-  if (exact_writer || (write && write->name && !copy_writer &&
-                       point->kind == SHELL_FLOW_RETURN_SUCCESS)) {
-    /* The invocation may replace the value even on failure. Only its
-     * independent successful return establishes the exact rendered bytes.
-     * Neither phase installs scalar attributes. */
+  bool assigned_read_failure =
+      state->literal_catalog &&
+      shell_flow_owner_contains(&state->literal_catalog->assigned_read_failures,
+                                point->owner);
+  if (exact_writer ||
+      (write && write->name && !copy_writer &&
+       point->kind == (assigned_read_failure ? SHELL_FLOW_RETURN_FAILURE
+                                             : SHELL_FLOW_RETURN_SUCCESS))) {
+    /* The invocation may replace the value even on failure. Only the
+     * independent certified raw-return lane supplies rendered bytes,
+     * including a finite frame whose failure necessarily assigned. */
     uint8_t value = exact_writer || state->protected_name
                         ? SHELL_FLOW_NO_OWNER
                         : state->literal_values[point->owner];
