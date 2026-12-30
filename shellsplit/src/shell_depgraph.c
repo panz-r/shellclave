@@ -16975,10 +16975,12 @@ bool shell_dep_env_reads_scalar(const shell_dep_cmd_t *cmd, const char *name,
     return false;
   for (uint32_t j = shell_dep_env_operand_index(cmd, cmd->status_env);
        j < cmd->token_count; ++j) {
-    const char *source;
-    size_t width;
-    if (shell_dep_env_operand_copy_source(cmd, j, &source, &width) &&
-        width == length && !memcmp(source, name, length))
+    const char *word = cmd->tokens[j];
+    size_t width = cmd->token_lens[j];
+    const char *equal = memchr(word, '=', width);
+    if (equal &&
+        shell_word_assignment_uses_scalar(
+            equal + 1u, width - (size_t)(equal + 1u - word), name, length))
       return true;
   }
   return false;
@@ -17007,17 +17009,15 @@ static SHELL_NONNULL(1) uint16_t
     if (shell_source_word_has_dynamic_syntax_in_context(
             word, end, SHELL_SOURCE_WORD_ASSIGNMENT)) {
       /* Export-attribute builtins give their assignment operands Bash
-       * assignment context. Admit only the same pure constant RHS
-       * already supported for ordinary and command-local assignments. */
+       * assignment context. Admit the same bounded passive RHS grammar as
+       * command-local assignments. Read edges remain source incidence, not
+       * values. */
       shell_dep_doc_t value = {.kind = SHELL_DOC_ENVVAR,
                                .value = word + name + 1u,
                                .value_len = (uint32_t)(end - name - 1u)};
       char bytes[SHELL_SCALAR_OPERAND_BYTES];
       size_t written;
-      const char *source;
-      size_t source_length;
-      if (!dep_environment_copy_source(value.value, value.value_len, &source,
-                                       &source_length) &&
+      if (!shell_word_passive_assignment_value(value.value, value.value_len) &&
           !shell_dep_doc_write_exact_scalar_value(&value, bytes, sizeof bytes,
                                                   &written))
         return 0;

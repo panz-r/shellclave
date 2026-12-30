@@ -242,6 +242,16 @@ bool shell_word_write_bound_quoted_argument(
 bool shell_word_passive_assignment_value(const char *text, size_t length)
     SHELL_NONNULL(1);
 
+/* Read incidence, not byte contribution: a supported transform may
+ * test a name without emitting any of its stored bytes. Partial visitor
+ * output is not evidence unless the complete assignment is certified. */
+bool shell_word_visit_assignment_references(
+    const char *text, size_t length, shell_word_named_reference_visitor_t visit,
+    void *context) SHELL_NONNULL(1, 3);
+bool shell_word_assignment_uses_scalar(const char *text, size_t length,
+                                       const char *name, size_t name_length)
+    SHELL_NONNULL(1, 3);
+
 /* Assignment context adds bare named reference fragments to the same
  * bounded scalar composer, without argv splitting. Complex transforms
  * remain in the explicitly quote-protected subset. Tilde and process

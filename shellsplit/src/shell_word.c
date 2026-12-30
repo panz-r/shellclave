@@ -777,23 +777,59 @@ static SHELL_NONNULL(1, 4) void passive_assignment_fragment(const char *source,
                                                             bool quoted,
                                                             void *context) {
   (void)quoted; /* Assignment words do not split ordinary scalar reads. */
-  if (!passive_quoted_transform(source, length))
-    *(bool *)context = true;
+  named_reference_scan_t *scan = context;
+  if (!passive_quoted_transform(source, length)) {
+    scan->unproved = true;
+    return;
+  }
+  if (!scan->visit ||
+      shell_source_dollar_arithmetic_open(source, length, 0, NULL))
+    return;
+  const char *name;
+  size_t width;
+  if (!named_parameter_fragment(source, length, &name, &width)) {
+    size_t start;
+    if (!shell_scalar_transform_head(source, length, &start)) {
+      scan->unproved = true;
+      return;
+    }
+    start += source[start] == '#';
+    size_t at =
+        shell_scalar_transform_name_end(source, length - 1u, start, &width);
+    if (!width || at - start != width) {
+      scan->unproved = true;
+      return;
+    }
+    name = source + start;
+  }
+  scan->visit(name, width, scan->context);
 }
 
-bool shell_word_passive_assignment_value(const char *text, size_t length) {
+static SHELL_NONNULL(1, 3) bool visit_passive_assignment(
+    const char *text, size_t length, named_reference_scan_t *scan) {
   if (memchr(text, '~', length) || memchr(text, '<', length) ||
       memchr(text, '>', length))
     return false;
-  bool rejected = false;
   return shell_builtin_visit_word_mode(
              text, length, origin_ignore_literal, passive_assignment_fragment,
-             &rejected,
+             scan,
              SHELL_WORD_VISIT_ASSIGNMENT_TRANSFORMS |
                  SHELL_WORD_VISIT_UNQUOTED_DYNAMIC |
                  SHELL_WORD_VISIT_REJECT_EMPTY_PROCESS,
              NULL) &&
-         !rejected;
+         !scan->unproved;
+}
+
+bool shell_word_passive_assignment_value(const char *text, size_t length) {
+  named_reference_scan_t scan = {0};
+  return visit_passive_assignment(text, length, &scan);
+}
+
+bool shell_word_visit_assignment_references(
+    const char *text, size_t length, shell_word_named_reference_visitor_t visit,
+    void *context) {
+  named_reference_scan_t scan = {visit, context, false};
+  return visit_passive_assignment(text, length, &scan);
 }
 
 static SHELL_NONNULL(1, 4) void bound_quoted_fragment(const char *source,
@@ -896,6 +932,14 @@ static SHELL_NONNULL(1, 3) void match_origin_reference(const char *name,
   named_reference_match_t *match = context;
   match->matched |=
       length == match->length && !memcmp(name, match->name, length);
+}
+
+bool shell_word_assignment_uses_scalar(const char *text, size_t length,
+                                       const char *name, size_t name_length) {
+  named_reference_match_t match = {name, name_length, false};
+  return shell_word_visit_assignment_references(
+             text, length, match_origin_reference, &match) &&
+         match.matched;
 }
 
 bool shell_word_quoted_scalar_uses(const char *text, size_t length,
