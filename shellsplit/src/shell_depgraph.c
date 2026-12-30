@@ -17356,20 +17356,44 @@ static SHELL_NONNULL(1, 3, 5, 6) bool dep_getopts_batch_field_same(
          an == bn && !memcmp(a, b, an);
 }
 
-bool shell_dep_getopts_literal_batch_same(
+bool shell_dep_getopts_literal_cursor_compatible(
+    const shell_dep_getopts_literal_batch_t *previous,
+    const shell_dep_getopts_literal_batch_t *next,
+    shell_dep_getopts_cursor_t cursor, uint32_t *remaining, bool *limited) {
+  if (!previous->data || !next->data || !cursor.offset)
+    return false;
+  unsigned compared = cursor.argument + (cursor.offset > 1u);
+  if (compared > previous->count || compared > next->count)
+    return false;
+  for (unsigned j = 0; j < compared; ++j)
+    if (!dep_getopts_batch_field_same(previous->data, previous->first + j,
+                                      next->data, next->first + j, remaining,
+                                      limited))
+      return false;
+  return true;
+}
+
+bool shell_dep_getopts_literal_data_same(
     const shell_dep_getopts_literal_batch_t *left,
     const shell_dep_getopts_literal_batch_t *right, uint32_t *remaining,
     bool *limited) {
-  if (!left->data || !right->data || left->form != right->form ||
-      left->count != right->count ||
-      !dep_getopts_batch_field_same(left->head, left->optstring, right->head,
-                                    right->optstring, remaining, limited))
+  if (!left->data || !right->data || left->count != right->count)
     return false;
   for (unsigned j = 0; j < left->count; ++j)
     if (!dep_getopts_batch_field_same(left->data, left->first + j, right->data,
                                       right->first + j, remaining, limited))
       return false;
   return true;
+}
+
+bool shell_dep_getopts_literal_batch_same(
+    const shell_dep_getopts_literal_batch_t *left,
+    const shell_dep_getopts_literal_batch_t *right, uint32_t *remaining,
+    bool *limited) {
+  return left->data && right->data && left->form == right->form &&
+         dep_getopts_batch_field_same(left->head, left->optstring, right->head,
+                                      right->optstring, remaining, limited) &&
+         shell_dep_getopts_literal_data_same(left, right, remaining, limited);
 }
 
 bool shell_dep_getopts_literal_result_at(

@@ -5337,9 +5337,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) bool flow_getopts_progress_limited(
           if (shell_flow_owner_contains(fresh, owner))
             cursor = initial;
           else if (state.owner != SHELL_FLOW_NO_OWNER &&
-                   shell_dep_getopts_literal_batch_same(&batches[state.owner],
-                                                        &batches[owner],
-                                                        remaining, &limited))
+                   shell_dep_getopts_literal_cursor_compatible(
+                       &batches[state.owner], &batches[owner], state.cursor,
+                       remaining, &limited))
             cursor = state.cursor;
         }
         if (shell_flow_owner_contains(&seen, owner)) {
@@ -5418,9 +5418,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) bool flow_getopts_progress_limited(
       else if (incoming[to].owner != state.owner &&
                (incoming[to].owner == SHELL_FLOW_NO_OWNER ||
                 state.owner == SHELL_FLOW_NO_OWNER ||
-                !shell_dep_getopts_literal_batch_same(
+                !shell_dep_getopts_literal_cursor_compatible(
                     &batches[incoming[to].owner], &batches[state.owner],
-                    remaining, &limited)))
+                    state.cursor, remaining, &limited)))
         incoming[to] = unknown;
       if (limited)
         return false;

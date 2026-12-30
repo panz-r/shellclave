@@ -15267,6 +15267,38 @@ static void test_literal_getopts_continuation_observes_selected_option(void) {
         "OPTIND=1 && if probe; then getopts ab left -ab; else getopts ab right "
         "-a; fi && getopts ab choice -ab && logtool discard \"$choice\"",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "OPTIND=1 && getopts a first -ab && getopts b choice -ab && logtool "
+        "discard \"$choice\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "OPTIND=1 && getopts a first -ab && getopts c choice -ab && logtool "
+        "discard \"$choice\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "set -- -ab && OPTIND=1 && getopts ab choice && getopts ab choice -ab "
+        "&& logtool discard \"$choice\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "set -- -ab && OPTIND=1 && getopts ab choice -ab && getopts ab choice "
+        "&& logtool discard \"$choice\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "set -- -ac && OPTIND=1 && getopts ab choice && getopts ab choice -ab "
+        "&& logtool discard \"$choice\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "OPTIND=1 && getopts ab choice -a -c && getopts ab choice -a -b && "
+        "logtool discard \"$choice\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "OPTIND=1 && getopts ab choice -a && getopts ab choice -a -b && "
+        "logtool discard \"$choice\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "OPTIND=1 && getopts ab choice -a -c && getopts ab choice -d -b && "
+        "logtool discard \"$choice\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.path = "/project/a";
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate,

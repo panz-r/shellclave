@@ -90,6 +90,21 @@ bool shell_dep_getopts_literal_batch(const shell_dep_cmd_t *cmd,
                                      shell_dep_getopts_literal_batch_t *out,
                                      uint32_t *remaining, bool *limited)
     SHELL_NONNULL(1, 4, 5, 6);
+/* Compare exactly the already traversed portion of two literal data
+ * frames. At a new argument boundary the unvisited suffix may differ;
+ * inside a cluster the actual current word must also agree. */
+bool shell_dep_getopts_literal_cursor_compatible(
+    const shell_dep_getopts_literal_batch_t *previous,
+    const shell_dep_getopts_literal_batch_t *next,
+    shell_dep_getopts_cursor_t cursor, uint32_t *remaining, bool *limited)
+    SHELL_NONNULL(1, 2, 4, 5);
+
+/* Cursor continuity depends on the actual data vector, not on the
+ * optstring used to interpret the next selected byte. */
+bool shell_dep_getopts_literal_data_same(
+    const shell_dep_getopts_literal_batch_t *left,
+    const shell_dep_getopts_literal_batch_t *right, uint32_t *remaining,
+    bool *limited) SHELL_NONNULL(1, 2, 3, 4);
 bool shell_dep_getopts_literal_batch_same(
     const shell_dep_getopts_literal_batch_t *left,
     const shell_dep_getopts_literal_batch_t *right, uint32_t *remaining,
