@@ -12455,6 +12455,14 @@ test_read_inline_delivery_waives_only_empty_or_complete_records(void) {
   CHECK(effect.status == SG_EFFECT_NO_MATCH);
   CHECK(shellsplit_test_metadata_work(
             SHELLSPLIT_TEST_WORK_READ_DELIVERY_SUMMARY) == 1u);
+  const char process_input[] = "IFS= read -rd: item < <(printf 'a:b')";
+  CHECK(shell_dep_graph_parse(process_input, sizeof process_input - 1u,
+                              "/project", NULL, &graph) == SHELL_DEP_OK);
+  shellsplit_test_source_scan_reset();
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) == SG_OK);
+  CHECK(effect.status == SG_EFFECT_NO_MATCH);
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_READ_DELIVERY_SUMMARY) == 0u);
   sg_gate_free(gate);
   st_policy_free(read);
   st_policy_free(recover);

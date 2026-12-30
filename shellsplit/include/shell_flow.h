@@ -121,7 +121,27 @@ typedef struct {
   /* Known prefix copies borrow a literal origin, biased by one. Zero
    * leaves the store's own document as the value source. */
   uint8_t entry_scalar_alias_value[SHELL_DEP_MAX_NODES];
+  /* Two bits per reader owner, only for a certified local process producer. */
+  uint8_t read_process_framing[(SHELL_DEP_MAX_NODES + 3u) / 4u];
 } shell_flow_graph_t;
+
+typedef enum {
+  SHELL_FLOW_READ_FRAMING_UNKNOWN,
+  SHELL_FLOW_READ_FRAMING_EMPTY,
+  SHELL_FLOW_READ_FRAMING_COMPLETE,
+  SHELL_FLOW_READ_FRAMING_PARTIAL,
+} shell_flow_read_framing_t;
+
+/* Conditional on literal payload delivery and EOF. It does not claim that
+ * setup succeeds, that either command is reached, or that I/O succeeds. */
+static inline SHELL_NONNULL(1) shell_flow_read_framing_t
+    shell_flow_read_process_framing(const shell_flow_graph_t *flow,
+                                    uint8_t owner) {
+  unsigned shift = 2u * (owner % 4u);
+  return (shell_flow_read_framing_t)((flow->read_process_framing[owner / 4u] >>
+                                      shift) &
+                                     3u);
+}
 
 typedef enum {
   SHELL_FLOW_TEST_CONTEXT_UNKNOWN,

@@ -28857,9 +28857,15 @@ typedef struct {
 
 /* The local input summary is a source fact, not a result of any one
  * handler policy. Cache unknown as well as both literal outcomes. */
-static SHELL_NONNULL(1, 3) bool read_recovery_without_partial_record(
-    const shell_dep_graph_t *graph, uint8_t owner,
-    read_recovery_delivery_memo_t *memo) {
+static SHELL_NONNULL(1, 4) bool read_recovery_without_partial_record(
+    const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
+    uint8_t owner, read_recovery_delivery_memo_t *memo) {
+  if (flow) {
+    shell_flow_read_framing_t known =
+        shell_flow_read_process_framing(flow, owner);
+    if (known != SHELL_FLOW_READ_FRAMING_UNKNOWN)
+      return known != SHELL_FLOW_READ_FRAMING_PARTIAL;
+  }
   enum { UNSCANNED, NOT_WAIVED, WAIVED };
   if (memo->delivery[owner] == UNSCANNED) {
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
@@ -28924,7 +28930,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t
       if (!(outcomes & SHELL_DEP_READ_ASSIGNED_FAILURE))
         continue;
       if (step->rule.read_recovery_assume_inline_delivery &&
-          read_recovery_without_partial_record(graph, owner, delivery))
+          read_recovery_without_partial_record(graph, flow, owner, delivery))
         continue;
       if (status != SHELL_FLOW_INVOCATION_REACHED) {
         witness = owner;

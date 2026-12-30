@@ -131,6 +131,7 @@ typedef struct {
   shell_flow_owner_set_t pipeline_tail;
   /* Immediate lexical scope, from the same census used for control links. */
   uint8_t owner_parent[SHELL_DEP_MAX_NODES];
+  uint8_t read_process_framing[(SHELL_DEP_MAX_NODES + 3u) / 4u];
   uint8_t next[SHELL_DEP_MAX_NODES];
   uint8_t connector[SHELL_DEP_MAX_NODES];
   uint8_t body[SHELL_DEP_MAX_NODES], case_next_body[SHELL_DEP_MAX_NODES];

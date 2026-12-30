@@ -671,6 +671,12 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
     shell_dep_text_first_record_t record;
     if (!shell_dep_read_local_process_record(g, i, &record))
       continue;
+    unsigned classification = record.terminated
+                                  ? SHELL_FLOW_READ_FRAMING_COMPLETE
+                              : record.bytes ? SHELL_FLOW_READ_FRAMING_PARTIAL
+                                             : SHELL_FLOW_READ_FRAMING_EMPTY;
+    model->read_process_framing[i / 4u] |=
+        (uint8_t)(classification << (2u * (i % 4u)));
     uint8_t writer = node->cmd.read_input_local_process_source - 1u;
     if (process_reader[writer])
       return false;
