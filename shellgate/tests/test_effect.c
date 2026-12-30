@@ -14444,6 +14444,18 @@ test_printf_assignment_destination_is_a_request_not_a_binding(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "dest=scratch; printf \"-v${dest}\" 'éx'", SG_EFFECT_NO_MATCH, 0,
         0);
+  check(gate, "data='éx'; printf -v scratch '%s' \"$data\"", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "data='éé'; printf -v scratch '%s' \"${data}\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "data='a\\nb'; printf -v scratch '%b' \"$data\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "data=xy; printf -v scratch '%s%s' \"$data\" \"$data\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "data=x; unset data; printf -v scratch '%s' \"$data\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "dest=scratch; printf \"-v$dest\" '%s' \"$dest\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.first.printf_assignment_max_bytes = 0u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "printf -v scratch '%s'", SG_EFFECT_NO_MATCH, 0, 0);

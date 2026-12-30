@@ -3635,10 +3635,11 @@ bool shell_dep_printf_assignment_evidence(
     shell_dep_printf_literal_assignment_t *out, bool *extent_known)
     SHELL_NONNULL(1, 3, 4);
 
-/* Also admit one attached -v operand formed by a fixed prefix and one
- * quoted scalar read. The caller establishes the scalar's exact value at
- * this invocation. Its name must survive as a contiguous ordinary Bash
- * identifier. Out borrows that caller value on success. */
+/* The caller establishes the exact non-NUL scalar bytes at this
+ * invocation. One or more whole quoted reads in data slots borrow that
+ * value directly. An attached -v operand may use the same scalar if its
+ * bytes form an ordinary identifier; the published name then borrows value.
+ * The request and rendered extent remain separate from storage binding. */
 bool shell_dep_printf_bound_assignment_evidence(
     const shell_dep_graph_t *graph, uint32_t owner, const char *name,
     size_t name_length, const char *value, size_t value_length,

@@ -14725,15 +14725,17 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
       shell_dep_printf_literal_assignment_t assignment;
       bool extent_known;
       status = PRINTF_ASSIGNMENT_SCANNED;
-      bool observed = shell_dep_printf_assignment_evidence(
-          graph, owner, &assignment, &extent_known);
-      if (!observed && entry_scalar->document &&
+      bool observed;
+      if (entry_scalar->document &&
           shell_flow_owner_contains(&entry_scalar->projection.live,
                                     (uint8_t)owner)) {
         const shell_dep_doc_t *doc = entry_scalar->document;
         observed = shell_dep_printf_bound_assignment_evidence(
             graph, owner, doc->name, doc->name_len, entry_scalar->value,
             entry_scalar->length, &assignment, &extent_known);
+      } else {
+        observed = shell_dep_printf_assignment_evidence(
+            graph, owner, &assignment, &extent_known);
       }
       if (observed) {
         memo->request[owner] = (shell_dep_printf_assignment_request_t){

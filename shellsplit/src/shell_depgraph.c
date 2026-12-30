@@ -33741,9 +33741,15 @@ typedef struct {
 } dep_printf_literal_run_t;
 
 typedef struct {
+  const char *name, *value;
+  size_t name_length, value_length;
+} dep_printf_scalar_t;
+
+typedef struct {
   const shell_dep_cmd_t *command;
   uint32_t next;
   uint8_t character_mode;
+  const dep_printf_scalar_t *scalar;
   dep_printf_literal_run_t *runs; /* Optional format recipe, never argv. */
   unsigned separators, run_limit;
   bool too_wide;
@@ -34004,9 +34010,29 @@ static SHELL_NONNULL(1) bool dep_printf_literal_operand(
   format->literal_data_rejected = false;
   format->pending_operand_escape = false;
   format->operand_radix = 0u;
-  bool decoded_all = shell_word_visit_static_argument(
-      data->command->tokens[at], data->command->token_lens[at],
-      dep_printf_string_byte, format, &decoded);
+  const char *name;
+  size_t length;
+  const dep_printf_scalar_t *scalar = data->scalar;
+  bool decoded_all;
+  if (scalar &&
+      shell_word_quoted_named_parameter(data->command->tokens[at],
+                                        data->command->token_lens[at], &name,
+                                        &length) &&
+      length == scalar->name_length && !memcmp(name, scalar->name, length)) {
+    /* The scalar already represents one quoted argv field. Do not feed
+     * those bytes back through the source decoder or a second expander. */
+    decoded_all = true;
+    for (size_t j = 0; j < scalar->value_length; ++j) {
+      if (!dep_printf_string_byte((unsigned char)scalar->value[j], j, format)) {
+        decoded_all = false;
+        break;
+      }
+    }
+  } else {
+    decoded_all = shell_word_visit_static_argument(
+        data->command->tokens[at], data->command->token_lens[at],
+        dep_printf_string_byte, format, &decoded);
+  }
   return (decoded_all || format->literal_stopped) &&
          !format->literal_data_rejected &&
          (!format->pending_operand_escape ||
@@ -34435,10 +34461,12 @@ static SHELL_NONNULL(1, 3) bool dep_printf_literal_cycles(
 
 static SHELL_NONNULL(1) bool dep_printf_literal_shape_at(
     const shell_dep_cmd_t *cmd, uint32_t at, bool after_options,
-    uint8_t character_mode, shell_dep_text_extent_t *extent,
-    shell_dep_text_first_line_t *first) {
-  dep_printf_literal_args_t args = {
-      .command = cmd, .next = at + 1u, .character_mode = character_mode};
+    uint8_t character_mode, const dep_printf_scalar_t *scalar,
+    shell_dep_text_extent_t *extent, shell_dep_text_first_line_t *first) {
+  dep_printf_literal_args_t args = {.command = cmd,
+                                    .next = at + 1u,
+                                    .character_mode = character_mode,
+                                    .scalar = scalar};
   dep_token_t format = {cmd->tokens[at], cmd->token_lens[at]};
   if (shell_source_argument_has_dynamic_syntax(format.start, format.len))
     return false;
@@ -34458,8 +34486,8 @@ static SHELL_NONNULL(1) bool dep_printf_literal_shape(
   const shell_dep_cmd_t *cmd =
       dep_printf_request(graph, owner, &at, &after_options);
   return cmd && dep_printf_literal_shape_at(cmd, at, after_options,
-                                            graph->entry_character_mode, extent,
-                                            first);
+                                            graph->entry_character_mode, NULL,
+                                            extent, first);
 }
 
 static SHELL_NONNULL(1, 4) bool dep_printf_plain_target_name(
@@ -34522,13 +34550,14 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_printf_assignment_target(
   return false;
 }
 
-static SHELL_NONNULL(1, 6, 7) bool dep_printf_assignment_evidence_at(
+static SHELL_NONNULL(1, 7, 8) bool dep_printf_assignment_evidence_at(
     const shell_dep_cmd_t *cmd, uint32_t at, bool after_options,
-    uint8_t character_mode, dep_token_t identifier,
-    shell_dep_printf_literal_assignment_t *out, bool *extent_known) {
+    uint8_t character_mode, const dep_printf_scalar_t *scalar,
+    dep_token_t identifier, shell_dep_printf_literal_assignment_t *out,
+    bool *extent_known) {
   shell_dep_text_extent_t rendered = {0};
-  bool exact = dep_printf_literal_shape_at(cmd, at, after_options,
-                                           character_mode, &rendered, NULL);
+  bool exact = dep_printf_literal_shape_at(
+      cmd, at, after_options, character_mode, scalar, &rendered, NULL);
   if (!exact) {
     /* With bare %s, an unresolved whole quoted scalar contributes exactly
      * one data field and cannot become a format or another destination. */
@@ -34569,7 +34598,7 @@ bool shell_dep_printf_assignment_evidence(
       !dep_printf_assignment_target(cmd, &at, &identifier, &after_options))
     return false;
   return dep_printf_assignment_evidence_at(cmd, at, after_options,
-                                           graph->entry_character_mode,
+                                           graph->entry_character_mode, NULL,
                                            identifier, out, extent_known);
 }
 
@@ -34579,7 +34608,17 @@ bool shell_dep_printf_bound_assignment_evidence(
     shell_dep_printf_literal_assignment_t *out, bool *extent_known) {
   const shell_dep_cmd_t *cmd =
       dep_stdout_builtin_request(graph, owner, "printf");
-  if (!cmd || !value_length || value_length > UINT32_MAX ||
+  if (!cmd)
+    return false;
+  dep_printf_scalar_t scalar = {name, value, name_length, value_length};
+  uint32_t at;
+  dep_token_t identifier;
+  bool after_options;
+  if (dep_printf_assignment_target(cmd, &at, &identifier, &after_options))
+    return dep_printf_assignment_evidence_at(
+        cmd, at, after_options, graph->entry_character_mode, &scalar,
+        identifier, out, extent_known);
+  if (!value_length || value_length > UINT32_MAX ||
       !dep_logical_env_name_valid(value, value_length) ||
       !shell_builtin_plain_scalar_name(value, value_length))
     return false;
@@ -34601,7 +34640,7 @@ bool shell_dep_printf_bound_assignment_evidence(
   format += end;
   return format < cmd->token_count &&
          dep_printf_assignment_evidence_at(
-             cmd, format, end, graph->entry_character_mode,
+             cmd, format, end, graph->entry_character_mode, &scalar,
              (dep_token_t){value, (uint32_t)value_length}, out, extent_known);
 }
 
