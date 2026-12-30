@@ -18126,6 +18126,18 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
                                  : SETTING_UNPROVED);
             continue;
           }
+          /* An unsettled whole marker may change the explicit winner,
+           * but when all other controls are excluded it cannot change the
+           * scan boundary or consume a following setting. Preserve that
+           * uncertainty in the same precedence state. */
+          if (!pending_profile && whole_marker && !short_grammar &&
+              !stop_at_operand &&
+              opaque_setting_controls_disjoint(
+                  actual, groups, stop,
+                  clause->operand_model->window_stop_at_double_dash, 0u)) {
+            select_explicit_setting(&selection, NULL, 0, SETTING_UNPROVED);
+            continue;
+          }
           /* An authored stop-on-operand grammar still scans a certified
            * long option. It cannot consume another field when every
            * installed setting and value-taking control is excluded. */

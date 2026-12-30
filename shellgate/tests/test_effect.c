@@ -59323,6 +59323,22 @@ static void test_declared_last_verification_marker(void) {
   check_with_limits(
       gate, "read -r v && marker_fixture peer --no-verify \"item$v\" --verify",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  model.setting_explicit_require_literal = false;
+  model.window_stop_at_double_dash = false;
+  add_command_pattern(shape, "marker_fixture peer * --verify");
+  add_command_pattern(shape, "marker_fixture peer * --no-verify");
+  add_command_pattern(shape, "marker_fixture peer --verify *");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "read -r v && marker_fixture peer \"$v\" --verify",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "read -r v && marker_fixture peer \"$v\" --no-verify",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "read -r v && marker_fixture peer --verify \"$v\"",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  model.setting_first_explicit_wins = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "read -r v && marker_fixture peer --verify \"$v\"",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(owner);
