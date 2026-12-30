@@ -4916,7 +4916,8 @@ static void test_effective_launch_environment(void) {
   CHECK(sg_gate_set_reject_mask(
             gate, SG_REJECT_MASK_DEFAULT &
                       ~(SHELL_FEAT_CONDITIONALS | SHELL_FEAT_HERESTRING |
-                        SHELL_FEAT_HEREDOC | SHELL_FEAT_PROCESS_SUB)) == SG_OK);
+                        SHELL_FEAT_HEREDOC | SHELL_FEAT_PROCESS_SUB |
+                        SHELL_FEAT_ARITH)) == SG_OK);
   st_policy_t *commands = command_policy("publish_fixture");
   add_command_pattern(commands, "publish_fixture --explicit");
   add_command_pattern(commands, "publish_fixture --verify=on");
@@ -4961,6 +4962,20 @@ static void test_effective_launch_environment(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "a=on || b=off; VERIFY=$b publish_fixture", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate, "a=o; b=n; VERIFY=$a$b publish_fixture", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "a=o; b=ff; VERIFY=$a$b publish_fixture", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate, "seed=xon; VERIFY=\"${seed:1}\" publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "seed=; VERIFY=\"${seed:-on}\" publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "seed=off; VERIFY=\"${seed:-on}\" publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate, "seed=on; VERIFY=tag:$seed publish_fixture", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate, "seed=on; VERIFY=$seed$unknown publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
   check_with_limits(gate, "seed=on; VERIFY=\"$seed\" publish_fixture", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "seed=off; VERIFY=$seed publish_fixture", &limits,

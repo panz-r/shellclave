@@ -237,6 +237,16 @@ bool shell_word_write_bound_quoted_argument(
     char *destination, size_t capacity, size_t *written)
     SHELL_NONNULL(1, 3, 6, 8);
 
+/* Assignment context adds bare named reference fragments to the same
+ * bounded scalar composer, without argv splitting. Complex transforms
+ * remain in the explicitly quote-protected subset. Tilde and process
+ * substitution remain excluded; the caller owns the assignment shape. */
+bool shell_word_write_bound_assignment_value(
+    const char *text, size_t length, shell_word_scalar_lookup_fn lookup,
+    void *context, shell_dep_entry_character_mode_t characters,
+    char *destination, size_t capacity, size_t *written)
+    SHELL_NONNULL(1, 3, 6, 8);
+
 /* Collect names whose values contribute bytes to an exactly materialized
  * quoted field. A literal fallback, erased slice or length observation does
  * not establish such an origin. This is not a proof of independence. The

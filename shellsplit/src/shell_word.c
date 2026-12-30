@@ -483,7 +483,7 @@ typedef struct {
   char *out;
   size_t capacity, used;
   shell_dep_entry_character_mode_t characters;
-  bool saw, rejected;
+  bool saw, rejected, assignment;
 } bound_quoted_word_t;
 
 static SHELL_NONNULL(1,
@@ -781,7 +781,7 @@ static SHELL_NONNULL(1, 4) void bound_quoted_fragment(const char *source,
   size_t width, count;
   char decimal[SHELL_SCALAR_OPERAND_BYTES];
   bool known = false;
-  if (!word->rejected && quoted) {
+  if (!word->rejected && (quoted || word->assignment)) {
     if (named_parameter_fragment(source, length, &name, &width)) {
       known = word->lookup(name, width, &value, &count, word->context);
       if (known)
@@ -810,22 +810,30 @@ static SHELL_NONNULL(1, 4) void bound_quoted_fragment(const char *source,
   word->used += count;
 }
 
-static SHELL_NONNULL(1, 3, 8, 10) bool write_bound_quoted_argument(
+static SHELL_NONNULL(1, 3, 9, 11) bool write_bound_scalar_word(
     const char *text, size_t length, shell_word_scalar_lookup_fn lookup,
     void *context, shell_dep_entry_character_mode_t characters,
     shell_word_named_reference_visitor_t contributor, void *contributor_context,
-    char *destination, size_t capacity, size_t *written) {
+    bool assignment, char *destination, size_t capacity, size_t *written) {
   bound_quoted_word_t word = {.lookup = lookup,
                               .context = context,
                               .contributor = contributor,
                               .contributor_context = contributor_context,
                               .out = destination,
                               .capacity = capacity,
-                              .characters = characters};
+                              .characters = characters,
+                              .assignment = assignment};
+  /* Assignment context suppresses splitting, but tilde expansion and
+   * process substitutions are not part of this bounded RHS grammar. */
+  if (assignment && (memchr(text, '~', length) || memchr(text, '<', length) ||
+                     memchr(text, '>', length)))
+    return false;
+  unsigned mode =
+      SHELL_WORD_VISIT_TEST_TRANSFORMS | SHELL_WORD_VISIT_REJECT_EMPTY_PROCESS;
+  if (assignment)
+    mode |= SHELL_WORD_VISIT_UNQUOTED_DYNAMIC;
   if (!shell_builtin_visit_word_mode(text, length, bound_quoted_literal,
-                                     bound_quoted_fragment, &word,
-                                     SHELL_WORD_VISIT_TEST_TRANSFORMS |
-                                         SHELL_WORD_VISIT_REJECT_EMPTY_PROCESS,
+                                     bound_quoted_fragment, &word, mode,
                                      NULL) ||
       word.rejected || !word.saw)
     return false;
@@ -837,9 +845,18 @@ bool shell_word_write_bound_quoted_argument(
     const char *text, size_t length, shell_word_scalar_lookup_fn lookup,
     void *context, shell_dep_entry_character_mode_t characters,
     char *destination, size_t capacity, size_t *written) {
-  return write_bound_quoted_argument(text, length, lookup, context, characters,
-                                     NULL, NULL, destination, capacity,
-                                     written);
+  return write_bound_scalar_word(text, length, lookup, context, characters,
+                                 NULL, NULL, false, destination, capacity,
+                                 written);
+}
+
+bool shell_word_write_bound_assignment_value(
+    const char *text, size_t length, shell_word_scalar_lookup_fn lookup,
+    void *context, shell_dep_entry_character_mode_t characters,
+    char *destination, size_t capacity, size_t *written) {
+  return write_bound_scalar_word(text, length, lookup, context, characters,
+                                 NULL, NULL, true, destination, capacity,
+                                 written);
 }
 
 typedef struct {
@@ -913,9 +930,9 @@ shell_word_references_status_t shell_word_collect_bound_quoted_references(
     size_t capacity, size_t *written, shell_word_reference_set_t *out) {
   out->count = 0;
   reference_collection_t collect = {text, out, false};
-  if (!write_bound_quoted_argument(text, length, lookup, context, characters,
-                                   collect_origin_reference, &collect, scratch,
-                                   capacity, written))
+  if (!write_bound_scalar_word(text, length, lookup, context, characters,
+                               collect_origin_reference, &collect, false,
+                               scratch, capacity, written))
     return SHELL_WORD_REFERENCES_UNPROVED;
   return collect.overflow ? SHELL_WORD_REFERENCES_OVERFLOW
                           : SHELL_WORD_REFERENCES_COMPLETE;

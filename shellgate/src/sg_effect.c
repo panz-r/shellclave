@@ -21791,6 +21791,19 @@ static SHELL_NONNULL(1, 3, 6, 7) const shell_dep_doc_t *prefix_predecessor(
              : NULL;
 }
 
+typedef struct {
+  env_bound_scalar_t query;
+  uint8_t owner;
+} local_assignment_value_t;
+
+static bool local_assignment_lookup(const char *name, size_t width,
+                                    const char **value, size_t *length,
+                                    void *context) {
+  local_assignment_value_t *local = context;
+  return env_bound_scalar_value(name, width, local->owner, value, length,
+                                &local->query);
+}
+
 /* A temporary local assignment replaces the whole inherited set, not just
  * one candidate. A certified exact scalar value may be computed without
  * affecting the source-literal policy; all other local values stay opaque. */
@@ -21821,7 +21834,26 @@ static SHELL_NONNULL(1, 2, 6, 7) shell_flow_env_alternatives_t
   const char *name, *actual;
   size_t width;
   uint8_t count = index->prefix_count[owner];
-  if (count && env_prefix_copy_source(local, &name, &width)) {
+  if (count == 1u && !local->flags && local->value) {
+    env_flow_context_t view = *ctx;
+    entry_scalar_arguments_t *scalar = index->scalar;
+    if (scalar && !scalar->flow && scalar->prepare_main)
+      *error = scalar->prepare_main(scalar->main_context);
+    if (!view.flow && scalar)
+      view.flow = scalar->flow;
+    local_assignment_value_t query = {{&view, scalar, error}, owner};
+    if (*error == SG_OK &&
+        shell_word_write_bound_assignment_value(
+            local->value, local->value_len, local_assignment_lookup, &query,
+            ctx->graph->entry_character_mode, storage,
+            SG_EFFECT_MAX_OPERAND_TEXT, &length)) {
+      out.literals[0] = (shell_flow_env_literal_t){storage, length};
+      out.count = 1u;
+      return out;
+    }
+    goto opaque;
+  }
+  if (count > 1u && env_prefix_copy_source(local, &name, &width)) {
     if (count > 1u) {
       if (!prepare_prefix_order(ctx->graph, index, error) ||
           shell_flow_owner_contains(&index->prefix_blocked, owner))
