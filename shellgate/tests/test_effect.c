@@ -18486,6 +18486,12 @@ static void test_raw_record_operand_excludes_actual_delimiter(void) {
   check_with_limits(gate,
                     "v=abc; if probe; then v=xyz; fi; encode --raw \"head$v\"",
                     &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "read -r v && encode --raw $'head\\n'\"$v\"",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "read -r v && encode --raw \"$v\"$'\\n'",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "read -r v && encode --raw \"head$v\"", &shape_limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   model.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("head\n");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(

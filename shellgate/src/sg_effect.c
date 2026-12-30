@@ -13033,8 +13033,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_value(
     return false;
   size_t count = fields[selected].length, skip = model->operand_prefix.length;
   size_t sentinel = model->unresolved_prefix.length;
-  if (count == SIZE_MAX || skip > count ||
-      (skip == count && !scalar_byte_property(clause->kind)))
+  bool measured = count != SIZE_MAX;
+  if ((!measured && clause->kind != SG_EFFECT_COMMAND_ARG_NO_BYTE) ||
+      skip > count || (skip == count && !scalar_byte_property(clause->kind)))
     return false;
   if (fields[selected].opaque) {
     if (!scalar_byte_property(clause->kind) &&
@@ -13067,7 +13068,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_value(
          !operand_prefix(fields[selected].data, count, model->operand_prefix)))
       return false;
   }
-  count -= skip;
+  if (measured)
+    count -= skip;
   fact_truth_t property = FACT_UNKNOWN;
   const st_argv_shape_field_t *field = &fields[selected];
   if (!field->opaque)
@@ -13084,14 +13086,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_value(
      * removal. The unobserved middle never gets a fabricated character. */
     size_t leading =
         field->prefix_length > skip ? field->prefix_length - skip : 0u;
-    size_t trailing =
-        field->suffix_length < count ? field->suffix_length : count;
+    size_t trailing = !measured || field->suffix_length < count
+                          ? field->suffix_length
+                          : count;
     if ((leading && memchr(field->prefix + skip,
                            (int)clause->forbidden_operand_byte, leading)) ||
         (trailing && memchr(field->suffix + field->suffix_length - trailing,
                             (int)clause->forbidden_operand_byte, trailing)))
       property = FACT_NO;
-    else if (leading + trailing == count)
+    else if (measured && leading + trailing == count)
       property = FACT_YES;
   } else if (clause->kind == SG_EFFECT_COMMAND_DESTINATION_IS) {
     size_t leading =
