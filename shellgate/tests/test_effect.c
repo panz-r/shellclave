@@ -16143,6 +16143,18 @@ static void test_wait_source_is_same_shell_launch(void) {
         "render project & pid=$!; transit=\"$pid\" && copy=\"$transit\" "
         "&& wait -- \"$copy\"",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "render project & pid=$!; c1=\"$pid\" && c2=\"$c1\" && "
+        "c3=\"$c2\" && c4=\"$c3\" && c5=\"$c4\" && wait -f -- \"$c5\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "render other & pid=$!; c1=\"$pid\" && c2=\"$c1\" && "
+        "c3=\"$c2\" && c4=\"$c3\" && c5=\"$c4\" && wait -f -- \"$c5\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "render project & pid=$!; c1=\"$pid\" && c2=\"$c1\"; "
+        "c3=\"$c2\" && c4=\"$c3\" && c5=\"$c4\" && wait -f -- \"$c5\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "render project & pid=$!; pid=\"$pid\"; wait -- \"$pid\"",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate,

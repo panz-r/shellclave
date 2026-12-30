@@ -4154,7 +4154,14 @@ static uint8_t flow_job_join(uint8_t old, uint8_t after) {
   return !old || old == after ? after : SHELL_FLOW_NO_OWNER;
 }
 
-enum { FLOW_JOB_COPY_LANES = 2 };
+/* A selected scalar can demand a transitive set of saved-child copies.
+ * Track no more than logarithmically many additional names and allocate
+ * their histories only when this query actually discovers them. */
+enum { FLOW_JOB_COPY_LANES = 10 };
+_Static_assert(SHELL_FLOW_MAX_POINTS < (1u << FLOW_JOB_COPY_LANES),
+               "job query lane budget must cover graph logarithm");
+_Static_assert(FLOW_JOB_COPY_LANES + 1u <= 16u,
+               "each tracked name needs its own attribute bit");
 typedef struct {
   uint8_t *input;
   const char *name;
@@ -4163,8 +4170,8 @@ typedef struct {
 
 typedef struct {
   uint8_t last[SHELL_FLOW_MAX_POINTS];
-  uint8_t *saved; /* Optional second lane for one named scalar. */
-  uint8_t *attributes; /* Three bits per point, only for named claims. */
+  uint8_t *saved;       /* Optional second lane for one named scalar. */
+  uint16_t *attributes; /* One bit per tracked name, on demand. */
   flow_job_copy_lane_t copy[FLOW_JOB_COPY_LANES];
   unsigned copy_count;
   const char *name;
@@ -4478,14 +4485,14 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
   if (point->kind == SHELL_FLOW_ASYNC_LAUNCH &&
       !(dep->nodes[point->owner].cmd.group_kinds & SHELL_GROUP_SUBSHELL))
     last = (uint8_t)(point->owner + 1u);
-  uint8_t attributes = state->attributes ? state->attributes[at] : 0u;
+  uint16_t attributes = state->attributes ? state->attributes[at] : 0u;
   if (state->attributes) {
     if (flow_pristine_name_clobbered(dep, point, state->name, state->length))
       attributes |= 1u;
     for (unsigned j = 0; j < state->copy_count; ++j)
       if (flow_pristine_name_clobbered(dep, point, state->copy[j].name,
                                        state->copy[j].length))
-        attributes |= (uint8_t)(2u << j);
+        attributes |= (uint16_t)(2u << j);
   }
   uint8_t saved = state->saved ? state->saved[at] : 0u;
   uint8_t copy[FLOW_JOB_COPY_LANES] = {0};
@@ -4546,7 +4553,7 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
       state->copy[j].input[to] = joined;
     }
     if (state->attributes) {
-      uint8_t before = state->attributes[to];
+      uint16_t before = state->attributes[to];
       state->attributes[to] |= attributes;
       changed |= state->attributes[to] != before;
     }
@@ -4640,12 +4647,18 @@ void shell_flow_last_job_wait_index_build(
 }
 
 /* Walk explicitly named copy operands outwards from the selected cell.
- * Only two additional lanes are borrowed, independent of graph size.
+ * Retain a bounded transitive name closure. Overflow stays unknown;
+ * untracked names do not borrow a represented name.
+ * The allocation is linear in points times the discovered name count.
+ * A direct capture without copies needs no extra allocation.
  * The flow transfer, not discovery order, decides whether a source
  * was initialized before the destination read it. */
-static SHELL_NONNULL(1, 2, 3, 4) void flow_prepare_job_copies(
+static SHELL_NONNULL(1, 2, 3) uint8_t *flow_prepare_job_copies(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
-    flow_job_state_t *state, uint8_t (*copy)[SHELL_FLOW_MAX_POINTS]) {
+    flow_job_state_t *state) {
+  unsigned budget = 0u;
+  for (uint16_t n = graph->point_count; n; n >>= 1u)
+    ++budget;
   for (unsigned current = 0; current <= state->copy_count; ++current) {
     const char *name = current ? state->copy[current - 1u].name : state->name;
     size_t length = current ? state->copy[current - 1u].length : state->length;
@@ -4665,14 +4678,24 @@ static SHELL_NONNULL(1, 2, 3, 4) void flow_prepare_job_copies(
              (state->copy[lane].length != width ||
               memcmp(state->copy[lane].name, source, width)))
         ++lane;
-      if (lane == state->copy_count && lane < FLOW_JOB_COPY_LANES) {
-        state->copy[lane] = (flow_job_copy_lane_t){copy[lane], source, width};
+      if (lane == state->copy_count && lane < budget) {
+        state->copy[lane] = (flow_job_copy_lane_t){NULL, source, width};
         ++state->copy_count;
       }
     }
-    if (state->copy_count == FLOW_JOB_COPY_LANES)
+    if (state->copy_count == budget)
       break; /* Untracked copies stay unknown at their individual store. */
   }
+  if (!state->copy_count)
+    return NULL;
+  uint8_t *histories = calloc(state->copy_count, graph->point_count);
+  if (!histories) {
+    state->copy_count = 0u; /* Direct captures can still be established. */
+    return NULL;
+  }
+  for (unsigned j = 0; j < state->copy_count; ++j)
+    state->copy[j].input = histories + (size_t)j * graph->point_count;
+  return histories;
 }
 
 void shell_flow_saved_job_wait_index_build(
@@ -4681,12 +4704,12 @@ void shell_flow_saved_job_wait_index_build(
     const shell_flow_schedule_t *schedule, const char *name, size_t length,
     shell_flow_last_job_wait_index_t *out) {
   uint8_t saved[SHELL_FLOW_MAX_POINTS] = {0};
-  uint8_t copy[FLOW_JOB_COPY_LANES][SHELL_FLOW_MAX_POINTS] = {{0}};
-  uint8_t attributes[SHELL_FLOW_MAX_POINTS] = {0};
+  uint16_t attributes[SHELL_FLOW_MAX_POINTS] = {0};
   flow_job_state_t state = {
       .saved = saved, .attributes = attributes, .name = name, .length = length};
-  flow_prepare_job_copies(dep, graph, &state, copy);
+  uint8_t *histories = flow_prepare_job_copies(dep, graph, &state);
   flow_job_wait_index(dep, graph, commands, schedule, &state, out);
+  free(histories);
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 6, 7) void flow_wait_request_candidates(
@@ -4713,8 +4736,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) void flow_wait_request_candidates(
     }
     for (unsigned i = 0; i < count; ++i) {
       uint8_t saved[SHELL_FLOW_MAX_POINTS] = {0};
-      uint8_t copy[FLOW_JOB_COPY_LANES][SHELL_FLOW_MAX_POINTS] = {{0}};
-      uint8_t attributes[SHELL_FLOW_MAX_POINTS] = {0};
+      uint16_t attributes[SHELL_FLOW_MAX_POINTS] = {0};
+      uint8_t *histories = NULL;
       flow_job_state_t state = {0};
       if (!selected.request.last_pid && selected.request.named[i].name) {
         const shell_dep_wait_scalar_t *candidate = &selected.request.named[i];
@@ -4722,9 +4745,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) void flow_wait_request_candidates(
         state.saved = captures ? captures[i] : saved;
         state.name = candidate->name;
         state.length = candidate->length;
-        flow_prepare_job_copies(dep, graph, &state, copy);
+        histories = flow_prepare_job_copies(dep, graph, &state);
       }
       flow_job_propagate(dep, graph, schedule, &state);
+      free(histories);
       uint8_t owner = (state.saved ? state.saved : state.last)[invocation];
       if (owner && owner != SHELL_FLOW_NO_OWNER) {
         selected.owners[i] = (uint8_t)(owner - 1u);
