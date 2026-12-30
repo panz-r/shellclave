@@ -4925,12 +4925,15 @@ bool shell_flow_literal_scalar_catalog_build_limited(
             sizeof keys[used].bytes, &length);
       if (!exact) {
         if (dep->nodes[doc].type == SHELL_NODE_CMD &&
-            !shell_flow_owner_contains(&captured, doc))
+            !shell_flow_owner_contains(&captured, doc)) {
+          shell_dep_printf_scalar_ref_t dynamic;
           if (!shell_dep_printf_scalar_copy_request(dep, doc, &writes[doc],
                                                     &catalog->copies[doc]) &&
-              shell_dep_printf_passive_assignment_request(dep, doc,
-                                                          &writes[doc]))
+              (shell_dep_printf_passive_assignment_request(dep, doc,
+                                                           &writes[doc]) ||
+               shell_dep_printf_dynamic_assignment_source(dep, doc, &dynamic)))
             shell_flow_owner_insert(&catalog->bound_printf, doc);
+        }
         continue;
       }
       keys[used].document = doc;
@@ -6006,9 +6009,22 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
       shell_dep_printf_assignment_request_t write;
       if (!limited && shell_dep_printf_bound_assignment_bytes(
                           dep, point->owner, &write, bytes, sizeof bytes,
-                          &written, flow_catalog_lookup_at, &query))
+                          &written, flow_catalog_lookup_at, &query)) {
+        if (!catalog->writes[point->owner].name) {
+          if (catalog->target_count ==
+              sizeof catalog->target / sizeof catalog->target[0])
+            continue;
+          /* This name is the actual incoming canonical scalar data, not
+           * a variable name guessed from the lexical -v operand. */
+          catalog->writes[point->owner] = write;
+          catalog->target[catalog->target_count++] =
+              (shell_dep_printf_scalar_ref_t){write.name, write.name_length};
+          catalog->target_count =
+              flow_scalar_names_unique(catalog->target, catalog->target_count);
+        }
         flow_catalog_intern_composed(catalog, point->owner, bytes, written,
                                      &used);
+      }
     }
     for (uint8_t link = flow_composed_first(dep, point, catalog);
          link && budget && !limited;

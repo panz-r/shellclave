@@ -36446,6 +36446,36 @@ static SHELL_NONNULL(1, 5, 7) bool dep_printf_materialize_bytes(
   return true;
 }
 
+static SHELL_NONNULL(1, 2, 4, 5) bool dep_printf_dynamic_assignment_shape(
+    const shell_dep_cmd_t *cmd, const char **name, size_t *width,
+    uint32_t *format, bool *after_options) {
+  if (!dep_printf_attached_scalar_target(cmd, name, width, format,
+                                         after_options) ||
+      !shell_builtin_plain_scalar_name(*name, *width))
+    return false;
+  dep_token_t spec = {cmd->tokens[*format], cmd->token_lens[*format]};
+  if (shell_source_argument_has_dynamic_syntax(spec.start, spec.len) ||
+      dep_printf_format_scan(&spec, *after_options, NULL, NULL, NULL, NULL) !=
+          DEP_PRINTF_DATA_FORMAT)
+    return false;
+  for (uint32_t j = *format + 1u; j < cmd->token_count; ++j)
+    if (!shell_word_passive_quoted_scalar_argument(cmd->tokens[j],
+                                                   cmd->token_lens[j]))
+      return false;
+  return true;
+}
+
+bool shell_dep_printf_dynamic_assignment_source(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_printf_scalar_ref_t *source) {
+  const shell_dep_cmd_t *cmd =
+      dep_stdout_builtin_request(graph, owner, "printf");
+  uint32_t format;
+  bool end;
+  return cmd && dep_printf_dynamic_assignment_shape(
+                    cmd, &source->name, &source->length, &format, &end);
+}
+
 bool shell_dep_printf_passive_assignment_request(
     const shell_dep_graph_t *graph, uint32_t owner,
     shell_dep_printf_assignment_request_t *request) {
@@ -36462,6 +36492,19 @@ bool shell_dep_printf_passive_assignment_request(
   return true;
 }
 
+static SHELL_NONNULL(1, 2, 5) bool dep_printf_resolved_dynamic_name(
+    const char *name, shell_word_scalar_lookup_fn lookup, void *context,
+    size_t width, dep_token_t *identifier) {
+  const char *actual;
+  size_t size;
+  if (!lookup(name, width, &actual, &size, context) || !actual || !size ||
+      size > UINT32_MAX || !dep_logical_env_name_valid(actual, size) ||
+      !shell_builtin_plain_scalar_name(actual, size))
+    return false;
+  *identifier = (dep_token_t){actual, (uint32_t)size};
+  return true;
+}
+
 bool shell_dep_printf_bound_assignment_bytes(
     const shell_dep_graph_t *graph, uint32_t owner,
     shell_dep_printf_assignment_request_t *request, char *bytes,
@@ -36472,9 +36515,22 @@ bool shell_dep_printf_bound_assignment_bytes(
   uint32_t at;
   dep_token_t identifier;
   bool end;
-  if (!cmd || !dep_printf_assignment_target(cmd, &at, &identifier, &end) ||
-      !dep_printf_preserves_parent_scalar(cmd, "", 0u) ||
-      !dep_printf_materialize_bytes(cmd, at, end, graph->entry_character_mode,
+  if (!cmd)
+    return false;
+  if (dep_printf_assignment_target(cmd, &at, &identifier, &end)) {
+    if (!dep_printf_preserves_parent_scalar(cmd, "", 0u))
+      return false;
+  } else {
+    const char *name;
+    size_t width;
+    if (!dep_printf_dynamic_assignment_shape(cmd, &name, &width, &at, &end) ||
+        !dep_printf_resolved_dynamic_name(name, lookup, context, width,
+                                          &identifier))
+      return false;
+    /* Lookup bytes borrow the caller's immutable value classes through
+     * the complete materialization, including later operand reads. */
+  }
+  if (!dep_printf_materialize_bytes(cmd, at, end, graph->entry_character_mode,
                                     bytes, capacity, length, lookup, context))
     return false;
   *request =

@@ -15,6 +15,13 @@
 bool shell_dep_printf_passive_assignment_request(
     const shell_dep_graph_t *graph, uint32_t owner,
     shell_dep_printf_assignment_request_t *request) SHELL_NONNULL(1, 3);
+/* Attached quote-protected dynamic -v request with a static data-only
+ * format and passive fields. The borrowed name is the source scalar, not
+ * the destination until a caller establishes its actual ordinary name. */
+bool shell_dep_printf_dynamic_assignment_source(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_printf_scalar_ref_t *source) SHELL_NONNULL(1, 3);
+
 bool shell_dep_printf_bound_assignment_bytes(
     const shell_dep_graph_t *graph, uint32_t owner,
     shell_dep_printf_assignment_request_t *request, char *bytes,
