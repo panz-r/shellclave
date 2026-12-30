@@ -59339,6 +59339,23 @@ static void test_declared_last_verification_marker(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "read -r v && marker_fixture peer --verify \"$v\"",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  model.setting_first_explicit_wins = false;
+  add_command_pattern(shape, "marker_fixture peer *");
+  CHECK(sg_gate_set_reject_mask(
+            gate, SG_REJECT_MASK_DEFAULT &
+                      ~(SHELL_FEAT_CONDITIONALS | SHELL_FEAT_ARITH)) == SG_OK);
+  limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  CHECK(sg_gate_set_entry_character_mode(
+            gate, SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) == SG_OK);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "read -r v && [[ ${#v} -eq 0 ]] && marker_fixture peer \"--verify$v\"",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "read -r v && [[ ${#v} -eq 0 ]] && marker_fixture peer \"--no-verify$v\"",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(owner);

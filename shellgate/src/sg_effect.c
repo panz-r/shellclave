@@ -12960,6 +12960,34 @@ static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
             prefix_used += suffix;
           }
         }
+        /* A measured field can become completely known when the
+         * remaining expression has zero extent. Put its actual affix bytes
+         * in the same known arena, not in a guessed placeholder frame. */
+        if (width != SIZE_MAX &&
+            fact.prefix_length + fact.suffix_length == width) {
+          if (fact.prefix_length)
+            memcpy(scratch, fact.prefix, fact.prefix_length);
+          if (fact.suffix_length)
+            memcpy(scratch + fact.prefix_length, fact.suffix,
+                   fact.suffix_length);
+          size_t digits = 1u;
+          for (size_t n = width; n >= 10u; n /= 10u)
+            ++digits;
+          opaque_encoded -= width + digits + 2u;
+          if (!append_effect_word(known, &cursor, NULL, scratch, width))
+            return false;
+          shell_netstring_iter_t one;
+          shell_netstring_view_t field;
+          if (shell_netstring_iter_init(&one, known + before,
+                                        cursor.used - before) !=
+                  SHELL_NETSTRING_OK ||
+              shell_netstring_iter_next(&one, &field) != SHELL_NETSTRING_OK ||
+              memchr(field.payload, 0, field.payload_length))
+            return false;
+          prefix_used -= fact.prefix_length + fact.suffix_length;
+          fact = (st_argv_shape_field_t){.data = (const char *)field.payload,
+                                         .length = field.payload_length};
+        }
         fields[used++] = fact;
         continue;
       }
