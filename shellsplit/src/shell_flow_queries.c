@@ -5352,6 +5352,19 @@ void shell_flow_scalar_copy_origin_with_catalog(
     else
       shell_flow_owner_insert(&unproved, owner);
   }
+  uint16_t cursor = 0;
+  for (uint16_t at; (at = flow_next_launch_cohort(dep, flow, &cursor)) !=
+                    SHELL_FLOW_NO_POINT;) {
+    if (!state.last[at])
+      continue;
+    bool proved =
+        saved[at] == FLOW_JOB_PROTECTED_ORIGIN_TOKEN && !(attributes[at] & 1u);
+    uint8_t member = flow->points[at].owner;
+    for (uint8_t owner; (owner = flow_next_cohort_external(dep, &member)) !=
+                        SHELL_FLOW_NO_OWNER;)
+      if (flow_scalar_cohort_snapshot_admitted(&dep->nodes[owner].cmd))
+        shell_flow_owner_insert(proved ? out : &unproved, owner);
+  }
   for (size_t byte = 0; byte < sizeof out->bits; ++byte)
     out->bits[byte] &= (uint8_t)~unproved.bits[byte];
 }

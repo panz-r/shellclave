@@ -1625,7 +1625,8 @@ void shell_flow_literal_scalar_origin_scoped(
  * of admitted successful scalar copies on every represented incoming route.
  * Equality of bytes is not origin. A missing owner means no proof, not
  * proof of independence. Admitted parent launch observations use the same
- * optional enclosing-setup census as the exact scalar value projection.
+ * optional enclosing-setup census as the exact scalar value projection. The
+ * same admitted synchronous external cohort snapshots can retain this origin.
  * The caller separately admits the argv field. */
 void shell_flow_scalar_copy_origin_with_catalog(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
