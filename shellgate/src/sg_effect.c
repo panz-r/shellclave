@@ -10290,6 +10290,7 @@ typedef struct {
   document_key_context_t *document_keys;
   effect_argv_cache_status_t *argv_cache;
   entry_scalar_arguments_t *entry_scalar;
+  shell_flow_owner_set_t bound_frames;
   const st_policy_t *policy[2];
   uint8_t truth[2][SHELL_DEP_MAX_NODES];
   uint8_t replace;
@@ -10374,7 +10375,9 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   }
   /* Plain membership alone does not allocate optional framing storage.
    * If an operand projection created the arena, share its reuse budget. */
-  if (index->argv_cache->arena)
+  if (index->argv_cache->arena ||
+      shell_flow_owner_contains(&index->bound_frames,
+                                (uint8_t)(node - index->graph->nodes)))
     effect_argv_cache_record(index, node, argv, &cursor);
   return match_effect_argv(policy, argv, cursor.used, error);
 }
@@ -10423,7 +10426,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
                         const unsigned char *argv, size_t length,
                         command_subject_index_t *subjects, sg_error_t *error) {
   uint8_t *saved = command_membership_slot(subjects, node, policy);
-  if (*saved != EFFECT_SUBJECT_UNTESTED)
+  if (*saved != EFFECT_SUBJECT_UNTESTED && *saved != FACT_UNKNOWN)
     return (fact_truth_t)*saved;
   fact_truth_t result = match_effect_argv(policy, argv, length, error);
   if (*error == SG_OK)
@@ -10613,7 +10616,10 @@ read_modeled_operand(const shell_dep_node_t *node,
     selection->shape = SHAPE_EXCLUDED;
     return true;
   }
-  if (*saved == FACT_YES) {
+  if (*saved == FACT_YES &&
+      (source_only ||
+       !shell_flow_owner_contains(&subjects->bound_frames,
+                                  (uint8_t)(node - subjects->graph->nodes)))) {
     selection->shape = SHAPE_MATCHED;
     select_certified_operand(node, model, subjects->arguments, word, capacity,
                              selection, marker, source_only, 0);
@@ -10622,9 +10628,27 @@ read_modeled_operand(const shell_dep_node_t *node,
 
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   effect_argv_cursor_t cursor = {0};
-  if (!append_effect_word(argv, &cursor, head_value, word, len) ||
-      !append_effect_argv(node, subjects->arguments, 1, argv, &cursor))
-    return true;
+  const unsigned char *cached =
+      effect_argv_cache_lookup(subjects, node, &cursor);
+  if (cached) {
+    memcpy(argv, cached, cursor.used);
+  } else {
+    if (!append_effect_word(argv, &cursor, head_value, word, len))
+      return true;
+    effect_argv_cursor_t prefix = cursor;
+    if (!append_effect_argv(node, subjects->arguments, 1, argv, &cursor)) {
+      cursor = prefix;
+      bool borrowed = false;
+      if (!append_bound_effect_argv(node, subjects, 1u, argv, &cursor, error,
+                                    &borrowed) ||
+          !borrowed)
+        return true;
+    }
+    if (subjects->argv_cache->arena ||
+        shell_flow_owner_contains(&subjects->bound_frames,
+                                  (uint8_t)(node - subjects->graph->nodes)))
+      effect_argv_cache_record(subjects, node, argv, &cursor);
+  }
   fact_truth_t shape = framed_command_test(node, model->shape_policy, argv,
                                            cursor.used, subjects, error);
   if (shape == FACT_NO)
@@ -12644,6 +12668,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) bool append_bound_effect_argv(
     if (!append_effect_word(argv, cursor, NULL, value, width))
       return false;
   }
+  if (*borrowed && cursor->fields)
+    shell_flow_owner_insert(&subjects->bound_frames, query.owner);
   return cursor->fields != 0u;
 }
 
