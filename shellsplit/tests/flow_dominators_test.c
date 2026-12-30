@@ -5810,6 +5810,40 @@ static void later_literal_values_use_common_reaching_origin_query(void) {
   }
 }
 
+static void literal_value_catalog_is_shared_across_named_queries(void) {
+  static shell_dep_graph_t dep;
+  const char source[] =
+      "a=red; b=blue; inspect; c=\"$a\" && d=\"$b\" && consume";
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  shell_flow_graph_t graph;
+  CHECK(shell_flow_graph_build(&dep, &graph));
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  shell_flow_command_index_t commands;
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  shell_flow_command_index_build(&graph, &reached, &commands);
+  shell_flow_literal_scalar_catalog_t catalog;
+  shell_flow_literal_scalar_catalog_build(&dep, &graph, &catalog);
+  uint8_t values[SHELL_DEP_MAX_NODES], initial[SHELL_DEP_MAX_NODES];
+  uint8_t owner = graph.points[commands.invocation[1]].owner;
+  CHECK(commands.invocation_count == 2);
+  for (const char *name = "abcd"; *name; ++name) {
+    shell_flow_literal_scalar_origin_with_catalog(
+        &dep, &graph, &commands, &schedule, &catalog, name, 1u, values);
+    shell_flow_literal_scalar_origin_index(&dep, &graph, &commands, &schedule,
+                                           name, 1u, initial);
+    CHECK(!memcmp(values, initial, sizeof values));
+    char bytes[256];
+    size_t length;
+    CHECK(shell_flow_literal_scalar_source_bytes(&dep, values[owner], bytes,
+                                                 sizeof bytes, &length));
+    const char *expected = *name == 'a' || *name == 'c' ? "red" : "blue";
+    CHECK(length == strlen(expected) && !memcmp(bytes, expected, length));
+  }
+}
+
 static void later_scalar_copy_retains_one_fallible_store(void) {
   static shell_dep_graph_t dep;
   const char source[] = "seed=red; inspect; copy=\"$seed\" && consume";
@@ -22914,6 +22948,7 @@ int main(void) {
   entry_literal_scalar_store_is_one_source_owned_step();
   immediate_scalar_guard_keeps_exact_bytes_and_agreeing_counts();
   scalar_length_uses_only_the_attested_exec_locale_lane();
+  literal_value_catalog_is_shared_across_named_queries();
   later_scalar_copy_retains_one_fallible_store();
   later_plain_literal_store_has_a_separate_failure_path();
   later_literal_values_use_common_reaching_origin_query();

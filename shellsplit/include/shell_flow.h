@@ -1553,6 +1553,26 @@ void shell_flow_entry_scalar_named_index_build(
     const shell_flow_schedule_t *schedule, const char *name, size_t length,
     shell_flow_entry_scalar_index_t *out) SHELL_NONNULL(1, 2, 3, 4, 5, 7);
 
+/* Demand-built source interning and exact writer requests. Reuse this
+ * immutable catalogue across all selected names in one graph evaluation;
+ * no per-name rendering or second byte-class table is required. */
+typedef struct {
+  uint8_t representatives[SHELL_DEP_MAX_NODES];
+  shell_dep_printf_assignment_request_t writes[SHELL_DEP_MAX_NODES];
+} shell_flow_literal_scalar_catalog_t;
+
+void shell_flow_literal_scalar_catalog_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    shell_flow_literal_scalar_catalog_t *catalog) SHELL_NONNULL(1, 2, 3);
+
+void shell_flow_literal_scalar_origin_with_catalog(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_literal_scalar_catalog_t *catalog, const char *name,
+    size_t length, uint8_t sources[SHELL_DEP_MAX_NODES])
+    SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8);
+
 /* Exact literal value source for a selected ordinary scalar at each
  * reached parent invocation. Source is a retained literal ENVVAR document
  * or an independently certified literal Bash printf -v command. Equal

@@ -4521,10 +4521,12 @@ bool shell_flow_literal_scalar_source_bytes(const shell_dep_graph_t *dep,
 
 /* Canonical decoded literal documents, not store occurrence identities.
  * One bounded demand table is shared by every tracked scalar copy lane. */
-static SHELL_NONNULL(1, 2, 3, 4) void flow_literal_value_representatives(
+void shell_flow_literal_scalar_catalog_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
-    uint8_t representatives[SHELL_DEP_MAX_NODES],
-    shell_dep_printf_assignment_request_t writes[SHELL_DEP_MAX_NODES]) {
+    shell_flow_literal_scalar_catalog_t *catalog) {
+  memset(catalog->writes, 0, sizeof catalog->writes);
+  uint8_t *representatives = catalog->representatives;
+  shell_dep_printf_assignment_request_t *writes = catalog->writes;
   shell_flow_owner_set_t prefixed = {0};
   for (uint32_t j = 0; j < dep->edge_count; ++j) {
     const shell_dep_edge_t *edge = &dep->edges[j];
@@ -4546,7 +4548,8 @@ static SHELL_NONNULL(1, 2, 3, 4) void flow_literal_value_representatives(
                !dep->nodes[point->owner].cmd.status_last_job_capture) {
       doc = point->job_capture_document;
     }
-    if (point->kind == SHELL_FLOW_RETURN_SUCCESS) {
+    if (point->kind == SHELL_FLOW_RETURN_SUCCESS &&
+        dep->nodes[point->owner].type == SHELL_NODE_CMD) {
       const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
       if (!cmd->status_pipeline && !cmd->backgrounded &&
           !cmd->has_redirections &&
@@ -4940,22 +4943,20 @@ static SHELL_NONNULL(1, 2, 3) uint8_t *flow_prepare_job_copies(
   return histories;
 }
 
-void shell_flow_literal_scalar_origin_index(
+void shell_flow_literal_scalar_origin_with_catalog(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_command_index_t *commands,
-    const shell_flow_schedule_t *schedule, const char *name, size_t length,
-    uint8_t documents[SHELL_DEP_MAX_NODES]) {
-  uint8_t representatives[SHELL_DEP_MAX_NODES];
-  shell_dep_printf_assignment_request_t writes[SHELL_DEP_MAX_NODES] = {0};
-  flow_literal_value_representatives(dep, flow, representatives, writes);
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_literal_scalar_catalog_t *catalog, const char *name,
+    size_t length, uint8_t documents[SHELL_DEP_MAX_NODES]) {
   uint8_t saved[SHELL_FLOW_MAX_POINTS] = {0};
   uint16_t attributes[SHELL_FLOW_MAX_POINTS] = {0};
   flow_job_state_t state = {.saved = saved,
                             .attributes = attributes,
                             .name = name,
                             .length = length,
-                            .literal_values = representatives,
-                            .literal_writes = writes};
+                            .literal_values = catalog->representatives,
+                            .literal_writes = catalog->writes};
   uint8_t *histories = flow_prepare_job_copies(dep, flow, &state);
   flow_job_propagate(dep, flow, schedule, &state);
   free(histories);
@@ -4979,6 +4980,17 @@ void shell_flow_literal_scalar_origin_index(
        owner != SHELL_FLOW_NO_OWNER;
        owner = shell_flow_owner_next(&mixed, (uint8_t)(owner + 1u)))
     documents[owner] = SHELL_FLOW_NO_OWNER;
+}
+
+void shell_flow_literal_scalar_origin_index(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, const char *name, size_t length,
+    uint8_t documents[SHELL_DEP_MAX_NODES]) {
+  shell_flow_literal_scalar_catalog_t catalog;
+  shell_flow_literal_scalar_catalog_build(dep, flow, &catalog);
+  shell_flow_literal_scalar_origin_with_catalog(
+      dep, flow, commands, schedule, &catalog, name, length, documents);
 }
 
 void shell_flow_saved_job_wait_index_build(

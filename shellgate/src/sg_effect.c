@@ -10270,6 +10270,8 @@ typedef struct {
   const shell_flow_command_index_t *phases;
   const shell_flow_schedule_t *schedule;
   uint32_t *visits;
+  shell_flow_literal_scalar_catalog_t catalog;
+  bool catalog_ready;
   entry_scalar_argument_t slot[2];
   unsigned recent;
 } entry_scalar_arguments_t;
@@ -13218,6 +13220,16 @@ static SHELL_NONNULL(1, 2, 3, 6) const entry_scalar_argument_t
       return entry_scalar_argument_value(graph, row, owner);
     }
   }
+  if (!memo->catalog_ready) {
+    uint32_t cost = graph->edge_count + 4u * memo->flow->point_count;
+    if (cost > SG_EFFECT_MAX_VISITS - *memo->visits) {
+      *error = SG_ERR_TRUNC;
+      return NULL;
+    }
+    *memo->visits += cost;
+    shell_flow_literal_scalar_catalog_build(graph, memo->flow, &memo->catalog);
+    memo->catalog_ready = true;
+  }
   uint32_t charge = 8u * memo->flow->point_count;
   if (charge > SG_EFFECT_MAX_VISITS - *memo->visits) {
     *error = SG_ERR_TRUNC;
@@ -13230,9 +13242,9 @@ static SHELL_NONNULL(1, 2, 3, 6) const entry_scalar_argument_t
   row->name_length = width;
   row->decoded = false;
   row->decoded_document = SHELL_FLOW_NO_OWNER;
-  shell_flow_literal_scalar_origin_index(graph, memo->flow, memo->phases,
-                                         memo->schedule, name, width,
-                                         row->documents);
+  shell_flow_literal_scalar_origin_with_catalog(graph, memo->flow, memo->phases,
+                                                memo->schedule, &memo->catalog,
+                                                name, width, row->documents);
   return entry_scalar_argument_value(graph, row, owner);
 }
 
