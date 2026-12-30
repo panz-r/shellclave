@@ -25,7 +25,11 @@ check_at_cwd_with_limits(sg_gate_t *gate, const char *cwd, const char *source,
                          sg_effect_status_t expected, sg_verdict_t verdict,
                          uint64_t id) {
   size_t n = strlen(source);
-  CHECK(shell_dep_graph_parse(source, n, cwd, limits, &graph) == SHELL_DEP_OK);
+  shell_dep_error_t parsed =
+      shell_dep_graph_parse(source, n, cwd, limits, &graph);
+  if (parsed != SHELL_DEP_OK)
+    fprintf(stderr, "unexpected parse result for %s: %d\n", source, parsed);
+  CHECK(parsed == SHELL_DEP_OK);
   sg_effect_result_t borrowed;
   size_t parses =
       shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_PROCESS_STRICT_PARSE);
