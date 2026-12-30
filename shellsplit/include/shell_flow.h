@@ -1574,9 +1574,10 @@ typedef struct {
    * Saved and direct last-child requests may share this provenance.
    * Nonzero is the exact launch owner plus one, never a PID value. */
   uint8_t named_launch[SHELL_DEP_MAX_NODES];
-  /* Complete authored two-candidate force-wait source cover; this is
-   * only a source cover, not proof either candidate remains live. */
+  /* Complete two-candidate selection cover. Source ownership alone
+   * does not establish termination on a successful return. */
   uint8_t pair_launch[2][SHELL_DEP_MAX_NODES];
+  shell_flow_owner_set_t pair_termination; /* Forced or no-monitor profile. */
   /* Ordered force-wait pairs report their last operand's status.
    * Raw success guarantees only the final selected termination; earlier
    * operands may have retired, but receive no credit. */

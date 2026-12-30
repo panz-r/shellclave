@@ -34618,17 +34618,17 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
     if (retire && shell_flow_owner_contains(&parent->named_wait_latest, owner))
       shell_flow_point_insert(&waits->last_success, at);
   }
-  /* A certified termination-wait raw success may receive a retirement credit.
-   * Its candidate identities are the same ones used for ownership and FIFO. */
+  /* Candidate identities are shared with ownership, timing and FIFO
+   * policies even without a termination-wait contract. */
   for (uint16_t i = 0; acyclic && i < parent->commands.success_count; ++i) {
     uint16_t at = parent->commands.success[i];
     uint8_t owner = parent->graph.points[at].owner;
     shell_dep_wait_result_request_t request;
     bool next_job;
     if (!shell_dep_wait_parent_pair_request(&graph->nodes[owner].cmd, &request,
-                                            &next_job) ||
-        (!request.force && !graph->entry_fixed_no_monitor))
+                                            &next_job))
       continue;
+    bool retire = request.force || graph->entry_fixed_no_monitor;
     uint8_t pair[2], latest;
     sg_error_t error =
         prepare_selected_wait_pair(graph, parent, owner, visits, pair, &latest);
@@ -34638,13 +34638,17 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
       continue;
     waits->pair_launch[0][owner] = pair[0];
     waits->pair_launch[1][owner] = pair[1];
+    if (retire)
+      shell_flow_owner_insert(&waits->pair_termination, owner);
     if (!next_job)
       shell_flow_owner_insert(&waits->ordered_pairs, owner);
     if (pair[0] == pair[1]) {
       waits->named_launch[owner] = pair[0];
-      if (latest == 3u)
-        shell_flow_point_insert(&waits->last_success, at);
-      shell_flow_point_insert(&waits->saved_success, at);
+      if (retire) {
+        if (latest == 3u)
+          shell_flow_point_insert(&waits->last_success, at);
+        shell_flow_point_insert(&waits->saved_success, at);
+      }
     }
   }
   /* Reuse the same direct-last provenance only when an older saved

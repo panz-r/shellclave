@@ -13582,6 +13582,15 @@ static void test_background_outstanding_limit_retires_at_most_one_child(void) {
         "if c=$!; then wait -fn -- \"$a\" \"$b\"; "
         "if wait -f -- \"$a\"; then render d & fi; fi; fi; fi",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "render a & if a=$!; then render b & if b=$!; then render c & "
+        "if c=$!; then wait -n -- \"$a\" \"$b\"; "
+        "if wait -f -- \"$c\"; then render d & fi; fi; fi; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "render a & if a=$!; then render b & if b=$!; then render c & "
+        "if wait -n -- \"$a\" \"$b\"; then render d & fi; fi; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(submit);
 }
