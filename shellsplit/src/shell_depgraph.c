@@ -31019,6 +31019,7 @@ bool shell_dep_job_copy_document(const shell_dep_doc_t *doc, const char **name,
                                             length) ||
           shell_source_word_parameter_name(doc->value, doc->value_len, name,
                                            length)) &&
+         !shell_ascii_digit((unsigned char)(*name)[0]) &&
          shell_builtin_plain_scalar_name(*name, *length);
 }
 

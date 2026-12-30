@@ -303,11 +303,13 @@ bool shell_word_quoted_positional_reference(const char *text, size_t length,
 
 bool shell_word_positional_assignment_reference(const char *text, size_t length,
                                                 unsigned *index) {
-  if (shell_word_special_reference(text, length, "#", true)) {
+  if (shell_word_special_reference(text, length, "#", true) ||
+      shell_word_special_reference(text, length, "#", false)) {
     *index = 0u;
     return true;
   }
-  return shell_word_quoted_positional_reference(text, length, index);
+  return shell_word_quoted_positional_reference(text, length, index) ||
+         positional_reference_fragment(text, length, index);
 }
 
 /* A quoted positional-list slice contributes the selected actual fields,
