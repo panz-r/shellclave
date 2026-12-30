@@ -18498,27 +18498,32 @@ static void env_own_read_updates_only_exact_target_on_raw_success(void) {
   static const struct {
     const char *script, *value;
     bool opaque, absent;
+    const char *additional;
   } cases[] = {
-      {"export TRACK=old && read -r TRACK <file && build", NULL, true, false},
-      {"export TRACK=old && read -r OTHER <file && build", "old", false, false},
+      {"export TRACK=old && read -r TRACK <file && build", NULL, true, false,
+       NULL},
+      {"export TRACK=old && read -r OTHER <file && build", "old", false, false,
+       NULL},
       {"export TRACK=old && read -r -u 0 OTHER <file && build", "old", false,
-       false},
-      {"export TRACK=old && read -r OTHER && build", "old", false, false},
+       false, NULL},
+      {"export TRACK=old && read -r OTHER && build", "old", false, false, NULL},
       {"export TRACK=old && { read -r OTHER <file || build; }", "old", false,
-       false},
-      {"unset TRACK && read -r TRACK <file && build", NULL, false, true},
+       false, NULL},
+      {"unset TRACK && read -r TRACK <file && build", NULL, false, true, NULL},
       {"export TRACK=old && IFS= read -r TRACK <<< new && build", "new", false,
-       false},
+       false, NULL},
       {"export TRACK=old && IFS= read -r TRACK < <(printf 'new\\n') && build",
-       "new", false, false},
+       "new", false, false, NULL},
       {"export TRACK=old && IFS= read -r OTHER <<< new && build", "old", false,
-       false},
-      {"export TRACK=old && { IFS= read -r -N 6 TRACK <<< ab || build; }", NULL,
-       true, false},
+       false, NULL},
+      {"export TRACK=old && { IFS= read -r -N 6 TRACK <<< ab || build; }",
+       "old", false, false, "ab\n"},
       {"export TRACK=old || exit; IFS= read -r TRACK < <(printf ab) || build",
-       NULL, true, false},
-      {"unset TRACK && IFS= read -r TRACK <<< new && build", NULL, false, true},
-      {"export TRACK=old && read -r TRACK <<< new && build", NULL, true, false},
+       "old", false, false, "ab"},
+      {"unset TRACK && IFS= read -r TRACK <<< new && build", NULL, false, true,
+       NULL},
+      {"export TRACK=old && read -r TRACK <<< new && build", NULL, true, false,
+       NULL},
   };
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
   limits.capture_launch_env = true;
@@ -18546,11 +18551,18 @@ static void env_own_read_updates_only_exact_target_on_raw_success(void) {
           shell_flow_env_value_alternatives(&exact, owner);
       CHECK(values.opaque_value == cases[j].opaque &&
             values.may_be_absent == cases[j].absent);
-      CHECK(values.count == !!cases[j].value);
-      if (cases[j].value)
-        CHECK(strlen(cases[j].value) == values.literals[0].length &&
-              !memcmp(cases[j].value, values.literals[0].data,
-                      values.literals[0].length));
+      CHECK(values.count == !!cases[j].value + !!cases[j].additional);
+      const char *expected[] = {cases[j].value, cases[j].additional};
+      for (unsigned k = 0; k < 2; ++k) {
+        if (!expected[k])
+          continue;
+        bool found = false;
+        for (uint8_t l = 0; l < values.count; ++l)
+          found |= strlen(expected[k]) == values.literals[l].length &&
+                   !memcmp(expected[k], values.literals[l].data,
+                           values.literals[l].length);
+        CHECK(found);
+      }
     }
   }
 }

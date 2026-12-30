@@ -5300,6 +5300,18 @@ static void test_effective_launch_environment(void) {
       "export VERIFY=on || exit; IFS= read -r VERIFY < <(printf off) "
       "|| publish_fixture",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "export VERIFY=off || exit; IFS= read -r VERIFY < <(printf "
+                    "off) || publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "export VERIFY=on || exit; IFS= read -r VERIFY < <(printf "
+                    "on) || publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export VERIFY=off || exit; IFS= read -r VERIFY < <(printf "
+                    "on) || publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
   check_with_limits(
       gate, "export VERIFY=on && IFS= read -r OTHER <<< off && publish_fixture",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);

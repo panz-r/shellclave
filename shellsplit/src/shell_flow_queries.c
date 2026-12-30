@@ -4594,6 +4594,32 @@ static SHELL_NONNULL(1, 3, 4, 6) bool flow_literal_read_bytes(
   return true;
 }
 
+/* A finite incomplete input frame is not a successful read. It can
+ * nevertheless assign bytes on raw failure when the retained read-role
+ * projection excludes every unassigned failure. Setup failure remains
+ * outside this observation, including a failed process-input open. */
+static SHELL_NONNULL(1, 3, 4, 6) bool flow_literal_read_assigned_failure_bytes(
+    const shell_dep_graph_t *dep, uint8_t owner,
+    shell_dep_printf_assignment_request_t *write, char *bytes, size_t capacity,
+    size_t *length) {
+  const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+  if (!(cmd->read_outcomes & SHELL_DEP_READ_ASSIGNED_FAILURE) ||
+      (cmd->read_outcomes &
+       (SHELL_DEP_READ_UNASSIGNED_FAILURE | SHELL_DEP_READ_UNPROVED)))
+    return false;
+  shell_dep_read_literal_value_t read;
+  bool known = cmd->read_input_origin_local
+                   ? shell_dep_read_local_inline_value(dep, owner, &read, bytes,
+                                                       capacity, length)
+                   : cmd->read_input_local_process_source &&
+                         shell_dep_read_local_process_value(
+                             dep, owner, &read, bytes, capacity, length);
+  if (!known || read.complete)
+    return false;
+  *write = (shell_dep_printf_assignment_request_t){read.name, read.name_length};
+  return true;
+}
+
 bool shell_flow_literal_scalar_source_bytes(const shell_dep_graph_t *dep,
                                             uint8_t source, char *bytes,
                                             size_t capacity, size_t *length) {
@@ -7746,10 +7772,11 @@ static uint32_t flow_env_bare_remove(uint32_t before) {
 /* Zero is the unreached meet identity, not proof of absence. Invocation
  * can start an opaque transition; a successful return assigns a constant
  * for the matching scalar only. Reaching an open cannot commit a change. */
-static inline uint32_t flow_env_after(const shell_flow_point_t *point,
-                                      const uint8_t *actions,
-                                      const shell_flow_owner_set_t *replace,
-                                      uint32_t before) {
+static inline uint32_t
+flow_env_after(const shell_flow_point_t *point, const uint8_t *actions,
+               const shell_flow_owner_set_t *replace,
+               const shell_flow_owner_set_t *assigned_failure,
+               uint32_t before) {
   /* A substitution may assign data even when it returns failure. Only
    * the separate successful store port establishes materialized bytes. */
   if (point->kind == SHELL_FLOW_CAPTURE_ATTEMPT && actions[point->owner])
@@ -7769,6 +7796,9 @@ static inline uint32_t flow_env_after(const shell_flow_point_t *point,
       return flow_env_exact_join(before, flow_env_bare_remove(before));
     return action ? SHELL_FLOW_ENV_UNKNOWN : before;
   }
+  if (point->kind == SHELL_FLOW_RETURN_FAILURE &&
+      shell_flow_owner_contains(assigned_failure, point->owner))
+    return flow_env_replace_value(before, actions[point->owner]);
   if (point->kind == SHELL_FLOW_RETURN_SUCCESS) {
     uint8_t action = actions[point->owner];
     if (shell_flow_owner_contains(replace, point->owner))
@@ -7783,15 +7813,17 @@ static inline uint32_t flow_env_after(const shell_flow_point_t *point,
   return before;
 }
 
-static inline SHELL_NONNULL(1, 3, 4, 5) void flow_env_step(
+static inline SHELL_NONNULL(1, 3, 4, 5, 6) void flow_env_step(
     const shell_flow_graph_t *graph, uint16_t at, const uint8_t *actions,
-    const shell_flow_owner_set_t *replace, uint32_t *incoming,
+    const shell_flow_owner_set_t *replace,
+    const shell_flow_owner_set_t *assigned_failure, uint32_t *incoming,
     flow_scheduled_work_t *work) {
   const shell_flow_point_t *point = &graph->points[at];
   uint32_t after =
       point->kind == SHELL_FLOW_SCOPE_RESTORE
           ? incoming[shell_flow_scope_entry_id(at, point->returning_status)]
-          : flow_env_after(point, actions, replace, incoming[at]);
+          : flow_env_after(point, actions, replace, assigned_failure,
+                           incoming[at]);
   if (work && point->kind == SHELL_FLOW_SCOPE_ENTRY)
     flow_scope_requeue(work, at,
                        incoming[at + SHELL_FLOW_SCOPE_SUCCESS_OFFSET] != 0,
@@ -7965,6 +7997,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
     memset(launch, SHELL_FLOW_ENV_UNKNOWN, SHELL_DEP_MAX_NODES);
   uint8_t actions[SHELL_DEP_MAX_NODES] = {0};
   shell_flow_owner_set_t replace = {0}, empty_reads = {0}, prefixed;
+  shell_flow_owner_set_t assigned_failure = {0}, success_owners = {0};
   bool prefixes_ready = false;
   uint8_t export_operand[SHELL_DEP_MAX_NODES];
   for (uint16_t i = 0; i < commands->invocation_count; ++i) {
@@ -8135,6 +8168,9 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
     }
   }
 
+  for (uint16_t i = 0; i < commands->success_count; ++i)
+    shell_flow_owner_insert(&success_owners,
+                            graph->points[commands->success[i]].owner);
   bool generates = false;
   for (uint16_t i = 0; i < commands->success_count; ++i) {
     uint8_t owner = graph->points[commands->success[i]].owner;
@@ -8198,6 +8234,26 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
           context, dep->entry_character_mode, selected ? document_value : NULL);
     }
   }
+  /* A pure assigned failure is an independent raw-return transfer,
+   * not an assertion that the entire command including setup succeeded. */
+  for (uint16_t i = 0; i < commands->failure_count; ++i) {
+    uint8_t owner = graph->points[commands->failure[i]].owner;
+    if (!shell_flow_owner_contains(&replace, owner) ||
+        shell_flow_owner_contains(&success_owners, owner))
+      continue;
+    shell_dep_printf_assignment_request_t write;
+    char bytes[SHELL_FLOW_ENV_LITERAL_BYTES];
+    size_t written;
+    if (flow_literal_read_assigned_failure_bytes(dep, owner, &write, bytes,
+                                                 sizeof bytes, &written) &&
+        write.name_length == length && !memcmp(write.name, name, length)) {
+      actions[owner] = exact
+                           ? flow_env_intern_value(bytes, written, exact, table)
+                           : SHELL_FLOW_ENV_PRESENT;
+      shell_flow_owner_insert(&assigned_failure, owner);
+      generates = true;
+    }
+  }
   if (exact || generates)
     generates |= flow_env_scalar_stores(dep, graph, name, length, actions,
                                         exact, table, document_value, context);
@@ -8207,14 +8263,16 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
   incoming[SHELL_FLOW_ENTRY_ID] = SHELL_FLOW_ENV_UNKNOWN;
   if (order) {
     for (uint16_t i = 0; i < order->count; ++i)
-      flow_env_step(graph, order->points[i], actions, &replace, incoming, NULL);
+      flow_env_step(graph, order->points[i], actions, &replace,
+                    &assigned_failure, incoming, NULL);
   } else {
     flow_scheduled_work_t work;
     flow_scheduled_work_start(&work, SHELL_FLOW_MAX_POINTS, SHELL_FLOW_ENTRY_ID,
                               components);
     uint16_t at;
     while ((at = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT)
-      flow_env_step(graph, at, actions, &replace, incoming, &work);
+      flow_env_step(graph, at, actions, &replace, &assigned_failure, incoming,
+                    &work);
   }
   for (uint16_t i = 0; i < commands->invocation_count; ++i) {
     uint16_t at = commands->invocation[i];
