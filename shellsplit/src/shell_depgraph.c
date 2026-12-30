@@ -15336,25 +15336,35 @@ bool shell_dep_wait_parent_pair_request(const shell_dep_cmd_t *cmd,
   for (; at < cmd->token_count; ++at) {
     shell_wait_word_t option =
         shell_wait_option_word(cmd->tokens[at], cmd->token_lens[at]);
-    if (option.kind == SHELL_WAIT_WORD_END_OPTIONS)
+    if (option.kind == SHELL_WAIT_WORD_END_OPTIONS) {
+      ++at;
       break;
-    if (option.kind != SHELL_WAIT_WORD_FLAGS ||
-        (option.flags & ~(SHELL_WAIT_NEXT | SHELL_WAIT_FORCE)))
+    }
+    if (option.kind != SHELL_WAIT_WORD_FLAGS) {
+      /* A direct $! or certified positive saved handle cannot be an option.
+       * Bash stops option processing before either exact first operand. */
+      if (cmd->status_wait_numeric_operand ||
+          shell_word_special_reference(cmd->tokens[at], cmd->token_lens[at],
+                                       "!", true))
+        break;
+      return false;
+    }
+    if (option.flags & ~(SHELL_WAIT_NEXT | SHELL_WAIT_FORCE))
       return false;
     flags |= option.flags;
   }
-  if (cmd->token_count != at + 3u)
+  if (cmd->token_count != at + 2u)
     return false;
   request = (shell_dep_wait_result_request_t){
       .force = (flags & SHELL_WAIT_FORCE) != 0};
   for (unsigned j = 0; j < 2u; ++j) {
     shell_dep_wait_scalar_t *name = &request.named[j];
-    if (shell_word_special_reference(cmd->tokens[at + 1u + j],
-                                     cmd->token_lens[at + 1u + j], "!", true))
+    if (shell_word_special_reference(cmd->tokens[at + j],
+                                     cmd->token_lens[at + j], "!", true))
       continue; /* Direct latest-child role, rather than a saved scalar. */
-    if (!shell_word_quoted_named_parameter(cmd->tokens[at + 1u + j],
-                                           cmd->token_lens[at + 1u + j],
-                                           &name->name, &name->length) ||
+    if (!shell_word_quoted_named_parameter(cmd->tokens[at + j],
+                                           cmd->token_lens[at + j], &name->name,
+                                           &name->length) ||
         !shell_builtin_plain_scalar_name(name->name, name->length))
       return false;
   }
@@ -15405,7 +15415,8 @@ static bool dep_builtin_return_wrapper(shell_dep_command_wrapper_t wrapper);
  * invocation from this shape alone: the entire reached parent graph must
  * prove a saved positive child handle, independently of its numeric value. */
 static SHELL_NONNULL(1, 2, 3) bool dep_wait_numeric_operand_shape(
-    const shell_dep_cmd_t *cmd, const char **name, size_t *length) {
+    const shell_dep_cmd_t *cmd, const char **name, size_t *length,
+    unsigned *operand) {
   unsigned head = cmd->effective_command_token;
   if (cmd->kind != SHELL_COMMAND_SIMPLE || !cmd->effective_command_known ||
       !dep_builtin_return_wrapper(cmd->effective_command_wrapper) ||
@@ -15418,18 +15429,34 @@ static SHELL_NONNULL(1, 2, 3) bool dep_wait_numeric_operand_shape(
       !dep_token_static_equals(
           &(dep_token_t){cmd->tokens[head], cmd->token_lens[head]}, "wait"))
     return false;
-  unsigned last = cmd->token_count - 1u;
-  for (unsigned j = head + 1u; j < last; ++j) {
+  unsigned first = head + 1u;
+  for (; first < cmd->token_count; ++first) {
     shell_wait_word_t option =
-        shell_wait_option_word(cmd->tokens[j], cmd->token_lens[j]);
-    if (option.kind != SHELL_WAIT_WORD_FLAGS ||
-        (option.flags & ~(SHELL_WAIT_NEXT | SHELL_WAIT_FORCE)))
+        shell_wait_option_word(cmd->tokens[first], cmd->token_lens[first]);
+    if (option.kind != SHELL_WAIT_WORD_FLAGS)
+      break;
+    if (option.flags & ~(SHELL_WAIT_NEXT | SHELL_WAIT_FORCE))
       return false;
   }
-  return shell_word_quoted_named_parameter(
-             cmd->tokens[last], cmd->token_lens[last], name, length) &&
-         !shell_ascii_digit((unsigned char)(*name)[0]) &&
-         shell_builtin_plain_scalar_name(*name, *length);
+  if (first == cmd->token_count || cmd->token_count > first + 2u ||
+      !shell_word_quoted_named_parameter(
+          cmd->tokens[first], cmd->token_lens[first], name, length) ||
+      !shell_wait_result_plain_name(*name, *length))
+    return false;
+  if (cmd->token_count == first + 2u) {
+    const char *second;
+    size_t width;
+    if (!shell_word_special_reference(cmd->tokens[first + 1u],
+                                      cmd->token_lens[first + 1u], "!", true) &&
+        (!shell_word_quoted_named_parameter(cmd->tokens[first + 1u],
+                                            cmd->token_lens[first + 1u],
+                                            &second, &width) ||
+         !shell_wait_result_plain_name(second, width)))
+      return false;
+  }
+  if (operand)
+    *operand = first;
+  return true;
 }
 
 /* last_pid receives true for a raw "$!" read. A named argument is safe
@@ -49944,9 +49971,28 @@ static SHELL_NONNULL(1) bool dep_prove_wait_numeric_operands(
       return true;
     const char *name;
     size_t length;
+    unsigned first;
     if (!dep_wait_numeric_operand_shape(&graph->nodes[owner].cmd, &name,
-                                        &length))
+                                        &length, &first))
       return false;
+    if (graph->nodes[owner].cmd.token_count == first + 2u) {
+      bool exact = false;
+      for (uint16_t i = 0; i < commands.invocation_count; ++i) {
+        uint16_t at = commands.invocation[i];
+        if (flow.points[at].owner != owner)
+          continue;
+        shell_flow_wait_result_candidates_t pair;
+        bool next;
+        exact = shell_flow_wait_pair_owners(graph, &flow, &commands, &schedule,
+                                            at, &pair, &next) &&
+                pair.owners[0] != SHELL_FLOW_NO_OWNER;
+        break;
+      }
+      if (!exact)
+        return false;
+      candidates.bits[owner / 8u] &= (uint8_t)~(1u << (owner % 8u));
+      continue;
+    }
     shell_flow_last_job_wait_index_t relation;
     shell_flow_saved_job_wait_index_build(graph, &flow, &commands, &schedule,
                                           name, length, &relation);
@@ -49955,9 +50001,11 @@ static SHELL_NONNULL(1) bool dep_prove_wait_numeric_operands(
          j = shell_flow_owner_next(&candidates, (unsigned)j + 1u)) {
       const char *other;
       size_t width;
-      if (!dep_wait_numeric_operand_shape(&graph->nodes[j].cmd, &other,
-                                          &width) ||
-          width != length || memcmp(name, other, width))
+      unsigned operand;
+      if (!dep_wait_numeric_operand_shape(&graph->nodes[j].cmd, &other, &width,
+                                          &operand) ||
+          graph->nodes[j].cmd.token_count != operand + 1u || width != length ||
+          memcmp(name, other, width))
         continue;
       if (relation.owner[j] == SHELL_FLOW_NO_OWNER)
         return false;
@@ -49976,11 +50024,12 @@ static SHELL_NONNULL(1, 2, 3) bool dep_certify_wait_numeric_operands(
     shell_dep_node_t *node = &graph->nodes[j];
     const char *name;
     size_t length;
+    unsigned operand;
     if (node->type != SHELL_NODE_CMD || node->execution_ordinal ||
         node->cmd.status_builtin_return ||
-        !dep_wait_numeric_operand_shape(&node->cmd, &name, &length))
+        !dep_wait_numeric_operand_shape(&node->cmd, &name, &length, &operand))
       continue;
-    const char *word = node->cmd.tokens[node->cmd.token_count - 1u];
+    const char *word = node->cmd.tokens[operand];
     bool deferred = false;
     for (unsigned k = 0; k < streams->deferred_wait_count; ++k)
       deferred |= word == source + streams->deferred_wait_offsets[k];
@@ -52340,7 +52389,7 @@ static SHELL_NONNULL(1, 2) bool dep_validation_builtin_return(
     size_t length;
     return cmd->status_builtin_return == SHELL_DEP_RETURN_EITHER &&
            !cmd->status_editor_options && !cmd->status_file_test_polarity &&
-           dep_wait_numeric_operand_shape(cmd, &name, &length);
+           dep_wait_numeric_operand_shape(cmd, &name, &length, NULL);
   }
   if (cmd->status_editor_options &&
       (cmd->status_pipeline == SHELL_DEP_PIPE_STATUS_UNSUPPORTED ||

@@ -3618,7 +3618,8 @@ bool shell_dep_wait_parent_result_request(const shell_dep_cmd_t *cmd,
  * representation. With no -p result operand, result.name is NULL. The
  * next_job flag distinguishes selecting one candidate from attempting
  * the operands sequentially. Both require an explicit option boundary
- * before the named words; a NULL name in either of the two operand slots
+ * before the named words, or a certified numeric first operand. A NULL
+ * name in either of the two operand slots
  * means a direct quoted $! in that operand position.
  * No child identity or termination is asserted. */
 bool shell_dep_wait_parent_pair_request(const shell_dep_cmd_t *cmd,

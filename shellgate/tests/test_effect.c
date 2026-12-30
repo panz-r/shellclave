@@ -13222,6 +13222,10 @@ static void test_background_outstanding_limit_retires_at_most_one_child(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate,
         "render a & render b & if wait -nf \"$!\" \"$!\"; then render c & fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "render a & render b & if wait -nf \"$!\" \"$!\"; then "
+        "render c & render d & fi",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "render a & render b & if wait -n \"$!\"; then render c & fi",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
@@ -16362,6 +16366,12 @@ static void test_wait_source_is_same_shell_launch(void) {
         "render project & a=$!; render other & "
         "wait -fn -p done -- \"$!\" \"$a\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "render other & a=$!; wait \"$a\" \"$unknown\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "render project & a=$!; render project & wait -n \"$a\" \"$!\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "render project & a=$!; render other & wait \"$!\" \"$a\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   st_policy_t *both = command_policy("render project");
   add_command_pattern(both, "render other");
   rule.second.owner_policy = both;

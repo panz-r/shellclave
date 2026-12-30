@@ -3624,6 +3624,10 @@ bare_wait_requires_positive_saved_child_on_all_reached_routes(void) {
       {"worker & pid=$!; 'wait' \"$pid\"", 1},
       {"worker & pid=$!; wait \"$pid\" >\"$path\"", 0},
       {"worker & pid=$!; command -- wait \"$unknown\"", 0},
+      {"worker & pid=$!; wait \"$pid\" \"$unknown\"", 1},
+      {"worker & pid=$!; other & wait -n \"$pid\" \"$!\"", 1},
+      {"worker & pid=$!; wait \"$unknown\" \"$pid\"", 0},
+      {"worker & pid=$!; wait \"$pid\" \"$other\" \"$third\"", 0},
       {"worker & pid=$!; wait -p output \"$pid\"", 0},
   };
   for (unsigned t = 0; t < sizeof cases / sizeof *cases; ++t) {
@@ -3772,6 +3776,8 @@ static void wait_pair_projection_keeps_pre_invocation_sources(void) {
        true},
       {"first & if a=$!; then second & wait -f -- \"$a\" \"$!\"; fi", true,
        false},
+      {"first & a=$!; second & wait -fn \"$a\" \"$!\"", true, true},
+      {"first & a=$!; second & wait -f \"$a\" \"$!\"", true, false},
   };
   for (unsigned j = 0; j < sizeof cases / sizeof *cases; ++j) {
     shell_flow_graph_t graph;
