@@ -15966,6 +15966,12 @@ static void test_wait_source_is_same_shell_launch(void) {
         "render project & pid=$!; copy=\"$transit\" && transit=\"$pid\" "
         "&& wait -- \"$copy\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "declare -l pid; render project & pid=$! && wait -- \"$pid\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "render project & pid=$!; declare -u copy; "
+        "copy=\"$pid\" && wait -- \"$copy\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.join = SG_EFFECT_JOIN_OWNER;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

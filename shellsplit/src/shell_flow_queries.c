@@ -4161,6 +4161,7 @@ typedef struct {
 typedef struct {
   uint8_t last[SHELL_FLOW_MAX_POINTS];
   uint8_t *saved; /* Optional second lane for one named scalar. */
+  uint8_t *attributes; /* Three bits per point, only for named claims. */
   flow_job_copy_lane_t copy[FLOW_JOB_COPY_LANES];
   unsigned copy_count;
   const char *name;
@@ -4449,6 +4450,15 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
   if (point->kind == SHELL_FLOW_ASYNC_LAUNCH &&
       !(dep->nodes[point->owner].cmd.group_kinds & SHELL_GROUP_SUBSHELL))
     last = (uint8_t)(point->owner + 1u);
+  uint8_t attributes = state->attributes ? state->attributes[at] : 0u;
+  if (state->attributes) {
+    if (flow_pristine_name_clobbered(dep, point, state->name, state->length))
+      attributes |= 1u;
+    for (unsigned j = 0; j < state->copy_count; ++j)
+      if (flow_pristine_name_clobbered(dep, point, state->copy[j].name,
+                                       state->copy[j].length))
+        attributes |= (uint8_t)(2u << j);
+  }
   uint8_t saved = state->saved ? state->saved[at] : 0u;
   uint8_t copy[FLOW_JOB_COPY_LANES] = {0};
   for (unsigned j = 0; j < state->copy_count; ++j)
@@ -4474,11 +4484,11 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
     /* Read the old value before writing either destination. This also
      * preserves identity copies without treating an absent source as a PID. */
     if (shell_dep_doc_env_name_equals(doc, state->name, state->length))
-      saved = transferred;
+      saved = (attributes & 1u) ? SHELL_FLOW_NO_OWNER : transferred;
     for (unsigned j = 0; j < state->copy_count; ++j)
       if (shell_dep_doc_env_name_equals(doc, state->copy[j].name,
                                         state->copy[j].length))
-        copy[j] = transferred;
+        copy[j] = (attributes & (2u << j)) ? SHELL_FLOW_NO_OWNER : transferred;
   } else {
     if (state->saved &&
         flow_job_clobbers_scalar(dep, point, state->name, state->length))
@@ -4506,6 +4516,11 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
       joined = flow_job_join(old, copy[j]);
       changed |= old != joined;
       state->copy[j].input[to] = joined;
+    }
+    if (state->attributes) {
+      uint8_t before = state->attributes[to];
+      state->attributes[to] |= attributes;
+      changed |= state->attributes[to] != before;
     }
     if (changed && work)
       flow_scheduled_queue(work, to);
@@ -4639,7 +4654,9 @@ void shell_flow_saved_job_wait_index_build(
     shell_flow_last_job_wait_index_t *out) {
   uint8_t saved[SHELL_FLOW_MAX_POINTS] = {0};
   uint8_t copy[FLOW_JOB_COPY_LANES][SHELL_FLOW_MAX_POINTS] = {{0}};
-  flow_job_state_t state = {.saved = saved, .name = name, .length = length};
+  uint8_t attributes[SHELL_FLOW_MAX_POINTS] = {0};
+  flow_job_state_t state = {
+      .saved = saved, .attributes = attributes, .name = name, .length = length};
   flow_prepare_job_copies(dep, graph, &state, copy);
   flow_job_wait_index(dep, graph, commands, schedule, &state, out);
 }
