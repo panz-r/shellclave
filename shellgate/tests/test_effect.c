@@ -4956,6 +4956,19 @@ static void test_effective_launch_environment(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 60100);
   check_with_limits(
+      gate, "export VERIFY=on && read -t 0 VERIFY <file && publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "export VERIFY=on && { read -rt0 VERIFY <file || publish_fixture; }",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "export VERIFY=on && read -t1 -t0 VERIFY <file && publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "export VERIFY=on && read -t0 -t1 VERIFY <file && publish_fixture",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(
       gate, "export VERIFY=on && read -r VERIFY <file && publish_fixture",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
   check_with_limits(
@@ -16061,6 +16074,12 @@ static void test_label_bounds_actual_argv_bytes(void) {
   check(gate,
         "printf -v value '%s:%s' \"$((5+7))\" \"$((2+3))\" && label \"$value\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "value=red; read -t0 value <file; label \"$value\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "value=redx; read -t0 value <file; label \"$value\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "value=red; read -t1 value <file; label \"$value\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "label 'éa'", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "label 'éé'", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "label $'\\xc3\\xa9\\xc3\\xa9'", SG_EFFECT_MATCH, SG_VERDICT_DENY,

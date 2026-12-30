@@ -16488,6 +16488,37 @@ bool shell_dep_job_analysis_preserves_parent(const shell_dep_cmd_t *cmd) {
 static SHELL_NONNULL(1, 2) bool dep_printf_preserves_parent_scalar(
     const shell_dep_cmd_t *cmd, const char *name, size_t length);
 
+/* A literal read timeout-zero probe observes readiness, never assigns
+ * its target (including the implicit REPLY). Reuse the same getopt
+ * state, since a later timeout replaces the earlier one. This certifies
+ * neither readiness itself nor a successful descriptor setup. */
+static SHELL_NONNULL(1) bool dep_read_poll_only(const shell_dep_cmd_t *cmd) {
+  if (cmd->kind != SHELL_COMMAND_SIMPLE || !cmd->effective_command_known ||
+      !dep_builtin_return_wrapper(cmd->effective_command_wrapper) ||
+      cmd->effective_command_token >= cmd->token_count || !cmd->read_outcomes ||
+      (cmd->read_outcomes &
+       (SHELL_DEP_READ_ASSIGNED_FAILURE | SHELL_DEP_READ_UNPROVED)))
+    return false;
+  unsigned head = cmd->effective_command_token;
+  dep_token_t target = {cmd->tokens[head], cmd->token_lens[head]};
+  if (!dep_token_static_equals(&target, "read"))
+    return false;
+  shell_builtin_read_t roles = {.writing = SHELL_READ_OPTIONS};
+  for (uint32_t j = head + 1u; j < cmd->token_count; ++j) {
+    const char *word = cmd->tokens[j];
+    size_t width = cmd->token_lens[j], decoded;
+    if (!shell_word_visit_static_argument(word, width, NULL, NULL, &decoded))
+      return false;
+    unsigned role = shell_builtin_read_word(&roles, word, width);
+    if (role & (SHELL_BUILTIN_ROLE_UNSUPPORTED | SHELL_BUILTIN_ROLE_DYNAMIC |
+                SHELL_BUILTIN_ROLE_WRITE))
+      return false;
+  }
+  return !roles.writing && roles.polling &&
+         !(roles.polling & (SHELL_READ_DATA | SHELL_READ_NUMBER |
+                            SHELL_READ_TIMEOUT | SHELL_READ_FD));
+}
+
 bool shell_dep_job_analysis_preserves_scalar(const shell_dep_cmd_t *cmd,
                                              const char *name, size_t length) {
   if ((cmd->group_kinds & SHELL_GROUP_SUBSHELL) ||
@@ -16506,6 +16537,8 @@ bool shell_dep_job_analysis_preserves_scalar(const shell_dep_cmd_t *cmd,
   if (dep_builtin_return_wrapper(cmd->effective_command_wrapper) &&
       dep_token_static_equals(&target, "printf"))
     return dep_printf_preserves_parent_scalar(cmd, name, length);
+  if (dep_read_poll_only(cmd))
+    return true;
   if (!cmd->status_builtin_return)
     return false;
   /* A source-certified no-operand Boolean builtin has no scalar effect.
@@ -16583,6 +16616,8 @@ bool shell_dep_literal_builtin_preserves_scalar(const shell_dep_cmd_t *cmd,
     return (!cmd->has_redirections ||
             shell_dep_literal_setup_preserves_scalars(cmd)) &&
            dep_printf_preserves_parent_scalar(cmd, name, length);
+  if (dep_read_poll_only(cmd))
+    return !cmd->has_redirections || cmd->status_file_redirections;
   if (cmd->has_redirections)
     return false;
   if (!dep_token_static_equals(&target, ":") &&
@@ -16632,6 +16667,8 @@ bool shell_dep_literal_setup_preserves_scalars(const shell_dep_cmd_t *cmd) {
    * a parent-shell scalar mutation. */
   if (cmd->status_search_return &&
       cmd->effective_command_wrapper == SHELL_DEP_COMMAND_SEARCH)
+    return true;
+  if (dep_read_poll_only(cmd))
     return true;
   if (!dep_direct_external(cmd)) {
     if (dep_builtin_return_wrapper(cmd->effective_command_wrapper) &&
