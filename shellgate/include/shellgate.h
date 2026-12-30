@@ -5152,6 +5152,9 @@ typedef struct {
    * invalidates the older observation on that route. Otherwise any
    * qualifying prior observation is sufficient. */
   bool prior_status_latest;
+  /* With latest enabled, failed setup also invalidates the old witness,
+   * even when the new producer never reaches invocation. */
+  bool prior_status_latest_setup;
   /* 1..SHELL_DEP_MAX_TOKENS for REQUIRE_COMPLETE_PRINTF_CYCLES only. */
   uint8_t printf_cycle_width;
   /* One-based position after the resolved head for the approved literal

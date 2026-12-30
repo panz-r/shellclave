@@ -5883,6 +5883,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                 r->printf_cycle_width > SHELL_DEP_MAX_TOKENS
           : r->printf_cycle_width != 0u)
     return false;
+  if (r->prior_status_latest_setup && !r->prior_status_latest)
+    return false;
   if ((r->prior_status_byte || r->prior_status_latest) &&
       r->action != SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS)
     return false;
@@ -28493,6 +28495,7 @@ typedef struct {
   shell_flow_status_guard_index_t guards;
   bool guards_ready;
   bool latest;
+  bool latest_setup;
 } prior_exact_status_memo_t;
 
 typedef struct {
@@ -29723,8 +29726,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11) sg_error_t
       return SG_ERR_TRUNC;
     *visits += charge;
     bool latest = step->rule.prior_status_latest;
+    bool latest_setup = step->rule.prior_status_latest_setup;
     if (memo->producer != producer || memo->byte != byte ||
-        memo->latest != latest) {
+        memo->latest != latest || memo->latest_setup != latest_setup) {
       if (!memo->guards_ready) {
         if (!*reverse_ready) {
           if (flow->point_count > SG_EFFECT_MAX_VISITS - *visits)
@@ -29783,7 +29787,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11) sg_error_t
             continue;
           shell_flow_invocation_status_t represented =
               shell_flow_command_invocation_status(commands, (uint8_t)j);
-          if (represented == SHELL_FLOW_INVOCATION_UNREACHED)
+          if (represented == SHELL_FLOW_INVOCATION_UNREACHED &&
+              (!latest_setup ||
+               commands->setup_status[j] != SHELL_FLOW_SETUP_REACHED))
             continue;
           fact_truth_t source =
               memoized_command_test(subjects, node, producer, &query.error);
@@ -29805,12 +29811,20 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11) sg_error_t
             if (shell_flow_owner_contains(&selected, flow->points[at].owner))
               shell_flow_insert_successors(flow, at, &roots);
           }
+          if (latest_setup) {
+            for (uint16_t j = 0; j < commands->setup_count; ++j) {
+              uint16_t at = commands->setup[j];
+              if (shell_flow_owner_contains(&selected, flow->points[at].owner))
+                shell_flow_insert_successors(flow, at, &roots);
+            }
+          }
         }
       }
       shell_flow_forward_edge_cut_index(flow, &roots, &cuts, &memo->uncovered);
       memo->producer = producer;
       memo->byte = byte;
       memo->latest = latest;
+      memo->latest_setup = latest_setup;
     }
     for (uint16_t at = 0; at < flow->point_count; ++at) {
       const shell_flow_point_t *point = &flow->points[at];

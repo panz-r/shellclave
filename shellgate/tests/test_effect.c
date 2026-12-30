@@ -14997,7 +14997,21 @@ static void test_absent_status_is_not_generic_failure(void) {
   check(gate, "! false && create key", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "false >report || create key", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         rule.id);
+  st_policy_t *truth = command_policy("true");
+  rule.second.owner_policy = truth;
+  rule.prior_status_byte = 0u;
+  rule.prior_status_latest = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "true; true <input || create key", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.prior_status_latest_setup = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "true; true <input || create key", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "true; true <input && create key", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.prior_status_latest = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
+  st_policy_free(truth);
   st_policy_free(failing);
   st_policy_free(create);
   st_policy_free(lookup);
