@@ -20131,6 +20131,10 @@ test_byte_policy_respects_attested_character_guard_reachability(void) {
   CHECK(sg_gate_set_entry_character_mode(
             gate, (shell_dep_entry_character_mode_t)255) == SG_ERR_INVALID);
   check_with_limits(gate, source, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "set -- 'éé'; [[ ${#1} -le 3 ]] && label 'éé'",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "set -- 'éé'; [[ 3 -lt ${#1} ]] && label 'éé'",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   /* A borrowed graph with no locale premise keeps the conservative route. */
   CHECK(shell_dep_graph_parse(source, sizeof source - 1u, "/project", NULL,
                               &graph) == SHELL_DEP_OK);
@@ -20144,6 +20148,10 @@ test_byte_policy_respects_attested_character_guard_reachability(void) {
   limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
   check_with_limits(gate, source, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
                     rule.id);
+  check_with_limits(gate, "set -- 'éé'; [[ ${#1} -le 3 ]] && label 'éé'",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "set -- 'éé'; [[ 3 -lt ${#1} ]] && label 'éé'",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate,
                     "value=$'a\\x80\\xff"
                     "b'; [[ ${#value} -lt 3 ]] "

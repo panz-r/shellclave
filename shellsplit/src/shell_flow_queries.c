@@ -2558,6 +2558,7 @@ bool shell_flow_positional_frames_limited(
             ? &dep->nodes[owner].cmd
             : NULL;
     if (cmd && (point->kind == SHELL_FLOW_INVOKE ||
+                point->kind == SHELL_FLOW_PREDICATE ||
                 point->kind == SHELL_FLOW_JOB_CAPTURE ||
                 point->kind == SHELL_FLOW_ENTRY_SCALAR_STORE)) {
       if (shell_flow_owner_contains(&seen, owner)) {
@@ -4462,6 +4463,7 @@ static bool flow_positional_field_impl(
      * the positional frame. Every reached occurrence of its owner agrees. */
     if (cmd && point->owner == owner &&
         (point->kind == SHELL_FLOW_INVOKE ||
+         point->kind == SHELL_FLOW_PREDICATE ||
          point->kind == SHELL_FLOW_JOB_CAPTURE ||
          point->kind == SHELL_FLOW_ENTRY_SCALAR_STORE)) {
       observed = true;

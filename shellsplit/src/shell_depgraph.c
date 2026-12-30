@@ -31021,7 +31021,10 @@ bool shell_dep_flow_passive_scalar_predicate(const shell_dep_cmd_t *cmd) {
   shell_dep_scalar_length_test_t length_test;
   uint8_t status;
   bool success;
-  return shell_dep_scalar_presence_test(cmd, &name, &length, &success) ||
+  unsigned positional_index;
+  return shell_dep_positional_length_test(cmd, &length_test,
+                                          &positional_index) ||
+         shell_dep_scalar_presence_test(cmd, &name, &length, &success) ||
          shell_dep_scalar_string_test_name(cmd, &name, &length) ||
          shell_dep_scalar_string_comparison(cmd, &comparison) ||
          shell_dep_scalar_numeric_test(cmd, &numeric) ||
@@ -32192,6 +32195,39 @@ bool shell_dep_scalar_length_test(const shell_dep_cmd_t *cmd,
                                          .limit = (uint64_t)number.result.value,
                                          .predicate = predicate,
                                          .length_on_left = side == 0,
+                                         .negated = cmd->conditional_negated};
+    return true;
+  }
+  return false;
+}
+
+bool shell_dep_positional_length_test(const shell_dep_cmd_t *cmd,
+                                      shell_dep_scalar_length_test_t *out,
+                                      unsigned *index) {
+  shell_conditional_predicate_t predicate = cmd->conditional_predicate;
+  if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
+      cmd->conditional_operand_count != 2u ||
+      !shell_conditional_numeric(predicate) ||
+      cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN)
+    return false;
+  for (unsigned side = 0; side < 2u; ++side) {
+    const char *word = cmd->conditional_operands[side];
+    size_t width = cmd->conditional_operand_lengths[side];
+    const char *bound = cmd->conditional_operands[side ^ 1u];
+    size_t bound_width = cmd->conditional_operand_lengths[side ^ 1u];
+    if (!word || !width || !bound || !bound_width ||
+        !shell_word_positional_length_reference(word, width, index))
+      continue;
+    shell_arithmetic_scalar_result_t number =
+        shell_conditional_arithmetic_operand(bound, bound_width, NULL, 0, false,
+                                             NULL, NULL);
+    if (!number.result.supported || !number.result.known || number.references ||
+        number.unresolved || number.mutation || number.result.value < 0)
+      return false;
+    *out =
+        (shell_dep_scalar_length_test_t){.limit = (uint64_t)number.result.value,
+                                         .predicate = predicate,
+                                         .length_on_left = side == 0u,
                                          .negated = cmd->conditional_negated};
     return true;
   }

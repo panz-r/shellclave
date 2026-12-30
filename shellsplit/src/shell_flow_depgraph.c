@@ -1769,6 +1769,73 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) unsigned control_refine_scalar_returns(
   return result;
 }
 
+/* Positional count guards query only the selected reached fields. Byte
+ * and character bounds stay distinct; a missing or opaque input cannot
+ * remove a possible raw return. The original emitter still owns inversion. */
+static SHELL_NONNULL(1, 2, 3) unsigned control_refine_positional_returns(
+    const shell_dep_graph_t *dep, control_shape_t *shape,
+    const shell_flow_graph_t *flow) {
+  shell_flow_owner_set_t guards = {0};
+  for (uint8_t owner = 0; owner < dep->node_count; ++owner) {
+    const control_stage_t *stage = &shape->stages[owner];
+    shell_dep_scalar_length_test_t test;
+    unsigned index;
+    if (stage->kind == CONTROL_PREDICATE &&
+        shell_flow_returning_mask(stage->flags) == SHELL_STATUS_EITHER &&
+        control_scalar_guard_stage(dep, shape, owner + 1u) &&
+        shell_dep_positional_length_test(&dep->nodes[owner].cmd, &test, &index))
+      shell_flow_owner_insert(&guards, owner);
+  }
+  if (shell_flow_owner_next(&guards, 0u) == SHELL_FLOW_NO_OWNER)
+    return 0u;
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  shell_flow_positional_frame_t frames[SHELL_DEP_MAX_NODES];
+  uint32_t remaining = UINT32_C(1) << 20;
+  shell_flow_forward_index(flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_schedule_build(flow, &reached, &schedule);
+  if (!shell_flow_positional_frames_limited(dep, flow, &schedule, frames,
+                                            &remaining))
+    return CONTROL_GUARDS_UNRESOLVED;
+  unsigned result = 0u;
+  for (uint8_t owner = shell_flow_owner_next(&guards, 0u);
+       owner != SHELL_FLOW_NO_OWNER;
+       owner = shell_flow_owner_next(&guards, owner + 1u)) {
+    shell_dep_scalar_length_test_t test;
+    unsigned index;
+    char bytes[8192];
+    size_t written;
+    bool known;
+    shell_dep_scalar_length_outcomes_t outcomes;
+    if (!shell_dep_positional_length_test(&dep->nodes[owner].cmd, &test,
+                                          &index) ||
+        !shell_flow_positional_field_with_frames_limited(
+            dep, flow, &schedule, frames, owner, index, bytes, sizeof bytes,
+            &written, &known, &remaining) ||
+        !known ||
+        !shell_dep_scalar_length_outcomes(&test, bytes, written, &outcomes)) {
+      result |= CONTROL_GUARDS_UNRESOLVED;
+      continue;
+    }
+    uint8_t selected =
+        dep->entry_character_mode == SHELL_DEP_ENTRY_CHARACTERS_C_POSIX
+            ? outcomes.c_posix
+        : dep->entry_character_mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8
+            ? outcomes.utf8
+            : outcomes.c_posix | outcomes.utf8;
+    if (selected != SHELL_STATUS_SUCCESS && selected != SHELL_STATUS_FAILURE) {
+      result |= CONTROL_GUARDS_UNRESOLVED;
+      continue;
+    }
+    control_stage_t *stage = &shape->stages[owner];
+    stage->flags = (uint8_t)(stage->flags & ~(CONTROL_RETURNS_SUCCESS |
+                                              CONTROL_RETURNS_FAILURE)) |
+                   shell_flow_returning_flags(selected);
+    result |= CONTROL_GUARDS_CHANGED;
+  }
+  return result;
+}
+
 /* The provisional conservative graph supplies exact reaching witnesses.
  * If any return changes, the original emitter owns phases, inversion,
  * setup failure and tested-context semantics in the final graph. */
@@ -1795,6 +1862,7 @@ static SHELL_NONNULL(1, 2, 3) bool control_emit_scalar_refined(
     }
     unsigned refined = control_refine_scalar_returns(dep, shape, out, &catalog,
                                                      &catalog_ready);
+    refined |= control_refine_positional_returns(dep, shape, out);
     if (!(refined & CONTROL_GUARDS_CHANGED)) {
       if (catalog_ready)
         shell_flow_literal_scalar_catalog_destroy(&catalog);

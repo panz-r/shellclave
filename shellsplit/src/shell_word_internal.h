@@ -114,6 +114,9 @@ unsigned char shell_word_special_reference(const char *text, size_t length,
 bool shell_word_positional_assignment_reference(const char *text, size_t length,
                                                 unsigned *index)
     SHELL_NONNULL(1, 3);
+bool shell_word_positional_length_reference(const char *text, size_t length,
+                                            unsigned *index)
+    SHELL_NONNULL(1, 3);
 
 /* A single whole quoted decimal positional reference, excluding $0 and
  * indices beyond the bounded graph's possible argument count. Leading zeroes

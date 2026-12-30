@@ -295,6 +295,16 @@ static SHELL_NONNULL(1, 3) bool positional_reference_fragment(const char *text,
          positional_decimal_span(name, width, index);
 }
 
+bool shell_word_positional_length_reference(const char *text, size_t length,
+                                            unsigned *index) {
+  if (length >= 2u && text[0] == '"' && text[length - 1u] == '"') {
+    ++text;
+    length -= 2u;
+  }
+  return length >= 5u && !memcmp(text, "${#", 3u) && text[length - 1u] == '}' &&
+         positional_decimal_span(text + 3u, length - 4u, index);
+}
+
 bool shell_word_quoted_positional_reference(const char *text, size_t length,
                                             unsigned *index) {
   return length >= 4u && text[0] == '"' && text[length - 1u] == '"' &&
