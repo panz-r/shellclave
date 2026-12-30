@@ -34287,7 +34287,7 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
                                               &request) ||
         request.named_count != 2u || !request.force)
       continue;
-    unsigned charge = 25u * points;
+    unsigned charge = 39u * points;
     if (charge > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += charge;
@@ -34883,7 +34883,7 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
     return error;
   const shell_flow_graph_t *flow = &parent->graph;
   const shell_flow_command_index_t *phases = &parent->commands;
-  unsigned charge = 36u * flow->point_count;
+  unsigned charge = 50u * flow->point_count;
   if (charge > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += charge;
