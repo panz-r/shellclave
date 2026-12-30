@@ -12644,6 +12644,25 @@ static bool effect_bound_scalar_lookup(const char *name, size_t length,
   return true;
 }
 
+/* A single unresolved lexical token can contribute one exact field only
+ * through the shared quoted scalar composer. Never override an authorized
+ * resolved vector, nor guess unquoted splitting or pathname expansion. */
+static SHELL_NONNULL(1, 3, 5, 6, 7) bool bound_effect_field(
+    const shell_dep_cmd_t *cmd, uint32_t token, char *scratch, size_t capacity,
+    effect_bound_scalar_lookup_t *query, const char **value, size_t *width) {
+  if (!token || !query->subjects->entry_scalar)
+    return false;
+  const char *name;
+  size_t name_length;
+  if (shell_word_quoted_named_parameter(
+          cmd->tokens[token], cmd->token_lens[token], &name, &name_length))
+    return effect_bound_scalar_lookup(name, name_length, value, width, query);
+  *value = scratch;
+  return shell_word_write_bound_quoted_argument(
+      cmd->tokens[token], cmd->token_lens[token], effect_bound_scalar_lookup,
+      query, scratch, capacity, width);
+}
+
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7) bool append_bound_effect_argv(
     const shell_dep_node_t *node, command_subject_index_t *subjects,
     uint32_t first, unsigned char *argv, effect_argv_cursor_t *cursor,
@@ -12666,21 +12685,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) bool append_bound_effect_argv(
     }
     const char *value = word;
     if (!decode_arg(cmd, i, word, sizeof word, &width, argument)) {
-      if (!i)
+      if (!bound_effect_field(cmd, i, word, sizeof word, &query, &value,
+                              &width))
         return false;
-      const char *name;
-      size_t name_length;
-      if (shell_word_quoted_named_parameter(cmd->tokens[i], cmd->token_lens[i],
-                                            &name, &name_length)) {
-        if (!effect_bound_scalar_lookup(name, name_length, &value, &width,
-                                        &query))
-          return false;
-      } else if (!shell_word_write_bound_quoted_argument(
-                     cmd->tokens[i], cmd->token_lens[i],
-                     effect_bound_scalar_lookup, &query, word, sizeof word,
-                     &width)) {
-        return false;
-      }
       *borrowed = true;
     }
     if (!append_effect_word(argv, cursor, NULL, value, width))
@@ -14484,9 +14491,9 @@ typedef struct {
  * literal brace product is derived only when no authorized exact frame is
  * already available. Unknown words do not hide a different proved tuple
  * mismatch, and are not replaced with their literal source spelling. */
-static SHELL_NONNULL(1, 4, 5, 6, 7) fact_truth_t
+static SHELL_NONNULL(1, 3, 4, 5, 6, 7) fact_truth_t
     each_argument_proof(const shell_dep_graph_t *graph, uint32_t owner,
-                        const shell_command_arguments_t *arguments,
+                        command_subject_index_t *subjects,
                         const st_policy_t *policy, each_argument_memo_t *memo,
                         uint32_t *visits, sg_error_t *error) {
   const shell_dep_node_t *node = &graph->nodes[owner];
@@ -14502,10 +14509,11 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) fact_truth_t
   each_argument_test_t test = {
       .policy = policy, .visits = visits, .proof = FACT_YES, .error = SG_OK};
   char decoded[EFFECT_ARGV_CAPACITY];
+  effect_bound_scalar_lookup_t query = {subjects, (uint8_t)owner, &test.error};
   for (uint32_t t = node->cmd.effective_command_token + 1u;
        t < node->cmd.token_count; ++t) {
     const shell_dep_word_value_t *value =
-        shell_command_argument_value(node, arguments, t);
+        shell_command_argument_value(node, subjects->arguments, t);
     if (value && value->resolved) {
       shell_netstring_iter_t iter;
       shell_netstring_iter_init(&iter, value->netargv, value->length);
@@ -14526,8 +14534,19 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) fact_truth_t
     if (decode_arg(&node->cmd, t, decoded, sizeof decoded, &length, value)) {
       if (!test_each_argument_field(decoded, length, &test))
         break;
-    } else if (!shell_dep_visit_literal_brace_argument(
-                   graph, owner, t, test_each_argument_field, &test, NULL)) {
+    } else {
+      const char *field;
+      if (bound_effect_field(&node->cmd, t, decoded, sizeof decoded, &query,
+                             &field, &length)) {
+        if (!test_each_argument_field(field, length, &test))
+          break;
+        continue;
+      }
+      if (test.error != SG_OK)
+        break;
+      if (shell_dep_visit_literal_brace_argument(
+              graph, owner, t, test_each_argument_field, &test, NULL))
+        continue;
       if (test.proof == FACT_NO || test.error != SG_OK)
         break;
       test.proof = FACT_UNKNOWN;
@@ -14542,11 +14561,11 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) fact_truth_t
   return test.proof;
 }
 
-static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
     eval_each_argument(const sg_effect_step_t *step,
                        const shell_dep_graph_t *graph,
                        const shell_flow_command_index_t *phases,
-                       const shell_command_arguments_t *arguments,
+                       command_subject_index_t *subjects,
                        each_argument_memo_t *memo, uint32_t *visits,
                        sg_effect_result_t *best, int *rank) {
   uint32_t next = 0;
@@ -14571,7 +14590,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
       return error;
     if (subject == FACT_NO)
       continue;
-    fact_truth_t proof = each_argument_proof(graph, owner, arguments,
+    fact_truth_t proof = each_argument_proof(graph, owner, subjects,
                                              step->rule.second.owner_policy,
                                              memo, visits, &error);
     if (error != SG_OK)
@@ -46720,7 +46739,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
     if (step->rule.action == SG_EFFECT_REQUIRE_EACH_ARGUMENT_ADMITTED) {
       error =
           eval_each_argument(step, graph, commands_indexed ? &commands : NULL,
-                             arguments, &each_argument, &visits, &best, &rank);
+                             &subjects, &each_argument, &visits, &best, &rank);
       if (error != SG_OK)
         return error;
       continue;

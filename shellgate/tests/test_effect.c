@@ -13880,6 +13880,12 @@ static void test_cartesian_tuples_require_each_field_admitted(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "provision '{east-small,west-large}'", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
+  check(gate, "r=east; tier=small; provision \"$r-$tier\" west-large",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "r=east; tier=large; provision \"$unknown\" \"$r-$tier\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "r=east; provision \"$r-$tier\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
   check(gate, "provision \"$target\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         rule.id);
   check(gate, "provision \"$target\" east-large", SG_EFFECT_MATCH,
