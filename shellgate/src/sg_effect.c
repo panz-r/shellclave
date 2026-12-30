@@ -31335,6 +31335,8 @@ typedef struct {
   shell_flow_wait_termination_index_t outstanding_waits;
   bool direct_wait_ready;
   shell_flow_last_job_wait_index_t direct_wait;
+  shell_flow_owner_set_t checked_named_waits, named_wait_latest;
+  uint8_t named_wait_owner[SHELL_DEP_MAX_NODES]; /* Biased exact source. */
   shell_flow_owner_set_t enclosing_setup, candidate_launches, reached_launches;
   shell_flow_owner_set_t checked_roles, possible_writers, possible_readers;
   shell_flow_owner_set_t unjoined_launches, optimistically_unjoined_launches;
@@ -33558,6 +33560,8 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
       (shell_flow_owner_set_t){0};
   cache->wait_pair_invocations_ready = false;
   cache->direct_wait_ready = false;
+  cache->checked_named_waits = cache->named_wait_latest =
+      (shell_flow_owner_set_t){0};
   cache->ordered = cache->reverse_indexed = false;
   cache->pair.forward_grade = cache->pair.reverse_grade =
       BACKGROUND_CLOSURE_NONE;
@@ -33682,19 +33686,60 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
   return SG_OK;
 }
 
-typedef struct {
-  bool saved_ready;
-  sg_effect_operand_bytes_t saved_name;
-  shell_flow_last_job_wait_index_t saved;
-} wait_launch_memo_t;
+/* A requested name's transfer supplies every reached invocation selecting
+ * that name. Keep only the owner-indexed projection; the full history and
+ * its copy lanes are private scratch. Ownership, retirement, writer and
+ * timing policies share this cache, including checked unknowns. */
+static SHELL_NONNULL(1, 2, 4) sg_error_t
+    prepare_named_wait_owners(const shell_dep_graph_t *graph,
+                              background_parent_cache_t *parent, uint8_t owner,
+                              uint32_t *visits) {
+  if (shell_flow_owner_contains(&parent->checked_named_waits, owner))
+    return SG_OK;
+  const char *name;
+  size_t length;
+  if (!shell_dep_wait_named_job_request(&graph->nodes[owner].cmd, &name,
+                                        &length))
+    return SG_OK;
+  unsigned charge = 19u * parent->graph.point_count;
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+#ifdef SHELLGATE_TEST_ALLOCATOR
+  shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_PARENT_WAIT_NAMED);
+#endif
+  ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
+  shell_flow_last_job_wait_index_t relation;
+  shell_flow_saved_job_wait_index_build(
+      graph, &parent->graph, &parent->commands, &parent->schedule.value, name,
+      length, &relation);
+  parent->named_wait_owner[owner] = 0u;
+  shell_flow_owner_insert(&parent->checked_named_waits, owner);
+  for (uint16_t j = 0; j < parent->commands.invocation_count; ++j) {
+    uint8_t who = parent->graph.points[parent->commands.invocation[j]].owner;
+    const char *other;
+    size_t width;
+    if (!shell_dep_wait_named_job_request(&graph->nodes[who].cmd, &other,
+                                          &width) ||
+        length != width || memcmp(name, other, width))
+      continue;
+    shell_flow_owner_insert(&parent->checked_named_waits, who);
+    parent->named_wait_owner[who] = relation.owner[who] == SHELL_FLOW_NO_OWNER
+                                        ? 0u
+                                        : (uint8_t)(relation.owner[who] + 1u);
+    if (shell_flow_owner_contains(&relation.saved_is_latest, who))
+      shell_flow_owner_insert(&parent->named_wait_latest, who);
+  }
+  return SG_OK;
+}
 
 /* Resolve a selective wait to its source launch without asserting that the
  * named instance has exited or that wait will retire it. */
-static SHELL_NONNULL(1, 2, 3, 5, 6) sg_error_t
+static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
     prepare_selected_wait_owner(const shell_dep_graph_t *graph,
                                 background_parent_cache_t *parent,
-                                wait_launch_memo_t *memo, uint8_t owner,
-                                uint32_t *visits, uint8_t *launch) {
+                                uint8_t owner, uint32_t *visits,
+                                uint8_t *launch) {
   *launch = SHELL_FLOW_NO_OWNER;
   const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
   if (shell_dep_wait_last_job_request(cmd)) {
@@ -33713,21 +33758,12 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) sg_error_t
       *launch = pair[0] - 1u;
     return error;
   }
-  sg_effect_operand_bytes_t requested = {name, length};
-  if (!memo->saved_ready || !equal_operand_bytes(memo->saved_name, requested)) {
-    unsigned charge = 18u * parent->graph.point_count;
-    if (charge > SG_EFFECT_MAX_VISITS - *visits)
-      return SG_ERR_TRUNC;
-    *visits += charge;
-    ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
-    shell_flow_saved_job_wait_index_build(
-        graph, &parent->graph, &parent->commands, &parent->schedule.value, name,
-        length, &memo->saved);
-    memo->saved_name = requested;
-    memo->saved_ready = true;
-  }
-  *launch = memo->saved.owner[owner];
-  return SG_OK;
+  sg_error_t error = prepare_named_wait_owners(graph, parent, owner, visits);
+  if (error == SG_OK &&
+      shell_flow_owner_contains(&parent->checked_named_waits, owner) &&
+      parent->named_wait_owner[owner])
+    *launch = (uint8_t)(parent->named_wait_owner[owner] - 1u);
+  return error;
 }
 
 /* Time only declared tasks in the exact parent continuation. A successful
@@ -34491,45 +34527,20 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
   sg_error_t phases = prepare_parent_wait_phases(graph, parent, visits);
   if (phases != SG_OK)
     return phases;
-  unsigned points = parent->graph.point_count;
   shell_flow_wait_termination_index_t *waits = &parent->outstanding_waits;
   bool acyclic = parent->schedule.value.acyclic;
-  shell_flow_point_set_t remaining = waits->saved_success;
   for (uint16_t i = 0; acyclic && i < parent->commands.success_count; ++i) {
     uint16_t at = parent->commands.success[i];
-    if (!shell_flow_point_contains(&remaining, at))
+    if (!shell_flow_point_contains(&waits->saved_success, at))
       continue;
     uint8_t owner = parent->graph.points[at].owner;
-    const char *name;
-    size_t length;
-    if (!shell_dep_wait_named_job_request(&graph->nodes[owner].cmd, &name,
-                                          &length))
-      continue;
-    unsigned charge = 19u * points;
-    if (charge > SG_EFFECT_MAX_VISITS - *visits)
-      return SG_ERR_TRUNC;
-    *visits += charge;
-    shell_flow_last_job_wait_index_t relation;
-    shell_flow_saved_job_wait_index_build(
-        graph, &parent->graph, &parent->commands, &parent->schedule.value, name,
-        length, &relation);
-    for (uint16_t j = i; j < parent->commands.success_count; ++j) {
-      uint16_t match = parent->commands.success[j];
-      if (!shell_flow_point_contains(&remaining, match))
-        continue;
-      uint8_t who = parent->graph.points[match].owner;
-      const char *other;
-      size_t bytes;
-      if (!shell_dep_wait_named_job_request(&graph->nodes[who].cmd, &other,
-                                            &bytes) ||
-          bytes != length || memcmp(name, other, length))
-        continue;
-      remaining.bits[match / 8u] &= (uint8_t)~(1u << (match % 8u));
-      if (relation.owner[who] != SHELL_FLOW_NO_OWNER)
-        waits->named_launch[who] = (uint8_t)(relation.owner[who] + 1u);
-      if (shell_flow_owner_contains(&relation.saved_is_latest, who))
-        shell_flow_point_insert(&waits->last_success, match);
-    }
+    sg_error_t error = prepare_named_wait_owners(graph, parent, owner, visits);
+    if (error != SG_OK)
+      return error;
+    if (shell_flow_owner_contains(&parent->checked_named_waits, owner))
+      waits->named_launch[owner] = parent->named_wait_owner[owner];
+    if (shell_flow_owner_contains(&parent->named_wait_latest, owner))
+      shell_flow_point_insert(&waits->last_success, at);
   }
   /* A certified termination-wait raw success may receive a retirement credit.
    * Its candidate identities are the same ones used for ownership and FIFO. */
@@ -34754,13 +34765,12 @@ static SHELL_NONNULL(1) bool selective_termination_pair_request(
          (request.force || no_monitor);
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     eval_parent_writer_release(
         const sg_effect_step_t *step, const shell_dep_graph_t *graph,
         setup_open_index_t *opens, background_parent_cache_t *parent,
-        writer_release_memo_t *memo, wait_launch_memo_t *wait_launch,
-        command_subject_index_t *subjects, uint32_t *visits,
-        sg_effect_result_t *best, int *rank) {
+        writer_release_memo_t *memo, command_subject_index_t *subjects,
+        uint32_t *visits, sg_effect_result_t *best, int *rank) {
   sg_error_t error = SG_OK;
   uint8_t witness = SHELL_FLOW_NO_OWNER;
   shell_flow_owner_set_t waits = {0}, uncertain_waits = {0};
@@ -34871,8 +34881,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     }
     if (memo->wait_shape[owner] != SHELL_DEP_WAIT_ALL_TERMINATION + 1u) {
       uint8_t launch;
-      error = prepare_selected_wait_owner(graph, parent, wait_launch, owner,
-                                          visits, &launch);
+      error =
+          prepare_selected_wait_owner(graph, parent, owner, visits, &launch);
       if (error != SG_OK)
         return error;
       if (launch == SHELL_FLOW_NO_OWNER &&
@@ -34925,11 +34935,13 @@ opaque:
  * potential open. Opposite async roles cancel only a potential blocking
  * open; no child completion or lifetime is asserted. A foreground open
  * needs one already-enabled complementary role before its own body. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t eval_fifo_rendezvous(
-    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
-    setup_open_index_t *opens, background_parent_cache_t *parent,
-    wait_launch_memo_t *waits, command_subject_index_t *subjects,
-    uint32_t *visits, sg_effect_result_t *best, int *rank) {
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
+    eval_fifo_rendezvous(const sg_effect_step_t *step,
+                         const shell_dep_graph_t *graph,
+                         setup_open_index_t *opens,
+                         background_parent_cache_t *parent,
+                         command_subject_index_t *subjects, uint32_t *visits,
+                         sg_effect_result_t *best, int *rank) {
   enum { LIMIT = 8, IDLE = LIMIT, BAD = 2 * LIMIT + 1 };
   uint64_t spawn[2][BAD + 1u], peer[2][BAD + 1u];
   const sg_effect_clause_t *roles[2] = {&step->rule.second, &step->rule.first};
@@ -35042,8 +35054,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t eval_fifo_rendezvous(
     if (wait == SHELL_DEP_WAIT_NOT_OWNING || wait == SHELL_DEP_WAIT_REJECTED)
       continue;
     uint8_t launch;
-    error =
-        prepare_selected_wait_owner(graph, parent, waits, who, visits, &launch);
+    error = prepare_selected_wait_owner(graph, parent, who, visits, &launch);
     if (error != SG_OK)
       return error;
     if (launch != SHELL_FLOW_NO_OWNER && !edge_for_owner[launch])
@@ -35104,11 +35115,10 @@ opaque:
   return SG_OK;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     eval_wait_launch_source(const sg_effect_step_t *step,
                             const shell_dep_graph_t *graph,
                             background_parent_cache_t *parent,
-                            wait_launch_memo_t *memo,
                             command_subject_index_t *subjects, uint32_t *visits,
                             sg_effect_result_t *best, int *rank) {
   /* No special argv materialization for the selector. Select over the
@@ -35157,8 +35167,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     }
     uint8_t launch = SHELL_FLOW_NO_OWNER;
     if (phases && subject == FACT_YES) {
-      error = prepare_selected_wait_owner(graph, parent, memo, (uint8_t)owner,
-                                          visits, &launch);
+      error = prepare_selected_wait_owner(graph, parent, (uint8_t)owner, visits,
+                                          &launch);
       if (error != SG_OK)
         return error;
     }
@@ -46056,7 +46066,6 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13) sg_error_t
                                       .document_keys = document_keys,
                                       .argv_cache = argv_cache};
   background_output_memo_t background_outputs = {0};
-  wait_launch_memo_t wait_launch = {0};
   writer_release_memo_t writer_release;
   writer_release.indexed = writer_release.row[0].ready =
       writer_release.row[1].ready = false;
@@ -46136,9 +46145,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13) sg_error_t
       continue;
     }
     if (step->rule.action == SG_EFFECT_REQUIRE_WAIT_LAUNCH_SOURCE) {
-      error =
-          eval_wait_launch_source(step, graph, &background_parent, &wait_launch,
-                                  &subjects, &visits, &best, &rank);
+      error = eval_wait_launch_source(step, graph, &background_parent,
+                                      &subjects, &visits, &best, &rank);
       if (error != SG_OK)
         return error;
       continue;
@@ -46372,9 +46380,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13) sg_error_t
       continue;
     }
     if (step->rule.action == SG_EFFECT_REQUIRE_PARENT_WRITER_RELEASE) {
-      error = eval_parent_writer_release(
-          step, graph, &setup_opens, &background_parent, &writer_release,
-          &wait_launch, &subjects, &visits, &best, &rank);
+      error = eval_parent_writer_release(step, graph, &setup_opens,
+                                         &background_parent, &writer_release,
+                                         &subjects, &visits, &best, &rank);
       if (error != SG_OK)
         return error;
       continue;
@@ -46382,7 +46390,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13) sg_error_t
     if (step->rule.action == SG_EFFECT_REQUIRE_FIFO_RENDEZVOUS) {
       error =
           eval_fifo_rendezvous(step, graph, &setup_opens, &background_parent,
-                               &wait_launch, &subjects, &visits, &best, &rank);
+                               &subjects, &visits, &best, &rank);
       if (error != SG_OK)
         return error;
       continue;

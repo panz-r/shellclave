@@ -132,6 +132,7 @@ typedef enum {
   /* Capture endpoint census and final publication passes. */
   SHELLSPLIT_TEST_WORK_RESTORE_SCALAR_ORIGINS,
   SHELLSPLIT_TEST_WORK_PARENT_WAIT_PAIR,
+  SHELLSPLIT_TEST_WORK_PARENT_WAIT_NAMED,
   SHELLSPLIT_TEST_WORK_RESTORE_SCRATCH,
   SHELLSPLIT_TEST_WORK_CAPTURE_ENDPOINTS,
   /* Allocation choice identity comparisons and updates. */

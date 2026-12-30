@@ -13285,6 +13285,15 @@ static void test_background_outstanding_limit_retires_at_most_one_child(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_PARENT_WAIT_PAIR) ==
         2u);
+  shellsplit_test_source_scan_reset();
+  check(gate,
+        "render a & a=$!; render b & if b=$!; then "
+        "if wait -f -- \"$a\" && wait -f -- \"$b\"; then "
+        "render c & wait -f -- \"$a\"; fi; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  /* Two names, one projection each in both raw and borrowed evaluations. */
+  CHECK(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_PARENT_WAIT_NAMED) ==
+        4u);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   st_policy_free(wait_head);
   check(gate,
