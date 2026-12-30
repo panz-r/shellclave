@@ -2346,6 +2346,9 @@ typedef struct {
    * is separate from checking the selected explicit or profile value. */
   bool setting_controls_require_literal;
 } sg_effect_operand_model_t;
+/* Source evaluation retains the export-assignment source census for declared
+ * operand models. A borrowed graph must request capture_launch_env when
+ * adjudicating logical arguments supplied by those assignments. */
 
 typedef enum {
   SG_EFFECT_PATH_EXACT = 0,

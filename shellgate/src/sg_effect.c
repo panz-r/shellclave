@@ -9397,6 +9397,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     plan->exact_environment |=
         exact_env || completion_environment || pipe_inherited;
     if (env_absence_kind(step->rule.first.kind) || exact_env ||
+        step->rule.first.operand_model || step->rule.second.operand_model ||
         completion_environment || pipe_inherited ||
         aggregate_launch_completion_rule(&step->rule) ||
         aggregate_launch_prior_rule(&step->rule) ||

@@ -16129,6 +16129,17 @@ static void test_label_bounds_actual_argv_bytes(void) {
       .outcome = SG_VERDICT_DENY,
   };
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t export_limits = SHELL_DEP_LIMITS_DEFAULT;
+  export_limits.capture_launch_env = true;
+  check_with_limits(gate, "a=x; b=y; export value=$a$b && label \"$value\"",
+                    &export_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "a=ab; b=cd; export value=$a$b && label \"$value\"",
+                    &export_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "a=ab; export value=$a$unknown && label \"$value\"",
+                    &export_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    rule.id);
+  check_with_limits(gate, "a=x; export a=long value=${a}y && label \"$value\"",
+                    &export_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "n=08; m=7; test \"$n\" -lt \"$m\" && label éé",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "n=08; m=7; test \"$n\" -gt \"$m\" && label éé", SG_EFFECT_MATCH,
