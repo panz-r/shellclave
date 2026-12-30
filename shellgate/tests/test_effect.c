@@ -12943,6 +12943,14 @@ static void test_background_outstanding_limit_retires_at_most_one_child(void) {
   check(gate,
         "render a & if pid=$!; then render b & if wait -f -- \"$pid\"; "
         "then render c & fi; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "render a & if pid=$!; then render b & wait -f -- \"$pid\"; "
+        "render c & fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "render a & if pid=$!; then render b & if wait -f -- \"$pid\" "
+        "&& wait -f -- \"$pid\"; then render c & render d & fi; fi",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate,
         "render a & render b & if pid=$! && wait -f -- \"$pid\" "

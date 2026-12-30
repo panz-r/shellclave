@@ -3704,7 +3704,8 @@ void shell_flow_wait_termination_index_build(
 
 typedef struct {
   uint16_t maximum[SHELL_FLOW_MAX_POINTS];
-  shell_flow_point_set_t latest_pending;
+  shell_flow_point_set_t latest_pending, named_pending;
+  uint8_t named_owner; /* Tracked older source owner plus one, if any. */
 } pending_launch_state_t;
 
 /* A point carries one upper bound and one must fact. Alternative routes
@@ -3720,6 +3721,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8) bool pending_launch_step(
   if (count == UINT16_MAX)
     return false;
   bool latest = shell_flow_point_contains(&state->latest_pending, at);
+  bool named = state->named_owner &&
+               shell_flow_point_contains(&state->named_pending, at);
   const shell_flow_point_t *point = &flow->points[at];
   if (point->kind == SHELL_FLOW_ASYNC_LAUNCH &&
       !(dep->nodes[point->owner].cmd.group_kinds & SHELL_GROUP_SUBSHELL)) {
@@ -3727,14 +3730,21 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8) bool pending_launch_step(
     if (count > limit)
       return true;
     latest = shell_flow_owner_contains(must, point->owner);
+    if (state->named_owner == point->owner + 1u)
+      named = latest;
   } else if (shell_flow_point_contains(&waits->all_success, at)) {
     count = 0;
-    latest = false;
+    latest = named = false;
   } else if (shell_flow_point_contains(&waits->last_success, at)) {
     count -= latest && count != 0u;
-    latest = false;
+    latest = named = false;
+  } else if (state->named_owner &&
+             shell_flow_point_contains(&waits->saved_success, at) &&
+             waits->named_launch[point->owner] == state->named_owner) {
+    count -= named && count != 0u;
+    latest = named = false;
   } else if (shell_flow_point_contains(&waits->may_have_retired, at)) {
-    latest = false;
+    latest = named = false;
   }
   shell_flow_adjacency_t next = shell_flow_outgoing(flow, at);
   for (uint16_t e = 0; e < next.count; ++e) {
@@ -3743,13 +3753,20 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8) bool pending_launch_step(
     bool exact = shell_flow_point_contains(&state->latest_pending, to);
     bool next_latest = latest && (old == UINT16_MAX || exact);
     uint16_t next_count = old == UINT16_MAX || old < count ? count : old;
-    if (old == next_count && exact == next_latest)
+    bool old_named = state->named_owner &&
+                     shell_flow_point_contains(&state->named_pending, to);
+    bool next_named = named && (old == UINT16_MAX || old_named);
+    if (old == next_count && exact == next_latest && old_named == next_named)
       continue;
     state->maximum[to] = next_count;
     if (next_latest)
       shell_flow_point_insert(&state->latest_pending, to);
     else
       state->latest_pending.bits[to / 8u] &= (uint8_t)~(1u << (to % 8u));
+    if (next_named)
+      shell_flow_point_insert(&state->named_pending, to);
+    else if (old_named)
+      state->named_pending.bits[to / 8u] &= (uint8_t)~(1u << (to % 8u));
     if (work)
       flow_scheduled_queue(work, to);
   }
@@ -3763,9 +3780,22 @@ uint16_t shell_flow_pending_launch_limit(
     const shell_flow_wait_termination_index_t *waits, uint8_t limit) {
   pending_launch_state_t state;
   state.latest_pending = (shell_flow_point_set_t){0};
+  state.named_pending = (shell_flow_point_set_t){0};
+  state.named_owner = 0u;
   memset(state.maximum, 0xff, flow->point_count * sizeof state.maximum[0]);
   state.maximum[SHELL_FLOW_ENTRY_ID] = 0;
   if (schedule->acyclic) {
+    for (uint16_t i = 0; i < schedule->order.count; ++i) {
+      uint16_t at = schedule->order.points[i];
+      if (!shell_flow_point_contains(&waits->saved_success, at) ||
+          shell_flow_point_contains(&waits->last_success, at))
+        continue;
+      uint8_t launch = waits->named_launch[flow->points[at].owner];
+      if (launch && shell_flow_owner_contains(must, (uint8_t)(launch - 1u))) {
+        state.named_owner = launch;
+        break;
+      }
+    }
     for (uint16_t i = 0; i < schedule->order.count; ++i) {
       uint16_t at = schedule->order.points[i];
       if (pending_launch_step(dep, flow, at, must, may, waits, limit, &state,

@@ -1494,6 +1494,9 @@ void shell_flow_exit_trap_index_build(
 typedef struct {
   shell_flow_point_set_t all_success, last_success, may_have_retired;
   shell_flow_point_set_t saved_success; /* Candidate until provenance agrees. */
+  /* Optional acyclic same-parent source proof indexed by wait owner.
+   * Nonzero is the exact launch owner plus one, never a PID value. */
+  uint8_t named_launch[SHELL_DEP_MAX_NODES];
 } shell_flow_wait_termination_index_t;
 
 /* Project the reached parent raw-success ports of certified whole-set or
@@ -1514,6 +1517,8 @@ void shell_flow_wait_termination_index_build(
  * cannot also remove another child; opaque calls/failures forget only the
  * retirement credit. Return an abstract crossing point or NO_POINT.
  * Use the exact parent graph, its rooted schedule and matching wait index.
+ * With an acyclic named-source proof, one older selected launch can
+ * retain an independent must-pending bit until a matching raw success.
  * Linear DAG transfer; cyclic work per point is bounded by the uint8 limit,
  * with linear scratch and no identity or path-set enumeration. This is not
  * a runtime observation of concurrency or termination. */

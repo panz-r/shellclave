@@ -34360,6 +34360,8 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
           bytes != length || memcmp(name, other, length))
         continue;
       remaining.bits[match / 8u] &= (uint8_t)~(1u << (match % 8u));
+      if (relation.owner[who] != SHELL_FLOW_NO_OWNER)
+        waits->named_launch[who] = (uint8_t)(relation.owner[who] + 1u);
       if (shell_flow_owner_contains(&relation.saved_is_latest, who))
         shell_flow_point_insert(&waits->last_success, match);
     }
@@ -34455,7 +34457,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
     const shell_flow_schedule_t *order = &parent->schedule.value;
     unsigned charge =
-        points * (order->acyclic ? 4u : 4u * (step->rule.max_attempts + 2u));
+        points * (order->acyclic ? 6u : 4u * (step->rule.max_attempts + 2u));
     if (charge > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += charge;
