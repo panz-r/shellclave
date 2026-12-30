@@ -3826,9 +3826,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) void flow_project_entry_scalar(
                            (node->cmd.group_kinds & SHELL_GROUP_SUBSHELL)) ||
                           (node->type == SHELL_NODE_GROUP &&
                            node->group.kind == SHELL_GROUP_SUBSHELL));
-    bool can_change_on_setup = point->kind == SHELL_FLOW_FILE_SETUP &&
-                               !(node && node->type == SHELL_NODE_CMD &&
-                                 node->cmd.status_redirect_only);
+    bool can_change_on_setup =
+        point->kind == SHELL_FLOW_FILE_SETUP &&
+        !(node && node->type == SHELL_NODE_CMD &&
+          shell_dep_literal_setup_preserves_scalars(&node->cmd));
     if (child ||
         flow_job_clobbers_scalar(dep, point, doc->name, doc->name_len) ||
         point->kind == SHELL_FLOW_SCOPE_ENTRY ||

@@ -16034,6 +16034,26 @@ static SHELL_NONNULL(1) bool dep_pipeline_quoted_scalar(const char *text,
          !shell_ascii_digit((unsigned char)name[0]);
 }
 
+bool shell_dep_literal_setup_preserves_scalars(const shell_dep_cmd_t *cmd) {
+  if (cmd->status_redirect_only)
+    return true;
+  if (!cmd->status_file_redirections || cmd->status_persistent_parent_setup ||
+      cmd->status_pipeline || cmd->effective_command_token ||
+      !dep_direct_external(cmd))
+    return false;
+  /* The setup recipe already proved literal redirects. Separately exclude
+   * an executable argv expansion which could alter the scalar first. */
+  for (uint32_t j = 1u; j < cmd->token_count; ++j) {
+    const char *word = cmd->tokens[j];
+    size_t width = cmd->token_lens[j];
+    if (!word || (!dep_pipeline_quoted_scalar(word, width) &&
+                  shell_source_word_has_dynamic_syntax_in_context(
+                      word, width, SHELL_SOURCE_WORD_ARGUMENT)))
+      return false;
+  }
+  return true;
+}
+
 /* Literal option and data affixes can share the one field with a
  * quote-protected read. Do not admit text that could introduce another
  * expansion, list element, pathname pattern, or shell operation. */

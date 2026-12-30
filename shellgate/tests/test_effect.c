@@ -14399,6 +14399,15 @@ static void test_raw_record_operand_excludes_actual_delimiter(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "record=safe; printf -v record bad; encode --raw \"$record\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "record=$'a\\nb'; encode --raw \"$record\" >>audit",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "record=$'a\\tb'; encode --raw \"$record\" >>audit",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "record=safe; inspect >report || encode --raw \"$record\" >>audit",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "record=$'a\\nb'; encode --raw \"$record\" >>\"$path\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_effect_rule_t delimiters[] = {rule, rule};
   delimiters[1].id++;
   delimiters[1].first.forbidden_operand_byte = '\t';
