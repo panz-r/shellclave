@@ -13466,7 +13466,8 @@ static void test_declared_worker_lock_order_detects_transitive_cycles(void) {
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
-                                          ~SHELL_FEAT_BACKGROUND) == SG_OK);
+                                          ~(SHELL_FEAT_BACKGROUND |
+                                            SHELL_FEAT_CONDITIONALS)) == SG_OK);
   st_policy_t *workers = command_policy("pair * *");
   st_policy_t *admitted = command_policy("pair * *");
   sg_effect_rule_t rule = {
@@ -13490,6 +13491,18 @@ static void test_declared_worker_lock_order_detects_transitive_cycles(void) {
   CHECK(graph.nodes[cycle.first_owner].cmd.tokens[2][0] != 'c');
   check(gate, "pair a b & pair b c & pair a d & wait", SG_EFFECT_NO_MATCH, 0,
         0);
+  check(gate, "if probe; then pair a b & else pair b a & fi; wait",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if probe; then pair a a & else pair b a & fi; wait",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "if probe; then pair a b & fi; pair b a & wait",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "if probe; then pair a b & pair b c & else pair c a & fi; wait",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if probe; then pair a b & pair b c & fi; pair c a & wait",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "if probe; then pair a b & pair b a & else pair d c & fi; wait",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "pair a a & wait", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "pair a b; pair b a", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "pair a \"$next\" & wait", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,

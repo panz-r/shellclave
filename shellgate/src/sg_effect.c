@@ -33820,7 +33820,7 @@ _Static_assert(EFFECT_LOCK_EDGES < UINT16_MAX, "lock edge index width");
 
 typedef struct {
   uint16_t next, epoch;
-  uint8_t from, to, owner;
+  uint8_t from, to, owner, cohort;
 } effect_lock_edge_t;
 
 typedef struct {
@@ -33831,12 +33831,15 @@ typedef struct {
 static SHELL_NONNULL(1) void lock_order_edge(effect_lock_graph_t *order,
                                              uint8_t from, uint8_t to,
                                              uint8_t owner, uint16_t epoch) {
-  order->edges[order->used++] = (effect_lock_edge_t){0, epoch, from, to, owner};
+  order->edges[order->used++] =
+      (effect_lock_edge_t){0, epoch, from, to, owner, 0};
 }
 
 static SHELL_NONNULL(1, 2) int lock_epoch_compare(const void *first,
                                                   const void *second) {
   const effect_lock_edge_t *a = first, *b = second;
+  if (a->cohort != b->cohort)
+    return (int)a->cohort - (int)b->cohort;
   if (a->epoch != b->epoch)
     return (int)a->epoch - (int)b->epoch;
   return (int)a->owner - (int)b->owner;
@@ -33925,7 +33928,8 @@ static SHELL_NONNULL(1) uint8_t
     if (split) {
       end = begin + 1u;
       while (end < order->used &&
-             order->edges[end].epoch == order->edges[begin].epoch)
+             order->edges[end].epoch == order->edges[begin].epoch &&
+             order->edges[end].cohort == order->edges[begin].cohort)
         ++end;
     }
     unsigned keys = lock_order_index(order, begin, end, ticket, stamp, dense);
@@ -33966,6 +33970,57 @@ static SHELL_NONNULL(1, 3, 5, 6) bool read_lock_order(
   }
   for (unsigned i = 1; i < collected; ++i)
     lock_order_edge(order, sequence[i - 1u], sequence[i], owner, epoch);
+  return true;
+}
+
+/* Small known launch cohorts can be partitioned by pair reachability.
+ * Each connected component may mix routes conservatively, but no two
+ * launches across components can share any parent walk. Unknown search
+ * outcomes are treated exactly like possible co-occurrence. */
+static SHELL_NONNULL(1, 2, 4) bool lock_order_partition_cohorts(
+    const background_parent_cache_t *parent, effect_lock_graph_t *order,
+    bool has_epochs, uint32_t *visits) {
+  enum { LIMIT = 6 };
+  uint8_t owners[SHELL_DEP_MAX_NODES] = {0}, group[LIMIT], launch[LIMIT];
+  unsigned count = 0u;
+  for (uint16_t j = 0; j < order->used; ++j) {
+    uint8_t owner = order->edges[j].owner;
+    if (owners[owner])
+      continue;
+    if (count == LIMIT)
+      return false;
+    launch[count] = owner;
+    group[count] = (uint8_t)count;
+    owners[owner] = (uint8_t)(++count);
+  }
+  for (unsigned left = 0; left < count; ++left)
+    for (unsigned right = left + 1u; right < count; ++right) {
+      if (group[left] == group[right])
+        continue;
+      shell_flow_owner_set_t one = {0}, two = {0};
+      shell_flow_owner_insert(&one, launch[left]);
+      shell_flow_owner_insert(&two, launch[right]);
+      uint8_t witness[2];
+      if (background_walk_pair(parent, &one, &two, NULL, visits, witness,
+                               SG_EFFECT_MAX_VISITS) !=
+          SHELL_FLOW_PAIR_ABSENT) {
+        uint8_t from = group[right], to = group[left];
+        for (unsigned j = 0; j < count; ++j)
+          if (group[j] == from)
+            group[j] = to;
+      }
+    }
+  bool split = false;
+  for (unsigned j = 1u; j < count; ++j)
+    split |= group[j] != group[0];
+  if (!split)
+    return false;
+  for (uint16_t j = 0; j < order->used; ++j) {
+    effect_lock_edge_t *edge = &order->edges[j];
+    edge->cohort = group[owners[edge->owner] - 1u];
+    if (!has_epochs)
+      edge->epoch = 0u;
+  }
   return true;
 }
 
@@ -34045,6 +34100,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
         unknown = owner;
     }
   }
+  if (modeled && unknown == SHELL_FLOW_NO_OWNER && order.used > 1u &&
+      lock_order_partition_cohorts(parent, &order, split, visits))
+    split = true;
   /* The grouping sort is charged using the number of bits in the bounded
    * edge census; indexing and each Kahn traversal touch only group edges. */
   uint32_t charge = 5u * order.used;
