@@ -17121,6 +17121,8 @@ static void test_label_bounds_actual_argv_bytes(void) {
                     &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, member.id);
   check_with_limits(gate, "v=abc; if probe; then v=xyz; fi; other \"$v\" tail",
                     &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "read -r v && label \"$v\" tail", &shape_limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, member.id);
   st_policy_t *literal = command_policy("label abc tail");
   member.first.owner_policy = literal;
   CHECK(sg_gate_set_effect_rules(gate, &member, 1) == SG_OK);
@@ -17892,6 +17894,12 @@ static void test_declared_scalar_numeric_and_destination_value(void) {
                     "v=abc; if probe; then v=xyz; fi; bounded_fixture --value "
                     "seconds=31x \"$v\"",
                     &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "read -r v && bounded_fixture --value seconds=30 \"$v\"",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "read -r v && bounded_fixture --value seconds=31 \"$v\"",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.first.kind = SG_EFFECT_COMMAND_DESTINATION_IS;
   rule.first.minimum_decimal = rule.first.maximum_decimal = 0u;
   rule.first.destination = "https://internal.invalid/release";

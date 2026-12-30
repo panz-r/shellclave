@@ -12793,21 +12793,38 @@ static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
           return false;
         }
         *scalar->visits += cmd->token_lens[i];
-        if (!shell_word_measure_completed_binding_value(
-                cmd->tokens[i], cmd->token_lens[i],
-                effect_bound_scalar_binding_lookup, &query,
-                subjects->graph->entry_character_mode, false, &width) ||
-            *error != SG_OK)
+        bool measured = shell_word_measure_completed_binding_value(
+            cmd->tokens[i], cmd->token_lens[i],
+            effect_bound_scalar_binding_lookup, &query,
+            subjects->graph->entry_character_mode, false, &width);
+        if (*error != SG_OK)
           return false;
-        size_t digits = 1u;
-        for (size_t n = width; n >= 10u; n /= 10u)
-          ++digits;
-        if (width > EFFECT_ARGV_CAPACITY ||
-            digits + 2u > EFFECT_ARGV_CAPACITY - width)
-          return false;
-        if (width + digits + 2u > EFFECT_ARGV_CAPACITY - opaque_encoded)
-          return false;
-        opaque_encoded += width + digits + 2u;
+        if (!measured) {
+          /* A known ordinary binding contributes exactly one actual quoted
+           * field even when no byte extent has survived. Unknown count is
+           * not encoded or used by the selected byte property. */
+          const char *name, *value;
+          size_t name_length, length;
+          if (!shell_word_quoted_named_parameter(
+                  cmd->tokens[i], cmd->token_lens[i], &name, &name_length))
+            return false;
+          shell_word_scalar_binding_t binding =
+              effect_bound_scalar_binding_lookup(name, name_length, &value,
+                                                 &length, &query);
+          if (*error != SG_OK || (binding != SHELL_WORD_SCALAR_SET_NONEMPTY &&
+                                  binding != SHELL_WORD_SCALAR_SET_OPAQUE))
+            return false;
+          width = SIZE_MAX;
+        } else {
+          size_t digits = 1u;
+          for (size_t n = width; n >= 10u; n /= 10u)
+            ++digits;
+          if (width > EFFECT_ARGV_CAPACITY ||
+              digits + 2u > EFFECT_ARGV_CAPACITY - width ||
+              width + digits + 2u > EFFECT_ARGV_CAPACITY - opaque_encoded)
+            return false;
+          opaque_encoded += width + digits + 2u;
+        }
         if (!opaque_fields)
           exact_prefix = cursor; /* no fabricated frame beyond this point */
         ++opaque_fields;
@@ -12888,7 +12905,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_value(
     return false;
   size_t count = fields[selected].length, skip = model->operand_prefix.length;
   size_t sentinel = model->unresolved_prefix.length;
-  if (skip > count || (skip == count && !scalar_byte_property(clause->kind)))
+  if (count == SIZE_MAX || skip > count ||
+      (skip == count && !scalar_byte_property(clause->kind)))
     return false;
   if (fields[selected].opaque) {
     if (clause->kind != SG_EFFECT_COMMAND_ARG_BYTE_COUNT)
