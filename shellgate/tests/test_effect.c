@@ -18448,6 +18448,31 @@ static void test_raw_record_operand_excludes_actual_delimiter(void) {
         rule.id);
   rule.first.forbidden_operand_byte = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  rule.action = SG_EFFECT_REQUIRE;
+  rule.first.forbidden_operand_byte = '\n';
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t shape_limits = SHELL_DEP_LIMITS_DEFAULT;
+  shape_limits.capture_launch_env = true;
+  check_with_limits(
+      gate, "v=abc; if probe; then v=xyz; fi; encode --raw $'head\\n'\"$v\"",
+      &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "v=abc; if probe; then v=xyz; fi; encode --raw \"$v\"$'\\n'",
+      &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "v=abc; if probe; then v=xyz; fi; encode --raw \"head$v\"",
+                    &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  model.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("head\n");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "v=abc; if probe; then v=xyz; fi; encode --raw $'head\\n'\"$v\"",
+      &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "v=abc; if probe; then v=xyz; fi; encode --raw $'head\\n'\"$v\"$'\\n'",
+      &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(raw);
 }

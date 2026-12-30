@@ -13035,7 +13035,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_value(
       (skip == count && !scalar_byte_property(clause->kind)))
     return false;
   if (fields[selected].opaque) {
-    if (clause->kind != SG_EFFECT_COMMAND_ARG_BYTE_COUNT)
+    if (!scalar_byte_property(clause->kind))
       return false;
     /* A sentinel is excluded by an actual different fixed byte or by
      * insufficient total length, not by the mere fact a count is known. */
@@ -13065,14 +13065,32 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_value(
       return false;
   }
   count -= skip;
-  fact_truth_t property =
-      fields[selected].opaque
-          ? (count >= clause->minimum_operand_bytes &&
-                     count <= clause->maximum_operand_bytes
-                 ? FACT_YES
-                 : FACT_NO)
-          : modeled_operand_value_property(clause, fields[selected].data + skip,
-                                           count);
+  fact_truth_t property = FACT_UNKNOWN;
+  const st_argv_shape_field_t *field = &fields[selected];
+  if (!field->opaque)
+    property =
+        modeled_operand_value_property(clause, field->data + skip, count);
+  else if (clause->kind == SG_EFFECT_COMMAND_ARG_BYTE_COUNT)
+    property = count >= clause->minimum_operand_bytes &&
+                       count <= clause->maximum_operand_bytes
+                   ? FACT_YES
+                   : FACT_NO;
+  else if (clause->kind == SG_EFFECT_COMMAND_ARG_NO_BYTE) {
+    /* Actual affixes exclude or establish a forbidden payload byte only
+     * within their known positions, after the independently proved prefix
+     * removal. The unobserved middle never gets a fabricated character. */
+    size_t leading =
+        field->prefix_length > skip ? field->prefix_length - skip : 0u;
+    size_t trailing =
+        field->suffix_length < count ? field->suffix_length : count;
+    if ((leading && memchr(field->prefix + skip,
+                           (int)clause->forbidden_operand_byte, leading)) ||
+        (trailing && memchr(field->suffix + field->suffix_length - trailing,
+                            (int)clause->forbidden_operand_byte, trailing)))
+      property = FACT_NO;
+    else if (leading + trailing == count)
+      property = FACT_YES;
+  }
   if (property == FACT_UNKNOWN)
     return false;
   bool violation = property == FACT_NO;
