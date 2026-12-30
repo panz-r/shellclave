@@ -333,11 +333,21 @@ bool shell_word_visit_quoted_references(
 typedef struct {
   shell_word_scalar_lookup_fn lookup;
   void *context;
+  shell_word_named_reference_visitor_t contributor;
+  void *contributor_context;
   char *out;
   size_t capacity, used;
   shell_dep_entry_character_mode_t characters;
   bool saw, rejected;
 } bound_quoted_word_t;
+
+static SHELL_NONNULL(1,
+                     2) void bound_scalar_contributes(bound_quoted_word_t *word,
+                                                      const char *name,
+                                                      size_t width) {
+  if (word->contributor)
+    word->contributor(name, width, word->contributor_context);
+}
 
 static bool bound_quoted_literal(unsigned char byte, void *context) {
   bound_quoted_word_t *word = context;
@@ -376,7 +386,8 @@ static SHELL_NONNULL(1, 3, 4, 5) bool bound_quoted_selection(
     if (!present) {
       *value = alternative;
       *count = alternative_length;
-    }
+    } else
+      bound_scalar_contributes(word, source + start, width);
   } else {
     *value = alternative;
     *count = present ? alternative_length : 0u;
@@ -469,6 +480,8 @@ static SHELL_NONNULL(1, 3, 4, 5) bool bound_quoted_substring(
   }
   *value += first;
   *count = last - first;
+  if (*count)
+    bound_scalar_contributes(word, source + start, width);
   return true;
 }
 
@@ -519,6 +532,8 @@ static SHELL_NONNULL(1, 3, 4, 5) bool bound_quoted_trim(
   }
   *value = byte_value;
   *count = byte_count;
+  if (*count)
+    bound_scalar_contributes(word, source + start, width);
   return true;
 }
 
@@ -546,9 +561,11 @@ static SHELL_NONNULL(1, 4) void bound_quoted_fragment(const char *source,
   char decimal[SHELL_SCALAR_OPERAND_BYTES];
   bool known = false;
   if (!word->rejected && quoted) {
-    if (named_parameter_fragment(source, length, &name, &width))
+    if (named_parameter_fragment(source, length, &name, &width)) {
       known = word->lookup(name, width, &value, &count, word->context);
-    else if (shell_source_dollar_arithmetic_open(source, length, 0, NULL)) {
+      if (known)
+        bound_scalar_contributes(word, name, width);
+    } else if (shell_source_dollar_arithmetic_open(source, length, 0, NULL)) {
       /* The same pure constant arithmetic proof used in parameter
        * operands emits signed decimal data, never reinterpreted syntax.
        * Source admission still rejects variable reads and mutations. */
@@ -572,12 +589,15 @@ static SHELL_NONNULL(1, 4) void bound_quoted_fragment(const char *source,
   word->used += count;
 }
 
-bool shell_word_write_bound_quoted_argument(
+static SHELL_NONNULL(1, 3, 8, 10) bool write_bound_quoted_argument(
     const char *text, size_t length, shell_word_scalar_lookup_fn lookup,
     void *context, shell_dep_entry_character_mode_t characters,
+    shell_word_named_reference_visitor_t contributor, void *contributor_context,
     char *destination, size_t capacity, size_t *written) {
   bound_quoted_word_t word = {.lookup = lookup,
                               .context = context,
+                              .contributor = contributor,
+                              .contributor_context = contributor_context,
                               .out = destination,
                               .capacity = capacity,
                               .characters = characters};
@@ -590,6 +610,15 @@ bool shell_word_write_bound_quoted_argument(
     return false;
   *written = word.used;
   return true;
+}
+
+bool shell_word_write_bound_quoted_argument(
+    const char *text, size_t length, shell_word_scalar_lookup_fn lookup,
+    void *context, shell_dep_entry_character_mode_t characters,
+    char *destination, size_t capacity, size_t *written) {
+  return write_bound_quoted_argument(text, length, lookup, context, characters,
+                                     NULL, NULL, destination, capacity,
+                                     written);
 }
 
 typedef struct {
@@ -648,6 +677,24 @@ shell_word_collect_quoted_references(const char *text, size_t length,
   reference_collection_t collect = {text, out, false};
   if (!shell_word_visit_quoted_references(text, length,
                                           collect_origin_reference, &collect))
+    return SHELL_WORD_REFERENCES_UNPROVED;
+  return collect.overflow ? SHELL_WORD_REFERENCES_OVERFLOW
+                          : SHELL_WORD_REFERENCES_COMPLETE;
+}
+
+/* A selected literal fallback is not the scalar's data, and a trim or
+ * substring that erases the entire value supplies no bytes from it. Length
+ * and arithmetic transformations are not raw-byte provenance. The proof
+ * is provisional until the exact complete word materializes. */
+shell_word_references_status_t shell_word_collect_bound_quoted_references(
+    const char *text, size_t length, shell_word_scalar_lookup_fn lookup,
+    void *context, shell_dep_entry_character_mode_t characters, char *scratch,
+    size_t capacity, size_t *written, shell_word_reference_set_t *out) {
+  out->count = 0;
+  reference_collection_t collect = {text, out, false};
+  if (!write_bound_quoted_argument(text, length, lookup, context, characters,
+                                   collect_origin_reference, &collect, scratch,
+                                   capacity, written))
     return SHELL_WORD_REFERENCES_UNPROVED;
   return collect.overflow ? SHELL_WORD_REFERENCES_OVERFLOW
                           : SHELL_WORD_REFERENCES_COMPLETE;

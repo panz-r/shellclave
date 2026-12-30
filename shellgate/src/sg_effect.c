@@ -10197,6 +10197,7 @@ enum {
   ORIGIN_BARE_REFERENCE = 16u,
   ORIGIN_COMPUTED_CHECKED = 32u,
   ORIGIN_COMPUTED = 64u,
+  ORIGIN_BOUND_CHECKED = 128u,
 };
 
 typedef struct {
@@ -15978,6 +15979,41 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) bool ordinary_word_copy_origin(
   return false;
 }
 
+/* Only an exact bound frame admits an unresolved quoted transform. Cache
+ * its selected contributing names in the existing source occurrence slot,
+ * without overwriting an authoritative caller-resolved field. */
+static SHELL_NONNULL(1, 2, 3, 5) void classify_bound_origin_references(
+    origin_word_entry_t *entry, const shell_dep_node_t *node,
+    command_subject_index_t *subjects, uint32_t token, sg_error_t *error) {
+  const char *word = node->cmd.tokens[token];
+  size_t width = node->cmd.token_lens[token];
+  classify_origin_references(entry, word, width);
+  const shell_dep_word_value_t *observed =
+      shell_command_argument_value(node, subjects->arguments, token);
+  bool exact_observation =
+      observed && observed->resolved && observed->count == 1u;
+  if (entry->status != SHELL_WORD_REFERENCES_UNPROVED ||
+      (entry->checked & ORIGIN_BOUND_CHECKED) || width > EFFECT_ARGV_CAPACITY ||
+      subjects->graph->sair_source ||
+      (!exact_observation &&
+       !shell_flow_owner_contains(&subjects->bound_frames,
+                                  (uint8_t)(node - subjects->graph->nodes))))
+    return;
+  entry->checked |= ORIGIN_BOUND_CHECKED;
+  effect_bound_scalar_lookup_t query = {
+      subjects, (uint8_t)(node - subjects->graph->nodes), error};
+  char scratch[EFFECT_ARGV_CAPACITY];
+  size_t written;
+  entry->status = shell_word_collect_bound_quoted_references(
+      word, width, effect_bound_scalar_lookup, &query,
+      subjects->graph->entry_character_mode, scratch, sizeof scratch, &written,
+      &entry->set);
+  if (entry->status != SHELL_WORD_REFERENCES_UNPROVED && exact_observation &&
+      (written != observed->first_length ||
+       memcmp(scratch, observed->first, written)))
+    entry->status = SHELL_WORD_REFERENCES_UNPROVED;
+}
+
 /* Match the parser word that contributed the selected field, not the
  * apparent equality of its bytes to a secret. A bare named scalar can
  * contribute multiple exact fields; every field of that complete simple
@@ -16002,11 +16038,18 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
     if (protected_parameter_kind(clause->kind)) {
       const char *word = node->cmd.tokens[token];
       size_t width = node->cmd.token_lens[token];
-      if (shell_word_quoted_scalar_uses(word, width,
-                                        clause->protected_parameter,
-                                        clause->protected_parameter_length) ||
-          ordinary_word_copy_origin(origin_word_entry(subjects, node, token),
-                                    word, width, node, clause, subjects, error))
+      origin_word_entry_t *entry = origin_word_entry(subjects, node, token);
+      classify_bound_origin_references(entry, node, subjects, token, error);
+      source_reference_match_t reference = memoized_source_reference(
+          entry, word, width, clause->protected_parameter,
+          clause->protected_parameter_length, false);
+      if (reference == SOURCE_REFERENCE_MATCH ||
+          (reference == SOURCE_REFERENCE_OVERFLOW &&
+           shell_word_quoted_scalar_uses(word, width,
+                                         clause->protected_parameter,
+                                         clause->protected_parameter_length)) ||
+          ordinary_word_copy_origin(entry, word, width, node, clause, subjects,
+                                    error))
         return FACT_NO;
     }
     return FACT_UNKNOWN;
@@ -16047,6 +16090,7 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
                : FACT_UNKNOWN;
   }
   if (protected) {
+    classify_bound_origin_references(entry, node, subjects, token, error);
     source_reference_match_t reference = memoized_source_reference(
         entry, word, word_length, clause->protected_parameter,
         clause->protected_parameter_length, false);

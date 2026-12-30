@@ -197,6 +197,17 @@ bool shell_word_write_bound_quoted_argument(
     char *destination, size_t capacity, size_t *written)
     SHELL_NONNULL(1, 3, 6, 8);
 
+/* Collect names whose values contribute bytes to an exactly materialized
+ * quoted field. A literal fallback, erased slice or length observation does
+ * not establish such an origin. This is not a proof of independence. The
+ * original source is at most UINT16_MAX bytes; scratch follows the exact
+ * scalar word writer's nonoverlapping output contract. */
+shell_word_references_status_t shell_word_collect_bound_quoted_references(
+    const char *text, size_t length, shell_word_scalar_lookup_fn lookup,
+    void *context, shell_dep_entry_character_mode_t characters, char *scratch,
+    size_t capacity, size_t *written, shell_word_reference_set_t *out)
+    SHELL_NONNULL(1, 3, 6, 8, 9);
+
 /* Does an isolated parser argument contain a directly quoted reference
  * to the supplied ordinary scalar name? Literal affixes and concatenated
  * quotes can surround it. Every dynamic fragment must be an ordinary
