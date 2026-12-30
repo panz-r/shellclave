@@ -5,6 +5,8 @@
 #include "shell_flow_adjacency_internal.h"
 #include "shell_flow_budget_internal.h"
 #include "shell_flow_program_internal.h"
+#include "shell_netstring.h"
+#include "shell_reached_positional_internal.h"
 #include "shell_umask_internal.h"
 #include "shell_word_internal.h"
 
@@ -2605,6 +2607,94 @@ void shell_flow_positional_frames(
   uint32_t remaining = UINT32_MAX;
   (void)shell_flow_positional_frames_limited(dep, flow, schedule, frames,
                                              &remaining);
+}
+
+enum {
+  SHELL_REACHED_VECTOR_CAPACITY = 8192u,
+  SHELL_REACHED_VECTOR_CACHE = 2u * SHELL_REACHED_VECTOR_CAPACITY,
+};
+
+struct shell_reached_vector_row {
+  shell_reached_vector_row_t *next;
+  shell_dep_word_value_t value;
+  shell_flow_positional_frame_t frame;
+  unsigned char bytes[];
+};
+
+const shell_dep_word_value_t *shell_reached_vector_materialize(
+    const shell_dep_graph_t *dep, shell_flow_positional_frame_t frame,
+    shell_reached_vector_cache_t *cache, uint32_t *remaining, bool *limited) {
+  /* frame came from the certified literal-set traversal. */
+  for (const shell_reached_vector_row_t *row = cache->rows; row;
+       row = row->next)
+    if (row->frame.owner == frame.owner && row->frame.skipped == frame.skipped)
+      return &row->value;
+  const shell_dep_cmd_t *setter = &dep->nodes[frame.owner].cmd;
+  unsigned first = setter->effective_command_token + 2u + frame.skipped;
+  unsigned char bytes[SHELL_REACHED_VECTOR_CAPACITY];
+  char scratch[SHELL_REACHED_VECTOR_CAPACITY];
+  size_t used = 0u, fields = 0u, display = 0u;
+  for (unsigned j = first; j < setter->token_count; ++j) {
+    uint64_t cost = (uint64_t)setter->token_lens[j] + 1u;
+    if (cost > *remaining) {
+      *limited = true;
+      return NULL;
+    }
+    *remaining -= (uint32_t)cost;
+    size_t width, encoded;
+    if (!shell_word_write_static_argument(setter->tokens[j],
+                                          setter->token_lens[j], scratch,
+                                          sizeof scratch, &width) ||
+        shell_netstring_write(bytes + used, sizeof bytes - used, scratch, width,
+                              &encoded) != SHELL_NETSTRING_OK)
+      return NULL;
+    display += fields != 0u;
+    for (size_t t = 0; t < width; ++t)
+      display +=
+          shell_expand_display_byte_plain((unsigned char)scratch[t]) ? 1u : 4u;
+    used += encoded;
+    ++fields;
+  }
+  size_t size = sizeof(shell_reached_vector_row_t) + used;
+  if (size > SHELL_REACHED_VECTOR_CACHE - cache->bytes)
+    return NULL;
+  shell_reached_vector_row_t *row = malloc(size);
+  if (!row)
+    return NULL;
+  row->frame = frame;
+  memcpy(row->bytes, bytes, used);
+  row->value = (shell_dep_word_value_t){.netargv = (const char *)row->bytes,
+                                        .length = used,
+                                        .count = fields,
+                                        .display_length = display,
+                                        .resolved = true,
+                                        .dynamic = true,
+                                        .pathname_quote_protected = true};
+  if (fields) {
+    shell_netstring_iter_t iter;
+    shell_netstring_view_t field;
+    if (shell_netstring_iter_init(&iter, row->bytes, used) !=
+            SHELL_NETSTRING_OK ||
+        shell_netstring_iter_next(&iter, &field) != SHELL_NETSTRING_OK) {
+      free(row);
+      return NULL;
+    }
+    row->value.first = (const char *)field.payload;
+    row->value.first_length = field.payload_length;
+  }
+  row->next = cache->rows;
+  cache->rows = row;
+  cache->bytes += size;
+  return &row->value;
+}
+
+void shell_reached_vector_destroy(shell_reached_vector_cache_t *cache) {
+  while (cache->rows) {
+    shell_reached_vector_row_t *row = cache->rows;
+    cache->rows = row->next;
+    free(row);
+  }
+  cache->bytes = 0u;
 }
 
 typedef struct {

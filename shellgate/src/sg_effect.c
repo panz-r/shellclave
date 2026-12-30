@@ -4,6 +4,7 @@
 #include "shell_flow.h"
 #include "shell_netstring.h"
 #include "shell_processor.h"
+#include "shell_reached_positional_internal.h"
 #include "shell_status_internal.h"
 #include "shell_word_internal.h"
 
@@ -10247,18 +10248,10 @@ typedef struct {
   effect_argv_frame_t frame[SHELL_DEP_MAX_NODES];
   unsigned char bytes[];
 } effect_argv_cache_t;
-typedef struct effect_positional_row {
-  struct effect_positional_row *next;
-  shell_dep_word_value_t value;
-  shell_flow_positional_frame_t frame;
-  unsigned char bytes[];
-} effect_positional_row_t;
-
 typedef struct effect_measured_shape effect_measured_shape_t;
 typedef struct {
   effect_argv_cache_t *arena;
-  effect_positional_row_t *positional_rows;
-  size_t positional_bytes;
+  shell_reached_vector_cache_t positional_rows;
   bool attempted;
   /* A single demand-owned recent shape. It is separate from exact
    * netargv and certified on the same immutable ordinary-scalar catalog. */
@@ -12787,63 +12780,16 @@ static SHELL_NONNULL(1, 2) const shell_dep_word_value_t
     return NULL;
   entry_scalar_arguments_t *memo = query->subjects->entry_scalar;
   shell_flow_positional_frame_t frame = memo->positional[query->owner];
-  effect_argv_cache_status_t *cache = query->subjects->argv_cache;
-  for (const effect_positional_row_t *row = cache->positional_rows; row;
-       row = row->next) {
-    if (row->frame.owner == frame.owner &&
-        row->frame.skipped == frame.skipped) {
-      memo->positional_value[query->owner] = &row->value;
-      return &row->value;
-    }
-  }
-  unsigned char bytes[EFFECT_ARGV_CAPACITY];
-  char scratch[EFFECT_ARGV_CAPACITY];
-  effect_argv_cursor_t cursor = {0};
-  for (unsigned j = first; j < setter->token_count; ++j) {
-    uint64_t cost = (uint64_t)setter->token_lens[j] + 1u;
-    if (cost > SG_EFFECT_MAX_VISITS - *memo->visits) {
-      *query->error = SG_ERR_TRUNC;
-      return NULL;
-    }
-    *memo->visits += (uint32_t)cost;
-    size_t width;
-    if (!shell_word_write_static_argument(setter->tokens[j],
-                                          setter->token_lens[j], scratch,
-                                          sizeof scratch, &width) ||
-        !append_effect_word(bytes, &cursor, NULL, scratch, width))
-      return NULL;
-  }
-  size_t size = sizeof(effect_positional_row_t) + cursor.used;
-  if (size > EFFECT_ARGV_CACHE_MAX - cache->positional_bytes)
-    return NULL; /* The source journal must be available, not guessed. */
-  effect_positional_row_t *row = malloc(size);
-  if (!row)
-    return NULL;
-  row->frame = frame;
-  memcpy(row->bytes, bytes, cursor.used);
-  row->value = (shell_dep_word_value_t){.netargv = (const char *)row->bytes,
-                                        .length = cursor.used,
-                                        .count = cursor.fields,
-                                        .resolved = true,
-                                        .dynamic = true,
-                                        .pathname_quote_protected = true};
-  if (cursor.fields) {
-    shell_netstring_iter_t iter;
-    shell_netstring_view_t field;
-    if (shell_netstring_iter_init(&iter, row->bytes, cursor.used) !=
-            SHELL_NETSTRING_OK ||
-        shell_netstring_iter_next(&iter, &field) != SHELL_NETSTRING_OK) {
-      free(row);
-      return NULL;
-    }
-    row->value.first = (const char *)field.payload;
-    row->value.first_length = field.payload_length;
-  }
-  row->next = cache->positional_rows;
-  cache->positional_rows = row;
-  cache->positional_bytes += size;
-  memo->positional_value[query->owner] = &row->value;
-  return &row->value;
+  uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
+  bool limited = false;
+  const shell_dep_word_value_t *value = shell_reached_vector_materialize(
+      query->subjects->graph, frame,
+      &query->subjects->argv_cache->positional_rows, &remaining, &limited);
+  *memo->visits = SG_EFFECT_MAX_VISITS - remaining;
+  if (limited)
+    *query->error = SG_ERR_TRUNC;
+  memo->positional_value[query->owner] = value;
+  return value;
 }
 
 static const shell_dep_word_value_t *
@@ -51312,11 +51258,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   free(reset_schedule.frontiers);
   free(reset_schedule.key_census);
   free(reset_schedule.key_projection);
-  while (argv_cache.positional_rows) {
-    effect_positional_row_t *row = argv_cache.positional_rows;
-    argv_cache.positional_rows = row->next;
-    free(row);
-  }
+  shell_reached_vector_destroy(&argv_cache.positional_rows);
   free(argv_cache.shape);
   free(argv_cache.arena);
   free(covers);
