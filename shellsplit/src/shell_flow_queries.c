@@ -3657,8 +3657,15 @@ bool shell_flow_positional_field_limited(const shell_dep_graph_t *dep,
               return false;
             *remaining -= (uint32_t)cost;
           }
-          if (!shell_dep_literal_positional_set(cmd, &first))
-            return true;
+          if (!shell_dep_literal_positional_set(cmd, &first)) {
+            unsigned fixed, vectors;
+            if (!shell_dep_positional_set_shape(cmd, &fixed, &vectors) ||
+                vectors)
+              return true;
+            /* Exact selected literal fields do not depend on other
+             * independently single-field opaque replacement arguments. */
+            first = cmd->effective_command_token + 2u;
+          }
           while (needed) {
             unsigned selected = shell_ctz64(needed);
             needed &= needed - 1u;
