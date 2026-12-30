@@ -2929,6 +2929,20 @@ static void test_protected_declared_operand(void) {
                     "p=audit; v=abc; if probe; then v=xyz; fi; logtool discard "
                     "--note -- \"$p\" \"$v\"",
                     &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "p=audit; v=abc; if probe; then v=xyz; fi; logtool discard "
+                    "--note \"$v\" -- \"$p\" fixed",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 145);
+  check_with_limits(gate,
+                    "p=other; v=abc; if probe; then v=xyz; fi; logtool discard "
+                    "--note \"$v\" -- \"$p\" fixed",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  add_command_pattern(discard, "logtool discard * -- * *");
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check_with_limits(gate,
+                    "p=audit; v=abc; if probe; then v=xyz; fi; logtool discard "
+                    "\"$v\" -- \"$p\" fixed",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
   marked_model.data_window_offset = 1u;
   CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
   check_with_limits(gate,

@@ -12775,10 +12775,15 @@ typedef struct {
   unsigned char known[EFFECT_ARGV_CAPACITY];
   st_argv_shape_field_t fields[ST_MAX_CMD_TOKENS];
   uint8_t tokens[ST_MAX_CMD_TOKENS], source_fields[ST_MAX_CMD_TOKENS];
-  effect_argv_cursor_t cursor, exact_prefix;
-  size_t used, opaque_fields;
+  size_t used;
   char prefixes[4u * SG_EFFECT_MAX_OPERAND_TEXT];
 } effect_measured_shape_t;
+
+static SHELL_NONNULL(1, 2, 4) fact_truth_t
+    shape_option_window_tail(const sg_effect_operand_model_t *model,
+                             const effect_measured_shape_t *shape,
+                             sg_effect_operand_bytes_t marker,
+                             size_t *field_index);
 
 typedef struct {
   effect_bound_scalar_lookup_t *query;
@@ -12817,7 +12822,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
   effect_bound_scalar_lookup_t query = {
       subjects, (uint8_t)(node - subjects->graph->nodes), error};
   unsigned char *known = shape->known;
-  effect_argv_cursor_t cursor = {0}, exact_prefix = {0};
+  effect_argv_cursor_t cursor = {0};
   char scratch[EFFECT_ARGV_CAPACITY];
   st_argv_shape_field_t *fields = shape->fields;
   size_t used = 0u, opaque_encoded = 0u, opaque_fields = 0u, prefix_used = 0u;
@@ -12864,8 +12869,6 @@ static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
             return false;
           opaque_encoded += width + digits + 2u;
         }
-        if (!opaque_fields)
-          exact_prefix = cursor; /* no fabricated frame beyond this point */
         ++opaque_fields;
         shape->tokens[used] = (uint8_t)i;
         shape->source_fields[used] = 0u;
@@ -12931,10 +12934,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
   }
   if (!opaque_fields || opaque_encoded > EFFECT_ARGV_CAPACITY - cursor.used)
     return false;
-  shape->cursor = cursor;
-  shape->exact_prefix = exact_prefix;
   shape->used = used;
-  shape->opaque_fields = opaque_fields;
   return true;
 }
 
@@ -12969,17 +12969,9 @@ static SHELL_NONNULL(1, 2) size_t
     sg_effect_operand_model_t layout = *model;
     layout.setting_option = (sg_effect_operand_bytes_t){0};
     layout.setting_short_alias = (sg_effect_operand_bytes_t){0};
-    shell_netstring_view_t first;
     size_t index = SIZE_MAX;
-    fact_truth_t boundary =
-        option_window_tail(&layout, shape->known, &shape->exact_prefix, &first,
-                           model->data_window_marker, &index);
-    /* A recognized marker at the final exact field can identify the
-     * boundary even when the first actual data field is opaque. The scanner
-     * sets index on this branch before attempting to consume the field.
-     * Other FACT_NO cases leave the sentinel unchanged. */
-    if ((boundary != FACT_YES &&
-         !(boundary == FACT_NO && index == shape->exact_prefix.fields)) ||
+    if (shape_option_window_tail(&layout, shape, model->data_window_marker,
+                                 &index) != FACT_YES ||
         index >= shape->used ||
         model->data_window_offset >= shape->used - index)
       return 0u;
@@ -18584,15 +18576,40 @@ typedef enum {
   OPTION_WINDOW_LAST_EITHER_VALUE,
 } option_window_projection_t;
 
-static SHELL_NONNULL(1, 2, 5) fact_truth_t
-    scan_option_window(const sg_effect_operand_model_t *model,
-                       const unsigned char *data, size_t length, size_t start,
-                       shell_netstring_view_t *first,
-                       sg_effect_operand_bytes_t marker, size_t *field_index,
-                       option_window_projection_t projection, bool *joined) {
+/* A shape field contributes its actual cardinality, never a placeholder
+ * netstring. The same scanner can skip an opaque value consumed by the
+ * previous exact authored option, but cannot reinterpret opaque bytes. */
+typedef struct {
+  shell_netstring_iter_t framed;
+  const st_argv_shape_field_t *shape;
+  size_t count, next;
+} option_window_input_t;
+
+static SHELL_NONNULL(1, 2,
+                     3) bool option_window_next(option_window_input_t *input,
+                                                shell_netstring_view_t *field,
+                                                bool *opaque) {
+  *opaque = false;
+  if (!input->shape)
+    return shell_netstring_iter_next(&input->framed, field) ==
+           SHELL_NETSTRING_OK;
+  if (input->next >= input->count)
+    return false;
+  const st_argv_shape_field_t *actual = &input->shape[input->next++];
+  *opaque = actual->opaque;
+  *field =
+      (shell_netstring_view_t){.payload = (const unsigned char *)actual->data,
+                               .payload_length = actual->length};
+  return true;
+}
+
+static SHELL_NONNULL(1, 2, 4) fact_truth_t scan_option_window_input(
+    const sg_effect_operand_model_t *model, option_window_input_t *input,
+    size_t start, shell_netstring_view_t *first,
+    sg_effect_operand_bytes_t marker, size_t *field_index,
+    option_window_projection_t projection, bool *joined) {
   shell_netstring_view_t field;
-  shell_netstring_iter_t iter;
-  shell_netstring_iter_init(&iter, data, length);
+  bool opaque;
   window_option_view_t extra;
   window_option_view(model->window_value_options, &extra);
   uint64_t short_values[4] = {0};
@@ -18606,12 +18623,13 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
   bool last = projection == OPTION_WINDOW_LAST_EITHER_VALUE ||
               projection == OPTION_WINDOW_LAST_VALUE;
   size_t index = start;
-  for (; shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK;
-       ++index) {
+  for (; option_window_next(input, &field, &opaque); ++index) {
     if (expect_value) {
       expect_value = false;
       continue;
     }
+    if (opaque)
+      return FACT_UNKNOWN; /* Unless consumed by the previous exact option. */
     if (model->setting_stop_at_operand &&
         !setting_option_shaped(field.payload, field.payload_length)) {
       if (capture_option_value)
@@ -18658,8 +18676,10 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
                same_operand_word(field.payload, field.payload_length, marker)) {
       if (field_index)
         *field_index = index + 1u;
-      if (shell_netstring_iter_next(&iter, first) != SHELL_NETSTRING_OK)
+      if (!option_window_next(input, first, &opaque))
         return FACT_NO;
+      if (opaque && capture_option_value)
+        return FACT_UNKNOWN;
       if (joined)
         *joined = false;
       if (!last)
@@ -18675,6 +18695,35 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
       return found ? FACT_YES : FACT_NO;
   }
   return expect_value ? FACT_UNKNOWN : (found ? FACT_YES : FACT_NO);
+}
+
+static SHELL_NONNULL(1, 2, 5) fact_truth_t
+    scan_option_window(const sg_effect_operand_model_t *model,
+                       const unsigned char *data, size_t length, size_t start,
+                       shell_netstring_view_t *first,
+                       sg_effect_operand_bytes_t marker, size_t *field_index,
+                       option_window_projection_t projection, bool *joined) {
+  option_window_input_t input = {0};
+  shell_netstring_iter_init(&input.framed, data, length);
+  return scan_option_window_input(model, &input, start, first, marker,
+                                  field_index, projection, joined);
+}
+
+static fact_truth_t
+shape_option_window_tail(const sg_effect_operand_model_t *model,
+                         const effect_measured_shape_t *shape,
+                         sg_effect_operand_bytes_t marker,
+                         size_t *field_index) {
+  size_t start = model->argument;
+  if (model->from_end)
+    return FACT_UNKNOWN;
+  if (start >= shape->used)
+    return start == shape->used ? FACT_NO : FACT_UNKNOWN;
+  option_window_input_t input = {
+      .shape = shape->fields, .count = shape->used, .next = start};
+  shell_netstring_view_t first;
+  return scan_option_window_input(model, &input, start, &first, marker,
+                                  field_index, OPTION_WINDOW_TAIL, NULL);
 }
 
 /* The admitted argv is exact. Whole fields, not source tokens, delimit
