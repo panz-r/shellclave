@@ -145,11 +145,10 @@ typedef struct {
  * disjoint from graph. When requested in parent mode, enclosing_setup
  * is a separate writable owner set, defined only on success. No
  * partially admitted program is published. */
-bool shell_flow_program_from_depgraph(const shell_dep_graph_t *graph,
-                                      control_shape_t *model, bool parent_only,
-                                      bool allow_launch_cohorts,
-                                      shell_flow_owner_set_t *enclosing_setup)
-    SHELL_NONNULL(1, 2);
+bool shell_flow_program_from_depgraph(
+    const shell_dep_graph_t *graph, control_shape_t *model, bool parent_only,
+    bool allow_launch_cohorts, shell_flow_owner_set_t *enclosing_setup,
+    const shell_dep_capture_assignment_index_t *captures) SHELL_NONNULL(1, 2);
 
 /* The program is the unchanged result of a successful admission adapter.
  * Output does not overlap program. Only a complete graph publishes points. */

@@ -286,6 +286,15 @@ shell_flow_command_test_context(const shell_flow_graph_t *flow, uint32_t owner)
 bool shell_flow_graph_build(const shell_dep_graph_t *graph,
                             shell_flow_graph_t *out) SHELL_NONNULL(1, 2);
 
+/* Opt-in parent continuation for analysis consumers that account for the
+ * capture-attempt and capture-success points. captures must be the unchanged
+ * exact assignment index for graph. Producers remain separate dependency
+ * owners and have no inferred parent invocation or raw returns here. */
+bool shell_flow_capture_graph_build(
+    const shell_dep_graph_t *graph,
+    const shell_dep_capture_assignment_index_t *captures,
+    shell_flow_graph_t *out) SHELL_NONNULL(1, 2, 3);
+
 /* Counterpart for a caller-enforced, continuously enabled Bash errexit
  * setting. Currently admits normalized top-level command/predicate lists
  * and covered synchronous pipelines, brace/if lists, admitted case bodies

@@ -677,10 +677,10 @@ static SHELL_NONNULL(1, 2) void control_fresh_initial_capture_save(
   save->flags &= (uint8_t)~CONTROL_RETURNS_FAILURE;
 }
 
-bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
-                                      control_shape_t *model, bool parent_only,
-                                      bool allow_launch_cohorts,
-                                      shell_flow_owner_set_t *enclosing_setup) {
+bool shell_flow_program_from_depgraph(
+    const shell_dep_graph_t *g, control_shape_t *model, bool parent_only,
+    bool allow_launch_cohorts, shell_flow_owner_set_t *enclosing_setup,
+    const shell_dep_capture_assignment_index_t *captures) {
   if (g->sair_source || g->status != SHELL_DEP_STATUS_OK)
     return false;
   model->owner_count = (uint8_t)g->node_count;
@@ -695,6 +695,18 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
   uint8_t comparisons[SHELL_DEP_MAX_NODES] = {0};
   uint8_t process_reader[SHELL_DEP_MAX_NODES] = {0};
   uint8_t process_writer[SHELL_DEP_MAX_NODES] = {0};
+  shell_flow_owner_set_t capture_children = {0};
+  if (captures)
+    for (uint32_t i = 0; i < g->node_count; ++i) {
+      uint8_t document = captures->document[i],
+              producer = captures->producer[i];
+      if (!document)
+        continue;
+      if (!producer || producer > g->node_count || document > g->node_count ||
+          shell_flow_owner_contains(&capture_children, producer - 1u))
+        return false;
+      shell_flow_owner_insert(&capture_children, (uint8_t)(producer - 1u));
+    }
   char entry_scalar[CONTROL_LITERAL_ENTRY_SCALAR_BYTES];
   size_t entry_scalar_length = 0;
   unsigned entry_scalar_stores = 0;
@@ -729,6 +741,19 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
     if ((node->type == SHELL_NODE_CMD && node->cmd.pipeline_negated) ||
         (node->type == SHELL_NODE_GROUP && node->group.pipeline_negated))
       shell_flow_owner_insert(&model->tested_negation, (uint8_t)i);
+    if (shell_flow_owner_contains(&capture_children, (uint8_t)i))
+      continue; /* Runs in the substitution, not in this parent region. */
+    if (captures && captures->document[i]) {
+      if (node->cmd.group_depth)
+        return false; /* A later scoped proof can admit owned inner stores. */
+      stage[i] = CONTROL_STAGE;
+      model->stages[i] = (control_stage_t){
+          .kind = CONTROL_CAPTURE_ASSIGNMENT,
+          .flags = CONTROL_RETURNS_SUCCESS | CONTROL_RETURNS_FAILURE,
+          .job_capture_document = captures->document[i]};
+      ++model->stage_count;
+      continue;
+    }
     if (process_reader[i])
       continue; /* A certified isolated writer is not a parent invocation. */
     if (node->type == SHELL_NODE_FILE_COMPARISON ||
@@ -1080,6 +1105,15 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
           to->cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_MAY &&
           control_literal_command_prefix(from, &to->cmd))))
       continue;
+    if (captures && e->dir == SHELL_DIR_FORWARD &&
+        model->stages[e->to].kind == CONTROL_CAPTURE_ASSIGNMENT) {
+      if ((e->type == SHELL_EDGE_ENV && !e->flags &&
+           captures->document[e->to] == e->from + 1u) ||
+          (e->type == SHELL_EDGE_SUBST &&
+           e->flags == SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD &&
+           captures->producer[e->to] == e->from + 1u))
+        continue;
+    }
     if (e->type == SHELL_EDGE_ENV && to->type == SHELL_NODE_CMD &&
         shell_flow_is_scalar_store(model->stages[e->to].kind)) {
       control_stage_t *capture = &model->stages[e->to];
@@ -1422,7 +1456,8 @@ static SHELL_NONNULL(1, 2) bool build_continuation_graph(
   control_shape_t shape = {0};
   out->point_count = 0;
   if (!shell_flow_program_from_depgraph(graph, &shape, parent_only,
-                                        allow_launch_cohorts, enclosing_setup))
+                                        allow_launch_cohorts, enclosing_setup,
+                                        NULL))
     return false;
   return graph->entry_fixed_errexit
              ? shell_flow_program_emit_fixed_errexit(&shape, out)
@@ -1438,8 +1473,21 @@ bool shell_flow_fixed_errexit_graph_build(const shell_dep_graph_t *graph,
                                           shell_flow_graph_t *out) {
   control_shape_t shape = {0};
   out->point_count = 0;
-  return shell_flow_program_from_depgraph(graph, &shape, false, false, NULL) &&
+  return shell_flow_program_from_depgraph(graph, &shape, false, false, NULL,
+                                          NULL) &&
          shell_flow_program_emit_fixed_errexit(&shape, out);
+}
+
+bool shell_flow_capture_graph_build(
+    const shell_dep_graph_t *graph,
+    const shell_dep_capture_assignment_index_t *captures,
+    shell_flow_graph_t *out) {
+  control_shape_t shape = {0};
+  out->point_count = 0;
+  return !graph->entry_fixed_errexit &&
+         shell_flow_program_from_depgraph(graph, &shape, false, false, NULL,
+                                          captures) &&
+         shell_flow_program_emit(&shape, out);
 }
 
 bool shell_flow_launch_environment_graph_build(const shell_dep_graph_t *graph,

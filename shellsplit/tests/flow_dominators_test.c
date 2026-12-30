@@ -4853,6 +4853,38 @@ static void capture_attempt_precedes_both_raw_status_routes(void) {
   CHECK(!reached[SHELL_FLOW_EXIT_FAILURE_ID]);
 }
 
+static void single_capture_is_an_opt_in_parent_recipe(void) {
+  static shell_dep_graph_t dep;
+  const char source[] = "old=$(get_mode) && publish";
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  shell_dep_capture_assignment_index_t captures;
+  shell_dep_capture_assignment_index_build(&dep, &captures);
+  shell_flow_graph_t graph;
+  CHECK(!shell_flow_graph_build(&dep, &graph));
+  CHECK(shell_flow_capture_graph_build(&dep, &captures, &graph));
+  unsigned count = 0;
+  for (uint16_t at = 0; at < graph.point_count; ++at) {
+    const shell_flow_point_t *point = &graph.points[at];
+    if (point->kind != SHELL_FLOW_CAPTURE_ATTEMPT)
+      continue;
+    ++count;
+    CHECK(point->successor_count == 2u);
+    CHECK(graph.points[point->successor[0]].kind == SHELL_FLOW_CAPTURE_SUCCESS);
+    CHECK(point->capture_document + 1u == captures.document[point->owner]);
+    uint8_t child = captures.producer[point->owner] - 1u;
+    for (uint16_t other = 0; other < graph.point_count; ++other)
+      CHECK(graph.points[other].owner != child);
+  }
+  CHECK(count == 1u);
+  const char pipe[] = "old=$(probe | get_mode) && publish";
+  CHECK(shellsplit_test_dep_graph_parse(pipe, sizeof pipe - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  shell_dep_capture_assignment_index_build(&dep, &captures);
+  CHECK(!shell_flow_capture_graph_build(&dep, &captures, &graph));
+  CHECK(!graph.point_count);
+}
+
 static void scalar_length_predicate_keeps_both_routes_and_live_registers(void) {
   static shell_dep_graph_t dep;
   static const char source[] =
@@ -22044,6 +22076,7 @@ int main(void) {
   fixed_errexit_distinguishes_entered_failure_from_bypass();
   scalar_length_request_borrows_name_and_preserves_operator();
   scalar_length_retains_distinct_byte_and_character_outcomes();
+  single_capture_is_an_opt_in_parent_recipe();
   capture_attempt_precedes_both_raw_status_routes();
   scalar_length_predicate_keeps_both_routes_and_live_registers();
   entry_literal_scalar_store_is_one_source_owned_step();
