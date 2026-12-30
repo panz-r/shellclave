@@ -1,4 +1,5 @@
 #include "../src/shell_builtin_internal.h"
+#include "../src/shell_dep_metadata_internal.h"
 #include "../src/shell_depgraph_internal.h"
 #include "../src/shell_source_runtime_internal.h"
 #include "../src/shell_test_internal.h"
@@ -20795,6 +20796,26 @@ TEST(literal_read_uses_reached_inherited_ifs_not_source_order) {
                      frame.fields[1].length));
     }
   }
+  pass_count++;
+}
+
+TEST(literal_read_bound_ifs_bytes_are_data_not_shell_syntax) {
+  const char *script = "IFS=\"$sep\" read -r a b <<< 'on$off'";
+  shell_dep_graph_t graph;
+  ASSERT(parse(script, &graph) == SHELL_DEP_OK);
+  int owner = find_nth_cmd(&graph, 0);
+  ASSERT(owner >= 0);
+  const shell_dep_doc_t *doc =
+      shell_dep_read_temporary_ifs_document(&graph, owner);
+  ASSERT(doc && doc->value_len == strlen("\"$sep\""));
+  shell_dep_read_literal_fields_t frame;
+  ASSERT(!shell_dep_read_local_literal_fields(&graph, owner, &frame));
+  ASSERT(shell_dep_read_local_literal_fields_bound_ifs(&graph, owner, "$", 1u,
+                                                       &frame));
+  ASSERT(frame.count == 2u && frame.fields[0].length == 2u &&
+         frame.fields[1].length == 3u);
+  ASSERT(!memcmp(frame.bytes + frame.fields[0].offset, "on", 2u));
+  ASSERT(!memcmp(frame.bytes + frame.fields[1].offset, "off", 3u));
   pass_count++;
 }
 
@@ -43619,6 +43640,7 @@ int main(int argc, char **argv) {
   RUN(literal_read_unsplit_allows_passive_temporary_ifs);
   RUN(read_retains_exact_whitespace_ifs_on_actual_input_routes);
   RUN(literal_read_uses_reached_inherited_ifs_not_source_order);
+  RUN(literal_read_bound_ifs_bytes_are_data_not_shell_syntax);
   RUN(literal_read_frame_retains_ordered_target_slices);
   RUN(literal_read_capacity_applies_after_ifs_trimming);
   RUN(read_target_proof_excludes_split_or_restored_destinations);

@@ -15621,6 +15621,41 @@ static SHELL_NONNULL(1, 3) bool dep_read_ifs_value(const char *text,
                      !ifs->pending_count && !ifs->rejected);
 }
 
+/* An independently resolved assignment supplies actual bytes, not
+ * shell source. Reuse the same alphabet builder without reinterpreting
+ * dollar signs, quotes or backslashes as syntax. */
+static SHELL_NONNULL(1, 3) bool dep_read_ifs_actual(const char *bytes,
+                                                    size_t length,
+                                                    dep_read_ifs_t *ifs,
+                                                    uint8_t mode) {
+  *ifs = (dep_read_ifs_t){.mode = mode};
+  for (size_t j = 0; j < length; ++j)
+    if (!dep_read_ifs_byte((unsigned char)bytes[j], j, ifs))
+      return false;
+  return !ifs->pending_count;
+}
+
+/* Source identity only. It is not evidence that the RHS materializes
+ * either a particular value or even a complete value. */
+const shell_dep_doc_t *
+shell_dep_read_temporary_ifs_document(const shell_dep_graph_t *graph,
+                                      uint32_t owner) {
+  if (owner >= graph->node_count || graph->status != SHELL_DEP_STATUS_OK)
+    return NULL;
+  const shell_dep_node_t *node = &graph->nodes[owner];
+  const shell_dep_doc_t *doc = NULL;
+  for (uint32_t j = 0; j < graph->edge_count; ++j) {
+    const shell_dep_edge_t *edge = &graph->edges[j];
+    if (edge->to != owner ||
+        !dep_read_ifs_edge(&graph->nodes[edge->from], node, edge))
+      continue;
+    if (doc)
+      return NULL;
+    doc = &graph->nodes[edge->from].doc;
+  }
+  return doc;
+}
+
 static SHELL_NONNULL(1, 2) bool dep_read_ifs_literal(const shell_dep_doc_t *doc,
                                                      dep_read_ifs_t *ifs,
                                                      uint8_t mode) {
@@ -15757,7 +15792,8 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_read_split_fields(
 
 static SHELL_NONNULL(1, 3, 4) bool dep_read_literal_fields(
     const shell_dep_graph_t *graph, uint32_t owner,
-    shell_dep_read_literal_fields_t *out, dep_read_literal_frame_t frame) {
+    shell_dep_read_literal_fields_t *out, dep_read_literal_frame_t frame,
+    const char *bound_ifs, size_t bound_length) {
   if (owner >= graph->node_count || graph->status != SHELL_DEP_STATUS_OK)
     return false;
   const shell_dep_node_t *node = &graph->nodes[owner];
@@ -15777,17 +15813,15 @@ static SHELL_NONNULL(1, 3, 4) bool dep_read_literal_fields(
   bool unsplit = targets.implicit || record.ignore_delimiter;
   bool compare = false;
   if (!unsplit) {
-    for (uint32_t j = 0; j < graph->edge_count; ++j) {
-      const shell_dep_edge_t *edge = &graph->edges[j];
-      if (edge->to != owner ||
-          !dep_read_ifs_edge(&graph->nodes[edge->from], node, edge))
-        continue;
-      if (ifs_doc)
-        return false;
-      ifs_doc = &graph->nodes[edge->from].doc;
-    }
+    ifs_doc = shell_dep_read_temporary_ifs_document(graph, owner);
+    bool bound =
+        bound_ifs && ifs_doc && ifs_doc->value &&
+        shell_word_passive_assignment_value(ifs_doc->value, ifs_doc->value_len);
     bool decoded =
-        ifs_doc && dep_read_ifs_literal(ifs_doc, &ifs, record.character_mode);
+        ifs_doc &&
+        (bound ? dep_read_ifs_actual(bound_ifs, bound_length, &ifs,
+                                     record.character_mode)
+               : dep_read_ifs_literal(ifs_doc, &ifs, record.character_mode));
     if (!decoded && node->cmd.read_ifs_shape) {
       /* Borrow the selected-input route's exact bounded alphabet;
        * no source-lexical scan guesses which earlier assignment survived. */
@@ -15810,10 +15844,14 @@ static SHELL_NONNULL(1, 3, 4) bool dep_read_literal_fields(
       if (!ifs_doc)
         return false;
       if (record.character_mode != SHELL_DEP_ENTRY_CHARACTERS_EITHER ||
-          !dep_read_ifs_literal(ifs_doc, &ifs,
-                                SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) ||
-          !dep_read_ifs_literal(ifs_doc, &alternate,
-                                SHELL_DEP_ENTRY_CHARACTERS_UTF8) ||
+          !(bound ? dep_read_ifs_actual(bound_ifs, bound_length, &ifs,
+                                        SHELL_DEP_ENTRY_CHARACTERS_C_POSIX)
+                  : dep_read_ifs_literal(ifs_doc, &ifs,
+                                         SHELL_DEP_ENTRY_CHARACTERS_C_POSIX)) ||
+          !(bound ? dep_read_ifs_actual(bound_ifs, bound_length, &alternate,
+                                        SHELL_DEP_ENTRY_CHARACTERS_UTF8)
+                  : dep_read_ifs_literal(ifs_doc, &alternate,
+                                         SHELL_DEP_ENTRY_CHARACTERS_UTF8)) ||
           !shell_scalar_valid_literal_utf8(result.bytes, record.first.bytes))
         return false;
       /* Nonraw escaping of a high character retains different quote
@@ -15893,7 +15931,7 @@ static SHELL_NONNULL(1, 3, 4, 6, 7) bool dep_read_literal_value(
     shell_dep_read_literal_value_t *out, char *bytes, size_t capacity,
     size_t *length, dep_read_literal_frame_t frame) {
   shell_dep_read_literal_fields_t fields;
-  return dep_read_literal_fields(graph, owner, &fields, frame) &&
+  return dep_read_literal_fields(graph, owner, &fields, frame, NULL, 0u) &&
          shell_dep_read_literal_fields_primary(
              &graph->nodes[owner].cmd, &fields, out, bytes, capacity, length);
 }
@@ -37543,9 +37581,9 @@ static SHELL_NONNULL(1, 3) bool dep_read_local_process_record(
   return true;
 }
 
-bool shell_dep_read_local_literal_fields(const shell_dep_graph_t *graph,
-                                         uint32_t owner,
-                                         shell_dep_read_literal_fields_t *out) {
+bool shell_dep_read_local_literal_fields_bound_ifs(
+    const shell_dep_graph_t *graph, uint32_t owner, const char *bytes,
+    size_t length, shell_dep_read_literal_fields_t *out) {
   if (owner >= graph->node_count || graph->status != SHELL_DEP_STATUS_OK ||
       graph->nodes[owner].type != SHELL_NODE_CMD)
     return false;
@@ -37553,7 +37591,15 @@ bool shell_dep_read_local_literal_fields(const shell_dep_graph_t *graph,
   return dep_read_literal_fields(graph, owner, out,
                                  cmd->read_input_origin_local
                                      ? dep_read_local_inline_record
-                                     : dep_read_local_process_record);
+                                     : dep_read_local_process_record,
+                                 bytes, length);
+}
+
+bool shell_dep_read_local_literal_fields(const shell_dep_graph_t *graph,
+                                         uint32_t owner,
+                                         shell_dep_read_literal_fields_t *out) {
+  return shell_dep_read_local_literal_fields_bound_ifs(graph, owner, NULL, 0u,
+                                                       out);
 }
 
 bool shell_dep_read_local_process_value(const shell_dep_graph_t *graph,

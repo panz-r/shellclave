@@ -396,6 +396,15 @@ bool shell_dep_job_capture_document(const shell_dep_doc_t *doc)
 bool shell_dep_read_exact_count_ignores_ifs(const shell_dep_graph_t *graph,
                                             uint32_t owner) SHELL_NONNULL(1);
 
+/* Internal bound-value projection. Only a verified value of the unique
+ * passive temporary IFS assignment at this invocation may be supplied. */
+const shell_dep_doc_t *
+shell_dep_read_temporary_ifs_document(const shell_dep_graph_t *graph,
+                                      uint32_t owner) SHELL_NONNULL(1);
+bool shell_dep_read_local_literal_fields_bound_ifs(
+    const shell_dep_graph_t *graph, uint32_t owner, const char *bytes,
+    size_t length, shell_dep_read_literal_fields_t *out) SHELL_NONNULL(1, 5);
+
 /* A passive temporary IFS affects read setup only. */
 bool shell_dep_read_passive_ifs_prefix(const shell_dep_node_t *from,
                                        const shell_dep_node_t *to,
