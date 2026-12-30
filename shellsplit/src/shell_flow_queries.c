@@ -5548,7 +5548,8 @@ static SHELL_NONNULL(1, 2, 4) void flow_scalar_export_literal(
     return; /* Named data contributors were projected on the incoming success
                edge. */
   *saved = attributes || state->protected_name ? SHELL_FLOW_NO_OWNER
-           : state->literal_catalog->materialized_slot[doc]
+           : (state->literal_catalog->materialized_slot[doc] ||
+              flow_scalar_byte_count_token(state->literal_values[doc]))
                ? state->literal_values[doc]
            : shell_word_passive_assignment_value(dep->nodes[doc].doc.value,
                                                  dep->nodes[doc].doc.value_len)
