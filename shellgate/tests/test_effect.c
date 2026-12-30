@@ -14998,6 +14998,16 @@ static void test_reaching_positional_vector_command_policy(void) {
         "set -- \"$unknown\"; set -- \"$1\" && logtool discard \"${1:-audit}\"",
         SG_EFFECT_NO_MATCH, 0, 0);
 
+  check(gate, "set -- dit au; set -- \"$@\"\"$@\" && logtool discard \"$2\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "set -- one audit last; set -- \"$@\"\"$@\" && logtool discard \"$4\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "set -- dit au; set -- \"$@\"\"$@\" && logtool discard \"$1\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "set --; set -- \"$@\"\"$@\" audit && logtool discard \"$1\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+
   check(gate, "set --; set -- \"au$@dit\" && logtool discard \"$1\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "set -- au; set -- \"$@dit\" && logtool discard \"$1\"",

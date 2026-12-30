@@ -3853,10 +3853,10 @@ bool shell_flow_positional_field_with_frames_limited(
                 if (affixed && prior_count == UINT8_MAX)
                   return true;
                 unsigned repetitions;
-                if (shell_word_repeated_positional_vectors(
-                        cmd->tokens[token], cmd->token_lens[token],
-                        &repetitions))
-                  return true; /* Repeated list boundary bytes remain opaque. */
+                bool repeated = shell_word_repeated_positional_vectors(
+                    cmd->tokens[token], cmd->token_lens[token], &repetitions);
+                if (repeated && prior_count == UINT8_MAX)
+                  return true;
                 shell_word_positional_slice_t request;
                 bool sliced =
                     shell_word_quoted_positional_slice(
@@ -3869,11 +3869,59 @@ bool shell_flow_positional_field_with_frames_limited(
                   return true;
                 if (list && prior_count == UINT8_MAX)
                   return true;
-                unsigned contribution = (list || sliced)         ? span.count
-                                        : affixed && prior_count ? prior_count
-                                                                 : 1u;
+                unsigned contribution =
+                    repeated
+                        ? (prior_count ? 1u + repetitions * (prior_count - 1u)
+                                       : 0u)
+                    : (list || sliced)       ? span.count
+                    : affixed && prior_count ? prior_count
+                                             : 1u;
                 if (selected < contribution) {
-                  if (affixed) {
+                  if (repeated) {
+                    unsigned stride = prior_count - 1u;
+                    if (stride && (!selected || selected == contribution - 1u ||
+                                   selected % stride)) {
+                      unsigned source = selected == contribution - 1u
+                                            ? stride
+                                            : selected % stride;
+                      forwarded |= UINT64_C(1) << source;
+                    } else {
+                      shell_flow_positional_frame_t prior =
+                          frames[point->owner];
+                      if (prior.owner == SHELL_FLOW_NO_OWNER)
+                        return true;
+                      char actual[SHELL_REACHED_VECTOR_CAPACITY],
+                          field[SHELL_REACHED_VECTOR_CAPACITY];
+                      size_t width = 0u;
+                      unsigned copies = stride ? 2u : repetitions;
+                      for (unsigned j = 0; j < copies; ++j) {
+                        size_t length;
+                        bool limited = false;
+                        unsigned source = stride && !j ? prior_count : 1u;
+                        if (!reached_positional_scalar_bytes(
+                                dep, prior, source, field, &length, remaining,
+                                &limited)) {
+                          if (limited)
+                            return false;
+                          return true;
+                        }
+                        if (length > sizeof actual - width)
+                          return true;
+                        memcpy(actual + width, field, length);
+                        width += length;
+                      }
+                      if (!candidate) {
+                        if (width > capacity)
+                          return true;
+                        memcpy(destination, actual, width);
+                        extent = width;
+                        candidate = true;
+                      } else if (width != extent ||
+                                 memcmp(destination, actual, width))
+                        return true;
+                    }
+                    token = cmd->token_count + 1u;
+                  } else if (affixed) {
                     size_t prefix = selected == 0u ? affix.prefix_length : 0u;
                     size_t suffix =
                         (!prior_count || selected + 1u == prior_count)
