@@ -28974,7 +28974,25 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint8_t
 
 typedef struct {
   uint8_t delivery[SHELL_DEP_MAX_NODES];
+  const sg_effect_rule_t *previous;
+  uint8_t witness;
 } read_recovery_delivery_memo_t;
+
+/* The witness is independent of verdict strength and deciding policy ID.
+ * Keep one bounded request result alongside the shared framing census;
+ * rule installation guarantees these borrowed policies remain stable. */
+static SHELL_NONNULL(1, 2) bool same_read_recovery_request(
+    const sg_effect_rule_t *a, const sg_effect_rule_t *b) {
+  return a->first.owner_policy == b->first.owner_policy &&
+         a->second.owner_policy == b->second.owner_policy &&
+         a->read_recovery_head_only == b->read_recovery_head_only &&
+         a->read_recovery_preserve_scalar == b->read_recovery_preserve_scalar &&
+         a->read_recovery_require_assigned_origin ==
+             b->read_recovery_require_assigned_origin &&
+         a->read_recovery_assume_inline_delivery ==
+             b->read_recovery_assume_inline_delivery &&
+         a->read_recovery_scalar_argument == b->read_recovery_scalar_argument;
+}
 
 /* The local input summary is a source fact, not a result of any one
  * handler policy. Cache unknown as well as both literal outcomes. */
@@ -29015,6 +29033,13 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t
         flow_schedule_cache_t *schedule, command_subject_index_t *subjects,
         uint32_t *visits, sg_effect_result_t *best, int *rank,
         read_recovery_delivery_memo_t *delivery) {
+  if (delivery->previous &&
+      same_read_recovery_request(delivery->previous, &step->rule)) {
+    if (delivery->witness != SHELL_FLOW_NO_OWNER)
+      consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX,
+               delivery->witness, UINT32_MAX);
+    return SG_OK;
+  }
   uint32_t charge =
       2u * graph->node_count + (flow ? 4u * flow->point_count : 0);
   if (charge > SG_EFFECT_MAX_VISITS - *visits)
@@ -29142,6 +29167,8 @@ verify_origin:
         read_recovery_origin_witness(graph, flow, commands, &schedule->value,
                                      &failures, &handlers, &step->rule);
   }
+  delivery->previous = &step->rule;
+  delivery->witness = witness;
   if (witness != SHELL_FLOW_NO_OWNER)
     consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, witness,
              UINT32_MAX);

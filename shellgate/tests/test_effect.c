@@ -12473,6 +12473,39 @@ test_recovery_origin_does_not_confuse_setup_and_assigned_failure(void) {
   st_policy_free(ingest);
 }
 
+static void test_read_recovery_reuses_equivalent_route_proofs(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *read = command_policy("read");
+  st_policy_t *ingest = command_policy("ingest");
+  enum { RULES = 5000 };
+  sg_effect_rule_t *rules = calloc(RULES, sizeof(*rules));
+  CHECK(rules);
+  for (unsigned j = 0; j < RULES; ++j)
+    rules[j] = (sg_effect_rule_t){
+        .id = 81000u + j,
+        .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = read},
+        .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = ingest},
+        .action = SG_EFFECT_REQUIRE_ASSIGNED_READ_RECOVERY,
+        .outcome = SG_VERDICT_DENY,
+        .read_recovery_head_only = true,
+        .read_recovery_preserve_scalar = true,
+    };
+  char source[1024] = "read -r item <queue || ingest \"$item\"";
+  for (unsigned j = 0; j < 11u; ++j)
+    strcat(source, "; read -r item || ingest \"$item\"");
+  CHECK(sg_gate_set_effect_rules(gate, rules, RULES) == SG_OK);
+  check(gate, source, SG_EFFECT_NO_MATCH, 0, 0);
+  rules[RULES - 1u].read_recovery_require_assigned_origin = true;
+  CHECK(sg_gate_set_effect_rules(gate, rules, RULES) == SG_OK);
+  check(gate, source, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rules[RULES - 1u].id);
+  free(rules);
+  sg_gate_free(gate);
+  st_policy_free(read);
+  st_policy_free(ingest);
+}
+
 static void
 test_read_inline_delivery_waives_only_empty_or_complete_records(void) {
   sg_gate_t *gate = sg_gate_new();
@@ -75225,6 +75258,7 @@ int main(void) {
   test_selected_worker_auxiliary_access_needs_an_independent_open();
   test_scans_require_independent_stdin_opens();
   test_recovery_origin_does_not_confuse_setup_and_assigned_failure();
+  test_read_recovery_reuses_equivalent_route_proofs();
   test_read_inline_delivery_waives_only_empty_or_complete_records();
   test_declared_worker_does_not_consume_read_input_description();
   test_declared_read_recovery_is_required_on_assigned_failure();
