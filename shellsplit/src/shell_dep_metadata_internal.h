@@ -391,6 +391,11 @@ bool shell_dep_job_copy_document(const shell_dep_doc_t *doc, const char **name,
 bool shell_dep_job_capture_document(const shell_dep_doc_t *doc)
     SHELL_NONNULL(1);
 
+bool shell_dep_read_empty_ifs_prefix(const shell_dep_node_t *from,
+                                     const shell_dep_node_t *to,
+                                     const shell_dep_edge_t *edge)
+    SHELL_NONNULL(1, 2, 3);
+
 bool shell_dep_read_empty_ifs_value(const char *text, size_t length)
     SHELL_NONNULL(1);
 

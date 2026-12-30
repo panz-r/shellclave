@@ -952,16 +952,7 @@ bool shell_flow_program_from_depgraph(
      * the input and assignment alternatives. Its exact empty prefix is
      * neither a parent assignment nor a second control stage. Retain the
      * edge, but do not reject the otherwise certified read continuation. */
-    if (e->type == SHELL_EDGE_ENV && e->dir == SHELL_DIR_FORWARD && !e->flags &&
-        from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
-        !from->doc.flags && from->doc.name_len == 3u &&
-        !memcmp(from->doc.name, "IFS", 3u) &&
-        (!from->doc.value_len ||
-         (from->doc.value && shell_dep_read_empty_ifs_value(
-                                 from->doc.value, from->doc.value_len))) &&
-        to->type == SHELL_NODE_CMD && to->cmd.kind == SHELL_COMMAND_SIMPLE &&
-        to->cmd.read_outcomes &&
-        !(to->cmd.read_outcomes & SHELL_DEP_READ_UNPROVED) &&
+    if (shell_dep_read_empty_ifs_prefix(from, to, e) &&
         stage[e->to] == CONTROL_STAGE)
       continue;
     /* The cohort producer independently certified that each retained

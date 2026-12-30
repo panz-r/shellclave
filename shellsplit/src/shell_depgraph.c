@@ -15159,7 +15159,23 @@ typedef struct {
   uint8_t utf8_bytes;
   bool ignore_delimiter, ignore_nul_in_text;
   bool raw, escaped;
+  char *output; /* Optional bounded exact payload sink. */
+  size_t capacity;
 } dep_read_record_t;
+
+static SHELL_NONNULL(1,
+                     2) bool dep_read_record_append(dep_read_record_t *record,
+                                                    const char *bytes,
+                                                    size_t count) {
+  if (record->output) {
+    if (count > record->capacity - record->first.bytes ||
+        memchr(bytes, 0, count))
+      return false;
+    memcpy(record->output + record->first.bytes, bytes, count);
+  }
+  record->first.bytes += count;
+  return true;
+}
 
 static SHELL_NONNULL(1, 3) bool dep_read_record_prefix(const char *data,
                                                        size_t length,
@@ -15204,7 +15220,8 @@ static SHELL_NONNULL(1, 3) bool dep_read_record_prefix(const char *data,
             return false;
           continue;
         }
-        record->first.bytes += width;
+        if (!dep_read_record_append(record, record->utf8, width))
+          return false;
         record->utf8_bytes = 0u;
       } else {
         if (byte > 127u &&
@@ -15212,14 +15229,18 @@ static SHELL_NONNULL(1, 3) bool dep_read_record_prefix(const char *data,
           return false;
         if (!byte)
           continue;
-        ++record->first.bytes;
+        char text = (char)byte;
+        if (!dep_read_record_append(record, &text, 1u))
+          return false;
       }
       record->first.terminated =
           record->count && ++record->characters == record->count;
     }
   } else if (!record->first.terminated) {
     const char *end = memchr(data, record->delimiter, length);
-    record->first.bytes += end ? (size_t)(end - data) : length;
+    if (!dep_read_record_append(record, data,
+                                end ? (size_t)(end - data) : length))
+      return false;
     record->first.terminated = end != NULL;
   }
   return true;
@@ -15354,6 +15375,57 @@ bool shell_dep_read_local_inline_record(const shell_dep_graph_t *graph,
   if (!dep_read_local_inline_record(graph, owner, &record))
     return false;
   *out = record.first;
+  return true;
+}
+
+bool shell_dep_read_empty_ifs_prefix(const shell_dep_node_t *from,
+                                     const shell_dep_node_t *to,
+                                     const shell_dep_edge_t *edge) {
+  return edge->type == SHELL_EDGE_ENV && edge->dir == SHELL_DIR_FORWARD &&
+         !edge->flags && from->type == SHELL_NODE_DOC &&
+         from->doc.kind == SHELL_DOC_ENVVAR && !from->doc.flags &&
+         from->doc.name_len == 3u && !memcmp(from->doc.name, "IFS", 3u) &&
+         (!from->doc.value_len ||
+          (from->doc.value && shell_dep_read_empty_ifs_value(
+                                  from->doc.value, from->doc.value_len))) &&
+         to->type == SHELL_NODE_CMD && to->cmd.kind == SHELL_COMMAND_SIMPLE &&
+         to->cmd.read_outcomes &&
+         !(to->cmd.read_outcomes & SHELL_DEP_READ_UNPROVED);
+}
+
+bool shell_dep_read_local_inline_value(const shell_dep_graph_t *graph,
+                                       uint32_t owner,
+                                       shell_dep_read_literal_value_t *out,
+                                       char *bytes, size_t capacity,
+                                       size_t *length) {
+  if (owner >= graph->node_count || graph->status != SHELL_DEP_STATUS_OK)
+    return false;
+  const shell_dep_node_t *node = &graph->nodes[owner];
+  const char *name;
+  size_t width;
+  if (node->type != SHELL_NODE_CMD ||
+      !shell_dep_read_plain_target(&node->cmd, &name, &width))
+    return false;
+  bool empty = false;
+  for (uint32_t j = 0; j < graph->edge_count; ++j) {
+    const shell_dep_edge_t *edge = &graph->edges[j];
+    if (edge->to == owner && shell_dep_read_empty_ifs_prefix(
+                                 &graph->nodes[edge->from], node, edge)) {
+      if (empty)
+        return false;
+      empty = true;
+    }
+  }
+  if (!empty)
+    return false; /* Framing alone is not the selected scalar value. */
+  char scratch[256];
+  dep_read_record_t record = {.output = scratch, .capacity = sizeof scratch};
+  if (!dep_read_local_inline_record(graph, owner, &record) ||
+      record.first.bytes > capacity)
+    return false;
+  memcpy(bytes, scratch, record.first.bytes);
+  *length = record.first.bytes;
+  *out = (shell_dep_read_literal_value_t){name, width, record.first.terminated};
   return true;
 }
 

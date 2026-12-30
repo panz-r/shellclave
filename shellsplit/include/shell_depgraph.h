@@ -3907,6 +3907,24 @@ bool shell_dep_read_local_inline_record(const shell_dep_graph_t *graph,
                                         shell_dep_text_first_record_t *out)
     SHELL_NONNULL(1, 3);
 
+typedef struct {
+  const char *name;
+  size_t name_length;
+  bool complete; /* Delimiter or count, rather than EOF, framed the value. */
+} shell_dep_read_literal_value_t;
+
+/* Conditional bounded scalar bytes of an own literal inline read, only
+ * with a separately certified empty IFS prefix. Uses the identical escape
+ * and delimiter/count stream as the framing query. This does not assert
+ * actual delivery, a read status, assignability or the absence of I/O errors.
+ * On false outputs remain unchanged. */
+bool shell_dep_read_local_inline_value(const shell_dep_graph_t *graph,
+                                       uint32_t owner,
+                                       shell_dep_read_literal_value_t *out,
+                                       char *bytes, size_t capacity,
+                                       size_t *length)
+    SHELL_NONNULL(1, 3, 4, 6);
+
 /* A certified, single-target Bash read -r of its own newly opened literal
  * inline input with LF framing. Report its first framed line,
  * before IFS processing, conditional on setup and delivery. A group or
