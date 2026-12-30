@@ -2952,6 +2952,26 @@ static int policy_test_positive_opaque_field_shape(void) {
   ASSERT(st_policy_proves_argv_shape(policy, complete_cover, 2));
   ASSERT(!st_policy_proves_argv_shape(policy, incomplete_cover, 2));
   ASSERT(st_policy_may_match_argv_shape(policy, incomplete_cover, 2));
+  ASSERT_OK(test_st_policy_add(policy, "covered --exact"));
+  const st_argv_shape_field_t full_literal[] = {
+      {.data = "covered", .length = 7},
+      {.opaque = true,
+       .length = 7,
+       .prefix = "--ex",
+       .prefix_length = 4,
+       .suffix = "act",
+       .suffix_length = 3}};
+  const st_argv_shape_field_t partial_literal[] = {
+      {.data = "covered", .length = 7},
+      {.opaque = true,
+       .length = 7,
+       .prefix = "--e",
+       .prefix_length = 3,
+       .suffix = "act",
+       .suffix_length = 3}};
+  ASSERT(st_policy_proves_argv_shape(policy, full_literal, 2));
+  ASSERT(!st_policy_proves_argv_shape(policy, partial_literal, 2));
+  ASSERT(st_policy_may_match_argv_shape(policy, partial_literal, 2));
 
   st_policy_free(policy);
   st_policy_ctx_release(ctx);

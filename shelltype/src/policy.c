@@ -2744,6 +2744,46 @@ static SHELL_NONNULL(1, 2, 3) const child_entry_t *policy_literal_prefix_child(
              : NULL;
 }
 
+/* A completely covered measured field is two borrowed literal spans,
+ * not an invented opaque wildcard. Compare it in the same sorted literal
+ * child table without allocating a contiguous argument. */
+static SHELL_NONNULL(1, 2) int compare_complete_shape(
+    const child_entry_t *entry, const st_argv_shape_field_t *field) {
+  size_t shared = entry->text_length < field->prefix_length
+                      ? entry->text_length
+                      : field->prefix_length;
+  int cmp = shared ? memcmp(entry->text, field->prefix, shared) : 0;
+  if (cmp)
+    return cmp;
+  if (entry->text_length < field->prefix_length)
+    return -1;
+  const char *tail = entry->text ? entry->text + field->prefix_length : "";
+  return bytes_compare(tail, entry->text_length - field->prefix_length,
+                       field->suffix_length ? field->suffix : "",
+                       field->suffix_length);
+}
+static SHELL_NONNULL(1, 2, 3) const child_entry_t *policy_complete_shape_child(
+    const st_policy_t *policy, const policy_state_t *node,
+    const st_argv_shape_field_t *field) {
+  if (!node->literal_count)
+    return NULL;
+  const child_entry_t *children =
+      (const child_entry_t *)(policy->children_arena.base +
+                              node->children_offset);
+  unsigned lo = 0u, hi = node->literal_count;
+  while (lo < hi) {
+    unsigned mid = lo + (hi - lo) / 2u;
+    if (compare_complete_shape(&children[mid], field) < 0)
+      lo = mid + 1u;
+    else
+      hi = mid;
+  }
+  return lo < node->literal_count &&
+                 !compare_complete_shape(&children[lo], field)
+             ? &children[lo]
+             : NULL;
+}
+
 /* Shape facts are actual bytes at the start of the field. For a compound
  * pattern, a measured length or contradictory shared prefix can exclude
  * it. An unparameterized ANY capture with no required suffix can prove the
@@ -2821,10 +2861,14 @@ static SHELL_NONNULL(1, 2) bool policy_argv_shape_walk(
       const st_argv_shape_field_t *field = &fields[depth];
       const child_entry_t *edge = NULL;
       size_t children = (size_t)node->literal_count + node->wildcard_count;
-      bool exact_lookup = !field->opaque && (depth < FILTER_POS_LEVELS &&
-                                             !policy->pos_has_compound[depth]);
+      bool covered =
+          field->opaque && field->length != SIZE_MAX &&
+          field->prefix_length + field->suffix_length == field->length;
+      bool exact_lookup =
+          (!field->opaque || covered) &&
+          (depth < FILTER_POS_LEVELS && !policy->pos_has_compound[depth]);
       uint32_t index = next[depth]++;
-      if (universal && field->opaque && depth < FILTER_POS_LEVELS &&
+      if (universal && field->opaque && !covered && depth < FILTER_POS_LEVELS &&
           !policy->pos_has_compound[depth]) {
         if (index)
           goto backtrack;
@@ -2832,8 +2876,11 @@ static SHELL_NONNULL(1, 2) bool policy_argv_shape_walk(
           edge = find_exact_wildcard_child(node, policy->children_arena.base,
                                            ST_TYPE_ANY, NULL);
       } else if (exact_lookup && !index) {
-        edge = policy_literal_prefix_child(
-            policy, node, field->data ? field->data : "", field->length);
+        edge = covered
+                   ? policy_complete_shape_child(policy, node, field)
+                   : policy_literal_prefix_child(policy, node,
+                                                 field->data ? field->data : "",
+                                                 field->length);
         next[depth] = (uint32_t)node->literal_count + 1u;
       } else {
         /* Reserve transition zero for exact lookup. With possible compound
@@ -2897,7 +2944,7 @@ static SHELL_NONNULL(1, 2) bool policy_argv_shape_walk(
         else
           eligible =
               field->opaque
-                  ? (!universal &&
+                  ? ((!universal || covered) &&
                      (field->length == SIZE_MAX ||
                       field->length == candidate->text_length) &&
                      field->prefix_length <= candidate->text_length &&
