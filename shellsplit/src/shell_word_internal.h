@@ -181,6 +181,13 @@ typedef bool (*shell_word_scalar_lookup_fn)(const char *name, size_t length,
                                             size_t *value_length,
                                             void *context);
 
+/* Certify a single passive ordinary scalar field without knowing its
+ * bytes. Only quote-protected reads, pure bounded transforms without
+ * parameter/negative-length errors, and total constant arithmetic qualify.
+ * No unquoted splitting, active pathname generation or shell-state writes. */
+bool shell_word_passive_quoted_scalar_argument(const char *text, size_t length)
+    SHELL_NONNULL(1);
+
 /* Materialize one ordinary argv field whose dynamic fragments are all
  * directly quoted named scalars or admitted literal default/alternate
  * selections from known set scalars, bounded transforms and pure constant

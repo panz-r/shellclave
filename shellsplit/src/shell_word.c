@@ -3,7 +3,7 @@
  * in shell_processor.h; private semantic-value declarations are in
  * shell_word_internal.h, and direct emitters share the inline decoder core. */
 #include "alloc.h"
-#include "shell_builtin_word_internal.h"
+#include "shell_builtin_internal.h"
 #include "shell_depgraph.h"
 #include "shell_scalar_pattern_internal.h"
 #include "shell_source_admission_internal.h"
@@ -549,6 +549,82 @@ static SHELL_NONNULL(1, 3, 4) bool bound_arithmetic_bytes(const char *source,
          shell_scalar_constant_arithmetic_operand(source, length, &after,
                                                   decimal, count) &&
          after == length;
+}
+
+/* A launch-only argument may contain pure one-field scalar transforms
+ * even when its bytes are not known. Use the same source grammar as the
+ * exact value composer, but exclude required-value errors, assignment
+ * operators, negative-length slice errors and every executable fragment. */
+static SHELL_NONNULL(1) bool passive_quoted_transform(const char *text,
+                                                      size_t length) {
+  const char *name;
+  size_t width;
+  if (named_parameter_fragment(text, length, &name, &width))
+    return shell_word_scalar_name(name, width) &&
+           shell_builtin_plain_scalar_name(name, width);
+  if (shell_source_dollar_arithmetic_open(text, length, 0, NULL)) {
+    char decimal[SHELL_SCALAR_OPERAND_BYTES];
+    size_t written;
+    return bound_arithmetic_bytes(text, length, decimal, &written);
+  }
+  size_t start;
+  if (!shell_scalar_transform_head(text, length, &start))
+    return false;
+  size_t end = length - 1u;
+  bool measure = text[start] == '#';
+  start += measure;
+  size_t at = shell_scalar_transform_name_end(text, end, start, &width);
+  if (!width || at - start != width ||
+      !shell_word_scalar_name(text + start, width) ||
+      !shell_builtin_plain_scalar_name(text + start, width))
+    return false;
+  if (measure)
+    return at == end;
+  if (at == end)
+    return false;
+  bool colon = text[at] == ':';
+  at += colon;
+  if (at == end)
+    return false;
+  char op = text[at];
+  if (op == '+' || op == '-')
+    return shell_scalar_literal_selection_operand(text + at + 1u,
+                                                  end - at - 1u);
+  if (colon && op != '?' && op != '=') {
+    size_t offset, limit;
+    bool negative, bounded, negative_limit;
+    return shell_scalar_constant_substring(text, end, at, &offset, &negative,
+                                           &bounded, &limit, &negative_limit) &&
+           !negative_limit;
+  }
+  if (!colon && (op == '#' || op == '%')) {
+    ++at;
+    if (at < end && text[at] == op)
+      ++at;
+    return shell_scalar_trim_pattern(text + at, end - at);
+  }
+  return false;
+}
+
+static SHELL_NONNULL(1, 4) void passive_quoted_fragment(const char *source,
+                                                        size_t length,
+                                                        bool quoted,
+                                                        void *context) {
+  bool *rejected = context;
+  if (!quoted || !passive_quoted_transform(source, length))
+    *rejected = true;
+}
+
+bool shell_word_passive_quoted_scalar_argument(const char *text,
+                                               size_t length) {
+  bool rejected = false;
+  return shell_builtin_visit_word_mode(
+             text, length, origin_ignore_literal, passive_quoted_fragment,
+             &rejected,
+             SHELL_WORD_VISIT_TEST_TRANSFORMS |
+                 SHELL_WORD_VISIT_REJECT_EMPTY_PROCESS,
+             NULL) &&
+         !rejected;
 }
 
 static SHELL_NONNULL(1, 4) void bound_quoted_fragment(const char *source,

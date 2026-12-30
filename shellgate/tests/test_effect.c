@@ -61274,6 +61274,22 @@ static void test_ordinary_scalar_copy_origin(void) {
       gate,
       "secret=red; copy=\"$secret\"; ordinary_origin \"${copy:1:1}\" | sink",
       &pipeline_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "secret=red; copy=\"$secret\"; ordinary_origin \"${copy:-local}\" | sink",
+      &pipeline_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "secret=red; copy=\"$secret\"; ordinary_origin \"${copy:+local}\" | sink",
+      &pipeline_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "secret=red; copy=\"$secret\"; ordinary_origin \"${copy:2:-2}\" | sink",
+      &pipeline_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "secret=red; copy=\"$secret\"; ordinary_origin \"pre:$copy\" | sink",
+      &pipeline_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.action = SG_EFFECT_REQUIRE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "secret=red; copy=red; ordinary_origin \"$copy\"",

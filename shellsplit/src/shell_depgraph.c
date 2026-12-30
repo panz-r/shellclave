@@ -16850,8 +16850,20 @@ static SHELL_NONNULL(1) bool dep_external_return_shape(
 
 static SHELL_NONNULL(1) bool dep_external_launch_shape(
     const shell_dep_cmd_t *cmd, bool search_external, bool pipe_setup) {
-  return dep_external_return_head(cmd, search_external, pipe_setup) &&
-         dep_pipeline_readonly_arguments(cmd);
+  if (!dep_external_return_head(cmd, search_external, pipe_setup))
+    return false;
+  if (dep_pipeline_readonly_arguments(cmd))
+    return true;
+  /* Only the external launch cohort, not an ordered invocation or
+   * current-shell builtin, may use the wider passive one-field grammar. */
+  if (search_external || pipe_setup || cmd->has_redirections)
+    return false;
+  for (uint32_t j = cmd->effective_command_token + 1u; j < cmd->token_count;
+       ++j)
+    if (!shell_word_passive_quoted_scalar_argument(cmd->tokens[j],
+                                                   cmd->token_lens[j]))
+      return false;
+  return true;
 }
 
 /* Retained graphs cross a validation boundary; classify their borrowed
