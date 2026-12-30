@@ -12793,6 +12793,55 @@ static SHELL_NONNULL(1, 4, 6) bool bound_positional_index(
       setter->tokens[at], setter->token_lens[at], scratch, capacity, width);
 }
 
+static SHELL_NONNULL(1, 2, 4) bool bound_positional_joined(
+    effect_bound_scalar_lookup_t *query, char *scratch, size_t capacity,
+    size_t *width) {
+  unsigned first;
+  const shell_dep_cmd_t *setter = bound_positional_frame(query, &first);
+  if (!setter)
+    return false;
+  entry_scalar_arguments_t *memo = query->subjects->entry_scalar;
+  char separator = ' ';
+  bool separated = false;
+  if (setter->token_count - first > 1u) {
+    const char *ifs;
+    size_t length;
+    shell_word_scalar_binding_t binding =
+        effect_bound_scalar_binding_lookup("IFS", 3u, &ifs, &length, query);
+    if (binding == SHELL_WORD_SCALAR_UNSET)
+      separated = true;
+    else if (binding == SHELL_WORD_SCALAR_SET && !length)
+      separated = false;
+    else if (binding == SHELL_WORD_SCALAR_SET &&
+             (unsigned char)ifs[0] < 128u) {
+      separator = ifs[0];
+      separated = true;
+    } else
+      return false;
+  }
+  size_t used = 0u;
+  for (unsigned j = first; j < setter->token_count; ++j) {
+    if (setter->token_lens[j] > SG_EFFECT_MAX_VISITS - *memo->visits) {
+      *query->error = SG_ERR_TRUNC;
+      return false;
+    }
+    *memo->visits += setter->token_lens[j];
+    if (j != first && separated) {
+      if (used == capacity)
+        return false;
+      scratch[used++] = separator;
+    }
+    size_t decoded;
+    if (!shell_word_write_static_argument(
+            setter->tokens[j], setter->token_lens[j], scratch + used,
+            capacity - used, &decoded))
+      return false;
+    used += decoded;
+  }
+  *width = used;
+  return true;
+}
+
 /* An isolated quoted indexed reference contributes one actual field when
  * that index exists. Missing positions can depend on nounset: remain
  * unresolved rather than assuming an empty argument. */
@@ -12802,6 +12851,11 @@ static SHELL_NONNULL(1, 3, 5, 6) bool bound_positional_field(
   if (shell_word_special_reference(cmd->tokens[token], cmd->token_lens[token],
                                    "#", true)) {
     return bound_positional_count(query, scratch, capacity, width);
+  }
+  if (shell_expand_positional_word(cmd->tokens[token],
+                                   cmd->token_lens[token]) ==
+      SHELL_POSITIONAL_WORD_JOINED) {
+    return bound_positional_joined(query, scratch, capacity, width);
   }
   unsigned index;
   bool vector = shell_expand_positional_word(cmd->tokens[token],
