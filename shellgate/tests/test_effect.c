@@ -41008,6 +41008,28 @@ static void test_declared_data_tail(void) {
                     &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "read -r v && collect_items --mode \"$v\"",
                     &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL;
+  rule.first.marked_field_argument = 0u;
+  rule.first.marked_field_from_end = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "read -r v && collect_items -- input \"$v\"",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path_footer_fields = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "collect_items -- input footer", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check_with_limits(gate, "read -r v && collect_items -- input \"$v\"",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.marked_field_argument = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "read -r v && collect_items -- input \"$v\"",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER,
+                           .owner_policy = owner,
+                           .operand_model = &model,
+                           .argument_marker = "--",
+                           .argument_marker_length = 2};
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "collect_items --mode -literal", SG_EFFECT_MATCH, SG_VERDICT_DENY,

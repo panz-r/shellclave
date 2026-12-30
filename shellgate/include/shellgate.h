@@ -3193,7 +3193,8 @@ typedef struct {
    * a positional data suffix at helper_path_argument. No inner delimiter
    * or option scanning is implied. A suffix may start at exact argv end. */
   bool helper_source_positional_tail;
-  /* Marked direct and helper source-word guards: reserve this many final
+  /* Marked direct and helper source-word or field-placement guards: reserve
+   * this many final
    * logical fields outside the data window. A selected contribution must
    * fit wholly before this footer, without splitting any expansion.
    * For direct declared, scoped (including environment-rooted), background

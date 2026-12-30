@@ -4149,6 +4149,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return false;
   if ((c->source_footer_fields && c->kind != SG_EFFECT_COMMAND_FILE_TAIL &&
        !scoped_path_tail_kind(c->kind) &&
+       c->kind != SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL &&
+       c->kind != SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL &&
        c->kind != SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE &&
        !(env_workspace_tail_kind(c->kind) &&
          !helper_workspace_directory_kind(c->kind) &&
@@ -20231,6 +20233,19 @@ static SHELL_NONNULL(1, 2) fact_truth_t
              : FACT_NO;
 }
 
+static SHELL_NONNULL(1, 2, 4, 5) bool shape_declared_window_count(
+    const sg_effect_clause_t *clause, const effect_measured_shape_t *shape,
+    size_t start, size_t *count, const shell_dep_node_t *node,
+    const shell_command_arguments_t *arguments) {
+  if (start > shape->used ||
+      !pathname_opening_proved(clause, node, arguments, start) ||
+      clause->operand_model->path_window_end_marker.length ||
+      clause->path_footer_fields > shape->used - start)
+    return false;
+  *count = shape->used - start - clause->path_footer_fields;
+  return true;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     opaque_helper_scope(const shell_dep_node_t *node,
                         const sg_effect_clause_t *clause,
@@ -20266,9 +20281,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
 /* A selected actual data suffix can contain opaque fields. Only the
  * configured boundary, complete logical cardinality and independent
  * command shape establish placement. */
-static SHELL_NONNULL(1, 2) fact_truth_t
+static SHELL_NONNULL(1, 2, 3) fact_truth_t
     shape_data_tail_proof(const sg_effect_clause_t *clause,
-                          const effect_measured_shape_t *shape) {
+                          const effect_measured_shape_t *shape,
+                          const shell_dep_node_t *node,
+                          const shell_command_arguments_t *arguments) {
   const sg_effect_operand_model_t *model = clause->operand_model;
   sg_effect_operand_bytes_t marker = {clause->argument_marker,
                                       clause->argument_marker_length};
@@ -20279,7 +20296,21 @@ static SHELL_NONNULL(1, 2) fact_truth_t
                : FACT_UNKNOWN;
   }
   size_t index = SIZE_MAX;
-  return shape_option_window_tail(model, shape, marker, &index);
+  fact_truth_t located = shape_option_window_tail(model, shape, marker, &index);
+  if (located != FACT_YES ||
+      clause->kind != SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL)
+    return located;
+  size_t target =
+      logical_operand_slot(shape->used, clause->marked_field_argument,
+                           clause->marked_field_from_end);
+  if (index >= shape->used || model->data_window_offset >= shape->used - index)
+    return FACT_UNKNOWN;
+  index += model->data_window_offset;
+  size_t count;
+  if (!shape_declared_window_count(clause, shape, index, &count, node,
+                                   arguments))
+    return FACT_UNKNOWN;
+  return target >= index && target - index < count ? FACT_YES : FACT_NO;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
@@ -20300,7 +20331,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   if (scope == EFFECT_ARGV_INEXACT && *error == SG_OK &&
       (clause->kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
        clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA ||
-       clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER)) {
+       clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER ||
+       clause->kind == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL)) {
     effect_measured_shape_t candidate;
     if (!build_measured_effect_shape(node, subjects, error, &candidate))
       return FACT_UNKNOWN;
@@ -20313,7 +20345,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
         shape != FACT_YES ? FACT_UNKNOWN
         : clause->kind == SG_EFFECT_COMMAND_ARGV_TAIL
             ? shape_helper_membership(clause, &candidate, positive_scope)
-            : shape_data_tail_proof(clause, &candidate);
+            : shape_data_tail_proof(clause, &candidate, node,
+                                    subjects->arguments);
     if (*error != SG_OK || (!positive_scope && proof == FACT_YES))
       return FACT_NO;
     fact_truth_t subject =
