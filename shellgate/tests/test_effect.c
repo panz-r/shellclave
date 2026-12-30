@@ -53683,6 +53683,15 @@ static void test_helper_protected_origin(void) {
       buffer, bytes, SG_EFFECT_MATCH, 60271);
   check(gate, "delegate_fixture -- worker_fixture \"$unresolved\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60271);
+  shell_dep_limits_t shape_limits = SHELL_DEP_LIMITS_DEFAULT;
+  shape_limits.capture_launch_env = true;
+  check_with_limits(
+      gate, "read -r TOKEN && delegate_fixture -- worker_fixture \"$TOKEN\"",
+      &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "read -r TOKEN && delegate_fixture --label \"$TOKEN\" -- "
+                    "worker_fixture literal",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
   model.helper_window_marker = (sg_effect_operand_bytes_t){0};
   model.setting_option = (sg_effect_operand_bytes_t){0};
   model.argument = 2;
@@ -53956,6 +53965,16 @@ static void test_helper_literal_code_origin(void) {
                       "delegate_fixture -- interpret_fixture --note --code "
                       "--code \"$CODE\"; done",
                       buffer, bytes, SG_EFFECT_UNKNOWN, 60347);
+  shell_dep_limits_t shape_limits = SHELL_DEP_LIMITS_DEFAULT;
+  shape_limits.capture_launch_env = true;
+  check_with_limits(gate,
+                    "read -r v && delegate_fixture -- interpret_fixture --note "
+                    "\"$v\" --code literal",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "read -r v && delegate_fixture -- interpret_fixture --note "
+                    "literal --code \"$v\"",
+                    &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.first.helper_value_argument = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   free(buffer);

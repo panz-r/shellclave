@@ -20644,6 +20644,45 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t shape_helper_binding_property(
                                             selection);
 }
 
+/* Origin conclusions are tied to the actual selected source occurrence,
+ * not inferred from a byte class or the helper name. The independent
+ * wrapper/helper shape can contain opaque fields outside that role. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
+    shape_helper_origin_property(const sg_effect_clause_t *clause,
+                                 const effect_measured_shape_t *shape,
+                                 const shell_dep_node_t *node,
+                                 command_subject_index_t *subjects,
+                                 sg_error_t *error, bool proved_helper_only) {
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  size_t head;
+  fact_truth_t admitted = shape_helper_admission(
+      clause, shape, model->helper_window_marker, false, &head);
+  if (admitted != FACT_YES)
+    return proved_helper_only ? FACT_UNKNOWN : admitted;
+  prepare_origin_model(subjects->source_references, model, subjects->graph);
+  size_t position = clause->helper_value_argument;
+  if (clause->marked_field_from_end) {
+    position = logical_operand_slot(shape->used - head, position, true);
+    if (!position)
+      return FACT_UNKNOWN;
+  }
+  size_t selected;
+  fact_truth_t located =
+      shape_locate_helper_field(model, shape, head, position, &selected);
+  if (located != FACT_YES)
+    return proved_helper_only ? FACT_UNKNOWN : located;
+  uint8_t token = shape->tokens[selected];
+  uint16_t field = shape->source_fields[selected];
+  bool prove_nonliteral =
+      proved_helper_only && helper_literal_origin_kind(clause->kind);
+  if ((clause->helper_value_argument || clause->marked_field_from_end) &&
+      !helper_tail_origin_kind(clause->kind))
+    return origin_word_proof(node, token, clause, subjects, error,
+                             prove_nonliteral, field, false);
+  return origin_tail_proof(node, token, clause, subjects, error,
+                           prove_nonliteral, field);
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     opaque_helper_scope(const shell_dep_node_t *node,
                         const sg_effect_clause_t *clause,
@@ -20804,7 +20843,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
        clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE ||
        helper_file_tail_kind(clause->kind) ||
        scoped_path_tail_kind(clause->kind) ||
-       helper_wrapper_file_operand_kind(clause->kind))) {
+       helper_wrapper_file_operand_kind(clause->kind) ||
+       helper_origin_kind(clause->kind))) {
     effect_measured_shape_t candidate;
     if (!build_measured_effect_shape(node, subjects, error, &candidate))
       return FACT_UNKNOWN;
@@ -20837,6 +20877,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
         : helper_wrapper_file_operand_kind(clause->kind)
             ? shape_helper_binding_property(clause, &candidate, node, subjects,
                                             proved_helper_only, selection)
+        : helper_origin_kind(clause->kind)
+            ? shape_helper_origin_property(clause, &candidate, node, subjects,
+                                           error, proved_helper_only)
             : shape_data_tail_proof(clause, &candidate, node,
                                     subjects->arguments);
     if (*error != SG_OK || (!positive_scope && proof == FACT_YES))
