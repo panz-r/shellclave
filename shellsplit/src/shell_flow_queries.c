@@ -4863,6 +4863,101 @@ static SHELL_NONNULL(1, 2) unsigned flow_wait_operand_candidates(
   return result;
 }
 
+typedef struct {
+  const char *name;
+  size_t length;
+  uint16_t at;
+  uint8_t side;
+} flow_wait_alias_use_t;
+
+static int flow_wait_alias_order(const void *lhs, const void *rhs) {
+  const flow_wait_alias_use_t *a = lhs, *b = rhs;
+  if (a->length != b->length)
+    return a->length < b->length ? -1 : 1;
+  return memcmp(a->name, b->name, a->length);
+}
+
+/* Resolve additional comparison names through the same job transfer.
+ * Group demand by name and retain just two candidate masks per predicate,
+ * freeing each transitive copy history before the next name. A comparator
+ * that never obtains a child capture cannot narrow a selection. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void flow_wait_predicate_aliases(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_wait_result_candidates_t *candidates,
+    uint8_t captures[2][SHELL_FLOW_MAX_POINTS],
+    uint8_t aliases[2][SHELL_FLOW_MAX_POINTS]) {
+  flow_wait_alias_use_t *uses = NULL;
+  size_t count = 0u;
+  unsigned roles =
+      candidates->request.last_pid ? 1u : candidates->request.named_count;
+  for (uint16_t at = 0; at < graph->point_count; ++at) {
+    const shell_flow_point_t *point = &graph->points[at];
+    if (point->kind != SHELL_FLOW_PREDICATE)
+      continue;
+    shell_dep_scalar_comparison_t comparison;
+    if (!shell_dep_scalar_string_comparison(&dep->nodes[point->owner].cmd,
+                                            &comparison))
+      continue;
+    const char *name[2] = {comparison.left, comparison.right};
+    size_t width[2] = {comparison.left_length, comparison.right_length};
+    for (unsigned side = 0; side < 2u; ++side) {
+      aliases[side][at] = (uint8_t)flow_wait_operand_candidates(
+          candidates, captures, at, name[side], width[side]);
+      if (!name[side] || flow_wait_same_scalar(name[side], width[side],
+                                               &candidates->request.result))
+        continue;
+      bool original = false;
+      for (unsigned k = 0; k < roles; ++k)
+        original |= flow_wait_same_scalar(name[side], width[side],
+                                          &candidates->request.named[k]);
+      if (original)
+        continue;
+      if (!uses) {
+        uses = calloc(2u * graph->point_count, sizeof *uses);
+        if (!uses)
+          return; /* Keep completed original-name masks only. */
+      }
+      uses[count++] =
+          (flow_wait_alias_use_t){name[side], width[side], at, side};
+    }
+  }
+  if (!count) {
+    free(uses);
+    return;
+  }
+  qsort(uses, count, sizeof *uses, flow_wait_alias_order);
+  for (size_t first = 0; first < count;) {
+    size_t end = first + 1u;
+    while (end < count && !flow_wait_alias_order(&uses[first], &uses[end]))
+      ++end;
+    const char *name = uses[first].name;
+    size_t length = uses[first].length;
+    bool stored = false;
+    for (uint16_t at = 0; at < graph->point_count && !stored; ++at)
+      if (graph->points[at].kind == SHELL_FLOW_JOB_CAPTURE)
+        stored =
+            flow_job_capture_matches(dep, &graph->points[at], name, length);
+    if (stored) {
+      uint8_t saved[SHELL_FLOW_MAX_POINTS] = {0};
+      uint16_t attributes[SHELL_FLOW_MAX_POINTS] = {0};
+      flow_job_state_t state = {.saved = saved,
+                                .attributes = attributes,
+                                .name = name,
+                                .length = length};
+      uint8_t *histories = flow_prepare_job_copies(dep, graph, &state);
+      flow_job_propagate(dep, graph, schedule, &state);
+      free(histories);
+      for (size_t j = first; j < end; ++j)
+        for (unsigned k = 0; k < roles; ++k)
+          if (saved[uses[j].at] == candidates->owners[k] + 1u)
+            aliases[uses[j].side][uses[j].at] |= (uint8_t)(1u << k);
+    }
+    first = end;
+  }
+  free(uses);
+}
+
 bool shell_flow_wait_result_routes(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands,
@@ -4885,6 +4980,9 @@ bool shell_flow_wait_result_routes(
   for (unsigned i = 0; i < count; ++i)
     if (candidates->owners[i] == SHELL_FLOW_NO_OWNER)
       return false;
+  uint8_t aliases[2][SHELL_FLOW_MAX_POINTS] = {{0}};
+  flow_wait_predicate_aliases(dep, graph, schedule, candidates, captures,
+                              aliases);
   memset(routes, 0, graph->point_count * sizeof routes[0]);
   enum { MAY_ALIAS = 1u, DISTINCT = 2u };
   uint8_t distinct[SHELL_FLOW_MAX_POINTS] = {[SHELL_FLOW_ENTRY_ID] = MAY_ALIAS};
@@ -4906,11 +5004,7 @@ bool shell_flow_wait_result_routes(
       const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
       shell_dep_scalar_comparison_t comparison;
       if (shell_dep_scalar_string_comparison(cmd, &comparison)) {
-        unsigned left = flow_wait_operand_candidates(
-            candidates, captures, at, comparison.left, comparison.left_length);
-        unsigned right = flow_wait_operand_candidates(candidates, captures, at,
-                                                      comparison.right,
-                                                      comparison.right_length);
+        unsigned left = aliases[0][at], right = aliases[1][at];
         guard = count == 2u && candidates->owners[0] != candidates->owners[1] &&
                 (left | right) == selected && !(left & right);
         if (before & selected) {
