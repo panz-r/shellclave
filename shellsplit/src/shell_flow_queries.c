@@ -5890,6 +5890,23 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
       measured.limit > 0u && measured.limit <= FLOW_SCALAR_BYTE_COUNT_MAX &&
       (measured.predicate == SHELL_CONDITIONAL_NUMERIC_EQUAL ||
        measured.predicate == SHELL_CONDITIONAL_NUMERIC_NOT_EQUAL);
+  shell_dep_scalar_length_test_t zero_length;
+  uint8_t empty_return = SHELL_STATUS_EITHER,
+          empty_outcome = SHELL_STATUS_EITHER;
+  if (state->literal_catalog && !state->protected_name &&
+      (point->kind == SHELL_FLOW_PREDICATE ||
+       point->kind == SHELL_FLOW_RETURN_SUCCESS ||
+       point->kind == SHELL_FLOW_RETURN_FAILURE) &&
+      shell_dep_scalar_length_test(&dep->nodes[point->owner].cmd,
+                                   &zero_length)) {
+    shell_dep_scalar_length_outcomes_t outcomes;
+    if (shell_dep_scalar_length_outcomes(&zero_length, "", 0u, &outcomes) &&
+        outcomes.c_posix == outcomes.utf8)
+      empty_outcome = outcomes.c_posix;
+    empty_return = shell_dep_scalar_length_empty_return(&zero_length);
+    if (zero_length.negated)
+      empty_return = shell_status_invert(empty_return);
+  }
   shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
   for (uint16_t e = 0; e < next.count; ++e) {
     uint16_t to = next.points[e];
@@ -5921,6 +5938,16 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
             dep, point, (uint8_t)e,
             (measured.predicate == SHELL_CONDITIONAL_NUMERIC_EQUAL) !=
                 measured.negated);
+    bool zero_edge =
+        (empty_return == SHELL_STATUS_SUCCESS ||
+         empty_return == SHELL_STATUS_FAILURE) &&
+        flow_scalar_equality_edge(dep, point, (uint8_t)e,
+                                  empty_return == SHELL_STATUS_SUCCESS);
+    bool length_nonempty_edge =
+        (empty_outcome == SHELL_STATUS_SUCCESS ||
+         empty_outcome == SHELL_STATUS_FAILURE) &&
+        flow_scalar_equality_edge(dep, point, (uint8_t)e,
+                                  empty_outcome == SHELL_STATUS_FAILURE);
     uint8_t old = state->last[to];
     uint8_t joined = flow_job_join(old, last);
     bool changed = old != joined;
@@ -5979,6 +6006,17 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
             count != measured.limit)
           value = (uint8_t)(FLOW_SCALAR_BYTE_COUNT_BASE + measured.limit);
       }
+      if (zero_edge && !(attributes & 1u) &&
+          state->length == zero_length.name_length &&
+          !memcmp(state->name, zero_length.name, state->length) &&
+          !flow_scalar_nullish_token(state->literal_catalog, value, true))
+        value = flow_scalar_set_token(value, true) ? FLOW_SCALAR_SET_EMPTY_TOKEN
+                                                   : FLOW_SCALAR_NULLISH_TOKEN;
+      if (length_nonempty_edge && !(attributes & 1u) &&
+          state->length == zero_length.name_length &&
+          !memcmp(state->name, zero_length.name, state->length) &&
+          !flow_scalar_nonempty_token(state->literal_catalog, value, true))
+        value = FLOW_SCALAR_SET_NONEMPTY_TOKEN;
       joined = state->literal_catalog && !state->protected_name
                    ? flow_scalar_join(state->literal_catalog, old, value, true)
                    : flow_job_join(old, value);
@@ -6033,6 +6071,19 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
             count != measured.limit)
           value = (uint8_t)(FLOW_SCALAR_BYTE_COUNT_BASE + measured.limit);
       }
+      if (zero_edge && !(attributes & (2u << j)) &&
+          state->copy[j].length == zero_length.name_length &&
+          !memcmp(state->copy[j].name, zero_length.name,
+                  state->copy[j].length) &&
+          !flow_scalar_nullish_token(state->literal_catalog, value, true))
+        value = flow_scalar_set_token(value, true) ? FLOW_SCALAR_SET_EMPTY_TOKEN
+                                                   : FLOW_SCALAR_NULLISH_TOKEN;
+      if (length_nonempty_edge && !(attributes & (2u << j)) &&
+          state->copy[j].length == zero_length.name_length &&
+          !memcmp(state->copy[j].name, zero_length.name,
+                  state->copy[j].length) &&
+          !flow_scalar_nonempty_token(state->literal_catalog, value, true))
+        value = FLOW_SCALAR_SET_NONEMPTY_TOKEN;
       joined = state->literal_catalog && !state->protected_name
                    ? flow_scalar_join(state->literal_catalog, old, value, true)
                    : flow_job_join(old, value);
