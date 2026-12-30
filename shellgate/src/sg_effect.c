@@ -12826,6 +12826,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
           const char *name, *value;
           size_t name_length, length;
           if (!shell_word_quoted_named_parameter(
+                  cmd->tokens[i], cmd->token_lens[i], &name, &name_length) &&
+              !shell_word_quoted_scalar_affix_name(
                   cmd->tokens[i], cmd->token_lens[i], &name, &name_length))
             return false;
           shell_word_scalar_binding_t binding =

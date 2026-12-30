@@ -17221,6 +17221,8 @@ static void test_label_bounds_actual_argv_bytes(void) {
   check_with_limits(gate,
                     "v=abc; if probe; then v=xyz; fi; label \"--other=$v\"",
                     &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "read -r v && label \"--label=$v\"", &shape_limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, member.id);
   model.shape_policy = affix_shape;
   rule.first.owner_policy = affix_shape;
   model.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("--label=");
@@ -18016,6 +18018,9 @@ static void test_declared_scalar_numeric_and_destination_value(void) {
   check_with_limits(gate,
                     "read -r v && bounded_fixture --value seconds=31 \"$v\"",
                     &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "read -r v && bounded_fixture --value seconds=31 \"head$v\"",
+      &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   st_policy_t *narrow_shape =
       command_policy("bounded_fixture --value seconds={#n} *");
   model.shape_policy = narrow_shape;
