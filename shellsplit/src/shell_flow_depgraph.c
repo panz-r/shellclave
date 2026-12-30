@@ -890,8 +890,8 @@ bool shell_flow_program_from_depgraph(
     if (node->type == SHELL_NODE_CMD && !node->execution_ordinal &&
         (node->cmd.status_optind_reset ||
          node->cmd.status_decimal_capture_save ||
-         (parent_only && (node->cmd.status_last_job_capture ||
-                          node->cmd.status_job_handle_copy)))) {
+         (parent_only && node->cmd.status_last_job_capture) ||
+         ((parent_only || captures) && node->cmd.status_job_handle_copy))) {
       stage[i] = CONTROL_STAGE;
       model->stages[i] = (control_stage_t){
           .kind = node->cmd.status_optind_reset ? CONTROL_OPTIND_RESET

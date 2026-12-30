@@ -5042,6 +5042,42 @@ static void guaranteed_capture_success_only_narrows_the_direct_entry(void) {
   }
 }
 
+static void capture_flow_retains_scalar_copy_success_not_its_failure(void) {
+  static shell_dep_graph_t dep;
+  const char *source =
+      "old=$(get_mode) || exit; copy=\"$old\" || exit; restore \"$copy\"";
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  shell_dep_capture_assignment_index_t captures;
+  shell_dep_capture_assignment_index_build(&dep, &captures);
+  shell_flow_graph_t flow;
+  CHECK(shell_flow_capture_graph_build(&dep, &captures, &flow));
+  shell_flow_point_set_t reached, copy_success = {0};
+  shell_flow_command_index_t commands;
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&flow, &reached, &commands);
+  unsigned stores = 0u;
+  for (uint16_t at = 0; at < flow.point_count; ++at) {
+    const shell_flow_point_t *point = &flow.points[at];
+    if (point->kind != SHELL_FLOW_JOB_CAPTURE ||
+        !shell_flow_point_contains(&reached, at))
+      continue;
+    CHECK(dep.nodes[point->owner].cmd.status_job_handle_copy);
+    ++stores;
+    shell_flow_point_insert(&copy_success, at);
+  }
+  CHECK(stores == 1u);
+  shell_flow_point_set_t roots = {0}, without_copy;
+  shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
+  shell_flow_forward_cut_index(&flow, &roots, &copy_success, &without_copy);
+  for (uint16_t j = 0; j < commands.invocation_count; ++j) {
+    uint16_t at = commands.invocation[j];
+    const shell_dep_cmd_t *cmd = &dep.nodes[flow.points[at].owner].cmd;
+    if (cmd->token_lens[0] == 7u && !memcmp(cmd->tokens[0], "restore", 7u))
+      CHECK(!shell_flow_point_contains(&without_copy, at));
+  }
+}
+
 static void saved_capture_cover_keeps_two_exclusive_successes(void) {
   static shell_dep_graph_t dep;
   const char *scripts[] = {
@@ -22301,6 +22337,7 @@ int main(void) {
   scalar_length_request_borrows_name_and_preserves_operator();
   scalar_length_retains_distinct_byte_and_character_outcomes();
   guaranteed_capture_success_only_narrows_the_direct_entry();
+  capture_flow_retains_scalar_copy_success_not_its_failure();
   saved_capture_cover_keeps_two_exclusive_successes();
   saved_capture_liveness_requires_a_successful_unchanged_store();
   single_capture_is_an_opt_in_parent_recipe();
