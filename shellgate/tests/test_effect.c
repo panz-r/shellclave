@@ -65379,6 +65379,17 @@ static void test_declared_target_paths_under_approved_trees(void) {
                 .operand_model = &selection},
   };
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  add_command_pattern(owner, "stage_files --label * -- * *");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t shape_limits = SHELL_DEP_LIMITS_DEFAULT;
+  shape_limits.capture_launch_env = true;
+  check_with_limits(
+      gate, "read -r v && stage_files --label \"$v\" -- a/out /workspace/out",
+      &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "read -r v && stage_files -- \"$v\" /outside",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "read -r v && stage_files -- \"$v\" /workspace/out",
+                    &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "stage_files -- a/out /workspace/out", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "stage_files --label -- -- a/out /workspace/out",
         SG_EFFECT_NO_MATCH, 0, 0);

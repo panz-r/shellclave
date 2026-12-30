@@ -17986,6 +17986,8 @@ typedef struct {
   bool absolute_only, disproved_launch_origin;
   fact_truth_t target_origin, root_origin;
   uint8_t erased_lower, erased_upper;
+  const st_argv_shape_field_t *shape;
+  size_t next_shape;
 } path_tail_t;
 
 /* The first record was already decoded during selection. The remaining
@@ -18020,12 +18022,22 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
   if (!tail->remaining)
     return FACT_NO;
   --tail->remaining;
-  if (!tail->field.record &&
-      shell_netstring_iter_next(&tail->remainder, &tail->field) !=
-          SHELL_NETSTRING_OK)
-    return FACT_NO;
-  shell_netstring_view_t field = tail->field;
-  tail->field.record = NULL;
+  shell_netstring_view_t field;
+  if (tail->shape) {
+    const st_argv_shape_field_t *actual = &tail->shape[tail->next_shape++];
+    if (actual->opaque)
+      return FACT_UNKNOWN;
+    field =
+        (shell_netstring_view_t){.payload = (const unsigned char *)actual->data,
+                                 .payload_length = actual->length};
+  } else {
+    if (!tail->field.record &&
+        shell_netstring_iter_next(&tail->remainder, &tail->field) !=
+            SHELL_NETSTRING_OK)
+      return FACT_NO;
+    field = tail->field;
+    tail->field.record = NULL;
+  }
   if (tail->prefix.length) {
     if (field.payload_length <= tail->prefix.length ||
         memcmp(field.payload, tail->prefix.data, tail->prefix.length))
@@ -18048,17 +18060,13 @@ typedef struct {
  * count leaves that lane unresolved; another lane cannot prove it safe.
  * The target witnessing a failure can differ between lanes. */
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
-    path_tail_scopes_test(const shell_dep_graph_t *graph,
-                          const shell_dep_cmd_t *cmd,
-                          const path_tail_scope_t scope[2],
-                          const shell_netstring_view_t *first, size_t length,
-                          bool strict, unsigned maximum_depth, bool outside,
-                          bool common_root, size_t fields) {
+    path_tail_scopes_input(const shell_dep_graph_t *graph,
+                           const shell_dep_cmd_t *cmd,
+                           const path_tail_scope_t scope[2], path_tail_t *tail,
+                           bool strict, unsigned maximum_depth, bool outside,
+                           bool common_root) {
   uint16_t alternate = cmd->cwd_alternate;
   unsigned lanes = alternate ? 2 : 1;
-  path_tail_t tail;
-  path_tail_init(&tail, first, length);
-  tail.remaining = fields;
   fact_truth_t all[2];
   uint8_t candidates[2];
   for (unsigned lane = 0; lane < lanes; lane++) {
@@ -18067,7 +18075,7 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   }
   shell_dep_doc_t doc;
   fact_truth_t field;
-  while ((field = path_tail_next(&tail, cmd, &doc)) != FACT_NO) {
+  while ((field = path_tail_next(tail, cmd, &doc)) != FACT_NO) {
     for (unsigned lane = 0; lane < lanes; lane++) {
       if (!scope[lane].count || all[lane] == FACT_NO)
         continue;
@@ -18114,14 +18122,27 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   return lanes == 1 || all[0] == all[1] ? all[0] : FACT_UNKNOWN;
 }
 
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    path_tail_scopes_test(const shell_dep_graph_t *graph,
+                          const shell_dep_cmd_t *cmd,
+                          const path_tail_scope_t scope[2],
+                          const shell_netstring_view_t *first, size_t length,
+                          bool strict, unsigned maximum_depth, bool outside,
+                          bool common_root, size_t fields) {
+  path_tail_t tail;
+  path_tail_init(&tail, first, length);
+  tail.remaining = fields;
+  return path_tail_scopes_input(graph, cmd, scope, &tail, strict, maximum_depth,
+                                outside, common_root);
+}
+
 /* Root declarations are fixed, CWD-relative by role, or a protected
  * union; validation and argv selection happen before this scan. */
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
-    scoped_path_tail_test(const shell_dep_graph_t *graph,
-                          const shell_dep_cmd_t *cmd,
-                          const sg_effect_clause_t *clause,
-                          const shell_netstring_view_t *first, size_t length,
-                          size_t fields) {
+    scoped_path_tail_input(const shell_dep_graph_t *graph,
+                           const shell_dep_cmd_t *cmd,
+                           const sg_effect_clause_t *clause,
+                           path_tail_t *tail) {
   sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT] = {
       {clause->path, clause->path_length}};
   size_t count =
@@ -18154,11 +18175,23 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
                                               .count = known ? 1u : 0u};
     }
   }
-  return path_tail_scopes_test(
-      graph, cmd, scope, first, length, clause->path_tail_strict,
+  return path_tail_scopes_input(
+      graph, cmd, scope, tail, clause->path_tail_strict,
       clause->maximum_path_tail_depth,
       clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_OUTSIDE_TREES,
-      clause->path_tail_common_root, fields);
+      clause->path_tail_common_root);
+}
+
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    scoped_path_tail_test(const shell_dep_graph_t *graph,
+                          const shell_dep_cmd_t *cmd,
+                          const sg_effect_clause_t *clause,
+                          const shell_netstring_view_t *first, size_t length,
+                          size_t fields) {
+  path_tail_t tail;
+  path_tail_init(&tail, first, length);
+  tail.remaining = fields;
+  return scoped_path_tail_input(graph, cmd, clause, &tail);
 }
 
 typedef enum {
@@ -20589,6 +20622,39 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
  * configured boundary, complete logical cardinality and independent
  * command shape establish placement. */
 
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    shape_scoped_path_tail_property(const sg_effect_clause_t *clause,
+                                    const effect_measured_shape_t *shape,
+                                    const shell_dep_node_t *node,
+                                    command_subject_index_t *subjects,
+                                    bool positive_scope) {
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  size_t start = operand_slot_for_width(model, shape->used);
+  if (model->path_window_marker.length) {
+    start = SIZE_MAX;
+    fact_truth_t window = shape_option_window_tail(
+        model, shape, model->path_window_marker, &start);
+    if (window != FACT_YES && (window != FACT_NO || start != shape->used))
+      return window == FACT_NO && positive_scope ? FACT_UNKNOWN : window;
+  }
+  size_t count;
+  if (!start || !shape_declared_window_count(clause, shape, start, &count, node,
+                                             subjects->arguments))
+    return FACT_UNKNOWN;
+  fact_truth_t origin = pathname_tail_origin(clause, node, subjects->arguments,
+                                             start, count, shape->used);
+  if (!count)
+    return !clause->path_tail_allow_empty ? FACT_UNKNOWN
+           : positive_scope               ? FACT_NO
+                                          : origin;
+  if (origin == FACT_NO)
+    return FACT_NO;
+  path_tail_t tail = {.shape = shape->fields + start, .remaining = count};
+  return combine_path_tail_truth(
+      origin,
+      scoped_path_tail_input(subjects->graph, &node->cmd, clause, &tail));
+}
+
 static SHELL_NONNULL(1, 2, 3) fact_truth_t
     shape_data_tail_proof(const sg_effect_clause_t *clause,
                           const effect_measured_shape_t *shape,
@@ -20678,7 +20744,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
        helper_executable_kind(clause->kind) ||
        clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE ||
        clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE ||
-       helper_file_tail_kind(clause->kind))) {
+       helper_file_tail_kind(clause->kind) ||
+       scoped_path_tail_kind(clause->kind))) {
     effect_measured_shape_t candidate;
     if (!build_measured_effect_shape(node, subjects, error, &candidate))
       return FACT_UNKNOWN;
@@ -20705,6 +20772,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
            helper_file_tail_kind(clause->kind))
             ? shape_helper_path_property(clause, &candidate, node, subjects,
                                          proved_helper_only)
+        : scoped_path_tail_kind(clause->kind)
+            ? shape_scoped_path_tail_property(clause, &candidate, node,
+                                              subjects, positive_scope)
             : shape_data_tail_proof(clause, &candidate, node,
                                     subjects->arguments);
     if (*error != SG_OK || (!positive_scope && proof == FACT_YES))
