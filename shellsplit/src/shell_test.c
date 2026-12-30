@@ -3680,6 +3680,32 @@ bool shell_test_scalar_numeric(const shell_test_value_t *words, size_t count,
   return false;
 }
 
+bool shell_test_positional_numeric_pair(const shell_test_value_t *words,
+                                        size_t count, bool bracket,
+                                        shell_dep_scalar_numeric_test_t *out,
+                                        unsigned operands[2],
+                                        unsigned indices[2]) {
+  unsigned first;
+  shell_numeric_comparison_t comparison;
+  if (!test_scalar_numeric_shape(words, count, bracket, &first, &comparison))
+    return false;
+  for (unsigned side = 0; side < 2u; ++side) {
+    unsigned at = first + 2u * side;
+    if (!words[at].source ||
+        !shell_word_quoted_positional_reference(
+            words[at].source, words[at].length, &indices[side]))
+      return false;
+    operands[side] = at;
+  }
+  *out = (shell_dep_scalar_numeric_test_t){
+      .predicate =
+          (shell_conditional_predicate_t)(SHELL_CONDITIONAL_NUMERIC_EQUAL +
+                                          comparison - SHELL_NUMERIC_EQUAL),
+      .scalar_on_left = true,
+      .negated = first != 0u};
+  return true;
+}
+
 bool shell_test_positional_numeric(const shell_test_value_t *words,
                                    size_t count, bool bracket,
                                    shell_dep_scalar_numeric_test_t *out,
@@ -3855,6 +3881,14 @@ unsigned shell_test_literal_return(const shell_test_program_t *program,
                                 program->bracket, &numeric, &operand) &&
       (!program->words[operand].known ||
        (numeric.peer && !program->words[operand + 2u].known)))
+    return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
+  unsigned positional_indices[2];
+  if (program->word_count && !program->admission_error &&
+      shell_test_positional_numeric_pair(program->words, program->word_count,
+                                         program->bracket, &numeric, operands,
+                                         positional_indices) &&
+      (!program->words[operands[0]].known ||
+       !program->words[operands[1]].known))
     return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
   unsigned positional_index;
   if (program->word_count && !program->admission_error &&

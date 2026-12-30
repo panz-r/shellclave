@@ -185,7 +185,7 @@ static SHELL_NONNULL(1, 2) bool control_scalar_guard_stage(
   shell_dep_scalar_length_test_t test;
   shell_dep_scalar_string_test_t string;
   shell_dep_scalar_comparison_t pair;
-  unsigned index;
+  unsigned index, positional_indices[2];
   bool set_on_success;
   shell_dep_positional_string_test_t positional_string;
   return stage->kind == CONTROL_RETURN &&
@@ -203,6 +203,8 @@ static SHELL_NONNULL(1, 2) bool control_scalar_guard_stage(
                                            &positional_string) ||
           shell_dep_positional_numeric_test(&dep->nodes[next - 1u].cmd,
                                             &numeric, &index) ||
+          shell_dep_positional_numeric_pair(&dep->nodes[next - 1u].cmd,
+                                            &numeric, positional_indices) ||
           shell_dep_scalar_string_test(&dep->nodes[next - 1u].cmd, &string) ||
           (shell_dep_scalar_string_comparison(&dep->nodes[next - 1u].cmd,
                                               &pair) &&
@@ -1835,7 +1837,7 @@ static SHELL_NONNULL(1, 2, 3) unsigned control_refine_positional_returns(
   for (uint8_t owner = 0; owner < dep->node_count; ++owner) {
     const control_stage_t *stage = &shape->stages[owner];
     shell_dep_scalar_length_test_t test;
-    unsigned index;
+    unsigned index, positional_indices[2];
     bool set_on_success;
     shell_dep_positional_string_test_t string;
     shell_dep_scalar_numeric_test_t numeric;
@@ -1848,7 +1850,9 @@ static SHELL_NONNULL(1, 2, 3) unsigned control_refine_positional_returns(
                                             &set_on_success) ||
          shell_dep_positional_string_test(&dep->nodes[owner].cmd, &string) ||
          shell_dep_positional_numeric_test(&dep->nodes[owner].cmd, &numeric,
-                                           &index)))
+                                           &index) ||
+         shell_dep_positional_numeric_pair(&dep->nodes[owner].cmd, &numeric,
+                                           positional_indices)))
       shell_flow_owner_insert(&guards, owner);
   }
   if (shell_flow_owner_next(&guards, 0u) == SHELL_FLOW_NO_OWNER)
@@ -1878,6 +1882,38 @@ static SHELL_NONNULL(1, 2, 3) unsigned control_refine_positional_returns(
       bool present = !index || index <= frames[owner].count;
       uint8_t selected = present == set_on_success ? SHELL_STATUS_SUCCESS
                                                    : SHELL_STATUS_FAILURE;
+      control_stage_t *stage = &shape->stages[owner];
+      stage->flags = (uint8_t)(stage->flags & ~(CONTROL_RETURNS_SUCCESS |
+                                                CONTROL_RETURNS_FAILURE)) |
+                     shell_flow_returning_flags(selected);
+      result |= CONTROL_GUARDS_CHANGED;
+      continue;
+    }
+    unsigned positional_indices[2];
+    shell_dep_scalar_numeric_test_t pair_numeric;
+    if (shell_dep_positional_numeric_pair(&dep->nodes[owner].cmd, &pair_numeric,
+                                          positional_indices)) {
+      char left[8192], right[8192];
+      size_t ln, rn;
+      bool known;
+      if (!shell_flow_positional_field_with_frames_limited(
+              dep, flow, &schedule, frames, owner, positional_indices[0], left,
+              sizeof left, &ln, &known, &remaining) ||
+          !known ||
+          !shell_flow_positional_field_with_frames_limited(
+              dep, flow, &schedule, frames, owner, positional_indices[1], right,
+              sizeof right, &rn, &known, &remaining) ||
+          !known) {
+        result |= CONTROL_GUARDS_UNRESOLVED;
+        continue;
+      }
+      uint8_t selected = shell_dep_bound_positional_numeric_pair_return(
+          &pair_numeric, left, ln, right, rn);
+      if (selected != SHELL_STATUS_SUCCESS &&
+          selected != SHELL_STATUS_FAILURE) {
+        result |= CONTROL_GUARDS_UNRESOLVED;
+        continue;
+      }
       control_stage_t *stage = &shape->stages[owner];
       stage->flags = (uint8_t)(stage->flags & ~(CONTROL_RETURNS_SUCCESS |
                                                 CONTROL_RETURNS_FAILURE)) |

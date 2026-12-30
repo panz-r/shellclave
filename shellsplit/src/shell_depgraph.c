@@ -31021,9 +31021,10 @@ bool shell_dep_flow_passive_scalar_predicate(const shell_dep_cmd_t *cmd) {
   shell_dep_scalar_length_test_t length_test;
   uint8_t status;
   bool success;
-  unsigned positional_index;
+  unsigned positional_index, positional_indices[2];
   shell_dep_positional_string_test_t positional_string;
-  return shell_dep_positional_numeric_test(cmd, &numeric, &positional_index) ||
+  return shell_dep_positional_numeric_pair(cmd, &numeric, positional_indices) ||
+         shell_dep_positional_numeric_test(cmd, &numeric, &positional_index) ||
          shell_dep_positional_string_test(cmd, &positional_string) ||
          shell_dep_positional_presence_test(cmd, &positional_index, &success) ||
          shell_dep_positional_length_test(cmd, &length_test,
@@ -32255,6 +32256,29 @@ bool shell_dep_positional_presence_test(const shell_dep_cmd_t *cmd,
     return false;
   *index = number.value;
   return true;
+}
+
+bool shell_dep_positional_numeric_pair(const shell_dep_cmd_t *cmd,
+                                       shell_dep_scalar_numeric_test_t *out,
+                                       unsigned indices[2]) {
+  if (cmd->kind != SHELL_COMMAND_SIMPLE)
+    return false;
+  shell_test_value_t words[5];
+  unsigned count, operands[2];
+  bool bracket;
+  return dep_retained_scalar_test_words(cmd, words, &count, &bracket) &&
+         shell_test_positional_numeric_pair(words, count, bracket, out,
+                                            operands, indices);
+}
+
+uint8_t shell_dep_bound_positional_numeric_pair_return(
+    const shell_dep_scalar_numeric_test_t *test, const char *left,
+    size_t left_length, const char *right, size_t right_length) {
+  shell_test_value_t a = {0}, b = {0};
+  if (!shell_test_set_value(&a, left, left_length) || !a.number ||
+      !shell_test_set_value(&b, right, right_length) || !b.number)
+    return SHELL_DEP_RETURN_UNPROVED;
+  return dep_numeric_comparison_return(test, a.integer, b.integer);
 }
 
 bool shell_dep_positional_numeric_test(const shell_dep_cmd_t *cmd,

@@ -82,6 +82,14 @@ typedef struct {
   bool equal_on_success;
 } shell_dep_positional_string_test_t;
 /* Only empty/nonempty and literal comparison, never pattern matching. */
+bool shell_dep_positional_numeric_pair(const shell_dep_cmd_t *cmd,
+                                       shell_dep_scalar_numeric_test_t *out,
+                                       unsigned indices[2])
+    SHELL_NONNULL(1, 2, 3);
+uint8_t shell_dep_bound_positional_numeric_pair_return(
+    const shell_dep_scalar_numeric_test_t *test, const char *left,
+    size_t left_length, const char *right, size_t right_length)
+    SHELL_NONNULL(1, 2, 4);
 bool shell_dep_positional_numeric_test(const shell_dep_cmd_t *cmd,
                                        shell_dep_scalar_numeric_test_t *out,
                                        unsigned *index) SHELL_NONNULL(1, 2, 3);
