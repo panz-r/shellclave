@@ -4644,6 +4644,21 @@ static SHELL_NONNULL(1, 2) bool flow_passive_peer_equality(
   return true;
 }
 
+/* Both scalar and environment analyses need the same temporary-prefix
+ * census before admitting an ordinary builtin's parent write. */
+static SHELL_NONNULL(1) shell_flow_owner_set_t
+    flow_scalar_prefixed_owners(const shell_dep_graph_t *dep) {
+  shell_flow_owner_set_t prefixed = {0};
+  for (uint32_t j = 0; j < dep->edge_count; ++j) {
+    const shell_dep_edge_t *edge = &dep->edges[j];
+    if (edge->type == SHELL_EDGE_ENV &&
+        edge->flags == SHELL_DEP_EDGE_FLAG_ENV_PREFIX &&
+        edge->to < SHELL_DEP_MAX_NODES)
+      shell_flow_owner_insert(&prefixed, edge->to);
+  }
+  return prefixed;
+}
+
 void shell_flow_literal_scalar_catalog_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     shell_flow_literal_scalar_catalog_t *catalog) {
@@ -4657,14 +4672,7 @@ void shell_flow_literal_scalar_catalog_build(
   memset(catalog->peer_equalities, 0, sizeof catalog->peer_equalities);
   uint8_t *representatives = catalog->representatives;
   shell_dep_printf_assignment_request_t *writes = catalog->writes;
-  shell_flow_owner_set_t prefixed = {0};
-  for (uint32_t j = 0; j < dep->edge_count; ++j) {
-    const shell_dep_edge_t *edge = &dep->edges[j];
-    if (edge->type == SHELL_EDGE_ENV &&
-        edge->flags == SHELL_DEP_EDGE_FLAG_ENV_PREFIX &&
-        edge->to < SHELL_DEP_MAX_NODES)
-      shell_flow_owner_insert(&prefixed, edge->to);
-  }
+  shell_flow_owner_set_t prefixed = flow_scalar_prefixed_owners(dep);
   shell_flow_owner_set_t selected = {0}, captured = {0}, targets = {0};
   memset(representatives, SHELL_FLOW_NO_OWNER, SHELL_DEP_MAX_NODES);
   unsigned count = 0;
@@ -7076,7 +7084,9 @@ static uint32_t flow_env_replace_value(uint32_t before, uint8_t value) {
  * can start an opaque transition; a successful return assigns a constant
  * for the matching scalar only. Reaching an open cannot commit a change. */
 static inline uint32_t flow_env_after(const shell_flow_point_t *point,
-                                      const uint8_t *actions, uint32_t before) {
+                                      const uint8_t *actions,
+                                      const shell_flow_owner_set_t *replace,
+                                      uint32_t before) {
   /* A substitution may assign data even when it returns failure. Only
    * the separate successful store port establishes materialized bytes. */
   if (point->kind == SHELL_FLOW_CAPTURE_ATTEMPT && actions[point->owner])
@@ -7088,6 +7098,8 @@ static inline uint32_t flow_env_after(const shell_flow_point_t *point,
     return flow_env_replace_value(before, actions[point->owner]);
   if (point->kind == SHELL_FLOW_INVOKE) {
     uint8_t action = actions[point->owner];
+    if (shell_flow_owner_contains(replace, point->owner))
+      return flow_env_replace_value(before, SHELL_FLOW_ENV_PRESENT);
     if (action == FLOW_ENV_EXPORT_NAME) {
       /* A previously exported value stays unchanged. An absent entry
        * might acquire an untracked local scalar, even on partial failure. */
@@ -7099,20 +7111,23 @@ static inline uint32_t flow_env_after(const shell_flow_point_t *point,
   }
   if (point->kind == SHELL_FLOW_RETURN_SUCCESS) {
     uint8_t action = actions[point->owner];
+    if (shell_flow_owner_contains(replace, point->owner))
+      return flow_env_replace_value(before, action);
     if (action && action != FLOW_ENV_EXPORT_NAME)
       return action;
   }
   return before;
 }
 
-static inline SHELL_NONNULL(1, 3, 4) void flow_env_step(
+static inline SHELL_NONNULL(1, 3, 4, 5) void flow_env_step(
     const shell_flow_graph_t *graph, uint16_t at, const uint8_t *actions,
-    uint32_t *incoming, flow_scheduled_work_t *work, bool exact) {
+    const shell_flow_owner_set_t *replace, uint32_t *incoming,
+    flow_scheduled_work_t *work, bool exact) {
   const shell_flow_point_t *point = &graph->points[at];
   uint32_t after =
       point->kind == SHELL_FLOW_SCOPE_RESTORE
           ? incoming[shell_flow_scope_entry_id(at, point->returning_status)]
-          : flow_env_after(point, actions, incoming[at]);
+          : flow_env_after(point, actions, replace, incoming[at]);
   if (work && point->kind == SHELL_FLOW_SCOPE_ENTRY)
     flow_scope_requeue(work, at,
                        incoming[at + SHELL_FLOW_SCOPE_SUCCESS_OFFSET] != 0,
@@ -7245,6 +7260,8 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
   else
     memset(launch, SHELL_FLOW_ENV_UNKNOWN, SHELL_DEP_MAX_NODES);
   uint8_t actions[SHELL_DEP_MAX_NODES] = {0};
+  shell_flow_owner_set_t replace = {0}, prefixed;
+  bool prefixes_ready = false;
   uint8_t export_operand[SHELL_DEP_MAX_NODES];
   for (uint16_t i = 0; i < commands->invocation_count; ++i) {
     uint8_t owner = graph->points[commands->invocation[i]].owner;
@@ -7269,6 +7286,25 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
         (shell_dep_child_state_transfer(cmd) &&
          !shell_dep_env_operation(effect) && effect != SHELL_DEP_ENV_CWD))
       continue;
+    /* A supported foreground printf -v request owns only one ordinary
+     * variable, not its export attribute or the other exported names.
+     * Temporary assignment and isolated-child interactions are separate. */
+    shell_dep_printf_assignment_request_t write;
+    if (!cmd->has_redirections && !cmd->backgrounded && !cmd->status_pipeline &&
+        !(cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
+        shell_dep_printf_assignment_request(dep, owner, &write)) {
+      if (!prefixes_ready) {
+        prefixed = flow_scalar_prefixed_owners(dep);
+        prefixes_ready = true;
+      }
+      if (!shell_flow_owner_contains(&prefixed, owner)) {
+        if (write.name_length == length && !memcmp(write.name, name, length)) {
+          actions[owner] = SHELL_FLOW_ENV_PRESENT;
+          shell_flow_owner_insert(&replace, owner);
+        }
+        continue;
+      }
+    }
     if (!effect || (effect == SHELL_DEP_ENV_CWD && cwd_name)) {
       actions[owner] = SHELL_FLOW_ENV_UNKNOWN;
       continue;
@@ -7305,6 +7341,15 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
       break;
     /* Only a reachable raw success consumes the bounded literal pool.
      * The invocation still kills prior proof on a failure-only path. */
+    if (shell_flow_owner_contains(&replace, owner)) {
+      shell_dep_printf_assignment_request_t write;
+      char bytes[SHELL_FLOW_ENV_LITERAL_BYTES];
+      size_t written;
+      if (shell_dep_printf_literal_assignment_bytes(dep, owner, &write, bytes,
+                                                    sizeof bytes, &written))
+        actions[owner] = flow_env_intern_value(bytes, written, exact, table);
+      continue;
+    }
     if (action == SHELL_FLOW_ENV_PRESENT) {
       const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
       actions[owner] = flow_env_declare_literal(cmd, export_operand[owner],
@@ -7320,7 +7365,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
   incoming[SHELL_FLOW_ENTRY_ID] = SHELL_FLOW_ENV_UNKNOWN;
   if (order) {
     for (uint16_t i = 0; i < order->count; ++i)
-      flow_env_step(graph, order->points[i], actions, incoming, NULL,
+      flow_env_step(graph, order->points[i], actions, &replace, incoming, NULL,
                     exact != NULL);
   } else {
     flow_scheduled_work_t work;
@@ -7328,7 +7373,8 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
                               components);
     uint16_t at;
     while ((at = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT)
-      flow_env_step(graph, at, actions, incoming, &work, exact != NULL);
+      flow_env_step(graph, at, actions, &replace, incoming, &work,
+                    exact != NULL);
   }
   for (uint16_t i = 0; i < commands->invocation_count; ++i) {
     uint16_t at = commands->invocation[i];

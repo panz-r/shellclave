@@ -18273,6 +18273,57 @@ static void env_capture_transfer_preserves_export_membership(void) {
   }
 }
 
+static void env_printf_assignment_changes_only_selected_export_value(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *script, *value;
+    bool opaque, absent;
+  } cases[] = {
+      {"export TRACK=old && printf -v TRACK '%s' new && build", "new", false,
+       false},
+      {"export TRACK=old && printf -v OTHER '%s' new && build", "old", false,
+       false},
+      {"export TRACK=old && printf -v TRACK '%s' \"$data\" && build", NULL,
+       true, false},
+      {"export TRACK=old && { printf -v TRACK '%s' new || build; }", NULL, true,
+       false},
+      {"unset TRACK && printf -v TRACK '%s' new && build", NULL, false, true},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    const char *source = cases[j].script;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          &limits, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    shell_flow_graph_t flow;
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t phases;
+    shell_flow_schedule_t schedule;
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&flow, &reached, &phases);
+    shell_flow_schedule_build(&flow, &reached, &schedule);
+    uint8_t owner =
+        flow.points[phases.invocation[phases.invocation_count - 1u]].owner;
+    shell_flow_env_value_index_t exact;
+    for (unsigned worklist = 0; worklist < 2; ++worklist) {
+      shell_flow_env_value_index_build(&dep, &flow, &phases,
+                                       worklist ? NULL : &schedule, "TRACK", 5,
+                                       &exact);
+      shell_flow_env_alternatives_t values =
+          shell_flow_env_value_alternatives(&exact, owner);
+      CHECK(values.opaque_value == cases[j].opaque &&
+            values.may_be_absent == cases[j].absent);
+      CHECK(values.count == !!cases[j].value);
+      if (cases[j].value)
+        CHECK(strlen(cases[j].value) == values.literals[0].length &&
+              !memcmp(cases[j].value, values.literals[0].data,
+                      values.literals[0].length));
+    }
+  }
+}
+
 /* Only the back edge is synthetic. Reuse actual parsed command metadata
  * and setup/return phases. This tests the flow tier, not loop admission. */
 static void launch_back_edge(const shell_dep_graph_t *dep,
@@ -23289,6 +23340,7 @@ int main(void) {
   conflict_inner_start();
   rebound_input_preserves_open_attempt();
   rebound_input_alias_keeps_bytes();
+  env_printf_assignment_changes_only_selected_export_value();
   env_capture_transfer_preserves_export_membership();
   env_scalar_store_replaces_exported_value();
   env_setter_routes();
