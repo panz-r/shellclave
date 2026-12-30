@@ -12998,7 +12998,7 @@ static void test_background_outstanding_limit_retires_at_most_one_child(void) {
   check(gate,
         "render a & if a=$!; then render b & if b=$!; then "
         "if wait -fn -p id -- \"$a\" \"$b\"; then render c & fi; fi; fi",
-        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate,
         "render a & render b & if a=$! && b=$!; then "
         "if wait -fn -p id -- \"$a\" \"$b\"; then render c & fi; fi",
@@ -13010,13 +13010,28 @@ static void test_background_outstanding_limit_retires_at_most_one_child(void) {
   check(gate,
         "render a & if a=$! && b=$!; then render b & "
         "if wait -fn -p id -- \"$a\" \"$b\"; then render c & fi; fi",
-        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(
       gate,
       "render a & render b & if a=$! && b=$!; then "
       "if wait -fn -p id -- \"$a\" \"$b\" && wait -fn -p id -- \"$a\" \"$b\"; "
       "then render c & render d & fi; fi",
       SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "render a & if a=$! && b=$!; then render b & "
+        "if wait -fn -p id -- \"$a\" \"$b\"; then "
+        "if wait -f \"$!\"; then render c & render d & fi; fi; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(
+      gate,
+      "render a & if a=$!; then render b & if b=$!; then "
+      "if wait -fn -p id -- \"$a\" \"$b\" && wait -fn -p id -- \"$a\" \"$b\"; "
+      "then render c & render d & fi; fi; fi",
+      SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "render a & if a=$!; then other & if b=$!; then render b & "
+        "if wait -fn -p id -- \"$a\" \"$b\"; then render c & fi; fi; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.max_attempts = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   check(gate,

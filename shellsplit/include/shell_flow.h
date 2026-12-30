@@ -1507,7 +1507,7 @@ typedef struct {
    * Nonzero is the exact launch owner plus one, never a PID value. */
   uint8_t named_launch[SHELL_DEP_MAX_NODES];
   /* Complete authored two-candidate force-wait source cover; this is
-   * not a retirement credit or a claim that both candidates remain live. */
+   * only a source cover, not proof either candidate remains live. */
   uint8_t pair_launch[2][SHELL_DEP_MAX_NODES];
 
 } shell_flow_wait_termination_index_t;

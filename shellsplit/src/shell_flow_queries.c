@@ -3967,6 +3967,20 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8) bool pending_launch_step(
     /* A resolved older wait cannot retire a separately known latest
      * launch. Without a common identity, keep the old conservative cut. */
     latest &= latest_source && latest_source != launch + 1u;
+  } else if (point->kind == SHELL_FLOW_RETURN_SUCCESS &&
+             waits->pair_launch[0][point->owner] &&
+             waits->pair_launch[1][point->owner]) {
+    uint8_t a = waits->pair_launch[0][point->owner];
+    uint8_t b = waits->pair_launch[1][point->owner];
+    unsigned a_label = state->label[a - 1u], b_label = state->label[b - 1u];
+    uint64_t first = a_label ? UINT64_C(1) << (a_label - 1u) : 0u;
+    uint64_t second = b_label ? UINT64_C(1) << (b_label - 1u) : 0u;
+    /* A raw success retired one eligible candidate. Credit it only if
+     * whichever candidate won was definitely selected and pending. After
+     * that we cannot credit either individual candidate again. */
+    count -= (named & first) && (named & second) && count != 0u;
+    named &= ~(first | second);
+    latest &= latest_source && latest_source != a && latest_source != b;
   } else if (shell_flow_point_contains(&waits->may_have_retired, at)) {
     latest = false;
     named = 0u;
@@ -4021,13 +4035,19 @@ uint16_t shell_flow_pending_launch_limit(
     unsigned used = 0;
     for (uint16_t i = 0; i < schedule->order.count && used < 64u; ++i) {
       uint16_t at = schedule->order.points[i];
-      if (!shell_flow_point_contains(&waits->saved_success, at) ||
+      const shell_flow_point_t *point = &flow->points[at];
+      if (point->kind != SHELL_FLOW_RETURN_SUCCESS ||
           shell_flow_point_contains(&waits->last_success, at))
         continue;
-      uint8_t launch = waits->named_launch[flow->points[at].owner];
-      if (launch && !state.label[launch - 1u] &&
-          shell_flow_owner_contains(must, (uint8_t)(launch - 1u)))
-        state.label[launch - 1u] = (uint8_t)(++used);
+      uint8_t candidate[3] = {waits->named_launch[point->owner],
+                              waits->pair_launch[0][point->owner],
+                              waits->pair_launch[1][point->owner]};
+      for (unsigned j = 0; j < 3u && used < 64u; ++j) {
+        uint8_t launch = candidate[j];
+        if (launch && !state.label[launch - 1u] &&
+            shell_flow_owner_contains(must, (uint8_t)(launch - 1u)))
+          state.label[launch - 1u] = (uint8_t)(++used);
+      }
     }
     if (used) {
       state.named_pending = calloc(flow->point_count, sizeof(uint64_t));

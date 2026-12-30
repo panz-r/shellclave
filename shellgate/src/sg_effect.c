@@ -34402,9 +34402,12 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
         relation.owners[1] != SHELL_FLOW_NO_OWNER) {
       waits->pair_launch[0][owner] = (uint8_t)(relation.owners[0] + 1u);
       waits->pair_launch[1][owner] = (uint8_t)(relation.owners[1] + 1u);
-      if (relation.latest_mask == 3u &&
-          relation.owners[0] == relation.owners[1]) {
-        shell_flow_point_insert(&waits->last_success, at);
+      if (relation.owners[0] == relation.owners[1]) {
+        /* Two spellings of a single owner permit the same one-credit
+         * request, even if a later independent job is now latest. */
+        waits->named_launch[owner] = (uint8_t)(relation.owners[0] + 1u);
+        if (relation.latest_mask == 3u)
+          shell_flow_point_insert(&waits->last_success, at);
         shell_flow_point_insert(&waits->saved_success, at);
       }
     }
@@ -34418,6 +34421,8 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
     older |= waits->named_launch[owner] &&
              shell_flow_point_contains(&waits->saved_success, at) &&
              !shell_flow_point_contains(&waits->last_success, at);
+    older |= waits->pair_launch[0][owner] &&
+             waits->pair_launch[0][owner] != waits->pair_launch[1][owner];
   }
   if (older) {
     sg_error_t error = prepare_direct_wait_owners(graph, parent, visits);
