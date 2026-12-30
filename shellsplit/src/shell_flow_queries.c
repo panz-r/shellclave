@@ -731,6 +731,30 @@ shell_flow_entry_positional_invocation(const shell_flow_graph_t *flow) {
              : SHELL_FLOW_NO_POINT;
 }
 
+/* A raw predecessor is already immediately adjacent in the retained CFG.
+ * Its lexical scope may complete through status-transparent brace lists,
+ * but not through a subshell, a branch, or a status-transforming wrapper. */
+static SHELL_NONNULL(1, 2) bool flow_status_reaches_scope(
+    const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
+    uint8_t owner, uint8_t observer) {
+  uint8_t expected = flow->owner_parent[observer];
+  for (uint8_t outer = flow->owner_parent[owner]; outer != expected;) {
+    if (!outer || outer > owner)
+      return false;
+    uint8_t group = outer - 1u;
+    const shell_dep_node_t *node = &graph->nodes[group];
+    if (node->type != SHELL_NODE_GROUP ||
+        node->group.kind != SHELL_GROUP_BRACE ||
+        node->group.pipeline_negation_count ||
+        node->group.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+        node->group.status_file_redirections)
+      return false;
+    owner = group;
+    outer = flow->owner_parent[owner];
+  }
+  return true;
+}
+
 static SHELL_NONNULL(1, 2, 3) uint8_t
     flow_direct_status_producer(const shell_dep_graph_t *depgraph,
                                 const shell_flow_graph_t *flow,
@@ -769,10 +793,7 @@ static SHELL_NONNULL(1, 2, 3) uint8_t
         (owner != SHELL_FLOW_NO_OWNER && raw->owner != owner))
       return SHELL_FLOW_NO_OWNER;
     const shell_dep_cmd_t *cmd = &depgraph->nodes[raw->owner].cmd;
-    /* A compound boundary may reinterpret the raw return, including
-     * an enclosing negation. An immediately adjacent same-list producer
-     * has not crossed such a boundary. */
-    if (flow->owner_parent[raw->owner] != flow->owner_parent[point->owner] ||
+    if (!flow_status_reaches_scope(depgraph, flow, raw->owner, point->owner) ||
         cmd->pipeline_negated || cmd->status_pipeline)
       return SHELL_FLOW_NO_OWNER;
     owner = raw->owner;
