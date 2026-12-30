@@ -59494,7 +59494,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             !n->group.case_selection_approximate ||
             n->group.status_case_body_count <
                 (unsigned)n->group.status_case_optional_prefix + 2u ||
-            n->group.status_stage_count != n->group.status_case_body_count ||
+            n->group.status_stage_count < n->group.status_case_body_count ||
             n->group.status_case_ordered ||
             n->group.status_case_trailing_empty)) ||
           (n->group.case_selection_approximate &&

@@ -5676,14 +5676,8 @@ static SHELL_NONNULL(1, 2, 3) shell_case_match_t
  * expansion-status merge at the second arm: its bodies are only static
  * external launches. The common Bash builtin registry excludes
  * commands that could change the current interpreter. */
-static SHELL_NONNULL(1, 2, 3) bool case_plain_launch_body(
-    const char *source, const shell_parse_result_t *parsed,
-    const shell_case_clause_t *clause) {
-  if (clause->command_count != 1u || clause->group_count ||
-      parsed->cmds[clause->first_command].pipeline_time_mode !=
-          SHELL_PIPE_TIME_NONE)
-    return false;
-  size_t first = clause->body_start, end = clause->body_end;
+static SHELL_NONNULL(1) bool case_plain_launch_span(const char *source,
+                                                    size_t first, size_t end) {
   if (!shell_source_work_charge(end - first))
     return false;
   while (first < end && shell_ascii_space((unsigned char)source[first]))
@@ -5726,6 +5720,38 @@ static SHELL_NONNULL(1, 2, 3) bool case_plain_launch_body(
     }
     cursor = after;
   }
+  return true;
+}
+
+static SHELL_NONNULL(1, 2, 3) bool case_plain_launch_body(
+    const char *source, const shell_parse_result_t *parsed,
+    const shell_case_clause_t *clause) {
+  if (!clause->command_count || clause->group_count)
+    return false;
+  size_t end = clause->body_start;
+  for (uint16_t j = 0; j < clause->command_count; ++j) {
+    const shell_range_t *command = &parsed->cmds[clause->first_command + j];
+    if (command->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+        command->pipeline_negation_count ||
+        (command->type != SHELL_TYPE_SIMPLE &&
+         command->type != SHELL_TYPE_SEMICOLON) ||
+        command->start < end ||
+        command->start + command->len > clause->body_end ||
+        !case_plain_launch_span(source, command->start,
+                                command->start + command->len))
+      return false;
+    /* Retain only ordinary source separators between the framed ranges. */
+    for (; end < command->start; ++end)
+      if (!shell_source_work_charge(1u) ||
+          !(shell_ascii_space((unsigned char)source[end]) ||
+            source[end] == ';'))
+        return false;
+    end = command->start + command->len;
+  }
+  for (; end < clause->body_end; ++end)
+    if (!shell_source_work_charge(1u) ||
+        !(shell_ascii_space((unsigned char)source[end]) || source[end] == ';'))
+      return false;
   return true;
 }
 
