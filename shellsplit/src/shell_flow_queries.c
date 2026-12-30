@@ -4885,6 +4885,7 @@ bool shell_flow_literal_scalar_catalog_build_limited(
   memset(catalog->materialized_slot, 0, sizeof catalog->materialized_slot);
   memset(catalog->writes, 0, sizeof catalog->writes);
   catalog->assigned_read_failures = (shell_flow_owner_set_t){0};
+  catalog->nullish_observers = (shell_flow_owner_set_t){0};
   catalog->bound_printf = (shell_flow_owner_set_t){0};
   memset(catalog->copies, 0, sizeof catalog->copies);
   memset(catalog->equalities, 0, sizeof catalog->equalities);
@@ -4972,6 +4973,12 @@ bool shell_flow_literal_scalar_catalog_build_limited(
          point->kind == SHELL_FLOW_RETURN_FAILURE) &&
         point->owner < dep->node_count &&
         dep->nodes[point->owner].type == SHELL_NODE_CMD) {
+      shell_dep_scalar_string_test_t presence;
+      if (shell_dep_scalar_string_test(&dep->nodes[point->owner].cmd,
+                                       &presence) &&
+          (presence.empty_return == SHELL_DEP_RETURN_SUCCESS ||
+           presence.empty_return == SHELL_DEP_RETURN_FAILURE))
+        shell_flow_owner_insert(&catalog->nullish_observers, point->owner);
       const char *name;
       size_t length;
       if (shell_dep_scalar_string_test_name(&dep->nodes[point->owner].cmd,
@@ -6245,6 +6252,15 @@ static SHELL_NONNULL(1, 2, 3) bool flow_catalog_may_unset_name(
         cmd->token_count)
       return true;
   }
+  for (uint8_t owner = shell_flow_owner_next(&catalog->nullish_observers, 0u);
+       owner != SHELL_FLOW_NO_OWNER;
+       owner = shell_flow_owner_next(&catalog->nullish_observers,
+                                     (uint8_t)(owner + 1u))) {
+    shell_dep_scalar_string_test_t presence;
+    if (shell_dep_scalar_string_test(&dep->nodes[owner].cmd, &presence) &&
+        presence.name_length == width && !memcmp(presence.name, name, width))
+      return true;
+  }
   return false;
 }
 
@@ -6455,10 +6471,12 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
           &catalog->copies[point->owner];
       const char *actual;
       size_t actual_length;
-      if (!limited && catalog->writes[point->owner].name && copy->name &&
-          flow_catalog_binding_at(copy->name, copy->length, &actual,
-                                  &actual_length,
-                                  &query) == SHELL_WORD_SCALAR_UNSET) {
+      shell_word_scalar_binding_t binding = SHELL_WORD_SCALAR_UNKNOWN;
+      if (!limited && catalog->writes[point->owner].name && copy->name)
+        binding = flow_catalog_binding_at(copy->name, copy->length, &actual,
+                                          &actual_length, &query);
+      if (binding == SHELL_WORD_SCALAR_UNSET ||
+          binding == SHELL_WORD_SCALAR_EMPTY_OR_UNSET) {
         /* Actual successful bare %s of an unset scalar supplies a set
          * empty destination, never an unset destination. */
         flow_catalog_intern_composed(catalog, point->owner, "", 0u, &used);
@@ -6496,8 +6514,10 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
       const char *source, *actual;
       size_t width, size;
       if (shell_dep_job_copy_document(doc, &source, &width)) {
-        if (flow_catalog_binding_at(source, width, &actual, &size, &query) ==
-            SHELL_WORD_SCALAR_UNSET)
+        shell_word_scalar_binding_t binding =
+            flow_catalog_binding_at(source, width, &actual, &size, &query);
+        if (binding == SHELL_WORD_SCALAR_UNSET ||
+            binding == SHELL_WORD_SCALAR_EMPTY_OR_UNSET)
           flow_catalog_intern_composed(catalog, id, "", 0u, &used);
         continue;
       }
