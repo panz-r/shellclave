@@ -13081,6 +13081,7 @@ static SHELL_NONNULL(1, 3, 5, 6) bool bound_positional_field(
 
 typedef struct {
   effect_bound_scalar_lookup_t *query;
+  bool measure;
   /* The word visitor copies this exact fragment before the next lookup. */
   char value[EFFECT_ARGV_CAPACITY];
 } bound_positional_composition_t;
@@ -13115,6 +13116,11 @@ compose_positional_binding(unsigned index, const char **value, size_t *length,
   if (bound_positional_index(composition->query, index, composition->value,
                              sizeof composition->value, length))
     return SHELL_WORD_SCALAR_SET;
+  if (composition->measure && *composition->query->error == SG_OK &&
+      bound_positional_extent(composition->query, index, length)) {
+    *value = *length ? NULL : "";
+    return *length ? SHELL_WORD_SCALAR_SET_BYTE_COUNT : SHELL_WORD_SCALAR_SET;
+  }
   return frame && frame->count != UINT8_MAX && index <= frame->count
              ? SHELL_WORD_SCALAR_SET_OPAQUE
              : SHELL_WORD_SCALAR_UNKNOWN;
@@ -13148,8 +13154,7 @@ static SHELL_NONNULL(1, 3, 5, 6, 7) bool bound_effect_field(
     return binding == SHELL_WORD_SCALAR_SET;
   }
   *value = scratch;
-  bound_positional_composition_t composition;
-  composition.query = query;
+  bound_positional_composition_t composition = {.query = query};
   return shell_word_write_completed_positional_value(
       cmd->tokens[token], cmd->token_lens[token], compose_ordinary_binding,
       compose_positional_binding, &composition,
@@ -13354,6 +13359,16 @@ static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
             shell_word_quoted_positional_reference(cmd->tokens[i],
                                                    cmd->token_lens[i], &index))
           measured = bound_positional_extent(&query, index, &width);
+        else if (!measured && *error == SG_OK &&
+                 shell_word_passive_positional_assignment_value(
+                     cmd->tokens[i], cmd->token_lens[i])) {
+          bound_positional_composition_t composition = {.query = &query,
+                                                        .measure = true};
+          measured = shell_word_measure_completed_positional_value(
+              cmd->tokens[i], cmd->token_lens[i], compose_ordinary_binding,
+              compose_positional_binding, &composition,
+              subjects->graph->entry_character_mode, false, &width);
+        }
         if (*error != SG_OK)
           return false;
         if (!measured) {

@@ -1264,8 +1264,10 @@ static SHELL_NONNULL(1, 4) void bound_quoted_fragment(const char *source,
               SHELL_WORD_SCALAR_SET;
     } else if (word->positional &&
                positional_reference_fragment(source, length, &index)) {
-      known = word->positional(index, &value, &count, word->context) ==
-              SHELL_WORD_SCALAR_SET;
+      shell_word_scalar_binding_t binding =
+          word->positional(index, &value, &count, word->context);
+      known = binding == SHELL_WORD_SCALAR_SET ||
+              (word->measure && binding == SHELL_WORD_SCALAR_SET_BYTE_COUNT);
     } else if (shell_source_dollar_arithmetic_open(source, length, 0, NULL)) {
       /* The same pure constant arithmetic proof used in parameter
        * operands emits signed decimal data, never reinterpreted syntax.
@@ -1385,6 +1387,17 @@ bool shell_word_measure_completed_binding_value(
   return write_bound_scalar_word(text, length, NULL, context, characters, NULL,
                                  NULL, assignment, &unused, SIZE_MAX, written,
                                  lookup, true, true, NULL);
+}
+
+bool shell_word_measure_completed_positional_value(
+    const char *text, size_t length, shell_word_scalar_binding_lookup_fn lookup,
+    shell_word_positional_lookup_fn positional, void *context,
+    shell_dep_entry_character_mode_t characters, bool assignment,
+    size_t *written) {
+  char unused;
+  return write_bound_scalar_word(text, length, NULL, context, characters, NULL,
+                                 NULL, assignment, &unused, SIZE_MAX, written,
+                                 lookup, true, true, positional);
 }
 
 typedef struct {
