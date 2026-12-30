@@ -1544,9 +1544,18 @@ static inline SHELL_NONNULL(1) bool shell_builtin_positional_transform(
   }
   if (at == start || at == end)
     return false;
-  if (word[at] == ':')
+  bool colon = word[at] == ':';
+  if (colon)
     ++at;
-  if (at == end || (word[at] != '-' && word[at] != '+'))
+  if (at == end)
+    return false;
+  if (colon && !strchr("-+=?", word[at])) {
+    size_t index, limit;
+    bool negative, bounded, negative_limit;
+    return shell_scalar_constant_substring(word, end, at, &index, &negative,
+                                           &bounded, &limit, &negative_limit);
+  }
+  if (word[at] != '-' && word[at] != '+')
     return false;
   return shell_scalar_literal_selection_operand(word + at + 1u, end - at - 1u);
 }
