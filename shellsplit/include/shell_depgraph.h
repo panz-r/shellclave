@@ -1225,6 +1225,10 @@ typedef struct {
    * slot. These masks do not assert file identity, freshness or I/O. */
   uint8_t launch_file_open_local;
   uint8_t launch_file_open_elsewhere;
+  /* Subset of collected auxiliary slots with one exact original open
+   * across all retained routes, even through descriptor copies. */
+  uint8_t launch_file_open_exact;
+
   /* The same definite original-open grades for standard descriptors.
    * Bit n describes fd n, including when several represented pathname
    * opens share the same origin grade. A nonfile or unknown lane prevents
@@ -1577,6 +1581,17 @@ static inline SHELL_NONNULL(1) uint16_t
   return cover != SHELL_DEP_LAUNCH_FILE_NONE && cover >> 8
              ? SHELL_DEP_LAUNCH_FILE_UNKNOWN
              : cover;
+}
+
+/* One biased original FILE-open node, not a lexical representative or a
+ * runtime descriptor. Zero includes absent and unresolved identities. */
+static inline SHELL_NONNULL(1) uint8_t
+    shell_dep_auxiliary_launch_open_origin(const shell_dep_cmd_t *cmd,
+                                           unsigned slot) {
+  return slot < SHELL_DEP_LAUNCH_FD_COUNT &&
+                 (cmd->launch_file_open_exact & (1u << slot))
+             ? (uint8_t)cmd->launch_files[slot]
+             : 0u;
 }
 
 /**

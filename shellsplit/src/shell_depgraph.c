@@ -22421,6 +22421,7 @@ static inline uint8_t dep_launch_stdin_for_route(
 typedef struct {
   uint16_t file;
   dep_launch_file_origin_t origin;
+  bool exact;
 } dep_aux_launch_file_t;
 
 static uint16_t
@@ -22461,9 +22462,11 @@ static SHELL_NONNULL(1, 2) dep_aux_launch_file_t
       dep_launch_file_for_route(graph, original_edges, original_count, route);
   dep_aux_launch_file_t result = {.file = file};
   if (file != SHELL_DEP_LAUNCH_FILE_NONE &&
-      file != SHELL_DEP_LAUNCH_FILE_UNKNOWN)
+      file != SHELL_DEP_LAUNCH_FILE_UNKNOWN) {
     result.origin = dep_launch_file_origin(graph, original_edges, route,
                                            file - 1u, launch_owner);
+    result.exact = true;
+  }
   return result;
 }
 
@@ -22523,6 +22526,7 @@ static SHELL_NONNULL(1, 2, 4) dep_aux_launch_file_t
   for (uint32_t i = 1; i < routes->count; ++i) {
     dep_aux_launch_file_t next = dep_aux_file_for_route(
         graph, edges, edge_count, routes->routes[i], owner);
+    value.exact &= next.exact && value.file == next.file;
     value.file = dep_merge_auxiliary_cover(graph, value.file, next.file, pairs);
     if (!value.file)
       return (dep_aux_launch_file_t){.file = SHELL_DEP_LAUNCH_FILE_UNKNOWN};
@@ -22557,6 +22561,7 @@ static SHELL_NONNULL(1, 2, 4) dep_aux_launch_file_t
     return read;
   if (read.file != write.file)
     return (dep_aux_launch_file_t){.file = SHELL_DEP_LAUNCH_FILE_UNKNOWN};
+  read.exact &= write.exact;
   if (read.origin != write.origin)
     read.origin = DEP_LAUNCH_FILE_ORIGIN_UNPROVED;
   return read;
@@ -22974,6 +22979,8 @@ static void dep_publish_launch_bindings(
           dep_fd_numeric(SHELL_DEP_LAUNCH_FD_FIRST + i), owner, pairs);
       cmd->launch_files[i] = entry.file;
       uint8_t slot = (uint8_t)(1u << i);
+      if (entry.exact)
+        cmd->launch_file_open_exact |= slot;
       if (entry.file != SHELL_DEP_LAUNCH_FILE_UNKNOWN)
         comparable |= slot;
       if (entry.origin == DEP_LAUNCH_FILE_ORIGIN_LOCAL)
@@ -23041,6 +23048,8 @@ static void dep_publish_launch_bindings(
           graph, edges, edge_count, journal, root,
           dep_fd_numeric(SHELL_DEP_LAUNCH_FD_FIRST + i), owner, pairs);
       uint8_t rest = (uint8_t)~(1u << i);
+      if (!entry.exact || cmd->launch_files[i] != entry.file)
+        cmd->launch_file_open_exact &= rest;
       cmd->launch_files[i] = dep_merge_auxiliary_cover(
           graph, cmd->launch_files[i], entry.file, pairs);
       if (!cmd->launch_files[i]) {
@@ -24883,6 +24892,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.launch_stdio_file_open_local =
           node->cmd.launch_stdio_file_open_elsewhere = 0;
       node->cmd.launch_stdin_routes = 0;
+      node->cmd.launch_file_open_exact = 0;
       node->cmd.launch_stdin_origin_document = 0;
       node->cmd.launch_stdin_file = 0;
       node->cmd.launch_stdin_alternatives = 0;
@@ -41128,6 +41138,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.launch_stdio_file_open_local =
         node->cmd.launch_stdio_file_open_elsewhere = 0;
     node->cmd.launch_stdin_routes = 0;
+    node->cmd.launch_file_open_exact = 0;
     node->cmd.launch_stdin_origin_document = 0;
     node->cmd.launch_stdin_file = 0;
     node->cmd.launch_stdin_alternatives = 0;
@@ -43658,6 +43669,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
         node->cmd.launch_stdio_file_open_local =
             node->cmd.launch_stdio_file_open_elsewhere = 0;
         node->cmd.launch_stdin_routes = 0;
+        node->cmd.launch_file_open_exact = 0;
         node->cmd.launch_stdin_origin_document = 0;
         node->cmd.launch_stdin_file = 0;
         node->cmd.launch_stdin_alternatives = 0;
@@ -59375,7 +59387,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           !n->cmd.status_search_return;
       unsigned local_opens = n->cmd.launch_file_open_local;
       unsigned other_opens = n->cmd.launch_file_open_elsewhere;
-      unsigned known_opens = local_opens | other_opens;
+      unsigned exact_opens = n->cmd.launch_file_open_exact;
+      unsigned known_opens = local_opens | other_opens | exact_opens;
       if ((local_opens & other_opens) ||
           (known_opens >> SHELL_DEP_LAUNCH_FD_COUNT))
         dep_validation_error(&r, "CMD node %u: conflicting launch file origins",
@@ -59387,6 +59400,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
              file == SHELL_DEP_LAUNCH_FILE_UNKNOWN))
           dep_validation_error(&r, "CMD node %u: launch origin without file",
                                i);
+        if ((exact_opens & (1u << slot)) && file >> 8u)
+          dep_validation_error(
+              &r, "CMD node %u: exact launch origin with alternate files", i);
         if (file == SHELL_DEP_LAUNCH_FILE_UNKNOWN)
           continue;
         bool valid = !unsupported_wrapped_launch;

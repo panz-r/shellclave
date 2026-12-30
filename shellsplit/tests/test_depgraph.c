@@ -19983,6 +19983,45 @@ TEST(optind_literal_reset_does_not_admit_arbitrary_integer_writes) {
   pass_count++;
 }
 
+TEST(auxiliary_original_open_is_not_a_lexical_representative) {
+  const struct {
+    const char *script;
+    bool exact;
+  } cases[] = {
+      {"indexer 3<queue", true},
+      {"indexer 3<queue 4<&3", true},
+      {"if probe; then exec 3<queue || exit; else exec 3<queue || exit; fi; "
+       "indexer",
+       false},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_fds = true;
+  limits.capture_launch_fd_covers = true;
+  shell_dep_graph_t graph;
+  for (unsigned j = 0; j < sizeof cases / sizeof cases[0]; ++j) {
+    ASSERT(shell_dep_graph_parse(cases[j].script, strlen(cases[j].script),
+                                 "/project", &limits, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    unsigned matched = 0;
+    for (uint32_t i = 0; i < graph.node_count; ++i) {
+      const shell_dep_node_t *node = &graph.nodes[i];
+      if (node->type != SHELL_NODE_CMD || !node->cmd.token_count ||
+          node->cmd.token_lens[0] != 7u ||
+          memcmp(node->cmd.tokens[0], "indexer", 7u))
+        continue;
+      ++matched;
+      uint16_t file = shell_dep_auxiliary_launch_file(&node->cmd, 0u);
+      ASSERT(file && file != SHELL_DEP_LAUNCH_FILE_NONE);
+      ASSERT(shell_dep_auxiliary_launch_open_origin(&node->cmd, 0u) ==
+             (cases[j].exact ? file : 0u));
+      if (j == 1u)
+        ASSERT(shell_dep_auxiliary_launch_open_origin(&node->cmd, 1u) == file);
+    }
+    ASSERT(matched == 1u);
+  }
+  pass_count++;
+}
+
 TEST(whole_capture_assignment_requires_one_direct_literal_child) {
   const struct {
     const char *script;
@@ -43003,6 +43042,7 @@ int main(int argc, char **argv) {
   RUN(read_retains_literal_inline_payload_and_its_original_open);
   RUN(optind_literal_reset_does_not_admit_arbitrary_integer_writes);
   RUN(literal_decimal_regex_publishes_typed_conditional_status);
+  RUN(auxiliary_original_open_is_not_a_lexical_representative);
   RUN(whole_capture_assignment_requires_one_direct_literal_child);
   RUN(whole_capture_index_keeps_occurrences_with_the_same_scalar_separate);
   RUN(saved_match_slot_retains_its_ordinary_assignment_source);
