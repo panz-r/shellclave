@@ -21935,7 +21935,8 @@ enum {
   PREFIX_VALUE_UNKNOWN = 1u,
   PREFIX_VALUE_BUSY,
   PREFIX_VALUE_KNOWN,
-  PREFIX_VALUE_SET_OPAQUE
+  PREFIX_VALUE_SET_OPAQUE,
+  PREFIX_VALUE_SET_NONEMPTY
 };
 typedef struct {
   env_bound_scalar_t parent;
@@ -21960,6 +21961,8 @@ prefix_assignment_lookup(const char *name, size_t width, const char **value,
   if (earlier) {
     if (materialize_prefix_operand(query, earlier, value, length))
       return SHELL_WORD_SCALAR_SET;
+    if (earlier->value_state == PREFIX_VALUE_SET_NONEMPTY)
+      return SHELL_WORD_SCALAR_SET_NONEMPTY;
     return earlier->value_state == PREFIX_VALUE_SET_OPAQUE
                ? SHELL_WORD_SCALAR_SET_OPAQUE
                : SHELL_WORD_SCALAR_UNKNOWN;
@@ -22007,7 +22010,10 @@ static SHELL_NONNULL(1, 2, 3, 4) bool materialize_prefix_operand(
     operand->value_state =
         *query->parent.error == SG_OK && !doc->flags &&
                 shell_word_passive_assignment_value(doc->value, doc->value_len)
-            ? PREFIX_VALUE_SET_OPAQUE
+            ? (shell_word_assignment_has_literal_byte(doc->value,
+                                                      doc->value_len)
+                   ? PREFIX_VALUE_SET_NONEMPTY
+                   : PREFIX_VALUE_SET_OPAQUE)
             : PREFIX_VALUE_UNKNOWN;
     return false;
   }

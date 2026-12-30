@@ -298,6 +298,7 @@ typedef struct {
   shell_word_named_reference_visitor_t visit;
   void *context;
   bool unproved;
+  bool literal_byte;
 } named_reference_scan_t;
 
 static bool origin_ignore_literal(unsigned char byte, void *context) {
@@ -324,7 +325,7 @@ static SHELL_NONNULL(1, 4) void visit_origin_fragment(const char *word,
 bool shell_word_visit_quoted_references(
     const char *text, size_t length,
     shell_word_named_reference_visitor_t visitor, void *context) {
-  named_reference_scan_t scan = {visitor, context, false};
+  named_reference_scan_t scan = {.visit = visitor, .context = context};
   return shell_builtin_visit_origin_word(text, length, origin_ignore_literal,
                                          visit_origin_fragment, &scan) &&
          !scan.unproved;
@@ -854,14 +855,20 @@ static SHELL_NONNULL(1, 4) void passive_assignment_fragment(const char *source,
   scan->visit(name, width, scan->context);
 }
 
+static bool passive_assignment_literal(unsigned char byte, void *context) {
+  named_reference_scan_t *scan = context;
+  scan->literal_byte |= byte != 0u;
+  return true;
+}
+
 static SHELL_NONNULL(1, 3) bool visit_passive_assignment(
     const char *text, size_t length, named_reference_scan_t *scan) {
   if (memchr(text, '~', length) || memchr(text, '<', length) ||
       memchr(text, '>', length))
     return false;
   return shell_builtin_visit_word_mode(
-             text, length, origin_ignore_literal, passive_assignment_fragment,
-             scan,
+             text, length, passive_assignment_literal,
+             passive_assignment_fragment, scan,
              SHELL_WORD_VISIT_ASSIGNMENT_TRANSFORMS |
                  SHELL_WORD_VISIT_UNQUOTED_DYNAMIC |
                  SHELL_WORD_VISIT_REJECT_EMPTY_PROCESS,
@@ -874,10 +881,15 @@ bool shell_word_passive_assignment_value(const char *text, size_t length) {
   return visit_passive_assignment(text, length, &scan);
 }
 
+bool shell_word_assignment_has_literal_byte(const char *text, size_t length) {
+  named_reference_scan_t scan = {0};
+  return visit_passive_assignment(text, length, &scan) && scan.literal_byte;
+}
+
 bool shell_word_visit_assignment_references(
     const char *text, size_t length, shell_word_named_reference_visitor_t visit,
     void *context) {
-  named_reference_scan_t scan = {visit, context, false};
+  named_reference_scan_t scan = {.visit = visit, .context = context};
   return visit_passive_assignment(text, length, &scan);
 }
 
@@ -1088,7 +1100,8 @@ shell_word_collect_passive_quoted_read_references(
   if (length > UINT16_MAX)
     return SHELL_WORD_REFERENCES_UNPROVED;
   reference_collection_t collect = {text, out, false};
-  named_reference_scan_t scan = {collect_origin_reference, &collect, false};
+  named_reference_scan_t scan = {.visit = collect_origin_reference,
+                                 .context = &collect};
   if (!shell_builtin_visit_word_mode(text, length, origin_ignore_literal,
                                      visit_passive_quoted_read_fragment, &scan,
                                      SHELL_WORD_VISIT_TEST_TRANSFORMS |
@@ -1127,7 +1140,8 @@ shell_word_collect_assignment_copy_references(const char *text, size_t length,
       memchr(text, '<', length) || memchr(text, '>', length))
     return SHELL_WORD_REFERENCES_UNPROVED;
   reference_collection_t collect = {text, out, false};
-  named_reference_scan_t scan = {collect_origin_reference, &collect, false};
+  named_reference_scan_t scan = {.visit = collect_origin_reference,
+                                 .context = &collect};
   if (!shell_builtin_visit_word_mode(text, length, origin_ignore_literal,
                                      visit_assignment_copy_fragment, &scan,
                                      SHELL_WORD_VISIT_UNQUOTED_DYNAMIC |

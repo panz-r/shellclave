@@ -5481,7 +5481,10 @@ static SHELL_NONNULL(1, 2, 4) void flow_scalar_export_literal(
                ? state->literal_values[doc]
            : shell_word_passive_assignment_value(dep->nodes[doc].doc.value,
                                                  dep->nodes[doc].doc.value_len)
-               ? FLOW_SCALAR_SET_OPAQUE_TOKEN
+               ? (shell_word_assignment_has_literal_byte(
+                      dep->nodes[doc].doc.value, dep->nodes[doc].doc.value_len)
+                      ? FLOW_SCALAR_SET_NONEMPTY_TOKEN
+                      : FLOW_SCALAR_SET_OPAQUE_TOKEN)
                : SHELL_FLOW_NO_OWNER;
 }
 
@@ -5696,7 +5699,10 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
         (literal_store || shell_dep_job_copy_document(doc, &source, &length) ||
          (doc->value &&
           shell_word_passive_assignment_value(doc->value, doc->value_len))))
-      transferred = FLOW_SCALAR_SET_OPAQUE_TOKEN;
+      transferred = doc->value && shell_word_assignment_has_literal_byte(
+                                      doc->value, doc->value_len)
+                        ? FLOW_SCALAR_SET_NONEMPTY_TOKEN
+                        : FLOW_SCALAR_SET_OPAQUE_TOKEN;
     /* Read the old value before writing either destination. This also
      * preserves identity copies without treating an absent source as a PID. */
     if (shell_dep_doc_env_name_equals(doc, state->name, state->length))

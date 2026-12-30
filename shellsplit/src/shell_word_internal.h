@@ -295,6 +295,10 @@ bool shell_word_write_bound_quoted_argument(
  * fragments, without observing its actual value. */
 bool shell_word_passive_assignment_value(const char *text, size_t length)
     SHELL_NONNULL(1);
+/* An ordinary completed passive assignment has at least one literal
+ * scalar byte, regardless of the opaque values of its other fragments. */
+bool shell_word_assignment_has_literal_byte(const char *text, size_t length)
+    SHELL_NONNULL(1);
 
 /* Read incidence, not byte contribution: a supported transform may
  * test a name without emitting any of its stored bytes. Partial visitor
