@@ -943,7 +943,7 @@ static inline uint8_t shell_builtin_read_target_dynamic(uint8_t shapes) {
 typedef struct {
   size_t position;
   bool option, valid, operand, array, readline, end, raw;
-  bool delimiter;
+  bool delimiter, terminal_text; /* -p/-i text, not an input delimiter. */
   uint8_t delimiter_byte; /* First decoded byte of an attached -d operand. */
   bool attached_static, attached_dynamic, unresolved;
   unsigned operand_kind;
@@ -1024,6 +1024,7 @@ static inline SHELL_NONNULL(2) bool shell_builtin_read_option_byte(
     break;
   case 'i':
   case 'p':
+    scan->terminal_text = true;
     scan->operand = true;
     scan->operand_kind = SHELL_READ_DATA;
     break;

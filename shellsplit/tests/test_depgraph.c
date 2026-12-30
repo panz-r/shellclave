@@ -20561,6 +20561,31 @@ TEST(literal_process_read_value_uses_the_same_record_stream) {
   pass_count++;
 }
 
+TEST(literal_read_ignores_static_terminal_text_on_nonterminal_input) {
+  const char *scripts[] = {
+      "IFS= read -rp 'prompt' -i 'initial' item <<< data",
+      "IFS= read -phello -r -iworld item < <(printf 'data\\n')",
+      "IFS= read -p -- -r item <<< data",
+  };
+  shell_dep_graph_t graph;
+  for (unsigned j = 0; j < sizeof scripts / sizeof *scripts; ++j) {
+    ASSERT(parse(scripts[j], &graph) == SHELL_DEP_OK);
+    int owner = find_nth_cmd(&graph, 0);
+    shell_dep_read_literal_fields_t fields;
+    ASSERT(owner >= 0);
+    ASSERT(shell_dep_read_local_literal_fields(&graph, owner, &fields));
+    ASSERT(fields.complete && fields.count == 1u &&
+           fields.fields[0].length == 4u);
+    ASSERT(!memcmp(fields.bytes + fields.fields[0].offset, "data", 4u));
+  }
+  ASSERT(parse("IFS= read -r -p \"$prompt\" item <<< data", &graph) ==
+         SHELL_DEP_OK);
+  shell_dep_read_literal_fields_t fields;
+  ASSERT(!shell_dep_read_local_literal_fields(&graph, find_nth_cmd(&graph, 0),
+                                              &fields));
+  pass_count++;
+}
+
 TEST(literal_read_frame_retains_ordered_target_slices) {
   const char *source = "IFS=' :' read -r a b c <<< ' a::b c: '";
   shell_dep_graph_t graph;
@@ -43374,6 +43399,7 @@ int main(int argc, char **argv) {
   RUN(literal_process_read_value_uses_the_same_record_stream);
   RUN(counted_scalar_equality_supplies_literal_on_one_raw_lane);
   RUN(literal_inline_read_value_preserves_data_and_separates_eof);
+  RUN(literal_read_ignores_static_terminal_text_on_nonterminal_input);
   RUN(literal_read_frame_retains_ordered_target_slices);
   RUN(literal_read_capacity_applies_after_ifs_trimming);
   RUN(read_target_proof_excludes_split_or_restored_destinations);

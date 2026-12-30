@@ -15316,7 +15316,7 @@ static SHELL_NONNULL(1, 3) const shell_dep_cmd_t *dep_read_plain_command(
   *delimiter = '\n';
   record->character_mode = graph->entry_character_mode;
   bool raw = false, fd_operand = false, delimiter_operand = false;
-  bool count_operand = false;
+  bool count_operand = false, terminal_text_operand = false;
   for (unsigned at = cmd->effective_command_token + 1u; at < target; ++at) {
     const char *word = cmd->tokens[at];
     uint32_t width = cmd->token_lens[at];
@@ -15325,6 +15325,13 @@ static SHELL_NONNULL(1, 3) const shell_dep_cmd_t *dep_read_plain_command(
         roles.unresolved || roles.attached_dynamic || roles.parameter ||
         roles.process_path)
       return NULL;
+    if (terminal_text_operand) {
+      size_t decoded;
+      if (!shell_word_visit_static_argument(word, width, NULL, NULL, &decoded))
+        return NULL;
+      terminal_text_operand = false;
+      continue;
+    }
     if (delimiter_operand) {
       size_t decoded;
       *delimiter = 0u; /* read -d '' uses NUL, not the default LF. */
@@ -15372,6 +15379,11 @@ static SHELL_NONNULL(1, 3) const shell_dep_cmd_t *dep_read_plain_command(
         *delimiter = roles.delimiter_byte;
       }
       delimiter_operand = !roles.attached_static;
+    } else if (roles.terminal_text) {
+      /* Own literal inputs are not terminals. The prompt and initial text
+       * have no role in the read record without Readline. Their words still
+       * must be fully literal, and the scanner excludes -e/-E above. */
+      terminal_text_operand = !roles.attached_static;
     } else if (roles.operand_kind == SHELL_READ_NUMBER) {
       record->ignore_delimiter |= roles.exact_count;
       if (roles.attached_static) {
@@ -15399,7 +15411,10 @@ static SHELL_NONNULL(1, 3) const shell_dep_cmd_t *dep_read_plain_command(
   /* The read plan still owns which literal open supplied this invocation;
    * a numeric option is not itself proof of a descriptor binding. */
   record->raw = raw;
-  return !fd_operand && !delimiter_operand && !count_operand ? cmd : NULL;
+  return !fd_operand && !delimiter_operand && !count_operand &&
+                 !terminal_text_operand
+             ? cmd
+             : NULL;
 }
 
 /* A selected zero character count stores an empty scalar on the raw
