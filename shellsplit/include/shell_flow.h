@@ -1443,6 +1443,15 @@ void shell_flow_entry_scalar_index_build(
     const shell_flow_schedule_t *schedule, shell_flow_entry_scalar_index_t *out)
     SHELL_NONNULL(1, 2, 3, 4, 5);
 
+/* Project the last literal store of a selected name in the entry prefix.
+ * Unselected stores do not erase it; later possible writes still do.
+ * No document is returned when the name has no admitted prefix store. */
+void shell_flow_entry_scalar_named_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, const char *name, size_t length,
+    shell_flow_entry_scalar_index_t *out) SHELL_NONNULL(1, 2, 3, 4, 5, 7);
+
 /* Arrival disposition for the EXIT pseudo-signal at each covered parent
  * invocation. Under the dependency graph's startup contract the entry
  * disposition is default. Explicit edits transfer at raw success, never at

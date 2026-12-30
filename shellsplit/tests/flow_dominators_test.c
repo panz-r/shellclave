@@ -4952,6 +4952,47 @@ static void entry_scalar_origin_is_shared_until_any_possible_write(void) {
   }
 }
 
+static void named_entry_scalar_uses_its_latest_prefix_store(void) {
+  static shell_dep_graph_t dep;
+  static const char source[] =
+      "label=old; other=first; label=live; show \"$label\"; "
+      "printf -v label changed; deliver \"$other\" \"$label\"";
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  shell_flow_graph_t flow;
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  shell_flow_command_index_t commands;
+  CHECK(shell_flow_graph_build(&dep, &flow));
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_schedule_build(&flow, &reached, &schedule);
+  shell_flow_command_index_build(&flow, &reached, &commands);
+  shell_flow_entry_scalar_index_t label, other, missing;
+  shell_flow_entry_scalar_named_index_build(&dep, &flow, &commands, &schedule,
+                                            "label", 5u, &label);
+  shell_flow_entry_scalar_named_index_build(&dep, &flow, &commands, &schedule,
+                                            "other", 5u, &other);
+  shell_flow_entry_scalar_named_index_build(&dep, &flow, &commands, &schedule,
+                                            "missing", 7u, &missing);
+  CHECK(label.document < dep.node_count && other.document < dep.node_count &&
+        missing.document == SHELL_FLOW_NO_OWNER);
+  char bytes[8];
+  size_t used;
+  CHECK(shell_dep_doc_write_literal_prefix(&dep.nodes[label.document].doc,
+                                           bytes, sizeof bytes, &used));
+  CHECK(used == 4 && !memcmp(bytes, "live", 4));
+  CHECK(shell_dep_doc_write_literal_prefix(&dep.nodes[other.document].doc,
+                                           bytes, sizeof bytes, &used));
+  CHECK(used == 5 && !memcmp(bytes, "first", 5));
+  CHECK(commands.invocation_count == 3);
+  uint8_t before = flow.points[commands.invocation[0]].owner;
+  uint8_t after = flow.points[commands.invocation[2]].owner;
+  CHECK(shell_flow_owner_contains(&label.live, before));
+  CHECK(!shell_flow_owner_contains(&label.live, after));
+  CHECK(shell_flow_owner_contains(&other.live, before));
+  CHECK(!shell_flow_owner_contains(&other.live, after));
+}
+
 static void unproved_decimal_range_replaces_but_does_not_attest_register(void) {
   static shell_dep_graph_t dep;
   static const char source[] =
@@ -21821,6 +21862,7 @@ int main(void) {
   entry_literal_scalar_store_is_one_source_owned_step();
   immediate_scalar_guard_keeps_exact_bytes_and_agreeing_counts();
   scalar_length_uses_only_the_attested_exec_locale_lane();
+  named_entry_scalar_uses_its_latest_prefix_store();
   entry_scalar_origin_is_shared_until_any_possible_write();
   unproved_decimal_range_replaces_but_does_not_attest_register();
   decimal_range_attests_register_only_under_c_posix();

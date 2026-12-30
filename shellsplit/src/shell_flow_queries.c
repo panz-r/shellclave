@@ -3804,19 +3804,15 @@ static SHELL_NONNULL(1, 2, 3) bool flow_job_clobbers_scalar(
               &dep->nodes[point->owner].cmd, name, length));
 }
 
-void shell_flow_entry_scalar_index_build(
+static SHELL_NONNULL(1, 2, 3, 4, 6) void flow_project_entry_scalar(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_command_index_t *commands,
-    const shell_flow_schedule_t *schedule,
+    const shell_flow_schedule_t *schedule, uint16_t store,
     shell_flow_entry_scalar_index_t *out) {
   *out = (shell_flow_entry_scalar_index_t){.document = SHELL_FLOW_NO_OWNER};
-  const shell_flow_point_t *entry = &flow->points[SHELL_FLOW_ENTRY_ID];
-  if (entry->successor_count != 1u)
+  if (store == SHELL_FLOW_NO_POINT)
     return;
-  uint16_t store = entry->successor[0];
   const shell_flow_point_t *first = &flow->points[store];
-  if (first->kind != SHELL_FLOW_ENTRY_SCALAR_STORE)
-    return;
   const shell_dep_doc_t *doc = &dep->nodes[first->entry_scalar_document].doc;
   out->document = first->entry_scalar_document;
   shell_flow_point_set_t barriers = {0};
@@ -3854,6 +3850,39 @@ void shell_flow_entry_scalar_index_build(
   }
   for (size_t j = 0; j < sizeof out->live.bits; ++j)
     out->live.bits[j] &= (uint8_t)~changed.bits[j];
+}
+
+void shell_flow_entry_scalar_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule,
+    shell_flow_entry_scalar_index_t *out) {
+  const shell_flow_point_t *entry = &flow->points[SHELL_FLOW_ENTRY_ID];
+  uint16_t store =
+      entry->successor_count == 1u ? entry->successor[0] : SHELL_FLOW_NO_POINT;
+  if (store != SHELL_FLOW_NO_POINT &&
+      flow->points[store].kind != SHELL_FLOW_ENTRY_SCALAR_STORE)
+    store = SHELL_FLOW_NO_POINT;
+  flow_project_entry_scalar(dep, flow, commands, schedule, store, out);
+}
+
+void shell_flow_entry_scalar_named_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, const char *name, size_t length,
+    shell_flow_entry_scalar_index_t *out) {
+  uint16_t selected = SHELL_FLOW_NO_POINT;
+  for (uint16_t at = SHELL_FLOW_ENTRY_ID;
+       flow->points[at].successor_count == 1u;) {
+    at = flow->points[at].successor[0];
+    const shell_flow_point_t *point = &flow->points[at];
+    if (point->kind != SHELL_FLOW_ENTRY_SCALAR_STORE)
+      break;
+    const shell_dep_doc_t *doc = &dep->nodes[point->entry_scalar_document].doc;
+    if (shell_dep_doc_env_name_equals(doc, name, length))
+      selected = at;
+  }
+  flow_project_entry_scalar(dep, flow, commands, schedule, selected, out);
 }
 
 void shell_flow_saved_decimal_capture_sources(
