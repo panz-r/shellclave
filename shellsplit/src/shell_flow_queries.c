@@ -3837,9 +3837,10 @@ bool shell_flow_positional_field_with_frames_limited(
                                 cmd->tokens[token], cmd->token_lens[token]) ==
                             SHELL_POSITIONAL_WORD_VECTOR;
                 shell_word_positional_affix_t affix;
-                if (shell_word_positional_affixes(
-                        cmd->tokens[token], cmd->token_lens[token], &affix))
-                  return true; /* Selected affixed field bytes remain opaque. */
+                bool affixed = shell_word_positional_affixes(
+                    cmd->tokens[token], cmd->token_lens[token], &affix);
+                if (affixed && prior_count == UINT8_MAX)
+                  return true;
                 shell_word_positional_slice_t request;
                 bool sliced =
                     shell_word_quoted_positional_slice(
@@ -3852,9 +3853,54 @@ bool shell_flow_positional_field_with_frames_limited(
                   return true;
                 if (list && prior_count == UINT8_MAX)
                   return true;
-                unsigned contribution = (list || sliced) ? span.count : 1u;
+                unsigned contribution = (list || sliced)         ? span.count
+                                        : affixed && prior_count ? prior_count
+                                                                 : 1u;
                 if (selected < contribution) {
-                  if (list || sliced) {
+                  if (affixed) {
+                    size_t prefix = selected == 0u ? affix.prefix_length : 0u;
+                    size_t suffix =
+                        (!prior_count || selected + 1u == prior_count)
+                            ? affix.suffix_length
+                            : 0u;
+                    if (prior_count && !prefix && !suffix) {
+                      forwarded |= UINT64_C(1) << selected;
+                    } else {
+                      char actual[SHELL_REACHED_VECTOR_CAPACITY];
+                      size_t width = 0u;
+                      if (prefix + suffix > sizeof actual)
+                        return true;
+                      if (prior_count) {
+                        shell_flow_positional_frame_t prior =
+                            frames[point->owner];
+                        bool limited = false;
+                        if (prior.owner == SHELL_FLOW_NO_OWNER ||
+                            !reached_positional_scalar_bytes(
+                                dep, prior, selected + 1u, actual, &width,
+                                remaining, &limited)) {
+                          if (limited)
+                            return false;
+                          return true;
+                        }
+                      }
+                      if (width > sizeof actual - prefix - suffix)
+                        return true;
+                      memmove(actual + prefix, actual, width);
+                      memcpy(actual, affix.prefix, prefix);
+                      memcpy(actual + prefix + width, affix.suffix, suffix);
+                      width += prefix + suffix;
+                      if (!candidate) {
+                        if (width > capacity)
+                          return true;
+                        memcpy(destination, actual, width);
+                        extent = width;
+                        candidate = true;
+                      } else if (width != extent ||
+                                 memcmp(destination, actual, width))
+                        return true;
+                    }
+                    token = cmd->token_count + 1u;
+                  } else if (list || sliced) {
                     forwarded |= UINT64_C(1) << (span.skipped + selected);
                     token = cmd->token_count + 1u;
                   }
