@@ -15064,9 +15064,10 @@ static SHELL_NONNULL(1, 3) const shell_dep_cmd_t *dep_read_plain_raw_command(
       return NULL;
     if (delimiter_operand) {
       size_t decoded;
+      *delimiter = 0u; /* read -d '' uses NUL, not the default LF. */
       if (!shell_word_visit_static_argument(
               word, width, dep_read_delimiter_byte, delimiter, &decoded) ||
-          decoded != 1u || !*delimiter || *delimiter > 127u)
+          decoded > 1u || *delimiter > 127u)
         return NULL;
       delimiter_operand = false;
       continue;
@@ -34011,7 +34012,8 @@ static SHELL_NONNULL(2) const shell_dep_printf_scalar_t *dep_printf_find_scalar(
 typedef struct {
   const shell_dep_cmd_t *command;
   uint32_t next;
-  uint8_t character_mode, first_delimiter;
+  uint8_t character_mode;
+  uint16_t first_delimiter; /* Byte plus one; zero selects LF. */
   const dep_printf_scalar_set_t *scalars;
   dep_printf_literal_run_t *runs; /* Optional format recipe, never argv. */
   unsigned separators, run_limit;
@@ -34037,7 +34039,7 @@ typedef struct {
   size_t string_fields, character_fields, escaped_fields;
   dep_printf_cycle_width_t *cycle;
   shell_dep_text_extent_t *literal_extent;
-  uint8_t first_delimiter; /* Zero selects LF. */
+  uint16_t first_delimiter; /* Byte plus one; zero selects LF. */
   shell_dep_text_first_line_t *literal_first_line;
   dep_printf_literal_args_t *literal_args;
   unsigned char literal_conversion;
@@ -34056,14 +34058,17 @@ static SHELL_NONNULL(1) void dep_text_extent_append(
 
 static SHELL_NONNULL(1) bool dep_printf_literal_emit(
     dep_printf_format_t *format, unsigned char byte) {
-  if (!byte)
+  /* Shell scalars and the legacy text APIs still reject NUL. The
+   * specifically requested binary record framing can observe it. */
+  if (!byte && !(format->literal_first_line && format->first_delimiter == 1u))
     return false;
   if (format->literal_extent)
     dep_text_extent_append(format->literal_extent, byte);
   shell_dep_text_first_line_t *first = format->literal_first_line;
   if (first && !first->newline) {
-    first->newline =
-        byte == (format->first_delimiter ? format->first_delimiter : '\n');
+    const unsigned delimiter =
+        format->first_delimiter ? format->first_delimiter - 1u : '\n';
+    first->newline = byte == delimiter;
     first->bytes += !first->newline;
   }
   return true;
@@ -34760,7 +34765,7 @@ static SHELL_NONNULL(1) bool dep_printf_literal_shape_at(
   dep_printf_literal_args_t args = {.command = cmd,
                                     .next = at + 1u,
                                     .character_mode = character_mode,
-                                    .first_delimiter = delimiter,
+                                    .first_delimiter = (uint16_t)delimiter + 1u,
                                     .scalars = scalars};
   dep_token_t format = {cmd->tokens[at], cmd->token_lens[at]};
   if (shell_source_argument_has_dynamic_syntax(format.start, format.len))
@@ -34879,7 +34884,7 @@ static SHELL_NONNULL(1, 7, 8) bool dep_printf_assignment_evidence_at(
     bool *extent_known) {
   shell_dep_text_extent_t rendered = {0};
   bool exact = dep_printf_literal_shape_at(
-      cmd, at, after_options, character_mode, scalars, &rendered, NULL, 0u);
+      cmd, at, after_options, character_mode, scalars, &rendered, NULL, '\n');
   if (!exact) {
     /* With bare %s, an unresolved whole quoted scalar contributes exactly
      * one data field and cannot become a format or another destination. */
@@ -35084,7 +35089,7 @@ bool shell_dep_printf_literal_extent(const shell_dep_graph_t *graph,
                                      uint32_t owner,
                                      shell_dep_text_extent_t *out) {
   shell_dep_text_extent_t literal = {0};
-  if (!dep_printf_literal_shape(graph, owner, &literal, NULL, 0u))
+  if (!dep_printf_literal_shape(graph, owner, &literal, NULL, '\n'))
     return false;
   *out = literal;
   return true;
@@ -35094,7 +35099,7 @@ bool shell_dep_printf_literal_first_line(const shell_dep_graph_t *graph,
                                          uint32_t owner,
                                          shell_dep_text_first_line_t *out) {
   shell_dep_text_first_line_t line = {0};
-  if (!dep_printf_literal_shape(graph, owner, NULL, &line, 0u))
+  if (!dep_printf_literal_shape(graph, owner, NULL, &line, '\n'))
     return false;
   *out = line;
   return true;
@@ -35127,10 +35132,11 @@ static SHELL_NONNULL(1) bool dep_echo_literal_shape(
   const shell_dep_cmd_t *cmd = dep_stdout_builtin_request(graph, owner, "echo");
   if (!cmd)
     return false;
-  dep_echo_literal_t echo = {.text = {.literal_extent = extent,
-                                      .literal_first_line = first,
-                                      .first_delimiter = delimiter},
-                             .first_operand = true};
+  dep_echo_literal_t echo = {
+      .text = {.literal_extent = extent,
+               .literal_first_line = first,
+               .first_delimiter = (uint16_t)delimiter + 1u},
+      .first_operand = true};
   size_t decoded;
   for (uint32_t j = cmd->effective_command_token + 1u; j < cmd->token_count;
        ++j) {
@@ -35151,7 +35157,7 @@ bool shell_dep_literal_stdout_extent(const shell_dep_graph_t *graph,
   if (shell_dep_printf_literal_extent(graph, owner, out))
     return true;
   shell_dep_text_extent_t literal = {0};
-  if (!dep_echo_literal_shape(graph, owner, &literal, NULL, 0u))
+  if (!dep_echo_literal_shape(graph, owner, &literal, NULL, '\n'))
     return false;
   *out = literal;
   return true;
