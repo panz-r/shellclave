@@ -2811,9 +2811,15 @@ static SHELL_NONNULL(1, 2) bool policy_argv_shape_walk(
                                : ST_ARG_CONTEXT_NONE;
               end = first + 1u;
             }
+            uint8_t contexts =
+                (depth && fields[depth - 1u].opaque)
+                    ? st_arg_context_width_mask(fields[depth - 1u].length)
+                    : (uint8_t)(UINT8_C(1) << first);
             eligible = universal;
             const char *text = field->data ? field->data : "";
             for (st_arg_context_t context = first; context < end; ++context) {
+              if (!(contexts & (UINT8_C(1) << context)))
+                continue;
               st_token_type_t type =
                   st_token_classify_context(text, field->length, context);
               bool matches =

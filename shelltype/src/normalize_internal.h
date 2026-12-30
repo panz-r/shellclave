@@ -26,6 +26,7 @@ typedef enum {
   ST_ARG_CONTEXT_COUNT
 } st_arg_context_t;
 st_arg_context_t st_arg_context_after(const char *text, size_t length);
+uint8_t st_arg_context_width_mask(size_t width);
 st_token_type_t st_token_classify_context(const char *text, size_t length,
                                           st_arg_context_t context);
 

@@ -2815,6 +2815,15 @@ static int policy_test_positive_opaque_field_shape(void) {
   ASSERT(!st_policy_proves_argv_shape(policy, ambiguous_number, 3));
   ASSERT(st_policy_may_match_argv_shape(policy, ambiguous_number, 3));
   ASSERT(!st_policy_may_match_argv_shape(policy, invalid_number, 3));
+  const st_argv_shape_field_t short_predecessor[] = {
+      {"context", 7, false}, {NULL, 1, true}, {"2", 1, false}};
+  const st_argv_shape_field_t triple_predecessor[] = {
+      {"context", 7, false}, {NULL, 3, true}, {"2", 1, false}};
+  const st_argv_shape_field_t four_predecessor[] = {
+      {"context", 7, false}, {NULL, 4, true}, {"2", 1, false}};
+  ASSERT(st_policy_proves_argv_shape(policy, short_predecessor, 3));
+  ASSERT(st_policy_proves_argv_shape(policy, triple_predecessor, 3));
+  ASSERT(!st_policy_proves_argv_shape(policy, four_predecessor, 3));
   st_policy_free(policy);
   st_policy_ctx_release(ctx);
   return 1;

@@ -1889,14 +1889,20 @@ static bool span_is_user(st_text_span_t token) {
   return false;
 }
 
-static bool span_is_regex_context(st_text_span_t token) {
-  static const char *const contexts[] = {
-      "sed", "awk", "perl", "grep", "egrep", "fgrep", "rg", "ag", "-e",
-      "-E",  "-P",  "-pe",  "-ne",  "-pie",  "-nle",  "-F", NULL};
-  for (const char *const *context = contexts; *context; context++)
-    if (span_eq(token, *context))
+static const char *const regex_context_words[] = {
+    "sed", "awk", "perl", "grep", "egrep", "fgrep", "rg", "ag", "-e",
+    "-E",  "-P",  "-pe",  "-ne",  "-pie",  "-nle",  "-F", NULL};
+static const char *const signal_context_words[] = {"kill", "-s", NULL};
+
+static SHELL_NONNULL(2) bool span_is_context_word(st_text_span_t token,
+                                                  const char *const *words) {
+  for (const char *const *word = words; *word; ++word)
+    if (span_eq(token, *word))
       return true;
   return false;
+}
+static bool span_is_regex_context(st_text_span_t token) {
+  return span_is_context_word(token, regex_context_words);
 }
 
 static bool span_has_regex_metachar(st_text_span_t token) {
@@ -2241,11 +2247,29 @@ st_arg_context_t st_arg_context_after(const char *text, size_t length) {
   st_text_span_t token = {text, length};
   if (span_is_long_option(token) && !span_has(token, '='))
     return ST_ARG_CONTEXT_LONG_OPTION;
-  if (span_eq(token, "kill") || span_eq(token, "-s"))
+  if (span_is_context_word(token, signal_context_words))
     return ST_ARG_CONTEXT_SIGNAL;
   if (span_is_regex_context(token))
     return ST_ARG_CONTEXT_REGEX;
   return ST_ARG_CONTEXT_NONE;
+}
+
+/* Contexts are derived from the same fixed spellings as concrete
+ * classification. A measured opaque predecessor excludes only impossible
+ * lengths; NONE remains a conservative possibility for any width. */
+uint8_t st_arg_context_width_mask(size_t width) {
+  if (width == SIZE_MAX)
+    return (uint8_t)((1u << ST_ARG_CONTEXT_COUNT) - 1u);
+  uint8_t mask = UINT8_C(1) << ST_ARG_CONTEXT_NONE;
+  if (width >= 3u)
+    mask |= UINT8_C(1) << ST_ARG_CONTEXT_LONG_OPTION;
+  for (const char *const *word = signal_context_words; *word; ++word)
+    if (strlen(*word) == width)
+      mask |= UINT8_C(1) << ST_ARG_CONTEXT_SIGNAL;
+  for (const char *const *word = regex_context_words; *word; ++word)
+    if (strlen(*word) == width)
+      mask |= UINT8_C(1) << ST_ARG_CONTEXT_REGEX;
+  return mask;
 }
 
 static SHELL_NONNULL(1) size_t pattern_token_length(const st_token_t *token) {
