@@ -4063,6 +4063,32 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8) bool pending_launch_step(
     count -= (named & second) && (ordered || (named & first)) && count != 0u;
     named &= ~(first | second);
     latest &= latest_source && latest_source != a && latest_source != b;
+  } else if (point->kind == SHELL_FLOW_RETURN_FAILURE &&
+             shell_flow_point_contains(&waits->may_have_retired, at) &&
+             waits->pair_launch[0][point->owner] &&
+             waits->pair_launch[1][point->owner]) {
+    /* Either or both designated jobs may have retired, depending on
+     * request grammar and return cause, but no unrelated job was selected. */
+    uint8_t a = waits->pair_launch[0][point->owner];
+    uint8_t b = waits->pair_launch[1][point->owner];
+    unsigned first = state->label[a - 1u], second = state->label[b - 1u];
+    if (first)
+      named &= ~(UINT64_C(1) << (first - 1u));
+    if (second)
+      named &= ~(UINT64_C(1) << (second - 1u));
+    latest &= latest_source && latest_source != a && latest_source != b;
+  } else if (point->kind == SHELL_FLOW_RETURN_FAILURE &&
+             shell_flow_point_contains(&waits->may_have_retired, at) &&
+             waits->named_launch[point->owner] &&
+             !waits->pair_launch[0][point->owner]) {
+    /* Nonzero status may mean interruption or a selected child's failure.
+     * Do not credit retirement, but do not invalidate a different child
+     * when the same exact pre-invocation source proof is available. */
+    uint8_t launch = waits->named_launch[point->owner];
+    unsigned label = state->label[launch - 1u];
+    if (label)
+      named &= ~(UINT64_C(1) << (label - 1u));
+    latest &= latest_source && latest_source != launch;
   } else if (shell_flow_point_contains(&waits->may_have_retired, at)) {
     latest = false;
     named = 0u;
