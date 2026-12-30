@@ -7546,6 +7546,27 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
         (shell_dep_child_state_transfer(cmd) &&
          !shell_dep_env_operation(effect) && effect != SHELL_DEP_ENV_CWD))
       continue;
+    /* wait -p clears its result variable before selecting a child and may
+     * then assign a PID, even on a nonzero raw return. An old exported
+     * literal is not preserved. Export membership after that assignment
+     * depends on shell options and writable state; keep it opaque. The
+     * certified request owns no other variable. */
+    shell_dep_wait_result_request_t waited;
+    if (shell_dep_wait_parent_result_request(cmd, &waited)) {
+      if (!prefixes_ready) {
+        prefixed = flow_scalar_prefixed_owners(dep);
+        prefixes_ready = true;
+      }
+      if (!shell_flow_owner_contains(&prefixed, owner)) {
+        if (waited.result.length == length &&
+            !memcmp(waited.result.name, name, length))
+          actions[owner] = SHELL_FLOW_ENV_UNKNOWN;
+        continue;
+      }
+      /* A same-name prefix is not a proof of restoration for wait -p. */
+      actions[owner] = SHELL_FLOW_ENV_UNKNOWN;
+      continue;
+    }
     /* A supported foreground printf -v request owns only one ordinary
      * variable, not its export attribute or the other exported names.
      * Temporary assignment and isolated-child interactions are separate. */
