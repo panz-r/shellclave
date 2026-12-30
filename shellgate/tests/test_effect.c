@@ -14257,6 +14257,18 @@ static void test_declared_getter_restores_the_original_scalar(void) {
         "old=$(get_mode) || exit; first=\"$old\"; second=\"$first\" || exit; "
         "third=\"$second\" || exit; set_mode test; set_mode \"$third\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  for (unsigned j = 0; j < 48u; ++j) {
+    repeated[j] = rule;
+    repeated[j].id += j;
+  }
+  CHECK(sg_gate_set_effect_rules(gate, repeated, 48u) == SG_OK);
+  shellsplit_test_source_scan_reset();
+  check(gate,
+        "old=$(get_mode) || exit; a=\"$old\" || exit; b=\"$a\" || exit; "
+        "c=\"$b\" || exit; set_mode test; set_mode \"$c\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_RESTORE_SCALAR_ORIGINS) <= 10u);
   check(gate,
         "old=$(get_mode) || exit; set_mode test; "
         "set_mode \"$old\" >receipt || set_mode \"$old\"",

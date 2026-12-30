@@ -41571,6 +41571,9 @@ typedef struct {
     uint32_t origins[SHELL_FLOW_MAX_POINTS];
   } value[2];
   unsigned cache_next;
+  uint32_t *copy_input;
+  shell_flow_point_set_t copy_checked;
+
 } snapshot_restore_memo_t;
 
 static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
@@ -41592,6 +41595,7 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
   /* Scalar origins are indexed in this precise graph, not in the prior
    * rule's projection. Never give the default a stronger getter promise. */
   memo->value[0].name = memo->value[1].name = NULL;
+  memo->copy_checked = (shell_flow_point_set_t){0};
   shell_flow_owner_set_t successful = {0};
   if (success_policy)
     for (uint32_t j = 0; j < dep->node_count; ++j) {
@@ -41675,6 +41679,31 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool snapshot_restore_operand(
                            error) == FACT_YES;
 }
 
+static SHELL_NONNULL(1, 2, 4, 6, 7, 8) bool snapshot_copy_input(
+    const shell_dep_graph_t *dep, snapshot_restore_memo_t *memo, uint16_t at,
+    const char *name, size_t width, uint32_t *visits, uint32_t *cover,
+    sg_error_t *error) {
+  if (!memo->copy_input) {
+    memo->copy_input = malloc(SHELL_FLOW_MAX_POINTS * sizeof *memo->copy_input);
+    if (!memo->copy_input) {
+      *error = SG_ERR_MEMORY;
+      return false;
+    }
+  }
+  if (!shell_flow_point_contains(&memo->copy_checked, at)) {
+    const uint32_t *origins =
+        snapshot_restore_origins(dep, memo, name, width, visits);
+    if (!origins) {
+      *error = SG_ERR_TRUNC;
+      return false;
+    }
+    memo->copy_input[at] = origins[at];
+    shell_flow_point_insert(&memo->copy_checked, at);
+  }
+  *cover = memo->copy_input[at];
+  return *cover != 0u;
+}
+
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7) bool observe_snapshot_cover(
     const shell_dep_graph_t *dep, snapshot_restore_memo_t *memo, uint32_t cover,
     const uint8_t *approved, shell_flow_point_set_t *observed, uint32_t *visits,
@@ -41715,14 +41744,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) bool observe_snapshot_cover(
     if (!memo->schedule.acyclic ||
         !shell_flow_scalar_copy_source(dep, point, &name, &width))
       return false;
-    const uint32_t *origins =
-        snapshot_restore_origins(dep, memo, name, width, visits);
-    if (!origins) {
-      *error = SG_ERR_TRUNC;
-      return false;
-    }
-    cover = origins[at]; /* Snapshot value before this store. */
-    if (!cover)
+    if (!snapshot_copy_input(dep, memo, at, name, width, visits, &cover, error))
       return false;
   }
 }
@@ -47586,6 +47608,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       effect_eval(plan, graph, out, arguments, can_trace ? &context : NULL,
                   &keys, &environment_rows, &limit_rows, &setup_limit_rows,
                   covers, &argv_cache, &reset_schedule, &snapshot_restore);
+  if (snapshot_restore)
+    free(snapshot_restore->copy_input);
   free(snapshot_restore);
   free(reset_schedule.value[0]);
   free(reset_schedule.value[1]);
