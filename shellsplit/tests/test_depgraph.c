@@ -20149,7 +20149,10 @@ TEST(getopts_proves_only_a_bounded_parent_request_shape) {
       {"getopts q bad-name -q", SHELL_DEP_GETOPTS_UNPROVED},
       {"getopts q choice \"$@\"", SHELL_DEP_GETOPTS_POSITIONAL},
       {"getopts q choice \"${@}\"", SHELL_DEP_GETOPTS_POSITIONAL},
-      {"getopts q choice \"${@}\" -q", SHELL_DEP_GETOPTS_UNPROVED},
+      {"getopts q choice \"${@}\" -q", SHELL_DEP_GETOPTS_EXPLICIT},
+      {"getopts q choice -q \"$@\"", SHELL_DEP_GETOPTS_EXPLICIT},
+      {"getopts q choice \"$@\" \"$@\"", SHELL_DEP_GETOPTS_EXPLICIT},
+      {"getopts q choice \"$operand\" \"$@\"", SHELL_DEP_GETOPTS_EXPLICIT},
       {"getopts q choice \"$*\"", SHELL_DEP_GETOPTS_UNPROVED},
       {"exec getopts q choice -q", SHELL_DEP_GETOPTS_NOT_PARENT},
   };

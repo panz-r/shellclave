@@ -14656,23 +14656,23 @@ static SHELL_NONNULL(1) uint8_t
     dep_wait_return(const dep_token_list_t *tokens, uint32_t command);
 
 static shell_dep_getopts_form_t dep_getopts_form(dep_builtin_argv_t argv) {
-  unsigned operand = 0;
+  unsigned operand = 0, vectors = 0;
   bool end_options = false, rejected = false;
   shell_builtin_getopts_t roles = {.phases = SHELL_GETOPTS_OPTIONS};
   dep_token_t token;
   while (dep_builtin_take_word(&argv, &token)) {
     const char *word = token.start;
     size_t width = token.len;
-    if (!rejected && operand == 2u &&
+    if (!rejected && operand >= 2u &&
         shell_expand_positional_word(word, width) ==
             SHELL_POSITIONAL_WORD_VECTOR) {
-      dep_token_t extra;
-      /* With no arguments the splice disappears and the builtin reads
-       * the same empty positional vector implicitly. Extra words, joined
-       * forms and affixes are not the same request. */
-      return dep_builtin_take_word(&argv, &extra)
-                 ? SHELL_DEP_GETOPTS_UNPROVED
-                 : SHELL_DEP_GETOPTS_POSITIONAL;
+      /* A post-destination quoted vector supplies only data arguments.
+       * Other fixed/scalar fields or another vector make an explicit
+       * list, not the original positionals. If every vector is empty
+       * and there are no other fields, the implicit vector is empty too. */
+      ++vectors;
+      ++operand;
+      continue;
     }
     const char *name;
     size_t bytes;
@@ -14717,8 +14717,9 @@ static shell_dep_getopts_form_t dep_getopts_form(dep_builtin_argv_t argv) {
     ++operand;
   }
   return rejected || operand < 2 ? SHELL_DEP_GETOPTS_REJECTED_BEFORE_SCAN
-         : operand == 2          ? SHELL_DEP_GETOPTS_POSITIONAL
-                                 : SHELL_DEP_GETOPTS_EXPLICIT;
+         : operand == 2 || (operand == 3 && vectors == 1)
+             ? SHELL_DEP_GETOPTS_POSITIONAL
+             : SHELL_DEP_GETOPTS_EXPLICIT;
 }
 
 static SHELL_NONNULL(1) bool dep_getopts_usage_failure(
