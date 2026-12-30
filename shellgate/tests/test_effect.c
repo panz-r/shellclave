@@ -5382,7 +5382,7 @@ static void test_effective_launch_environment(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(
       gate, "IFS=:; read -r item <<< on && VERIFY=$item publish_fixture",
-      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate,
                     "IFS=:; unset IFS && read -r item <<< ' on ' && "
                     "VERIFY=$item publish_fixture",
@@ -5395,6 +5395,14 @@ static void test_effective_launch_environment(void) {
                     "IFS=:; unset IFS other && read -r first second <<< 'off "
                     "on' && VERIFY=$second publish_fixture",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "IFS=:; read -r first second <<< 'off:on' && "
+                    "VERIFY=$second publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "IFS=:; read -r first second <<< 'on:off' && "
+                    "VERIFY=$second publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   check_with_limits(
       gate,
       "IFS= read -r first second <<< on && VERIFY=${second-on} publish_fixture",

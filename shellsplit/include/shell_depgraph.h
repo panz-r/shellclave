@@ -1285,9 +1285,10 @@ typedef struct {
   /* Independent raw outcomes for the selected builtin read, not the
    * aggregate list status or whether an assigned value is nonempty. */
   uint8_t read_outcomes;
-  /* Known effective IFS from the same selected read-input route versions.
-   * Bit 3 certifies a whitespace-only alphabet; bits 0..2 are space,
-   * tab and LF. Zero is unknown, not an empty IFS. */
+  /* Known selected-input IFS alphabet from the route journal. 8..15
+   * encode whitespace subsets (space/tab/LF in the low three bits);
+   * bit 7 encodes one nonwhitespace ASCII delimiter in the low 7 bits.
+   * Zero is unknown, not empty IFS. */
   uint8_t read_ifs_shape;
   /* Source argv index after the effective read head of a sole ordinary
    * assignment target. Zero includes default REPLY, multiple or dynamic

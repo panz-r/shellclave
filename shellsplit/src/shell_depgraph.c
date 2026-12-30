@@ -5366,11 +5366,11 @@ enum {
   DEP_IFS_DIGITS = 0x3ff,
   DEP_IFS_CERTAIN_SHIFT = 10,
   DEP_IFS_SELF = 1 << 20,
-  DEP_IFS_WHITESPACE_SHIFT = 21,
-  DEP_IFS_WHITESPACE_MASK = 15u << DEP_IFS_WHITESPACE_SHIFT,
-  DEP_IFS_UNSET = 1u << 25,
-  DEP_IFS_ASSIGNED = 1u << 26,
-  DEP_IFS_UNSET_VALUE = DEP_IFS_UNSET | (15u << DEP_IFS_WHITESPACE_SHIFT)
+  DEP_IFS_SHAPE_SHIFT = 21,
+  DEP_IFS_SHAPE_MASK = 255u << DEP_IFS_SHAPE_SHIFT,
+  DEP_IFS_UNSET = 1u << 29,
+  DEP_IFS_ASSIGNED = 1u << 30,
+  DEP_IFS_UNSET_VALUE = DEP_IFS_UNSET | (15u << DEP_IFS_SHAPE_SHIFT)
 };
 
 enum {
@@ -8903,8 +8903,8 @@ typedef enum {
 
 typedef struct {
   uint32_t digits;
-  bool value, format, nonwhite;
-  uint8_t whitespace;
+  bool value, format, nonwhite, multiple;
+  uint8_t whitespace, single;
 } dep_ifs_value_scan_t;
 
 static SHELL_NONNULL(3) bool dep_ifs_value_byte(unsigned char byte,
@@ -8917,6 +8917,10 @@ static SHELL_NONNULL(3) bool dep_ifs_value_byte(unsigned char byte,
   }
   if (byte >= '0' && byte <= '9')
     scan->digits |= 1u << (byte - '0');
+  if (!scan->single)
+    scan->single = byte;
+  else if (scan->single != byte)
+    scan->multiple = true;
   switch (byte) {
   case ' ':
     scan->whitespace |= 1u;
@@ -8941,9 +8945,11 @@ static uint32_t dep_ifs_known(uint32_t digits) {
 
 static SHELL_NONNULL(1) uint32_t
     dep_ifs_known_assignment(const dep_ifs_value_scan_t *scan) {
-  uint32_t shape = scan->nonwhite
-                       ? 0u
-                       : ((8u | scan->whitespace) << DEP_IFS_WHITESPACE_SHIFT);
+  unsigned alphabet = !scan->nonwhite ? 8u | scan->whitespace
+                      : !scan->multiple && scan->single && scan->single < 128u
+                          ? 128u | scan->single
+                          : 0u;
+  uint32_t shape = alphabet << DEP_IFS_SHAPE_SHIFT;
   return dep_ifs_known(scan->digits) | shape | DEP_IFS_ASSIGNED;
 }
 
@@ -8952,15 +8958,21 @@ static SHELL_NONNULL(1) uint32_t
  * assignment and unset bits across joins, so a mixed history cannot
  * accidentally turn the effective default mask into assigned bytes. */
 static uint32_t dep_ifs_append_value(uint32_t base, uint32_t suffix) {
-  uint32_t combined = (base | suffix) & ~(DEP_IFS_WHITESPACE_MASK |
-                                          DEP_IFS_UNSET | DEP_IFS_ASSIGNED);
-  uint32_t shape = suffix & DEP_IFS_WHITESPACE_MASK;
+  uint32_t combined = (base | suffix) &
+                      ~(DEP_IFS_SHAPE_MASK | DEP_IFS_UNSET | DEP_IFS_ASSIGNED);
+  uint32_t shape = suffix & DEP_IFS_SHAPE_MASK;
   if (!(base & DEP_IFS_UNSET)) {
-    uint32_t prior = base & DEP_IFS_WHITESPACE_MASK;
+    uint32_t prior = base & DEP_IFS_SHAPE_MASK;
     if (!shape || !prior || !(base & DEP_IFS_ASSIGNED))
       shape = 0u;
-    else
+    else if (shape == prior || prior == (8u << DEP_IFS_SHAPE_SHIFT))
+      ; /* An empty or identical alphabet adds no new delimiter. */
+    else if (shape == (8u << DEP_IFS_SHAPE_SHIFT))
+      shape = prior;
+    else if (!((shape | prior) & (128u << DEP_IFS_SHAPE_SHIFT)))
       shape |= prior;
+    else
+      shape = 0u; /* Mixed nonwhitespace alphabets are not encoded. */
   }
   return combined | shape | DEP_IFS_ASSIGNED;
 }
@@ -10675,10 +10687,9 @@ static uint32_t dep_ifs_join(uint32_t left, uint32_t right) {
   uint32_t certain =
       (left & right) & ((DEP_IFS_DIGITS << DEP_IFS_CERTAIN_SHIFT) |
                         DEP_IFS_SELF | DEP_IFS_UNSET | DEP_IFS_ASSIGNED);
-  uint32_t shape =
-      (left & DEP_IFS_WHITESPACE_MASK) == (right & DEP_IFS_WHITESPACE_MASK)
-          ? left & DEP_IFS_WHITESPACE_MASK
-          : 0u;
+  uint32_t shape = (left & DEP_IFS_SHAPE_MASK) == (right & DEP_IFS_SHAPE_MASK)
+                       ? left & DEP_IFS_SHAPE_MASK
+                       : 0u;
   return possible | certain | shape;
 }
 
@@ -15778,16 +15789,21 @@ static SHELL_NONNULL(1, 3, 4) bool dep_read_literal_fields(
     bool decoded =
         ifs_doc && dep_read_ifs_literal(ifs_doc, &ifs, record.character_mode);
     if (!decoded && node->cmd.read_ifs_shape) {
-      /* Borrow the selected-input route's exact whitespace alphabet;
+      /* Borrow the selected-input route's exact bounded alphabet;
        * no source-lexical scan guesses which earlier assignment survived. */
       unsigned shape = node->cmd.read_ifs_shape;
       ifs = (dep_read_ifs_t){.mode = record.character_mode};
-      if (shape & 1u)
-        ifs.bits[0] |= UINT64_C(1) << ' ';
-      if (shape & 2u)
-        ifs.bits[0] |= UINT64_C(1) << '\t';
-      if (shape & 4u)
-        ifs.bits[0] |= UINT64_C(1) << '\n';
+      if (shape & 128u) {
+        unsigned byte = shape & 127u;
+        ifs.bits[byte / 64u] |= UINT64_C(1) << (byte % 64u);
+      } else {
+        if (shape & 1u)
+          ifs.bits[0] |= UINT64_C(1) << ' ';
+        if (shape & 2u)
+          ifs.bits[0] |= UINT64_C(1) << '\t';
+        if (shape & 4u)
+          ifs.bits[0] |= UINT64_C(1) << '\n';
+      }
       decoded = true;
     }
     if (!decoded) {
@@ -23401,8 +23417,8 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7, 8) bool dep_publish_read_inputs(
           continue;
         state = observations.inputs[selection];
         uint8_t shape = (uint8_t)((dep_ifs_get(&state, &workspace->journal) &
-                                   DEP_IFS_WHITESPACE_MASK) >>
-                                  DEP_IFS_WHITESPACE_SHIFT);
+                                   DEP_IFS_SHAPE_MASK) >>
+                                  DEP_IFS_SHAPE_SHIFT);
         if (!ifs_observed)
           ifs_shape = shape;
         else if (ifs_shape != shape)
@@ -61707,6 +61723,10 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       if (n->cmd.read_ifs_shape) {
         unsigned shape = n->cmd.read_ifs_shape;
         bool valid_shape = shape >= 8u && shape <= 15u;
+        if (shape & 128u) {
+          unsigned byte = shape & 127u;
+          valid_shape = byte && !dep_read_ifs_white((unsigned char)byte);
+        }
         if (!valid_shape || !n->cmd.read_outcomes ||
             (n->cmd.read_outcomes & SHELL_DEP_READ_UNPROVED))
           dep_validation_error(&r, "CMD node %u: inconsistent read IFS shape",
