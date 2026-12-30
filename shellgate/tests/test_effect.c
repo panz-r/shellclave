@@ -14247,6 +14247,15 @@ static void test_declared_getter_restores_the_original_scalar(void) {
   check(gate,
         "old=$(get_mode) || exit; copy=\"$old\" || exit; "
         "later=\"$copy\" || exit; set_mode test; set_mode \"$later\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "old=$(get_mode) || exit; first=\"$old\" || exit; "
+        "second=\"$first\" || exit; third=\"$second\" || exit; "
+        "set_mode test; set_mode \"$third\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "old=$(get_mode) || exit; first=\"$old\"; second=\"$first\" || exit; "
+        "third=\"$second\" || exit; set_mode test; set_mode \"$third\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate,
         "old=$(get_mode) || exit; set_mode test; "

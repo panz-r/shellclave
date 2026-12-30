@@ -41682,8 +41682,27 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) bool observe_snapshot_cover(
   if (!cover)
     return false;
   const shell_flow_graph_t *flow = &memo->graph;
-  for (; cover; cover >>= 16u) {
-    uint16_t at = (uint16_t)cover - 1u;
+  shell_flow_point_set_t discovered = {0};
+  uint16_t work[SHELL_FLOW_MAX_POINTS], used = 0u;
+  /* Covers name writes, not values. Follow their actual pre-store
+   * inputs. Acyclic scheduling ensures this dependency walk cannot
+   * close a loop before finding an approved origin. */
+  for (uint16_t next = 0u;;) {
+    for (; cover; cover >>= 16u) {
+      uint16_t at = (uint16_t)cover - 1u;
+      if (shell_flow_point_contains(&discovered, at))
+        continue;
+      shell_flow_point_insert(&discovered, at);
+      work[used++] = at;
+    }
+    if (next == used)
+      return true;
+    if (*visits >= SG_EFFECT_MAX_VISITS) {
+      *error = SG_ERR_TRUNC;
+      return false;
+    }
+    ++*visits;
+    uint16_t at = work[next++];
     const shell_flow_point_t *point = &flow->points[at];
     if (point->kind == SHELL_FLOW_CAPTURE_SUCCESS) {
       if (!approved[point->owner])
@@ -41693,7 +41712,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) bool observe_snapshot_cover(
     }
     const char *name;
     size_t width;
-    if (!shell_flow_scalar_copy_source(dep, point, &name, &width))
+    if (!memo->schedule.acyclic ||
+        !shell_flow_scalar_copy_source(dep, point, &name, &width))
       return false;
     const uint32_t *origins =
         snapshot_restore_origins(dep, memo, name, width, visits);
@@ -41701,18 +41721,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) bool observe_snapshot_cover(
       *error = SG_ERR_TRUNC;
       return false;
     }
-    uint32_t original = origins[at]; /* The copy reads the pre-store value. */
-    if (!original)
+    cover = origins[at]; /* Snapshot value before this store. */
+    if (!cover)
       return false;
-    for (; original; original >>= 16u) {
-      uint16_t saved = (uint16_t)original - 1u;
-      if (flow->points[saved].kind != SHELL_FLOW_CAPTURE_SUCCESS ||
-          !approved[flow->points[saved].owner])
-        return false; /* Do not chase an unbounded chain or cycle. */
-      shell_flow_point_insert(observed, saved);
-    }
   }
-  return true;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
