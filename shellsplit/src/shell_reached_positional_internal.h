@@ -39,6 +39,10 @@ const shell_dep_word_value_t *shell_reached_repeated_vector_materialize(
     const shell_dep_graph_t *dep, shell_flow_positional_frame_t frame,
     unsigned repetitions, shell_reached_vector_cache_t *cache,
     uint32_t *remaining, bool *limited) SHELL_NONNULL(1, 4, 5, 6);
+const shell_dep_word_value_t *shell_reached_repeated_value_materialize(
+    const shell_dep_word_value_t *base, unsigned repetitions,
+    shell_reached_vector_cache_t *cache, uint32_t *remaining, bool *limited)
+    SHELL_NONNULL(3, 4, 5);
 void shell_reached_vector_destroy(shell_reached_vector_cache_t *cache)
     SHELL_NONNULL(1);
 

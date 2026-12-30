@@ -2896,8 +2896,14 @@ const shell_dep_word_value_t *shell_reached_repeated_vector_materialize(
     const shell_dep_graph_t *dep, shell_flow_positional_frame_t frame,
     unsigned repetitions, shell_reached_vector_cache_t *cache,
     uint32_t *remaining, bool *limited) {
-  const shell_dep_word_value_t *base =
-      shell_reached_vector_materialize(dep, frame, cache, remaining, limited);
+  return shell_reached_repeated_value_materialize(
+      shell_reached_vector_materialize(dep, frame, cache, remaining, limited),
+      repetitions, cache, remaining, limited);
+}
+
+const shell_dep_word_value_t *shell_reached_repeated_value_materialize(
+    const shell_dep_word_value_t *base, unsigned repetitions,
+    shell_reached_vector_cache_t *cache, uint32_t *remaining, bool *limited) {
   if (!base || !base->count)
     return base;
   size_t fields = 1u + repetitions * (base->count - 1u);
@@ -3548,10 +3554,18 @@ bool shell_reached_positional_prepare(
         unsigned repetitions;
         if (shell_word_repeated_positional_vectors(
                 cmd->tokens[token], cmd->token_lens[token], &repetitions)) {
-          if (frame.owner != SHELL_FLOW_NO_OWNER || !frame.count) {
+          if (frame.count != UINT8_MAX) {
+            const shell_dep_word_value_t *base = out->values[owner];
+            if (!base) {
+              base = shell_reached_selected_vector_materialize(
+                  dep, &flow, &schedule, out->frames, owner, frame, &out->cache,
+                  remaining, &limited);
+              if (base)
+                out->values[owner] = base;
+            }
             const shell_dep_word_value_t *value =
-                shell_reached_repeated_vector_materialize(
-                    dep, frame, repetitions, &out->cache, remaining, &limited);
+                shell_reached_repeated_value_materialize(
+                    base, repetitions, &out->cache, remaining, &limited);
             if (value)
               (void)shell_reached_argument_record(&out->cache, out->scalars,
                                                   owner, token, value);

@@ -15326,6 +15326,17 @@ static void test_reaching_positional_vector_command_policy(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "set -- au; set -- discard \"$@\" && logtool \"${@}dit\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.path = "/project/aa";
+  rule.first.path_length = sizeof("/project/aa") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "set -- a; set -- \"$1\" && logtool discard \"$@\"\"$@\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "set -- b; set -- \"$1\" && logtool discard \"$@\"\"$@\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path = "/project/audit";
+  rule.first.path_length = sizeof("/project/audit") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
   check(gate, "set -- oth; set -- discard \"$@\" && logtool \"${@}er\"",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "set -- discard au; logtool \"${@}dit\"", SG_EFFECT_MATCH,
@@ -15572,6 +15583,8 @@ static void test_command_policy_uses_same_actual_positional_vector(void) {
       "set -- au dit; logtool discard \"$1$2\"",
       "part=au && set -- dit && logtool discard \"$part$1\"",
       "item=preaudit && logtool discard \"${item#pre}\"",
+      "set -- audit; set -- \"${@:2}\" && logtool \"$@\"\"$@\" discard audit",
+
       "set -- au; set -- discard \"$@\" && logtool \"${@}dit\"",
       "set -- x; set -- \"${@:2}\" && logtool discard \"au$@dit\"",
 
