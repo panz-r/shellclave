@@ -35161,6 +35161,21 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
               SHELL_FLOW_INVOCATION_UNREACHED)
         continue;
     }
+    /* The isolated numeric-operand certificate proves inherited parent
+     * bytes at a sole child wait, not an eligible child of that shell.
+     * With no represented child launch in that scope, the same-owning
+     * source requirement is definitely violated, not merely unresolved. */
+    bool inherited_handle =
+        phases && subject == FACT_YES &&
+        node->cmd.status_wait_numeric_operand &&
+        (node->cmd.group_kinds & SHELL_GROUP_SUBSHELL) &&
+        shell_flow_command_invocation_status(phases, (uint8_t)owner) ==
+            SHELL_FLOW_INVOCATION_REACHED;
+    if (inherited_handle) {
+      consider(best, rank, step, FACT_YES, UINT32_MAX, UINT32_MAX, owner,
+               UINT32_MAX);
+      return SG_OK;
+    }
     uint8_t launch = SHELL_FLOW_NO_OWNER;
     if (phases && subject == FACT_YES) {
       error = prepare_selected_wait_owner(graph, parent, (uint8_t)owner, visits,

@@ -15432,7 +15432,6 @@ static SHELL_NONNULL(1, 2, 3) bool dep_wait_numeric_operand_shape(
   if (cmd->kind != SHELL_COMMAND_SIMPLE || !cmd->effective_command_known ||
       !dep_builtin_return_wrapper(cmd->effective_command_wrapper) ||
       cmd->backgrounded || cmd->status_pipeline ||
-      (cmd->group_kinds & SHELL_GROUP_SUBSHELL) ||
       cmd->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
       (cmd->has_redirections && (!cmd->status_file_redirections ||
                                  cmd->status_persistent_parent_setup)) ||
@@ -15479,6 +15478,22 @@ static SHELL_NONNULL(1, 2, 3) bool dep_wait_numeric_operand_shape(
   if (operand)
     *operand = first;
   return true;
+}
+
+static SHELL_NONNULL(1, 2, 3) bool dep_wait_matches_deferred(
+    const shell_dep_cmd_t *cmd, const char *source,
+    const dep_subgraph_streams_t *streams) {
+  if (!streams->deferred_wait_count)
+    return false;
+  const char *name;
+  size_t length;
+  unsigned operand;
+  if (!dep_wait_numeric_operand_shape(cmd, &name, &length, &operand))
+    return false;
+  for (unsigned k = 0; k < streams->deferred_wait_count; ++k)
+    if (cmd->tokens[operand] == source + streams->deferred_wait_offsets[k])
+      return true;
+  return false;
 }
 
 /* last_pid receives true for a raw "$!" read. A named argument is safe
@@ -43112,6 +43127,15 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
            dep_scoped_builtin_source(&node->cmd, command, tokens->count,
                                      expansion_outcomes)))
         node->cmd.status_builtin_return = exec_certificate;
+      /* The root's deferred operand inventory is private until final
+       * parent-CFG certification. Both returns are needed now so the
+       * ordinary compound status census can include this candidate. */
+      if (!command && !depth && !expansion_outcomes && !in_pipeline &&
+          !node->cmd.status_builtin_return &&
+          dep_wait_matches_deferred(&node->cmd, cmd, streams)) {
+        node->cmd.status_builtin_return = SHELL_DEP_RETURN_EITHER;
+        node->cmd.status_wait_numeric_operand = true;
+      }
       if (node->cmd.status_builtin_return != SHELL_DEP_RETURN_SUCCESS) {
         node->cmd.status_persistent_single_aux_edit = SHELL_DEP_AUX_EDIT_NONE;
         node->cmd.status_persistent_parent_setup = false;
@@ -49959,6 +49983,49 @@ size_t shell_analysis_loop_start(const char *source, size_t length) {
  * induction. A candidate that cannot be proved (or any opaque parent
  * invocation) defeats the entire provisional set. No provisional fact is
  * published, and the same query checks retained graph validation. */
+/* A sole immediate wait in an isolated child inherits the parent's
+ * numeric bytes, not its waitable children. Prove the value at the
+ * isolated entry without following or inferring any child mutations.
+ * Reject nested isolated frames, group setup and multiple child stages. */
+static SHELL_NONNULL(1, 2, 3, 4) bool dep_isolated_wait_value(
+    const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, uint8_t owner, const char *name,
+    size_t length) {
+  uint8_t outer = flow->owner_parent[owner];
+  if (!outer)
+    return false;
+  uint8_t group = outer - 1u;
+  const shell_dep_node_t *node = &graph->nodes[group];
+  if (node->type != SHELL_NODE_GROUP ||
+      node->group.kind != SHELL_GROUP_SUBSHELL ||
+      node->group.status_stage_count != 1u ||
+      node->group.status_file_redirections)
+    return false;
+  for (outer = flow->owner_parent[group]; outer;
+       outer = flow->owner_parent[outer - 1u]) {
+    const shell_dep_node_t *ancestor = &graph->nodes[outer - 1u];
+    if (ancestor->type != SHELL_NODE_GROUP ||
+        ancestor->group.kind == SHELL_GROUP_SUBSHELL ||
+        ancestor->group.status_file_redirections)
+      return false;
+  }
+  uint16_t entry = SHELL_FLOW_NO_POINT;
+  for (uint16_t at = 0; at < flow->point_count; ++at)
+    if (flow->points[at].owner == group) {
+      if (flow->points[at].kind != SHELL_FLOW_ROUTE ||
+          entry != SHELL_FLOW_NO_POINT)
+        return false;
+      entry = at;
+    }
+  if (entry == SHELL_FLOW_NO_POINT)
+    return false;
+  uint8_t origins[SHELL_FLOW_MAX_POINTS];
+  return shell_flow_saved_child_values(graph, flow, commands, schedule, name,
+                                       length, origins) &&
+         origins[entry] != SHELL_FLOW_NO_OWNER;
+}
+
 static SHELL_NONNULL(1) bool dep_prove_wait_numeric_operands(
     const shell_dep_graph_t *graph) {
   shell_flow_owner_set_t candidates = {0};
@@ -49997,6 +50064,14 @@ static SHELL_NONNULL(1) bool dep_prove_wait_numeric_operands(
     if (!dep_wait_numeric_operand_shape(&graph->nodes[owner].cmd, &name,
                                         &length, &first))
       return false;
+    if (graph->nodes[owner].cmd.group_kinds & SHELL_GROUP_SUBSHELL) {
+      if (graph->nodes[owner].cmd.token_count != first + 1u ||
+          !dep_isolated_wait_value(graph, &flow, &commands, &schedule, owner,
+                                   name, length))
+        return false;
+      candidates.bits[owner / 8u] &= (uint8_t)~(1u << (owner % 8u));
+      continue;
+    }
     if (graph->nodes[owner].cmd.token_count == first + 2u) {
       bool exact = false;
       for (uint16_t i = 0; i < commands.invocation_count; ++i) {
@@ -50024,7 +50099,8 @@ static SHELL_NONNULL(1) bool dep_prove_wait_numeric_operands(
       const char *other;
       size_t width;
       unsigned operand;
-      if (!dep_wait_numeric_operand_shape(&graph->nodes[j].cmd, &other, &width,
+      if ((graph->nodes[j].cmd.group_kinds & SHELL_GROUP_SUBSHELL) ||
+          !dep_wait_numeric_operand_shape(&graph->nodes[j].cmd, &other, &width,
                                           &operand) ||
           graph->nodes[j].cmd.token_count != operand + 1u || width != length ||
           memcmp(name, other, width))
@@ -50043,23 +50119,11 @@ static SHELL_NONNULL(1, 2, 3) bool dep_certify_wait_numeric_operands(
     return true;
   unsigned matched = 0;
   for (uint32_t j = 0; j < graph->node_count; ++j) {
-    shell_dep_node_t *node = &graph->nodes[j];
-    const char *name;
-    size_t length;
-    unsigned operand;
-    if (node->type != SHELL_NODE_CMD || node->execution_ordinal ||
-        node->cmd.status_builtin_return ||
-        !dep_wait_numeric_operand_shape(&node->cmd, &name, &length, &operand))
-      continue;
-    const char *word = node->cmd.tokens[operand];
-    bool deferred = false;
-    for (unsigned k = 0; k < streams->deferred_wait_count; ++k)
-      deferred |= word == source + streams->deferred_wait_offsets[k];
-    if (!deferred)
-      continue;
-    node->cmd.status_builtin_return = SHELL_DEP_RETURN_EITHER;
-    node->cmd.status_wait_numeric_operand = true;
-    ++matched;
+    const shell_dep_node_t *node = &graph->nodes[j];
+    if (node->type == SHELL_NODE_CMD && !node->execution_ordinal &&
+        node->cmd.status_wait_numeric_operand &&
+        dep_wait_matches_deferred(&node->cmd, source, streams))
+      ++matched;
   }
   if (matched == streams->deferred_wait_count &&
       dep_prove_wait_numeric_operands(graph) &&
@@ -52395,7 +52459,9 @@ static SHELL_NONNULL(1, 2) bool dep_validation_builtin_return(
   const shell_dep_cmd_t *cmd = &node->cmd;
   if (node->execution_ordinal || cmd->status_shell_exit ||
       !dep_foreground_observation(cmd) ||
-      !(cmd->status_pipeline || (cmd->group_kinds & SHELL_GROUP_SUBSHELL)
+      !(cmd->status_wait_numeric_operand
+            ? dep_builtin_return_wrapper(cmd->effective_command_wrapper)
+        : (cmd->status_pipeline || (cmd->group_kinds & SHELL_GROUP_SUBSHELL))
             ? dep_pipeline_builtin_shape(cmd)
             : dep_builtin_return_wrapper(cmd->effective_command_wrapper)) ||
       cmd->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||

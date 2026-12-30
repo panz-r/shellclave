@@ -4622,6 +4622,21 @@ static SHELL_NONNULL(1, 2, 4) void flow_job_propagate(
   }
 }
 
+/* Share the complete parent invocation admission for value and owner
+ * projections. An opaque callback could launch an unrepresented child
+ * between later points; a subsequent launch alone cannot restore coverage. */
+static SHELL_NONNULL(1, 2, 3) bool flow_job_parent_covered(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands) {
+  if (!commands->async_launch_count)
+    return false;
+  for (uint16_t i = 0; i < commands->invocation_count; ++i)
+    if (!shell_dep_job_analysis_preserves_parent(
+            &dep->nodes[graph->points[commands->invocation[i]].owner].cmd))
+      return false;
+  return true;
+}
+
 static SHELL_NONNULL(1, 2, 3, 5, 6) void flow_job_wait_index(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands,
@@ -4629,18 +4644,13 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) void flow_job_wait_index(
     shell_flow_last_job_wait_index_t *out) {
   memset(out->owner, SHELL_FLOW_NO_OWNER, sizeof out->owner);
   out->saved_is_latest = (shell_flow_owner_set_t){0};
-  if (!commands->async_launch_count)
+  if (!flow_job_parent_covered(dep, graph, commands))
     return;
   shell_flow_owner_set_t selected = {0};
   bool requested = false;
   for (uint16_t i = 0; i < commands->invocation_count; ++i) {
     uint8_t owner = graph->points[commands->invocation[i]].owner;
     const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
-    /* An opaque current-shell callback could register a handler that
-     * launches between subsequent points. Do not recover simply by
-     * seeing another launch in this partially covered shell. */
-    if (!shell_dep_job_analysis_preserves_parent(cmd))
-      return;
     if (flow_wait_job_selected(cmd, state->name, state)) {
       shell_flow_owner_insert(&selected, owner);
       requested = true;
@@ -4738,6 +4748,31 @@ void shell_flow_saved_job_wait_index_build(
   free(histories);
 }
 
+bool shell_flow_saved_child_values(const shell_dep_graph_t *dep,
+                                   const shell_flow_graph_t *graph,
+                                   const shell_flow_command_index_t *commands,
+                                   const shell_flow_schedule_t *schedule,
+                                   const char *name, size_t length,
+                                   uint8_t *owners) {
+  memset(owners, SHELL_FLOW_NO_OWNER, graph->point_count);
+  if (!schedule->acyclic || !flow_job_parent_covered(dep, graph, commands))
+    return false;
+  memset(owners, 0, graph->point_count);
+  uint16_t attributes[SHELL_FLOW_MAX_POINTS] = {0};
+  flow_job_state_t state = {.saved = owners,
+                            .attributes = attributes,
+                            .name = name,
+                            .length = length};
+  uint8_t *histories = flow_prepare_job_copies(dep, graph, &state);
+  flow_job_propagate(dep, graph, schedule, &state);
+  free(histories);
+  for (uint16_t at = 0; at < graph->point_count; ++at)
+    owners[at] = owners[at] && owners[at] != SHELL_FLOW_NO_OWNER
+                     ? (uint8_t)(owners[at] - 1u)
+                     : SHELL_FLOW_NO_OWNER;
+  return true;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 6, 7) void flow_wait_request_candidates(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands,
@@ -4752,14 +4787,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) void flow_wait_request_candidates(
       selected.request.last_pid ? 1u : selected.request.named_count;
   /* Cycles can reenter a source owner with a different process instance.
    * Keep the request but don't attach an exact instance to that owner. */
-  if (count && schedule->acyclic && commands->async_launch_count) {
-    for (uint16_t i = 0; i < commands->invocation_count; ++i) {
-      uint8_t owner = graph->points[commands->invocation[i]].owner;
-      if (!shell_dep_job_analysis_preserves_parent(&dep->nodes[owner].cmd)) {
-        *out = selected;
-        return;
-      }
-    }
+  if (count && schedule->acyclic &&
+      flow_job_parent_covered(dep, graph, commands)) {
     for (unsigned i = 0; i < count; ++i) {
       uint8_t saved[SHELL_FLOW_MAX_POINTS] = {0};
       uint16_t attributes[SHELL_FLOW_MAX_POINTS] = {0};

@@ -1637,6 +1637,19 @@ void shell_flow_last_job_wait_index_build(
     const shell_flow_schedule_t *schedule,
     shell_flow_last_job_wait_index_t *out) SHELL_NONNULL(1, 2, 3, 5);
 
+/* Project one saved child's value origin in the parent frame at each
+ * point of an acyclic parent continuation. NO_OWNER means unproved.
+ * This is a parent scalar history, not a proof of the ownership or
+ * current local value inside a child command. A caller may use it at
+ * the entry of a certified isolated scope, before local mutation. */
+bool shell_flow_saved_child_values(const shell_dep_graph_t *dep,
+                                   const shell_flow_graph_t *graph,
+                                   const shell_flow_command_index_t *commands,
+                                   const shell_flow_schedule_t *schedule,
+                                   const char *name, size_t length,
+                                   uint8_t *owners)
+    SHELL_NONNULL(1, 2, 3, 4, 5, 7);
+
 typedef struct {
   shell_dep_wait_result_request_t request;
   /* Corresponding source launch owners, or NO_OWNER where unproved.
