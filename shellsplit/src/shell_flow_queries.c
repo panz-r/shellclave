@@ -3535,6 +3535,15 @@ reached_composed_positional(unsigned index, const char **value, size_t *length,
       *value = *length ? NULL : "";
       return *length ? SHELL_WORD_SCALAR_SET_BYTE_COUNT : SHELL_WORD_SCALAR_SET;
     }
+    bool nonempty = false;
+    if (!*c->limited && !shell_reached_positional_field_nonempty_limited(
+                            c->dep, c->flow, c->schedule,
+                            c->view->frames_ready ? c->view->frames : NULL,
+                            c->owner, index, &nonempty, &exact, c->remaining,
+                            reached_replacement_named_lookup, c))
+      *c->limited = true;
+    if (!*c->limited && exact && nonempty)
+      return SHELL_WORD_SCALAR_SET_NONEMPTY;
   }
   return c->frame.count != UINT8_MAX && index <= c->frame.count
              ? SHELL_WORD_SCALAR_SET_OPAQUE
@@ -4041,6 +4050,14 @@ selected_replacement_position(unsigned index, const char **value,
         return *length ? SHELL_WORD_SCALAR_SET_BYTE_COUNT
                        : SHELL_WORD_SCALAR_SET;
       }
+      bool nonempty;
+      if (!c->limited &&
+          !shell_reached_positional_field_nonempty_limited(
+              c->dep, c->flow, c->schedule, c->frames, c->owner, index,
+              &nonempty, &known, c->remaining, c->lookup, c->lookup_context))
+        c->limited = true;
+      if (!c->limited && known && nonempty)
+        return SHELL_WORD_SCALAR_SET_NONEMPTY;
     }
   }
   if (index && index != SHELL_WORD_POSITIONAL_JOINED_REQUEST &&
@@ -4537,6 +4554,29 @@ bool shell_reached_positional_field_project_limited(
                                     scratch, sizeof scratch, value, known,
                                     remaining, 0u, false, lookup,
                                     lookup_context, project, project_context);
+}
+
+static bool flow_positional_nonempty(const char *bytes, size_t length,
+                                     size_t *value, void *context) {
+  (void)bytes;
+  (void)context;
+  *value = length != 0u;
+  return true;
+}
+
+bool shell_reached_positional_field_nonempty_limited(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner, unsigned index,
+    bool *nonempty, bool *known, uint32_t *remaining,
+    shell_reached_positional_named_lookup_fn lookup, void *context) {
+  size_t value;
+  if (!shell_reached_positional_field_project_limited(
+          dep, flow, schedule, frames, owner, index, &value, known, remaining,
+          flow_positional_nonempty, NULL, lookup, context))
+    return false;
+  *nonempty = *known && value != 0u;
+  return true;
 }
 
 bool shell_reached_positional_join_extent_limited(
@@ -10512,6 +10552,16 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
               if (measured && written && written <= FLOW_SCALAR_BYTE_COUNT_MAX)
                 catalog->representatives[id] =
                     (uint8_t)(FLOW_SCALAR_BYTE_COUNT_BASE + written);
+              else if (!measured) {
+                bool nonempty;
+                if (!shell_reached_positional_field_nonempty_limited(
+                        dep, flow, &schedule, positional, point->owner, index,
+                        &nonempty, &measured, remaining,
+                        flow_catalog_replacement_binding, &query))
+                  return false;
+                if (measured && nonempty)
+                  catalog->representatives[id] = FLOW_SCALAR_SET_NONEMPTY_TOKEN;
+              }
             }
           }
         }

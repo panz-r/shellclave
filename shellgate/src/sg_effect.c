@@ -13165,6 +13165,21 @@ compose_positional_binding(unsigned index, const char **value, size_t *length,
     *value = *length ? NULL : "";
     return *length ? SHELL_WORD_SCALAR_SET_BYTE_COUNT : SHELL_WORD_SCALAR_SET;
   }
+  if (*composition->query->error == SG_OK && frame &&
+      frame->count != UINT8_MAX && index <= frame->count) {
+    entry_scalar_arguments_t *memo = composition->query->subjects->entry_scalar;
+    uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
+    bool nonempty, known;
+    if (!shell_reached_positional_field_nonempty_limited(
+            composition->query->subjects->graph, memo->flow, memo->schedule,
+            memo->positional, composition->query->owner, index, &nonempty,
+            &known, &remaining, effect_replacement_named_lookup,
+            composition->query))
+      *composition->query->error = SG_ERR_TRUNC;
+    *memo->visits = SG_EFFECT_MAX_VISITS - remaining;
+    if (*composition->query->error == SG_OK && known && nonempty)
+      return SHELL_WORD_SCALAR_SET_NONEMPTY;
+  }
   return frame && frame->count != UINT8_MAX && index <= frame->count
              ? SHELL_WORD_SCALAR_SET_OPAQUE
              : SHELL_WORD_SCALAR_UNKNOWN;
