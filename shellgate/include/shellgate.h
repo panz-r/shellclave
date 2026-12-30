@@ -5201,8 +5201,8 @@ typedef struct {
    * consecutive lock count (2..8). Every earlier lock remains held until
    * the worker completes; keys are exact byte identities, not paths. */
   uint8_t first_lock_argument, lock_argument_count;
-  /* Split only at a certified exact parent wait-all termination success,
-   * and only when every selected launch has one definite latest barrier. */
+  /* Split possible co-occurrence at certified exact parent wait-all
+   * successes. Separate routes may hit different successful barriers. */
   bool lock_order_credit_wait_all;
   /* ATOMIC_PIPE_RECORDS only. The admitted form promises one blocking
    * write per record of no more than maximum_record_bytes. pipe_atomic_bytes

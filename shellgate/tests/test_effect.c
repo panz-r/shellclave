@@ -13686,6 +13686,19 @@ static void test_declared_worker_lock_order_detects_transitive_cycles(void) {
         "pair a b & if probe; then wait -f || exit; else :; fi; "
         "pair b a & wait",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t repeated[32];
+  for (unsigned j = 0u; j < 32u; ++j) {
+    repeated[j] = rule;
+    repeated[j].id += j;
+  }
+  CHECK(sg_gate_set_effect_rules(gate, repeated, 32u) == SG_OK);
+  shellsplit_test_source_scan_reset();
+  check(gate, "pair a b & wait -f || exit; pair b a & wait", SG_EFFECT_NO_MATCH,
+        0, 0);
+  /* check exercises both borrowed-graph and source evaluation. Each
+   * evaluation constructs exactly one raw wait census. */
+  CHECK(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_LOCK_EPOCH_INDEX) ==
+        2u);
   rule.lock_argument_count = 9;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.first_lock_argument = 2;

@@ -31283,7 +31283,7 @@ typedef struct {
     uint8_t exits;
   } pending_completion[2];
   bool complete_launch_index, ordered, reverse_indexed;
-  bool outstanding_waits_ready;
+  bool wait_phases_ready, outstanding_waits_ready;
   shell_flow_wait_termination_index_t outstanding_waits;
   bool direct_wait_ready;
   shell_flow_last_job_wait_index_t direct_wait;
@@ -33499,7 +33499,7 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
   cache->schedule.singleton_count = cache->schedule.singleton_cyclic =
       cache->schedule.cold_route_misses = 0;
   cache->commands_ready = false;
-  cache->outstanding_waits_ready = false;
+  cache->wait_phases_ready = cache->outstanding_waits_ready = false;
   cache->direct_wait_ready = false;
   cache->ordered = cache->reverse_indexed = false;
   cache->pair.forward_grade = cache->pair.reverse_grade =
@@ -33527,6 +33527,24 @@ static SHELL_NONNULL(1, 2) sg_error_t
     ++test_background_parent_censuses;
 #endif
   }
+  return SG_OK;
+}
+
+/* Keep raw wait ports separate from named-source analysis. A lock policy
+ * needs only the already certified all-child successes. */
+static SHELL_NONNULL(1, 2, 3) sg_error_t
+    prepare_parent_wait_phases(const shell_dep_graph_t *graph,
+                               background_parent_cache_t *parent,
+                               uint32_t *visits) {
+  if (parent->wait_phases_ready)
+    return SG_OK;
+  unsigned points = parent->graph.point_count;
+  if (points > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += points;
+  shell_flow_wait_termination_index_build(
+      graph, &parent->graph, &parent->commands, &parent->outstanding_waits);
+  parent->wait_phases_ready = true;
   return SG_OK;
 }
 
@@ -34123,7 +34141,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   /* Acyclic global orders are safe on every subset. Only refine a
    * genuine residual cycle, borrowing the original edge keys in place. */
   if (witness != SHELL_FLOW_NO_OWNER) {
-    shell_flow_wait_termination_index_t waits;
     const shell_flow_point_set_t *cuts = NULL;
     if (modeled)
       ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
@@ -34131,16 +34148,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
       error = background_parent_commands(parent, visits);
       if (error != SG_OK)
         return error;
-      uint32_t work = 5u * parent->graph.point_count;
-      if (work > SG_EFFECT_MAX_VISITS - *visits)
-        return SG_ERR_TRUNC;
-      *visits += work;
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
-      shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_LOCK_EPOCH_INDEX);
+      if (!parent->wait_phases_ready)
+        shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_LOCK_EPOCH_INDEX);
 #endif
-      shell_flow_wait_termination_index_build(graph, &parent->graph,
-                                              &parent->commands, &waits);
-      cuts = &waits.all_success;
+      error = prepare_parent_wait_phases(graph, parent, visits);
+      if (error != SG_OK)
+        return error;
+      cuts = &parent->outstanding_waits.all_success;
     }
     if (modeled && unknown == SHELL_FLOW_NO_OWNER && order.used > 1u &&
         lock_order_partition_cohorts(parent, &order, cuts, visits))
@@ -34331,13 +34346,11 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
   if (parent->outstanding_waits_ready)
     return SG_OK;
   ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
+  sg_error_t phases = prepare_parent_wait_phases(graph, parent, visits);
+  if (phases != SG_OK)
+    return phases;
   unsigned points = parent->graph.point_count;
-  if (points > SG_EFFECT_MAX_VISITS - *visits)
-    return SG_ERR_TRUNC;
-  *visits += points;
   shell_flow_wait_termination_index_t *waits = &parent->outstanding_waits;
-  shell_flow_wait_termination_index_build(graph, &parent->graph,
-                                          &parent->commands, waits);
   bool acyclic = parent->schedule.value.acyclic;
   shell_flow_point_set_t remaining = waits->saved_success;
   for (uint16_t i = 0; acyclic && i < parent->commands.success_count; ++i) {
