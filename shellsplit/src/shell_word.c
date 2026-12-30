@@ -789,7 +789,7 @@ bool shell_word_passive_assignment_value(const char *text, size_t length) {
   return shell_builtin_visit_word_mode(
              text, length, origin_ignore_literal, passive_assignment_fragment,
              &rejected,
-             SHELL_WORD_VISIT_TEST_TRANSFORMS |
+             SHELL_WORD_VISIT_ASSIGNMENT_TRANSFORMS |
                  SHELL_WORD_VISIT_UNQUOTED_DYNAMIC |
                  SHELL_WORD_VISIT_REJECT_EMPTY_PROCESS,
              NULL) &&
@@ -855,7 +855,8 @@ static SHELL_NONNULL(1, 3, 9, 11) bool write_bound_scalar_word(
   unsigned mode =
       SHELL_WORD_VISIT_TEST_TRANSFORMS | SHELL_WORD_VISIT_REJECT_EMPTY_PROCESS;
   if (assignment)
-    mode |= SHELL_WORD_VISIT_UNQUOTED_DYNAMIC;
+    mode |= SHELL_WORD_VISIT_UNQUOTED_DYNAMIC |
+            SHELL_WORD_VISIT_ASSIGNMENT_TRANSFORMS;
   if (!shell_builtin_visit_word_mode(text, length, bound_quoted_literal,
                                      bound_quoted_fragment, &word, mode,
                                      NULL) ||

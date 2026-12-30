@@ -1546,6 +1546,8 @@ enum {
   SHELL_WORD_VISIT_UNQUOTED_DYNAMIC = 1u,
   SHELL_WORD_VISIT_TEST_TRANSFORMS = 2u,
   SHELL_WORD_VISIT_REJECT_EMPTY_PROCESS = 4u,
+  /* Assignment RHS only: no field splitting or pathname expansion. */
+  SHELL_WORD_VISIT_ASSIGNMENT_TRANSFORMS = 8u,
 };
 
 static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_mode(
@@ -1641,7 +1643,8 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_mode(
                                                   &after) ||
             (!shell_builtin_parameter_is_scalar(word + position,
                                                 after - position) &&
-             !((mode & SHELL_WORD_VISIT_TEST_TRANSFORMS) && quote == '"' &&
+             !((((mode & SHELL_WORD_VISIT_TEST_TRANSFORMS) && quote == '"') ||
+                (mode & SHELL_WORD_VISIT_ASSIGNMENT_TRANSFORMS)) &&
                shell_builtin_test_scalar_transform(word + position,
                                                    after - position))))
           return false;
