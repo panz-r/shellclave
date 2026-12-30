@@ -9123,9 +9123,12 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_read_prepare(
                        dep_prefix_assignment_contains(prefixes, token);
     dynamic_target |= (role & SHELL_BUILTIN_ROLE_DYNAMIC) != 0;
     if (role & SHELL_BUILTIN_ROLE_TARGET) {
+      const char *name = token->start;
+      size_t width = token->len;
       if (plain_target || !(role & SHELL_BUILTIN_ROLE_WRITE) ||
           scan.target_shapes != SHELL_READ_TARGET_NAME ||
-          scan.literal_count != token->len || word->restored ||
+          !shell_test_static_presence_name(&name, &width) ||
+          scan.literal_count != width || word->restored ||
           word->variable != SHELL_BUILTIN_VARIABLE_STATIC ||
           word->effect.variable)
         complex_target = true;
@@ -15149,10 +15152,7 @@ bool shell_dep_read_plain_target(const shell_dep_cmd_t *cmd, const char **name,
     return false;
   const char *word = cmd->tokens[index];
   size_t width = cmd->token_lens[index];
-  uint8_t shape = SHELL_READ_TARGET_START;
-  for (size_t j = 0; shape && j < width; ++j)
-    shape = shell_builtin_read_target_byte(shape, (unsigned char)word[j]);
-  if (shape != SHELL_READ_TARGET_NAME || shell_builtin_name_index(word, width))
+  if (!shell_test_static_presence_name(&word, &width))
     return false;
   *name = word;
   *length = width;

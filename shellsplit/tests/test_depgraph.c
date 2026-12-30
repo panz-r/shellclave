@@ -20614,7 +20614,8 @@ TEST(read_target_proof_excludes_split_or_restored_destinations) {
       "read -r <queue",
       "read -r a b <queue",
       "item=old read -r item <queue",
-      "read -r 'item' <queue",
+      "read -r 'it'em <queue",
+      "item=old read -r 'item' <queue",
       "read -t 0 item <queue",
   };
   shell_dep_graph_t graph;
@@ -20627,6 +20628,18 @@ TEST(read_target_proof_excludes_split_or_restored_destinations) {
     size_t length;
     ASSERT(
         !shell_dep_read_plain_target(&graph.nodes[owner].cmd, &name, &length));
+  }
+  const char *admitted[] = {"read -r 'item' <queue", "read -r \"item\" <queue"};
+  for (unsigned j = 0; j < sizeof admitted / sizeof *admitted; ++j) {
+    ASSERT(parse(admitted[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_nth_cmd(&graph, 0);
+    const char *name;
+    size_t length;
+    ASSERT(owner >= 0);
+    ASSERT(
+        shell_dep_read_plain_target(&graph.nodes[owner].cmd, &name, &length));
+    ASSERT(length == 4u && !memcmp(name, "item", 4u));
   }
   pass_count++;
 }

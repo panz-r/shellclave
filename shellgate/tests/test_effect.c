@@ -14139,6 +14139,10 @@ test_recovery_origin_does_not_confuse_setup_and_assigned_failure(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "read -r item || command ingest \"$item\" >log",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "read -r 'item' || ingest \"$item\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "read -r \"item\" || ingest \"$item\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "read -r 'it'em || ingest \"$item\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
   check(gate, "read -r item || ingest \"$item\"", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "read -r item || { [[ -z $item ]] || ingest \"$item\"; }",
         SG_EFFECT_NO_MATCH, 0, 0);
