@@ -2321,8 +2321,16 @@ void shell_flow_getopts_fresh_batches(const shell_dep_graph_t *dep,
               &dep->nodes[point->owner].cmd))
         continue;
       break;
-    case SHELL_FLOW_TEMP_OPTIND_SETUP:
     case SHELL_FLOW_FILE_SETUP:
+      /* Redirection cannot advance the parser. Only the shared certificate
+       * excludes expansion/process effects here, independently of status. */
+      if (point->owner < dep->node_count &&
+          dep->nodes[point->owner].type == SHELL_NODE_CMD &&
+          shell_dep_literal_setup_preserves_scalars(
+              &dep->nodes[point->owner].cmd))
+        continue;
+      break;
+    case SHELL_FLOW_TEMP_OPTIND_SETUP:
     case SHELL_FLOW_PIPELINE_STATUS:
     case SHELL_FLOW_SCOPE_ENTRY:
     case SHELL_FLOW_SCOPE_RESTORE:

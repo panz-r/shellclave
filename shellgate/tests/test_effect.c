@@ -13966,6 +13966,15 @@ static void test_explicit_option_batches_require_successful_cursor_reset(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "if probe; then OPTIND=1; else true; fi && getopts q choice -q",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "OPTIND=1 && { : >receipt; getopts q choice -q; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "OPTIND=1 && { >receipt; getopts q choice -q; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "OPTIND=1 && { : >\"$path\"; getopts q choice -q; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "OPTIND=1 && { getopts q other -q >receipt; getopts q choice -q; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "false && getopts q choice -q", SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(batch);
