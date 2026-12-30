@@ -1,4 +1,5 @@
 #include "../src/shell_dep_metadata_internal.h"
+#include "../src/shell_flow_program_internal.h"
 #include "../src/shell_status_internal.h"
 #include "depgraph_test_workspace.h"
 #include "shell_flow.h"
@@ -4816,6 +4817,40 @@ static void scalar_length_retains_distinct_byte_and_character_outcomes(void) {
   shell_dep_scalar_length_outcomes_t outcomes = {0};
   CHECK(!shell_dep_scalar_length_outcomes(&test, "a\0b", 3u, &outcomes));
   CHECK(!outcomes.c_posix && !outcomes.utf8);
+}
+
+static void capture_attempt_precedes_both_raw_status_routes(void) {
+  control_shape_t model = {
+      .head = 1u,
+      .stage_count = 2u,
+      .owner_count = 4u,
+      .stages = {{.kind = CONTROL_CAPTURE_ASSIGNMENT,
+                  .flags = CONTROL_RETURNS_SUCCESS | CONTROL_RETURNS_FAILURE,
+                  .job_capture_document = 3u},
+                 {.kind = CONTROL_RETURN, .flags = CONTROL_RETURNS_SUCCESS}},
+      .next = {2u},
+      .connector = {CONTROL_HEAD, CONTROL_ON_SUCCESS}};
+  shell_flow_graph_t graph;
+  CHECK(shell_flow_program_emit(&model, &graph));
+  uint16_t at = graph.points[SHELL_FLOW_ENTRY_ID].successor[0];
+  const shell_flow_point_t *attempt = &graph.points[at];
+  CHECK(attempt->kind == SHELL_FLOW_CAPTURE_ATTEMPT && attempt->owner == 0u &&
+        attempt->capture_document == 2u && attempt->successor_count == 2u);
+  const shell_flow_point_t *saved = &graph.points[attempt->successor[0]];
+  CHECK(saved->kind == SHELL_FLOW_CAPTURE_SUCCESS && saved->owner == 0u &&
+        saved->capture_document == attempt->capture_document &&
+        saved->successor_count == 1u);
+  const shell_flow_point_t *raw_failure = &graph.points[attempt->successor[1]];
+  CHECK(raw_failure->kind != SHELL_FLOW_CAPTURE_SUCCESS);
+  /* Both lanes enter the shared list gates, but the raw failure bypasses
+   * the guarded invocation and cannot publish a successful snapshot. */
+  bool reached[SHELL_FLOW_MAX_POINTS];
+  closure(&graph, attempt->successor[1], SHELL_FLOW_NO_POINT, reached);
+  CHECK(reached[SHELL_FLOW_EXIT_FAILURE_ID]);
+  CHECK(!reached[SHELL_FLOW_EXIT_SUCCESS_ID]);
+  closure(&graph, attempt->successor[0], SHELL_FLOW_NO_POINT, reached);
+  CHECK(reached[SHELL_FLOW_EXIT_SUCCESS_ID]);
+  CHECK(!reached[SHELL_FLOW_EXIT_FAILURE_ID]);
 }
 
 static void scalar_length_predicate_keeps_both_routes_and_live_registers(void) {
@@ -22009,6 +22044,7 @@ int main(void) {
   fixed_errexit_distinguishes_entered_failure_from_bypass();
   scalar_length_request_borrows_name_and_preserves_operator();
   scalar_length_retains_distinct_byte_and_character_outcomes();
+  capture_attempt_precedes_both_raw_status_routes();
   scalar_length_predicate_keeps_both_routes_and_live_registers();
   entry_literal_scalar_store_is_one_source_owned_step();
   immediate_scalar_guard_keeps_exact_bytes_and_agreeing_counts();

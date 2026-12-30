@@ -277,6 +277,7 @@ static uint8_t control_ordinary_completion(control_stage_t recipe) {
   case CONTROL_JOB_CAPTURE:
   case CONTROL_OPTIND_RESET:
   case CONTROL_DECIMAL_CAPTURE_SAVE:
+  case CONTROL_CAPTURE_ASSIGNMENT:
   case CONTROL_PREDICATE:
     raw = shell_flow_returning_mask(recipe.flags);
     break;
@@ -843,6 +844,18 @@ static SHELL_NONNULL(1,
             .kind = SHELL_FLOW_ENTRY_SCALAR_STORE,
             .entry_scalar_document =
                 (uint8_t)(recipe.job_capture_document - 1u)};
+        continue;
+      }
+      if (recipe.kind == CONTROL_CAPTURE_ASSIGNMENT) {
+        uint8_t document = (uint8_t)(recipe.job_capture_document - 1u);
+        out->points[used++] =
+            (shell_flow_point_t){.owner = (uint8_t)i,
+                                 .kind = SHELL_FLOW_CAPTURE_ATTEMPT,
+                                 .capture_document = document};
+        out->points[used++] =
+            (shell_flow_point_t){.owner = (uint8_t)i,
+                                 .kind = SHELL_FLOW_CAPTURE_SUCCESS,
+                                 .capture_document = document};
         continue;
       }
       out->points[used++] =

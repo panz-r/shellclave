@@ -66,6 +66,10 @@ typedef enum {
   /* One plain literal assignment, before any source command in a clean
    * shell. Not command invocation or evidence of any later scalar value. */
   SHELL_FLOW_ENTRY_SCALAR_STORE,
+  /* The assigned scalar may be replaced even when the substitution
+   * returns failure. Only the successful lane supplies a usable snapshot. */
+  SHELL_FLOW_CAPTURE_ATTEMPT,
+  SHELL_FLOW_CAPTURE_SUCCESS,
 } shell_flow_point_kind_t;
 
 typedef struct {
@@ -83,6 +87,7 @@ typedef struct {
     uint8_t returning_status;
     uint8_t case_status_value;     /* Only at SHELL_FLOW_STATUS_CASE. */
     uint8_t job_capture_document;  /* SHELL_FLOW_JOB_CAPTURE ENVVAR node ID. */
+    uint8_t capture_document;      /* Target ENVVAR, in either capture phase. */
     uint8_t optind_reset_document; /* SHELL_FLOW_OPTIND_RESET ENVVAR node ID. */
     uint8_t decimal_capture_document; /* Source ENVVAR node ID. */
     uint8_t
