@@ -5369,6 +5369,7 @@ enum {
   DEP_IFS_WHITESPACE_SHIFT = 21,
   DEP_IFS_WHITESPACE_MASK = 15u << DEP_IFS_WHITESPACE_SHIFT,
   DEP_IFS_UNSET = 1u << 25,
+  DEP_IFS_ASSIGNED = 1u << 26,
   DEP_IFS_UNSET_VALUE = DEP_IFS_UNSET | (15u << DEP_IFS_WHITESPACE_SHIFT)
 };
 
@@ -8943,14 +8944,31 @@ static SHELL_NONNULL(1) uint32_t
   uint32_t shape = scan->nonwhite
                        ? 0u
                        : ((8u | scan->whitespace) << DEP_IFS_WHITESPACE_SHIFT);
-  return dep_ifs_known(scan->digits) | shape;
+  return dep_ifs_known(scan->digits) | shape | DEP_IFS_ASSIGNED;
+}
+
+/* IFS append combines the actual assigned characters, not the
+ * default splitting alphabet of an unset variable. Separate definite
+ * assignment and unset bits across joins, so a mixed history cannot
+ * accidentally turn the effective default mask into assigned bytes. */
+static uint32_t dep_ifs_append_value(uint32_t base, uint32_t suffix) {
+  uint32_t combined = (base | suffix) & ~(DEP_IFS_WHITESPACE_MASK |
+                                          DEP_IFS_UNSET | DEP_IFS_ASSIGNED);
+  uint32_t shape = suffix & DEP_IFS_WHITESPACE_MASK;
+  if (!(base & DEP_IFS_UNSET)) {
+    uint32_t prior = base & DEP_IFS_WHITESPACE_MASK;
+    if (!shape || !prior || !(base & DEP_IFS_ASSIGNED))
+      shape = 0u;
+    else
+      shape |= prior;
+  }
+  return combined | shape | DEP_IFS_ASSIGNED;
 }
 
 static SHELL_NONNULL(1) void dep_ifs_note(dep_named_mutations_t *mutations,
                                           uint32_t value, bool append) {
   if (append && mutations->ifs_write)
-    mutations->ifs =
-        (mutations->ifs | value) & ~(DEP_IFS_WHITESPACE_MASK | DEP_IFS_UNSET);
+    mutations->ifs = dep_ifs_append_value(mutations->ifs, value);
   else {
     mutations->ifs = value;
     mutations->ifs_append = append;
@@ -10656,7 +10674,7 @@ static uint32_t dep_ifs_join(uint32_t left, uint32_t right) {
   uint32_t possible = (left | right) & DEP_IFS_DIGITS;
   uint32_t certain =
       (left & right) & ((DEP_IFS_DIGITS << DEP_IFS_CERTAIN_SHIFT) |
-                        DEP_IFS_SELF | DEP_IFS_UNSET);
+                        DEP_IFS_SELF | DEP_IFS_UNSET | DEP_IFS_ASSIGNED);
   uint32_t shape =
       (left & DEP_IFS_WHITESPACE_MASK) == (right & DEP_IFS_WHITESPACE_MASK)
           ? left & DEP_IFS_WHITESPACE_MASK
@@ -12266,8 +12284,7 @@ static SHELL_NONNULL(1, 2, 3) bool dep_ifs_apply(
   uint32_t value =
       mutations->ifs_write ? mutations->ifs : dep_ifs_get(state, journal);
   if (mutations->ifs_write && mutations->ifs_append)
-    value = (value | dep_ifs_get(state, journal)) &
-            ~(DEP_IFS_WHITESPACE_MASK | DEP_IFS_UNSET);
+    value = dep_ifs_append_value(dep_ifs_get(state, journal), value);
   if (mutations->ifs_maybe_unset)
     value = dep_ifs_join(value, DEP_IFS_UNSET_VALUE);
   return dep_ifs_store(state, journal, value);
@@ -20518,7 +20535,9 @@ static SHELL_NONNULL(1, 3, 7, 9) shell_dep_error_t dep_snapshot_fd_imports(
         assignment_ifs =
             &source->assignment_ifs[source->assignment_ifs_cursor - 1];
         uint32_t assigned =
-            assignment_ifs->value | (assignment_ifs->append ? imports->ifs : 0);
+            assignment_ifs->append
+                ? dep_ifs_append_value(imports->ifs, assignment_ifs->value)
+                : assignment_ifs->value;
         imports->ifs =
             command_path ? dep_ifs_join(imports->ifs, assigned) : assigned;
       }
@@ -20558,7 +20577,9 @@ static SHELL_NONNULL(1, 3, 7, 9) shell_dep_error_t dep_snapshot_fd_imports(
                        : dep_ifs_get(&selected, changes);
     imports->path_ifs[path] =
         assignment_only && assignment_ifs
-            ? assignment_ifs->value | (assignment_ifs->append ? ifs : 0)
+            ? (assignment_ifs->append
+                   ? dep_ifs_append_value(ifs, assignment_ifs->value)
+                   : assignment_ifs->value)
             : ifs;
     imports->path_process_domain_present[path] = dep_fd_domain_stored(
         &selected, changes, &imports->path_process_domain[path]);
