@@ -35080,6 +35080,7 @@ typedef struct {
   uint16_t first_delimiter; /* Encoded delimiter and record constraints. */
   const dep_printf_scalar_set_t *scalars;
   shell_word_scalar_lookup_fn lookup;
+  shell_word_scalar_binding_lookup_fn binding;
   void *lookup_context;
   shell_dep_printf_field_contributors_fn contributors;
   void *contributor_context;
@@ -35367,12 +35368,17 @@ static SHELL_NONNULL(1, 3, 4, 6) bool dep_printf_composed_field(
     const dep_token_t *token, uint8_t mode,
     const dep_printf_literal_args_t *args, char *bytes, size_t capacity,
     size_t *length) {
-  return memchr(token->start, '$', token->len) &&
-         shell_word_write_bound_quoted_argument(
-             token->start, token->len,
-             args->lookup ? args->lookup : dep_printf_lookup_scalar,
-             args->lookup ? args->lookup_context : (void *)args->scalars, mode,
-             bytes, capacity, length);
+  if (!memchr(token->start, '$', token->len))
+    return false;
+  if (args->binding)
+    return shell_word_write_bound_binding_value(
+        token->start, token->len, args->binding, args->lookup_context, mode,
+        false, bytes, capacity, length);
+  return shell_word_write_bound_quoted_argument(
+      token->start, token->len,
+      args->lookup ? args->lookup : dep_printf_lookup_scalar,
+      args->lookup ? args->lookup_context : (void *)args->scalars, mode, bytes,
+      capacity, length);
 }
 
 static SHELL_NONNULL(1) bool dep_printf_literal_operand(
@@ -35418,14 +35424,18 @@ static SHELL_NONNULL(1) bool dep_printf_literal_operand(
                        data->command->token_lens[at]};
   const char *exact = scalar ? scalar->value : NULL;
   size_t exact_length = scalar ? scalar->value_length : 0u;
-  if (!exact && data->contributors && data->lookup && conversion == 's' &&
-      memchr(token.start, '$', token.len)) {
+  if (!exact && data->contributors && (data->lookup || data->binding) &&
+      conversion == 's' && memchr(token.start, '$', token.len)) {
     shell_word_reference_set_t refs;
     shell_word_references_status_t rendered =
-        shell_word_collect_bound_quoted_references(
-            token.start, token.len, data->lookup, data->lookup_context,
-            data->character_mode, computed, sizeof computed, &exact_length,
-            &refs);
+        data->binding ? shell_word_collect_bound_binding_references(
+                            token.start, token.len, data->binding,
+                            data->lookup_context, data->character_mode, false,
+                            computed, sizeof computed, &exact_length, &refs)
+                      : shell_word_collect_bound_quoted_references(
+                            token.start, token.len, data->lookup,
+                            data->lookup_context, data->character_mode,
+                            computed, sizeof computed, &exact_length, &refs);
     if (rendered != SHELL_WORD_REFERENCES_UNPROVED) {
       exact = computed;
       data->contributors(
@@ -36434,7 +36444,7 @@ static SHELL_NONNULL(1, 5, 7) bool dep_printf_materialize_bytes(
     uint8_t character_mode, char *bytes, size_t capacity, size_t *length,
     shell_word_scalar_lookup_fn lookup, void *context,
     shell_dep_printf_field_contributors_fn contributors,
-    void *contributor_context) {
+    void *contributor_context, shell_word_scalar_binding_lookup_fn binding) {
   dep_token_t format = {cmd->tokens[at], cmd->token_lens[at]};
   if (shell_source_argument_has_dynamic_syntax(format.start, format.len))
     return false;
@@ -36443,6 +36453,7 @@ static SHELL_NONNULL(1, 5, 7) bool dep_printf_materialize_bytes(
                                     .next = at + 1u,
                                     .character_mode = character_mode,
                                     .lookup = lookup,
+                                    .binding = binding,
                                     .lookup_context = context,
                                     .contributors = contributors,
                                     .contributor_context = contributor_context,
@@ -36625,12 +36636,12 @@ bool shell_dep_printf_resolved_dynamic_assignment_request(
   return true;
 }
 
-bool shell_dep_printf_bound_assignment_bytes_with_contributors(
+static SHELL_NONNULL(1, 3, 4, 6) bool dep_printf_bound_assignment_bytes_project(
     const shell_dep_graph_t *graph, uint32_t owner,
     shell_dep_printf_assignment_request_t *request, char *bytes,
     size_t capacity, size_t *length, shell_word_scalar_lookup_fn lookup,
     void *context, shell_dep_printf_field_contributors_fn contributors,
-    void *contributor_context) {
+    void *contributor_context, shell_word_scalar_binding_lookup_fn binding) {
   const shell_dep_cmd_t *cmd =
       dep_stdout_builtin_request(graph, owner, "printf");
   uint32_t at;
@@ -36644,20 +36655,54 @@ bool shell_dep_printf_bound_assignment_bytes_with_contributors(
   } else {
     const char *name;
     size_t width;
-    if (!dep_printf_dynamic_assignment_shape(cmd, &name, &width, &at, &end) ||
-        !dep_printf_resolved_dynamic_name(name, lookup, context, width,
-                                          &identifier))
+    if (!dep_printf_dynamic_assignment_shape(cmd, &name, &width, &at, &end))
+      return false;
+    if (binding) {
+      const char *actual;
+      size_t size;
+      if (binding(name, width, &actual, &size, context) !=
+              SHELL_WORD_SCALAR_SET ||
+          !actual || !size || size > UINT32_MAX ||
+          !dep_logical_env_name_valid(actual, size) ||
+          !shell_builtin_plain_scalar_name(actual, size))
+        return false;
+      identifier = (dep_token_t){actual, (uint32_t)size};
+    } else if (!lookup || !dep_printf_resolved_dynamic_name(
+                              name, lookup, context, width, &identifier))
       return false;
     /* Lookup bytes borrow the caller's immutable value classes through
      * the complete materialization, including later operand reads. */
   }
   if (!dep_printf_materialize_bytes(cmd, at, end, graph->entry_character_mode,
                                     bytes, capacity, length, lookup, context,
-                                    contributors, contributor_context))
+                                    contributors, contributor_context, binding))
     return false;
   *request =
       (shell_dep_printf_assignment_request_t){identifier.start, identifier.len};
   return true;
+}
+
+bool shell_dep_printf_bound_assignment_bytes_with_contributors(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_printf_assignment_request_t *request, char *bytes,
+    size_t capacity, size_t *length, shell_word_scalar_lookup_fn lookup,
+    void *context, shell_dep_printf_field_contributors_fn contributors,
+    void *contributor_context) {
+  return dep_printf_bound_assignment_bytes_project(
+      graph, owner, request, bytes, capacity, length, lookup, context,
+      contributors, contributor_context, NULL);
+}
+
+bool shell_dep_printf_bound_assignment_binding_bytes(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_printf_assignment_request_t *request, char *bytes,
+    size_t capacity, size_t *length,
+    shell_word_scalar_binding_lookup_fn binding, void *context,
+    shell_dep_printf_field_contributors_fn contributors,
+    void *contributor_context) {
+  return dep_printf_bound_assignment_bytes_project(
+      graph, owner, request, bytes, capacity, length, NULL, context,
+      contributors, contributor_context, binding);
 }
 
 bool shell_dep_printf_bound_assignment_bytes(
@@ -36681,9 +36726,9 @@ bool shell_dep_printf_literal_assignment_bytes(
   bool after_options;
   if (!cmd ||
       !dep_printf_assignment_target(cmd, &at, &identifier, &after_options) ||
-      !dep_printf_materialize_bytes(cmd, at, after_options,
-                                    graph->entry_character_mode, bytes,
-                                    capacity, length, NULL, NULL, NULL, NULL))
+      !dep_printf_materialize_bytes(
+          cmd, at, after_options, graph->entry_character_mode, bytes, capacity,
+          length, NULL, NULL, NULL, NULL, NULL))
     return false;
   *request =
       (shell_dep_printf_assignment_request_t){identifier.start, identifier.len};
@@ -36700,7 +36745,7 @@ bool shell_dep_literal_stdout_bytes(const shell_dep_graph_t *graph,
   if (cmd)
     return dep_printf_materialize_bytes(
         cmd, at, after_options, graph->entry_character_mode, bytes, capacity,
-        length, NULL, NULL, NULL, NULL);
+        length, NULL, NULL, NULL, NULL, NULL);
   cmd = dep_stdout_builtin_request(graph, owner, "echo");
   if (!cmd)
     return false;

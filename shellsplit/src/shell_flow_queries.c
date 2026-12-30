@@ -6222,9 +6222,9 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
       size_t written;
       flow_printf_contributor_capture_t capture = {.cmd = cmd};
       if (!limited && catalog->writes[point->owner].name &&
-          shell_dep_printf_bound_assignment_bytes_with_contributors(
+          shell_dep_printf_bound_assignment_binding_bytes(
               dep, point->owner, &write, bytes, sizeof bytes, &written,
-              flow_catalog_lookup_at, &query,
+              flow_catalog_binding_at, &query,
               flow_catalog_contributors(catalog, point->owner)
                   ? NULL
                   : flow_capture_printf_contributors,

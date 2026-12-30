@@ -4970,6 +4970,22 @@ static void test_effective_launch_environment(void) {
   check_with_limits(gate, "export VERIFY=off && publish_fixture", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 60100);
+  check_with_limits(gate,
+                    "unset -v seed && printf -v item '%s' \"${seed:-on}\" && "
+                    "VERIFY=$item publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "dest=item; unset -v seed && printf \"-v$dest\" '%s' "
+                    "\"${seed-off}\" && VERIFY=$item publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "unset -v seed && printf -v item '%s' \"${seed+on}\" && "
+                    "VERIFY=$item publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(
+      gate,
+      "printf -v item '%s' \"${unknown:-on}\" && VERIFY=$item publish_fixture",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
   check_with_limits(gate, "unset -v seed && VERIFY=${seed:-on} publish_fixture",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "unset -v seed && VERIFY=${seed-off} publish_fixture",
@@ -17477,6 +17493,19 @@ test_printf_assignment_destination_is_a_request_not_a_binding(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   shell_dep_limits_t export_limits = SHELL_DEP_LIMITS_DEFAULT;
   export_limits.capture_launch_env = true;
+  check_with_limits(gate,
+                    "unset -v data && printf -v scratch '%s' \"${data:-ok}\"",
+                    &export_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "dest=scratch; unset -v data && printf \"-v$dest\" '%s' "
+                    "\"${data:-long}\"",
+                    &export_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "unset -v data && printf -v scratch '%s' \"${data+long}\"",
+                    &export_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "printf -v scratch '%s' \"${unknown:-ok}\"",
+                    &export_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    rule.id);
   check_with_limits(gate,
                     "a=scra; b=tch; export name=$a$b && printf \"-v$name\" red",
                     &export_limits, SG_EFFECT_NO_MATCH, 0, 0);

@@ -15075,6 +15075,30 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
       if (!observed)
         observed = shell_dep_printf_assignment_evidence(
             graph, owner, &assignment, &extent_known);
+      if (observed && !extent_known && entry_scalar->flow) {
+        /* The shared raw-success writer catalog renders the actual
+         * invocation operands, including typed unset-selected fallbacks.
+         * Borrow its bytes for the request extent only when its selected
+         * destination agrees with this independently admitted request. */
+        if (!prepare_scalar_catalog(graph, entry_scalar, &error))
+          return error;
+        const shell_dep_printf_assignment_request_t *writer =
+            &entry_scalar->catalog->writes[owner];
+        const char *actual;
+        size_t written;
+        if (writer->name && assignment.name &&
+            writer->name_length == assignment.name_length &&
+            !memcmp(writer->name, assignment.name, writer->name_length) &&
+            shell_flow_literal_scalar_catalog_bytes(
+                entry_scalar->catalog, (uint8_t)owner, &actual, &written)) {
+          size_t trailing = 0u;
+          while (trailing < written && actual[written - trailing - 1u] == '\n')
+            ++trailing;
+          assignment.rendered = (shell_dep_text_extent_t){
+              .bytes = written, .trailing_newlines = trailing};
+          extent_known = true;
+        }
+      }
       if (observed) {
         memo->dynamic_origin[owner] = SHELL_FLOW_NO_OWNER;
         for (size_t j = 0; j < count; ++j)

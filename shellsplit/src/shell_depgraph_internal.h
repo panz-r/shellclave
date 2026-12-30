@@ -61,6 +61,16 @@ bool shell_dep_printf_bound_assignment_bytes_with_contributors(
     void *context, shell_dep_printf_field_contributors_fn contributors,
     void *contributor_context) SHELL_NONNULL(1, 3, 4, 6, 7);
 
+/* Typed incoming binding variant: the selected data fallback may know
+ * an ordinary source is unset without mistaking it for set empty bytes. */
+bool shell_dep_printf_bound_assignment_binding_bytes(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_printf_assignment_request_t *request, char *bytes,
+    size_t capacity, size_t *length,
+    shell_word_scalar_binding_lookup_fn binding, void *context,
+    shell_dep_printf_field_contributors_fn contributors,
+    void *contributor_context) SHELL_NONNULL(1, 3, 4, 6, 7);
+
 /* Passive source read incidence in a certified export assignment. */
 bool shell_dep_env_reads_scalar(const shell_dep_cmd_t *cmd, const char *name,
                                 size_t length) SHELL_NONNULL(1, 2);
