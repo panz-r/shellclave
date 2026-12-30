@@ -20307,6 +20307,31 @@ TEST(literal_getopts_advances_selected_cluster_and_argument_cursor) {
   pass_count++;
 }
 
+TEST(literal_getopts_batch_identity_is_actual_field_vector) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("getopts a: one -a 'foo bar'; builtin getopts -- 'a:' two '-a' "
+               "foo\\ bar; "
+               "getopts a: three -a foo bar; getopts b: four -a 'foo bar'",
+               &graph) == SHELL_DEP_OK);
+  shell_dep_getopts_literal_batch_t batches[4];
+  uint32_t remaining = UINT32_MAX;
+  bool limited = false;
+  for (unsigned j = 0; j < 4u; ++j) {
+    int owner = find_nth_cmd(&graph, j);
+    ASSERT(owner >= 0);
+    ASSERT(shell_dep_getopts_literal_batch(&graph.nodes[owner].cmd, NULL, 0u,
+                                           &batches[j], &remaining, &limited));
+  }
+  ASSERT(shell_dep_getopts_literal_batch_same(&batches[0], &batches[1],
+                                              &remaining, &limited));
+  ASSERT(!shell_dep_getopts_literal_batch_same(&batches[0], &batches[2],
+                                               &remaining, &limited));
+  ASSERT(!shell_dep_getopts_literal_batch_same(&batches[0], &batches[3],
+                                               &remaining, &limited));
+  ASSERT(!limited);
+  pass_count++;
+}
+
 TEST(fresh_getopts_retains_actual_bounded_optarg_bytes) {
   static const struct {
     const char *script, *value;
@@ -43758,6 +43783,7 @@ int main(int argc, char **argv) {
   RUN(fresh_getopts_accepts_only_an_actual_literal_positional_frame);
   RUN(fresh_getopts_reports_actual_next_cursor);
   RUN(literal_getopts_advances_selected_cluster_and_argument_cursor);
+  RUN(literal_getopts_batch_identity_is_actual_field_vector);
   RUN(fresh_getopts_retains_actual_bounded_optarg_bytes);
   RUN(read_local_inline_line_does_not_infer_an_inherited_cursor);
   RUN(read_local_process_source_is_one_whole_child_on_the_read_descriptor);

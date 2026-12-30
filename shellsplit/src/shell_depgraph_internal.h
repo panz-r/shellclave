@@ -76,6 +76,25 @@ bool shell_dep_getopts_fresh_positional_result(
     const shell_dep_cmd_t *cmd, const shell_dep_cmd_t *setter, unsigned skipped,
     shell_dep_getopts_fresh_result_t *out) SHELL_NONNULL(1, 2, 4);
 
+/* A bounded actual literal option-parser batch view. It borrows the
+ * optstring and actual data fields, independently of destination spelling,
+ * parser cursor, and raw return. NULL data means no published view. */
+typedef struct {
+  const shell_dep_cmd_t *head, *data;
+  uint8_t optstring, first, count, form;
+} shell_dep_getopts_literal_batch_t;
+
+bool shell_dep_getopts_literal_batch(const shell_dep_cmd_t *cmd,
+                                     const shell_dep_cmd_t *setter,
+                                     unsigned skipped,
+                                     shell_dep_getopts_literal_batch_t *out,
+                                     uint32_t *remaining, bool *limited)
+    SHELL_NONNULL(1, 4, 5, 6);
+bool shell_dep_getopts_literal_batch_same(
+    const shell_dep_getopts_literal_batch_t *left,
+    const shell_dep_getopts_literal_batch_t *right, uint32_t *remaining,
+    bool *limited) SHELL_NONNULL(1, 2, 3, 4);
+
 /* One exact literal parser step at a separately certified data cursor.
  * NULL setter selects explicit argv; otherwise setter/skipped name the
  * actual positional frame. This API never discovers cursor freshness. */

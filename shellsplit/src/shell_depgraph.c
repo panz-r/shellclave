@@ -17265,6 +17265,113 @@ bool shell_dep_getopts_fresh_positional_result(
       (shell_dep_getopts_cursor_t){0u, 1u});
 }
 
+static SHELL_NONNULL(1, 3, 4) bool dep_getopts_literal_field(
+    const shell_dep_cmd_t *cmd, unsigned token, uint32_t *remaining,
+    bool *limited) {
+  uint64_t cost = (uint64_t)cmd->token_lens[token] + 1u;
+  if (cost > *remaining) {
+    *limited = true;
+    return false;
+  }
+  *remaining -= (uint32_t)cost;
+  size_t decoded;
+  return shell_word_visit_static_argument(
+      cmd->tokens[token], cmd->token_lens[token], NULL, NULL, &decoded);
+}
+
+bool shell_dep_getopts_literal_batch(const shell_dep_cmd_t *cmd,
+                                     const shell_dep_cmd_t *setter,
+                                     unsigned skipped,
+                                     shell_dep_getopts_literal_batch_t *out,
+                                     uint32_t *remaining, bool *limited) {
+  *out = (shell_dep_getopts_literal_batch_t){0};
+  shell_dep_getopts_form_t form = shell_dep_getopts_form(cmd);
+  const char *name;
+  size_t width;
+  if (form != (setter ? SHELL_DEP_GETOPTS_POSITIONAL
+                      : SHELL_DEP_GETOPTS_EXPLICIT) ||
+      !shell_dep_getopts_ordinary_target(cmd, &name, &width))
+    return false;
+  unsigned option = cmd->effective_command_token + 1u;
+  if (option < cmd->token_count &&
+      shell_source_word_static_equals(cmd->tokens[option],
+                                      cmd->token_lens[option], "--"))
+    ++option;
+  if (option + 1u >= cmd->token_count ||
+      !dep_getopts_literal_field(cmd, option, remaining, limited))
+    return false;
+  dep_static_word_t optstring;
+  if (!dep_static_word(
+          &(dep_token_t){cmd->tokens[option], cmd->token_lens[option]},
+          &optstring) ||
+      optstring.length > sizeof optstring.head)
+    return false;
+  unsigned first = option + 2u;
+  const shell_dep_cmd_t *data = cmd;
+  if (setter) {
+    data = setter;
+    unsigned candidate_first = setter->effective_command_token + 2u;
+    if (candidate_first > setter->token_count ||
+        skipped > setter->token_count - candidate_first)
+      return false;
+    for (unsigned j = candidate_first; j < setter->token_count; ++j)
+      if (!dep_getopts_literal_field(setter, j, remaining, limited))
+        return false;
+    if (!shell_dep_literal_positional_set(setter, &first))
+      return false;
+    first += skipped;
+  } else
+    for (unsigned j = first; j < data->token_count; ++j)
+      if (!dep_getopts_literal_field(data, j, remaining, limited))
+        return false;
+  *out = (shell_dep_getopts_literal_batch_t){
+      .head = cmd,
+      .data = data,
+      .optstring = (uint8_t)option,
+      .first = (uint8_t)first,
+      .count = (uint8_t)(data->token_count - first),
+      .form = (uint8_t)form};
+  return true;
+}
+
+/* Compare decoded fields, never concatenated source or a hash. Charge the
+ * actual inspected source bytes. The view already certified static fields. */
+static SHELL_NONNULL(1, 3, 5, 6) bool dep_getopts_batch_field_same(
+    const shell_dep_cmd_t *left, unsigned l, const shell_dep_cmd_t *right,
+    unsigned r, uint32_t *remaining, bool *limited) {
+  if (left == right && l == r)
+    return true;
+  uint64_t cost = (uint64_t)left->token_lens[l] + right->token_lens[r] + 1u;
+  if (cost > *remaining) {
+    *limited = true;
+    return false;
+  }
+  *remaining -= (uint32_t)cost;
+  char a[256], b[256];
+  size_t an, bn;
+  return shell_word_write_static_argument(left->tokens[l], left->token_lens[l],
+                                          a, sizeof a, &an) &&
+         shell_word_write_static_argument(
+             right->tokens[r], right->token_lens[r], b, sizeof b, &bn) &&
+         an == bn && !memcmp(a, b, an);
+}
+
+bool shell_dep_getopts_literal_batch_same(
+    const shell_dep_getopts_literal_batch_t *left,
+    const shell_dep_getopts_literal_batch_t *right, uint32_t *remaining,
+    bool *limited) {
+  if (!left->data || !right->data || left->form != right->form ||
+      left->count != right->count ||
+      !dep_getopts_batch_field_same(left->head, left->optstring, right->head,
+                                    right->optstring, remaining, limited))
+    return false;
+  for (unsigned j = 0; j < left->count; ++j)
+    if (!dep_getopts_batch_field_same(left->data, left->first + j, right->data,
+                                      right->first + j, remaining, limited))
+      return false;
+  return true;
+}
+
 bool shell_dep_getopts_literal_result_at(
     const shell_dep_cmd_t *cmd, const shell_dep_cmd_t *setter, unsigned skipped,
     shell_dep_getopts_cursor_t cursor, shell_dep_getopts_fresh_result_t *out) {
