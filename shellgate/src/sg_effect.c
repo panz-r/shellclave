@@ -41460,6 +41460,12 @@ typedef struct {
   shell_flow_schedule_t schedule;
   shell_flow_command_index_t commands;
   shell_flow_point_set_t reached;
+  struct {
+    const char *name;
+    size_t width;
+    uint16_t origins[SHELL_FLOW_MAX_POINTS];
+  } value[2];
+  unsigned cache_next;
 } snapshot_restore_memo_t;
 
 static SHELL_NONNULL(1, 2, 3) sg_error_t
@@ -41485,6 +41491,28 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
   shell_flow_schedule_build(&memo->graph, &memo->reached, &memo->schedule);
   shell_flow_command_index_build(&memo->graph, &memo->reached, &memo->commands);
   return SG_OK;
+}
+
+static SHELL_NONNULL(1, 2, 3, 5) const uint16_t *snapshot_restore_origins(
+    const shell_dep_graph_t *dep, snapshot_restore_memo_t *memo,
+    const char *name, size_t width, uint32_t *visits) {
+  for (unsigned j = 0; j < 2u; ++j)
+    if (memo->value[j].name && memo->value[j].width == width &&
+        !memcmp(memo->value[j].name, name, width))
+      return memo->value[j].origins;
+  uint32_t charge = 4u * memo->graph.point_count;
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return NULL;
+  *visits += charge;
+  unsigned j = memo->cache_next++ % 2u;
+  memo->value[j].name = name;
+  memo->value[j].width = width;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_RESTORE_SCALAR_ORIGINS);
+#endif
+  shell_flow_saved_capture_origins(dep, &memo->graph, &memo->schedule, name,
+                                   width, memo->value[j].origins);
+  return memo->value[j].origins;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
@@ -41556,9 +41584,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     if (getter == FACT_YES)
       approved[point->owner] = 1u;
   }
-  uint16_t origins[SHELL_FLOW_MAX_POINTS];
-  const char *last_name = NULL;
-  size_t last_width = 0;
   for (uint16_t j = 0; j < memo->commands.invocation_count; ++j) {
     uint16_t at = memo->commands.invocation[j];
     uint8_t owner = flow->points[at].owner;
@@ -41577,16 +41602,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
                                            &name, &width) ||
         !read_recovery_same_operand(cmd, name, width, 0u))
       goto unproved;
-    if (!last_name || width != last_width || memcmp(last_name, name, width)) {
-      uint32_t charge = 4u * flow->point_count;
-      if (charge > SG_EFFECT_MAX_VISITS - *visits)
-        return SG_ERR_TRUNC;
-      *visits += charge;
-      shell_flow_saved_capture_origins(dep, flow, &memo->schedule, name, width,
-                                       origins);
-      last_name = name;
-      last_width = width;
-    }
+    const uint16_t *origins =
+        snapshot_restore_origins(dep, memo, name, width, visits);
+    if (!origins)
+      return SG_ERR_TRUNC;
     if (origins[at] == SHELL_FLOW_NO_POINT ||
         !approved[flow->points[origins[at]].owner])
       goto unproved;

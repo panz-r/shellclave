@@ -130,6 +130,7 @@ typedef enum {
   /* Endpoint liveness census, pruning, and graph index remapping. */
   SHELLSPLIT_TEST_WORK_ENDPOINT_COMPACTION,
   /* Capture endpoint census and final publication passes. */
+  SHELLSPLIT_TEST_WORK_RESTORE_SCALAR_ORIGINS,
   SHELLSPLIT_TEST_WORK_CAPTURE_ENDPOINTS,
   /* Allocation choice identity comparisons and updates. */
   SHELLSPLIT_TEST_WORK_ALLOCATION_CHOICES,

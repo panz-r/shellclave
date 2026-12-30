@@ -13996,6 +13996,19 @@ static void test_declared_getter_restores_the_original_scalar(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "set_mode test; old=$(get_mode) || exit; set_mode \"$old\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.cleanup_exits = 0u;
+  rule.snapshot_restore_on_invocation = true;
+  sg_effect_rule_t repeated[48];
+  for (unsigned j = 0; j < 48u; ++j) {
+    repeated[j] = rule;
+    repeated[j].id += j;
+  }
+  CHECK(sg_gate_set_effect_rules(gate, repeated, 48u) == SG_OK);
+  shellsplit_test_source_scan_reset();
+  check(gate, "old=$(get_mode) || exit; set_mode test; set_mode \"$old\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_RESTORE_SCALAR_ORIGINS) == 2u);
   rule.snapshot_getter = NULL;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
