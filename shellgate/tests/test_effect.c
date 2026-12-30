@@ -15870,6 +15870,21 @@ static void test_literal_getopts_continuation_observes_selected_option(void) {
   rule.first.path_length = sizeof("/project/off") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate,
+        "item=off && OPTIND=1 && set -- -a \"$item\" && getopts a: choice && "
+        "logtool discard \"$OPTARG\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "item=off && OPTIND=1 && set -- -a \"$item\" && item=on && getopts a: "
+        "choice && logtool discard \"$OPTARG\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "item=on && OPTIND=1 && set -- -a \"$item\" && item=off && getopts a: "
+        "choice && logtool discard \"$OPTARG\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
+  rule.first.path_length = sizeof("/project/off") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
         "OPTIND=1 && set -- off && getopts a: choice -a \"$@\" && logtool "
         "discard \"$OPTARG\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);

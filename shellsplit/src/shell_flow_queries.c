@@ -6970,6 +6970,8 @@ typedef struct {
   uint32_t *remaining;
   uint8_t owner;
   bool limited;
+  shell_reached_positional_named_lookup_fn lookup;
+  void *lookup_context;
 } flow_getopts_actual_data_t;
 
 static unsigned flow_getopts_actual_count(const shell_dep_cmd_t *cmd,
@@ -7030,10 +7032,10 @@ static bool flow_getopts_actual_data_read(unsigned index, char *bytes,
     }
   }
   bool known;
-  if (!shell_flow_positional_field_with_frames_limited(
+  if (!shell_reached_positional_field_with_bindings_limited(
           actual->dep, actual->flow, actual->schedule, actual->frames,
           actual->owner, index + 1u, bytes, capacity, written, &known,
-          actual->remaining)) {
+          actual->remaining, actual->lookup, actual->lookup_context)) {
     actual->limited = true;
     return false;
   }
@@ -7094,10 +7096,10 @@ static bool flow_getopts_actual_cursor_compatible(
       frames[previous].identity == frames[next].identity &&
       frames[previous].identity_skipped == frames[next].identity_skipped)
     return true;
-  flow_getopts_actual_data_t l = {dep,       flow,     schedule, frames,
-                                  remaining, previous, false},
-                             r = {dep,       flow, schedule, frames,
-                                  remaining, next, false};
+  flow_getopts_actual_data_t l = {dep,      flow,  schedule, frames, remaining,
+                                  previous, false, NULL,     NULL},
+                             r = {dep,  flow,  schedule, frames, remaining,
+                                  next, false, NULL,     NULL};
   for (unsigned j = 0; j < compared; ++j) {
     char a[8192], b[8192];
     size_t an, bn;
@@ -7223,7 +7225,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) bool flow_getopts_progress_limited(
         if (cursor.offset) {
           if (mixed_batch) {
             flow_getopts_actual_data_t actual = {
-                dep, flow, schedule, positional, remaining, owner, false};
+                dep,   flow,  schedule, positional, remaining,
+                owner, false, NULL,     NULL};
             shell_dep_getopts_fresh_result_t result;
             if (shell_dep_getopts_reached_result_at(
                     cmd, flow_getopts_actual_count(cmd, positional[owner]),
@@ -7777,7 +7780,8 @@ bool shell_flow_literal_scalar_catalog_build_limited(
         if (!exact && actual_count != UINT8_MAX &&
             shell_flow_owner_contains(&fresh_options, doc)) {
           flow_getopts_actual_data_t actual = {
-              dep, flow, &cursor_schedule, positional, remaining, doc, false};
+              dep,  flow, &cursor_schedule, positional, remaining, doc, false,
+              NULL, NULL};
           exact = shell_dep_getopts_reached_result_at(
               &dep->nodes[doc].cmd, actual_count, flow_getopts_actual_data_read,
               &actual, (shell_dep_getopts_cursor_t){0u, 1u}, &option);
@@ -7795,7 +7799,8 @@ bool shell_flow_literal_scalar_catalog_build_limited(
                   : NULL;
           if (!setter && actual_count != UINT8_MAX) {
             flow_getopts_actual_data_t actual = {
-                dep, flow, &cursor_schedule, positional, remaining, doc, false};
+                dep,  flow, &cursor_schedule, positional, remaining, doc, false,
+                NULL, NULL};
             exact = shell_dep_getopts_reached_result_at(
                 &dep->nodes[doc].cmd, actual_count,
                 flow_getopts_actual_data_read, &actual, progress[doc], &option);
@@ -9927,10 +9932,34 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
                                  &limited))
           break;
       shell_dep_getopts_fresh_result_t result;
-      if (!limited &&
-          shell_dep_getopts_fresh_bound_result(cmd, &result,
-                                               flow_catalog_binding_at, &query,
-                                               dep->entry_character_mode) &&
+      bool resolved = !limited && shell_dep_getopts_fresh_bound_result(
+                                      cmd, &result, flow_catalog_binding_at,
+                                      &query, dep->entry_character_mode);
+      if (!resolved && !limited &&
+          shell_dep_getopts_form(cmd) == SHELL_DEP_GETOPTS_POSITIONAL) {
+        if (!positional_ready) {
+          if (!shell_flow_positional_frames_limited(dep, flow, &schedule,
+                                                    positional, remaining))
+            return false;
+          positional_ready = true;
+        }
+        unsigned count =
+            flow_getopts_actual_count(cmd, positional[point->owner]);
+        if (count != UINT8_MAX) {
+          flow_getopts_actual_data_t actual = {
+              dep,       flow,
+              &schedule, positional,
+              remaining, point->owner,
+              false,     flow_catalog_replacement_binding,
+              &query};
+          resolved = shell_dep_getopts_reached_result_at(
+              cmd, count, flow_getopts_actual_data_read, &actual,
+              (shell_dep_getopts_cursor_t){0u, 1u}, &result);
+          if (actual.limited)
+            limited = true;
+        }
+      }
+      if (!limited && resolved &&
           result.target.name_length ==
               catalog->writes[point->owner].name_length &&
           !memcmp(result.target.name, catalog->writes[point->owner].name,
