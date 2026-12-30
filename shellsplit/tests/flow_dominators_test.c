@@ -5953,6 +5953,57 @@ static void printf_plain_data_origins_do_not_require_other_payload_bytes(void) {
   shell_flow_literal_scalar_catalog_destroy(&cat);
 }
 
+static void scalar_binding_unset_is_not_unknown_or_empty(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source, *name;
+    bool unset;
+  } cases[] = {
+      {"unset -v a b && consume", "a", true},
+      {"unset -v a b && consume", "b", true},
+      {"x=old; unset -v x && consume", "x", true},
+      {"x=; consume", "x", false},
+      {"x=old; if probe; then unset -v x; fi; consume", "x", false},
+      {"unset -v x && y=$x && consume", "y", false},
+      {"unset -v x && consume", "other", false},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    CHECK(shellsplit_test_dep_graph_parse(cases[j].source,
+                                          strlen(cases[j].source), "/project",
+                                          &limits, &dep) == SHELL_DEP_OK);
+    shell_flow_graph_t flow;
+    shell_flow_point_set_t reached;
+    shell_flow_schedule_t schedule;
+    shell_flow_command_index_t commands;
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_schedule_build(&flow, &reached, &schedule);
+    shell_flow_command_index_build(&flow, &reached, &commands);
+    shell_flow_literal_scalar_catalog_t catalog = {0};
+    shell_flow_literal_scalar_catalog_build(&dep, &flow, &catalog);
+    uint8_t documents[SHELL_DEP_MAX_NODES];
+    shell_flow_owner_set_t unset;
+    shell_flow_literal_scalar_binding_scoped(
+        &dep, &flow, &commands, &schedule, &catalog, cases[j].name,
+        strlen(cases[j].name), NULL, documents, &unset);
+    uint8_t owner =
+        flow.points[commands.invocation[commands.invocation_count - 1u]].owner;
+    CHECK(shell_flow_owner_contains(&unset, owner) == cases[j].unset);
+    if (cases[j].unset)
+      CHECK(documents[owner] == SHELL_FLOW_NO_OWNER);
+    if (j == 3u) {
+      const char *bytes;
+      size_t length;
+      CHECK(shell_flow_literal_scalar_catalog_bytes(&catalog, documents[owner],
+                                                    &bytes, &length));
+      CHECK(!length);
+    }
+    shell_flow_literal_scalar_catalog_destroy(&catalog);
+  }
+}
+
 static void composed_scalar_catalog_charges_before_named_traversal(void) {
   static shell_dep_graph_t dep;
   static const char source[] = "a=o; b=n; combined=$a$b && consume";
@@ -23895,6 +23946,7 @@ int main(void) {
   scalar_copy_origin_is_not_byte_equality();
   scalar_export_copy_uses_incoming_values_and_original_names();
   printf_plain_data_origins_do_not_require_other_payload_bytes();
+  scalar_binding_unset_is_not_unknown_or_empty();
   composed_scalar_catalog_charges_before_named_traversal();
   composed_export_catalog_borrows_only_the_selected_operand();
   scalar_export_assignment_documents_share_literal_classes();

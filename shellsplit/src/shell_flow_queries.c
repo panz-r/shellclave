@@ -4238,8 +4238,9 @@ static uint8_t flow_job_join(uint8_t old, uint8_t after) {
 enum {
   FLOW_JOB_WAIT_RESULT_TOKEN = SHELL_FLOW_NO_OWNER - 1u,
   FLOW_JOB_PROTECTED_ORIGIN_TOKEN = SHELL_FLOW_NO_OWNER - 2u,
+  FLOW_SCALAR_UNSET_TOKEN = SHELL_FLOW_NO_OWNER - 3u,
 };
-_Static_assert(SHELL_DEP_MAX_NODES < FLOW_JOB_PROTECTED_ORIGIN_TOKEN,
+_Static_assert(SHELL_DEP_MAX_NODES < FLOW_SCALAR_UNSET_TOKEN,
                "symbolic result token is distinct from biased launch IDs");
 enum { FLOW_JOB_COPY_LANES = 10 };
 _Static_assert(SHELL_FLOW_MAX_POINTS < (1u << FLOW_JOB_COPY_LANES),
@@ -4799,11 +4800,24 @@ static SHELL_NONNULL(1, 2) void flow_catalog_add_printf_contributors(
   flow_catalog_add_contributor_set(dep, catalog, owner, &set);
 }
 
+static SHELL_NONNULL(1, 2) void flow_catalog_add_target_name(
+    shell_flow_literal_scalar_catalog_t *catalog, const char *name,
+    size_t width) {
+  if (catalog->target_count ==
+      sizeof catalog->target / sizeof catalog->target[0]) {
+    catalog->target_overflow = true;
+    return;
+  }
+  catalog->target[catalog->target_count++] =
+      (shell_dep_printf_scalar_ref_t){name, width};
+}
+
 bool shell_flow_literal_scalar_catalog_build_limited(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     shell_flow_literal_scalar_catalog_t *catalog, uint32_t *remaining) {
   catalog->materialized = NULL;
   catalog->target_count = 0u;
+  catalog->target_overflow = false;
   catalog->copy_source_count = 0u;
   catalog->copy_source_overflow = false;
   catalog->contributors = NULL;
@@ -4823,7 +4837,7 @@ bool shell_flow_literal_scalar_catalog_build_limited(
   shell_flow_owner_set_t prefixed = flow_scalar_prefixed_owners(dep);
   shell_flow_owner_set_t selected = {0}, captured = {0}, targets = {0};
   shell_flow_owner_set_t export_success = {0}, export_targets = {0},
-                         failure_candidates = {0};
+                         failure_candidates = {0}, unset_success = {0};
   memset(representatives, SHELL_FLOW_NO_OWNER, SHELL_DEP_MAX_NODES);
   unsigned count = 0;
   for (uint16_t at = 0; at < flow->point_count; ++at) {
@@ -4875,6 +4889,8 @@ bool shell_flow_literal_scalar_catalog_build_limited(
           !(cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
           !shell_flow_owner_contains(&prefixed, point->owner)) {
         uint16_t operation = shell_dep_env_operation(cmd->status_env);
+        if (!failure && operation == SHELL_DEP_ENV_UNSET)
+          shell_flow_owner_insert(&unset_success, point->owner);
         if (!failure && (operation == SHELL_DEP_ENV_EXPORT ||
                          operation == SHELL_DEP_ENV_REMOVE_EXPORT))
           shell_flow_owner_insert(&export_success, point->owner);
@@ -5044,6 +5060,14 @@ bool shell_flow_literal_scalar_catalog_build_limited(
           (shell_dep_printf_scalar_ref_t){peer->right, peer->right_length};
     }
   }
+  for (uint8_t owner = shell_flow_owner_next(&unset_success, 0u);
+       owner != SHELL_FLOW_NO_OWNER;
+       owner = shell_flow_owner_next(&unset_success, (uint8_t)(owner + 1u))) {
+    const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+    for (uint32_t j = shell_dep_env_operand_index(cmd, cmd->status_env);
+         j < cmd->token_count; ++j)
+      flow_catalog_add_target_name(catalog, cmd->tokens[j], cmd->token_lens[j]);
+  }
   catalog->target_count =
       flow_scalar_names_unique(catalog->target, catalog->target_count);
   for (uint8_t owner = 0; owner < dep->node_count; ++owner) {
@@ -5124,7 +5148,8 @@ bool shell_flow_literal_scalar_catalog_has_target(
     const shell_flow_literal_scalar_catalog_t *catalog, const char *name,
     size_t length) {
   shell_dep_printf_scalar_ref_t key = {name, length};
-  return bsearch(&key, catalog->target, catalog->target_count,
+  return catalog->target_overflow ||
+         bsearch(&key, catalog->target, catalog->target_count,
                  sizeof catalog->target[0], flow_scalar_target_compare) != NULL;
 }
 
@@ -5201,11 +5226,15 @@ static SHELL_NONNULL(1, 2, 6) uint8_t
       !memcmp(name, state->protected_name, length))
     return FLOW_JOB_PROTECTED_ORIGIN_TOKEN;
   if (length == state->length && !memcmp(name, state->name, length))
-    return attributes & 1u ? SHELL_FLOW_NO_OWNER : saved;
+    return attributes & 1u || saved == FLOW_SCALAR_UNSET_TOKEN
+               ? SHELL_FLOW_NO_OWNER
+               : saved;
   for (unsigned j = 0; j < state->copy_count; ++j)
     if (length == state->copy[j].length &&
         !memcmp(name, state->copy[j].name, length))
-      return attributes & (2u << j) ? SHELL_FLOW_NO_OWNER : copy[j];
+      return attributes & (2u << j) || copy[j] == FLOW_SCALAR_UNSET_TOKEN
+                 ? SHELL_FLOW_NO_OWNER
+                 : copy[j];
   return SHELL_FLOW_NO_OWNER;
 }
 
@@ -5520,6 +5549,26 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
                : flow_job_clobbers_scalar(dep, point, state->copy[j].name,
                                           state->copy[j].length)))
         copy[j] = SHELL_FLOW_NO_OWNER;
+  }
+  /* A successful ordinary unset removes the selected binding. Preserve
+   * the separate unknown state on failed/unassignable or opaque routes.
+   * Converted or redirected names require another proof. */
+  if (state->saved && state->literal_catalog && !state->protected_name &&
+      point->kind == SHELL_FLOW_RETURN_SUCCESS) {
+    const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
+    uint16_t operation = shell_dep_env_operation(cmd->status_env);
+    if (operation == SHELL_DEP_ENV_UNSET) {
+      if (!(attributes & 1u) &&
+          shell_dep_env_matching_operand(cmd, operation, state->name,
+                                         state->length) < cmd->token_count)
+        saved = FLOW_SCALAR_UNSET_TOKEN;
+      for (unsigned j = 0; j < state->copy_count; ++j)
+        if (!(attributes & (2u << j)) &&
+            shell_dep_env_matching_operand(cmd, operation, state->copy[j].name,
+                                           state->copy[j].length) <
+                cmd->token_count)
+          copy[j] = FLOW_SCALAR_UNSET_TOKEN;
+    }
   }
   if (state->result_seed.name && at == state->result_point) {
     const shell_dep_wait_scalar_t *seed = &state->result_seed;
@@ -6065,12 +6114,8 @@ static SHELL_NONNULL(1, 3) bool flow_catalog_bind_printf_writer(
     const shell_dep_printf_assignment_request_t *write) {
   if (catalog->writes[owner].name)
     return true;
-  if (catalog->target_count ==
-      sizeof catalog->target / sizeof catalog->target[0])
-    return false;
   catalog->writes[owner] = *write;
-  catalog->target[catalog->target_count++] =
-      (shell_dep_printf_scalar_ref_t){write->name, write->name_length};
+  flow_catalog_add_target_name(catalog, write->name, write->name_length);
   catalog->target_count =
       flow_scalar_names_unique(catalog->target, catalog->target_count);
   return true;
@@ -6230,13 +6275,15 @@ static SHELL_NONNULL(3, 4, 5) void flow_scalar_observe_value(
   shell_flow_owner_insert(seen, owner);
 }
 
-void shell_flow_literal_scalar_origin_scoped(
+void shell_flow_literal_scalar_binding_scoped(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_command_index_t *commands,
     const shell_flow_schedule_t *schedule,
     const shell_flow_literal_scalar_catalog_t *catalog, const char *name,
     size_t length, const shell_flow_owner_set_t *enclosing_setup,
-    uint8_t documents[SHELL_DEP_MAX_NODES]) {
+    uint8_t documents[SHELL_DEP_MAX_NODES], shell_flow_owner_set_t *unset) {
+  if (unset)
+    *unset = (shell_flow_owner_set_t){0};
   if (!shell_flow_literal_scalar_catalog_has_target(catalog, name, length)) {
     memset(documents, SHELL_FLOW_NO_OWNER, SHELL_DEP_MAX_NODES);
     return;
@@ -6275,10 +6322,12 @@ void shell_flow_literal_scalar_origin_scoped(
     }
     uint8_t owner = flow->points[at].owner;
     const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
-    uint8_t doc = saved[at] && saved[at] <= dep->node_count &&
-                          !(attributes[at] & 1u) && !cmd->status_pipeline &&
-                          !(cmd->group_kinds & SHELL_GROUP_SUBSHELL)
+    bool clean = !(attributes[at] & 1u) && !cmd->status_pipeline &&
+                 !(cmd->group_kinds & SHELL_GROUP_SUBSHELL);
+    uint8_t doc = clean && saved[at] && saved[at] <= dep->node_count
                       ? saved[at] - 1u
+                  : clean && saved[at] == FLOW_SCALAR_UNSET_TOKEN
+                      ? FLOW_SCALAR_UNSET_TOKEN
                       : SHELL_FLOW_NO_OWNER;
     flow_scalar_observe_value(owner, doc, documents, &seen, &mixed);
   }
@@ -6291,8 +6340,10 @@ void shell_flow_literal_scalar_origin_scoped(
     if (!state.last[at])
       continue;
     uint8_t doc =
-        saved[at] && saved[at] <= dep->node_count && !(attributes[at] & 1u)
+        !(attributes[at] & 1u) && saved[at] && saved[at] <= dep->node_count
             ? saved[at] - 1u
+        : !(attributes[at] & 1u) && saved[at] == FLOW_SCALAR_UNSET_TOKEN
+            ? FLOW_SCALAR_UNSET_TOKEN
             : SHELL_FLOW_NO_OWNER;
     uint8_t member = flow->points[at].owner;
     for (uint8_t owner; (owner = flow_next_cohort_external(dep, &member)) !=
@@ -6304,6 +6355,24 @@ void shell_flow_literal_scalar_origin_scoped(
        owner != SHELL_FLOW_NO_OWNER;
        owner = shell_flow_owner_next(&mixed, (uint8_t)(owner + 1u)))
     documents[owner] = SHELL_FLOW_NO_OWNER;
+  for (uint8_t owner = 0; owner < dep->node_count; ++owner)
+    if (documents[owner] == FLOW_SCALAR_UNSET_TOKEN) {
+      if (unset)
+        shell_flow_owner_insert(unset, owner);
+      documents[owner] = SHELL_FLOW_NO_OWNER;
+    }
+}
+
+void shell_flow_literal_scalar_origin_scoped(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_literal_scalar_catalog_t *catalog, const char *name,
+    size_t length, const shell_flow_owner_set_t *enclosing_setup,
+    uint8_t documents[SHELL_DEP_MAX_NODES]) {
+  shell_flow_literal_scalar_binding_scoped(dep, flow, commands, schedule,
+                                           catalog, name, length,
+                                           enclosing_setup, documents, NULL);
 }
 
 void shell_flow_literal_scalar_origin_with_catalog(
