@@ -4973,6 +4973,25 @@ static void test_effective_launch_environment(void) {
   check_with_limits(gate, "a=on || b=off; VERIFY=$b publish_fixture", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
   check_with_limits(
+      gate,
+      "a=o; b=n; export combined=$a$b && VERIFY=$combined publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "a=o; b=ff; export combined=$a$b && VERIFY=$combined publish_fixture",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(
+      gate,
+      "a=o; export a=off combined=${a}n && VERIFY=$combined publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "a=o; export combined=${a}n combined=${a}ff && "
+                    "VERIFY=$combined publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(
+      gate, "a=o; export -n combined=${a}n && VERIFY=$combined publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
       gate, "a=o; b=n; combined=$a$b && VERIFY=$combined publish_fixture",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(

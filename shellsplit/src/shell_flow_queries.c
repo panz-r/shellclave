@@ -5590,13 +5590,9 @@ static bool flow_catalog_lookup_at(const char *name, size_t width,
                                                  length);
 }
 
-static SHELL_NONNULL(1, 2, 3) const
-    shell_dep_doc_t *flow_composed_store_document(
-        const shell_dep_graph_t *dep, const shell_flow_point_t *point,
-        const shell_flow_literal_scalar_catalog_t *catalog) {
-  if (point->kind != SHELL_FLOW_JOB_CAPTURE)
-    return NULL;
-  uint8_t id = point->job_capture_document;
+static SHELL_NONNULL(1, 3) const shell_dep_doc_t *flow_composed_document(
+    const shell_dep_graph_t *dep, uint8_t id,
+    const shell_flow_literal_scalar_catalog_t *catalog) {
   const shell_dep_doc_t *doc = &dep->nodes[id].doc;
   const char *name;
   size_t width;
@@ -5606,6 +5602,37 @@ static SHELL_NONNULL(1, 2, 3) const
                  shell_word_passive_assignment_value(doc->value, doc->value_len)
              ? doc
              : NULL;
+}
+
+/* Return only actual selected final export writes and ordinary successful
+ * store documents. Export RHS values are observed at invocation, before
+ * the builtin can apply even its first operand. All links borrow the
+ * catalog's existing incidence list rather than copying argv. */
+static SHELL_NONNULL(1, 2, 3) uint8_t
+    flow_composed_first(const shell_dep_graph_t *dep,
+                        const shell_flow_point_t *point,
+                        const shell_flow_literal_scalar_catalog_t *catalog) {
+  if (point->kind == SHELL_FLOW_JOB_CAPTURE)
+    return point->job_capture_document + 1u;
+  if (point->kind == SHELL_FLOW_INVOKE && point->owner < dep->node_count)
+    return catalog->export_head[point->owner];
+  return 0u;
+}
+
+static SHELL_NONNULL(1, 3) uint8_t
+    flow_composed_next(const shell_flow_point_t *point, uint8_t link,
+                       const shell_flow_literal_scalar_catalog_t *catalog) {
+  return point->kind == SHELL_FLOW_INVOKE ? catalog->export_next[link - 1u]
+                                          : 0u;
+}
+
+static SHELL_NONNULL(1, 2, 3, 5) bool flow_composed_selected(
+    const shell_dep_graph_t *dep, const shell_flow_point_t *point,
+    const shell_flow_literal_scalar_catalog_t *catalog, uint8_t id,
+    const shell_dep_doc_t *doc) {
+  return point->kind != SHELL_FLOW_INVOKE ||
+         flow_scalar_export_document(dep, catalog, point->owner, doc->name,
+                                     doc->name_len) == id;
 }
 
 static SHELL_NONNULL(1, 3, 5) void flow_catalog_intern_composed(
@@ -5635,9 +5662,15 @@ static SHELL_NONNULL(1, 2, 3) void flow_catalog_materialize_stores(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     shell_flow_literal_scalar_catalog_t *catalog) {
   unsigned candidates = 0u, used = 0u;
-  for (uint16_t at = 0; at < flow->point_count; ++at)
-    candidates +=
-        flow_composed_store_document(dep, &flow->points[at], catalog) != NULL;
+  for (uint16_t at = 0; at < flow->point_count; ++at) {
+    const shell_flow_point_t *point = &flow->points[at];
+    for (uint8_t link = flow_composed_first(dep, point, catalog); link;
+         link = flow_composed_next(point, link, catalog)) {
+      uint8_t id = link - 1u;
+      const shell_dep_doc_t *doc = flow_composed_document(dep, id, catalog);
+      candidates += doc && flow_composed_selected(dep, point, catalog, id, doc);
+    }
+  }
   if (!candidates)
     return;
   for (uint8_t id = 0; id < dep->node_count; ++id)
@@ -5661,23 +5694,26 @@ static SHELL_NONNULL(1, 2, 3) void flow_catalog_materialize_stores(
   for (uint16_t j = 0; j < schedule.order.count && budget; ++j) {
     uint16_t at = schedule.order.points[j];
     const shell_flow_point_t *point = &flow->points[at];
-    const shell_dep_doc_t *doc =
-        flow_composed_store_document(dep, point, catalog);
-    if (!doc || used == capacity)
-      continue;
     flow_catalog_lookup_t query = {.dep = dep,
                                    .flow = flow,
                                    .schedule = &schedule,
                                    .catalog = catalog,
                                    .at = at,
                                    .budget = &budget};
-    char bytes[sizeof(((flow_literal_value_key_t *)0)->bytes)];
-    size_t written;
-    if (shell_word_write_bound_assignment_value(
-            doc->value, doc->value_len, flow_catalog_lookup_at, &query,
-            dep->entry_character_mode, bytes, sizeof bytes, &written))
-      flow_catalog_intern_composed(catalog, point->job_capture_document, bytes,
-                                   written, &used);
+    for (uint8_t link = flow_composed_first(dep, point, catalog);
+         link && budget; link = flow_composed_next(point, link, catalog)) {
+      uint8_t id = link - 1u;
+      const shell_dep_doc_t *doc = flow_composed_document(dep, id, catalog);
+      if (!doc || used == capacity ||
+          !flow_composed_selected(dep, point, catalog, id, doc))
+        continue;
+      char bytes[sizeof(((flow_literal_value_key_t *)0)->bytes)];
+      size_t written;
+      if (shell_word_write_bound_assignment_value(
+              doc->value, doc->value_len, flow_catalog_lookup_at, &query,
+              dep->entry_character_mode, bytes, sizeof bytes, &written))
+        flow_catalog_intern_composed(catalog, id, bytes, written, &used);
+    }
   }
   if (!used) {
     free(catalog->materialized);
