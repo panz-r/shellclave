@@ -2630,8 +2630,10 @@ const shell_dep_word_value_t *shell_reached_vector_materialize(
     if (row->frame.owner == frame.owner &&
         row->frame.skipped == frame.skipped && row->frame.count == frame.count)
       return &row->value;
-  const shell_dep_cmd_t *setter = &dep->nodes[frame.owner].cmd;
-  unsigned first = setter->effective_command_token + 2u + frame.skipped;
+  const shell_dep_cmd_t *setter =
+      frame.count ? &dep->nodes[frame.owner].cmd : NULL;
+  unsigned first =
+      setter ? setter->effective_command_token + 2u + frame.skipped : 0u;
   unsigned char bytes[SHELL_REACHED_VECTOR_CAPACITY];
   char scratch[SHELL_REACHED_VECTOR_CAPACITY];
   size_t used = 0u, fields = 0u, display = 0u;
@@ -2809,6 +2811,12 @@ void shell_reached_argument_map_clear(
 
 bool shell_reached_positional_slice_frame(shell_flow_positional_frame_t *frame,
                                           shell_word_positional_slice_t slice) {
+  if (slice.bounded && !slice.limit) {
+    *frame = (shell_flow_positional_frame_t){SHELL_FLOW_NO_OWNER, 0u, 0u};
+    return true;
+  }
+  if (frame->count == UINT8_MAX)
+    return false;
   size_t count = frame->count;
   size_t start;
   if (slice.negative) {
@@ -3189,17 +3197,20 @@ bool shell_reached_positional_prepare(
       if (shell_expand_positional_word(cmd->tokens[token],
                                        cmd->token_lens[token]) ==
           SHELL_POSITIONAL_WORD_VECTOR) {
-        if (frame.owner != SHELL_FLOW_NO_OWNER && !out->values[owner])
+        if ((frame.owner != SHELL_FLOW_NO_OWNER || !frame.count) &&
+            !out->values[owner])
           out->values[owner] = shell_reached_vector_materialize(
               dep, frame, &out->cache, remaining, &limited);
       } else {
         shell_word_positional_slice_t slice;
         if (shell_word_quoted_positional_slice(
                 cmd->tokens[token], cmd->token_lens[token], &slice)) {
-          if (frame.owner != SHELL_FLOW_NO_OWNER) {
+          {
             shell_flow_positional_frame_t selected = frame;
             const shell_dep_word_value_t *value =
-                shell_reached_positional_slice_frame(&selected, slice)
+                shell_reached_positional_slice_frame(&selected, slice) &&
+                        (selected.owner != SHELL_FLOW_NO_OWNER ||
+                         !selected.count)
                     ? shell_reached_vector_materialize(
                           dep, selected, &out->cache, remaining, &limited)
                     : NULL;

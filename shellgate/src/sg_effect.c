@@ -12801,13 +12801,15 @@ static SHELL_NONNULL(1, 2) const shell_dep_word_value_t
   if (!whole && !shell_word_quoted_positional_slice(
                     cmd->tokens[token], cmd->token_lens[token], &slice))
     return NULL;
-  unsigned first;
-  const shell_dep_cmd_t *setter = bound_positional_frame(query, &first);
-  if (!setter)
+  const shell_flow_positional_frame_t *reached =
+      bound_positional_reaching(query);
+  if (!reached)
     return NULL;
   entry_scalar_arguments_t *memo = query->subjects->entry_scalar;
-  shell_flow_positional_frame_t frame = memo->positional[query->owner];
+  shell_flow_positional_frame_t frame = *reached;
   if (!whole && !shell_reached_positional_slice_frame(&frame, slice))
+    return NULL;
+  if (frame.owner == SHELL_FLOW_NO_OWNER && frame.count)
     return NULL;
   uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
   bool limited = false;
