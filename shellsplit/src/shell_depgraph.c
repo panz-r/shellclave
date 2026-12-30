@@ -16548,6 +16548,17 @@ bool shell_dep_literal_setup_preserves_scalars(const shell_dep_cmd_t *cmd) {
       cmd->effective_command_wrapper == SHELL_DEP_COMMAND_SEARCH)
     return true;
   if (!dep_direct_external(cmd)) {
+    if (dep_builtin_return_wrapper(cmd->effective_command_wrapper) &&
+        cmd->effective_command_token < cmd->token_count) {
+      const dep_token_t head = {cmd->tokens[cmd->effective_command_token],
+                                cmd->token_lens[cmd->effective_command_token]};
+      /* Setup can be passive even when the builtin has no fixed return
+       * certificate. The literal format and arguments independently
+       * exclude any scalar write before invocation. */
+      if (dep_token_static_equals(&head, "printf") &&
+          dep_printf_preserves_parent_scalar(cmd, "", 0u))
+        return true;
+    }
     if (!cmd->status_builtin_return ||
         !dep_builtin_return_wrapper(cmd->effective_command_wrapper) ||
         cmd->effective_command_token >= cmd->token_count)
@@ -16576,9 +16587,9 @@ bool shell_dep_literal_setup_preserves_scalars(const shell_dep_cmd_t *cmd) {
         getopts == SHELL_DEP_GETOPTS_REJECTED_BEFORE_SCAN)
       return true; /* Its exact data-phase recipe excludes active expansion. */
     unsigned target = cmd->effective_command_token;
+    const dep_token_t head = {cmd->tokens[target], cmd->token_lens[target]};
     if (cmd->token_count != target + 1u)
       return false;
-    const dep_token_t head = {cmd->tokens[target], cmd->token_lens[target]};
     return dep_token_static_equals(&head, ":") ||
            dep_token_static_equals(&head, "true") ||
            dep_token_static_equals(&head, "false");

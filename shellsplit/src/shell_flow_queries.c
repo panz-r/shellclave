@@ -4552,7 +4552,8 @@ void shell_flow_literal_scalar_catalog_build(
         dep->nodes[point->owner].type == SHELL_NODE_CMD) {
       const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
       if (!cmd->status_pipeline && !cmd->backgrounded &&
-          !cmd->has_redirections &&
+          (!cmd->has_redirections ||
+           shell_dep_literal_setup_preserves_scalars(cmd)) &&
           !(cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
           !shell_flow_owner_contains(&prefixed, point->owner))
         doc = point->owner;
