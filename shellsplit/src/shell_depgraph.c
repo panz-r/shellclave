@@ -35127,27 +35127,29 @@ static SHELL_NONNULL(3) bool dep_printf_string_byte(unsigned char byte,
   return true;
 }
 
-static bool dep_printf_no_scalar(const char *name, size_t width,
-                                 const char **value, size_t *length,
-                                 void *context) {
-  (void)name;
-  (void)width;
-  (void)value;
-  (void)length;
-  (void)context;
-  return false;
+static bool dep_printf_lookup_scalar(const char *name, size_t width,
+                                     const char **value, size_t *length,
+                                     void *context) {
+  const shell_dep_printf_scalar_t *scalar =
+      dep_printf_find_scalar(context, name, width);
+  if (!scalar)
+    return false;
+  *value = scalar->value;
+  *length = scalar->value_length;
+  return true;
 }
 
 /* Pure arithmetic in a quoted field is data, not a second format or
  * an expansion that could split into several fields. Materialize before
  * sending any bytes through the renderer, whose state is not reversible. */
-static SHELL_NONNULL(1, 3, 5) bool dep_printf_constant_field(
-    const dep_token_t *token, uint8_t mode, char *bytes, size_t capacity,
+static SHELL_NONNULL(1, 3, 4, 6) bool dep_printf_composed_field(
+    const dep_token_t *token, uint8_t mode,
+    const dep_printf_literal_args_t *args, char *bytes, size_t capacity,
     size_t *length) {
   return memchr(token->start, '$', token->len) &&
-         shell_word_write_bound_quoted_argument(token->start, token->len,
-                                                dep_printf_no_scalar, NULL,
-                                                mode, bytes, capacity, length);
+         shell_word_write_bound_quoted_argument(
+             token->start, token->len, dep_printf_lookup_scalar,
+             (void *)args->scalars, mode, bytes, capacity, length);
 }
 
 static SHELL_NONNULL(1) bool dep_printf_literal_operand(
@@ -35194,7 +35196,7 @@ static SHELL_NONNULL(1) bool dep_printf_literal_operand(
   const char *exact = scalar ? scalar->value : NULL;
   size_t exact_length = scalar ? scalar->value_length : 0u;
   if (!exact &&
-      dep_printf_constant_field(&token, data->character_mode, computed,
+      dep_printf_composed_field(&token, data->character_mode, data, computed,
                                 sizeof computed, &exact_length))
     exact = computed;
   bool decoded_all;
@@ -35628,7 +35630,7 @@ static SHELL_NONNULL(1) bool dep_printf_record_unread_static(
     char computed[SHELL_SCALAR_OPERAND_BYTES];
     size_t length;
     if (!dep_static_word(&tail, &decoded) &&
-        !dep_printf_constant_field(&tail, args->character_mode, computed,
+        !dep_printf_composed_field(&tail, args->character_mode, args, computed,
                                    sizeof computed, &length))
       return false;
   }
@@ -35880,12 +35882,12 @@ static SHELL_NONNULL(1, 7, 8) bool dep_printf_assignment_evidence_at(
         !fields.strings)
       return false;
     for (uint32_t j = at + 1u; j < cmd->token_count; ++j) {
-      const char *name;
-      size_t length, decoded;
-      if (!shell_word_quoted_named_parameter(cmd->tokens[j], cmd->token_lens[j],
-                                             &name, &length) &&
-          !shell_word_visit_static_argument(cmd->tokens[j], cmd->token_lens[j],
-                                            NULL, NULL, &decoded))
+      const char *word = cmd->tokens[j];
+      size_t length = cmd->token_lens[j], decoded;
+      shell_word_reference_set_t references;
+      if (shell_word_collect_quoted_references(word, length, &references) !=
+              SHELL_WORD_REFERENCES_COMPLETE &&
+          !shell_word_visit_static_argument(word, length, NULL, NULL, &decoded))
         return false;
     }
   }
@@ -35954,17 +35956,23 @@ static SHELL_NONNULL(1, 3, 4) size_t dep_printf_assignment_scalar_references(
   }
   for (uint32_t j = format + 1u;
        j < cmd->token_count && count < SHELL_DEP_PRINTF_MAX_SCALARS; ++j) {
-    const char *name;
-    size_t width;
-    if (!shell_word_quoted_named_parameter(cmd->tokens[j], cmd->token_lens[j],
-                                           &name, &width))
+    const char *word = cmd->tokens[j];
+    size_t word_length = cmd->token_lens[j];
+    shell_word_reference_set_t set;
+    if (shell_word_collect_quoted_references(word, word_length, &set) !=
+        SHELL_WORD_REFERENCES_COMPLETE)
       continue;
-    size_t i = 0;
-    while (i < count &&
-           (out[i].length != width || memcmp(out[i].name, name, width)))
-      ++i;
-    if (i == count)
-      out[count++] = (shell_dep_printf_scalar_ref_t){name, width};
+    for (unsigned k = 0; k < set.count && count < SHELL_DEP_PRINTF_MAX_SCALARS;
+         ++k) {
+      const char *name = word + set.spans[k].offset;
+      size_t width = set.spans[k].length;
+      size_t i = 0;
+      while (i < count &&
+             (out[i].length != width || memcmp(out[i].name, name, width)))
+        ++i;
+      if (i == count)
+        out[count++] = (shell_dep_printf_scalar_ref_t){name, width};
+    }
   }
   return count;
 }

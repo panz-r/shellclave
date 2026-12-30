@@ -6849,6 +6849,18 @@ static void printf_assignment_can_bind_independent_scalar_values(void) {
   shell_dep_printf_scalar_t ambiguous[] = {values[0], values[0]};
   CHECK(!shell_dep_printf_bound_assignment_values(&dep, 0u, ambiguous, 2u, &out,
                                                   &known));
+  static const char composed[] = "printf \"-v$name\" '%s' \"$data:$name\"";
+  CHECK(shellsplit_test_dep_graph_parse(composed, sizeof composed - 1u,
+                                        "/project", NULL,
+                                        &dep) == SHELL_DEP_OK);
+  shell_dep_printf_scalar_ref_t refs[SHELL_DEP_PRINTF_MAX_SCALARS];
+  CHECK(shell_dep_printf_assignment_scalar_references(&dep, 0u, refs) == 2u);
+  CHECK(shell_dep_printf_bound_assignment_values(&dep, 0u, values, 2u, &out,
+                                                 &known));
+  CHECK(known && out.rendered.bytes == 12u);
+  CHECK(shell_dep_printf_bound_assignment_values(&dep, 0u, values, 1u, &out,
+                                                 &known));
+  CHECK(!known);
 }
 
 static void literal_stdout_bytes_share_printf_and_echo_materialization(void) {
