@@ -14636,6 +14636,17 @@ static shell_dep_getopts_form_t dep_getopts_form(dep_builtin_argv_t argv) {
                  ? SHELL_DEP_GETOPTS_UNPROVED
                  : SHELL_DEP_GETOPTS_POSITIONAL;
     }
+    const char *name;
+    size_t bytes;
+    if (!rejected && operand >= 2u &&
+        shell_word_quoted_named_parameter(word, width, &name, &bytes) &&
+        shell_builtin_plain_scalar_name(name, bytes)) {
+      /* This field follows the literal optstring and destination. It
+       * reads one scalar without changing how getopts parses its own
+       * options or creating any additional arguments. */
+      ++operand;
+      continue;
+    }
     dep_static_word_t decoded;
     if (!word || !dep_static_word(&token, &decoded))
       return SHELL_DEP_GETOPTS_UNPROVED;

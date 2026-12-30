@@ -4009,7 +4009,8 @@ typedef enum {
 /* Classify the request, not the current cursor or the scanner's return.
  * A covered literal optstring and a plain destination are required. The
  * positional form may be implicit or use exactly one whole quoted vector
- * as the sole data tail. This never resolves its fields or option results. */
+ * as the sole data tail. Explicit data fields may also be pure reads of
+ * whole quoted plain scalars. No argument contents or results are inferred. */
 shell_dep_getopts_form_t shell_dep_getopts_form(const shell_dep_cmd_t *cmd)
     SHELL_NONNULL(1);
 
