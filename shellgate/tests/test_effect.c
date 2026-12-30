@@ -61363,6 +61363,15 @@ static void test_helper_environment_profile_uses_its_own_directory(void) {
         "CONFIG=profile.cfg relay_fixture --mode --cwd team -- "
         "transport_fixture --",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, dynamic_directory.id);
+  check_with_limits(gate,
+                    "read -r v && CONFIG=profile.cfg relay_fixture --mode "
+                    "\"$v\" --cwd team -- transport_fixture --",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "read -r v && CONFIG=profile.cfg relay_fixture --mode "
+                    "\"$v\" --cwd legacy -- transport_fixture --",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    dynamic_directory.id);
   const char grouped_directory[] =
       "CONFIG=profile.cfg relay_fixture --cwd \"$DIR\" -- transport_fixture --";
   glob_fields_fixture_t grouped_field = {

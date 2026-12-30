@@ -19066,7 +19066,8 @@ static SHELL_NONNULL(1, 2, 4, 6) fact_truth_t
                            const effect_measured_shape_t *shape, size_t head,
                            const shell_dep_node_t *node,
                            const shell_command_arguments_t *arguments,
-                           sg_effect_operand_bytes_t *out);
+                           sg_effect_operand_bytes_t *out, uint8_t *word,
+                           bool *joined);
 
 static SHELL_NONNULL(1, 2) setting_evidence_t
     shape_helper_setting(const sg_effect_clause_t *clause,
@@ -19104,12 +19105,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) setting_projection_t
     if (!proved || model->argument > candidate.used)
       return (setting_projection_t){SETTING_UNPROVED, FACT_UNKNOWN};
     setting_evidence_t alternate = SETTING_UNTESTED;
+    uint8_t helper_word = 0u;
+    bool helper_joined = false;
     setting_origin_view_t origin = {.node = node,
                                     .arguments = subjects->arguments,
                                     .graph = subjects->graph,
                                     .shape = &candidate,
                                     .first = model->argument,
-                                    .alternate_evidence = &alternate};
+                                    .alternate_evidence = &alternate,
+                                    .helper_directory_word = &helper_word,
+                                    .helper_directory_joined = &helper_joined};
     setting_evidence_t evidence =
         helper_last_setting_kind(clause->kind)
             ? shape_helper_setting(clause, &candidate, origin, NULL)
@@ -19125,7 +19130,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) setting_projection_t
             ? FACT_YES
             : FACT_UNKNOWN;
     return (setting_projection_t){
-        (uint8_t)(evidence | (alternate << SETTING_EVIDENCE_BITS)), subject};
+        (uint8_t)(evidence | (alternate << SETTING_EVIDENCE_BITS) |
+                  (helper_joined ? SETTING_DIRECTORY_JOINED : 0u)),
+        (uint8_t)(subject | (helper_word << SETTING_SUBJECT_BITS))};
   }
   fact_truth_t shape = framed_command_test(node, model->shape_policy, argv,
                                            cursor.used, subjects, error);
@@ -20087,11 +20094,17 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
   if (helper_pathname_setting(clause)) {
     origin.profile_in_helper = !model->helper_file_relative_to_invocation;
     if (clause->helper_directory_argument) {
-      if (clause->helper_directory_argument ==
-              SG_EFFECT_HELPER_DIRECTORY_OPTION_FIELD ||
-          shape_helper_directory(clause, shape, head, origin.node,
+      uint8_t local_word;
+      uint8_t *word =
+          clause->helper_directory_argument ==
+                  SG_EFFECT_HELPER_DIRECTORY_OPTION_FIELD
+              ? (origin.helper_directory_word ? origin.helper_directory_word
+                                              : &local_word)
+              : NULL;
+      if (shape_helper_directory(clause, shape, head, origin.node,
                                  origin.arguments,
-                                 &origin.profile_helper_directory) != FACT_YES)
+                                 &origin.profile_helper_directory, word,
+                                 origin.helper_directory_joined) != FACT_YES)
         return SETTING_UNPROVED;
     }
   }
@@ -20951,7 +20964,8 @@ static SHELL_NONNULL(1, 2, 4, 6) fact_truth_t
                            const effect_measured_shape_t *shape, size_t head,
                            const shell_dep_node_t *node,
                            const shell_command_arguments_t *arguments,
-                           sg_effect_operand_bytes_t *out) {
+                           sg_effect_operand_bytes_t *out, uint8_t *word,
+                           bool *joined) {
   *out = (sg_effect_operand_bytes_t){0};
   size_t position = clause->helper_directory_argument;
   if (!position)
@@ -21000,9 +21014,12 @@ static SHELL_NONNULL(1, 2, 4, 6) fact_truth_t
   if (!directory.data)
     return FACT_UNKNOWN;
   fact_truth_t source =
-      helper_directory_source(clause, node, arguments, selected, NULL, shape);
-  if (source == FACT_YES)
+      helper_directory_source(clause, node, arguments, selected, word, shape);
+  if (source == FACT_YES) {
     *out = directory;
+    if (joined)
+      *joined = selected.joined;
+  }
   return source;
 }
 
@@ -21018,8 +21035,8 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   if (admitted != FACT_YES)
     return proved_helper_only ? FACT_UNKNOWN : admitted;
   sg_effect_operand_bytes_t directory;
-  fact_truth_t origin = shape_helper_directory(clause, shape, head, node,
-                                               subjects->arguments, &directory);
+  fact_truth_t origin = shape_helper_directory(
+      clause, shape, head, node, subjects->arguments, &directory, NULL, NULL);
   if (origin != FACT_YES)
     return origin;
   if (clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE) {
@@ -21081,7 +21098,7 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     return proved_helper_only ? FACT_UNKNOWN : admitted;
   sg_effect_operand_bytes_t directory;
   fact_truth_t directory_origin = shape_helper_directory(
-      clause, shape, head, node, subjects->arguments, &directory);
+      clause, shape, head, node, subjects->arguments, &directory, NULL, NULL);
   if (directory_origin != FACT_YES)
     return directory_origin;
   fact_truth_t located = shape_locate_helper_field(
@@ -21151,7 +21168,7 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t shape_helper_binding_property(
     return proved_helper_only ? FACT_UNKNOWN : admitted;
   sg_effect_operand_bytes_t directory;
   fact_truth_t directory_origin = shape_helper_directory(
-      clause, shape, head, node, subjects->arguments, &directory);
+      clause, shape, head, node, subjects->arguments, &directory, NULL, NULL);
   if (directory_origin != FACT_YES)
     return directory_origin;
   fact_truth_t located =
