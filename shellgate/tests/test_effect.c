@@ -13493,6 +13493,12 @@ static void test_declared_worker_lock_order_detects_transitive_cycles(void) {
         0);
   check(gate, "if probe; then pair a b & else pair b a & fi; wait",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "pair x y & if probe; then pair a b & else pair b a & fi; wait",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if probe; then pair a b & else pair b a & fi; pair x y & wait",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "pair x y & pair a b & pair b a & wait", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
   check(gate, "if probe; then pair a a & else pair b a & fi; wait",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "if probe; then pair a b & fi; pair b a & wait",
@@ -13503,6 +13509,16 @@ static void test_declared_worker_lock_order_detects_transitive_cycles(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "if probe; then pair a b & pair b a & else pair d c & fi; wait",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  shellsplit_test_source_scan_reset();
+  check(gate, "pair a b & pair b c & pair c d & wait", SG_EFFECT_NO_MATCH, 0,
+        0);
+  CHECK(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_LOCK_COHORT_PAIR) ==
+        0u);
+  shellsplit_test_source_scan_reset();
+  check(gate, "if probe; then pair a b & else pair b a & fi; wait",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_LOCK_COHORT_PAIR) !=
+        0u);
   check(gate, "pair a a & wait", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "pair a b; pair b a", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "pair a \"$next\" & wait", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,

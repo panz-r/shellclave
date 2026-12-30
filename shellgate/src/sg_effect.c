@@ -33864,18 +33864,18 @@ static SHELL_NONNULL(1, 5, 6) unsigned lock_order_index(
         order->indegree[keys++] = 0;
       }
     }
-    edge->from = dense[edge->from];
-    edge->to = dense[edge->to];
-    edge->next = order->head[edge->from];
-    order->head[edge->from] = i;
-    ++order->indegree[edge->to];
+    uint8_t from = dense[edge->from], to = dense[edge->to];
+    edge->next = order->head[from];
+    order->head[from] = i;
+    ++order->indegree[to];
   }
   return keys;
 }
 
-static SHELL_NONNULL(1) uint8_t
+static SHELL_NONNULL(1, 5) uint8_t
     lock_order_cycle_owner(effect_lock_graph_t *order, uint16_t begin,
-                           uint16_t end, unsigned keys) {
+                           uint16_t end, unsigned keys, const uint8_t *dense,
+                           bool trim) {
   uint8_t queue[SHELL_DEP_MAX_NODES];
   unsigned read = 0, write = 0;
   for (unsigned i = 0; i < keys; ++i)
@@ -33885,7 +33885,7 @@ static SHELL_NONNULL(1) uint8_t
     uint8_t from = queue[read++];
     for (uint16_t i = order->head[from]; i != UINT16_MAX;
          i = order->edges[i].next) {
-      uint8_t to = order->edges[i].to;
+      uint8_t to = dense[order->edges[i].to];
       if (!--order->indegree[to])
         queue[write++] = to;
     }
@@ -33900,20 +33900,35 @@ static SHELL_NONNULL(1) uint8_t
   uint16_t link = UINT16_MAX;
   for (uint16_t i = begin; i < end; ++i) {
     effect_lock_edge_t edge = order->edges[i];
-    if (order->indegree[edge.from] && order->indegree[edge.to]) {
-      predecessor[edge.to] = i;
+    if (order->indegree[dense[edge.from]] && order->indegree[dense[edge.to]]) {
+      predecessor[dense[edge.to]] = i;
       link = i;
     }
   }
   shell_flow_owner_set_t seen = {0};
+  uint8_t witness = SHELL_FLOW_NO_OWNER;
   while (link != UINT16_MAX) {
     effect_lock_edge_t edge = order->edges[link];
-    if (shell_flow_owner_contains(&seen, edge.to))
-      return edge.owner;
-    shell_flow_owner_insert(&seen, edge.to);
-    link = predecessor[edge.from];
+    if (shell_flow_owner_contains(&seen, dense[edge.to])) {
+      witness = edge.owner;
+      break;
+    }
+    shell_flow_owner_insert(&seen, dense[edge.to]);
+    link = predecessor[dense[edge.from]];
   }
-  return SHELL_FLOW_NO_OWNER;
+  if (trim) {
+    /* Kahn has already proved these swept keys can't belong to any cycle
+     * even after restricting the graph to one route. Their owners must
+     * not connect branch-exclusive workers through irrelevant edges. */
+    uint16_t kept = begin;
+    for (uint16_t i = begin; i < end; ++i) {
+      effect_lock_edge_t edge = order->edges[i];
+      if (order->indegree[dense[edge.from]] && order->indegree[dense[edge.to]])
+        order->edges[kept++] = edge;
+    }
+    order->used = kept;
+  }
+  return witness;
 }
 
 static SHELL_NONNULL(1) uint8_t
@@ -33933,7 +33948,8 @@ static SHELL_NONNULL(1) uint8_t
         ++end;
     }
     unsigned keys = lock_order_index(order, begin, end, ticket, stamp, dense);
-    uint8_t witness = lock_order_cycle_owner(order, begin, end, keys);
+    uint8_t witness =
+        lock_order_cycle_owner(order, begin, end, keys, dense, !split);
     if (witness != SHELL_FLOW_NO_OWNER)
       return witness;
     begin = end;
@@ -34001,6 +34017,9 @@ static SHELL_NONNULL(1, 2, 4) bool lock_order_partition_cohorts(
       shell_flow_owner_insert(&one, launch[left]);
       shell_flow_owner_insert(&two, launch[right]);
       uint8_t witness[2];
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+      shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_LOCK_COHORT_PAIR);
+#endif
       if (background_walk_pair(parent, &one, &two, NULL, visits, witness,
                                SG_EFFECT_MAX_VISITS) !=
           SHELL_FLOW_PAIR_ABSENT) {
@@ -34100,18 +34119,25 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
         unknown = owner;
     }
   }
-  if (modeled && unknown == SHELL_FLOW_NO_OWNER && order.used > 1u &&
-      lock_order_partition_cohorts(parent, &order, split, visits))
-    split = true;
-  /* The grouping sort is charged using the number of bits in the bounded
-   * edge census; indexing and each Kahn traversal touch only group edges. */
-  uint32_t charge = 5u * order.used;
-  if (split && order.used)
-    charge += order.used * (64u - (unsigned)shell_clz64(order.used));
+  uint32_t charge = 6u * order.used;
   if (charge > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += charge;
-  uint8_t witness = lock_order_find_cycle(&order, split);
+  uint8_t witness = lock_order_find_cycle(&order, false);
+  /* Acyclic global orders are safe on every subset. Only refine a
+   * genuine residual cycle, borrowing the original edge keys in place. */
+  if (witness != SHELL_FLOW_NO_OWNER) {
+    if (modeled && unknown == SHELL_FLOW_NO_OWNER && order.used > 1u &&
+        lock_order_partition_cohorts(parent, &order, split, visits))
+      split = true;
+    if (split) {
+      charge += order.used * (64u - (unsigned)shell_clz64(order.used));
+      if (charge > SG_EFFECT_MAX_VISITS - *visits)
+        return SG_ERR_TRUNC;
+      *visits += charge;
+      witness = lock_order_find_cycle(&order, true);
+    }
+  }
   if (witness == SHELL_FLOW_NO_OWNER)
     witness = unknown;
   if (witness != SHELL_FLOW_NO_OWNER)
