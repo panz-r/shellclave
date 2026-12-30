@@ -5060,6 +5060,7 @@ bool shell_flow_literal_scalar_catalog_build_limited(
           (shell_dep_printf_scalar_ref_t){peer->right, peer->right_length};
     }
   }
+  catalog->unset_writers = unset_success;
   for (uint8_t owner = shell_flow_owner_next(&unset_success, 0u);
        owner != SHELL_FLOW_NO_OWNER;
        owner = shell_flow_owner_next(&unset_success, (uint8_t)(owner + 1u))) {
@@ -5380,6 +5381,9 @@ static SHELL_NONNULL(1, 2, 4, 8, 9) bool flow_scalar_export_copy(
   if (shell_dep_job_copy_document(&dep->nodes[doc].doc, &source, &width)) {
     *value = flow_named_scalar_transfer(state, source, width, attributes, saved,
                                         copy);
+    if (!state->protected_name && *value == SHELL_FLOW_NO_OWNER &&
+        state->literal_catalog->materialized_slot[doc])
+      *value = state->literal_values[doc];
     return true;
   }
   if (state->protected_name &&
@@ -5520,6 +5524,10 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
     } else if (shell_dep_job_copy_document(doc, &source, &length)) {
       transferred = flow_named_scalar_transfer(state, source, length,
                                                attributes, saved, copy);
+      if (transferred == SHELL_FLOW_NO_OWNER && state->literal_catalog &&
+          state->literal_values &&
+          state->literal_catalog->materialized_slot[target])
+        transferred = state->literal_values[target];
     } else if (state->literal_values) {
       transferred = state->literal_values[target];
     }
@@ -6027,18 +6035,38 @@ bool shell_flow_literal_scalar_document_copy_bytes(
   return flow_catalog_lookup_at(name, width, bytes, length, &query);
 }
 
+/* Most direct copies need no materialized alias at all. Only an actual
+ * admitted unset source can need the distinct empty result of a successful
+ * plain scalar expansion; skip needless traversals for other copies. */
+static SHELL_NONNULL(1, 2, 3) bool flow_catalog_may_unset_name(
+    const shell_dep_graph_t *dep,
+    const shell_flow_literal_scalar_catalog_t *catalog, const char *name,
+    size_t width) {
+  for (uint8_t owner = shell_flow_owner_next(&catalog->unset_writers, 0u);
+       owner != SHELL_FLOW_NO_OWNER;
+       owner = shell_flow_owner_next(&catalog->unset_writers,
+                                     (uint8_t)(owner + 1u))) {
+    const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+    if (shell_dep_env_matching_operand(cmd, SHELL_DEP_ENV_UNSET, name, width) <
+        cmd->token_count)
+      return true;
+  }
+  return false;
+}
+
 static SHELL_NONNULL(1, 3) const shell_dep_doc_t *flow_composed_document(
     const shell_dep_graph_t *dep, uint8_t id,
     const shell_flow_literal_scalar_catalog_t *catalog) {
   const shell_dep_doc_t *doc = &dep->nodes[id].doc;
   const char *name;
   size_t width;
-  return !catalog->materialized_slot[id] && doc->value &&
-                 !shell_dep_job_copy_document(doc, &name, &width) &&
-                 !shell_dep_job_capture_document(doc) &&
-                 shell_word_passive_assignment_value(doc->value, doc->value_len)
-             ? doc
-             : NULL;
+  if (catalog->materialized_slot[id] || !doc->value ||
+      shell_dep_job_capture_document(doc))
+    return NULL;
+  if (shell_dep_job_copy_document(doc, &name, &width))
+    return flow_catalog_may_unset_name(dep, catalog, name, width) ? doc : NULL;
+  return shell_word_passive_assignment_value(doc->value, doc->value_len) ? doc
+                                                                         : NULL;
 }
 
 /* Return only actual selected final export writes and ordinary successful
@@ -6247,6 +6275,14 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
       if (doc->value_len == UINT32_MAX ||
           !flow_catalog_charge(doc->value_len + 1u, remaining, &limited))
         break;
+      const char *source, *actual;
+      size_t width, size;
+      if (shell_dep_job_copy_document(doc, &source, &width)) {
+        if (flow_catalog_binding_at(source, width, &actual, &size, &query) ==
+            SHELL_WORD_SCALAR_UNSET)
+          flow_catalog_intern_composed(catalog, id, "", 0u, &used);
+        continue;
+      }
       char bytes[sizeof(((flow_literal_value_key_t *)0)->bytes)];
       size_t written;
       shell_word_reference_set_t contributors;
