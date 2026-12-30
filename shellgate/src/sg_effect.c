@@ -13648,10 +13648,21 @@ static bool same_setting_test(setting_test_t left, setting_test_t right) {
 }
 
 typedef struct {
+  const shell_dep_doc_t *doc;
+  uint8_t owner;
+} env_prefix_operand_t;
+
+typedef struct {
   sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
   size_t count;
   const shell_dep_doc_t *latest[ENV_PREFIX_WIDTH][SHELL_DEP_MAX_NODES];
   uint8_t prefix_count[SHELL_DEP_MAX_NODES]; /* Saturated at two. */
+  /* Ordered borrowed operands, acquired only for a multi-prefix copy.
+   * Profile names may change without rebuilding this source census. */
+  env_prefix_operand_t prefix_order[SHELL_DEP_MAX_EDGES];
+  uint16_t prefix_order_count;
+  bool prefix_order_ready, prefix_order_exec;
+  shell_flow_owner_set_t prefix_blocked;
   /* Zero: untested. 1..count: selected row. UINT8_MAX: unknown. */
   uint8_t effective[2][SHELL_DEP_MAX_NODES];
   /* Three bits per row, one-based indices. A zero order compares raw
@@ -21673,6 +21684,113 @@ static SHELL_NONNULL(3) void prepare_env_presence(
   index->presence_ready = true;
 }
 
+static SHELL_NONNULL(1, 2,
+                     3) bool env_prefix_copy_source(const shell_dep_doc_t *doc,
+                                                    const char **name,
+                                                    size_t *width) {
+  return !doc->flags && doc->value &&
+         (shell_word_bare_named_parameter(doc->value, doc->value_len, name,
+                                          width) ||
+          shell_word_quoted_named_parameter(doc->value, doc->value_len, name,
+                                            width));
+}
+
+static int env_prefix_order_key(const env_prefix_operand_t *p, uint8_t owner,
+                                const char *name, size_t length,
+                                uintptr_t before) {
+  if (p->owner != owner)
+    return p->owner < owner ? -1 : 1;
+  if (p->doc->name_len != length)
+    return p->doc->name_len < length ? -1 : 1;
+  int order = memcmp(p->doc->name, name, length);
+  if (order)
+    return order;
+  uintptr_t at = (uintptr_t)p->doc->name;
+  return at < before ? -1 : at > before;
+}
+
+static int env_prefix_order_compare(const void *left, const void *right) {
+  const env_prefix_operand_t *a = left, *b = right;
+  return env_prefix_order_key(a, b->owner, b->doc->name, b->doc->name_len,
+                              (uintptr_t)b->doc->name);
+}
+
+static SHELL_NONNULL(1, 2, 3) bool prepare_prefix_order(
+    const shell_dep_graph_t *graph, env_prefix_index_t *index,
+    sg_error_t *error) {
+  if (index->prefix_order_ready &&
+      index->prefix_order_exec == index->include_exec_setup)
+    return true;
+  if (graph->status != SHELL_DEP_STATUS_OK || !index->scalar)
+    return false;
+  uint32_t *visits = index->scalar->visits;
+  /* At most 256 retained operands, with an explicit bounded ordering
+   * charge rather than an unmetered per-profile source rescan. */
+  uint32_t cost = 9u * graph->edge_count;
+  if (cost > SG_EFFECT_MAX_VISITS - *visits) {
+    *error = SG_ERR_TRUNC;
+    return false;
+  }
+  *visits += cost;
+  index->prefix_order_count = 0u;
+  index->prefix_blocked = (shell_flow_owner_set_t){0};
+  for (uint32_t j = 0; j < graph->edge_count; ++j) {
+    const shell_dep_edge_t *edge = &graph->edges[j];
+    if (edge->type != SHELL_EDGE_ENV ||
+        (edge->flags != SHELL_DEP_EDGE_FLAG_ENV_PREFIX &&
+         !(index->include_exec_setup &&
+           edge->flags == SHELL_DEP_EDGE_FLAG_ENV_EXEC_SETUP)))
+      continue;
+    const shell_dep_doc_t *doc = &graph->nodes[edge->from].doc;
+    if (doc->kind != SHELL_DOC_ENVVAR || !doc->name) {
+      shell_flow_owner_insert(&index->prefix_blocked, edge->to);
+      continue;
+    }
+    index->prefix_order[index->prefix_order_count++] =
+        (env_prefix_operand_t){doc, (uint8_t)edge->to};
+    const char *name;
+    size_t width;
+    char bytes[SG_EFFECT_MAX_OPERAND_TEXT];
+    if (doc->flags || (!env_prefix_copy_source(doc, &name, &width) &&
+                       !shell_dep_doc_write_exact_scalar_value(
+                           doc, bytes, sizeof bytes, &width)))
+      shell_flow_owner_insert(&index->prefix_blocked, edge->to);
+  }
+  qsort(index->prefix_order, index->prefix_order_count,
+        sizeof index->prefix_order[0], env_prefix_order_compare);
+  index->prefix_order_ready = true;
+  index->prefix_order_exec = index->include_exec_setup;
+  return true;
+}
+
+/* Return the previous assignment to the actual RHS name. Its position
+ * must precede the selected assignment, not just precede the command.
+ * Following these predecessors cannot revisit an occurrence. */
+static SHELL_NONNULL(1, 3, 6, 7) const shell_dep_doc_t *prefix_predecessor(
+    env_prefix_index_t *index, uint8_t owner, const char *name, size_t length,
+    uintptr_t before, uint32_t *visits, sg_error_t *error) {
+  uint16_t lo = 0u, hi = index->prefix_order_count;
+  while (lo < hi) {
+    if (*visits == SG_EFFECT_MAX_VISITS) {
+      *error = SG_ERR_TRUNC;
+      return NULL;
+    }
+    ++*visits;
+    uint16_t mid = (uint16_t)(lo + (hi - lo) / 2u);
+    if (env_prefix_order_key(&index->prefix_order[mid], owner, name, length,
+                             before) < 0)
+      lo = mid + 1u;
+    else
+      hi = mid;
+  }
+  if (!lo)
+    return NULL;
+  const env_prefix_operand_t *entry = &index->prefix_order[lo - 1u];
+  return entry->owner == owner && prefix_name_matches(entry->doc, name, length)
+             ? entry->doc
+             : NULL;
+}
+
 /* A temporary local assignment replaces the whole inherited set, not just
  * one candidate. A certified exact scalar value may be computed without
  * affecting the source-literal policy; all other local values stay opaque. */
@@ -21697,16 +21815,37 @@ static SHELL_NONNULL(1, 2, 6, 7) shell_flow_env_alternatives_t
     out.count = 1;
     return out;
   }
-  /* A sole temporary assignment reads the incoming ordinary scalar
-   * before installing its own launch binding. Multiple prefixes can
-   * update a later RHS, so do not substitute the parent value yet. */
+  /* Evaluate only the selected pure assignment dependency chain. For
+   * multiple prefixes require an independently passive source census:
+   * a sibling's effectful expansion must not be presumed irrelevant. */
   const char *name, *actual;
   size_t width;
-  if (!local->flags && local->value && index->prefix_count[owner] == 1u &&
-      (shell_word_bare_named_parameter(local->value, local->value_len, &name,
-                                       &width) ||
-       shell_word_quoted_named_parameter(local->value, local->value_len, &name,
-                                         &width))) {
+  uint8_t count = index->prefix_count[owner];
+  if (count && env_prefix_copy_source(local, &name, &width)) {
+    if (count > 1u) {
+      if (!prepare_prefix_order(ctx->graph, index, error) ||
+          shell_flow_owner_contains(&index->prefix_blocked, owner))
+        goto opaque;
+      const shell_dep_doc_t *selected = local;
+      for (;;) {
+        const shell_dep_doc_t *previous = prefix_predecessor(
+            index, owner, name, width, (uintptr_t)selected->name,
+            index->scalar->visits, error);
+        if (*error != SG_OK)
+          goto opaque;
+        if (!previous)
+          break;
+        if (shell_dep_doc_write_exact_scalar_value(
+                previous, storage, SG_EFFECT_MAX_OPERAND_TEXT, &length)) {
+          out.literals[0] = (shell_flow_env_literal_t){storage, length};
+          out.count = 1u;
+          return out;
+        }
+        if (!env_prefix_copy_source(previous, &name, &width))
+          goto opaque;
+        selected = previous;
+      }
+    }
     env_flow_context_t view = *ctx;
     entry_scalar_arguments_t *scalar = index->scalar;
     if (scalar && !scalar->flow && scalar->prepare_main)
@@ -21722,6 +21861,7 @@ static SHELL_NONNULL(1, 2, 6, 7) shell_flow_env_alternatives_t
       return out;
     }
   }
+opaque:
   out.opaque_value = true;
   return out;
 }
@@ -46722,6 +46862,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
   env_prefix.count = 0;
   env_prefix.active_flow = NULL;
   env_prefix.active_generation = 0u;
+  env_prefix.prefix_order_ready = false;
   /* Key-only pipe rules need this table without preparing an environment
    * census. A changed census invalidates agreement, not the table itself. */
   env_prefix.pipe_orders[0] = env_prefix.pipe_orders[1] = 0;

@@ -4966,6 +4966,17 @@ static void test_effective_launch_environment(void) {
   check_with_limits(gate, "seed=off; VERIFY=$seed publish_fixture", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   check_with_limits(gate, "seed=on; seed=off VERIFY=$seed publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate, "seed=off; seed=on VERIFY=$seed publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "seed=on; VERIFY=$seed seed=off publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "seed=on; OTHER=$unknown VERIFY=$seed publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "a=off; a=on b=$a VERIFY=$b publish_fixture", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "seed=on; seed+=x VERIFY=$seed publish_fixture",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
   check_with_limits(gate,
                     "export VERIFY=on && VERIFY=$undefined publish_fixture",
@@ -68631,6 +68642,10 @@ static void test_launch_path_environment_tree(void) {
                     4915);
   check_with_limits(gate, "export PATH=/toolchain/bin && PATH=$x worker",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4915);
+  check_with_limits(gate, "root=/toolchain/bin; PATH=$root worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "root=/outside; PATH=$root worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 4915);
   check_with_limits(gate, "export PATH=/toolchain/bin && worker", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "export PATH=/outside && worker", &limits,
