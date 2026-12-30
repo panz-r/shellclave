@@ -31653,9 +31653,10 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t
   return SG_OK;
 }
 
-/* Literal surrounding fields do not replace the forwarded scalar and
- * cannot expand to extra arguments. An authored slot is measured after
- * the effective direct head, before any unsupported expansion. */
+/* Static or passive quoted scalar surrounding fields do not replace the
+ * forwarded scalar and cannot expand to extra arguments. An authored slot is
+ * measured after the effective direct head, before any unsupported expansion.
+ */
 static SHELL_NONNULL(1, 2) bool read_recovery_same_operand(
     const shell_dep_cmd_t *cmd, const char *name, size_t length, unsigned slot,
     bool allow_setup) {
@@ -31680,7 +31681,9 @@ static SHELL_NONNULL(1, 2) bool read_recovery_same_operand(
     size_t decoded;
     if (j != arg &&
         !shell_word_visit_static_argument(cmd->tokens[j], cmd->token_lens[j],
-                                          NULL, NULL, &decoded))
+                                          NULL, NULL, &decoded) &&
+        !shell_word_passive_quoted_scalar_argument(cmd->tokens[j],
+                                                   cmd->token_lens[j]))
       return false;
   }
   return true;
