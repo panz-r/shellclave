@@ -31926,12 +31926,12 @@ static SHELL_NONNULL(1, 2) bool same_read_recovery_request(
 static SHELL_NONNULL(1, 4) bool read_recovery_without_partial_record(
     const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
     uint8_t owner, read_recovery_delivery_memo_t *memo) {
-  if (flow) {
-    shell_flow_read_framing_t known =
-        shell_flow_read_process_framing(flow, owner);
-    if (known != SHELL_FLOW_READ_FRAMING_UNKNOWN)
-      return known != SHELL_FLOW_READ_FRAMING_PARTIAL;
-  }
+  shell_flow_read_framing_t known =
+      flow ? shell_flow_read_process_framing(flow, owner)
+           : SHELL_FLOW_READ_FRAMING_UNKNOWN;
+  if (known == SHELL_FLOW_READ_FRAMING_COMPLETE ||
+      known == SHELL_FLOW_READ_FRAMING_EMPTY)
+    return true;
   enum { UNSCANNED, NOT_WAIVED, WAIVED };
   if (memo->delivery[owner] == UNSCANNED) {
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
@@ -31939,9 +31939,22 @@ static SHELL_NONNULL(1, 4) bool read_recovery_without_partial_record(
 #endif
     shell_dep_text_first_record_t first;
     bool complete =
+        known == SHELL_FLOW_READ_FRAMING_UNKNOWN &&
         (shell_dep_read_local_inline_record(graph, owner, &first) ||
          shell_dep_read_local_process_record(graph, owner, &first)) &&
         (first.terminated || !first.bytes);
+    /* A nonempty framed fragment can still assign an empty scalar after
+     * the admitted read's actual IFS processing. Under the caller's
+     * delivery premise this is the same empty recovery lane, not raw EOF. */
+    const char *name;
+    size_t width;
+    if (!complete &&
+        shell_dep_read_plain_target(&graph->nodes[owner].cmd, &name, &width)) {
+      shell_dep_read_literal_fields_t fields;
+      if (shell_dep_read_local_literal_fields(graph, owner, &fields) &&
+          fields.count == 1u && !fields.complete && !fields.fields[0].length)
+        complete = true;
+    }
     memo->delivery[owner] = complete ? WAIVED : NOT_WAIVED;
   }
   return memo->delivery[owner] == WAIVED;

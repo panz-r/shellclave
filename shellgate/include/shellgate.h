@@ -5320,8 +5320,8 @@ typedef struct {
   /* ASSIGNED_READ_RECOVERY with scalar preservation. The caller excludes
    * I/O errors and interruption while a local literal source is delivered
    * to EOF, including an independently verified one-stage Bash printf input.
-   * Only a proved complete first line or exact empty EOF can waive the
-   * partial-record obligation. No pathname content is assumed. */
+   * Only a proved complete frame or an exact empty EOF assignment can
+   * waive the scalar recovery obligation. No pathname content is assumed. */
   bool read_recovery_assume_inline_delivery;
   /* Also require each recovery invocation to be the first consumer of an
    * eligible assigned-only raw failure. A setup failure or continuation
