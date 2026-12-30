@@ -33833,8 +33833,6 @@ static SHELL_NONNULL(1) bool dep_printf_emit_utf8_scalar(
     dep_printf_format_t *format, unsigned scalar) {
   if (scalar < 0x80u)
     return dep_printf_literal_emit(format, (unsigned char)scalar);
-  if (scalar > 0x10ffffu || (scalar >= 0xd800u && scalar <= 0xdfffu))
-    return false;
   unsigned trailing = scalar < 0x800u ? 1u : scalar < 0x10000u ? 2u : 3u;
   unsigned shift = 6u * trailing;
   unsigned leading = trailing == 1u ? 0xc0u : trailing == 2u ? 0xe0u : 0xf0u;
@@ -33845,6 +33843,26 @@ static SHELL_NONNULL(1) bool dep_printf_emit_utf8_scalar(
     shift -= 6u;
     if (!dep_printf_literal_emit(
             format, (unsigned char)(0x80u | ((scalar >> shift) & 0x3fu))))
+      return false;
+  }
+  return true;
+}
+
+/* Bash uses a canonical uppercase hexadecimal spelling when C/POSIX
+ * cannot encode the scalar. Width depends on value, not on whether the
+ * supplied directive was lower-case u or upper-case U. */
+static SHELL_NONNULL(1) bool dep_printf_emit_unicode_ascii(
+    dep_printf_format_t *format, unsigned scalar) {
+  static const char digits[] = "0123456789ABCDEF";
+  const bool wide = scalar > 0xffffu;
+  if (!dep_printf_literal_emit(format, '\\') ||
+      !dep_printf_literal_emit(format, wide ? 'U' : 'u'))
+    return false;
+  unsigned shift = wide ? 32u : 16u;
+  while (shift) {
+    shift -= 4u;
+    if (!dep_printf_literal_emit(
+            format, (unsigned char)digits[(scalar >> shift) & 0x0fu]))
       return false;
   }
   return true;
@@ -33861,9 +33879,17 @@ static SHELL_NONNULL(1) bool dep_printf_operand_number_emit(
   if (!format->operand_unicode || format->operand_number <= 0x7fu)
     return dep_printf_literal_emit(format,
                                    (unsigned char)format->operand_number);
-  return format->literal_args->character_mode ==
-             SHELL_DEP_ENTRY_CHARACTERS_UTF8 &&
-         dep_printf_emit_utf8_scalar(format, format->operand_number);
+  const unsigned scalar = format->operand_number;
+  if (scalar > 0x10ffffu || (scalar >= 0xd800u && scalar <= 0xdfffu))
+    return false;
+  switch (format->literal_args->character_mode) {
+  case SHELL_DEP_ENTRY_CHARACTERS_UTF8:
+    return dep_printf_emit_utf8_scalar(format, scalar);
+  case SHELL_DEP_ENTRY_CHARACTERS_C_POSIX:
+    return dep_printf_emit_unicode_ascii(format, scalar);
+  default:
+    return false;
+  }
 }
 
 static SHELL_NONNULL(3) bool dep_printf_string_byte(unsigned char byte,

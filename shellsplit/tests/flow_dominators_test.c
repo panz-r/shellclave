@@ -5678,12 +5678,13 @@ static void literal_printf_unicode_data_requires_its_execution_locale(void) {
   static shell_dep_graph_t dep;
   static const struct {
     const char *source;
-    size_t width;
+    size_t utf8_bytes, c_bytes;
   } cases[] = {
-      {"printf '%b\\n' '\\u00e9'", 2u},
-      {"printf '%b\\n' '\\U0001f98a'", 4u},
-      {"printf '%b\\n' '\\uD800'", 0u},
-      {"printf '%b\\n' '\\U00110000'", 0u},
+      {"printf '%b\\n' '\\u00e9'", 2u, 6u},
+      {"printf '%b\\n' '\\U0001f98a'", 4u, 10u},
+      {"printf '%b\\n' '\\uD800'", 0u, 0u},
+      {"printf '%b\\n' '\\U00110000'", 0u, 0u},
+      {"printf '%b\\n' '\\U000000e9'", 2u, 6u},
   };
   for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t)
     for (uint8_t mode = 0; mode <= SHELL_DEP_ENTRY_CHARACTERS_UTF8; ++mode) {
@@ -5693,10 +5694,14 @@ static void literal_printf_unicode_data_requires_its_execution_locale(void) {
                                             strlen(cases[t].source), "/project",
                                             &limits, &dep) == SHELL_DEP_OK);
       CHECK(shell_dep_graph_validate(&dep).valid);
-      bool expected = cases[t].width && mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+      size_t width =
+          mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8      ? cases[t].utf8_bytes
+          : mode == SHELL_DEP_ENTRY_CHARACTERS_C_POSIX ? cases[t].c_bytes
+                                                       : 0u;
+      bool expected = width != 0u;
       shell_dep_text_extent_t extent = {99u, 99u};
       CHECK(shell_dep_printf_literal_extent(&dep, 0, &extent) == expected);
-      CHECK(extent.bytes == (expected ? cases[t].width + 1u : 99u));
+      CHECK(extent.bytes == (expected ? width + 1u : 99u));
       CHECK(extent.trailing_newlines == (expected ? 1u : 99u));
     }
 }
