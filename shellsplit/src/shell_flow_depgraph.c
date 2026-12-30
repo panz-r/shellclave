@@ -1028,6 +1028,15 @@ bool shell_flow_program_from_depgraph(
         shell_flow_is_status_recipe(model->stages[e->to].kind) &&
         (model->stages[e->to].flags & CONTROL_SCALAR_READ))
       continue;
+    /* The admitted parent search has no active argv expansion or prefix
+     * store. Its ordinary scalar reads remain dependency edges rather
+     * than independent control transitions. */
+    if (e->type == SHELL_EDGE_ENV && e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ &&
+        from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
+        to->type == SHELL_NODE_CMD && to->cmd.status_search_return &&
+        to->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_SEARCH &&
+        model->stages[e->to].kind == CONTROL_RETURN)
+      continue;
     /* A counted Bash test/[ reads its one certified scalar in argv.
      * Keep the exact dependency attached to the ordinary invocation and
      * raw returns instead of adding a competing conditional stage. */

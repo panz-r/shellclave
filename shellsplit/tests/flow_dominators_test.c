@@ -13581,6 +13581,11 @@ static void expect_standalone_search(const char *source, bool setup,
 }
 
 static void standalone_search_routes(void) {
+  expect_standalone_search("command worker \"$value\"", false, false);
+  expect_standalone_search("! command -p worker --mode=x\"$value\"", false,
+                           true);
+  expect_standalone_search("command -- worker \"$value\" >receipt", true,
+                           false);
   expect_standalone_search("command worker", false, false);
   expect_standalone_search("! command -- ./false", false, true);
   expect_standalone_search("command -p worker", false, false);
@@ -13618,6 +13623,16 @@ static void standalone_search_routes(void) {
 }
 
 static void search_return_publication_boundary(void) {
+  {
+    static shell_dep_graph_t active;
+    const char active_source[] = "command worker \"$(probe)\"";
+    CHECK(shellsplit_test_dep_graph_parse(active_source,
+                                          sizeof active_source - 1u, "/project",
+                                          NULL, &active) == SHELL_DEP_OK);
+    for (uint32_t j = 0; j < active.node_count; ++j)
+      if (active.nodes[j].type == SHELL_NODE_CMD)
+        CHECK(!active.nodes[j].cmd.status_search_return);
+  }
   static const char source[] = "command -- worker row";
   static shell_dep_graph_t dep;
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
@@ -14005,7 +14020,8 @@ static void searched_launch_bindings(void) {
                        SHELL_DEP_LAUNCH_STDIN_FILE, 3, "input");
   expect_search_launch("exec 3<input && exec 3<&- && command worker <params",
                        SHELL_DEP_LAUNCH_STDIN_FILE, 3, NULL);
-  expect_search_launch("command worker \"$arg\" <params 3<input", 0, 0, NULL);
+  expect_search_launch("command worker \"$arg\" <params 3<input",
+                       SHELL_DEP_LAUNCH_STDIN_FILE, 3, "input");
   expect_search_launch("command worker <\"$path\" 3<input", 0, 0, NULL);
   expect_search_launch("[[ a == a ]] | command worker <params",
                        SHELL_DEP_LAUNCH_STDIN_FILE, 0, NULL);
@@ -14184,7 +14200,7 @@ static void unknown_return_controls(void) {
       {"(builtin true <<<data) && later", true},
       {"builtin umask 077 8<<<data 0<&8 && later", true},
       {"command \"$name\" && later", false},
-      {"command worker \"$argument\" && later", false},
+      {"command worker \"$argument\" && later", true},
       {"command worker a* && later", false},
       {"command printf literal && later", true},
       {"command printf \"$format\" && later", false},

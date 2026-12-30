@@ -16727,6 +16727,13 @@ static SHELL_NONNULL(1) bool dep_external_return_shape(
     return false;
   if (dep_pipeline_literal_arguments(cmd))
     return true;
+  /* A parent command search has a fixed target before its ordinary
+   * arguments expand. Reuse the read-only one-field argument certificate
+   * already used for launches; do not extend concurrent or child scopes. */
+  if (search_external && !cmd->status_pipeline &&
+      !(cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
+      dep_pipeline_readonly_arguments(cmd))
+    return true;
   /* A sole quoted positional splice keeps the already parsed command
    * search request intact. It has no substitutions or shell-state writes,
    * and the target's argv cannot turn back into 'command' options.
