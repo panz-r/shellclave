@@ -1770,6 +1770,24 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) unsigned control_refine_scalar_returns(
   return result;
 }
 
+typedef struct {
+  const shell_dep_scalar_length_test_t *test;
+  shell_dep_entry_character_mode_t mode;
+} control_positional_length_projection_t;
+
+static bool control_positional_length_path(const char *bytes, size_t length,
+                                           size_t *value, void *context) {
+  const control_positional_length_projection_t *query = context;
+  shell_dep_scalar_length_outcomes_t outcomes;
+  if (!shell_dep_scalar_length_outcomes(query->test, bytes, length, &outcomes))
+    return false;
+  *value = query->mode == SHELL_DEP_ENTRY_CHARACTERS_C_POSIX ? outcomes.c_posix
+           : query->mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8
+               ? outcomes.utf8
+               : outcomes.c_posix | outcomes.utf8;
+  return true;
+}
+
 /* Positional count guards query only the selected reached fields. Byte
  * and character bounds stay distinct; a missing or opaque input cannot
  * remove a possible raw return. The original emitter still owns inversion. */
@@ -1833,6 +1851,16 @@ static SHELL_NONNULL(1, 2, 3) unsigned control_refine_positional_returns(
               &remaining, NULL, NULL) &&
           known)
         selected = shell_dep_scalar_length_count_return(&test, written);
+    }
+    if (selected == SHELL_STATUS_EITHER) {
+      control_positional_length_projection_t query = {
+          &test, dep->entry_character_mode};
+      size_t verdict;
+      if (shell_reached_positional_field_project_limited(
+              dep, flow, &schedule, frames, owner, index, &verdict, &known,
+              &remaining, control_positional_length_path, &query, NULL, NULL) &&
+          known)
+        selected = (uint8_t)verdict;
     }
     if (selected != SHELL_STATUS_SUCCESS && selected != SHELL_STATUS_FAILURE) {
       result |= CONTROL_GUARDS_UNRESOLVED;
