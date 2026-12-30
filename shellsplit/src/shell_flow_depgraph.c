@@ -1504,9 +1504,12 @@ static int control_guard_request_compare(const void *left, const void *right) {
  * effect policy. Compute all masks over the initial conservative graph,
  * then remove only independently excluded raw return edges. One grouped
  * demand query per name; no all-pairs value state. */
-static SHELL_NONNULL(1, 2, 3) bool control_refine_scalar_returns(
+enum { CONTROL_GUARDS_CHANGED = 1u, CONTROL_GUARDS_UNRESOLVED = 2u };
+
+static SHELL_NONNULL(1, 2, 3, 4, 5) unsigned control_refine_scalar_returns(
     const shell_dep_graph_t *dep, control_shape_t *shape,
-    const shell_flow_graph_t *out) {
+    const shell_flow_graph_t *out, shell_flow_literal_scalar_catalog_t *catalog,
+    bool *catalog_ready) {
   control_scalar_guard_request_t requests[2u * SHELL_DEP_MAX_NODES];
   shell_flow_owner_set_t pairs = {0};
   unsigned count = 0;
@@ -1540,13 +1543,15 @@ static SHELL_NONNULL(1, 2, 3) bool control_refine_scalar_returns(
   shell_flow_forward_index(out, SHELL_FLOW_ENTRY_ID, &reached);
   shell_flow_schedule_build(out, &reached, &schedule);
   shell_flow_command_index_build(out, &reached, &commands);
-  shell_flow_literal_scalar_catalog_t catalog;
-  shell_flow_literal_scalar_catalog_build(dep, out, &catalog);
+  if (!*catalog_ready) {
+    shell_flow_literal_scalar_catalog_build(dep, out, catalog);
+    *catalog_ready = true;
+  }
   bool has_source = false;
   for (uint8_t owner = 0; owner < dep->node_count; ++owner)
-    has_source |= catalog.representatives[owner] != SHELL_FLOW_NO_OWNER;
+    has_source |= catalog->representatives[owner] != SHELL_FLOW_NO_OWNER;
   if (!has_source)
-    return false;
+    return 0u;
   uint8_t masks[SHELL_DEP_MAX_NODES] = {0};
   uint8_t pair_values[2][SHELL_DEP_MAX_NODES];
   memset(pair_values, SHELL_FLOW_NO_OWNER, sizeof pair_values);
@@ -1554,7 +1559,7 @@ static SHELL_NONNULL(1, 2, 3) bool control_refine_scalar_returns(
   for (unsigned first = 0, end; first < count; first = end) {
     const control_scalar_name_t key = requests[first].key;
     shell_flow_literal_scalar_origin_with_catalog(
-        dep, out, &commands, &schedule, &catalog, key.name, key.length, values);
+        dep, out, &commands, &schedule, catalog, key.name, key.length, values);
     for (end = first; end < count && !control_guard_request_compare(
                                          &requests[first], &requests[end]);
          ++end) {
@@ -1589,20 +1594,23 @@ static SHELL_NONNULL(1, 2, 3) bool control_refine_scalar_returns(
       masks[owner] = control_scalar_pair_return(cmd, &pair, left, left_length,
                                                 right, right_length);
   }
-  bool changed = false;
-  for (uint8_t owner = 0; owner < dep->node_count; ++owner) {
+  unsigned result = 0u;
+  for (unsigned j = 0; j < count; ++j) {
+    uint8_t owner = requests[j].owner;
     uint8_t selected = masks[owner];
-    if (selected != SHELL_STATUS_SUCCESS && selected != SHELL_STATUS_FAILURE)
+    if (selected != SHELL_STATUS_SUCCESS && selected != SHELL_STATUS_FAILURE) {
+      result |= CONTROL_GUARDS_UNRESOLVED;
       continue;
+    }
     control_stage_t *stage = &shape->stages[owner];
     if (shell_flow_returning_mask(stage->flags) == selected)
       continue;
     stage->flags = (uint8_t)(stage->flags & ~(CONTROL_RETURNS_SUCCESS |
                                               CONTROL_RETURNS_FAILURE)) |
                    shell_flow_returning_flags(selected);
-    changed = true;
+    result |= CONTROL_GUARDS_CHANGED;
   }
-  return changed;
+  return result;
 }
 
 /* The provisional conservative graph supplies exact reaching witnesses.
@@ -1611,13 +1619,30 @@ static SHELL_NONNULL(1, 2, 3) bool control_refine_scalar_returns(
 static SHELL_NONNULL(1, 2, 3) bool control_emit_scalar_refined(
     const shell_dep_graph_t *dep, control_shape_t *shape,
     shell_flow_graph_t *out, bool fixed_errexit) {
-  bool emitted = fixed_errexit
-                     ? shell_flow_program_emit_fixed_errexit(shape, out)
-                     : shell_flow_program_emit(shape, out);
-  if (!emitted || !control_refine_scalar_returns(dep, shape, out))
-    return emitted;
-  return fixed_errexit ? shell_flow_program_emit_fixed_errexit(shape, out)
+  shell_flow_literal_scalar_catalog_t catalog;
+  bool catalog_ready = false;
+  /* Each subsequent round must eliminate at least one unresolved return.
+   * Keep a logarithmic round budget; unresolved paths remain conservative.
+   * The catalogue is keyed by source owner, so surviving exact values keep
+   * their canonical IDs as the emitter removes unreachable alternatives. */
+  unsigned budget = 1u;
+  for (unsigned n = dep->node_count; n > 1u; n >>= 1u)
+    ++budget;
+  for (;;) {
+    bool emitted = fixed_errexit
+                       ? shell_flow_program_emit_fixed_errexit(shape, out)
                        : shell_flow_program_emit(shape, out);
+    if (!emitted || !budget)
+      return emitted;
+    unsigned refined = control_refine_scalar_returns(dep, shape, out, &catalog,
+                                                     &catalog_ready);
+    if (!(refined & CONTROL_GUARDS_CHANGED))
+      return true;
+    if (!(refined & CONTROL_GUARDS_UNRESOLVED))
+      budget = 0u; /* Materialize final masks without an unnecessary query. */
+    else
+      --budget;
+  }
 }
 
 static SHELL_NONNULL(1, 2) bool build_continuation_graph(
