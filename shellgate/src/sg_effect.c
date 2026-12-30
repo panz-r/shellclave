@@ -19423,10 +19423,32 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t scan_option_window_input(
       const st_argv_shape_field_t *actual = &input->shape[input->next - 1u];
       positional = actual->length <= 1u ||
                    (actual->prefix_length && actual->prefix[0] != '-');
-      /* An opaque field might otherwise spell an option or marker, so
-       * only the independently proved non-option boundary may be used. */
-      if (!model->setting_stop_at_operand || !positional)
+      bool long_option = actual->prefix_length >= 2u &&
+                         actual->prefix[0] == '-' && actual->prefix[1] == '-';
+      if (!positional && !long_option)
         return FACT_UNKNOWN;
+      if (long_option || !model->setting_stop_at_operand) {
+        /* Ordinary metadata is not a boundary or value-taking option
+         * when its actual bytes exclude all authored controls. */
+        bool possible =
+            (either || projection == OPTION_WINDOW_FIRST_LONG_ATTACHED)
+                ? shape_field_prefix(actual, marker) != FACT_NO
+                : shape_field_equality(actual, marker) != FACT_NO;
+        possible |= model->window_stop_at_double_dash &&
+                    shape_field_equality(actual, (sg_effect_operand_bytes_t){
+                                                     "--", 2}) != FACT_NO;
+        if (model->setting_option.length)
+          possible |=
+              shape_field_equality(actual, model->setting_option) != FACT_NO;
+        if (model->setting_short_alias.length)
+          possible |= shape_field_equality(
+                          actual, model->setting_short_alias) != FACT_NO;
+        for (size_t j = 0; j < extra.count && !possible; ++j)
+          possible |= shape_field_equality(actual, extra.options[j]) != FACT_NO;
+        if (possible)
+          return FACT_UNKNOWN;
+        continue;
+      }
     } else
       positional = !setting_option_shaped(field.payload, field.payload_length);
     if (model->setting_stop_at_operand && positional) {

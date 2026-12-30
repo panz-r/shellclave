@@ -54981,6 +54981,14 @@ static void test_direct_option_prefix_after_selected_data_offset(void) {
         SG_VERDICT_DENY, 62203);
   check(gate, "archive_fixture --label -- role -- safe", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 62203);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  check_with_limits(gate,
+                    "read -r v && archive_fixture \"--metadata=$v\" role safe",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "read -r v && archive_fixture \"--metadata=$v\" role -flag",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.first.argument_marker = NULL;
   rule.first.argument_marker_length = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
@@ -57443,6 +57451,32 @@ static void test_declared_helper_directory_scope(void) {
                     "read -r v && sandbox_fixture --label \"$v\" "
                     "--directory=/project/jobs/a -- inspect_fixture run",
                     &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  add_command_pattern(wrapper, "sandbox_fixture * --directory * -- * run");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "read -r v && sandbox_fixture \"meta$v\" --directory "
+                    "/project/jobs/a -- inspect_fixture run",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "read -r v && sandbox_fixture \"meta$v\" --directory "
+                    "/project/jobs/a/b -- inspect_fixture run",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "read -r v && sandbox_fixture \"$v\" --directory "
+                    "/project/jobs/a -- inspect_fixture run",
+                    &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "read -r v && sandbox_fixture \"--metadata=$v\" "
+                    "--directory /project/jobs/a -- inspect_fixture run",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "read -r v && sandbox_fixture \"--metadata=$v\" "
+                    "--directory /project/jobs/a/b -- inspect_fixture run",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "read -r v && sandbox_fixture \"--dir$v\" --directory "
+                    "/project/jobs/a -- inspect_fixture run",
+                    &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.first.helper_directory_require_source_literal = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,
