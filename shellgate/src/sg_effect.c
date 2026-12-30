@@ -13342,6 +13342,65 @@ static SHELL_NONNULL(1, 2) void copy_measured_shape(
   }
 }
 
+/* Keep exact adjacent fields even when one member of a certified positional
+ * vector is opaque. Each member has its own actual logical coordinate; a
+ * whole-field wildcard can cover an opaque member, never its guessed bytes. */
+static bool append_partial_positional_span(effect_bound_scalar_lookup_t *query,
+                                           effect_measured_shape_t *shape,
+                                           effect_argv_cursor_t *cursor,
+                                           size_t *used, size_t *opaque_encoded,
+                                           size_t *opaque_fields, uint8_t token,
+                                           shell_flow_positional_frame_t span) {
+  if (span.count == UINT8_MAX || span.count > ST_MAX_CMD_TOKENS - *used)
+    return false;
+  char scratch[EFFECT_ARGV_CAPACITY];
+  for (unsigned j = 0; j < span.count; ++j) {
+    unsigned index = span.skipped + j + 1u;
+    size_t width;
+    bool exact =
+        bound_positional_index(query, index, scratch, sizeof scratch, &width);
+    if (*query->error != SG_OK)
+      return false;
+    bool measured = exact || bound_positional_extent(query, index, &width);
+    if (*query->error != SG_OK)
+      return false;
+    st_argv_shape_field_t fact = {0};
+    if (exact || (measured && !width)) {
+      size_t before = cursor->used;
+      if (!append_effect_word(shape->known, cursor, NULL, scratch, width))
+        return false;
+      shell_netstring_iter_t iter;
+      shell_netstring_view_t field;
+      if (shell_netstring_iter_init(&iter, shape->known + before,
+                                    cursor->used - before) !=
+              SHELL_NETSTRING_OK ||
+          shell_netstring_iter_next(&iter, &field) != SHELL_NETSTRING_OK ||
+          memchr(field.payload, 0, field.payload_length))
+        return false;
+      fact.data = (const char *)field.payload;
+      fact.length = field.payload_length;
+    } else {
+      fact.opaque = true;
+      fact.length = measured ? width : SIZE_MAX;
+      if (measured) {
+        size_t digits = 1u;
+        for (size_t n = width; n >= 10u; n /= 10u)
+          ++digits;
+        if (width > EFFECT_ARGV_CAPACITY ||
+            digits + 2u > EFFECT_ARGV_CAPACITY - width ||
+            width + digits + 2u > EFFECT_ARGV_CAPACITY - *opaque_encoded)
+          return false;
+        *opaque_encoded += width + digits + 2u;
+      }
+      ++*opaque_fields;
+    }
+    shape->tokens[*used] = token;
+    shape->source_fields[*used] = (uint8_t)j;
+    shape->fields[(*used)++] = fact;
+  }
+  return true;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
     const shell_dep_node_t *node, command_subject_index_t *subjects,
     sg_error_t *error, effect_measured_shape_t *shape) {
@@ -13378,6 +13437,20 @@ static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
         argument = positional;
       else if (*error != SG_OK)
         return false;
+    }
+    if (i && (!argument || (!argument->resolved && !argument->abstract_kind)) &&
+        shell_expand_positional_word(cmd->tokens[i], cmd->token_lens[i]) ==
+            SHELL_POSITIONAL_WORD_VECTOR) {
+      const shell_flow_positional_frame_t *frame =
+          bound_positional_reaching(&query);
+      if (!frame ||
+          !append_partial_positional_span(
+              &query, shape, &cursor, &used, &opaque_encoded, &opaque_fields,
+              (uint8_t)i,
+              (shell_flow_positional_frame_t){.owner = SHELL_FLOW_NO_OWNER,
+                                              .count = frame->count}))
+        return false;
+      continue;
     }
     if (argument && argument->resolved) {
       if (!append_effect_word(known, &cursor, argument, scratch, 0u))

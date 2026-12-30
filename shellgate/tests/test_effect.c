@@ -18680,6 +18680,13 @@ static void test_label_bounds_actual_argv_bytes(void) {
                     &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "read -r v && label \"$v\" tail", &shape_limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, member.id);
+  check_with_limits(gate, "set -- \"$unknown\" && label \"$@\" tail",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, member.id);
+  check_with_limits(gate, "set -- \"$unknown\" xyz && label \"$@\" tail",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, member.id);
+  check_with_limits(gate, "set -- $unknown && label \"$@\" tail", &shape_limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+
   check_with_limits(gate, "set -- \"$unknown\" && label \"$1\" tail",
                     &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, member.id);
   check_with_limits(
@@ -18690,8 +18697,14 @@ static void test_label_bounds_actual_argv_bytes(void) {
       &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
 
   st_policy_t *literal = command_policy("label abc tail");
+  add_command_pattern(literal, "label * xyz tail");
   member.first.owner_policy = literal;
   CHECK(sg_gate_set_effect_rules(gate, &member, 1) == SG_OK);
+  check_with_limits(gate, "set -- \"$unknown\" xyz && label \"$@\" tail",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, member.id);
+  check_with_limits(gate, "set -- \"$unknown\" abc && label \"$@\" tail",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+
   check_with_limits(gate, "set -- \"$unknown\" && label \"$1\" tail",
                     &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
 
@@ -18765,6 +18778,13 @@ static void test_label_bounds_actual_argv_bytes(void) {
   size_t shape_hits = sg_test_effect_shape_hits();
   check_with_limits(gate, "v=abc; if probe; then v=xyz; fi; label \"$v\"",
                     &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "set -- abc \"$unknown\" && label \"$@\" tail",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "set -- abcd \"$unknown\" && label \"$@\" tail",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "set -- \"$unknown\" abc && label \"$@\" tail",
+                    &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+
   check_with_limits(
       gate,
       "IFS=: && if probe; then set -- long a b; else set -- other x y; fi && "
