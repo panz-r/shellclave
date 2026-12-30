@@ -17645,6 +17645,8 @@ static SHELL_NONNULL(1, 2) void dep_group_status_lists(
       group->status_case_ordered = kind == SHELL_GROUP_CASE &&
                                    dispatch->sequential &&
                                    dispatch->body_choices > 1;
+      group->status_case_optional_fallthrough =
+          kind == SHELL_GROUP_CASE && dispatch->optional_fallthrough;
       group->status_case_body_count =
           kind == SHELL_GROUP_CASE ? dispatch->body_choices : 0;
       group->status_file_redirections =
@@ -24649,6 +24651,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->group.status_case_empty = false;
       node->group.status_case_trailing_empty = false;
       node->group.status_case_ordered = false;
+      node->group.status_case_optional_fallthrough = false;
       node->group.status_case_body_count = 0;
       node->group.status_file_redirections = false;
       node->group.if_status_entry = SHELL_DEP_IF_LIST_NONE;
@@ -59182,6 +59185,14 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             n->group.case_reads_incoming_status ||
             n->group.case_selection_approximate ||
             n->group.case_join_imprecise)) ||
+          (n->group.status_case_optional_fallthrough &&
+           (n->group.kind != SHELL_GROUP_CASE ||
+            !n->group.case_selector_unresolved ||
+            !n->group.case_selection_approximate ||
+            n->group.status_stage_count != 2u ||
+            n->group.status_case_body_count != 2u ||
+            n->group.status_case_ordered ||
+            n->group.status_case_trailing_empty)) ||
           (n->group.case_selection_approximate &&
            !n->group.case_selector_unresolved) ||
           (n->group.case_status_literal &&

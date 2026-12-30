@@ -69,6 +69,7 @@ enum {
   CONTROL_RETURNS_FAILURE = 1u << 5,
   CONTROL_SCALAR_READ = 1u << 6,
   CONTROL_AGGREGATE = 1u << 7,
+  CONTROL_CASE_OPTIONAL_FALLTHROUGH = CONTROL_RETURNS_SUCCESS,
   /* Separate fallible tail setup from normal body completion when their
    * masks differ or an invoked tail retains distinct phase provenance. */
   CONTROL_PIPE_SPLIT_TAIL_SETUP = CONTROL_EMPTY_CASE,

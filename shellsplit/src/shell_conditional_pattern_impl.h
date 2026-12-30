@@ -5672,6 +5672,46 @@ static SHELL_NONNULL(1, 2, 3) shell_case_match_t
   return maybe ? SHELL_CASE_MAY_MATCH : SHELL_CASE_NO_MATCH;
 }
 
+/* This first mixed-entry shape needs no descriptor/CWD join or
+ * expansion-status merge at the second arm: its bodies are only literal,
+ * operandless external launches. The common Bash builtin registry excludes
+ * commands that could change the current interpreter. */
+static SHELL_NONNULL(1, 2) bool case_plain_launch_body(
+    const char *source, const shell_case_clause_t *clause) {
+  if (clause->command_count != 1u || clause->group_count)
+    return false;
+  size_t first = clause->body_start, end = clause->body_end;
+  while (first < end && shell_ascii_space((unsigned char)source[first]))
+    ++first;
+  while (end > first && shell_ascii_space((unsigned char)source[end - 1u]))
+    --end;
+  if (first == end ||
+      (!shell_ascii_alpha((unsigned char)source[first]) &&
+       source[first] != '_') ||
+      !shell_source_work_charge(clause->body_end - clause->body_start))
+    return false;
+  for (size_t j = first + 1u; j < end; ++j)
+    if (!shell_ascii_alnum((unsigned char)source[j]) &&
+        !shell_ascii_in("_.-", (unsigned char)source[j]))
+      return false;
+  return !shell_source_word_is_builtin(source + first, end - first);
+}
+
+static SHELL_NONNULL(1, 2, 3) bool case_optional_fallthrough_pair(
+    const char *source, const shell_parse_result_t *parsed,
+    const shell_group_t *group) {
+  if (!group->end || group->case_clause_count != 2u)
+    return false;
+  const shell_case_clause_t *first =
+      &parsed->case_clauses[group->case_first_clause];
+  const shell_case_clause_t *second = &parsed->case_clauses[first->next];
+  return first->terminator == SHELL_CASE_END_FALLTHROUGH &&
+         (second->terminator == SHELL_CASE_END_BREAK ||
+          second->terminator == SHELL_CASE_END_IMPLICIT) &&
+         case_plain_launch_body(source, first) &&
+         case_plain_launch_body(source, second);
+}
+
 shell_error_t shell_case_select_arms(const char *source,
                                      const shell_parse_result_t *parsed,
                                      const shell_group_t *group,
@@ -5910,6 +5950,22 @@ shell_error_t shell_case_select_arms(const char *source,
     forced = selected[arm] && fallthrough;
     if (selected[arm] && retest)
       remaining = true;
+  }
+  const char *scalar;
+  size_t scalar_length;
+  if (result.sequential && uncertain && !subject && unresolved_word &&
+      result.body_choices == 2u &&
+      (result.passive_selector ||
+       (shell_source_word_parameter_name(unresolved_word, unresolved_length,
+                                         &scalar, &scalar_length) &&
+        !shell_ascii_digit((unsigned char)scalar[0]))) &&
+      case_optional_fallthrough_pair(source, parsed, group)) {
+    /* The selector may enter either arm, or miss both. Independent state
+     * projections can safely give the second arm the entry descriptor/CWD
+     * facts because neither launch changes them. Its control link is kept. */
+    result.optional_fallthrough = true;
+    result.sequential = false;
+    result.choices = result.body_choices;
   }
   if ((result.sequential && uncertain) || pending_empty_result)
     return SHELL_EPARSE;

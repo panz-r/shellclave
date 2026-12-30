@@ -65,7 +65,10 @@ typedef struct {
   /* The borrowed word consists solely of inert quoted bytes and simple
    * scalar holes. This certifies dispatch shape, not the selector value. */
   bool passive_selector;
-  bool sequential;     /* One resolved path through nonbreaking terminators. */
+  bool sequential; /* One resolved path through nonbreaking terminators. */
+  /* Two pure command bodies: the first continues into the second, and
+   * dispatch can also enter the second directly. */
+  bool optional_fallthrough;
   bool trailing_empty; /* A later empty arm resets the returning status. */
   bool empty_success;  /* A selected arm is empty, or no pattern may match. */
 } shell_case_dispatch_t;

@@ -450,11 +450,14 @@ static SHELL_NONNULL(1) control_stage_t
         node->group.status_case_ordered ? CONTROL_ORDERED_CASE : CONTROL_CASE;
   return (control_stage_t){
       .kind = kind,
-      .flags =
-          (node->group.status_file_redirections ? CONTROL_SETUP : 0) |
-          (node->group.pipeline_negated ? CONTROL_NEGATED : 0) |
-          (node->group.status_case_empty ? CONTROL_EMPTY_CASE : 0) |
-          (node->group.status_case_trailing_empty ? CONTROL_TRAILING_EMPTY : 0),
+      .flags = (node->group.status_file_redirections ? CONTROL_SETUP : 0) |
+               (node->group.pipeline_negated ? CONTROL_NEGATED : 0) |
+               (node->group.status_case_empty ? CONTROL_EMPTY_CASE : 0) |
+               (node->group.status_case_trailing_empty ? CONTROL_TRAILING_EMPTY
+                                                       : 0) |
+               (node->group.status_case_optional_fallthrough
+                    ? CONTROL_CASE_OPTIONAL_FALLTHROUGH
+                    : 0),
       .case_bodies = node->group.status_case_body_count,
       .case_status_literal = node->group.case_status_literal};
 }

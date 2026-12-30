@@ -11638,8 +11638,14 @@ test_case_handler_policy_distinguishes_exclusive_and_forced_arms(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "case urgent in urgent) page_team ;& normal) enqueue ;; esac",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "case $state in urgent) page_team ;& normal) enqueue ;; esac",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.action = SG_EFFECT_DENY_IF_SHARED_COMMAND_ROUTE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "case $state in urgent) page_team ;; normal) enqueue ;; esac",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "case $state in urgent) page_team ;& normal) enqueue ;; esac",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   const char *argv = "6:urgent,";
   CHECK(sg_gate_set_expand_word_netargv(gate, resolve_case_policy_value,
                                         &argv) == SG_OK);

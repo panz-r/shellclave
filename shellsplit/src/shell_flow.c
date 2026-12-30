@@ -556,14 +556,22 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
           control_link(out, stage + (leaf ? (leaf - 1u) / 2u : 0u),
                        b->base[body - 1u]);
           ++leaf;
+          bool force_next =
+              remaining && (recipe.flags & CONTROL_CASE_OPTIONAL_FALLTHROUGH);
+          uint16_t body_success =
+              force_next ? b->base[shape->case_next_body[body - 1u] - 1u]
+                         : success;
           uint16_t body_failure =
-              (recipe.flags & CONTROL_TRAILING_EMPTY) ? success : failure;
-          /* The certified selector and patterns only dispatch. They do
-           * not replace the status seen by a directly selected arm. */
+              force_next || (recipe.flags & CONTROL_TRAILING_EMPTY)
+                  ? body_success
+                  : failure;
+          /* Neither direct dispatch nor an external launch changes the
+           * selector. The first body's ordinary returns reach the second;
+           * fixed errexit still terminates an untested first-body failure. */
           control_list_job_t arm =
-              control_job(job, body, success, body_failure, invoked);
+              control_job(job, body, body_success, body_failure, invoked);
           arm.tested_scope = tested;
-          arm.completion_slot = completion_slot;
+          arm.completion_slot = force_next ? 0u : completion_slot;
           arm.trailing_empty = (recipe.flags & CONTROL_TRAILING_EMPTY) != 0;
           work[count++] = arm;
         }
