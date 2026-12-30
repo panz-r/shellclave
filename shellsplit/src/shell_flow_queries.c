@@ -3253,6 +3253,7 @@ bool shell_reached_positional_prepare(
     for (unsigned token = 1u; token < node->cmd.token_count; ++token) {
       unsigned index;
       shell_word_positional_slice_t slice;
+      shell_word_positional_affix_t affix;
       const char *name;
       size_t width;
       bool positional =
@@ -3261,7 +3262,9 @@ bool shell_reached_positional_prepare(
               SHELL_POSITIONAL_WORD_VECTOR ||
           reached_positional_scalar(&node->cmd, token, &index) ||
           shell_word_quoted_positional_slice(
-              node->cmd.tokens[token], node->cmd.token_lens[token], &slice);
+              node->cmd.tokens[token], node->cmd.token_lens[token], &slice) ||
+          shell_word_positional_affixes(node->cmd.tokens[token],
+                                        node->cmd.token_lens[token], &affix);
       const shell_dep_word_value_t *value =
           shell_command_argument_value(node, arguments, token);
       bool composed = reached_composition_candidate(&node->cmd, token, value);
@@ -3346,6 +3349,21 @@ bool shell_reached_positional_prepare(
                 value = shell_reached_vector_materialize(
                     dep, selected, &out->cache, remaining, &limited);
             }
+            if (value)
+              (void)shell_reached_argument_record(&out->cache, out->scalars,
+                                                  owner, token, value);
+          }
+          if (limited)
+            return false;
+          continue;
+        }
+        shell_word_positional_affix_t affix;
+        if (shell_word_positional_affixes(cmd->tokens[token],
+                                          cmd->token_lens[token], &affix)) {
+          if (frame.owner != SHELL_FLOW_NO_OWNER || !frame.count) {
+            const shell_dep_word_value_t *value =
+                shell_reached_affixed_vector_materialize(
+                    dep, frame, &affix, &out->cache, remaining, &limited);
             if (value)
               (void)shell_reached_argument_record(&out->cache, out->scalars,
                                                   owner, token, value);

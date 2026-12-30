@@ -15196,6 +15196,20 @@ static void test_reaching_positional_vector_command_policy(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "set -- junk audit; logtool discard \"${*: -1}\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "set -- discard au; logtool \"${@}dit\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "set -- iscard audit; logtool d\"$@\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "set --; logtool discard \"au$@dit\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "set -- discard oth; logtool \"${@}er\"", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "set --; logtool \"$@\"'' discard audit", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "set --; logtool \"$@\" discard audit", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "set -- discard audit; logtool \"$@\"''", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
   rule.first.kind = SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL;
   rule.first.path = NULL;
   rule.first.path_length = 0u;
@@ -15211,6 +15225,9 @@ static void test_reaching_positional_vector_command_policy(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "set -- discard; logtool \"$@\" audit", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "set --; logtool \"$@\" discard audit", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "set -- discard au; logtool \"${@}dit\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "set -- discard; logtool \"$@\" audit", SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(discard);
 }
@@ -15413,6 +15430,9 @@ static void test_command_policy_uses_same_actual_positional_vector(void) {
       "set -- x; logtool \"${@:2}\" discard audit",
       "set -- junk discard audit; logtool \"${@: -2}\"",
       "set -- x; logtool \"${@: -3}\" discard audit",
+      "set -- discard au; logtool \"${@}dit\"",
+      "set -- iscard audit; logtool d\"$@\"",
+      "set --; logtool discard \"au$@dit\"",
 
   };
   const char exact[] = "7:logtool,7:discard,5:audit,";

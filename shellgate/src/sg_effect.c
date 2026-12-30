@@ -12798,9 +12798,15 @@ static SHELL_NONNULL(1, 2) const shell_dep_word_value_t
                                             cmd->token_lens[token]) ==
                SHELL_POSITIONAL_WORD_VECTOR;
   shell_word_positional_slice_t slice;
-  if (!whole && (!shell_word_quoted_positional_slice(
-                     cmd->tokens[token], cmd->token_lens[token], &slice) ||
-                 slice.joined))
+  shell_word_positional_affix_t affix;
+  bool sliced = !whole &&
+                shell_word_quoted_positional_slice(
+                    cmd->tokens[token], cmd->token_lens[token], &slice) &&
+                !slice.joined;
+  bool affixed = !whole && !sliced &&
+                 shell_word_positional_affixes(cmd->tokens[token],
+                                               cmd->token_lens[token], &affix);
+  if (!whole && !sliced && !affixed)
     return NULL;
   const shell_flow_positional_frame_t *reached =
       bound_positional_reaching(query);
@@ -12808,15 +12814,21 @@ static SHELL_NONNULL(1, 2) const shell_dep_word_value_t
     return NULL;
   entry_scalar_arguments_t *memo = query->subjects->entry_scalar;
   shell_flow_positional_frame_t frame = *reached;
-  if (!whole && !shell_reached_positional_slice_frame(&frame, slice))
+  if (sliced && !shell_reached_positional_slice_frame(&frame, slice))
     return NULL;
   if (frame.owner == SHELL_FLOW_NO_OWNER && frame.count)
     return NULL;
   uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
   bool limited = false;
-  const shell_dep_word_value_t *value = shell_reached_vector_materialize(
-      query->subjects->graph, frame,
-      &query->subjects->argv_cache->positional_rows, &remaining, &limited);
+  const shell_dep_word_value_t *value =
+      affixed ? shell_reached_affixed_vector_materialize(
+                    query->subjects->graph, frame, &affix,
+                    &query->subjects->argv_cache->positional_rows, &remaining,
+                    &limited)
+              : shell_reached_vector_materialize(
+                    query->subjects->graph, frame,
+                    &query->subjects->argv_cache->positional_rows, &remaining,
+                    &limited);
   *memo->visits = SG_EFFECT_MAX_VISITS - remaining;
   if (limited)
     *query->error = SG_ERR_TRUNC;
@@ -17160,6 +17172,16 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
       shell_expand_positional_word(node->cmd.tokens[token], word_length) ==
           SHELL_POSITIONAL_WORD_VECTOR)
     return FACT_NO;
+  if (prove_nonliteral) {
+    shell_word_positional_affix_t affix;
+    shell_word_positional_slice_t slice;
+    if (shell_word_positional_affixes(node->cmd.tokens[token], word_length,
+                                      &affix) ||
+        (shell_word_quoted_positional_slice(node->cmd.tokens[token],
+                                            word_length, &slice) &&
+         !slice.joined))
+      return FACT_NO;
+  }
   origin_word_entry_t *entry = origin_word_entry(subjects, node, token);
   const char *word = node->cmd.tokens[token];
   bool protected = protected_parameter_kind(clause->kind);
