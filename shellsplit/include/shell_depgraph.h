@@ -1398,6 +1398,7 @@ typedef struct {
   uint16_t case_status_literal;
   /* Optional second distinct exact status before the terminal wildcard. */
   uint16_t case_status_secondary;
+  uint8_t case_status_empty_exact; /* One-based empty exact arm, if any. */
   bool case_selection_approximate;
   /* Joining completions discarded a known directory or exceeded the route
    * correlation bound. The graph retains conservative effects. */

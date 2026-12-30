@@ -14933,6 +14933,18 @@ static void test_absent_status_is_not_generic_failure(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "lookup key; [[ $? == 2 ]] && create key", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
+  check(gate, "lookup key; case $? in 1) create key;; *) ;; esac",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "lookup key; case $? in 0) other;; 1) create key;; *) ;; esac",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "lookup key; case $? in 0) other;; 2) create key;; *) ;; esac",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "lookup key; case $? in 0) ;; 1) create key;; *) other;; esac",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "lookup key; case $? in 1) create key;; 0) ;; *) other;; esac",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "lookup key; case $? in 0) ;; 1) other;; *) create key;; esac",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "lookup key; case $? in 1) create key;; esac <input >report",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate,

@@ -26718,12 +26718,13 @@ static SHELL_NONNULL(1, 2) uint16_t
              : 0u;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4) uint16_t
+static SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
     dep_case_status_guard_literal(const char *source,
                                   const shell_parse_result_t *parsed,
                                   const shell_group_t *group,
-                                  uint16_t *secondary) {
+                                  uint16_t *secondary, uint8_t *empty_exact) {
   *secondary = 0u;
+  *empty_exact = 0u;
   if (!group->case_clause_count || group->case_clause_count > 3u)
     return 0u;
   const shell_case_clause_t *first =
@@ -26732,27 +26733,32 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
   if (!status || group->case_clause_count == 1u)
     return status;
   const shell_case_clause_t *fallback = &parsed->case_clauses[first->next];
-  if (first->terminator != SHELL_CASE_END_BREAK || !first->command_count ||
-      first->group_count)
+  if (first->terminator != SHELL_CASE_END_BREAK || first->group_count ||
+      (!first->command_count && group->case_clause_count != 3u))
     return 0u;
+  uint8_t empty = !first->command_count;
+  uint16_t other = 0u;
   if (group->case_clause_count == 3u) {
-    const uint16_t other = dep_case_status_literal_arm(source, fallback);
+    other = dep_case_status_literal_arm(source, fallback);
     if (!other || other == status ||
-        fallback->terminator != SHELL_CASE_END_BREAK ||
-        !fallback->command_count || fallback->group_count)
+        fallback->terminator != SHELL_CASE_END_BREAK || fallback->group_count)
       return 0u;
-    *secondary = other;
+    if (!fallback->command_count) {
+      if (empty)
+        return 0u;
+      empty = 2u;
+    }
     fallback = &parsed->case_clauses[fallback->next];
   }
   /* Direct command lists retain lexical head order in the existing
    * census. A nested group needs a separate ordered-head certificate. */
-  if (!fallback->command_count || fallback->group_count ||
+  if (fallback->group_count || (empty && !fallback->command_count) ||
       fallback->body_start - fallback->patterns_start != 2u ||
       source[fallback->patterns_start] != '*' ||
-      source[fallback->body_start - 1u] != ')') {
-    *secondary = 0u;
+      source[fallback->body_start - 1u] != ')')
     return 0u;
-  }
+  *secondary = other;
+  *empty_exact = empty;
   return status;
 }
 
@@ -26829,7 +26835,8 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
       graph->nodes[owner].group.case_status_literal =
           dep_case_status_guard_literal(
               context->cmd, context->fast, &context->fast->groups[group],
-              &graph->nodes[owner].group.case_status_secondary);
+              &graph->nodes[owner].group.case_status_secondary,
+              &graph->nodes[owner].group.case_status_empty_exact);
     graph->nodes[owner].group.case_selection_approximate =
         eligible && plan->group[group].choices > 1;
   }
@@ -39137,6 +39144,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->group.case_reads_incoming_status = false;
     node->group.case_status_literal = 0;
     node->group.case_status_secondary = 0;
+    node->group.case_status_empty_exact = 0;
     node->group.case_selection_approximate = false;
     node->group.case_join_imprecise = false;
     node->group.parent =
@@ -59601,6 +59609,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           (n->group.case_status_literal &&
            (!n->group.case_reads_incoming_status ||
             n->group.case_status_literal > (uint16_t)UINT8_MAX + 1u)) ||
+          (n->group.case_status_empty_exact &&
+           (n->group.case_status_empty_exact > 2u ||
+            !n->group.case_status_secondary)) ||
           (n->group.case_status_secondary &&
            (!n->group.case_status_literal ||
             n->group.case_status_secondary == n->group.case_status_literal ||

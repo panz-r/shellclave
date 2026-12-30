@@ -14,8 +14,7 @@ static bool control_status_case_pair(control_stage_t recipe) {
 
 static bool control_status_case_chain(control_stage_t recipe) {
   return recipe.kind == CONTROL_CASE && recipe.case_status_literal &&
-         recipe.case_status_secondary && recipe.case_bodies == 3u &&
-         !(recipe.flags & CONTROL_EMPTY_CASE);
+         recipe.case_status_secondary && control_case_outcomes(recipe) == 3u;
 }
 
 _Static_assert(SHELL_FLOW_MAX_POINTS <= UINT16_MAX, "flow point IDs");
@@ -556,24 +555,33 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
           if (invoked && (recipe.flags & CONTROL_EMPTY_CASE))
             work[completion_slot - 1u].incoming = SHELL_STATUS_SUCCESS;
         }
-        if (recipe.flags & CONTROL_EMPTY_CASE) {
+        bool status_chain = control_status_case_chain(recipe);
+        if (!status_chain && (recipe.flags & CONTROL_EMPTY_CASE)) {
           control_link(out, stage + (leaf ? (leaf - 1u) / 2u : 0u), success);
           ++leaf;
         }
-        bool status_chain = control_status_case_chain(recipe);
         bool status_pair = control_status_case_pair(recipe);
-        if (status_pair || status_chain) {
-          uint8_t second = shape->case_next_body[body - 1u];
-          /* Preserve miss-first ordering. In the chain the miss visits
-           * another guard without replacing the original raw status. */
-          control_link(out, stage,
-                       status_chain ? stage + 1u : b->base[second - 1u]);
-          control_link(out, stage, b->base[body - 1u]);
-          if (status_chain) {
-            uint8_t otherwise = shape->case_next_body[second - 1u];
-            control_link(out, stage + 1u, b->base[otherwise - 1u]);
-            control_link(out, stage + 1u, b->base[second - 1u]);
+        if (status_chain) {
+          uint16_t match[2] = {success, success};
+          uint8_t next = body;
+          for (unsigned j = 0; j < 2; ++j) {
+            if (recipe.case_status_empty_exact == j + 1u)
+              continue;
+            if (!next)
+              return false;
+            match[j] = b->base[next - 1u];
+            next = shape->case_next_body[next - 1u];
           }
+          /* The exact empty arm returns success without borrowing a
+           * different handler. Each miss retains the original byte. */
+          control_link(out, stage, stage + 1u);
+          control_link(out, stage, match[0]);
+          control_link(out, stage + 1u, next ? b->base[next - 1u] : success);
+          control_link(out, stage + 1u, match[1]);
+        } else if (status_pair) {
+          uint8_t other = shape->case_next_body[body - 1u];
+          control_link(out, stage, b->base[other - 1u]);
+          control_link(out, stage, b->base[body - 1u]);
         }
         for (; body; body = shape->case_next_body[body - 1u]) {
           if (!remaining || ++scheduled > shape->stage_count)
