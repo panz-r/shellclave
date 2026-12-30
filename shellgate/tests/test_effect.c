@@ -2891,6 +2891,22 @@ static void test_protected_declared_operand(void) {
   limits.capture_output_opens = true;
   CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
                                           ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  add_command_pattern(discard, "logtool discard * *");
+  add_command_pattern(commands, "logtool discard * *");
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  shell_dep_limits_t shape_limits = limits;
+  shape_limits.capture_launch_env = true;
+  check_with_limits(
+      gate,
+      "p=audit; v=abc; if probe; then v=xyz; fi; logtool discard \"$p\" \"$v\"",
+      &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 145);
+  check_with_limits(
+      gate,
+      "p=other; v=abc; if probe; then v=xyz; fi; logtool discard \"$p\" \"$v\"",
+      &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "p=audit; if probe; then p=other; fi; logtool discard \"$p\" fixed",
+      &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "[[ a == a ]] | &>>audit", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   sg_effect_result_t truncate =

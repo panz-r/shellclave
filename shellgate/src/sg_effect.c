@@ -10312,7 +10312,7 @@ typedef struct {
   document_key_context_t *document_keys;
   effect_argv_cache_status_t *argv_cache;
   entry_scalar_arguments_t *entry_scalar;
-  shell_flow_owner_set_t bound_frames;
+  shell_flow_owner_set_t bound_frames, shape_frames;
   const st_policy_t *policy[2];
   uint8_t truth[2][SHELL_DEP_MAX_NODES];
   uint8_t replace;
@@ -10656,6 +10656,12 @@ static SHELL_NONNULL(1, 2, 4, 6, 7) fact_truth_t
 /* Scope limits uncertainty to the policy's command. Only the borrowed
  * command policy knows the admitted invocation shape. No options, tool
  * names, or operand conventions are encoded here. */
+static SHELL_NONNULL(1, 2, 3, 5, 7, 8) void read_opaque_shape_operand(
+    const shell_dep_node_t *node, const sg_effect_operand_model_t *model,
+    char *word, size_t capacity, operand_selection_t *selection,
+    sg_effect_operand_bytes_t marker, sg_error_t *error,
+    command_subject_index_t *subjects);
+
 static bool
 read_modeled_operand(const shell_dep_node_t *node,
                      const sg_effect_operand_model_t *model, char *word,
@@ -10673,6 +10679,13 @@ read_modeled_operand(const shell_dep_node_t *node,
   uint8_t *saved = command_membership_slot(subjects, node, model->shape_policy);
   if (*saved == FACT_NO) {
     selection->shape = SHAPE_EXCLUDED;
+    return true;
+  }
+  if (*saved == FACT_YES && !source_only &&
+      shell_flow_owner_contains(&subjects->shape_frames,
+                                (uint8_t)(node - subjects->graph->nodes))) {
+    read_opaque_shape_operand(node, model, word, capacity, selection, marker,
+                              error, subjects);
     return true;
   }
   if (*saved == FACT_YES &&
@@ -10700,8 +10713,12 @@ read_modeled_operand(const shell_dep_node_t *node,
       bool borrowed = false;
       if (!append_bound_effect_argv(node, subjects, 1u, argv, &cursor, error,
                                     &borrowed) ||
-          !borrowed)
+          !borrowed) {
+        if (!source_only && *error == SG_OK)
+          read_opaque_shape_operand(node, model, word, capacity, selection,
+                                    marker, error, subjects);
         return true;
+      }
     }
     if (subjects->argv_cache->arena ||
         shell_flow_owner_contains(&subjects->bound_frames,
@@ -12906,11 +12923,53 @@ static fact_truth_t measured_command_shape(const shell_dep_node_t *node,
   effect_measured_shape_t shape;
   if (!build_measured_effect_shape(node, subjects, error, &shape))
     return FACT_UNKNOWN;
-  if (st_policy_proves_argv_shape(policy, shape.fields, shape.used))
+  if (st_policy_proves_argv_shape(policy, shape.fields, shape.used)) {
+    shell_flow_owner_insert(&subjects->shape_frames,
+                            (uint8_t)(node - subjects->graph->nodes));
     return FACT_YES;
+  }
   return st_policy_may_match_argv_shape(policy, shape.fields, shape.used)
              ? FACT_UNKNOWN
              : FACT_NO;
+}
+
+/* The complete shape and selected exact field are separate evidence.
+ * Preserve actual logical coordinates even when another field has no
+ * recoverable bytes. A marker beside an opaque field remains unknown. */
+static void read_opaque_shape_operand(const shell_dep_node_t *node,
+                                      const sg_effect_operand_model_t *model,
+                                      char *word, size_t capacity,
+                                      operand_selection_t *selection,
+                                      sg_effect_operand_bytes_t marker,
+                                      sg_error_t *error,
+                                      command_subject_index_t *subjects) {
+  effect_measured_shape_t shape;
+  if (!build_measured_effect_shape(node, subjects, error, &shape))
+    return;
+  if (!st_policy_proves_argv_shape(model->shape_policy, shape.fields,
+                                   shape.used)) {
+    if (!st_policy_may_match_argv_shape(model->shape_policy, shape.fields,
+                                        shape.used))
+      selection->shape = SHAPE_EXCLUDED;
+    return;
+  }
+  selection->shape = SHAPE_MATCHED;
+  shell_flow_owner_insert(&subjects->shape_frames,
+                          (uint8_t)(node - subjects->graph->nodes));
+  size_t selected = operand_slot_for_width(model, shape.used);
+  if (!selected || selected >= shape.used || shape.fields[selected].opaque ||
+      shape.fields[selected].length > capacity)
+    return;
+  if (marker.length && selected > 1u) {
+    const st_argv_shape_field_t *previous = &shape.fields[selected - 1u];
+    if (previous->opaque)
+      return; /* No proof of marker match or mismatch. */
+    selection->after_marker =
+        same_operand_word(previous->data, previous->length, marker);
+  }
+  selection->slot = (uint32_t)selected;
+  selection->length = shape.fields[selected].length;
+  memcpy(word, shape.fields[selected].data, selection->length);
 }
 
 /* A byte-count property retains the same independently certified shape
