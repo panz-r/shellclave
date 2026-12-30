@@ -16543,9 +16543,23 @@ bool shell_dep_getopts_fresh_literal_result(
     return false;
   const char *selected =
       memchr(optstring.head, first.head[1], optstring.length);
-  if (!selected ||
-      (selected + 1u < optstring.head + optstring.length && selected[1] == ':'))
+  if (!selected)
     return false;
+  if (selected + 1u < optstring.head + optstring.length && selected[1] == ':') {
+    if (first.length > 2u) {
+      out->optarg_present = true;
+      out->optarg_length = first.length - 2u;
+    } else {
+      dep_static_word_t argument;
+      if (following >= cmd->token_count ||
+          !dep_static_word(&(dep_token_t){cmd->tokens[following],
+                                          cmd->token_lens[following]},
+                           &argument))
+        return false;
+      out->optarg_present = true;
+      out->optarg_length = argument.length;
+    }
+  }
   out->option = (unsigned char)first.head[1];
   out->raw_return = SHELL_DEP_RETURN_SUCCESS;
   return true;
