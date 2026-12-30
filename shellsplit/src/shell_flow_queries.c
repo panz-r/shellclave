@@ -4005,6 +4005,39 @@ bool shell_flow_positional_field_with_frames_limited(
                 forwarded |= UINT64_C(1) << (source_index - 1u);
               continue;
             }
+            shell_word_positional_slice_t joined_slice;
+            bool whole_join = shell_expand_positional_word(
+                                  cmd->tokens[token], cmd->token_lens[token]) ==
+                              SHELL_POSITIONAL_WORD_JOINED;
+            bool slice_join = shell_word_quoted_positional_slice(
+                                  cmd->tokens[token], cmd->token_lens[token],
+                                  &joined_slice) &&
+                              joined_slice.joined;
+            if (whole_join || slice_join) {
+              if (!frames) {
+                if (!shell_flow_positional_frames_limited(
+                        dep, flow, schedule, owned_frames, remaining))
+                  return false;
+                frames = owned_frames;
+              }
+              shell_flow_positional_frame_t span = {SHELL_FLOW_NO_OWNER, 0u,
+                                                    frames[point->owner].count};
+              if (slice_join &&
+                  !shell_reached_positional_slice_frame(&span, joined_slice))
+                return true;
+              if (span.count == 1u) {
+                forwarded |= UINT64_C(1) << span.skipped;
+                continue;
+              }
+              if (span.count)
+                return true; /* Multi-field join also requires actual IFS. */
+              if (!candidate) {
+                extent = 0u;
+                candidate = true;
+              } else if (extent)
+                return true;
+              continue;
+            }
             if (shell_word_special_reference(
                     cmd->tokens[token], cmd->token_lens[token], "#", true)) {
               if (!frames) {
