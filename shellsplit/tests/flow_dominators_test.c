@@ -3782,6 +3782,11 @@ static void next_job_candidates_use_pre_invocation_capture_owners(void) {
        "wait -fn -p winner -- \"$a\" \"$b\"",
        {"first", NULL}},
       {"first & second & wait -fn -p winner -- \"$!\"", {"second", NULL}},
+      {"first & a=$!; second & wait -fn -p winner -- \"$a\" \"$!\"",
+       {"first", "second"}},
+      {"first & a=$!; second & wait -fn -p winner -- \"$!\" \"$a\"",
+       {"second", "first"}},
+      {"first & wait -fn -p winner -- \"$!\" \"$!\"", {"first", "first"}},
   };
   for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
     const char *source = cases[t].source;

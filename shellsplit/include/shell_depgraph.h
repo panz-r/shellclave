@@ -3595,7 +3595,8 @@ typedef struct {
 
 /* Borrow the plain result variable and requested candidates from a
  * certified wait in its foreground owning shell. last_pid means one
- * direct quoted $!; named_count lists one or two saved scalar selectors.
+ * direct quoted $!; named_count lists one or two operand slots, where
+ * a NULL name denotes a direct quoted $! in a pair.
  * When both are absent, all explicitly supplied selectors are empty.
  * A request does not prove eligibility, a fresh result, or retirement.
  * Leave out undisturbed when this shape is not certified. */
@@ -3608,7 +3609,7 @@ bool shell_dep_wait_parent_result_request(const shell_dep_cmd_t *cmd,
  * next_job flag distinguishes selecting one candidate from attempting
  * the operands sequentially. Both require an explicit option boundary
  * before the named words; a NULL name in either of the two operand slots
- * means a direct quoted $! (only in a non-result-writing pair).
+ * means a direct quoted $! in that operand position.
  * No child identity or termination is asserted. */
 bool shell_dep_wait_parent_pair_request(const shell_dep_cmd_t *cmd,
                                         shell_dep_wait_result_request_t *out,

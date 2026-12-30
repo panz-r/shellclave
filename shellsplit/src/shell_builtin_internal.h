@@ -320,8 +320,8 @@ static inline SHELL_NONNULL(1) bool shell_wait_result_plain_name(
 
 /* Once a separate -p operand has been reached, recognize no target, a
  * final invalid target, or a plain scalar followed by only explicitly
- * empty next-job operands, one quoted last PID, or one or two quoted
- * scalar selectors. The named selectors are safe from option parsing,
+ * empty next-job operands, or one or two quoted saved or latest-child
+ * selectors. The selectors are safe from option parsing,
  * not a proof of their bytes or actual job eligibility. */
 static inline SHELL_NONNULL(3) shell_wait_result_state_t
     shell_wait_result_word(shell_wait_result_state_t state, unsigned flags,
@@ -355,15 +355,16 @@ static inline SHELL_NONNULL(3) shell_wait_result_state_t
             raw, length, shell_wait_result_observed_byte, NULL))
       return SHELL_WAIT_RESULT_EMPTY;
     break;
+  case SHELL_WAIT_RESULT_LAST:
   case SHELL_WAIT_RESULT_NAMED_ONE: {
     const char *name;
     size_t name_length;
-    if (shell_word_quoted_named_parameter(raw, length, &name, &name_length))
+    if (shell_word_special_reference(raw, length, "!", true) ||
+        shell_word_quoted_named_parameter(raw, length, &name, &name_length))
       return SHELL_WAIT_RESULT_NAMED_TWO;
     break;
   }
   case SHELL_WAIT_RESULT_NAMED_TWO:
-  case SHELL_WAIT_RESULT_LAST:
   case SHELL_WAIT_RESULT_UNCOVERED:
     break;
   }

@@ -9157,9 +9157,12 @@ dep_wait_result_tail(dep_builtin_argv_t argv, unsigned flags,
       request->result = (shell_dep_wait_scalar_t){word.start, word.len};
     if (request && (next == SHELL_WAIT_RESULT_NAMED_ONE ||
                     next == SHELL_WAIT_RESULT_NAMED_TWO)) {
+      if (state == SHELL_WAIT_RESULT_LAST)
+        ++request->named_count; /* First operand was direct $!. */
       shell_dep_wait_scalar_t *slot = &request->named[request->named_count++];
-      (void)shell_word_quoted_named_parameter(word.start, word.len, &slot->name,
-                                              &slot->length);
+      if (!shell_word_special_reference(word.start, word.len, "!", true))
+        (void)shell_word_quoted_named_parameter(word.start, word.len,
+                                                &slot->name, &slot->length);
     }
     state = next;
   }

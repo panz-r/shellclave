@@ -4841,7 +4841,8 @@ bool shell_flow_wait_fresh_result_region(const shell_dep_graph_t *dep,
 
 static SHELL_NONNULL(1, 3) bool flow_wait_same_scalar(
     const char *name, size_t length, const shell_dep_wait_scalar_t *role) {
-  return length == role->length && !memcmp(name, role->name, length);
+  return role->name && length == role->length &&
+         !memcmp(name, role->name, length);
 }
 
 static SHELL_NONNULL(1, 2, 4) unsigned flow_wait_operand_candidates(
