@@ -13651,6 +13651,7 @@ typedef struct {
   sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
   size_t count;
   const shell_dep_doc_t *latest[ENV_PREFIX_WIDTH][SHELL_DEP_MAX_NODES];
+  uint8_t prefix_count[SHELL_DEP_MAX_NODES]; /* Saturated at two. */
   /* Zero: untested. 1..count: selected row. UINT8_MAX: unknown. */
   uint8_t effective[2][SHELL_DEP_MAX_NODES];
   /* Three bits per row, one-based indices. A zero order compares raw
@@ -13726,6 +13727,7 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
     if (same == count)
       return SG_OK;
   }
+  memset(index->prefix_count, 0, graph->node_count);
   for (size_t j = 0; j < count; ++j)
     memset(index->latest[j], 0, graph->node_count * sizeof(*index->latest[j]));
   for (uint32_t i = 0; i < graph->edge_count; ++i) {
@@ -13735,6 +13737,8 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
          !(include_exec_setup &&
            edge->flags == SHELL_DEP_EDGE_FLAG_ENV_EXEC_SETUP)))
       continue;
+    if (index->prefix_count[edge->to] < 2u)
+      ++index->prefix_count[edge->to];
     const shell_dep_doc_t *doc = &graph->nodes[edge->from].doc;
     for (size_t j = 0; j < count; ++j) {
       const shell_dep_doc_t *old = index->latest[j][edge->to];
@@ -21672,11 +21676,14 @@ static SHELL_NONNULL(3) void prepare_env_presence(
 /* A temporary local assignment replaces the whole inherited set, not just
  * one candidate. A certified exact scalar value may be computed without
  * affecting the source-literal policy; all other local values stay opaque. */
-static SHELL_NONNULL(4) shell_flow_env_alternatives_t
-    launch_env_alternatives(const shell_dep_doc_t *local,
+static SHELL_NONNULL(1, 2, 6, 7) shell_flow_env_alternatives_t
+    launch_env_alternatives(const env_flow_context_t *ctx,
+                            env_prefix_index_t *index,
+                            const shell_dep_doc_t *local,
                             const env_inherited_entry_t *inherited,
                             uint8_t owner,
-                            char storage[SG_EFFECT_MAX_OPERAND_TEXT]) {
+                            char storage[SG_EFFECT_MAX_OPERAND_TEXT],
+                            sg_error_t *error) {
   if (!local)
     return inherited
                ? shell_flow_env_value_alternatives(inherited->values, owner)
@@ -21688,9 +21695,34 @@ static SHELL_NONNULL(4) shell_flow_env_alternatives_t
           local, storage, SG_EFFECT_MAX_OPERAND_TEXT, &length)) {
     out.literals[0] = (shell_flow_env_literal_t){storage, length};
     out.count = 1;
-  } else {
-    out.opaque_value = true;
+    return out;
   }
+  /* A sole temporary assignment reads the incoming ordinary scalar
+   * before installing its own launch binding. Multiple prefixes can
+   * update a later RHS, so do not substitute the parent value yet. */
+  const char *name, *actual;
+  size_t width;
+  if (!local->flags && local->value && index->prefix_count[owner] == 1u &&
+      (shell_word_bare_named_parameter(local->value, local->value_len, &name,
+                                       &width) ||
+       shell_word_quoted_named_parameter(local->value, local->value_len, &name,
+                                         &width))) {
+    env_flow_context_t view = *ctx;
+    entry_scalar_arguments_t *scalar = index->scalar;
+    if (scalar && !scalar->flow && scalar->prepare_main)
+      *error = scalar->prepare_main(scalar->main_context);
+    if (!view.flow && scalar)
+      view.flow = scalar->flow;
+    env_bound_scalar_t query = {&view, scalar, error};
+    if (env_bound_scalar_value(name, width, owner, &actual, &length, &query) &&
+        length <= SG_EFFECT_MAX_OPERAND_TEXT) {
+      memcpy(storage, actual, length);
+      out.literals[0] = (shell_flow_env_literal_t){storage, length};
+      out.count = 1;
+      return out;
+    }
+  }
+  out.opaque_value = true;
   return out;
 }
 
@@ -21781,7 +21813,9 @@ static inline SHELL_NONNULL(1, 2, 4, 5, 7) fact_truth_t
         return FACT_UNKNOWN;
     }
     shell_flow_env_alternatives_t values = launch_env_alternatives(
-        local, index->active_inherited[row], owner, storage);
+        ctx, index, local, index->active_inherited[row], owner, storage, error);
+    if (*error != SG_OK)
+      return FACT_UNKNOWN;
     bool wrong_binding =
         wrong_environment_binding_origin(binding_origin, local);
     if (wrong_binding && reducer.possibly_excluded_origin) {
@@ -23593,7 +23627,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   }
   char storage[SG_EFFECT_MAX_OPERAND_TEXT];
   shell_flow_env_alternatives_t actual = launch_env_alternatives(
-      local, index->active_inherited[0], owner, storage);
+      ctx, index, local, index->active_inherited[0], owner, storage, error);
+  if (*error != SG_OK)
+    return FACT_UNKNOWN;
   return launch_env_values_test(&actual, test, paths, absence);
 }
 
@@ -25325,7 +25361,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
       }
       char storage[SG_EFFECT_MAX_OPERAND_TEXT];
       shell_flow_env_alternatives_t roots = launch_env_alternatives(
-          local, index->active_inherited[0], owner, storage);
+          ctx, index, local, index->active_inherited[0], owner, storage, error);
+      if (*error != SG_OK)
+        return FACT_UNKNOWN;
       path = workspace_tail_predicate(ctx->graph, &node->cmd, &roots, &tail,
                                       visits, error, clause, bindings);
     }
@@ -25886,8 +25924,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
         return error;
     } else {
       char storage[SG_EFFECT_MAX_OPERAND_TEXT];
-      shell_flow_env_alternatives_t actual = launch_env_alternatives(
-          index->latest[0][i], inherited, (uint8_t)i, storage);
+      shell_flow_env_alternatives_t actual =
+          launch_env_alternatives(ctx, index, index->latest[0][i], inherited,
+                                  (uint8_t)i, storage, &error);
+      if (error != SG_OK)
+        return error;
       sg_effect_operand_bytes_t wanted = {value, value_length};
       if (cwd_path_list || (c->relative_environment_root && !fixed_list))
         wanted = canonical_command_cwd(graph, &node->cmd);
@@ -33698,7 +33739,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     }
     char bytes[SG_EFFECT_MAX_OPERAND_TEXT];
     shell_flow_env_alternatives_t values = launch_env_alternatives(
-        local, environment->active_inherited[0], owner, bytes);
+        ctx, environment, local, environment->active_inherited[0], owner, bytes,
+        &error);
+    if (error != SG_OK)
+      return error;
     collect_workspace_roots_t options = {winners};
     for (uint8_t j = 0; j < values.count; ++j)
       collect_workspace_winner(
@@ -37175,7 +37219,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9) uint16_t
   } else {
     char storage[SG_EFFECT_MAX_OPERAND_TEXT];
     shell_flow_env_alternatives_t values = launch_env_alternatives(
-        local, environment->active_inherited[0], owner, storage);
+        &scope->flow, environment, local, environment->active_inherited[0],
+        owner, storage, error);
+    if (*error != SG_OK)
+      return UINT16_MAX;
     if (values.opaque_value)
       return UINT16_MAX;
     for (uint8_t j = 0; j < values.count; ++j) {
