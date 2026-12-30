@@ -16505,10 +16505,33 @@ bool shell_dep_getopts_ordinary_target(const shell_dep_cmd_t *cmd,
 
 /* Borrow only the bounded literal optstring and actual first explicit
  * data word. The caller separately certifies a fresh parser cursor. */
-static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_getopts_fresh_literal_fields(
+/* A fixed source role can borrow a completed exact quoted field. No
+ * evaluated string is reinterpreted as shell syntax or optional argv. */
+static SHELL_NONNULL(1, 3) bool dep_getopts_completed_word(
+    const shell_dep_cmd_t *cmd, unsigned at, dep_static_word_t *out,
+    shell_word_scalar_binding_lookup_fn binding, void *context,
+    shell_dep_entry_character_mode_t characters) {
+  dep_token_t token = {cmd->tokens[at], cmd->token_lens[at]};
+  if (dep_static_word(&token, out))
+    return true;
+  if (!binding)
+    return false;
+  char value[SHELL_SCALAR_OPERAND_BYTES];
+  size_t count;
+  if (!shell_word_write_completed_binding_value(token.start, token.len, binding,
+                                                context, characters, false,
+                                                value, sizeof value, &count))
+    return false;
+  *out = (dep_static_word_t){.length = count};
+  memcpy(out->head, value, count < sizeof out->head ? count : sizeof out->head);
+  return true;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_getopts_fresh_fields(
     const shell_dep_cmd_t *cmd, shell_dep_getopts_fresh_result_t *out,
-    dep_static_word_t *optstring, dep_static_word_t *first,
-    unsigned *following) {
+    dep_static_word_t *optstring, dep_static_word_t *first, unsigned *following,
+    shell_word_scalar_binding_lookup_fn binding, void *context,
+    shell_dep_entry_character_mode_t characters) {
   if (dep_getopts_parent_form(cmd, NULL) != SHELL_DEP_GETOPTS_EXPLICIT ||
       !shell_dep_getopts_ordinary_target(cmd, &out->target.name,
                                          &out->target.name_length))
@@ -16519,8 +16542,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_getopts_fresh_literal_fields(
           &(dep_token_t){cmd->tokens[at], cmd->token_lens[at]}, "--"))
     ++at;
   if (at + 2u >= cmd->token_count ||
-      !dep_static_word(&(dep_token_t){cmd->tokens[at], cmd->token_lens[at]},
-                       optstring) ||
+      !dep_getopts_completed_word(cmd, at, optstring, binding, context,
+                                  characters) ||
       optstring->length > sizeof optstring->head ||
       !dep_static_word(
           &(dep_token_t){cmd->tokens[at + 2u], cmd->token_lens[at + 2u]},
@@ -16530,13 +16553,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_getopts_fresh_literal_fields(
   return true;
 }
 
-bool shell_dep_getopts_fresh_literal_result(
-    const shell_dep_cmd_t *cmd, shell_dep_getopts_fresh_result_t *out) {
+static SHELL_NONNULL(1, 2) bool dep_getopts_fresh_result(
+    const shell_dep_cmd_t *cmd, shell_dep_getopts_fresh_result_t *out,
+    shell_word_scalar_binding_lookup_fn binding, void *context,
+    shell_dep_entry_character_mode_t characters) {
   *out = (shell_dep_getopts_fresh_result_t){0};
   dep_static_word_t optstring, first;
   unsigned following;
-  if (!dep_getopts_fresh_literal_fields(cmd, out, &optstring, &first,
-                                        &following))
+  if (!dep_getopts_fresh_fields(cmd, out, &optstring, &first, &following,
+                                binding, context, characters))
     return false;
   if (!first.length || first.head[0] != '-' || first.length == 1u ||
       (first.length == 2u && first.head[1] == '-')) {
@@ -16583,6 +16608,18 @@ bool shell_dep_getopts_fresh_literal_result(
   out->option = (unsigned char)first.head[1];
   out->raw_return = SHELL_DEP_RETURN_SUCCESS;
   return true;
+}
+
+bool shell_dep_getopts_fresh_literal_result(
+    const shell_dep_cmd_t *cmd, shell_dep_getopts_fresh_result_t *out) {
+  return dep_getopts_fresh_result(cmd, out, NULL, NULL,
+                                  SHELL_DEP_ENTRY_CHARACTERS_EITHER);
+}
+bool shell_dep_getopts_fresh_bound_result(
+    const shell_dep_cmd_t *cmd, shell_dep_getopts_fresh_result_t *out,
+    shell_word_scalar_binding_lookup_fn binding, void *context,
+    shell_dep_entry_character_mode_t characters) {
+  return dep_getopts_fresh_result(cmd, out, binding, context, characters);
 }
 
 shell_dep_getopts_scalar_effect_t

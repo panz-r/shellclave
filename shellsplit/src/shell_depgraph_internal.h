@@ -54,6 +54,10 @@ typedef struct {
 bool shell_dep_getopts_fresh_literal_result(
     const shell_dep_cmd_t *cmd, shell_dep_getopts_fresh_result_t *out)
     SHELL_NONNULL(1, 2);
+bool shell_dep_getopts_fresh_bound_result(
+    const shell_dep_cmd_t *cmd, shell_dep_getopts_fresh_result_t *out,
+    shell_word_scalar_binding_lookup_fn binding, void *context,
+    shell_dep_entry_character_mode_t characters) SHELL_NONNULL(1, 2, 3);
 
 bool shell_dep_printf_dynamic_assignment_source(
     const shell_dep_graph_t *graph, uint32_t owner,

@@ -4971,6 +4971,18 @@ static void test_effective_launch_environment(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 60100);
   check_with_limits(gate,
+                    "suffix=b; OPTIND=1 && getopts \"a$suffix\" choice -b && "
+                    "VERIFY=on${choice#b} publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "opts=ab; OPTIND=1 && getopts -- \"$opts\" choice -b && "
+                    "VERIFY=on${choice#b} publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "suffix=b; getopts \"a$suffix\" choice -b && "
+                    "VERIFY=on${choice#b} publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
                     "OPTIND=1 && { getopts a choice -- || VERIFY=on${choice#?} "
                     "publish_fixture; }",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
