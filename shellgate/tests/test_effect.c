@@ -14456,6 +14456,8 @@ test_printf_assignment_destination_is_a_request_not_a_binding(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "dest=scratch; printf \"-v$dest\" '%s' \"$dest\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "data=red; printf '%s' debug; printf -v scratch '%s' \"$data\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.first.printf_assignment_max_bytes = 0u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "printf -v scratch '%s'", SG_EFFECT_NO_MATCH, 0, 0);
@@ -14464,7 +14466,29 @@ test_printf_assignment_destination_is_a_request_not_a_binding(void) {
   rule.first.printf_assignment_target =
       (sg_effect_operand_bytes_t){"target[0]", 9u};
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  st_policy_t *label = command_policy("label *");
+  sg_effect_operand_model_t label_model = {
+      .shape_policy = label,
+      .command = OPERAND_TEXT("label"),
+      .argument = 1u,
+  };
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_ARG_BYTE_COUNT,
+      .owner_policy = label,
+      .operand_model = &label_model,
+      .maximum_operand_bytes = 3u,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "data=red; printf '%s' debug; label \"$data\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "data=redx; printf '%s' debug; label \"$data\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "data=red; printf '%s' \"$other\"; label \"$data\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "data=red; printf -v data changed; label \"$data\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
+  st_policy_free(label);
   st_policy_free(writer);
 }
 

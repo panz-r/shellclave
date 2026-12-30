@@ -15927,6 +15927,9 @@ bool shell_dep_job_analysis_preserves_parent(const shell_dep_cmd_t *cmd) {
          dep_direct_external(cmd);
 }
 
+static SHELL_NONNULL(1) bool dep_printf_preserves_parent_scalars(
+    const shell_dep_cmd_t *cmd);
+
 bool shell_dep_job_analysis_preserves_scalar(const shell_dep_cmd_t *cmd,
                                              const char *name, size_t length) {
   if ((cmd->group_kinds & SHELL_GROUP_SUBSHELL) ||
@@ -15946,6 +15949,8 @@ bool shell_dep_job_analysis_preserves_scalar(const shell_dep_cmd_t *cmd,
        dep_token_static_equals(&target, "true") ||
        dep_token_static_equals(&target, "false")))
     return true;
+  if (dep_token_static_equals(&target, "printf"))
+    return dep_printf_preserves_parent_scalars(cmd);
   if (!dep_token_static_equals(&target, "wait"))
     return false;
   unsigned flags = 0;
@@ -15983,6 +15988,26 @@ static SHELL_NONNULL(1) bool dep_pipeline_literal_arguments(
       return false;
   }
   return true;
+}
+
+/* A fixed stdout format with no %n and no -v destination cannot clobber
+ * a reaching scalar. Static argument shape separately excludes expansions
+ * that might write even though the formatter does not. */
+static SHELL_NONNULL(1) bool dep_printf_preserves_parent_scalars(
+    const shell_dep_cmd_t *cmd) {
+  shell_builtin_printf_t request = {0};
+  for (uint32_t j = cmd->effective_command_token + 1u; j < cmd->token_count;
+       ++j) {
+    unsigned role =
+        shell_builtin_printf_word(&request, cmd->tokens[j], cmd->token_lens[j]);
+    if ((role & (SHELL_BUILTIN_ROLE_TARGET | SHELL_BUILTIN_ROLE_DYNAMIC |
+                 SHELL_BUILTIN_ROLE_UNSUPPORTED)) ||
+        request.phase == SHELL_PRINTF_ERROR)
+      return false;
+    if (role & SHELL_BUILTIN_ROLE_FORMAT)
+      return !request.format.has_count && dep_pipeline_literal_arguments(cmd);
+  }
+  return false;
 }
 
 /* A wrapped builtin return still needs literal arguments and admitted
