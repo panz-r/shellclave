@@ -34602,6 +34602,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
   return SG_OK;
 }
 
+/* A parent wait for either of two saved handles is validated by the same
+ * exact source cover used for timing, pending launches and FIFO scheduling.
+ * These are invocation facts; the release prerequisite needs no credit
+ * for termination or result-variable publication. */
+static SHELL_NONNULL(1) bool selective_forced_pair_request(
+    const shell_dep_cmd_t *cmd) {
+  shell_dep_wait_result_request_t request;
+  return shell_dep_wait_parent_result_request(cmd, &request) &&
+         request.named_count == 2u && request.force;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     eval_parent_writer_release(
         const sg_effect_step_t *step, const shell_dep_graph_t *graph,
@@ -34642,7 +34653,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     if (subject != FACT_YES ||
         (termination != SHELL_DEP_WAIT_ALL_TERMINATION &&
          termination != SHELL_DEP_WAIT_LAST_TERMINATION &&
-         termination != SHELL_DEP_WAIT_SAVED_TERMINATION))
+         termination != SHELL_DEP_WAIT_SAVED_TERMINATION &&
+         !(termination == SHELL_DEP_WAIT_OTHER &&
+           selective_forced_pair_request(&node->cmd))))
       shell_flow_owner_insert(&uncertain_waits, (uint8_t)j);
     shell_flow_owner_insert(&waits, (uint8_t)j);
   }
@@ -34718,6 +34731,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
                                           visits, &launch);
       if (error != SG_OK)
         return error;
+      if (launch == SHELL_FLOW_NO_OWNER &&
+          selective_forced_pair_request(&graph->nodes[owner].cmd)) {
+        error = prepare_outstanding_waits(graph, parent, visits);
+        if (error != SG_OK)
+          return error;
+        if (parent->outstanding_waits.pair_launch[0][owner] &&
+            parent->outstanding_waits.pair_launch[1][owner])
+          continue;
+      }
       if (launch == SHELL_FLOW_NO_OWNER) {
         witness = owner;
         goto opaque;
@@ -34880,19 +34902,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t eval_fifo_rendezvous(
       return error;
     if (launch != SHELL_FLOW_NO_OWNER && !edge_for_owner[launch])
       continue;
-    if (launch == SHELL_FLOW_NO_OWNER && wait == SHELL_DEP_WAIT_OTHER) {
-      shell_dep_wait_result_request_t request;
-      if (shell_dep_wait_parent_result_request(&graph->nodes[who].cmd,
-                                               &request) &&
-          request.named_count == 2u && request.force) {
-        error = prepare_outstanding_waits(graph, parent, visits);
-        if (error != SG_OK)
-          return error;
-        uint8_t a = parent->outstanding_waits.pair_launch[0][who];
-        uint8_t b = parent->outstanding_waits.pair_launch[1][who];
-        if (a && b && !edge_for_owner[a - 1u] && !edge_for_owner[b - 1u])
-          continue;
-      }
+    if (launch == SHELL_FLOW_NO_OWNER && wait == SHELL_DEP_WAIT_OTHER &&
+        selective_forced_pair_request(&graph->nodes[who].cmd)) {
+      error = prepare_outstanding_waits(graph, parent, visits);
+      if (error != SG_OK)
+        return error;
+      uint8_t a = parent->outstanding_waits.pair_launch[0][who];
+      uint8_t b = parent->outstanding_waits.pair_launch[1][who];
+      if (a && b && !edge_for_owner[a - 1u] && !edge_for_owner[b - 1u])
+        continue;
     }
     shell_flow_point_insert(&barriers, at);
   }

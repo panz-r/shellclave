@@ -4494,9 +4494,9 @@ typedef enum {
    * option, scanner success, or behavior in an unmodeled function frame. */
   SG_EFFECT_REQUIRE_FRESH_GETOPTS_BATCH,
 
-  /* At each selected same-shell force-wait for all children or an exact
-   * owned child, require that
-   * no selected parent pathname writer or copied alias is still held.
+  /* At each selected same-shell forced wait for all children, one exact
+   * owned child, or an exact two-candidate cover, require that no selected
+   * parent pathname writer or copied alias is still held.
    * first selects OUTPUT_OPEN (including append and read-write) or
    * OUTPUT_OPEN_TRUNCATE at one exact absolute pathname, with optional
    * original auxiliary descriptor or open-mode filters and a command
