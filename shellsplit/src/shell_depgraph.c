@@ -15615,6 +15615,7 @@ static SHELL_NONNULL(1, 3, 4, 6, 7) bool dep_read_literal_value(
   size_t width;
   if (node->type != SHELL_NODE_CMD)
     return false;
+  bool multi = false;
   bool implicit = shell_dep_read_implicit_reply_effect(&node->cmd) ==
                   SHELL_DEP_READ_SCALAR_REPLACE;
   if (implicit) {
@@ -15625,6 +15626,7 @@ static SHELL_NONNULL(1, 3, 4, 6, 7) bool dep_read_literal_value(
     if (!shell_dep_read_static_target_index(&node->cmd, &targets) ||
         targets.count < 2u)
       return false;
+    multi = true;
     name = node->cmd.tokens[targets.tokens[0]];
     width = node->cmd.token_lens[targets.tokens[0]];
     if (!shell_test_static_presence_name(&name, &width))
@@ -15663,9 +15665,14 @@ static SHELL_NONNULL(1, 3, 4, 6, 7) bool dep_read_literal_value(
    * an unsplit value even when the caller supplied no IFS premise. */
   size_t begin = 0, end = record.first.bytes;
   if (!empty && !implicit && !record.ignore_delimiter) {
-    if (!local_ifs || !node->cmd.read_plain_target_argument)
+    if (!local_ifs)
       return false;
-    dep_read_field_t last = dep_read_ifs_last(&ifs, quoted, scratch, 0u, end);
+    /* When more targets remain the first target receives exactly one
+     * field, not the last-variable remainder. A later duplicate was
+     * already excluded by the destination-name scan above. */
+    dep_read_field_t last =
+        multi ? dep_read_ifs_first(&ifs, quoted, scratch, 0u, end)
+              : dep_read_ifs_last(&ifs, quoted, scratch, 0u, end);
     begin = last.begin;
     end = last.end;
   }
