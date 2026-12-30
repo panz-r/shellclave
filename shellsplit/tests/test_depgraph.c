@@ -20610,6 +20610,30 @@ TEST(literal_read_unsplit_does_not_require_a_supported_ifs_alphabet) {
   pass_count++;
 }
 
+TEST(literal_read_c_locale_splits_high_ifs_bytes_individually) {
+  const char *script = "IFS='é' read -r a b c <<< 'onéoff'";
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  ASSERT(shell_dep_graph_parse(script, strlen(script), ".", &limits, &graph) ==
+         SHELL_DEP_OK);
+  int owner = find_nth_cmd(&graph, 0);
+  shell_dep_read_literal_fields_t frame;
+  ASSERT(owner >= 0);
+  ASSERT(shell_dep_read_local_literal_fields(&graph, owner, &frame));
+  ASSERT(frame.count == 3u && frame.complete);
+  const char *values[] = {"on", "", "off"};
+  for (unsigned j = 0; j < frame.count; ++j) {
+    ASSERT(frame.fields[j].length == strlen(values[j]));
+    ASSERT(!memcmp(frame.bytes + frame.fields[j].offset, values[j],
+                   frame.fields[j].length));
+  }
+  ASSERT(parse(script, &graph) == SHELL_DEP_OK);
+  owner = find_nth_cmd(&graph, 0);
+  ASSERT(!shell_dep_read_local_literal_fields(&graph, owner, &frame));
+  pass_count++;
+}
+
 TEST(literal_read_frame_retains_ordered_target_slices) {
   const char *source = "IFS=' :' read -r a b c <<< ' a::b c: '";
   shell_dep_graph_t graph;
@@ -43425,6 +43449,7 @@ int main(int argc, char **argv) {
   RUN(literal_inline_read_value_preserves_data_and_separates_eof);
   RUN(literal_read_ignores_static_terminal_text_on_nonterminal_input);
   RUN(literal_read_unsplit_does_not_require_a_supported_ifs_alphabet);
+  RUN(literal_read_c_locale_splits_high_ifs_bytes_individually);
   RUN(literal_read_frame_retains_ordered_target_slices);
   RUN(literal_read_capacity_applies_after_ifs_trimming);
   RUN(read_target_proof_excludes_split_or_restored_destinations);

@@ -15490,8 +15490,8 @@ bool shell_dep_read_empty_ifs_prefix(const shell_dep_node_t *from,
 }
 
 typedef struct {
-  uint64_t bits[2];
-  bool nonwhite, rejected;
+  uint64_t bits[4];
+  bool allow_high, rejected;
 } dep_read_ifs_t;
 
 static bool dep_read_ifs_white(unsigned char byte) {
@@ -15502,34 +15502,36 @@ static SHELL_NONNULL(3) bool dep_read_ifs_byte(unsigned char byte,
                                                size_t position, void *context) {
   (void)position;
   dep_read_ifs_t *ifs = context;
-  if (!byte || byte >= 128u) {
+  if (!byte || (byte >= 128u && !ifs->allow_high)) {
     ifs->rejected = true;
     return false;
   }
   ifs->bits[byte / 64u] |= UINT64_C(1) << (byte % 64u);
-  ifs->nonwhite |= !dep_read_ifs_white(byte);
   return true;
 }
 
 static SHELL_NONNULL(1) bool dep_read_ifs_contains(const dep_read_ifs_t *ifs,
                                                    unsigned char byte) {
-  return byte < 128u && (ifs->bits[byte / 64u] & (UINT64_C(1) << (byte % 64u)));
+  return (ifs->bits[byte / 64u] & (UINT64_C(1) << (byte % 64u))) != 0u;
 }
 
 static SHELL_NONNULL(1, 3) bool dep_read_ifs_value(const char *text,
                                                    size_t length,
-                                                   dep_read_ifs_t *ifs) {
+                                                   dep_read_ifs_t *ifs,
+                                                   uint8_t mode) {
   size_t decoded;
-  *ifs = (dep_read_ifs_t){0};
+  *ifs = (dep_read_ifs_t){.allow_high =
+                              mode == SHELL_DEP_ENTRY_CHARACTERS_C_POSIX};
   return !length || (shell_word_visit_static_value(
                          text, length, dep_read_ifs_byte, ifs, &decoded) &&
                      !ifs->rejected);
 }
 
 static SHELL_NONNULL(1, 2) bool dep_read_ifs_literal(const shell_dep_doc_t *doc,
-                                                     dep_read_ifs_t *ifs) {
+                                                     dep_read_ifs_t *ifs,
+                                                     uint8_t mode) {
   return dep_read_ifs_value(doc->value_len ? doc->value : "", doc->value_len,
-                            ifs);
+                            ifs, mode);
 }
 
 /* Control-flow setup needs purity of the temporary value, not evidence
@@ -15666,13 +15668,14 @@ static SHELL_NONNULL(1, 3, 4) bool dep_read_literal_fields(
       if (edge->to != owner ||
           !dep_read_ifs_edge(&graph->nodes[edge->from], node, edge))
         continue;
-      if (local_ifs ||
-          !dep_read_ifs_literal(&graph->nodes[edge->from].doc, &ifs))
+      if (local_ifs || !dep_read_ifs_literal(&graph->nodes[edge->from].doc,
+                                             &ifs, record.character_mode))
         return false;
       local_ifs = true;
     }
   }
-  bool empty = local_ifs && !ifs.bits[0] && !ifs.bits[1];
+  bool empty =
+      local_ifs && !(ifs.bits[0] | ifs.bits[1] | ifs.bits[2] | ifs.bits[3]);
   bool unsplit = empty || targets.implicit || record.ignore_delimiter;
   if (!unsplit && !local_ifs)
     return false;
