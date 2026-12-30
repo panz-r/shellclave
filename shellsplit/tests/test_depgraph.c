@@ -20143,6 +20143,8 @@ TEST(getopts_proves_only_a_bounded_parent_request_shape) {
   } cases[] = {
       {"getopts q choice -q", SHELL_DEP_GETOPTS_EXPLICIT},
       {"command getopts -- ':q' choice -q", SHELL_DEP_GETOPTS_EXPLICIT},
+      {"getopts -- \"$opts\" choice -q", SHELL_DEP_GETOPTS_EXPLICIT},
+      {"getopts -- \"$opts\" choice \"$@\"", SHELL_DEP_GETOPTS_POSITIONAL},
       {"builtin getopts q choice", SHELL_DEP_GETOPTS_POSITIONAL},
       {"getopts -Z q choice -q", SHELL_DEP_GETOPTS_REJECTED_BEFORE_SCAN},
       {"getopts -- q", SHELL_DEP_GETOPTS_REJECTED_BEFORE_SCAN},

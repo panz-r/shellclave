@@ -14676,6 +14676,19 @@ static shell_dep_getopts_form_t dep_getopts_form(dep_builtin_argv_t argv) {
     }
     const char *name;
     size_t bytes;
+    /* An explicit -- fixes the optstring position even if its runtime
+     * bytes start with a dash. The shared scanner already establishes
+     * the following destination role and possible implicit writes. */
+    if (!rejected && !operand && end_options &&
+        shell_word_quoted_named_parameter(word, width, &name, &bytes) &&
+        shell_builtin_plain_scalar_name(name, bytes)) {
+      unsigned role = shell_builtin_getopts_word(&roles, word, width);
+      if ((role & SHELL_BUILTIN_ROLE_UNSUPPORTED) ||
+          roles.phases != SHELL_GETOPTS_TARGET)
+        return SHELL_DEP_GETOPTS_UNPROVED;
+      ++operand;
+      continue;
+    }
     if (!rejected && operand >= 2u &&
         shell_word_quoted_named_parameter(word, width, &name, &bytes) &&
         shell_builtin_plain_scalar_name(name, bytes)) {
