@@ -4970,6 +4970,26 @@ static void test_effective_launch_environment(void) {
   check_with_limits(gate, "export VERIFY=off && publish_fixture", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 60100);
+  check_with_limits(gate, "read -r -N0 && VERIFY=${REPLY-on} publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate, "read -r -N0 && VERIFY=${REPLY+on} publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "export VERIFY=on && read -r -N0 && VERIFY=$REPLY publish_fixture",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "REPLY=on; read -t 0 && VERIFY=$REPLY publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "read -r && VERIFY=${REPLY+on} publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "read -r && VERIFY=${REPLY:+on} publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate, "read -r || VERIFY=${REPLY+on} publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate, "read -t 0 && VERIFY=${REPLY+on} publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate, "read -r other && VERIFY=${REPLY+on} publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
   check_with_limits(gate, "test -v seed && VERIFY=${seed+on} publish_fixture",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate,

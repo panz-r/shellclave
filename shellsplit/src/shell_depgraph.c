@@ -16576,9 +16576,11 @@ static SHELL_NONNULL(1) bool dep_read_poll_only(const shell_dep_cmd_t *cmd) {
  * single target value proof, a complete static target list need not
  * know how the input is split. Reject special targets and ambiguous
  * roles as one request, including an array or dynamic FD. */
-shell_dep_read_scalar_effect_t
-shell_dep_read_scalar_effect(const shell_dep_cmd_t *cmd, const char *name,
-                             size_t length) {
+static SHELL_NONNULL(1, 2) shell_dep_read_scalar_effect_t
+    dep_read_scalar_effect(const shell_dep_cmd_t *cmd, const char *name,
+                           size_t length, bool *implicit) {
+  if (implicit)
+    *implicit = false;
   unsigned head = cmd->effective_command_token;
   if (cmd->kind != SHELL_COMMAND_SIMPLE || !cmd->effective_command_known ||
       !dep_builtin_return_wrapper(cmd->effective_command_wrapper) ||
@@ -16635,11 +16637,28 @@ shell_dep_read_scalar_effect(const shell_dep_cmd_t *cmd, const char *name,
        ~(SHELL_READ_OPTIONS | SHELL_READ_POSITIONAL | SHELL_READ_TARGETS)) ||
       roles.polling)
     return SHELL_DEP_READ_SCALAR_OPAQUE;
-  if (!any)
+  if (!any) {
+    if (implicit)
+      *implicit = true;
     writes = length == 5u && !memcmp(name, "REPLY", 5u);
+  }
   return !writes      ? SHELL_DEP_READ_SCALAR_NONE
          : zero_count ? SHELL_DEP_READ_SCALAR_EMPTY
                       : SHELL_DEP_READ_SCALAR_REPLACE;
+}
+
+shell_dep_read_scalar_effect_t
+shell_dep_read_scalar_effect(const shell_dep_cmd_t *cmd, const char *name,
+                             size_t length) {
+  return dep_read_scalar_effect(cmd, name, length, NULL);
+}
+
+shell_dep_read_scalar_effect_t
+shell_dep_read_implicit_reply_effect(const shell_dep_cmd_t *cmd) {
+  bool implicit;
+  shell_dep_read_scalar_effect_t effect =
+      dep_read_scalar_effect(cmd, "REPLY", 5u, &implicit);
+  return implicit ? effect : SHELL_DEP_READ_SCALAR_NONE;
 }
 
 bool shell_dep_job_analysis_preserves_scalar(const shell_dep_cmd_t *cmd,

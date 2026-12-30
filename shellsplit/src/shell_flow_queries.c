@@ -4694,6 +4694,12 @@ static SHELL_NONNULL(1, 3, 4, 6) bool flow_literal_read_bytes(
     *length = 0u;
     return true;
   }
+  if (shell_dep_read_implicit_reply_effect(&dep->nodes[owner].cmd) ==
+      SHELL_DEP_READ_SCALAR_EMPTY) {
+    *write = (shell_dep_printf_assignment_request_t){"REPLY", 5u};
+    *length = 0u;
+    return true; /* Successful actual zero count, not timeout polling. */
+  }
   shell_dep_read_literal_value_t read;
   const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
   bool known = cmd->read_input_origin_local
@@ -5097,6 +5103,8 @@ bool shell_flow_literal_scalar_catalog_build_limited(
       if (!exact && dep->nodes[doc].type == SHELL_NODE_CMD &&
           !shell_flow_owner_contains(&captured, doc) &&
           (dep->nodes[doc].cmd.read_plain_target_argument ||
+           shell_dep_read_implicit_reply_effect(&dep->nodes[doc].cmd) ==
+               SHELL_DEP_READ_SCALAR_EMPTY ||
            dep->nodes[doc].cmd.read_input_origin_local ||
            shell_flow_read_process_framing(flow, doc) ==
                SHELL_FLOW_READ_FRAMING_COMPLETE))
@@ -5119,6 +5127,12 @@ bool shell_flow_literal_scalar_catalog_build_limited(
         if (dep->nodes[doc].type == SHELL_NODE_CMD &&
             !shell_flow_owner_contains(&captured, doc)) {
           const shell_dep_cmd_t *cmd = &dep->nodes[doc].cmd;
+          if (shell_dep_read_implicit_reply_effect(cmd) ==
+                  SHELL_DEP_READ_SCALAR_REPLACE &&
+              (cmd->read_outcomes & SHELL_DEP_READ_SUCCESS)) {
+            writes[doc] = (shell_dep_printf_assignment_request_t){"REPLY", 5u};
+            continue;
+          }
           const char *target;
           size_t width;
           if (shell_dep_read_plain_target(cmd, &target, &width) &&
@@ -5707,7 +5721,9 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
         (point->kind == SHELL_FLOW_RETURN_SUCCESS || assigned_read_failure) &&
         (shell_flow_owner_contains(&state->literal_catalog->bound_printf,
                                    point->owner) ||
-         dep->nodes[point->owner].cmd.read_plain_target_argument))
+         dep->nodes[point->owner].cmd.read_plain_target_argument ||
+         shell_dep_read_implicit_reply_effect(&dep->nodes[point->owner].cmd) ==
+             SHELL_DEP_READ_SCALAR_REPLACE))
       value = FLOW_SCALAR_SET_OPAQUE_TOKEN;
     if (state->saved && state->length == write->name_length &&
         !memcmp(state->name, write->name, state->length))

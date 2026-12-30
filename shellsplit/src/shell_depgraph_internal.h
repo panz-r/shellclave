@@ -18,6 +18,10 @@ bool shell_dep_printf_passive_assignment_request(
 /* Attached quote-protected dynamic -v request with a static data-only
  * format and passive fields. The borrowed name is the source scalar, not
  * the destination until a caller establishes its actual ordinary name. */
+/* Exact implicit ordinary REPLY request, not any explicit target list. */
+shell_dep_read_scalar_effect_t
+shell_dep_read_implicit_reply_effect(const shell_dep_cmd_t *cmd)
+    SHELL_NONNULL(1);
 bool shell_dep_printf_dynamic_assignment_source(
     const shell_dep_graph_t *graph, uint32_t owner,
     shell_dep_printf_scalar_ref_t *source) SHELL_NONNULL(1, 3);
