@@ -3764,6 +3764,14 @@ bool shell_dep_literal_stdout_extent(const shell_dep_graph_t *graph,
                                      shell_dep_text_extent_t *out)
     SHELL_NONNULL(1, 3);
 
+/* Bounded NUL-free exact literal stdout bytes from the same registered
+ * Bash printf/echo recipes. Conditional on the modeled emitter; no write,
+ * capture or runtime delivery success follows. On false outputs unchanged. */
+bool shell_dep_literal_stdout_bytes(const shell_dep_graph_t *graph,
+                                    uint32_t owner, char *bytes,
+                                    size_t capacity, size_t *length)
+    SHELL_NONNULL(1, 3, 5);
+
 /* Pure Bash capture transfer for an already-known NUL-free byte extent.
  * The entire final run of LF bytes is removed. */
 bool shell_dep_capture_trim_text_extent(shell_dep_text_extent_t source,

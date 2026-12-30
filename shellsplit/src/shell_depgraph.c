@@ -35853,6 +35853,23 @@ static SHELL_NONNULL(3) bool dep_echo_literal_byte(unsigned char byte,
   return true;
 }
 
+static SHELL_NONNULL(1,
+                     2) bool dep_echo_literal_emit(const shell_dep_cmd_t *cmd,
+                                                   dep_echo_literal_t *echo) {
+  size_t decoded;
+  for (uint32_t j = cmd->effective_command_token + 1u; j < cmd->token_count;
+       ++j) {
+    if ((!echo->first_operand && !dep_printf_literal_emit(&echo->text, ' ')) ||
+        !shell_word_visit_static_argument(cmd->tokens[j], cmd->token_lens[j],
+                                          dep_echo_literal_byte, echo,
+                                          &decoded) ||
+        echo->rejected)
+      return false;
+    echo->first_operand = false;
+  }
+  return dep_printf_literal_emit(&echo->text, '\n');
+}
+
 /* No backslash or leading option spelling: this slice agrees regardless of
  * xpg_echo. Echo still inserts one separator for each pair of argv fields,
  * including when either field is explicitly empty. */
@@ -35868,18 +35885,7 @@ static SHELL_NONNULL(1) bool dep_echo_literal_shape(
                                       .read_record = record,
                                       .first_delimiter = delimiter + 1u},
                              .first_operand = true};
-  size_t decoded;
-  for (uint32_t j = cmd->effective_command_token + 1u; j < cmd->token_count;
-       ++j) {
-    if ((!echo.first_operand && !dep_printf_literal_emit(&echo.text, ' ')) ||
-        !shell_word_visit_static_argument(cmd->tokens[j], cmd->token_lens[j],
-                                          dep_echo_literal_byte, &echo,
-                                          &decoded) ||
-        echo.rejected)
-      return false;
-    echo.first_operand = false;
-  }
-  return dep_printf_literal_emit(&echo.text, '\n');
+  return dep_echo_literal_emit(cmd, &echo);
 }
 
 bool shell_dep_literal_stdout_extent(const shell_dep_graph_t *graph,
@@ -35914,29 +35920,18 @@ static SHELL_NONNULL(1, 3) bool dep_printf_record_cycles(
   return dep_printf_replay_cycles(runs, args, NULL, NULL, &recipe);
 }
 
-/* Materialize only a bounded literal scalar when a caller needs the actual
- * bytes, not just its extent. The byte recipe and format replay are shared
- * with counted read framing, but never treat a NUL as a shell scalar byte. */
-bool shell_dep_printf_literal_assignment_bytes(
-    const shell_dep_graph_t *graph, uint32_t owner,
-    shell_dep_printf_assignment_request_t *request, char *bytes,
-    size_t capacity, size_t *length) {
-  const shell_dep_cmd_t *cmd =
-      dep_stdout_builtin_request(graph, owner, "printf");
-  uint32_t at;
-  dep_token_t identifier;
-  bool after_options;
-  if (!cmd ||
-      !dep_printf_assignment_target(cmd, &at, &identifier, &after_options))
-    return false;
+/* One byte materializer for a certified format position. Both literal
+ * assignments and captured stdout borrow the exact same format replay. */
+static SHELL_NONNULL(1, 5, 7) bool dep_printf_materialize_bytes(
+    const shell_dep_cmd_t *cmd, uint32_t at, bool after_options,
+    uint8_t character_mode, char *bytes, size_t capacity, size_t *length) {
   dep_token_t format = {cmd->tokens[at], cmd->token_lens[at]};
   if (shell_source_argument_has_dynamic_syntax(format.start, format.len))
     return false;
   dep_printf_record_recipe_t output = {0};
   dep_printf_literal_args_t args = {.command = cmd,
                                     .next = at + 1u,
-                                    .character_mode =
-                                        graph->entry_character_mode,
+                                    .character_mode = character_mode,
                                     .record_recipe = &output};
   /* All actual argv fields must be certified, even those skipped by an
    * output escape that ends formatting early. */
@@ -35955,8 +35950,52 @@ bool shell_dep_printf_literal_assignment_bytes(
     return false;
   memcpy(bytes, output.bytes, output.used);
   *length = output.used;
+  return true;
+}
+
+bool shell_dep_printf_literal_assignment_bytes(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_printf_assignment_request_t *request, char *bytes,
+    size_t capacity, size_t *length) {
+  const shell_dep_cmd_t *cmd =
+      dep_stdout_builtin_request(graph, owner, "printf");
+  uint32_t at;
+  dep_token_t identifier;
+  bool after_options;
+  if (!cmd ||
+      !dep_printf_assignment_target(cmd, &at, &identifier, &after_options) ||
+      !dep_printf_materialize_bytes(cmd, at, after_options,
+                                    graph->entry_character_mode, bytes,
+                                    capacity, length))
+    return false;
   *request =
       (shell_dep_printf_assignment_request_t){identifier.start, identifier.len};
+  return true;
+}
+
+bool shell_dep_literal_stdout_bytes(const shell_dep_graph_t *graph,
+                                    uint32_t owner, char *bytes,
+                                    size_t capacity, size_t *length) {
+  uint32_t at;
+  bool after_options;
+  const shell_dep_cmd_t *cmd =
+      dep_printf_request(graph, owner, &at, &after_options);
+  if (cmd)
+    return dep_printf_materialize_bytes(cmd, at, after_options,
+                                        graph->entry_character_mode, bytes,
+                                        capacity, length);
+  cmd = dep_stdout_builtin_request(graph, owner, "echo");
+  if (!cmd)
+    return false;
+  dep_printf_record_recipe_t output = {0};
+  dep_printf_literal_args_t args = {.record_recipe = &output};
+  dep_echo_literal_t echo = {.text = {.literal_args = &args},
+                             .first_operand = true};
+  if (!dep_echo_literal_emit(cmd, &echo) || output.used > capacity ||
+      memchr(output.bytes, 0, output.used))
+    return false;
+  memcpy(bytes, output.bytes, output.used);
+  *length = output.used;
   return true;
 }
 

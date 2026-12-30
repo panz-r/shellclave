@@ -6463,6 +6463,45 @@ static void printf_assignment_can_bind_independent_scalar_values(void) {
                                                   &known));
 }
 
+static void literal_stdout_bytes_share_printf_and_echo_materialization(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source, *expected;
+  } cases[] = {
+      {"printf '%s\\n' a b", "a\nb\n"},
+      {"printf '%s:%s\\n' a b c", "a:b\nc:\n"},
+      {"printf '%b' 'é\\n'", "é\n"},
+      {"echo a '' b", "a  b\n"},
+      {"builtin echo 'é'", "é\n"},
+      {"echo", "\n"},
+      {"echo -n a", NULL},
+      {"echo 'a\\b'", NULL},
+      {"printf -v x red", NULL},
+      {"printf '%s' \"$unknown\"", NULL},
+      {"printf 'a\\x00b'", NULL},
+      {"/usr/bin/printf red", NULL},
+  };
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    CHECK(shellsplit_test_dep_graph_parse(cases[j].source,
+                                          strlen(cases[j].source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    char bytes[256] = {0};
+    size_t length = 999u;
+    CHECK(shell_dep_literal_stdout_bytes(&dep, 0u, bytes, sizeof bytes,
+                                         &length) ==
+          (cases[j].expected != NULL));
+    if (!cases[j].expected) {
+      CHECK(length == 999u);
+      continue;
+    }
+    CHECK(length == strlen(cases[j].expected) &&
+          !memcmp(bytes, cases[j].expected, length));
+    shell_dep_text_extent_t extent;
+    CHECK(shell_dep_literal_stdout_extent(&dep, 0u, &extent) &&
+          extent.bytes == length);
+  }
+}
+
 static void literal_printf_assignment_preserves_exact_bytes(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -22922,6 +22961,7 @@ int main(void) {
   literal_printf_extent_keeps_the_final_newline_run();
   literal_stdout_extent_recognizes_exact_echo_fields();
   printf_assignment_can_bind_independent_scalar_values();
+  literal_stdout_bytes_share_printf_and_echo_materialization();
   literal_printf_assignment_preserves_exact_bytes();
   literal_printf_assignment_has_no_stdout_extent();
   printf_assignment_request_is_independent_of_quoted_string_data();
