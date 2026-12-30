@@ -5256,6 +5256,13 @@ typedef struct {
 
   /* cleanup_exits selects completion observations (default all). Getter
    * observations stay required even before an unselected completion. */
+  /* Optional complete invocation skeleton. The policy matches the direct
+   * head followed by every literal argv field in order, omitting exactly
+   * the designated whole quoted snapshot operand. Its position is one-based
+   * after the head. Without this contract, the snapshot must be the sole
+   * argument. Neither form proves unsupported expansions yield one field. */
+  const st_policy_t *snapshot_restore_skeleton;
+  uint8_t snapshot_restore_scalar_slot;
   bool snapshot_restore_on_invocation;
   const st_policy_t *restore_checkpoint;
   sg_effect_protocol_phase_t restore_checkpoint_phase;

@@ -5796,9 +5796,13 @@ static bool valid_timing(sg_effect_timing_t timing) {
 static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
   if (r->action == SG_EFFECT_REQUIRE_SNAPSHOT_RESTORATION
-          ? !r->snapshot_getter
+          ? (!r->snapshot_getter ||
+             (!!r->snapshot_restore_skeleton !=
+              !!r->snapshot_restore_scalar_slot) ||
+             r->snapshot_restore_scalar_slot >= SHELL_DEP_MAX_TOKENS)
           : r->snapshot_getter || r->snapshot_passive ||
-                r->snapshot_restore_on_invocation)
+                r->snapshot_restore_on_invocation ||
+                r->snapshot_restore_skeleton || r->snapshot_restore_scalar_slot)
     return false;
   if (r->parent_writer_wait_head_only &&
       r->action != SG_EFFECT_REQUIRE_PARENT_WRITER_RELEASE)
@@ -41525,6 +41529,36 @@ static SHELL_NONNULL(1, 2, 3, 5) const uint32_t *snapshot_restore_origins(
   return memo->value[j].origins;
 }
 
+/* The state contract is attached to one exact argv skeleton, not to an
+ * arbitrary invocation of the selected head. Keep the opaque snapshot
+ * outside the trie; surrounding fields must decode independently. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) bool snapshot_restore_operand(
+    const shell_dep_cmd_t *cmd, const sg_effect_rule_t *rule, const char **name,
+    size_t *width, sg_error_t *error) {
+  unsigned slot = rule->snapshot_restore_scalar_slot;
+  unsigned arg = cmd->effective_command_token + (slot ? slot : 1u);
+  if (arg >= cmd->token_count ||
+      !shell_word_quoted_named_parameter(cmd->tokens[arg], cmd->token_lens[arg],
+                                         name, width) ||
+      !read_recovery_same_operand(cmd, *name, *width, slot))
+    return false;
+  if (!slot)
+    return true;
+  char word[EFFECT_ARGV_CAPACITY];
+  unsigned char argv[EFFECT_ARGV_CAPACITY];
+  effect_argv_cursor_t cursor = {0};
+  for (unsigned j = cmd->effective_command_token; j < cmd->token_count; ++j) {
+    if (j == arg)
+      continue;
+    size_t decoded;
+    if (!decode_arg(cmd, j, word, sizeof word, &decoded, NULL) ||
+        !append_effect_word(argv, &cursor, NULL, word, decoded))
+      return false;
+  }
+  return match_effect_argv(rule->snapshot_restore_skeleton, argv, cursor.used,
+                           error) == FACT_YES;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     eval_snapshot_restore(const sg_effect_step_t *step,
                           const shell_dep_graph_t *dep,
@@ -41659,11 +41693,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
     const char *name;
     size_t width;
-    if (!cmd->effective_command_known || cmd->token_count != 2u ||
-        !shell_word_quoted_named_parameter(cmd->tokens[1], cmd->token_lens[1],
-                                           &name, &width) ||
-        !read_recovery_same_operand(cmd, name, width, 0u))
+    if (!snapshot_restore_operand(cmd, &step->rule, &name, &width, &error)) {
+      if (error != SG_OK)
+        return error;
       goto unproved;
+    }
     const uint32_t *origins =
         snapshot_restore_origins(dep, memo, name, width, visits);
     if (!origins)

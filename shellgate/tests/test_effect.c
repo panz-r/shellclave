@@ -14106,6 +14106,33 @@ static void test_declared_getter_restores_the_original_scalar(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   st_policy_free(passive);
   st_policy_free(alternatives);
+  st_policy_t *skeleton = command_policy("set_mode --scope test");
+  rule.snapshot_getter = getter;
+  rule.snapshot_passive = NULL;
+  rule.snapshot_restore_skeleton = skeleton;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.snapshot_restore_scalar_slot = 3u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "old=$(get_mode) || exit; set_mode test; "
+        "set_mode --scope test \"$old\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "old=$(get_mode) || exit; set_mode test; "
+        "set_mode --scope prod \"$old\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "old=$(get_mode) || exit; set_mode test; "
+        "set_mode --scope \"$realm\" \"$old\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "old=$(get_mode) || exit; set_mode test; "
+        "set_mode --scope \"$old\" test",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.snapshot_restore_skeleton = NULL;
+  rule.snapshot_restore_scalar_slot = 0u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(skeleton);
   rule.snapshot_getter = NULL;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
