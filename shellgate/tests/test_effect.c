@@ -13076,6 +13076,9 @@ static void test_wait_result_consumer_requires_the_right_producer(void) {
        .outcome = SG_VERDICT_DENY},
   };
   CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "[ \"$unknown\" = A ]", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "inspect \"$unknown\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rules[0].id);
   check(gate,
         "make A & if a=$!; then make B & if b=$!; then "
         "if [[ $a != \"$b\" ]]; then if wait -fn -p id -- \"$a\" \"$b\"; then "
@@ -31134,7 +31137,7 @@ static void test_workspace_position_for_retained_descriptors(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(
       gate, "cd \"$opaque\"; ROOTS=relative:/job worker_fixture 3</job/a",
-      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "ROOTS=../bad:/job worker_fixture 3</job/a", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate,

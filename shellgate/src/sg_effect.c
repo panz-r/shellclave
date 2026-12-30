@@ -10348,8 +10348,20 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   if (saved)
     return match_effect_argv(policy, saved, cursor.used, error);
   unsigned char argv[EFFECT_ARGV_CAPACITY];
-  if (!append_effect_argv(node, index->arguments, 0, argv, &cursor))
+  if (!append_effect_argv(node, index->arguments, 0, argv, &cursor)) {
+    /* Only the already materialized prefix is usable: a dynamic later
+     * operand cannot turn a different first field into a selected command. */
+    if (cursor.fields) {
+      shell_netstring_iter_t iter;
+      shell_netstring_view_t field;
+      shell_netstring_iter_init(&iter, argv, cursor.used);
+      if (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK &&
+          !st_policy_may_match_command_head(policy, (const char *)field.payload,
+                                            field.payload_length))
+        return FACT_NO;
+    }
     return FACT_UNKNOWN;
+  }
   /* Plain membership alone does not allocate optional framing storage.
    * If an operand projection created the arena, share its reuse budget. */
   if (index->argv_cache->arena)
