@@ -4418,7 +4418,8 @@ static SHELL_NONNULL(1, 2, 3) bool flow_pristine_name_clobbered(
     const char *name, size_t length) {
   bool opaque = point->kind == SHELL_FLOW_SCOPE_ENTRY ||
                 point->kind == SHELL_FLOW_SCOPE_RESTORE ||
-                point->kind == SHELL_FLOW_TEMP_OPTIND_SETUP ||
+                (point->kind == SHELL_FLOW_TEMP_OPTIND_SETUP && length == 6u &&
+                 !memcmp(name, "OPTIND", 6u)) ||
                 (point->kind == SHELL_FLOW_PIPELINE_STATUS &&
                  !flow_pipeline_preserves_parent_scalars(dep, point));
   if (point->kind == SHELL_FLOW_INVOKE)
@@ -4477,8 +4478,10 @@ static SHELL_NONNULL(1, 2, 3) bool flow_capture_value_clobbered(
     break;
   case SHELL_FLOW_SCOPE_ENTRY:
   case SHELL_FLOW_SCOPE_RESTORE:
+    overwritten = true; /* Child scope does not retain parent values. */
+    break;
   case SHELL_FLOW_TEMP_OPTIND_SETUP:
-    overwritten = true; /* This query tracks only the admitted root scope. */
+    overwritten = length == 6u && !memcmp(name, "OPTIND", 6u);
     break;
   case SHELL_FLOW_FILE_SETUP:
     overwritten = !shell_dep_literal_setup_preserves_scalars(
@@ -4580,7 +4583,6 @@ static SHELL_NONNULL(1, 2) bool flow_literal_scalar_scope_barrier(
                          node->group.kind == SHELL_GROUP_SUBSHELL));
   return child || point->kind == SHELL_FLOW_SCOPE_ENTRY ||
          point->kind == SHELL_FLOW_SCOPE_RESTORE ||
-         point->kind == SHELL_FLOW_TEMP_OPTIND_SETUP ||
          (point->kind == SHELL_FLOW_PIPELINE_STATUS &&
           !flow_pipeline_preserves_parent_scalars(dep, point));
 }
