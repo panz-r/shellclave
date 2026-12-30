@@ -3845,7 +3845,7 @@ static bool flow_positional_field_impl(
     const shell_flow_schedule_t *schedule,
     const shell_flow_positional_frame_t *frames, uint8_t owner, unsigned index,
     char *destination, size_t capacity, size_t *written, bool *known,
-    uint32_t *remaining, unsigned depth,
+    uint32_t *remaining, unsigned depth, bool measure,
     shell_reached_positional_named_lookup_fn lookup, void *lookup_context);
 
 /* Selected joined replacement data uses the IFS binding at that input
@@ -3892,10 +3892,10 @@ static bool flow_selected_replacement_join(
     }
     bool known;
     size_t width;
-    if (!flow_positional_field_impl(dep, flow, schedule, frames, owner,
-                                    span.skipped + index, out + used,
-                                    capacity - used, &width, &known, remaining,
-                                    depth + 1u, lookup, lookup_context)) {
+    if (!flow_positional_field_impl(
+            dep, flow, schedule, frames, owner, span.skipped + index,
+            out + used, capacity - used, &width, &known, remaining, depth + 1u,
+            false, lookup, lookup_context)) {
       *limited = true;
       return false;
     }
@@ -3954,7 +3954,7 @@ selected_replacement_position(unsigned index, const char **value,
     if (!flow_positional_field_impl(c->dep, c->flow, c->schedule, c->frames,
                                     c->owner, index, c->value, sizeof c->value,
                                     length, &known, c->remaining, c->depth + 1u,
-                                    c->lookup, c->lookup_context))
+                                    false, c->lookup, c->lookup_context))
       c->limited = true;
     else if (known)
       return SHELL_WORD_SCALAR_SET;
@@ -3971,7 +3971,7 @@ static bool flow_positional_field_impl(
     const shell_flow_schedule_t *schedule,
     const shell_flow_positional_frame_t *frames, uint8_t owner, unsigned index,
     char *destination, size_t capacity, size_t *written, bool *known,
-    uint32_t *remaining, unsigned depth,
+    uint32_t *remaining, unsigned depth, bool measure,
     shell_reached_positional_named_lookup_fn lookup, void *lookup_context) {
   *known = false;
   *written = 0u;
@@ -4129,7 +4129,7 @@ static bool flow_positional_field_impl(
                           if (!flow_positional_field_impl(
                                   dep, flow, schedule, frames, point->owner,
                                   source, field, sizeof field, &length, &known,
-                                  remaining, depth + 1u, lookup,
+                                  remaining, depth + 1u, false, lookup,
                                   lookup_context))
                             return false;
                           if (!known)
@@ -4147,7 +4147,8 @@ static bool flow_positional_field_impl(
                         extent = width;
                         candidate = true;
                       } else if (width != extent ||
-                                 memcmp(destination, actual, width))
+                                 (!measure &&
+                                  memcmp(destination, actual, width)))
                         return true;
                     }
                     token = cmd->token_count + 1u;
@@ -4181,7 +4182,7 @@ static bool flow_positional_field_impl(
                           if (!flow_positional_field_impl(
                                   dep, flow, schedule, frames, point->owner,
                                   selected + 1u, actual, sizeof actual, &width,
-                                  &known, remaining, depth + 1u, lookup,
+                                  &known, remaining, depth + 1u, false, lookup,
                                   lookup_context))
                             return false;
                           if (!known)
@@ -4201,7 +4202,8 @@ static bool flow_positional_field_impl(
                         extent = width;
                         candidate = true;
                       } else if (width != extent ||
-                                 memcmp(destination, actual, width))
+                                 (!measure &&
+                                  memcmp(destination, actual, width)))
                         return true;
                     }
                     token = cmd->token_count + 1u;
@@ -4289,7 +4291,8 @@ static bool flow_positional_field_impl(
                 memcpy(destination, actual, width);
                 extent = width;
                 candidate = true;
-              } else if (extent != width || memcmp(destination, actual, width))
+              } else if (extent != width ||
+                         (!measure && memcmp(destination, actual, width)))
                 return true;
               continue;
             }
@@ -4359,7 +4362,8 @@ static bool flow_positional_field_impl(
                 memcpy(destination, actual, width);
                 extent = width;
                 candidate = true;
-              } else if (width != extent || memcmp(destination, actual, width))
+              } else if (width != extent ||
+                         (!measure && memcmp(destination, actual, width)))
                 return true;
               continue;
             }
@@ -4375,8 +4379,9 @@ static bool flow_positional_field_impl(
               size_t decoded;
               if (!shell_word_visit_static_argument(
                       cmd->tokens[token], cmd->token_lens[token],
-                      positional_field_byte, &comparison, &decoded) ||
-                  !comparison.same || decoded != extent)
+                      measure ? NULL : positional_field_byte, &comparison,
+                      &decoded) ||
+                  (!measure && !comparison.same) || decoded != extent)
                 return true;
             }
           }
@@ -4421,7 +4426,7 @@ bool shell_flow_positional_field_with_frames_limited(
     uint32_t *remaining) {
   return flow_positional_field_impl(dep, flow, schedule, frames, owner, index,
                                     destination, capacity, written, known,
-                                    remaining, 0u, NULL, NULL);
+                                    remaining, 0u, false, NULL, NULL);
 }
 
 bool shell_reached_positional_field_with_bindings_limited(
@@ -4433,7 +4438,7 @@ bool shell_reached_positional_field_with_bindings_limited(
     void *context) {
   return flow_positional_field_impl(dep, flow, schedule, frames, owner, index,
                                     destination, capacity, written, known,
-                                    remaining, 0u, lookup, context);
+                                    remaining, 0u, false, lookup, context);
 }
 
 bool shell_flow_positional_field_limited(const shell_dep_graph_t *dep,
@@ -10134,10 +10139,22 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
           shell_flow_positional_frame_t frame = positional[point->owner];
           if (index && frame.count != UINT8_MAX && index > frame.count)
             flow_catalog_intern_composed(catalog, id, "", 0u, &used);
-          else
+          else {
             catalog->representatives[id] = !index
                                                ? FLOW_SCALAR_SET_NONEMPTY_TOKEN
                                                : FLOW_SCALAR_SET_OPAQUE_TOKEN;
+            if (index && frame.owner == SHELL_FLOW_NO_OWNER) {
+              bool measured;
+              if (!flow_positional_field_impl(
+                      dep, flow, &schedule, positional, point->owner, index,
+                      actual, sizeof actual, &written, &measured, remaining, 0u,
+                      true, flow_catalog_replacement_binding, &query))
+                return false;
+              if (measured && written && written <= FLOW_SCALAR_BYTE_COUNT_MAX)
+                catalog->representatives[id] =
+                    (uint8_t)(FLOW_SCALAR_BYTE_COUNT_BASE + written);
+            }
+          }
         }
         continue;
       }
