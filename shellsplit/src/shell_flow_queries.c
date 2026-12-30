@@ -2454,6 +2454,19 @@ static SHELL_NONNULL(1, 4, 5) bool flow_positional_same(
   return true;
 }
 
+/* A common count is useful even if no exact vector survives the merge.
+ * Only literal-byte equality can keep the representative value owner. */
+static SHELL_NONNULL(1, 2, 4, 5) void flow_positional_merge(
+    const shell_dep_graph_t *dep, shell_flow_positional_frame_t *left,
+    shell_flow_positional_frame_t right, uint32_t *remaining, bool *limited) {
+  if (left->count != right.count)
+    left->count = UINT8_MAX;
+  if (!flow_positional_same(dep, *left, right, remaining, limited)) {
+    left->owner = SHELL_FLOW_NO_OWNER;
+    left->skipped = 0u;
+  }
+}
+
 static SHELL_NONNULL(1) bool flow_positional_mutator(
     const shell_dep_cmd_t *cmd) {
   unsigned head = cmd->effective_command_token;
@@ -2485,7 +2498,8 @@ bool shell_flow_positional_frames_limited(
     const shell_flow_schedule_t *schedule,
     shell_flow_positional_frame_t frames[SHELL_DEP_MAX_NODES],
     uint32_t *remaining) {
-  const shell_flow_positional_frame_t unknown = {SHELL_FLOW_NO_OWNER, 0u};
+  const shell_flow_positional_frame_t unknown = {SHELL_FLOW_NO_OWNER, 0u,
+                                                 UINT8_MAX};
   for (unsigned j = 0; j < SHELL_DEP_MAX_NODES; ++j)
     frames[j] = unknown;
   if (!schedule->acyclic)
@@ -2528,9 +2542,7 @@ bool shell_flow_positional_frames_limited(
             : NULL;
     if (cmd && point->kind == SHELL_FLOW_INVOKE) {
       if (shell_flow_owner_contains(&seen, owner)) {
-        if (!flow_positional_same(dep, frames[owner], frame, remaining,
-                                  &limited))
-          frames[owner] = unknown;
+        flow_positional_merge(dep, &frames[owner], frame, remaining, &limited);
       } else {
         shell_flow_owner_insert(&seen, owner);
         frames[owner] = frame;
@@ -2544,16 +2556,18 @@ bool shell_flow_positional_frames_limited(
         frame = unknown;
       break;
     case SHELL_FLOW_RETURN_SUCCESS:
-      if (cmd && shell_flow_owner_contains(&setters, owner))
-        frame = (shell_flow_positional_frame_t){owner, 0u};
-      else if (shifting && frame.owner != SHELL_FLOW_NO_OWNER) {
-        const shell_dep_cmd_t *source = &dep->nodes[frame.owner].cmd;
-        /* A frame owner came from the certified literal-set census. */
-        unsigned first = source->effective_command_token + 2u;
-        if (frame.skipped + shift > source->token_count - first)
+      if (cmd && shell_flow_owner_contains(&setters, owner)) {
+        unsigned first = cmd->effective_command_token + 2u;
+        frame = (shell_flow_positional_frame_t){
+            owner, 0u, (uint8_t)(cmd->token_count - first)};
+      } else if (shifting && frame.count != UINT8_MAX) {
+        if (shift > frame.count)
           frame = unknown;
-        else
-          frame.skipped += (uint8_t)shift;
+        else {
+          frame.count -= (uint8_t)shift;
+          if (frame.owner != SHELL_FLOW_NO_OWNER)
+            frame.skipped += (uint8_t)shift;
+        }
       }
       break;
     case SHELL_FLOW_FILE_SETUP:
@@ -2575,9 +2589,8 @@ bool shell_flow_positional_frames_limited(
       if (!shell_flow_point_contains(&reached, to)) {
         incoming[to] = frame;
         shell_flow_point_insert(&reached, to);
-      } else if (!flow_positional_same(dep, incoming[to], frame, remaining,
-                                       &limited))
-        incoming[to] = unknown;
+      } else
+        flow_positional_merge(dep, &incoming[to], frame, remaining, &limited);
     }
     if (limited)
       return false;
@@ -5476,7 +5489,7 @@ bool shell_flow_literal_scalar_catalog_build_limited(
   shell_flow_positional_frame_t positional[SHELL_DEP_MAX_NODES];
   for (uint8_t owner = 0; owner < dep->node_count; ++owner)
     positional[owner] =
-        (shell_flow_positional_frame_t){SHELL_FLOW_NO_OWNER, 0u};
+        (shell_flow_positional_frame_t){SHELL_FLOW_NO_OWNER, 0u, UINT8_MAX};
   bool needs_positional = false;
   for (uint8_t owner = shell_flow_owner_next(&fresh_options, 0u);
        owner != SHELL_FLOW_NO_OWNER;

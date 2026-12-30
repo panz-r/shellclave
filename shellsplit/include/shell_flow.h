@@ -2422,6 +2422,8 @@ void shell_flow_getopts_index_build(const shell_dep_graph_t *dep,
 
 typedef struct {
   uint8_t owner, skipped;
+  /* Independent actual cardinality, UINT8_MAX when unproved. */
+  uint8_t count;
 } shell_flow_positional_frame_t;
 
 /* An exact actual literal positional value frame reaching each invocation
@@ -2429,8 +2431,9 @@ typedef struct {
  * not a proof of the entry argv, cursor freshness or current function
  * activation. Different replacement occurrences can use one representative only
  * if every remaining field agrees by exact decoded bytes. The representative is
- * not a proof of which store executed. Opaque, incompatible and cyclic
- * histories remain unproved. */
+ * not a proof of which store executed. Different actual vectors may still
+ * prove the same remaining count independently. Opaque or cyclic histories
+ * remain unproved. */
 void shell_flow_positional_frames(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_schedule_t *schedule,

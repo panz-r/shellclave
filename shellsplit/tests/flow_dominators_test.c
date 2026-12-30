@@ -10120,6 +10120,12 @@ static void literal_reaching_positional_frames(void) {
     CHECK((frames[owner].owner != SHELL_FLOW_NO_OWNER) == cases[j].known);
     if (cases[j].known)
       CHECK(frames[owner].skipped == cases[j].skip);
+    if (j == 5u)
+      CHECK(frames[owner].count == 2u);
+    else if (j == 4u)
+      CHECK(frames[owner].count == UINT8_MAX);
+    else if (j == 6u)
+      CHECK(frames[owner].count == 1u);
   }
 }
 

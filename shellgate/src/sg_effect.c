@@ -12726,8 +12726,8 @@ effect_bound_scalar_binding_lookup(const char *name, size_t length,
 
 /* Query the single reaching positional-frame fact shared by all positional
  * parameter projections. No value or invocation is inferred from $0. */
-static SHELL_NONNULL(1, 2) const shell_dep_cmd_t *bound_positional_frame(
-    effect_bound_scalar_lookup_t *query, unsigned *first) {
+static SHELL_NONNULL(1) const shell_flow_positional_frame_t
+    *bound_positional_reaching(effect_bound_scalar_lookup_t *query) {
   entry_scalar_arguments_t *memo = query->subjects->entry_scalar;
   if (!memo->flow && memo->prepare_main) {
     *query->error = memo->prepare_main(memo->main_context);
@@ -12755,11 +12755,17 @@ static SHELL_NONNULL(1, 2) const shell_dep_cmd_t *bound_positional_frame(
            dep->node_count * sizeof(*memo->positional_value));
     memo->positional_flow = memo->flow;
   }
-  shell_flow_positional_frame_t frame = memo->positional[query->owner];
-  if (frame.owner == SHELL_FLOW_NO_OWNER)
+  return &memo->positional[query->owner];
+}
+
+static SHELL_NONNULL(1, 2) const shell_dep_cmd_t *bound_positional_frame(
+    effect_bound_scalar_lookup_t *query, unsigned *first) {
+  const shell_flow_positional_frame_t *frame = bound_positional_reaching(query);
+  if (!frame || frame->owner == SHELL_FLOW_NO_OWNER)
     return NULL;
-  const shell_dep_cmd_t *setter = &dep->nodes[frame.owner].cmd;
-  *first = setter->effective_command_token + 2u + frame.skipped;
+  const shell_dep_cmd_t *setter =
+      &query->subjects->graph->nodes[frame->owner].cmd;
+  *first = setter->effective_command_token + 2u + frame->skipped;
   return setter;
 }
 
@@ -12857,12 +12863,11 @@ reached_positional_argument(const shell_dep_node_t *node, uint32_t token,
 static SHELL_NONNULL(1, 2, 4) bool bound_positional_count(
     effect_bound_scalar_lookup_t *query, char *scratch, size_t capacity,
     size_t *width) {
-  unsigned first;
-  const shell_dep_cmd_t *setter = bound_positional_frame(query, &first);
-  if (!setter)
+  const shell_flow_positional_frame_t *frame = bound_positional_reaching(query);
+  if (!frame || frame->count == UINT8_MAX)
     return false;
-  /* The positional frame includes zero arguments and empty fields. */
-  unsigned number = setter->token_count - first;
+  /* Counts can agree even when actual bytes differ across routes. */
+  unsigned number = frame->count;
   char digits[3];
   size_t count = 0u;
   do {
