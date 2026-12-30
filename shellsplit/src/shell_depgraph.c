@@ -15566,19 +15566,20 @@ static SHELL_NONNULL(1, 2) bool dep_read_ifs_literal(const shell_dep_doc_t *doc,
 
 /* Control-flow setup needs purity of the temporary value, not evidence
  * that its IFS character alphabet is within the byte splitter's domain. */
-static SHELL_NONNULL(1) bool dep_read_static_ifs_value(const char *text,
-                                                       size_t length) {
+static SHELL_NONNULL(1) bool dep_read_passive_ifs_value(const char *text,
+                                                        size_t length) {
   size_t decoded;
   return !length ||
-         shell_word_visit_static_value(text, length, NULL, NULL, &decoded);
+         shell_word_visit_static_value(text, length, NULL, NULL, &decoded) ||
+         shell_word_passive_assignment_value(text, length);
 }
 
-bool shell_dep_read_literal_ifs_prefix(const shell_dep_node_t *from,
+bool shell_dep_read_passive_ifs_prefix(const shell_dep_node_t *from,
                                        const shell_dep_node_t *to,
                                        const shell_dep_edge_t *edge) {
   return dep_read_ifs_edge(from, to, edge) &&
-         dep_read_static_ifs_value(from->doc.value_len ? from->doc.value : "",
-                                   from->doc.value_len);
+         dep_read_passive_ifs_value(from->doc.value_len ? from->doc.value : "",
+                                    from->doc.value_len);
 }
 
 typedef struct {
@@ -43329,7 +43330,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
      * operands. Snapshot phases still exclude these own redirects from argv
      * expansion and exclude later redirects from earlier operand expansion. */
     uint32_t setup_token = 0;
-    /* The read's own literal side-effect-free IFS prefix is temporary and
+    /* The read's own side-effect-free IFS prefix is temporary and
      * contains no expression effect. Publish its literal input setup as with an
      * ordinary direct stage, without admitting arbitrary prefixes. */
     bool literal_ifs_read =
@@ -43337,8 +43338,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         dep_token_static_equals(effective_builtin, "read") &&
         tokens->tokens[0].len >= 4u &&
         !memcmp(tokens->tokens[0].start, "IFS=", 4) &&
-        dep_read_static_ifs_value(tokens->tokens[0].start + 4u,
-                                  tokens->tokens[0].len - 4u);
+        dep_read_passive_ifs_value(tokens->tokens[0].start + 4u,
+                                   tokens->tokens[0].len - 4u);
     bool input_setup =
         has_inline_input &&
         (setup_background ||

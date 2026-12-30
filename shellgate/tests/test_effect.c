@@ -14259,6 +14259,11 @@ test_read_inline_delivery_waives_only_empty_or_complete_records(void) {
   check(gate, "IFS='é' read -r item <<< record", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "IFS='é' read -r item < <(printf record) || ingest \"$item\"",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "IFS=\"$sep\" read -r -N2 item <<< record", SG_EFFECT_NO_MATCH, 0,
+        0);
+  const char *mutating_ifs = "IFS=\"${item:=x}\" read -r item <<< record";
+  CHECK(shell_dep_graph_parse(mutating_ifs, strlen(mutating_ifs), "/project",
+                              NULL, &graph) != SHELL_DEP_OK);
   check(gate, "IFS= read item <<< record", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "IFS= read -d : item < <(printf '%s' 'row\\:more')",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
