@@ -17495,6 +17495,28 @@ static SHELL_NONNULL(1, 6) const
                             source, may_reset);
 }
 
+/* Literal profile names share the actual selected value's byte evidence.
+ * Pathname profiles need canonicalization and may not borrow this exclusion. */
+static SHELL_NONNULL(1, 3) bool opaque_profile_has_no_named_row(
+    const sg_installed_operand_model_t *model, uint8_t slot,
+    const st_argv_shape_field_t *field) {
+  if (!model->profile_count)
+    return true;
+  if (model->spec.setting_named_profile_lexical_path)
+    return false;
+  uint8_t canonical = canonical_profile_slot(model, slot);
+  const char *table = model->spec.setting_named_profile_values.data;
+  for (uint8_t j = 0u; j < model->profile_count; ++j) {
+    const sg_installed_profile_t *row = &model->profiles[j];
+    if (row->option == canonical &&
+        shape_field_equality(
+            field, (sg_effect_operand_bytes_t){table + row->profile_offset,
+                                               row->profile_length}) != FACT_NO)
+      return false;
+  }
+  return true;
+}
+
 /* Apply a configuration selection only after decoding the full operand.
  * A declared empty overlay is a no-op, not an unknown selection or reset. */
 static SHELL_NONNULL(1, 2) setting_evidence_t
@@ -17869,12 +17891,16 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
                   clause->operand_model->window_stop_at_double_dash))
             continue;
           if (pending_profile && !optional_profile_next &&
-              !installed->profile_count &&
+              opaque_profile_has_no_named_row(installed, pending_profile,
+                                              actual) &&
               (actual->prefix_length || actual->suffix_length ||
                (actual->length != SIZE_MAX && actual->length))) {
             /* The authored configuration selector has a complete nonempty
              * value but no declared named profiles. It supplies opacity,
              * rather than an invented named row or fallback. */
+            if (installed->spec.setting_requires_declared_argv_profiles ||
+                installed->spec.setting_allowed_requested_profile_rows)
+              selection.unproved_profile_request = true;
             if (!selection.first_configuration || !selection.opaque) {
               selection.opaque = true;
               selection.opaque_wins =

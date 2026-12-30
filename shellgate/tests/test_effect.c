@@ -61610,6 +61610,21 @@ static void test_declared_named_setting_profiles(void) {
                  .environment_precedence_length = sizeof "PROFILE" - 1u},
   };
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t shape_limits = SHELL_DEP_LIMITS_DEFAULT;
+  shape_limits.capture_launch_env = true;
+  check_with_limits(gate,
+                    "read -r v && transport --config \"x$v\" --profile=strict",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "read -r v && transport --config \"m$v\" --profile=strict",
+                    &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  model.setting_requires_declared_argv_profiles = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "read -r v && transport --config \"x$v\" --profile=strict",
+                    &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  model.setting_requires_declared_argv_profiles = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_effect_rule_t environment_only = rule;
   environment_only.id += 101;
   environment_only.first.setting_value_origin =
