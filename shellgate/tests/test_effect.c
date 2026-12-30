@@ -15753,6 +15753,25 @@ static void test_label_bounds_actual_argv_bytes(void) {
   check(gate, "v=; label \"${v:-$other}\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         rule.id);
   check(gate, "v=ok; label \"${v:-long}x\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "v=abc; label \"n=${#v}\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "v=abcdefghij; label \"n=${#v}\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "v=; label \"n=${#v}\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "v=éa; label \"n=${#v}\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  shell_dep_limits_t length_limits = SHELL_DEP_LIMITS_DEFAULT;
+  length_limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  CHECK(sg_gate_set_entry_character_mode(
+            gate, SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) == SG_OK);
+  check_with_limits(gate, "v=ééééé; label \"n=${#v}\"", &length_limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  length_limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+  CHECK(sg_gate_set_entry_character_mode(
+            gate, SHELL_DEP_ENTRY_CHARACTERS_UTF8) == SG_OK);
+  check_with_limits(gate, "v=ééééé; label \"n=${#v}\"", &length_limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_entry_character_mode(
+            gate, SHELL_DEP_ENTRY_CHARACTERS_EITHER) == SG_OK);
   check(gate, "label 'éa'", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "label 'éé'", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "label $'\\xc3\\xa9\\xc3\\xa9'", SG_EFFECT_MATCH, SG_VERDICT_DENY,

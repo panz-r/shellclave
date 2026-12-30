@@ -2,6 +2,7 @@
 #define SHELL_WORD_INTERNAL_H
 
 #include "shell_ascii.h"
+#include "shell_depgraph.h"
 #include "shell_processor.h"
 #include "shell_source_runtime_internal.h"
 
@@ -184,14 +185,15 @@ typedef bool (*shell_word_scalar_lookup_fn)(const char *name, size_t length,
  * directly quoted named scalars or admitted literal default/alternate
  * selections from known set scalars. The existing word walker supplies
  * literal decoded bytes and rejects active glob, brace, tilde, unquoted
- * expansion and command substitution. The callback provides actual value
- * bytes, never source syntax; repeated fragments are concatenated in order.
- * False leaves destination scratch unpublished and sets no length. */
-bool shell_word_write_bound_quoted_argument(const char *text, size_t length,
-                                            shell_word_scalar_lookup_fn lookup,
-                                            void *context, char *destination,
-                                            size_t capacity, size_t *written)
-    SHELL_NONNULL(1, 3, 5, 7);
+ * expansion and command substitution. Character counts use the same fixed
+ * entry character mode as the shared predicate analysis. The callback provides
+ * actual value bytes, never source syntax; repeated fragments are concatenated
+ * in order. False leaves destination scratch unpublished and sets no length. */
+bool shell_word_write_bound_quoted_argument(
+    const char *text, size_t length, shell_word_scalar_lookup_fn lookup,
+    void *context, shell_dep_entry_character_mode_t characters,
+    char *destination, size_t capacity, size_t *written)
+    SHELL_NONNULL(1, 3, 6, 8);
 
 /* Does an isolated parser argument contain a directly quoted reference
  * to the supplied ordinary scalar name? Literal affixes and concatenated

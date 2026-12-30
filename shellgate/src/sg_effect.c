@@ -12668,7 +12668,8 @@ static SHELL_NONNULL(1, 3, 5, 6, 7) bool bound_effect_field(
   *value = scratch;
   return shell_word_write_bound_quoted_argument(
       cmd->tokens[token], cmd->token_lens[token], effect_bound_scalar_lookup,
-      query, scratch, capacity, width);
+      query, query->subjects->graph->entry_character_mode, scratch, capacity,
+      width);
 }
 
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7) bool append_bound_effect_argv(

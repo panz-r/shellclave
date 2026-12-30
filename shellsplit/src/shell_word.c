@@ -333,6 +333,7 @@ typedef struct {
   void *context;
   char *out;
   size_t capacity, used;
+  shell_dep_entry_character_mode_t characters;
   bool saw, rejected;
 } bound_quoted_word_t;
 
@@ -381,6 +382,46 @@ static SHELL_NONNULL(1, 3, 4, 5) bool bound_quoted_selection(
   return true;
 }
 
+/* A quoted plain scalar length is a single decimal field. Apply the same
+ * UTF-8/C bounds as the control-flow length observer, not the host locale. */
+static SHELL_NONNULL(1, 3, 4,
+                     5) bool bound_quoted_length(const char *source,
+                                                 size_t length,
+                                                 bound_quoted_word_t *word,
+                                                 char *decimal, size_t *count) {
+  if (length < 5u || memcmp(source, "${#", 3u) || source[length - 1u] != '}')
+    return false;
+  size_t width;
+  size_t end = shell_scalar_transform_name_end(source, length - 1u, 3u, &width);
+  if (!width || end != length - 1u || width != end - 3u ||
+      !shell_word_scalar_name(source + 3u, width))
+    return false;
+  const char *bytes;
+  size_t size;
+  if (!word->lookup(source + 3u, width, &bytes, &size, word->context))
+    return false;
+  if (word->characters != SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) {
+    shell_scalar_character_bounds_t bounds;
+    if (!shell_scalar_character_bounds(bytes, size, &bounds))
+      return false;
+    if (word->characters == SHELL_DEP_ENTRY_CHARACTERS_UTF8 &&
+        bounds.utf8_valid)
+      size = bounds.lower;
+    else if (bounds.lower != size)
+      return false;
+  }
+  char reverse[3u * sizeof(size_t)];
+  size_t used = 0;
+  do {
+    reverse[used++] = (char)('0' + size % 10u);
+    size /= 10u;
+  } while (size);
+  for (size_t j = 0; j < used; ++j)
+    decimal[j] = reverse[used - 1u - j];
+  *count = used;
+  return true;
+}
+
 static SHELL_NONNULL(1, 4) void bound_quoted_fragment(const char *source,
                                                       size_t length,
                                                       bool quoted,
@@ -388,11 +429,15 @@ static SHELL_NONNULL(1, 4) void bound_quoted_fragment(const char *source,
   bound_quoted_word_t *word = context;
   const char *name, *value;
   size_t width, count;
+  char decimal[3u * sizeof(size_t)];
   bool known = false;
   if (!word->rejected && quoted) {
     if (named_parameter_fragment(source, length, &name, &width))
       known = word->lookup(name, width, &value, &count, word->context);
-    else
+    else if (length >= 3u && !memcmp(source, "${#", 3u)) {
+      value = decimal;
+      known = bound_quoted_length(source, length, word, decimal, &count);
+    } else
       known = bound_quoted_selection(source, length, word, &value, &count);
   }
   if (!known || count > word->capacity - word->used ||
@@ -405,14 +450,15 @@ static SHELL_NONNULL(1, 4) void bound_quoted_fragment(const char *source,
   word->used += count;
 }
 
-bool shell_word_write_bound_quoted_argument(const char *text, size_t length,
-                                            shell_word_scalar_lookup_fn lookup,
-                                            void *context, char *destination,
-                                            size_t capacity, size_t *written) {
+bool shell_word_write_bound_quoted_argument(
+    const char *text, size_t length, shell_word_scalar_lookup_fn lookup,
+    void *context, shell_dep_entry_character_mode_t characters,
+    char *destination, size_t capacity, size_t *written) {
   bound_quoted_word_t word = {.lookup = lookup,
                               .context = context,
                               .out = destination,
-                              .capacity = capacity};
+                              .capacity = capacity,
+                              .characters = characters};
   if (!shell_builtin_visit_word_mode(text, length, bound_quoted_literal,
                                      bound_quoted_fragment, &word,
                                      SHELL_WORD_VISIT_TEST_TRANSFORMS |
