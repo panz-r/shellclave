@@ -5248,6 +5248,10 @@ typedef struct {
    * ordinarily needs raw success; opt in to an invocation-time guarantee
    * only if the declared restore has that effect as soon as invoked. */
   const st_policy_t *snapshot_getter;
+  /* Author guarantee for the admitted getter when its direct capture
+   * starts the script in the pristine parent state. Neither an ordinary
+   * command allow nor expected output bytes implies this guarantee. */
+  bool snapshot_getter_returns_success;
   /* Optional closed-service inventory: all reached non-mutation,
    * non-restore commands must match this nonmutating command policy,
    * including capture producers outside the declared getter form.

@@ -5802,7 +5802,9 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
              r->snapshot_restore_scalar_slot >= SHELL_DEP_MAX_TOKENS)
           : r->snapshot_getter || r->snapshot_passive ||
                 r->snapshot_restore_on_invocation ||
-                r->snapshot_restore_skeleton || r->snapshot_restore_scalar_slot)
+                r->snapshot_restore_skeleton ||
+                r->snapshot_restore_scalar_slot ||
+                r->snapshot_getter_returns_success)
     return false;
   if (r->parent_writer_wait_head_only &&
       r->action != SG_EFFECT_REQUIRE_PARENT_WRITER_RELEASE)
@@ -41469,6 +41471,7 @@ unproved:
 
 typedef struct {
   bool checked, available;
+  const st_policy_t *success_policy;
   shell_dep_capture_assignment_index_t captures;
   shell_flow_graph_t graph;
   shell_flow_schedule_t schedule;
@@ -41482,19 +41485,44 @@ typedef struct {
   unsigned cache_next;
 } snapshot_restore_memo_t;
 
-static SHELL_NONNULL(1, 2, 3) sg_error_t
+static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
     prepare_snapshot_restore(const shell_dep_graph_t *dep,
-                             snapshot_restore_memo_t *memo, uint32_t *visits) {
-  if (memo->checked)
+                             snapshot_restore_memo_t *memo,
+                             const st_policy_t *success_policy,
+                             command_subject_index_t *subjects,
+                             uint32_t *visits) {
+  if (memo->checked && memo->success_policy == success_policy)
     return SG_OK;
   uint32_t charge = 2u * dep->edge_count + dep->node_count;
   if (charge > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += charge;
+  if (!memo->checked)
+    shell_dep_capture_assignment_index_build(dep, &memo->captures);
   memo->checked = true;
-  shell_dep_capture_assignment_index_build(dep, &memo->captures);
-  memo->available =
-      shell_flow_capture_graph_build(dep, &memo->captures, &memo->graph);
+  memo->success_policy = success_policy;
+  /* Scalar origins are indexed in this precise graph, not in the prior
+   * rule's projection. Never give the default a stronger getter promise. */
+  memo->value[0].name = memo->value[1].name = NULL;
+  shell_flow_owner_set_t successful = {0};
+  if (success_policy)
+    for (uint32_t j = 0; j < dep->node_count; ++j) {
+      uint8_t producer = memo->captures.producer[j];
+      if (!producer || producer == UINT8_MAX)
+        continue;
+      if (*visits >= SG_EFFECT_MAX_VISITS)
+        return SG_ERR_TRUNC;
+      ++*visits;
+      sg_error_t error = SG_OK;
+      fact_truth_t subject = memoized_command_test(
+          subjects, &dep->nodes[producer - 1u], success_policy, &error);
+      if (error != SG_OK)
+        return error;
+      if (subject == FACT_YES)
+        shell_flow_owner_insert(&successful, (uint8_t)j);
+    }
+  memo->available = shell_flow_capture_entry_graph_build(
+      dep, &memo->captures, success_policy ? &successful : NULL, &memo->graph);
   if (!memo->available)
     return SG_OK;
   charge = 4u * memo->graph.point_count;
@@ -41603,7 +41631,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
       shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_RESTORE_SCRATCH);
 #endif
     }
-    error = prepare_snapshot_restore(dep, memo, visits);
+    error = prepare_snapshot_restore(dep, memo,
+                                     step->rule.snapshot_getter_returns_success
+                                         ? step->rule.snapshot_getter
+                                         : NULL,
+                                     subjects, visits);
     if (error != SG_OK)
       return error;
     shell_flow_invocation_status_t status =

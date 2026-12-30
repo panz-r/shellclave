@@ -14160,6 +14160,23 @@ static void test_declared_getter_restores_the_original_scalar(void) {
         "inspect; old=$(get_mode) || exit; "
         "set_mode test; set_mode \"$old\"",
         SG_EFFECT_NO_MATCH, 0, 0);
+  rule.snapshot_getter_returns_success = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "old=$(get_mode); set_mode test; rehearse; set_mode \"$old\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "old=$(get_mode bad); set_mode test; rehearse; set_mode \"$old\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "probe; old=$(get_mode); set_mode test; set_mode \"$old\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "old=$(get_mode); set_mode test; rehearse; set_mode blue",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t different_guarantees[] = {rule, rule};
+  different_guarantees[1].id += 1u;
+  different_guarantees[1].snapshot_getter_returns_success = false;
+  CHECK(sg_gate_set_effect_rules(gate, different_guarantees, 2) == SG_OK);
+  check(gate, "old=$(get_mode); set_mode test; rehearse; set_mode \"$old\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, different_guarantees[1].id);
+  rule.snapshot_getter_returns_success = false;
   rule.snapshot_getter = NULL;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
