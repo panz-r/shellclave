@@ -22,6 +22,16 @@ bool shell_dep_printf_passive_assignment_request(
 shell_dep_read_scalar_effect_t
 shell_dep_read_implicit_reply_effect(const shell_dep_cmd_t *cmd)
     SHELL_NONNULL(1);
+/* Actual complete static ordinary read destination occurrences. The
+ * index borrows argv slots; no scalar value or raw outcome is inferred. */
+typedef struct {
+  uint16_t count;
+  uint8_t tokens[SHELL_DEP_MAX_TOKENS];
+  bool implicit;
+} shell_dep_read_target_index_t;
+bool shell_dep_read_static_target_index(const shell_dep_cmd_t *cmd,
+                                        shell_dep_read_target_index_t *out)
+    SHELL_NONNULL(1, 2);
 bool shell_dep_printf_dynamic_assignment_source(
     const shell_dep_graph_t *graph, uint32_t owner,
     shell_dep_printf_scalar_ref_t *source) SHELL_NONNULL(1, 3);

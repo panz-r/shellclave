@@ -16578,7 +16578,8 @@ static SHELL_NONNULL(1) bool dep_read_poll_only(const shell_dep_cmd_t *cmd) {
  * roles as one request, including an array or dynamic FD. */
 static SHELL_NONNULL(1, 2) shell_dep_read_scalar_effect_t
     dep_read_scalar_effect(const shell_dep_cmd_t *cmd, const char *name,
-                           size_t length, bool *implicit) {
+                           size_t length, bool *implicit,
+                           shell_dep_read_target_index_t *index) {
   if (implicit)
     *implicit = false;
   unsigned head = cmd->effective_command_token;
@@ -16628,6 +16629,11 @@ static SHELL_NONNULL(1, 2) shell_dep_read_scalar_effect_t
           !shell_wait_result_plain_name(target, decoded))
         return SHELL_DEP_READ_SCALAR_OPAQUE;
       any = true;
+      if (index) {
+        if (index->count >= SHELL_DEP_MAX_TOKENS)
+          return SHELL_DEP_READ_SCALAR_OPAQUE;
+        index->tokens[index->count++] = (uint8_t)j;
+      }
       writes |= length == decoded && !memcmp(name, target, length);
     }
   }
@@ -16650,15 +16656,29 @@ static SHELL_NONNULL(1, 2) shell_dep_read_scalar_effect_t
 shell_dep_read_scalar_effect_t
 shell_dep_read_scalar_effect(const shell_dep_cmd_t *cmd, const char *name,
                              size_t length) {
-  return dep_read_scalar_effect(cmd, name, length, NULL);
+  return dep_read_scalar_effect(cmd, name, length, NULL, NULL);
 }
 
 shell_dep_read_scalar_effect_t
 shell_dep_read_implicit_reply_effect(const shell_dep_cmd_t *cmd) {
   bool implicit;
   shell_dep_read_scalar_effect_t effect =
-      dep_read_scalar_effect(cmd, "REPLY", 5u, &implicit);
+      dep_read_scalar_effect(cmd, "REPLY", 5u, &implicit, NULL);
   return implicit ? effect : SHELL_DEP_READ_SCALAR_NONE;
+}
+
+bool shell_dep_read_static_target_index(const shell_dep_cmd_t *cmd,
+                                        shell_dep_read_target_index_t *out) {
+  *out = (shell_dep_read_target_index_t){0};
+  shell_dep_read_scalar_effect_t effect =
+      dep_read_scalar_effect(cmd, "", 0u, &out->implicit, out);
+  if (effect == SHELL_DEP_READ_SCALAR_OPAQUE ||
+      effect == SHELL_DEP_READ_SCALAR_NOT_PARENT) {
+    out->count = 0u;
+    out->implicit = false;
+    return false;
+  }
+  return out->count || out->implicit;
 }
 
 bool shell_dep_job_analysis_preserves_scalar(const shell_dep_cmd_t *cmd,

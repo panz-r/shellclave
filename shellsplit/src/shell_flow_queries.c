@@ -4434,6 +4434,12 @@ static SHELL_NONNULL(1, 2, 3) bool flow_pristine_name_clobbered(
         shell_dep_wait_parent_result_request(cmd, &request))
       opaque =
           false; /* These certified writes install no converting attributes. */
+    shell_dep_read_scalar_effect_t input =
+        shell_dep_read_scalar_effect(cmd, name, length);
+    if (input == SHELL_DEP_READ_SCALAR_REPLACE ||
+        input == SHELL_DEP_READ_SCALAR_EMPTY)
+      opaque =
+          false; /* Ordinary read writes install no converting attributes. */
   }
   if (point->kind == SHELL_FLOW_FILE_SETUP)
     opaque = !shell_dep_literal_setup_preserves_scalars(
@@ -4948,6 +4954,7 @@ bool shell_flow_literal_scalar_catalog_build_limited(
   memset(catalog->writes, 0, sizeof catalog->writes);
   catalog->assigned_read_failures = (shell_flow_owner_set_t){0};
   catalog->nullish_observers = (shell_flow_owner_set_t){0};
+  catalog->multi_read_success = (shell_flow_owner_set_t){0};
   catalog->bound_printf = (shell_flow_owner_set_t){0};
   memset(catalog->copies, 0, sizeof catalog->copies);
   memset(catalog->equalities, 0, sizeof catalog->equalities);
@@ -4958,6 +4965,7 @@ bool shell_flow_literal_scalar_catalog_build_limited(
   shell_flow_owner_set_t selected = {0}, captured = {0}, targets = {0};
   shell_flow_owner_set_t export_success = {0}, export_targets = {0},
                          failure_candidates = {0}, unset_success = {0};
+  shell_flow_owner_set_t read_candidates = {0};
   memset(representatives, SHELL_FLOW_NO_OWNER, SHELL_DEP_MAX_NODES);
   unsigned count = 0;
   for (uint16_t at = 0; at < flow->point_count; ++at) {
@@ -5008,6 +5016,8 @@ bool shell_flow_literal_scalar_catalog_build_limited(
            framing == SHELL_FLOW_READ_FRAMING_COMPLETE || assigned) &&
           !(cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
           !shell_flow_owner_contains(&prefixed, point->owner)) {
+        if (!failure && (cmd->read_outcomes & SHELL_DEP_READ_SUCCESS))
+          shell_flow_owner_insert(&read_candidates, point->owner);
         uint16_t operation = shell_dep_env_operation(cmd->status_env);
         if (!failure && operation == SHELL_DEP_ENV_UNSET)
           shell_flow_owner_insert(&unset_success, point->owner);
@@ -5233,6 +5243,33 @@ bool shell_flow_literal_scalar_catalog_build_limited(
     if (dep->nodes[owner].type == SHELL_NODE_CMD &&
         shell_dep_scalar_length_test(&dep->nodes[owner].cmd, &test))
       flow_catalog_add_target_name(catalog, test.name, test.name_length);
+  }
+  /* Actual selected static destination occurrences share the same target
+   * census. A noncontiguous spelling makes the census conservative, not
+   * the actual selected-name query opaque. */
+  for (uint8_t owner = shell_flow_owner_next(&read_candidates, 0u);
+       owner != SHELL_FLOW_NO_OWNER;
+       owner = shell_flow_owner_next(&read_candidates, (uint8_t)(owner + 1u))) {
+    const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+    shell_dep_read_target_index_t targets;
+    if (!shell_dep_read_static_target_index(cmd, &targets) ||
+        targets.count < 2u)
+      continue;
+    shell_flow_owner_insert(&catalog->multi_read_success, owner);
+    for (uint16_t j = 0; j < targets.count; ++j) {
+      uint8_t token = targets.tokens[j];
+      const char *name = cmd->tokens[token];
+      size_t width = cmd->token_lens[token];
+      if (width >= 2u && (name[0] == '\'' || name[0] == '"') &&
+          name[width - 1u] == name[0]) {
+        ++name;
+        width -= 2u;
+      }
+      if (shell_word_scalar_name(name, width))
+        flow_catalog_add_target_name(catalog, name, width);
+      else
+        catalog->target_overflow = true;
+    }
   }
   catalog->unset_writers = unset_success;
   for (uint8_t owner = shell_flow_owner_next(&unset_success, 0u);
@@ -5829,6 +5866,30 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
         copy[j] = flow_scalar_invalidated_value(
             dep, point, state, state->copy[j].name, state->copy[j].length,
             opaque_scope || (attributes & (2u << j)), copy[j]);
+  }
+  if (state->saved && state->literal_catalog && !state->protected_name &&
+      point->kind == SHELL_FLOW_RETURN_SUCCESS &&
+      shell_flow_owner_contains(&state->literal_catalog->multi_read_success,
+                                point->owner)) {
+    const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
+    shell_dep_read_scalar_effect_t effect =
+        shell_dep_read_scalar_effect(cmd, state->name, state->length);
+    if (!(attributes & 1u)) {
+      if (effect == SHELL_DEP_READ_SCALAR_REPLACE)
+        saved = FLOW_SCALAR_SET_OPAQUE_TOKEN;
+      else if (effect == SHELL_DEP_READ_SCALAR_EMPTY)
+        saved = FLOW_SCALAR_SET_EMPTY_TOKEN;
+    }
+    for (unsigned j = 0; j < state->copy_count; ++j) {
+      effect = shell_dep_read_scalar_effect(cmd, state->copy[j].name,
+                                            state->copy[j].length);
+      if (!(attributes & (2u << j))) {
+        if (effect == SHELL_DEP_READ_SCALAR_REPLACE)
+          copy[j] = FLOW_SCALAR_SET_OPAQUE_TOKEN;
+        else if (effect == SHELL_DEP_READ_SCALAR_EMPTY)
+          copy[j] = FLOW_SCALAR_SET_EMPTY_TOKEN;
+      }
+    }
   }
   /* A successful ordinary unset removes the selected binding. Preserve
    * the separate unknown state on failed/unassignable or opaque routes.
