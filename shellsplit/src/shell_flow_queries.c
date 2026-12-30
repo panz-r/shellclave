@@ -1411,6 +1411,27 @@ static SHELL_NONNULL(1) bool flow_scalar_cohort_snapshot_admitted(
          cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT;
 }
 
+/* A complete cohort of admitted external, setup-free root stages has
+ * no parent-shell scalar mutation. This reuses the already validated
+ * read-only argv/launch certificates; it never infers an external effect.
+ * Mixed builtin, local setup, and incomplete cohorts keep the barrier. */
+static SHELL_NONNULL(1, 2) bool flow_pipeline_preserves_parent_scalars(
+    const shell_dep_graph_t *dep, const shell_flow_point_t *point) {
+  if (point->kind != SHELL_FLOW_PIPELINE_STATUS ||
+      !dep->nodes[point->owner].cmd.status_pipeline_launch_cohort)
+    return false;
+  for (uint8_t owner = point->owner; owner < dep->node_count; ++owner) {
+    const shell_dep_node_t *node = &dep->nodes[owner];
+    if (node->type != SHELL_NODE_CMD)
+      continue;
+    if (!flow_scalar_cohort_snapshot_admitted(&node->cmd))
+      return false;
+    if (shell_dep_pipeline_tail(node->cmd.status_pipeline))
+      return true;
+  }
+  return false;
+}
+
 void shell_flow_pipeline_launch_index_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_point_set_t *reached,
@@ -4279,7 +4300,8 @@ static SHELL_NONNULL(1, 2, 3) bool flow_pristine_name_clobbered(
   bool opaque = point->kind == SHELL_FLOW_SCOPE_ENTRY ||
                 point->kind == SHELL_FLOW_SCOPE_RESTORE ||
                 point->kind == SHELL_FLOW_TEMP_OPTIND_SETUP ||
-                point->kind == SHELL_FLOW_PIPELINE_STATUS;
+                (point->kind == SHELL_FLOW_PIPELINE_STATUS &&
+                 !flow_pipeline_preserves_parent_scalars(dep, point));
   if (point->kind == SHELL_FLOW_INVOKE)
     opaque = !shell_dep_job_analysis_preserves_scalar(
         &dep->nodes[point->owner].cmd, name, length);
@@ -4429,7 +4451,8 @@ static SHELL_NONNULL(1, 2) bool flow_literal_scalar_scope_barrier(
   return child || point->kind == SHELL_FLOW_SCOPE_ENTRY ||
          point->kind == SHELL_FLOW_SCOPE_RESTORE ||
          point->kind == SHELL_FLOW_TEMP_OPTIND_SETUP ||
-         point->kind == SHELL_FLOW_PIPELINE_STATUS;
+         (point->kind == SHELL_FLOW_PIPELINE_STATUS &&
+          !flow_pipeline_preserves_parent_scalars(dep, point));
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 6) void flow_project_entry_scalar(
