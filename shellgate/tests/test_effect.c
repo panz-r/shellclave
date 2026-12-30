@@ -5134,6 +5134,16 @@ static void test_effective_launch_environment(void) {
       "options=:a:; argument=-a; OPTIND=1 && getopts -- \"$options\" choice "
       "\"$argument\" && VERIFY=on${OPTARG#a} publish_fixture",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "OPTIND=1 && getopts a: choice -a1234567890123456789012345678901234on && "
+      "VERIFY=${OPTARG#1234567890123456789012345678901234} publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "OPTIND=1 && getopts a: choice -a 1234567890123456789012345678901234off "
+      "&& VERIFY=${OPTARG#1234567890123456789012345678901234} publish_fixture",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   check_with_limits(gate,
                     "OPTIND=1 && getopts a: choice -a '' && "
                     "VERIFY=${OPTARG-on} publish_fixture",

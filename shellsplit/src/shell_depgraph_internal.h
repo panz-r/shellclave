@@ -50,7 +50,7 @@ typedef struct {
   unsigned char option;
   uint8_t raw_return;
   bool optarg_present, optarg_length_known, optarg_bytes_known;
-  char optarg_bytes[32];
+  char optarg_bytes[256];
   size_t optarg_length;
 } shell_dep_getopts_fresh_result_t;
 bool shell_dep_getopts_fresh_literal_result(

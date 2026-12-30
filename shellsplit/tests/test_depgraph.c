@@ -20234,7 +20234,8 @@ TEST(fresh_getopts_retains_actual_bounded_optarg_bytes) {
       {"getopts :a choice -z", "z", true},
       {"getopts a choice -z", NULL, false},
       {"getopts a: choice -a \"$unknown\"", NULL, true},
-      {"getopts a: choice -a 123456789012345678901234567890123", NULL, true},
+      {"getopts a: choice -a 123456789012345678901234567890123",
+       "123456789012345678901234567890123", true},
   };
   shell_dep_graph_t graph;
   for (unsigned j = 0; j < sizeof cases / sizeof *cases; ++j) {
@@ -20251,6 +20252,18 @@ TEST(fresh_getopts_retains_actual_bounded_optarg_bytes) {
           result.optarg_length == strlen(cases[j].value) &&
           !memcmp(result.optarg_bytes, cases[j].value, result.optarg_length));
   }
+  char script[350];
+  const char *head = "getopts a: choice -a";
+  size_t prefix = strlen(head);
+  memcpy(script, head, prefix);
+  memset(script + prefix, 'x', 257u);
+  script[prefix + 257u] = 0;
+  ASSERT(parse(script, &graph) == SHELL_DEP_OK);
+  shell_dep_getopts_fresh_result_t result;
+  ASSERT(shell_dep_getopts_fresh_literal_result(
+      &graph.nodes[find_nth_cmd(&graph, 0)].cmd, &result));
+  ASSERT(result.optarg_present && result.optarg_length_known &&
+         result.optarg_length == 257u && !result.optarg_bytes_known);
   pass_count++;
 }
 

@@ -16997,6 +16997,30 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_getopts_fresh_fields(
   return true;
 }
 
+/* The selected OPTARG role can exceed the quick option head without
+ * exceeding the existing exact scalar arena. Only this one actual word
+ * is decoded, and its complete count must agree with the selected scan. */
+static SHELL_NONNULL(1, 4) void dep_getopts_long_optarg(
+    const shell_dep_cmd_t *cmd, unsigned at, unsigned skip,
+    shell_dep_getopts_fresh_result_t *out,
+    shell_word_scalar_binding_lookup_fn binding, void *context,
+    shell_dep_entry_character_mode_t characters) {
+  if (out->optarg_length > sizeof out->optarg_bytes)
+    return;
+  char value[sizeof out->optarg_bytes + 2u];
+  size_t written;
+  bool known = shell_word_write_static_argument(
+      cmd->tokens[at], cmd->token_lens[at], value, sizeof value, &written);
+  if (!known && binding)
+    known = shell_word_write_completed_binding_value(
+        cmd->tokens[at], cmd->token_lens[at], binding, context, characters,
+        false, value, sizeof value, &written);
+  if (!known || written != out->optarg_length + skip)
+    return;
+  memcpy(out->optarg_bytes, value + skip, out->optarg_length);
+  out->optarg_bytes_known = true;
+}
+
 static SHELL_NONNULL(1, 2) bool dep_getopts_fresh_result(
     const shell_dep_cmd_t *cmd, shell_dep_getopts_fresh_result_t *out,
     shell_word_scalar_binding_lookup_fn binding, void *context,
@@ -17040,7 +17064,9 @@ static SHELL_NONNULL(1, 2) bool dep_getopts_fresh_result(
       if (first.length <= sizeof first.head) {
         memcpy(out->optarg_bytes, first.head + 2u, out->optarg_length);
         out->optarg_bytes_known = true;
-      }
+      } else
+        dep_getopts_long_optarg(cmd, following - 1u, 2u, out, binding, context,
+                                characters);
     } else {
       dep_static_word_t argument;
       if (following >= cmd->token_count) {
@@ -17064,7 +17090,9 @@ static SHELL_NONNULL(1, 2) bool dep_getopts_fresh_result(
         if (argument.length <= sizeof argument.head) {
           memcpy(out->optarg_bytes, argument.head, argument.length);
           out->optarg_bytes_known = true;
-        }
+        } else
+          dep_getopts_long_optarg(cmd, following, 0u, out, binding, context,
+                                  characters);
       } else {
         /* An independently certified whole quoted scalar contributes one
          * actual argument even when its bytes are opaque or empty. The
