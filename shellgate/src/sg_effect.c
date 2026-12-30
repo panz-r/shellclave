@@ -33939,9 +33939,21 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
         if (!exact_last && schedule->acyclic && parent->complete_launch_index) {
           uint8_t a = waits->pair_launch[0][point->owner];
           uint8_t b = waits->pair_launch[1][point->owner];
-          /* This table is indexed by the exact invocation. A nonzero
-           * raw result need not identify a winner, but does not permit
-           * waiting for a worker outside the certified pair. */
+          /* A non-forced wait may still wait for a selected source.
+           * Bound that duration with the exact request cover, independently
+           * of whether a successful return can retire a pending token. */
+          if ((!a || !b) && (point->kind == SHELL_FLOW_RETURN_SUCCESS ||
+                             point->kind == SHELL_FLOW_RETURN_FAILURE)) {
+            uint8_t pair[2];
+            error = prepare_selected_wait_pair(graph, parent, point->owner,
+                                               visits, pair, NULL);
+            if (error != SG_OK)
+              return error;
+            a = pair[0];
+            b = pair[1];
+          }
+          /* A nonzero raw result need not identify a winner, but does not
+           * permit waiting for a worker outside the certified pair. */
           if (a && b &&
               (point->kind == SHELL_FLOW_RETURN_SUCCESS ||
                point->kind == SHELL_FLOW_RETURN_FAILURE)) {
