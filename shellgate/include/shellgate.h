@@ -4519,6 +4519,13 @@ typedef enum {
   SG_EFFECT_REQUIRE_DEFAULT_EXIT_TRAP,
   SG_EFFECT_REQUIRE_IGNORED_EXIT_TRAP,
 
+  /* Require an authored service mutation to restore its original value.
+   * first selects exact mutation invocations. second selects a restore
+   * head taking one whole quoted saved scalar. The snapshot getter is
+   * separately declared. A nonselected command is not evidence about the
+   * service; the policy author must cover all its modeled mutations. */
+  SG_EFFECT_REQUIRE_SNAPSHOT_RESTORATION,
+
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
    * alternatives or treat several calls with one key as distinct. */
@@ -5229,6 +5236,14 @@ typedef struct {
    * empty restore stack at its selected phase, in addition to the exits.
    * Raw-success checkpoints can represent a confirmed publication;
    * default is the attempted invocation. */
+  /* SNAPSHOT_RESTORATION only: independently select the exact getter
+   * invocation whose captured output is the modeled entry value and
+   * that does not change it.
+   * A successful capture of that output starts the snapshot. Restoration
+   * ordinarily needs raw success; opt in to an invocation-time guarantee
+   * only if the declared restore has that effect as soon as invoked. */
+  const st_policy_t *snapshot_getter;
+  bool snapshot_restore_on_invocation;
   const st_policy_t *restore_checkpoint;
   sg_effect_protocol_phase_t restore_checkpoint_phase;
   /* INVARIANT_INVOCATION_TRACE and EXACT_DISPATCH_IDS only. Select the

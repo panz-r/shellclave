@@ -5788,6 +5788,10 @@ static bool valid_timing(sg_effect_timing_t timing) {
 
 static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
+  if (r->action == SG_EFFECT_REQUIRE_SNAPSHOT_RESTORATION
+          ? !r->snapshot_getter
+          : r->snapshot_getter || r->snapshot_restore_on_invocation)
+    return false;
   if (r->parent_writer_wait_head_only &&
       r->action != SG_EFFECT_REQUIRE_PARENT_WRITER_RELEASE)
     return false;
@@ -6943,6 +6947,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                 ? unary_effect_rule(r)
                 : r->second.kind == SG_EFFECT_COMMAND &&
                       r->second.owner_policy && valid_clause(&r->second));
+  if (r->action == SG_EFFECT_REQUIRE_SNAPSHOT_RESTORATION)
+    return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
+           r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
+           !r->join && !r->invalidator && valid_clause(&r->first) &&
+           valid_clause(&r->second);
   if (r->action == SG_EFFECT_REQUIRE_PROTOCOL_INVARIANT)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            !r->invalidator && unary_effect_rule(r) && valid_clause(&r->first);
@@ -41443,6 +41452,173 @@ unproved:
   return SG_OK;
 }
 
+typedef struct {
+  bool checked, available;
+  shell_dep_capture_assignment_index_t captures;
+  shell_flow_graph_t graph;
+  shell_flow_schedule_t schedule;
+  shell_flow_command_index_t commands;
+  shell_flow_point_set_t reached;
+} snapshot_restore_memo_t;
+
+static SHELL_NONNULL(1, 2, 3) sg_error_t
+    prepare_snapshot_restore(const shell_dep_graph_t *dep,
+                             snapshot_restore_memo_t *memo, uint32_t *visits) {
+  if (memo->checked)
+    return SG_OK;
+  uint32_t charge = 2u * dep->edge_count + dep->node_count;
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  memo->checked = true;
+  shell_dep_capture_assignment_index_build(dep, &memo->captures);
+  memo->available =
+      shell_flow_capture_graph_build(dep, &memo->captures, &memo->graph);
+  if (!memo->available)
+    return SG_OK;
+  charge = 4u * memo->graph.point_count;
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  shell_flow_forward_index(&memo->graph, SHELL_FLOW_ENTRY_ID, &memo->reached);
+  shell_flow_schedule_build(&memo->graph, &memo->reached, &memo->schedule);
+  shell_flow_command_index_build(&memo->graph, &memo->reached, &memo->commands);
+  return SG_OK;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
+    eval_snapshot_restore(const sg_effect_step_t *step,
+                          const shell_dep_graph_t *dep,
+                          snapshot_restore_memo_t *memo,
+                          command_subject_index_t *subjects, uint32_t *visits,
+                          sg_effect_result_t *best, int *rank) {
+  sg_error_t error = SG_OK;
+  uint8_t first = SHELL_FLOW_NO_OWNER;
+  uint8_t roles[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t events[SHELL_FLOW_MAX_POINTS] = {0};
+  shell_flow_point_set_t observed = {0};
+  uint8_t approved[SHELL_DEP_MAX_NODES] = {0};
+  for (uint32_t j = 0; j < dep->node_count; ++j) {
+    const shell_dep_node_t *node = &dep->nodes[j];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
+        node->cmd.execution_excluded)
+      continue;
+    if (*visits >= SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    ++*visits;
+    fact_truth_t mutation = memoized_command_test(
+        subjects, node, step->rule.first.owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    fact_truth_t restore =
+        request_head_policy(&node->cmd, step->rule.second.owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (mutation == FACT_NO && restore == FACT_NO)
+      continue;
+    error = prepare_snapshot_restore(dep, memo, visits);
+    if (error != SG_OK)
+      return error;
+    shell_flow_invocation_status_t status =
+        memo->available
+            ? shell_flow_command_invocation_status(&memo->commands, (uint8_t)j)
+            : SHELL_FLOW_INVOCATION_UNMODELED;
+    if (status == SHELL_FLOW_INVOCATION_UNREACHED)
+      continue;
+    first = (uint8_t)j;
+    if (status != SHELL_FLOW_INVOCATION_REACHED)
+      goto unproved;
+    if (mutation == FACT_YES)
+      roles[j] = SHELL_FLOW_REVERSIBLE_MUTATE;
+    else if (restore == FACT_YES)
+      roles[j] = SHELL_FLOW_REVERSIBLE_RESTORE;
+    else
+      goto unproved;
+  }
+  if (first == SHELL_FLOW_NO_OWNER)
+    return SG_OK;
+  const shell_flow_graph_t *flow = &memo->graph;
+  for (uint16_t at = 0; at < flow->point_count; ++at) {
+    const shell_flow_point_t *point = &flow->points[at];
+    if (point->kind != SHELL_FLOW_CAPTURE_SUCCESS ||
+        !shell_flow_point_contains(&memo->reached, at))
+      continue;
+    uint8_t producer = memo->captures.producer[point->owner];
+    if (!producer || producer == UINT8_MAX)
+      continue;
+    fact_truth_t getter =
+        memoized_command_test(subjects, &dep->nodes[producer - 1u],
+                              step->rule.snapshot_getter, &error);
+    if (error != SG_OK)
+      return error;
+    if (getter == FACT_YES) {
+      approved[point->owner] = 1u;
+      shell_flow_point_insert(&observed, at);
+    }
+  }
+  uint16_t origins[SHELL_FLOW_MAX_POINTS];
+  const char *last_name = NULL;
+  size_t last_width = 0;
+  for (uint16_t j = 0; j < memo->commands.invocation_count; ++j) {
+    uint16_t at = memo->commands.invocation[j];
+    uint8_t owner = flow->points[at].owner;
+    if (roles[owner] == SHELL_FLOW_REVERSIBLE_MUTATE) {
+      events[at] = SHELL_FLOW_REVERSIBLE_MUTATE;
+      continue;
+    }
+    if (roles[owner] != SHELL_FLOW_REVERSIBLE_RESTORE)
+      continue;
+    first = owner;
+    const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+    const char *name;
+    size_t width;
+    if (!cmd->effective_command_known || cmd->token_count != 2u ||
+        !shell_word_quoted_named_parameter(cmd->tokens[1], cmd->token_lens[1],
+                                           &name, &width) ||
+        !read_recovery_same_operand(cmd, name, width, 0u))
+      goto unproved;
+    if (!last_name || width != last_width || memcmp(last_name, name, width)) {
+      uint32_t charge = 4u * flow->point_count;
+      if (charge > SG_EFFECT_MAX_VISITS - *visits)
+        return SG_ERR_TRUNC;
+      *visits += charge;
+      shell_flow_saved_capture_origins(dep, flow, &memo->schedule, name, width,
+                                       origins);
+      last_name = name;
+      last_width = width;
+    }
+    if (origins[at] == SHELL_FLOW_NO_POINT ||
+        !approved[flow->points[origins[at]].owner])
+      goto unproved;
+    if (step->rule.snapshot_restore_on_invocation)
+      events[at] = SHELL_FLOW_REVERSIBLE_RESTORE;
+  }
+  if (!step->rule.snapshot_restore_on_invocation)
+    for (uint16_t j = 0; j < memo->commands.success_count; ++j) {
+      uint16_t at = memo->commands.success[j];
+      if (roles[flow->points[at].owner] == SHELL_FLOW_REVERSIBLE_RESTORE)
+        events[at] = SHELL_FLOW_REVERSIBLE_RESTORE;
+    }
+  uint16_t roots[3], nroots = shell_flow_completion_roots(flow, roots);
+  for (uint16_t j = 0; j < nroots; ++j)
+    shell_flow_point_insert(&observed, roots[j]);
+  uint32_t charge = flow->point_count * (memo->schedule.acyclic ? 2u : 7u);
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  uint16_t witness = shell_flow_reversible_state_witness(
+      flow, &memo->schedule, SHELL_FLOW_ENTRY_ID, events, &observed);
+  if (witness == SHELL_FLOW_NO_POINT)
+    return SG_OK;
+  if (flow->points[witness].owner != SHELL_FLOW_NO_OWNER)
+    first = flow->points[witness].owner;
+unproved:
+  consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, first,
+           UINT32_MAX);
+  return SG_OK;
+}
+
 /* Use one persistent stack representation over the shared flow schedule.
  * A deep but narrow route should not allocate unused key combinations. */
 static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_lifo_restore(
@@ -45495,6 +45671,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
   memset(writer_release.wait_shape, 0, graph->node_count);
   wait_result_route_memo_t wait_results = {0};
   getopts_cursor_memo_t getopts_cursor = {0};
+  snapshot_restore_memo_t snapshot_restore = {0};
   path_word_memo_t path_word = {0};
   each_argument_memo_t each_argument = {0};
   printf_cycle_memo_t printf_cycle = {0};
@@ -45782,6 +45959,13 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       error =
           eval_each_argument(step, graph, commands_indexed ? &commands : NULL,
                              arguments, &each_argument, &visits, &best, &rank);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
+    if (step->rule.action == SG_EFFECT_REQUIRE_SNAPSHOT_RESTORATION) {
+      error = eval_snapshot_restore(step, graph, &snapshot_restore, &subjects,
+                                    &visits, &best, &rank);
       if (error != SG_OK)
         return error;
       continue;

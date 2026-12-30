@@ -13941,6 +13941,53 @@ test_upgrade_protocol_checks_live_clients_and_independent_phases(void) {
   st_policy_free(scope);
 }
 
+static void test_declared_getter_restores_the_original_scalar(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *getter = command_policy("get_mode");
+  st_policy_t *change = command_policy("set_mode test");
+  st_policy_t *restore = command_policy("set_mode");
+  sg_effect_rule_t rule = {
+      .id = 61121u,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = change},
+      .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = restore},
+      .action = SG_EFFECT_REQUIRE_SNAPSHOT_RESTORATION,
+      .outcome = SG_VERDICT_DENY,
+      .snapshot_getter = getter,
+      .snapshot_restore_on_invocation = true,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "old=$(get_mode) && set_mode test && rehearse; "
+        "set_mode \"$old\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "old=$(get_mode) || exit; set_mode test; rehearse; "
+        "set_mode \"$old\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "old=$(get_mode); set_mode test; rehearse; set_mode \"$old\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "old=$(get_mode) || exit; set_mode test; set_mode blue",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "old=$(get_other) || exit; set_mode test; set_mode \"$old\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "set_mode test; old=$(get_mode) || exit; set_mode \"$old\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "old=$(get_mode) || exit; set_mode test; log", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  rule.snapshot_restore_on_invocation = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "old=$(get_mode) || exit; set_mode test; set_mode \"$old\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.snapshot_getter = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(getter);
+  st_policy_free(change);
+  st_policy_free(restore);
+}
+
 static void
 test_declared_rehearsal_protocol_restores_correlated_entry_state(void) {
   sg_gate_t *gate = sg_gate_new();
@@ -74352,6 +74399,7 @@ int main(void) {
   test_catalogue_protects_transitive_backup_dependencies();
   test_declared_protocol_checks_intermediate_weight_totals();
   test_declared_flush_protocol_checks_each_durable_cut();
+  test_declared_getter_restores_the_original_scalar();
   test_declared_rehearsal_protocol_restores_correlated_entry_state();
   test_upgrade_protocol_checks_live_clients_and_independent_phases();
   test_declared_maintenance_time_composes_parent_forks_and_waits();
