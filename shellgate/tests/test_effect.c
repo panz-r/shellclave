@@ -41024,6 +41024,21 @@ static void test_declared_data_tail(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "read -r v && collect_items -- input \"$v\"",
                     &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path_footer_fields = 0u;
+  model.path_window_end_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("::");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "v=abc; if probe; then v=xyz; fi; collect_items -- \"$v\" ::",
+      &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "v=::; if probe; then v=ab; fi; collect_items -- \"$v\" ::",
+                    &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.marked_field_argument = 0u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "v=abc; if probe; then v=xyz; fi; collect_items -- \"$v\" ::",
+      &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  model.path_window_end_marker = (sg_effect_operand_bytes_t){0};
   rule.first =
       (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER,
                            .owner_policy = owner,

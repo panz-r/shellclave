@@ -20238,12 +20238,30 @@ static SHELL_NONNULL(1, 2, 4, 5) bool shape_declared_window_count(
     size_t start, size_t *count, const shell_dep_node_t *node,
     const shell_command_arguments_t *arguments) {
   if (start > shape->used ||
-      !pathname_opening_proved(clause, node, arguments, start) ||
-      clause->operand_model->path_window_end_marker.length ||
-      clause->path_footer_fields > shape->used - start)
+      !pathname_opening_proved(clause, node, arguments, start))
     return false;
-  *count = shape->used - start - clause->path_footer_fields;
-  return true;
+  sg_effect_operand_bytes_t end = clause->operand_model->path_window_end_marker;
+  if (!end.length) {
+    if (clause->path_footer_fields > shape->used - start)
+      return false;
+    *count = shape->used - start - clause->path_footer_fields;
+    return true;
+  }
+  /* Every preceding actual field must exclude the terminal. An unknown
+   * comparison cannot be skipped in order to borrow a later literal end. */
+  for (size_t j = start; j < shape->used; ++j) {
+    fact_truth_t match = shape_field_equality(&shape->fields[j], end);
+    if (match == FACT_UNKNOWN)
+      return false;
+    if (match == FACT_YES) {
+      if (clause->operand_model->path_window_require_literal_markers &&
+          source_literal_argv_field(node, arguments, j) != FACT_YES)
+        return false;
+      *count = j - start;
+      return true;
+    }
+  }
+  return false;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
