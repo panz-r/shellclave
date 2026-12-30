@@ -2779,10 +2779,12 @@ static SHELL_NONNULL(1, 2) bool compound_shape_candidate(
                 field->prefix_length - required_suffix_start)))
       return false;
   }
-  return !universal ||
-         (field->prefix_length >= prefix && field->suffix_length >= suffix &&
-          candidate->compound_capture_type == ST_TYPE_ANY && symbol == 1u &&
-          candidate->text[prefix + 1u] == '*');
+  bool complete = field->length != SIZE_MAX &&
+                  field->prefix_length + field->suffix_length == field->length;
+  return !universal || ((complete || (field->prefix_length >= prefix &&
+                                      field->suffix_length >= suffix)) &&
+                        candidate->compound_capture_type == ST_TYPE_ANY &&
+                        symbol == 1u && candidate->text[prefix + 1u] == '*');
 }
 
 static SHELL_NONNULL(1, 2) bool policy_argv_shape_walk(

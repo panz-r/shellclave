@@ -2933,6 +2933,25 @@ static int policy_test_positive_opaque_field_shape(void) {
   ASSERT(st_policy_may_match_argv_shape(policy, compatible_cross_suffix, 2));
   ASSERT(!st_policy_may_match_argv_shape(policy, cross_prefix, 2));
   ASSERT(st_policy_may_match_argv_shape(policy, compatible_cross_prefix, 2));
+  const st_argv_shape_field_t complete_cover[] = {
+      {.data = "suffix", .length = 6},
+      {.opaque = true,
+       .length = 13,
+       .prefix = "--lab",
+       .prefix_length = 5,
+       .suffix = "el=x.txt",
+       .suffix_length = 8}};
+  const st_argv_shape_field_t incomplete_cover[] = {
+      {.data = "suffix", .length = 6},
+      {.opaque = true,
+       .length = 13,
+       .prefix = "--la",
+       .prefix_length = 4,
+       .suffix = "el=x.txt",
+       .suffix_length = 8}};
+  ASSERT(st_policy_proves_argv_shape(policy, complete_cover, 2));
+  ASSERT(!st_policy_proves_argv_shape(policy, incomplete_cover, 2));
+  ASSERT(st_policy_may_match_argv_shape(policy, incomplete_cover, 2));
 
   st_policy_free(policy);
   st_policy_ctx_release(ctx);
