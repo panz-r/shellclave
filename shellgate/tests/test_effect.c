@@ -15025,7 +15025,18 @@ static void test_absent_status_is_not_generic_failure(void) {
   check(gate, inline_read, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   shell_flow_graph_t reader_flow;
   CHECK(shell_flow_graph_build(&graph, &reader_flow));
+  st_policy_t *tests = command_policy("test * *");
+  add_command_pattern(tests, "test * * *");
+  rule.first.owner_policy = create;
+  rule.second.owner_policy = tests;
+  rule.prior_status_byte = 1u;
+  rule.prior_status_latest_setup = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "test -n '' || create key", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "test 1 -eq nope || create key", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
+  st_policy_free(tests);
   st_policy_free(private_writer);
   st_policy_free(truth);
   st_policy_free(failing);
