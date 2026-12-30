@@ -12936,6 +12936,36 @@ static fact_truth_t measured_command_shape(const shell_dep_node_t *node,
 /* The complete shape and selected exact field are separate evidence.
  * Preserve actual logical coordinates even when another field has no
  * recoverable bytes. A marker beside an opaque field remains unknown. */
+static SHELL_NONNULL(1, 2) size_t
+    shape_operand_slot(const sg_effect_operand_model_t *model,
+                       const effect_measured_shape_t *shape) {
+  size_t selected = operand_slot_for_width(model, shape->used);
+  if (model->data_window_marker.length) {
+    /* Use precisely the installed grammar on the real exact prefix.
+     * An already recognized data boundary owns all subsequent measured
+     * fields. A marker hidden inside opaque earlier data is not guessed. */
+    sg_effect_operand_model_t layout = *model;
+    layout.setting_option = (sg_effect_operand_bytes_t){0};
+    layout.setting_short_alias = (sg_effect_operand_bytes_t){0};
+    shell_netstring_view_t first;
+    size_t index = SIZE_MAX;
+    fact_truth_t boundary =
+        option_window_tail(&layout, shape->known, &shape->exact_prefix, &first,
+                           model->data_window_marker, &index);
+    /* A recognized marker at the final exact field can identify the
+     * boundary even when the first actual data field is opaque. The scanner
+     * sets index on this branch before attempting to consume the field.
+     * Other FACT_NO cases leave the sentinel unchanged. */
+    if ((boundary != FACT_YES &&
+         !(boundary == FACT_NO && index == shape->exact_prefix.fields)) ||
+        index >= shape->used ||
+        model->data_window_offset >= shape->used - index)
+      return 0u;
+    selected = index + model->data_window_offset;
+  }
+  return selected;
+}
+
 static void read_opaque_shape_operand(const shell_dep_node_t *node,
                                       const sg_effect_operand_model_t *model,
                                       char *word, size_t capacity,
@@ -12956,7 +12986,7 @@ static void read_opaque_shape_operand(const shell_dep_node_t *node,
   selection->shape = SHAPE_MATCHED;
   shell_flow_owner_insert(&subjects->shape_frames,
                           (uint8_t)(node - subjects->graph->nodes));
-  size_t selected = operand_slot_for_width(model, shape.used);
+  size_t selected = shape_operand_slot(model, &shape);
   if (!selected || selected >= shape.used || shape.fields[selected].opaque ||
       shape.fields[selected].length > capacity)
     return;
@@ -12983,27 +13013,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_value(
   effect_measured_shape_t shape;
   if (!build_measured_effect_shape(node, subjects, error, &shape))
     return false;
-  const unsigned char *known = shape.known;
   const st_argv_shape_field_t *fields = shape.fields;
   const uint8_t *opaque_tokens = shape.tokens;
   size_t used = shape.used;
-  effect_argv_cursor_t exact_prefix = shape.exact_prefix;
-  size_t selected = operand_slot_for_width(model, used);
-  if (model->data_window_marker.length) {
-    /* Use precisely the installed grammar on the real exact prefix.
-     * An already recognized data boundary owns all subsequent measured
-     * fields. A marker hidden inside opaque earlier data is not guessed. */
-    sg_effect_operand_model_t layout = *model;
-    layout.setting_option = (sg_effect_operand_bytes_t){0};
-    layout.setting_short_alias = (sg_effect_operand_bytes_t){0};
-    shell_netstring_view_t first;
-    size_t index;
-    if (option_window_tail(&layout, known, &exact_prefix, &first,
-                           model->data_window_marker, &index) != FACT_YES ||
-        index >= used || model->data_window_offset >= used - index)
-      return false;
-    selected = index + model->data_window_offset;
-  }
+  size_t selected = shape_operand_slot(model, &shape);
   if (!selected || selected >= used ||
       !st_policy_proves_argv_shape(model->shape_policy, fields, used))
     return false;
@@ -27980,8 +27993,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) bool read_marked_operand(
   effect_argv_cursor_t cursor = {0};
   effect_argv_scope_t scope =
       frame_modeled_argv(node, model, storage, subjects, argv, &cursor, error);
-  if (scope != EFFECT_ARGV_EXACT)
+  if (scope != EFFECT_ARGV_EXACT) {
+    if (scope == EFFECT_ARGV_INEXACT && !source_only && *error == SG_OK)
+      read_opaque_shape_operand(
+          node, model, storage->data, sizeof(storage->data), selection,
+          (sg_effect_operand_bytes_t){0}, error, subjects);
     return scope != EFFECT_ARGV_OUTSIDE;
+  }
   fact_truth_t shape = framed_command_test(node, model->shape_policy, argv,
                                            cursor.used, subjects, error);
   if (shape == FACT_NO)

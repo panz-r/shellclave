@@ -2907,6 +2907,44 @@ static void test_protected_declared_operand(void) {
   check_with_limits(
       gate, "p=audit; if probe; then p=other; fi; logtool discard \"$p\" fixed",
       &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  add_command_pattern(discard, "logtool discard -- * *");
+  add_command_pattern(discard, "logtool discard --note * -- * *");
+  add_command_pattern(discard, "logtool discard --note * * *");
+  sg_effect_operand_model_t marked_model = model;
+  marked_model.data_window_marker =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
+  marked_model.window_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("6:--note,");
+  rules[0].first.operand_model = &marked_model;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check_with_limits(gate,
+                    "p=audit; v=abc; if probe; then v=xyz; fi; logtool discard "
+                    "-- \"$p\" \"$v\"",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 145);
+  check_with_limits(gate,
+                    "p=audit; v=abc; if probe; then v=xyz; fi; logtool discard "
+                    "--note -- -- \"$p\" \"$v\"",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 145);
+  check_with_limits(gate,
+                    "p=audit; v=abc; if probe; then v=xyz; fi; logtool discard "
+                    "--note -- \"$p\" \"$v\"",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  marked_model.data_window_offset = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check_with_limits(gate,
+                    "p=audit; v=abc; if probe; then v=xyz; fi; logtool discard "
+                    "-- \"$v\" \"$p\"",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 145);
+  check_with_limits(gate,
+                    "p=other; v=abc; if probe; then v=xyz; fi; logtool discard "
+                    "-- \"$v\" \"$p\"",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "p=audit; v=abc; if probe; then v=xyz; fi; logtool discard "
+                    "--note -- \"$v\" \"$p\"",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rules[0].first.operand_model = &model;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
   check_with_limits(gate, "[[ a == a ]] | &>>audit", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   sg_effect_result_t truncate =
