@@ -2191,42 +2191,49 @@ static SHELL_NONNULL(1, 3, 4) bool comparison_source_operand(
   return false;
 }
 
-static SHELL_NONNULL(1, 4) bool arithmetic_bounded_comparison(
-    const char *source, size_t length, bool incoming_status,
-    shell_arithmetic_length_comparison_t *out) {
-  if (!length || length > 256u || !shell_source_work_charge(length))
-    return false;
-  size_t at = 0;
-  length_comparison_space(source, length, &at);
-  if (at == length)
-    return false;
+static SHELL_NONNULL(1, 3) unsigned comparison_open_groups(const char *source,
+                                                           size_t length,
+                                                           size_t *at) {
   unsigned groups = 0;
-  bool negated = false;
-  while (at < length) {
-    size_t open = at;
-    bool invert = source[open] == '!';
-    if (invert) {
-      ++open;
-      length_comparison_space(source, length, &open);
-    }
-    if (open == length || source[open] != '(')
-      break;
-    at = open + 1u;
-    length_comparison_space(source, length, &at);
+  while (*at < length && source[*at] == '(') {
+    ++*at;
+    length_comparison_space(source, length, at);
     ++groups;
-    negated ^= invert;
   }
+  return groups;
+}
+
+static SHELL_NONNULL(1, 3) bool comparison_close_groups(const char *source,
+                                                        size_t length,
+                                                        size_t *at,
+                                                        unsigned groups) {
+  length_comparison_space(source, length, at);
+  for (unsigned j = 0; j < groups; ++j) {
+    if (*at == length || source[(*at)++] != ')')
+      return false;
+    length_comparison_space(source, length, at);
+  }
+  return true;
+}
+
+/* Parse one complete comparison surrounded by exactly outer_groups
+ * parentheses. Operand group parsing cannot consume an operator outside
+ * its matching parentheses or reinterpret an arithmetic side effect. */
+static SHELL_NONNULL(1, 7) bool arithmetic_bounded_comparison_body(
+    const char *source, size_t length, bool incoming_status, size_t at,
+    unsigned outer_groups, bool negated,
+    shell_arithmetic_length_comparison_t *out) {
+  unsigned left_groups = comparison_open_groups(source, length, &at);
   if (at == length)
     return false;
-  shell_arithmetic_length_comparison_t test = {.length_on_left =
-                                                   source[at] == '$'};
+  shell_arithmetic_length_comparison_t test = {
+      .length_on_left = source[at] == '$', .negated = negated};
   if (!(test.length_on_left
             ? comparison_source_operand(source, length, &at, &test,
                                         incoming_status)
-            : length_comparison_bound(source, length, &at, &test)))
-    return false;
-  length_comparison_space(source, length, &at);
-  if (at == length)
+            : length_comparison_bound(source, length, &at, &test)) ||
+      !comparison_close_groups(source, length, &at, left_groups) ||
+      at == length)
     return false;
   char op = source[at++];
   bool equal = at < length && source[at] == '=';
@@ -2251,22 +2258,60 @@ static SHELL_NONNULL(1, 4) bool arithmetic_bounded_comparison(
   if (test.comparison == SHELL_NUMERIC_NONE)
     return false;
   length_comparison_space(source, length, &at);
+  unsigned right_groups = comparison_open_groups(source, length, &at);
   if (!(test.length_on_left
             ? length_comparison_bound(source, length, &at, &test)
             : comparison_source_operand(source, length, &at, &test,
-                                        incoming_status)))
-    return false;
-  length_comparison_space(source, length, &at);
-  for (unsigned j = 0; j < groups; ++j) {
-    if (at == length || source[at++] != ')')
-      return false;
-    length_comparison_space(source, length, &at);
-  }
-  test.negated = negated;
-  if (at != length)
+                                        incoming_status)) ||
+      !comparison_close_groups(source, length, &at, right_groups) ||
+      !comparison_close_groups(source, length, &at, outer_groups) ||
+      at != length)
     return false;
   *out = test;
   return true;
+}
+
+static SHELL_NONNULL(1, 4) bool arithmetic_bounded_comparison(
+    const char *source, size_t length, bool incoming_status,
+    shell_arithmetic_length_comparison_t *out) {
+  if (!length || length > 256u || !shell_source_work_charge(length))
+    return false;
+  size_t at = 0;
+  length_comparison_space(source, length, &at);
+  if (at == length)
+    return false;
+  /* A leading '(' can enclose the comparison or only its left operand.
+   * Keep the bounded checkpoints and try full-consumption parses, never
+   * strip syntax globally. The whole input is capped at 256 bytes. */
+  enum { GROUPS = 12 };
+  size_t position[GROUPS + 1u];
+  bool negative[GROUPS + 1u] = {false};
+  unsigned depth = 0;
+  position[0] = at;
+  while (at < length && depth < GROUPS) {
+    size_t open = at;
+    bool invert = source[open] == '!';
+    if (invert) {
+      ++open;
+      length_comparison_space(source, length, &open);
+    }
+    if (open == length || source[open] != '(')
+      break;
+    at = open + 1u;
+    length_comparison_space(source, length, &at);
+    ++depth;
+    position[depth] = at;
+    negative[depth] = negative[depth - 1u] != invert;
+  }
+  do {
+    if (!shell_source_work_charge(length))
+      return false;
+    if (arithmetic_bounded_comparison_body(source, length, incoming_status,
+                                           position[depth], depth,
+                                           negative[depth], out))
+      return true;
+  } while (depth--);
+  return false;
 }
 
 bool shell_arithmetic_length_comparison(

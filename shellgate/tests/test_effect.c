@@ -15169,6 +15169,13 @@ test_byte_policy_respects_attested_character_guard_reachability(void) {
       "value=éé; (( ! ${#value} <= 3 )) && label 'éé'";
   CHECK(shell_dep_graph_parse(bare_not, sizeof bare_not - 1u, "/project",
                               &limits, &graph) == SHELL_DEP_EPARSE);
+  check_with_limits(gate, "value=éé; (( (${#value}) > (3) )) && label 'éé'",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "value=éé; (( ! ((${#value}) > ((3))) )) && label 'éé'",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "value=éé; (( (3) < (${#value}) )) && label 'éé'",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   static const char bound[] =
       "value=éé; [[ ${#value} -le 3 ]] && label \"$value\"";
   check_with_limits(gate, bound, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
