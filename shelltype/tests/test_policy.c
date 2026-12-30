@@ -2750,6 +2750,38 @@ static int policy_test_known_command_head(void) {
   return 1;
 }
 
+static int policy_test_positive_opaque_field_shape(void) {
+  st_policy_ctx_t *ctx = st_policy_ctx_new();
+  ASSERT(ctx);
+  st_policy_t *policy = st_policy_new(ctx);
+  ASSERT(policy);
+  const st_argv_shape_field_t mixed[] = {
+      {"tool", 4, false}, {NULL, 0, true}, {"tail", 4, false}};
+  const st_argv_shape_field_t both[] = {
+      {"tool", 4, false}, {NULL, 0, true}, {NULL, 0, true}};
+  const st_argv_shape_field_t typed[] = {{"typed", 5, false}, {NULL, 0, true}};
+  const st_argv_shape_field_t exact[] = {
+      {"tool", 4, false}, {"strict", 6, false}, {"tail", 4, false}};
+  ASSERT(!st_policy_proves_argv_shape(policy, mixed, 3));
+  ASSERT_OK(test_st_policy_add(policy, "tool strict other"));
+  ASSERT_OK(test_st_policy_add(policy, "tool * tail"));
+  ASSERT_OK(test_st_policy_add(policy, "typed #n"));
+  ASSERT(st_policy_proves_argv_shape(policy, mixed, 3));
+  ASSERT(st_policy_proves_argv_shape(policy, exact, 3));
+  ASSERT(!st_policy_proves_argv_shape(policy, both, 3));
+  ASSERT(!st_policy_proves_argv_shape(policy, mixed, 2));
+  ASSERT(!st_policy_proves_argv_shape(policy, typed, 2));
+  ASSERT_OK(test_st_policy_add(policy, "tool * *"));
+  ASSERT(st_policy_proves_argv_shape(policy, both, 3));
+  ASSERT_OK(test_st_policy_remove(policy, "tool * *"));
+  ASSERT(!st_policy_proves_argv_shape(policy, both, 3));
+  ASSERT_OK(test_st_policy_remove(policy, "tool * tail"));
+  ASSERT(!st_policy_proves_argv_shape(policy, mixed, 3));
+  st_policy_free(policy);
+  st_policy_ctx_release(ctx);
+  return 1;
+}
+
 static int run_policy(int argc, char **argv) {
   (void)argc;
   (void)argv;
@@ -2772,6 +2804,7 @@ static int run_policy(int argc, char **argv) {
 
   printf("\nEvaluation and suggestions:\n");
   TEST(policy_test_known_command_head);
+  TEST(policy_test_positive_opaque_field_shape);
   TEST(policy_test_evaluation_contract_matrix);
   TEST(policy_test_invalid_inputs_clear_results);
   TEST(policy_test_suggestion_contracts);

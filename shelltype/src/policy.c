@@ -2744,6 +2744,58 @@ static SHELL_NONNULL(1, 2, 3) const child_entry_t *policy_literal_prefix_child(
              : NULL;
 }
 
+bool st_policy_proves_argv_shape(const st_policy_t *policy,
+                                 const st_argv_shape_field_t *fields,
+                                 size_t count) {
+  if (!count || count > ST_MAX_CMD_TOKENS)
+    return false;
+  for (size_t j = 0; j < count; ++j)
+    if ((!fields[j].opaque && fields[j].length && !fields[j].data) ||
+        (fields[j].opaque && fields[j].data))
+      return false;
+  /* At each field there are at most two witness transitions. Bound work
+   * even when a large installed trie has overlapping literal/ANY paths;
+   * the stack is linear in argv width and false remains unproved. */
+  uint32_t path[ST_MAX_CMD_TOKENS + 1u] = {0};
+  uint8_t attempts[ST_MAX_CMD_TOKENS] = {0};
+  unsigned remaining = 8u * ST_MAX_CMD_TOKENS;
+  bool proved = false;
+  size_t depth = 0u;
+  pthread_rwlock_rdlock((pthread_rwlock_t *)&policy->rwlock);
+  while (remaining--) {
+    const policy_state_t *node = &policy->states.states[path[depth]];
+    if (depth == count) {
+      if (node->pattern_id != UINT16_MAX &&
+          node->pattern_id < policy->patterns.count) {
+        proved = true;
+        break;
+      }
+    } else if (attempts[depth] < 2u) {
+      const child_entry_t *edge = NULL;
+      if (!attempts[depth]++) {
+        if (!fields[depth].opaque)
+          edge = policy_literal_prefix_child(
+              policy, node, fields[depth].data ? fields[depth].data : "",
+              fields[depth].length);
+      } else if (node->wildcard_mask & (UINT64_C(1) << ST_TYPE_ANY)) {
+        edge = find_exact_wildcard_child(node, policy->children_arena.base,
+                                         ST_TYPE_ANY, NULL);
+      }
+      if (edge && !edge->compound) {
+        path[++depth] = edge->target;
+        if (depth < count)
+          attempts[depth] = 0u;
+      }
+      continue;
+    }
+    if (!depth)
+      break;
+    --depth;
+  }
+  pthread_rwlock_unlock((pthread_rwlock_t *)&policy->rwlock);
+  return proved;
+}
+
 bool st_policy_may_match_command_head(const st_policy_t *policy,
                                       const char *head, size_t length) {
   pthread_rwlock_rdlock((pthread_rwlock_t *)&policy->rwlock);

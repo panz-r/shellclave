@@ -675,6 +675,22 @@ bool st_policy_may_match_argv_prefix_view(const st_policy_t *policy,
                                           st_netargv_view_t prefix)
     SHELL_NONNULL(1);
 
+/* A complete canonical argv field shape. Opaque means one actual field
+ * with unknown bytes (not a missing field, a variable-width vector, or
+ * a guessed placeholder string). This positive-only trie query accepts
+ * an exact literal edge for known fields or an unparameterized whole-field
+ * ANY edge. It does not prove a match through typed or compound wildcards.
+ * False means no witness was found within the bounded traversal, not that
+ * no actual argv could match. Known fields follow netargv preprocessing. */
+typedef struct {
+  const char *data;
+  size_t length;
+  bool opaque;
+} st_argv_shape_field_t;
+bool st_policy_proves_argv_shape(const st_policy_t *policy,
+                                 const st_argv_shape_field_t *fields,
+                                 size_t count) SHELL_NONNULL(1, 2);
+
 /* netargv has the same encoding and preprocessing contract as
  * st_policy_eval_view. On success, matching_patterns is a caller-owned outer
  * array released with st_policy_matches_free(); its individual entries are
