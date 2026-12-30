@@ -15915,7 +15915,7 @@ static void test_label_bounds_actual_argv_bytes(void) {
   check(gate, "test \"pre:$value:suf\" = pre:abcd:suf && label \"$value\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "test \"pre:$value\" = wrong:abcd && label \"$value\"",
-        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "test \"pre:$value$value\" = pre:abab && label \"$value\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "test \"pre:$value\" = pre: && label \"$value\"",
@@ -15938,6 +15938,14 @@ static void test_label_bounds_actual_argv_bytes(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "IFS= read -r -N 7 item < <(printf abc) && label abcd",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "test \"tag:$value\" = wrong && label abcd", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "test \"tag:$value\" != wrong && label abcd", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "test \"tag:$value\" = ta || label abcd", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "test \"tag:$value\" = tag: && label abcd", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
   check(gate, "label 'éa'", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "label 'éé'", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "label $'\\xc3\\xa9\\xc3\\xa9'", SG_EFFECT_MATCH, SG_VERDICT_DENY,

@@ -200,6 +200,15 @@ bool shell_word_inverse_quoted_scalar_affix(
     size_t observed_length, const char **name, size_t *name_length,
     const char **value, size_t *value_length) SHELL_NONNULL(1, 3, 5, 6, 7, 8);
 
+/* A completely admitted one-scalar field cannot equal the supplied
+ * literal because its fixed affixes disagree. Failure to classify the
+ * source or a compatible (including empty) middle is not an exclusion. */
+bool shell_word_quoted_scalar_affix_cannot_equal(const char *text,
+                                                 size_t length,
+                                                 const char *observed,
+                                                 size_t observed_length)
+    SHELL_NONNULL(1, 3);
+
 typedef bool (*shell_word_scalar_lookup_fn)(const char *name, size_t length,
                                             const char **value,
                                             size_t *value_length,

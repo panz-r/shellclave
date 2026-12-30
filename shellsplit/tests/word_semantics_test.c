@@ -8754,6 +8754,9 @@ static void invert_one_quoted_scalar_affix(void) {
     bool passive = shell_word_quoted_scalar_affix_name(
         cases[j].source, strlen(cases[j].source), &name, &width);
     CHECK(passive == (j <= 6u));
+    CHECK(shell_word_quoted_scalar_affix_cannot_equal(
+              cases[j].source, strlen(cases[j].source), cases[j].observed,
+              strlen(cases[j].observed)) == (j == 4u || j == 5u));
     name = NULL;
     width = 99u;
     bool result = shell_word_inverse_quoted_scalar_affix(

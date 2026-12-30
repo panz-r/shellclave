@@ -3626,6 +3626,31 @@ bool shell_test_scalar_length(const shell_test_value_t *words, size_t count,
   return false;
 }
 
+/* Reconstruct the same independent contradiction from retained source,
+ * including its raw result polarity. Both operands must be completely
+ * classified, rather than relying on a retained status assertion. */
+unsigned shell_test_affix_contradiction(const shell_test_value_t *words,
+                                        unsigned count, bool bracket) {
+  unsigned sides[2];
+  bool equal_on_success;
+  if (!shell_test_counted_string_equality_words(words, count, bracket, sides,
+                                                &equal_on_success))
+    return 0u;
+  for (unsigned side = 0; side < 2; ++side) {
+    const shell_test_value_t *literal = &words[sides[side ^ 1u]];
+    const shell_test_value_t *affix = &words[sides[side]];
+    char bytes[SHELL_SCALAR_OPERAND_BYTES];
+    size_t width;
+    if (literal->source && affix->source &&
+        shell_word_write_static_argument(literal->source, literal->length,
+                                         bytes, sizeof bytes, &width) &&
+        shell_word_quoted_scalar_affix_cannot_equal(
+            affix->source, affix->length, bytes, width))
+      return equal_on_success ? SHELL_TEST_FALSE : SHELL_TEST_TRUE;
+  }
+  return 0u;
+}
+
 unsigned shell_test_literal_return(const shell_test_program_t *program,
                                    int8_t *file_polarity,
                                    uint64_t *metadata_lanes) {
@@ -3637,8 +3662,11 @@ unsigned shell_test_literal_return(const shell_test_program_t *program,
   if (program->word_count && !program->admission_error &&
       shell_test_scalar_observation(program->words, program->word_count,
                                     program->bracket, &scalar, &operand) &&
-      !program->words[operand].known)
-    return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
+      !program->words[operand].known) {
+    unsigned contradiction = shell_test_affix_contradiction(
+        program->words, program->word_count, program->bracket);
+    return contradiction ? contradiction : SHELL_TEST_FALSE | SHELL_TEST_TRUE;
+  }
   shell_dep_scalar_comparison_t comparison;
   unsigned operands[2];
   if (program->word_count && !program->admission_error &&

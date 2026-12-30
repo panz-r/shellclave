@@ -242,6 +242,10 @@ bool shell_test_scalar_length(const shell_test_value_t *words, size_t count,
                               bool bracket, shell_dep_scalar_length_test_t *out,
                               unsigned *operand) SHELL_NONNULL(1, 4);
 
+unsigned shell_test_affix_contradiction(const shell_test_value_t *words,
+                                        unsigned count, bool bracket)
+    SHELL_NONNULL(1);
+
 unsigned shell_test_literal_return(const shell_test_program_t *program,
                                    int8_t *file_polarity,
                                    uint64_t *metadata_lanes)

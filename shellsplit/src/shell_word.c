@@ -382,7 +382,7 @@ typedef struct {
   const char *observed, *name;
   size_t length, prefix, suffix, name_length;
   char suffix_bytes[SHELL_SCALAR_OPERAND_BYTES];
-  bool rejected;
+  bool rejected, mismatch;
 } inverse_scalar_word_t;
 
 static bool inverse_scalar_literal(unsigned char byte, void *context) {
@@ -390,15 +390,14 @@ static bool inverse_scalar_literal(unsigned char byte, void *context) {
   if (word->rejected || !byte)
     return false;
   if (!word->name) {
-    if (word->prefix == word->length ||
+    if (word->prefix >= word->length ||
         byte != (unsigned char)word->observed[word->prefix])
-      return false;
+      word->mismatch = true;
     ++word->prefix;
   } else {
-    if (word->suffix == sizeof word->suffix_bytes ||
-        word->suffix == word->length - word->prefix)
-      return false;
-    word->suffix_bytes[word->suffix++] = (char)byte;
+    if (word->suffix < sizeof word->suffix_bytes)
+      word->suffix_bytes[word->suffix] = (char)byte;
+    ++word->suffix;
   }
   return true;
 }
@@ -420,25 +419,60 @@ static SHELL_NONNULL(1, 4) void inverse_scalar_fragment(const char *text,
   word->name_length = width;
 }
 
+typedef enum {
+  INVERSE_SCALAR_UNPROVED,
+  INVERSE_SCALAR_IMPOSSIBLE,
+  INVERSE_SCALAR_EMPTY,
+  INVERSE_SCALAR_NONEMPTY
+} inverse_scalar_relation_t;
+
+static SHELL_NONNULL(1, 3) inverse_scalar_relation_t
+    inverse_scalar_relation(const char *text, size_t length,
+                            inverse_scalar_word_t *word) {
+  if (!shell_builtin_visit_origin_word(text, length, inverse_scalar_literal,
+                                       inverse_scalar_fragment, word) ||
+      word->rejected || !word->name || (!word->prefix && !word->suffix))
+    return INVERSE_SCALAR_UNPROVED;
+  /* A prefix mismatch is useful only after the complete source shape is
+   * admitted. An overlong literal affix is impossible independently of
+   * the scalar. Never read beyond the bounded retained suffix. */
+  if (word->mismatch || word->prefix > word->length ||
+      word->suffix > word->length - word->prefix)
+    return INVERSE_SCALAR_IMPOSSIBLE;
+  if (word->suffix > sizeof word->suffix_bytes)
+    return INVERSE_SCALAR_UNPROVED;
+  if (!shell_test_span_equal(word->suffix_bytes,
+                             word->observed + word->length - word->suffix,
+                             word->suffix))
+    return shell_source_work_exhausted() ? INVERSE_SCALAR_UNPROVED
+                                         : INVERSE_SCALAR_IMPOSSIBLE;
+  return word->suffix == word->length - word->prefix ? INVERSE_SCALAR_EMPTY
+                                                     : INVERSE_SCALAR_NONEMPTY;
+}
+
 bool shell_word_inverse_quoted_scalar_affix(
     const char *text, size_t length, const char *observed,
     size_t observed_length, const char **name, size_t *name_length,
     const char **value, size_t *value_length) {
   inverse_scalar_word_t word = {.observed = observed,
                                 .length = observed_length};
-  if (!shell_builtin_visit_origin_word(text, length, inverse_scalar_literal,
-                                       inverse_scalar_fragment, &word) ||
-      word.rejected || !word.name || (!word.prefix && !word.suffix) ||
-      word.suffix >= observed_length - word.prefix ||
-      !shell_test_span_equal(word.suffix_bytes,
-                             observed + observed_length - word.suffix,
-                             word.suffix))
+  if (inverse_scalar_relation(text, length, &word) != INVERSE_SCALAR_NONEMPTY)
     return false;
   *name = word.name;
   *name_length = word.name_length;
   *value = observed + word.prefix;
   *value_length = observed_length - word.prefix - word.suffix;
   return true;
+}
+
+bool shell_word_quoted_scalar_affix_cannot_equal(const char *text,
+                                                 size_t length,
+                                                 const char *observed,
+                                                 size_t observed_length) {
+  inverse_scalar_word_t word = {.observed = observed,
+                                .length = observed_length};
+  return inverse_scalar_relation(text, length, &word) ==
+         INVERSE_SCALAR_IMPOSSIBLE;
 }
 
 typedef struct {

@@ -28960,14 +28960,13 @@ static SHELL_NONNULL(1, 2, 3) bool dep_scalar_string_recipe(
   return true;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4) bool dep_retained_scalar_test_words(
+static SHELL_NONNULL(1, 2, 3, 4) bool dep_retained_scalar_test_source(
     const shell_dep_cmd_t *cmd, shell_test_value_t words[5],
     unsigned *word_count, bool *is_bracket) {
   if (cmd->kind != SHELL_COMMAND_SIMPLE)
     return false;
   unsigned head = cmd->effective_command_token;
-  if (cmd->status_builtin_return != SHELL_DEP_RETURN_EITHER ||
-      !cmd->effective_command_known ||
+  if (!cmd->effective_command_known ||
       !dep_builtin_return_wrapper(cmd->effective_command_wrapper) ||
       head >= cmd->token_count || cmd->token_count - head - 1u > 5u)
     return false;
@@ -28984,6 +28983,22 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_retained_scalar_test_words(
   *word_count = count;
   *is_bracket = bracket;
   return true;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4) bool dep_retained_scalar_test_words(
+    const shell_dep_cmd_t *cmd, shell_test_value_t words[5], unsigned *count,
+    bool *bracket) {
+  if (!cmd->status_builtin_return ||
+      !dep_retained_scalar_test_source(cmd, words, count, bracket))
+    return false;
+  if (cmd->status_builtin_return == SHELL_DEP_RETURN_EITHER)
+    return true;
+  unsigned contradiction =
+      shell_test_affix_contradiction(words, *count, *bracket);
+  return (contradiction == SHELL_TEST_TRUE &&
+          cmd->status_builtin_return == SHELL_DEP_RETURN_SUCCESS) ||
+         (contradiction == SHELL_TEST_FALSE &&
+          cmd->status_builtin_return == SHELL_DEP_RETURN_FAILURE);
 }
 
 bool shell_dep_scalar_string_test(const shell_dep_cmd_t *cmd,
@@ -53487,6 +53502,21 @@ static SHELL_NONNULL(1) bool dep_prepare_retained_test(
     const shell_dep_cmd_t *owner, uint32_t target,
     dep_test_observation_inventory_t *inventory,
     dep_test_return_observation_t *test_result) {
+  shell_test_value_t affix_words[5];
+  unsigned affix_count;
+  bool affix_bracket;
+  if (dep_retained_scalar_test_source(owner, affix_words, &affix_count,
+                                      &affix_bracket)) {
+    unsigned contradiction =
+        shell_test_affix_contradiction(affix_words, affix_count, affix_bracket);
+    if (contradiction) {
+      if (inventory)
+        inventory->metadata_lanes = 0u;
+      if (test_result)
+        *test_result = (dep_test_return_observation_t){contradiction, 0};
+      return true;
+    }
+  }
   if (shell_dep_flow_passive_scalar_predicate(owner)) {
     /* The shared counted source recipe has no file observations and
      * admits both returns without decoding a runtime operand. */
