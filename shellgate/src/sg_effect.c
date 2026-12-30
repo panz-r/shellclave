@@ -12748,7 +12748,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_byte_count(
   const shell_dep_cmd_t *cmd = &node->cmd;
   entry_scalar_arguments_t *scalar = subjects->entry_scalar;
   if (clause->kind != SG_EFFECT_COMMAND_ARG_BYTE_COUNT || !scalar ||
-      !direct_operand_owner(cmd) || cmd->token_count < 2u || model->from_end ||
+      !direct_operand_owner(cmd) || cmd->token_count < 2u ||
       model->operand_prefix.length || model->unresolved_prefix.length ||
       model->data_window_marker.length)
     return false;
