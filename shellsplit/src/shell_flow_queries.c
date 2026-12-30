@@ -6021,6 +6021,42 @@ static SHELL_NONNULL(1, 3, 5) void flow_catalog_intern_composed(
   catalog->materialized_slot[id] = (uint8_t)(++*used);
 }
 
+typedef struct {
+  const shell_dep_cmd_t *cmd;
+  flow_catalog_contributor_set_t set;
+  bool incomplete;
+} flow_printf_contributor_capture_t;
+
+static void flow_capture_printf_contributors(
+    uint32_t token, const shell_word_reference_set_t *refs, void *context) {
+  flow_printf_contributor_capture_t *capture = context;
+  if (!refs || token >= capture->cmd->token_count || capture->incomplete) {
+    capture->incomplete = true;
+    return;
+  }
+  for (uint8_t j = 0; j < refs->count; ++j) {
+    shell_word_reference_span_t ref = refs->spans[j];
+    const char *name = capture->cmd->tokens[token] + ref.offset;
+    uint8_t i = 0u;
+    for (; i < capture->set.refs.count; ++i) {
+      shell_word_reference_span_t previous = capture->set.refs.spans[i];
+      if (previous.length == ref.length &&
+          !memcmp(capture->cmd->tokens[capture->set.token[i]] + previous.offset,
+                  name, ref.length))
+        break;
+    }
+    if (i < capture->set.refs.count)
+      continue;
+    if (i == SHELL_WORD_REFERENCE_SLOTS) {
+      capture->incomplete = true;
+      return;
+    }
+    capture->set.token[i] = (uint8_t)token;
+    capture->set.refs.spans[i] = ref;
+    ++capture->set.refs.count;
+  }
+}
+
 /* Publish the actual writer name independently of rendered data. The
  * target borrows a stable incoming byte class in this catalog; its
  * successful value can still remain unknown. */
@@ -6120,12 +6156,21 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
         flow_catalog_add_printf_contributors(dep, catalog, point->owner);
       char bytes[sizeof(((flow_literal_value_key_t *)0)->bytes)];
       size_t written;
+      flow_printf_contributor_capture_t capture = {.cmd = cmd};
       if (!limited && catalog->writes[point->owner].name &&
-          shell_dep_printf_bound_assignment_bytes(
+          shell_dep_printf_bound_assignment_bytes_with_contributors(
               dep, point->owner, &write, bytes, sizeof bytes, &written,
-              flow_catalog_lookup_at, &query))
+              flow_catalog_lookup_at, &query,
+              flow_catalog_contributors(catalog, point->owner)
+                  ? NULL
+                  : flow_capture_printf_contributors,
+              &capture)) {
         flow_catalog_intern_composed(catalog, point->owner, bytes, written,
                                      &used);
+        if (!capture.incomplete)
+          flow_catalog_add_contributor_set(dep, catalog, point->owner,
+                                           &capture.set);
+      }
     }
     for (uint8_t link = flow_composed_first(dep, point, catalog);
          link && budget && !limited;

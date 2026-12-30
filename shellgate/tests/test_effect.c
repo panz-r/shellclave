@@ -62074,6 +62074,30 @@ static void test_ordinary_scalar_copy_origin(void) {
         "ordinary_origin \"$copy\"",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate,
+        "secret=red; printf -v copy '%s' \"${secret:1}\" && ordinary_origin "
+        "\"$copy\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "secret=red; dest=copy; printf \"-v$dest\" '%s' \"${secret#r}\" && "
+        "ordinary_origin \"$copy\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "secret=; printf -v copy '%s' \"${secret:-local}\" && ordinary_origin "
+        "\"$copy\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "secret=red; printf -v copy '%s' \"${secret:+local}\" && "
+        "ordinary_origin \"$copy\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "secret=red; printf -v copy '%b%s' 'local\\c' \"$secret\" && "
+        "ordinary_origin \"$copy\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "secret=red; printf -v copy '%s%b' \"${secret:1}\" 'local\\c' && "
+        "ordinary_origin \"$copy\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
         "secret=red; seed=\"$secret\" && dest=copy && printf \"-v$dest\" '%s' "
         "\"$seed\" && ordinary_origin \"$copy\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
