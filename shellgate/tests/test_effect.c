@@ -4971,6 +4971,19 @@ static void test_effective_launch_environment(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 60100);
   check_with_limits(gate,
+                    "[[ -z \"$seed\" ]] && VERIFY=${seed:-on} publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "test -n \"$seed\" || VERIFY=${seed:-on} publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "[[ -z \"$seed\" ]] && VERIFY=${seed:+on} publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(
+      gate,
+      "[[ -z \"$seed\" ]] && chosen=on$seed && VERIFY=$chosen publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
                     "[[ -n \"$seed\" ]] && VERIFY=${seed:+on} publish_fixture",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate,
@@ -16745,8 +16758,8 @@ static void test_label_bounds_actual_argv_bytes(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "test \"$value\" = abc && test \"$value\" = abcd && label abcd",
         SG_EFFECT_NO_MATCH, 0, 0);
-  check(gate, "test \"$value\" = '' && label \"$value\"", SG_EFFECT_UNKNOWN,
-        SG_VERDICT_DENY, rule.id);
+  check(gate, "test \"$value\" = '' && label \"$value\"", SG_EFFECT_NO_MATCH, 0,
+        0);
   check(gate, "known=abc; test \"$value\" = \"$known\" && label \"$value\"",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "known=abcd; test \"$value\" = \"$known\" && label \"$value\"",

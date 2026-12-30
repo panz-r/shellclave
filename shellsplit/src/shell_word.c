@@ -547,6 +547,13 @@ static SHELL_NONNULL(1, 3, 4, 5) bool bound_quoted_selection(
     *count = alternative_length;
     return true;
   }
+  if (binding == SHELL_WORD_SCALAR_EMPTY_OR_UNSET) {
+    if (!colon)
+      return false;
+    *value = alternative;
+    *count = source[op] == '-' ? alternative_length : 0u;
+    return true;
+  }
   if (binding == SHELL_WORD_SCALAR_UNKNOWN)
     return false;
   bool present = binding == SHELL_WORD_SCALAR_SET && (!colon || *count);
@@ -573,7 +580,9 @@ static SHELL_NONNULL(1, 2, 4, 5) bool bound_completed_scalar(
       bound_scalar_binding(word, name, width, value, length);
   if (binding == SHELL_WORD_SCALAR_SET)
     return true;
-  if (binding != SHELL_WORD_SCALAR_UNSET || !word->completed)
+  if ((binding != SHELL_WORD_SCALAR_UNSET &&
+       binding != SHELL_WORD_SCALAR_EMPTY_OR_UNSET) ||
+      !word->completed)
     return false;
   *value = "";
   *length = 0u;
@@ -888,7 +897,9 @@ static SHELL_NONNULL(1, 4) void bound_quoted_fragment(const char *source,
       known = binding == SHELL_WORD_SCALAR_SET;
       if (known)
         bound_scalar_contributes(word, name, width);
-      else if (binding == SHELL_WORD_SCALAR_UNSET && word->completed) {
+      else if ((binding == SHELL_WORD_SCALAR_UNSET ||
+                binding == SHELL_WORD_SCALAR_EMPTY_OR_UNSET) &&
+               word->completed) {
         value = "";
         count = 0u;
         known = true;

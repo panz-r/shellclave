@@ -10265,7 +10265,7 @@ typedef struct {
   const char *name;
   size_t name_length;
   uint8_t documents[SHELL_DEP_MAX_NODES];
-  shell_flow_owner_set_t unset, set_opaque, set_nonempty;
+  shell_flow_owner_set_t unset, set_opaque, set_nonempty, nullish;
   uint8_t decoded_document;
   const char *value;
   size_t length;
@@ -12682,7 +12682,8 @@ static SHELL_NONNULL(1, 3, 5, 6, 7) bool bound_effect_field(
           cmd->tokens[token], cmd->token_lens[token], &name, &name_length)) {
     shell_word_scalar_binding_t binding = effect_bound_scalar_binding_lookup(
         name, name_length, value, width, query);
-    if (binding == SHELL_WORD_SCALAR_UNSET) {
+    if (binding == SHELL_WORD_SCALAR_UNSET ||
+        binding == SHELL_WORD_SCALAR_EMPTY_OR_UNSET) {
       *value = "";
       *width = 0u;
       return true; /* an actual reached quoted field, not a split word */
@@ -13360,7 +13361,7 @@ static SHELL_NONNULL(1, 2, 3, 6) entry_scalar_argument_t *entry_scalar_row(
   shell_flow_literal_scalar_binding_scoped(
       graph, memo->flow, memo->phases, memo->schedule, memo->catalog, name,
       width, memo->launch_setup, row->documents, &row->unset, &row->set_opaque,
-      &row->set_nonempty);
+      &row->set_nonempty, &row->nullish);
   return row;
 }
 
@@ -13382,6 +13383,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) shell_word_scalar_binding_t
       entry_scalar_row(graph, memo, name, width, owner, error);
   if (!row)
     return SHELL_WORD_SCALAR_UNKNOWN;
+  if (shell_flow_owner_contains(&row->nullish, owner))
+    return SHELL_WORD_SCALAR_EMPTY_OR_UNSET;
   if (shell_flow_owner_contains(&row->unset, owner))
     return SHELL_WORD_SCALAR_UNSET;
   if (shell_flow_owner_contains(&row->set_nonempty, owner))

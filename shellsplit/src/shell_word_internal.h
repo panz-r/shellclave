@@ -234,6 +234,7 @@ typedef bool (*shell_word_scalar_lookup_fn)(const char *name, size_t length,
 typedef enum {
   SHELL_WORD_SCALAR_UNKNOWN,
   SHELL_WORD_SCALAR_UNSET,
+  SHELL_WORD_SCALAR_EMPTY_OR_UNSET, /* nullish, ordinary set state unknown */
   SHELL_WORD_SCALAR_SET,
   SHELL_WORD_SCALAR_SET_NONEMPTY, /* proved nonempty, unknown bytes */
   SHELL_WORD_SCALAR_SET_OPAQUE,   /* proved binding, not proved bytes */

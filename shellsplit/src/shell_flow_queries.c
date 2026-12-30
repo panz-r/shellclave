@@ -4242,8 +4242,9 @@ enum {
   FLOW_SCALAR_UNSET_TOKEN = SHELL_FLOW_NO_OWNER - 3u,
   FLOW_SCALAR_SET_OPAQUE_TOKEN = SHELL_FLOW_NO_OWNER - 4u,
   FLOW_SCALAR_SET_NONEMPTY_TOKEN = SHELL_FLOW_NO_OWNER - 5u,
+  FLOW_SCALAR_NULLISH_TOKEN = SHELL_FLOW_NO_OWNER - 6u,
 };
-_Static_assert(SHELL_DEP_MAX_NODES < FLOW_SCALAR_SET_NONEMPTY_TOKEN,
+_Static_assert(SHELL_DEP_MAX_NODES < FLOW_SCALAR_NULLISH_TOKEN,
                "symbolic result token is distinct from biased launch IDs");
 /* A value class join can lose exact bytes while retaining an ordinary
  * set binding. Never apply this lattice to job identities or origin facts. */
@@ -4259,6 +4260,20 @@ static SHELL_NONNULL(1) bool flow_scalar_nonempty_token(
   return shell_flow_literal_scalar_catalog_bytes(
              catalog, token - (biased ? 1u : 0u), &bytes, &count) &&
          count;
+}
+
+static SHELL_NONNULL(1) bool flow_scalar_nullish_token(
+    const shell_flow_literal_scalar_catalog_t *catalog, uint8_t token,
+    bool biased) {
+  if (token == FLOW_SCALAR_UNSET_TOKEN || token == FLOW_SCALAR_NULLISH_TOKEN)
+    return true;
+  if (biased && !token)
+    return false;
+  const char *bytes;
+  size_t count;
+  return shell_flow_literal_scalar_catalog_bytes(
+             catalog, token - (biased ? 1u : 0u), &bytes, &count) &&
+         !count;
 }
 
 static SHELL_NONNULL(1) uint8_t
@@ -5291,13 +5306,15 @@ static SHELL_NONNULL(1, 2, 6) uint8_t
       !memcmp(name, state->protected_name, length))
     return FLOW_JOB_PROTECTED_ORIGIN_TOKEN;
   if (length == state->length && !memcmp(name, state->name, length))
-    return attributes & 1u || saved == FLOW_SCALAR_UNSET_TOKEN
+    return attributes & 1u || (saved == FLOW_SCALAR_UNSET_TOKEN ||
+                               saved == FLOW_SCALAR_NULLISH_TOKEN)
                ? SHELL_FLOW_NO_OWNER
                : saved;
   for (unsigned j = 0; j < state->copy_count; ++j)
     if (length == state->copy[j].length &&
         !memcmp(name, state->copy[j].name, length))
-      return attributes & (2u << j) || copy[j] == FLOW_SCALAR_UNSET_TOKEN
+      return attributes & (2u << j) || (copy[j] == FLOW_SCALAR_UNSET_TOKEN ||
+                                        copy[j] == FLOW_SCALAR_NULLISH_TOKEN)
                  ? SHELL_FLOW_NO_OWNER
                  : copy[j];
   return SHELL_FLOW_NO_OWNER;
@@ -5719,6 +5736,10 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
         presence_test && flow_scalar_equality_edge(
                              dep, point, (uint8_t)e,
                              presence.empty_return == SHELL_DEP_RETURN_FAILURE);
+    bool nullish_edge = presence_test &&
+                        flow_scalar_equality_edge(dep, point, (uint8_t)e,
+                                                  presence.empty_return ==
+                                                      SHELL_DEP_RETURN_SUCCESS);
     uint8_t old = state->last[to];
     uint8_t joined = flow_job_join(old, last);
     bool changed = old != joined;
@@ -5751,6 +5772,11 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
           !memcmp(state->name, presence.name, state->length) &&
           !flow_scalar_nonempty_token(state->literal_catalog, value, true))
         value = FLOW_SCALAR_SET_NONEMPTY_TOKEN;
+      if (nullish_edge && !(attributes & 1u) &&
+          state->length == presence.name_length &&
+          !memcmp(state->name, presence.name, state->length) &&
+          !flow_scalar_nullish_token(state->literal_catalog, value, true))
+        value = FLOW_SCALAR_NULLISH_TOKEN;
       joined = state->literal_catalog && !state->protected_name
                    ? flow_scalar_join(state->literal_catalog, old, value, true)
                    : flow_job_join(old, value);
@@ -5780,6 +5806,11 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
           !memcmp(state->copy[j].name, presence.name, state->copy[j].length) &&
           !flow_scalar_nonempty_token(state->literal_catalog, value, true))
         value = FLOW_SCALAR_SET_NONEMPTY_TOKEN;
+      if (nullish_edge && !(attributes & (2u << j)) &&
+          state->copy[j].length == presence.name_length &&
+          !memcmp(state->copy[j].name, presence.name, state->copy[j].length) &&
+          !flow_scalar_nullish_token(state->literal_catalog, value, true))
+        value = FLOW_SCALAR_NULLISH_TOKEN;
       joined = state->literal_catalog && !state->protected_name
                    ? flow_scalar_join(state->literal_catalog, old, value, true)
                    : flow_job_join(old, value);
@@ -6047,6 +6078,8 @@ static SHELL_NONNULL(1, 3, 4) shell_word_scalar_binding_t
         const char **bytes, size_t *length) {
   if (token == FLOW_SCALAR_UNSET_TOKEN)
     return SHELL_WORD_SCALAR_UNSET;
+  if (token == FLOW_SCALAR_NULLISH_TOKEN)
+    return SHELL_WORD_SCALAR_EMPTY_OR_UNSET;
   if (token == FLOW_SCALAR_SET_OPAQUE_TOKEN)
     return SHELL_WORD_SCALAR_SET_OPAQUE;
   if (token == FLOW_SCALAR_SET_NONEMPTY_TOKEN)
@@ -6094,7 +6127,8 @@ flow_catalog_binding_at(const char *name, size_t width, const char **bytes,
           ? saved[query->at] - 1u
       : clean && (saved[query->at] == FLOW_SCALAR_UNSET_TOKEN ||
                   saved[query->at] == FLOW_SCALAR_SET_OPAQUE_TOKEN ||
-                  saved[query->at] == FLOW_SCALAR_SET_NONEMPTY_TOKEN)
+                  saved[query->at] == FLOW_SCALAR_SET_NONEMPTY_TOKEN ||
+                  saved[query->at] == FLOW_SCALAR_NULLISH_TOKEN)
           ? saved[query->at]
           : SHELL_FLOW_NO_OWNER;
   if (query->count < SHELL_WORD_REFERENCE_SLOTS) {
@@ -6493,13 +6527,16 @@ void shell_flow_literal_scalar_binding_scoped(
     const shell_flow_literal_scalar_catalog_t *catalog, const char *name,
     size_t length, const shell_flow_owner_set_t *enclosing_setup,
     uint8_t documents[SHELL_DEP_MAX_NODES], shell_flow_owner_set_t *unset,
-    shell_flow_owner_set_t *set_opaque, shell_flow_owner_set_t *set_nonempty) {
+    shell_flow_owner_set_t *set_opaque, shell_flow_owner_set_t *set_nonempty,
+    shell_flow_owner_set_t *nullish) {
   if (unset)
     *unset = (shell_flow_owner_set_t){0};
   if (set_opaque)
     *set_opaque = (shell_flow_owner_set_t){0};
   if (set_nonempty)
     *set_nonempty = (shell_flow_owner_set_t){0};
+  if (nullish)
+    *nullish = (shell_flow_owner_set_t){0};
   if (!shell_flow_literal_scalar_catalog_has_target(catalog, name, length)) {
     memset(documents, SHELL_FLOW_NO_OWNER, SHELL_DEP_MAX_NODES);
     return;
@@ -6544,7 +6581,8 @@ void shell_flow_literal_scalar_binding_scoped(
                       ? saved[at] - 1u
                   : clean && (saved[at] == FLOW_SCALAR_UNSET_TOKEN ||
                               saved[at] == FLOW_SCALAR_SET_OPAQUE_TOKEN ||
-                              saved[at] == FLOW_SCALAR_SET_NONEMPTY_TOKEN)
+                              saved[at] == FLOW_SCALAR_SET_NONEMPTY_TOKEN ||
+                              saved[at] == FLOW_SCALAR_NULLISH_TOKEN)
                       ? saved[at]
                       : SHELL_FLOW_NO_OWNER;
     flow_scalar_observe_value(catalog, owner, doc, documents, &seen);
@@ -6563,7 +6601,8 @@ void shell_flow_literal_scalar_binding_scoped(
         : !(attributes[at] & 1u) &&
                 (saved[at] == FLOW_SCALAR_UNSET_TOKEN ||
                  saved[at] == FLOW_SCALAR_SET_OPAQUE_TOKEN ||
-                 saved[at] == FLOW_SCALAR_SET_NONEMPTY_TOKEN)
+                 saved[at] == FLOW_SCALAR_SET_NONEMPTY_TOKEN ||
+                 saved[at] == FLOW_SCALAR_NULLISH_TOKEN)
             ? saved[at]
             : SHELL_FLOW_NO_OWNER;
     uint8_t member = flow->points[at].owner;
@@ -6585,6 +6624,10 @@ void shell_flow_literal_scalar_binding_scoped(
       if (set_nonempty)
         shell_flow_owner_insert(set_nonempty, owner);
       documents[owner] = SHELL_FLOW_NO_OWNER;
+    } else if (documents[owner] == FLOW_SCALAR_NULLISH_TOKEN) {
+      if (nullish)
+        shell_flow_owner_insert(nullish, owner);
+      documents[owner] = SHELL_FLOW_NO_OWNER;
     }
 }
 
@@ -6597,7 +6640,7 @@ void shell_flow_literal_scalar_origin_scoped(
     uint8_t documents[SHELL_DEP_MAX_NODES]) {
   shell_flow_literal_scalar_binding_scoped(
       dep, flow, commands, schedule, catalog, name, length, enclosing_setup,
-      documents, NULL, NULL, NULL);
+      documents, NULL, NULL, NULL, NULL);
 }
 
 void shell_flow_literal_scalar_origin_with_catalog(
