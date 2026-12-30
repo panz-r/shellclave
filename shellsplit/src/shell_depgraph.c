@@ -16928,6 +16928,50 @@ static SHELL_NONNULL(1) bool dep_validation_external_return(
 /* Shared with the scalar analysis: these names have Bash-defined behavior
  * beyond the ordinary scalar and export-attribute contract. */
 
+/* An export assignment can read a single ordinary scalar without argv
+ * splitting. Classify the source name independently of any known value. */
+static SHELL_NONNULL(1, 3, 4) bool dep_environment_copy_source(
+    const char *value, size_t width, const char **name, size_t *length) {
+  return (shell_word_quoted_named_parameter(value, width, name, length) ||
+          shell_source_word_parameter_name(value, width, name, length)) &&
+         shell_builtin_plain_scalar_name(*name, *length);
+}
+
+bool shell_dep_env_operand_copy_source(const shell_dep_cmd_t *cmd,
+                                       uint32_t operand, const char **name,
+                                       size_t *length) {
+  uint16_t operation = shell_dep_env_operation(cmd->status_env);
+  if ((operation != SHELL_DEP_ENV_EXPORT &&
+       operation != SHELL_DEP_ENV_REMOVE_EXPORT) ||
+      operand < shell_dep_env_operand_index(cmd, cmd->status_env) ||
+      operand >= cmd->token_count)
+    return false;
+  const char *word = cmd->tokens[operand];
+  size_t width = cmd->token_lens[operand];
+  const char *equal = memchr(word, '=', width);
+  if (!equal)
+    return false;
+  size_t start = (size_t)(equal - word) + 1u;
+  return dep_environment_copy_source(word + start, width - start, name, length);
+}
+
+bool shell_dep_env_reads_scalar(const shell_dep_cmd_t *cmd, const char *name,
+                                size_t length) {
+  uint16_t operation = shell_dep_env_operation(cmd->status_env);
+  if (operation != SHELL_DEP_ENV_EXPORT &&
+      operation != SHELL_DEP_ENV_REMOVE_EXPORT)
+    return false;
+  for (uint32_t j = shell_dep_env_operand_index(cmd, cmd->status_env);
+       j < cmd->token_count; ++j) {
+    const char *source;
+    size_t width;
+    if (shell_dep_env_operand_copy_source(cmd, j, &source, &width) &&
+        width == length && !memcmp(source, name, length))
+      return true;
+  }
+  return false;
+}
+
 /* Return the identifier width for an emitted environment binding. PATH is
  * admissible here because only export membership and its literal bytes are
  * transferred. This does not certify scalar lowering, hash invalidation,
@@ -16958,7 +17002,11 @@ static SHELL_NONNULL(1) uint16_t
                                .value_len = (uint32_t)(end - name - 1u)};
       char bytes[SHELL_SCALAR_OPERAND_BYTES];
       size_t written;
-      if (!shell_dep_doc_write_exact_scalar_value(&value, bytes, sizeof bytes,
+      const char *source;
+      size_t source_length;
+      if (!dep_environment_copy_source(value.value, value.value_len, &source,
+                                       &source_length) &&
+          !shell_dep_doc_write_exact_scalar_value(&value, bytes, sizeof bytes,
                                                   &written))
         return 0;
     }

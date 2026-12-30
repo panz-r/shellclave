@@ -7,6 +7,13 @@
 #include "shell_expand_internal.h"
 #include "shell_tokenizer_full_internal.h"
 
+/* Exact passive source read in a certified export assignment. */
+bool shell_dep_env_operand_copy_source(const shell_dep_cmd_t *cmd,
+                                       uint32_t operand, const char **name,
+                                       size_t *length) SHELL_NONNULL(1, 3, 4);
+bool shell_dep_env_reads_scalar(const shell_dep_cmd_t *cmd, const char *name,
+                                size_t length) SHELL_NONNULL(1, 2);
+
 typedef struct {
   shell_dep_word_value_t word;
   size_t source_start, source_end;

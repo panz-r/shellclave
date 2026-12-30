@@ -18399,6 +18399,19 @@ static void env_own_read_updates_only_exact_target_on_raw_success(void) {
   }
 }
 
+static void env_export_copy_establishes_presence_without_value_guess(void) {
+  CHECK(last_export("export TRACK=\"$unknown\" && build", "TRACK") ==
+        SHELL_FLOW_ENV_PRESENT);
+  CHECK(last_export("export TRACK=$unknown && build", "TRACK") ==
+        SHELL_FLOW_ENV_PRESENT);
+  CHECK(last_export("export -n TRACK=\"$unknown\" && build", "TRACK") ==
+        SHELL_FLOW_ENV_ABSENT);
+  CHECK(last_export("export OTHER=\"$unknown\" TRACK=known && build",
+                    "TRACK") == SHELL_FLOW_ENV_PRESENT);
+  CHECK(last_export("unset TRACK && { export TRACK=\"$unknown\" || build; }",
+                    "TRACK") == SHELL_FLOW_ENV_UNKNOWN);
+}
+
 /* Only the back edge is synthetic. Reuse actual parsed command metadata
  * and setup/return phases. This tests the flow tier, not loop admission. */
 static void launch_back_edge(const shell_dep_graph_t *dep,
@@ -18715,12 +18728,15 @@ static void wrapped_env_query_no_transfer(void) {
 
 static void wrapped_env_dynamic_boundary(void) {
 
-  CHECK(wrapper_env_fact("command export TRACK=$value", true) == 0);
+  CHECK(wrapper_env_fact("command export TRACK=$value", true) ==
+        SHELL_DEP_ENV_EXPORT);
   CHECK(wrapper_env_fact("builtin unset -v \"$name\"", true) == 0);
   CHECK(wrapper_env_fact("command \"$builtin\" TRACK=demo", true) == 0);
-  CHECK(wrapper_env_fact("export TRACK=demo OTHER=$value", true) == 0);
+  CHECK(wrapper_env_fact("export TRACK=demo OTHER=$value", true) ==
+        SHELL_DEP_ENV_EXPORT);
   CHECK(wrapper_env_fact("export TRACK=demo OTHER+=x", true) == 0);
-  CHECK(wrapper_env_fact("export TRACK=demo PATH=$candidate", true) == 0);
+  CHECK(wrapper_env_fact("export TRACK=demo PATH=$candidate", true) ==
+        SHELL_DEP_ENV_EXPORT);
   CHECK(wrapper_env_fact("export TRACK=demo IFS=:", true) == 0);
   CHECK(wrapper_env_fact("export -n TRACK -p", true) == 0);
   CHECK(wrapper_env_fact("unset -v TRACK \"$name\"", true) == 0);
@@ -23419,6 +23435,7 @@ int main(void) {
   env_printf_assignment_changes_only_selected_export_value();
   env_capture_transfer_preserves_export_membership();
   env_scalar_store_replaces_exported_value();
+  env_export_copy_establishes_presence_without_value_guess();
   env_setter_routes();
   env_cycle_join();
   env_cycle_reset();

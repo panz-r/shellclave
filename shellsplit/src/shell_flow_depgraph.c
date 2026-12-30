@@ -1022,6 +1022,15 @@ bool shell_flow_program_from_depgraph(
         to->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_SEARCH &&
         model->stages[e->to].kind == CONTROL_RETURN)
       continue;
+    /* A source-certified export assignment reads a passive RHS, while
+     * its current-shell write remains on the existing raw return lanes. */
+    if (e->type == SHELL_EDGE_ENV && e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ &&
+        from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
+        to->type == SHELL_NODE_CMD &&
+        model->stages[e->to].kind == CONTROL_RETURN &&
+        shell_dep_env_reads_scalar(&to->cmd, from->doc.name,
+                                   from->doc.name_len))
+      continue;
     /* A counted Bash test/[ reads its one certified scalar in argv.
      * Keep the exact dependency attached to the ordinary invocation and
      * raw returns instead of adding a competing conditional stage. */
