@@ -12593,12 +12593,6 @@ static SHELL_NONNULL(1, 2) bool operand_byte_property_matches(
                    length <= clause->maximum_operand_bytes;
 }
 
-static bool scalar_value_property(sg_effect_kind_t kind) {
-  return scalar_byte_property(kind) || destination_kind(kind) ||
-         kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE ||
-         kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK;
-}
-
 /* Static operands and reaching scalar operands share exactly the authored
  * numeric units, mode masks, bytes and destination comparison. */
 static SHELL_NONNULL(1, 2) fact_truth_t
@@ -12697,75 +12691,6 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) bool append_bound_effect_argv(
   return cursor->fields != 0u;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 5) bool marked_operand_view(
-    const sg_effect_operand_model_t *model, const unsigned char *argv,
-    const effect_argv_cursor_t *cursor, shell_netstring_view_t *field,
-    size_t *index);
-
-/* Build one exact logical argv with the normal netstring builder.
- * Resolved word vectors retain zero/multiple fields; unresolved ordinary
- * quoted scalar fragments borrow their actual per-invocation values.
- * Never reinterpret a resolved word or equate token count with argv width. */
-static SHELL_NONNULL(1, 2, 3, 4, 5) bool entry_scalar_value_requirement(
-    const shell_dep_node_t *node, const sg_effect_clause_t *clause,
-    command_subject_index_t *subjects, sg_error_t *error, fact_truth_t *result,
-    uint32_t *slot) {
-  const sg_effect_operand_model_t *model = clause->operand_model;
-  if (!subjects->entry_scalar || !subjects->entry_scalar->flow)
-    return false;
-  char word[EFFECT_ARGV_CAPACITY];
-  size_t head_length;
-  const shell_dep_word_value_t *head_value;
-  if (modeled_operand_scope(node, model, subjects->arguments, word, sizeof word,
-                            &head_length, &head_value) != FACT_YES)
-    return false;
-  unsigned char argv[EFFECT_ARGV_CAPACITY];
-  effect_argv_cursor_t cursor = {0};
-  if (!append_effect_word(argv, &cursor, head_value, word, head_length))
-    return false;
-  bool borrowed = false;
-  if (!append_bound_effect_argv(node, subjects, 1u, argv, &cursor, error,
-                                &borrowed))
-    return false;
-  if (!borrowed)
-    return false; /* The ordinary frame owns an all-static replay. */
-  fact_truth_t shape =
-      match_effect_argv(model->shape_policy, argv, cursor.used, error);
-  if (*error != SG_OK)
-    return false;
-  fact_truth_t subject =
-      clause->owner_policy == model->shape_policy
-          ? shape
-          : match_effect_argv(clause->owner_policy, argv, cursor.used, error);
-  if (*error != SG_OK)
-    return false;
-  size_t index = operand_slot_for_width(model, cursor.fields);
-  shell_netstring_view_t field;
-  size_t length;
-  if (subject == FACT_NO)
-    *result = FACT_NO;
-  else if (shape == FACT_YES &&
-           (model->data_window_marker.length
-                ? marked_operand_view(model, argv, &cursor, &field, &index)
-                : index && framed_operand_view((const char *)argv, cursor.used,
-                                               index, &field, NULL)) &&
-           modeled_operand_bytes(
-               model, (const char *)field.payload,
-               &(operand_selection_t){.length = field.payload_length}, &length,
-               scalar_byte_property(clause->kind))) {
-    if (slot)
-      *slot = (uint32_t)index;
-    fact_truth_t proof = modeled_operand_value_property(
-        clause, (const char *)field.payload + model->operand_prefix.length,
-        length);
-    *result = proof == FACT_YES                         ? FACT_NO
-              : proof == FACT_NO && subject == FACT_YES ? FACT_YES
-                                                        : FACT_UNKNOWN;
-  } else
-    *result = FACT_UNKNOWN;
-  return true;
-}
-
 /* Compare one certified operand. Neither a destination string nor a
  * numeric interval implies the external command actually obeys it. */
 static fact_truth_t modeled_value_requirement(const shell_dep_node_t *node,
@@ -12793,13 +12718,6 @@ static fact_truth_t modeled_value_requirement(const shell_dep_node_t *node,
       *slot = selection.slot;
     proof = modeled_operand_value_property(
         c, storage->data + model->operand_prefix.length, length);
-  }
-  if (proof == FACT_UNKNOWN && *error == SG_OK &&
-      scalar_value_property(c->kind)) {
-    fact_truth_t violation;
-    if (entry_scalar_value_requirement(node, c, subjects, error, &violation,
-                                       slot))
-      return violation;
   }
   if (proof == FACT_YES)
     return FACT_NO;
@@ -47521,9 +47439,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
     }
     if (queries & (SG_FLOW_UNARY_COMMAND | SG_FLOW_SETUP_LIMIT)) {
       if (!entry_scalar.flow &&
-          (scalar_value_property(step->rule.first.kind) ||
-           scalar_value_property(step->rule.second.kind) ||
-           step->rule.first.kind == SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT)) {
+          step->rule.first.kind == SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT) {
         if (modeled && commands_indexed) {
           ensure_flow_schedule(&flow, &reached, &schedule);
           entry_scalar.flow = &flow;
