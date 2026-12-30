@@ -17802,6 +17802,52 @@ static SHELL_NONNULL(1, 2, 3, 4) bool opaque_attached_profile(
   return false;
 }
 
+/* The prefix ends before the first value-taking member. This works for
+ * exact clusters and for a certified known control prefix of an opaque
+ * attached value; the unknown payload never participates as flags. */
+static SHELL_NONNULL(1, 2, 3, 5, 8) setting_evidence_t
+    apply_cluster_setting_flags(const sg_effect_clause_t *clause,
+                                const sg_installed_operand_model_t *installed,
+                                setting_selection_t *selection,
+                                installed_setting_group_t marker_values,
+                                const shell_netstring_view_t *field,
+                                size_t position, size_t end,
+                                shell_command_field_cursor_t *cursor,
+                                setting_origin_view_t origin) {
+  const sg_installed_short_grammar_t *short_grammar = installed->short_grammar;
+  bool absent_marker = clause->kind == SG_EFFECT_COMMAND_MARKER_ABSENT;
+  bool literal_controls = installed->spec.setting_controls_require_literal;
+  bool literal_profiles = installed->spec.setting_named_profile_require_literal;
+  bool literal_profile_controls =
+      installed->spec.setting_named_profile_require_literal_control;
+  for (size_t i = 1; i < end; ++i) {
+    unsigned action =
+        (uint8_t)installed_short_control(short_grammar, field->payload[i]);
+    if (!action)
+      continue;
+    if (absent_marker)
+      return SETTING_MISMATCH;
+    if ((action < SETTING_SHORT_ACCEPT || action > SETTING_PROFILE_FLAG) &&
+        !setting_source_literal(origin, position, literal_controls, cursor))
+      return SETTING_UNPROVED;
+    if (action > SETTING_PROFILE_FLAG) {
+      setting_evidence_t profile_evidence = select_named_profile(
+          selection, installed, (uint8_t)action, (sg_effect_operand_bytes_t){0},
+          setting_control_source(origin, position, field, i + 1u, cursor,
+                                 literal_profiles, literal_profile_controls),
+          origin);
+      if (profile_evidence != SETTING_MATCH)
+        return profile_evidence;
+    } else
+      apply_setting_marker(selection, action, marker_values,
+                           action < SETTING_SHORT_ACCEPT ||
+                               explicit_setting_control_source(
+                                   &installed->spec, origin, position, field,
+                                   i + 1u, false, cursor));
+  }
+  return SETTING_MATCH;
+}
+
 /* The admitted shape declares the option grammar and precedence. Scan
  * exact frames, never lexical spellings and never a guessed default.
  * A non-NULL key replaces the unary comparison. MATCH initializes bytes
@@ -17995,6 +18041,52 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
                   actual, groups, installed, &selection, stop,
                   clause->operand_model->window_stop_at_double_dash))
             continue;
+          if (!pending_profile && short_grammar && actual->prefix_length > 1u &&
+              actual->prefix[0] == '-' && actual->prefix[1] != '-' &&
+              opaque_setting_controls_disjoint(
+                  actual, groups, stop,
+                  clause->operand_model->window_stop_at_double_dash, 0u)) {
+            shell_netstring_view_t known = {
+                .payload = (const unsigned char *)actual->prefix,
+                .payload_length = actual->prefix_length};
+            size_t offset = window_short_cluster_value_offset(
+                short_grammar->value_bits, &known);
+            unsigned code = offset ? known.payload[offset - 1u] : 0u;
+            bool selected = offset && short_option.length &&
+                            code == (unsigned char)short_option.data[1];
+            if (offset &&
+                !(installed_short_control(short_grammar, code) >> 8u)) {
+              st_argv_shape_field_t payload =
+                  opaque_setting_payload(actual, offset);
+              if (!payload.length ||
+                  (payload.length == SIZE_MAX && !payload.prefix_length &&
+                   !payload.suffix_length))
+                return SETTING_UNPROVED;
+              if (short_grammar->has_markers) {
+                setting_evidence_t flags = apply_cluster_setting_flags(
+                    clause, installed, &selection, marker_values, &known,
+                    position, offset - 1u, &origin_cursor, origin);
+                if (flags != SETTING_MATCH)
+                  return flags;
+              }
+              if (!selected) {
+                if (!setting_source_literal(origin, position, literal_controls,
+                                            &origin_cursor))
+                  return SETTING_UNPROVED;
+                continue;
+              }
+              bool eligible = explicit_setting_control_source(
+                  &installed->spec, origin, position, &known, offset, false,
+                  &origin_cursor);
+              select_explicit_setting(
+                  &selection, NULL, 0,
+                  eligible && !key
+                      ? opaque_setting_value_evidence(
+                            &payload, explicit_setting_test(clause))
+                      : SETTING_UNPROVED);
+              continue;
+            }
+          }
           /* An independently known non-option can end an operand-stopped
            * scan, but cannot end a pending value's consumption. */
           opaque_stop = stop_at_operand && !expect_value && !pending_profile &&
@@ -18141,36 +18233,11 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
           window_short_cluster_value_offset(short_grammar->value_bits, &field);
       if (short_grammar->has_markers) {
         size_t end = offset ? offset - 1u : field.payload_length;
-        for (size_t i = 1; i < end; ++i) {
-          unsigned action =
-              (uint8_t)installed_short_control(short_grammar, field.payload[i]);
-          if (!action)
-            continue;
-          if (absent_marker)
-            return SETTING_MISMATCH;
-          if ((action < SETTING_SHORT_ACCEPT ||
-               action > SETTING_PROFILE_FLAG) &&
-              !setting_source_literal(origin, position, literal_controls,
-                                      &origin_cursor))
-            return SETTING_UNPROVED;
-          if (action > SETTING_PROFILE_FLAG) {
-            setting_evidence_t profile_evidence = select_named_profile(
-                &selection, installed, (uint8_t)action,
-                (sg_effect_operand_bytes_t){0},
-                setting_control_source(origin, position, &field, i + 1u,
-                                       &origin_cursor, literal_profiles,
-                                       literal_profile_controls),
-                origin);
-            if (profile_evidence != SETTING_MATCH)
-              return profile_evidence;
-          } else
-            apply_setting_marker(
-                &selection, action, marker_values,
-                action < SETTING_SHORT_ACCEPT ||
-                    explicit_setting_control_source(&installed->spec, origin,
-                                                    position, &field, i + 1u,
-                                                    false, &origin_cursor));
-        }
+        setting_evidence_t flags = apply_cluster_setting_flags(
+            clause, installed, &selection, marker_values, &field, position, end,
+            &origin_cursor, origin);
+        if (flags != SETTING_MATCH)
+          return flags;
       }
       if (offset) {
         unsigned code = field.payload[offset - 1u];

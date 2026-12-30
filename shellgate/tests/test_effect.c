@@ -59465,6 +59465,62 @@ static void test_shape_setting_scope(void) {
   st_policy_free(shape);
 }
 
+static void test_shape_short_setting_value(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("transport_fixture *");
+  add_command_pattern(owner, "transport_fixture * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("transport_fixture"),
+      .argument = 1u,
+      .setting_option = OPERAND_TEXT("--profile"),
+      .setting_short_alias = OPERAND_TEXT("-L"),
+      .setting_marker_values = OPERAND_TEXT("2:-s,6:strict,2:-b,3:old,"),
+      .window_short_option_clusters = true,
+  };
+  sg_effect_rule_t rule = {
+      .id = 69272,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_LAST_OPTION_IN_SET,
+                .owner_policy = owner,
+                .operand_model = &model,
+                .setting_value = "6:strict,",
+                .setting_value_length = sizeof "6:strict," - 1u},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "read -r v && transport_fixture -sLold\"$v\"",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "read -r v && transport_fixture -Lold\"$v\" --profile=strict",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "read -r v && transport_fixture -L\"$v\" --profile=strict",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  model.window_value_options = (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-X,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "read -r v && transport_fixture -sXitem\"$v\"",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "read -r v && transport_fixture -bXitem\"$v\"",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "read -r v && transport_fixture -sX\"$v\" --profile=strict",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  model.setting_first_explicit_wins = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "read -r v && transport_fixture -sLold\"$v\"",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "read -r v && transport_fixture -bLstrict\"$v\"",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+}
+
 static void test_declared_last_setting_set(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -79089,6 +79145,7 @@ int main(void) {
   test_declared_last_verification_marker();
   test_declared_last_verification_pair();
   test_shape_setting_scope();
+  test_shape_short_setting_value();
   test_declared_last_setting_set();
   test_declared_marker_absence();
   test_opaque_config_short_clusters();
