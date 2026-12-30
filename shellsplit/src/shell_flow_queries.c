@@ -2968,23 +2968,95 @@ void shell_flow_parent_aux_writers(
                        out);
 }
 
-static SHELL_NONNULL(1, 3, 4) void flow_barrier_origin_step(
+typedef struct {
+  uint16_t *single;
+  uint32_t *pair;
+  const uint16_t *labels;
+} flow_origin_view_t;
+
+/* A small complete set, not a witness sample. Zero means no arrival;
+ * TOP means incomplete (e.g. a third distinct origin). */
+static uint32_t flow_origin_pair_merge(uint32_t before, uint32_t after) {
+  if (!before || before == after)
+    return after;
+  if (!after)
+    return before;
+  if (before == UINT32_MAX || after == UINT32_MAX)
+    return UINT32_MAX;
+  for (; after; after >>= 16u) {
+    unsigned candidate = (uint16_t)after;
+    unsigned a = (uint16_t)before, b = before >> 16u;
+    if (candidate == a || candidate == b)
+      continue;
+    if (b)
+      return UINT32_MAX;
+    before = candidate < a ? ((uint32_t)a << 16u) | candidate
+                           : ((uint32_t)candidate << 16u) | a;
+  }
+  return before;
+}
+
+static SHELL_NONNULL(1, 3) void flow_barrier_origin_step(
     const shell_flow_graph_t *graph, uint16_t at,
-    const shell_flow_point_set_t *barriers, uint16_t *origins,
-    const uint16_t *labels, flow_scheduled_work_t *work) {
-  uint16_t after = shell_flow_point_contains(barriers, at)
-                       ? (labels ? labels[at] : at)
-                       : origins[at];
+    const shell_flow_point_set_t *barriers, flow_origin_view_t view,
+    flow_scheduled_work_t *work) {
+  bool reset = shell_flow_point_contains(barriers, at);
   shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
+  if (view.pair) {
+    uint32_t after = view.pair[at];
+    if (reset) {
+      uint16_t id = view.labels ? view.labels[at] : at;
+      after = id >= SHELL_FLOW_MIXED_ORIGIN ? UINT32_MAX : (uint32_t)id + 1u;
+    }
+    for (uint16_t j = 0; j < next.count; ++j) {
+      uint16_t to = next.points[j];
+      uint32_t before = view.pair[to];
+      uint32_t merged = flow_origin_pair_merge(before, after);
+      if (before != merged) {
+        view.pair[to] = merged;
+        if (work)
+          flow_scheduled_queue(work, to);
+      }
+    }
+    return;
+  }
+  uint16_t after =
+      reset ? (view.labels ? view.labels[at] : at) : view.single[at];
   for (uint16_t j = 0; j < next.count; ++j) {
     uint16_t to = next.points[j];
-    uint16_t before = origins[to];
+    uint16_t before = view.single[to];
     if (before == after || before == SHELL_FLOW_MIXED_ORIGIN)
       continue;
-    origins[to] =
+    view.single[to] =
         before == SHELL_FLOW_NO_POINT ? after : SHELL_FLOW_MIXED_ORIGIN;
     if (work)
       flow_scheduled_queue(work, to);
+  }
+}
+
+static SHELL_NONNULL(1, 2, 4) void flow_origin_index(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    uint16_t start, const shell_flow_point_set_t *barriers,
+    flow_origin_view_t view) {
+  _Static_assert(SHELL_FLOW_MAX_POINTS < SHELL_FLOW_MIXED_ORIGIN,
+                 "barrier origin sentinels must not alias a point");
+  if (view.pair) {
+    memset(view.pair, 0, graph->point_count * sizeof(*view.pair));
+    view.pair[start] = view.labels ? UINT32_MAX : (uint32_t)start + 1u;
+  } else {
+    memset(view.single, 0xff, graph->point_count * sizeof(*view.single));
+    view.single[start] = view.labels ? SHELL_FLOW_MIXED_ORIGIN : start;
+  }
+  if (schedule->acyclic) {
+    for (uint16_t j = 0; j < schedule->order.count; ++j)
+      flow_barrier_origin_step(graph, schedule->order.points[j], barriers, view,
+                               NULL);
+  } else {
+    flow_scheduled_work_t work;
+    flow_scheduled_work_start(&work, SHELL_FLOW_MAX_POINTS, start,
+                              &schedule->components);
+    for (uint16_t at; (at = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT;)
+      flow_barrier_origin_step(graph, at, barriers, view, &work);
   }
 }
 
@@ -2992,21 +3064,15 @@ static SHELL_NONNULL(1, 2, 4, 5) void flow_barrier_index(
     const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
     uint16_t start, const shell_flow_point_set_t *barriers, uint16_t *origins,
     const uint16_t *labels) {
-  _Static_assert(SHELL_FLOW_MAX_POINTS < SHELL_FLOW_MIXED_ORIGIN,
-                 "barrier origin sentinels must not alias a point");
-  memset(origins, 0xff, graph->point_count * sizeof(*origins));
-  origins[start] = labels ? SHELL_FLOW_MIXED_ORIGIN : start;
-  if (schedule->acyclic) {
-    for (uint16_t j = 0; j < schedule->order.count; ++j)
-      flow_barrier_origin_step(graph, schedule->order.points[j], barriers,
-                               origins, labels, NULL);
-  } else {
-    flow_scheduled_work_t work;
-    flow_scheduled_work_start(&work, SHELL_FLOW_MAX_POINTS, start,
-                              &schedule->components);
-    for (uint16_t at; (at = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT;)
-      flow_barrier_origin_step(graph, at, barriers, origins, labels, &work);
-  }
+  flow_origin_index(graph, schedule, start, barriers,
+                    (flow_origin_view_t){.single = origins, .labels = labels});
+}
+
+void shell_flow_barrier_origin_cover_index(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    uint16_t start, const shell_flow_point_set_t *barriers, uint32_t *origins) {
+  flow_origin_index(graph, schedule, start, barriers,
+                    (flow_origin_view_t){.pair = origins});
 }
 
 void shell_flow_barrier_origin_index(const shell_flow_graph_t *graph,

@@ -4303,6 +4303,39 @@ static void retained_stack_meter_consumes_each_cyclic_input_once(void) {
   CHECK(units == 2 && !exhausted);
 }
 
+static void capped_origin_cover_remains_complete_after_merging(void) {
+  shell_flow_graph_t flow = {
+      .point_count = 7u,
+      .points = {{.successor_count = 2u, .successor = {1u, 2u}},
+                 {.successor_count = 1u, .successor = {3u}},
+                 {.successor_count = 2u, .successor = {3u, 4u}},
+                 {.successor_count = 1u, .successor = {5u}},
+                 {.successor_count = 1u, .successor = {5u}},
+                 {.successor_count = 1u, .successor = {6u}},
+                 {.successor_count = 0u}}};
+  shell_flow_point_set_t barriers = {0}, reached;
+  const uint16_t ids[] = {1u, 2u, 4u, 5u};
+  for (unsigned j = 0; j < 4u; ++j)
+    shell_flow_point_insert(&barriers, ids[j]);
+  shell_flow_forward_index(&flow, 0u, &reached);
+  shell_flow_schedule_t schedule;
+  uint32_t origins[SHELL_FLOW_MAX_POINTS];
+  shell_flow_schedule_build(&flow, &reached, &schedule);
+  shell_flow_barrier_origin_cover_index(&flow, &schedule, 0u, &barriers,
+                                        origins);
+  CHECK(origins[3] == (UINT32_C(3) << 16u | 2u));
+  CHECK(origins[5] == UINT32_MAX);
+  CHECK(origins[6] == 6u);
+  flow.points[6].successor_count = 1u;
+  flow.points[6].successor[0] = 3u;
+  shell_flow_schedule_build(&flow, &reached, &schedule);
+  CHECK(!schedule.acyclic);
+  shell_flow_barrier_origin_cover_index(&flow, &schedule, 0u, &barriers,
+                                        origins);
+  CHECK(origins[3] == UINT32_MAX && origins[5] == UINT32_MAX);
+  CHECK(origins[6] == 6u);
+}
+
 static void reversible_state_observes_snapshots_and_completions(void) {
   shell_flow_graph_t flow = {
       .point_count = 6,
@@ -22170,6 +22203,7 @@ int main(void) {
   decimal_range_attests_register_only_under_c_posix();
   retained_errexit_contract_controls_all_compatible_projections();
   barrier_origins_split_only_definite_wait_epochs();
+  capped_origin_cover_remains_complete_after_merging();
   reversible_state_observes_snapshots_and_completions();
   finite_protocol_checks_each_reached_commit();
   retained_stack_meter_consumes_each_cyclic_input_once();

@@ -1431,6 +1431,15 @@ void shell_flow_barrier_origin_index(const shell_flow_graph_t *graph,
                                      uint16_t *origins)
     SHELL_NONNULL(1, 2, 4, 5);
 
+/* A complete reaching-origin cover with at most two alternatives.
+ * Each 16-bit lane stores one plus its point ID in increasing order.
+ * Zero means not reached, UINT32_MAX means a larger/unproved cover.
+ * The entry is also an origin; callers must opt in to counting it. */
+void shell_flow_barrier_origin_cover_index(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    uint16_t start, const shell_flow_point_set_t *barriers, uint32_t *origins)
+    SHELL_NONNULL(1, 2, 4, 5);
+
 /* Before each point, identify one reaching successful capture store for
  * this scalar, or NO_POINT. An attempted assignment, possible clobber,
  * mixed origins, and a scope transition cannot supply a saved capture.
