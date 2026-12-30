@@ -3299,9 +3299,10 @@ reached_composed_positional(unsigned index, const char **value, size_t *length,
     return SHELL_WORD_SCALAR_UNSET;
   bool exact = false;
   if (c->frame.owner == SHELL_FLOW_NO_OWNER &&
-      !shell_flow_positional_field_limited(
-          c->dep, c->flow, c->schedule, c->owner, index, c->value,
-          sizeof c->value, length, &exact, c->remaining))
+      !shell_flow_positional_field_with_frames_limited(
+          c->dep, c->flow, c->schedule,
+          c->view->frames_ready ? c->view->frames : NULL, c->owner, index,
+          c->value, sizeof c->value, length, &exact, c->remaining))
     *c->limited = true;
   if (exact)
     return SHELL_WORD_SCALAR_SET;
@@ -3483,9 +3484,9 @@ bool shell_reached_positional_prepare(
         if (!exact && !limited && positional && index &&
             index != SHELL_WORD_POSITIONAL_JOINED_REQUEST &&
             frame.owner == SHELL_FLOW_NO_OWNER) {
-          if (!shell_flow_positional_field_limited(
-                  dep, &flow, &schedule, owner, index, scratch, sizeof scratch,
-                  &written, &exact, remaining))
+          if (!shell_flow_positional_field_with_frames_limited(
+                  dep, &flow, &schedule, out->frames, owner, index, scratch,
+                  sizeof scratch, &written, &exact, remaining))
             return false;
         }
         const char *name;
@@ -3604,13 +3605,12 @@ static bool positional_field_byte(unsigned char byte, size_t offset,
   return true;
 }
 
-bool shell_flow_positional_field_limited(const shell_dep_graph_t *dep,
-                                         const shell_flow_graph_t *flow,
-                                         const shell_flow_schedule_t *schedule,
-                                         uint8_t owner, unsigned index,
-                                         char *destination, size_t capacity,
-                                         size_t *written, bool *known,
-                                         uint32_t *remaining) {
+bool shell_flow_positional_field_with_frames_limited(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner, unsigned index,
+    char *destination, size_t capacity, size_t *written, bool *known,
+    uint32_t *remaining) {
   *known = false;
   *written = 0u;
   if (!schedule->acyclic || !index || index > SHELL_DEP_MAX_TOKENS)
@@ -3624,7 +3624,6 @@ bool shell_flow_positional_field_limited(const shell_dep_graph_t *dep,
   const uint64_t valid = (UINT64_C(1) << SHELL_DEP_MAX_TOKENS) - 1u;
   uint64_t demand[SHELL_FLOW_MAX_POINTS] = {0};
   shell_flow_positional_frame_t owned_frames[SHELL_DEP_MAX_NODES];
-  const shell_flow_positional_frame_t *frames = NULL;
   bool candidate = false, observed = false;
   size_t extent = 0u;
   for (uint16_t j = schedule->order.count; j; --j) {
@@ -3670,22 +3669,53 @@ bool shell_flow_positional_field_limited(const shell_dep_graph_t *dep,
               return false;
             *remaining -= (uint32_t)cost;
           }
+          unsigned vectors = 0u;
           if (!shell_dep_literal_positional_set(cmd, &first)) {
-            unsigned fixed, vectors;
-            if (!shell_dep_positional_set_shape(cmd, &fixed, &vectors) ||
-                vectors)
+            unsigned fixed;
+            if (!shell_dep_positional_set_shape(cmd, &fixed, &vectors))
               return true;
             /* Exact selected literal fields do not depend on other
              * independently single-field opaque replacement arguments. */
             first = cmd->effective_command_token + 2u;
           }
+          if (vectors && !frames) {
+            if (!shell_flow_positional_frames_limited(dep, flow, schedule,
+                                                      owned_frames, remaining))
+              return false;
+            frames = owned_frames;
+          }
+          unsigned prior_count = vectors ? frames[point->owner].count : 0u;
           uint64_t forwarded = 0u;
           while (needed) {
             unsigned selected = shell_ctz64(needed);
             needed &= needed - 1u;
-            if (selected >= cmd->token_count - first)
+            unsigned token = first;
+            if (vectors) {
+              for (; token < cmd->token_count; ++token) {
+                if (!*remaining)
+                  return false;
+                --*remaining;
+                bool list = shell_expand_positional_word(
+                                cmd->tokens[token], cmd->token_lens[token]) ==
+                            SHELL_POSITIONAL_WORD_VECTOR;
+                if (list && prior_count == UINT8_MAX)
+                  return true;
+                unsigned contribution = list ? prior_count : 1u;
+                if (selected < contribution) {
+                  if (list) {
+                    forwarded |= UINT64_C(1) << selected;
+                    token = cmd->token_count + 1u;
+                  }
+                  break;
+                }
+                selected -= contribution;
+              }
+              if (token > cmd->token_count)
+                continue;
+            } else
+              token += selected;
+            if (token >= cmd->token_count)
               return true;
-            unsigned token = first + selected;
             uint64_t cost = (uint64_t)cmd->token_lens[token] + 1u;
             if (cost > *remaining)
               return false;
@@ -3758,6 +3788,18 @@ bool shell_flow_positional_field_limited(const shell_dep_graph_t *dep,
     *written = extent;
   }
   return true;
+}
+
+bool shell_flow_positional_field_limited(const shell_dep_graph_t *dep,
+                                         const shell_flow_graph_t *flow,
+                                         const shell_flow_schedule_t *schedule,
+                                         uint8_t owner, unsigned index,
+                                         char *destination, size_t capacity,
+                                         size_t *written, bool *known,
+                                         uint32_t *remaining) {
+  return shell_flow_positional_field_with_frames_limited(
+      dep, flow, schedule, NULL, owner, index, destination, capacity, written,
+      known, remaining);
 }
 
 void shell_flow_getopts_fresh_batches(const shell_dep_graph_t *dep,

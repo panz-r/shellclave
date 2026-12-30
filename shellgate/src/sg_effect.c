@@ -12907,9 +12907,10 @@ static SHELL_NONNULL(1, 3, 5) bool bound_positional_index(
       return false;
     uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
     bool known;
-    if (!shell_flow_positional_field_limited(
-            query->subjects->graph, memo->flow, memo->schedule, query->owner,
-            index, scratch, capacity, width, &known, &remaining)) {
+    if (!shell_flow_positional_field_with_frames_limited(
+            query->subjects->graph, memo->flow, memo->schedule,
+            memo->positional, query->owner, index, scratch, capacity, width,
+            &known, &remaining)) {
       *query->error = SG_ERR_TRUNC;
       return false;
     }

@@ -2462,6 +2462,15 @@ bool shell_flow_positional_field_limited(
     char *destination, size_t capacity, size_t *written, bool *known,
     uint32_t *remaining) SHELL_NONNULL(1, 2, 3, 6, 8, 9, 10);
 
+/* Reuse the same reached frame cardinalities when a selected replacement
+ * includes protected whole-vector splices. No second retained frame index. */
+bool shell_flow_positional_field_with_frames_limited(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner, unsigned index,
+    char *destination, size_t capacity, size_t *written, bool *known,
+    uint32_t *remaining) SHELL_NONNULL(1, 2, 3, 7, 9, 10, 11);
+
 /* Identify getopts batches reached only with a fresh cursor. Resets on
  * alternate paths can jointly cover a merge. Supply the full reached set.
  * One forward closure uses O(points + owners) temporary space. */
