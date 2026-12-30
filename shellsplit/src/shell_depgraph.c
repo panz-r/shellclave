@@ -29075,6 +29075,48 @@ uint8_t shell_dep_bound_scalar_string_return(const shell_dep_cmd_t *cmd,
                                   : SHELL_DEP_RETURN_FAILURE;
 }
 
+typedef struct {
+  char *bytes;
+  size_t capacity;
+} dep_counted_equality_literal_t;
+
+static SHELL_NONNULL(3) bool dep_counted_equality_byte(unsigned char byte,
+                                                       size_t offset,
+                                                       void *context) {
+  dep_counted_equality_literal_t *out = context;
+  if (offset >= out->capacity || !byte)
+    return false;
+  out->bytes[offset] = (char)byte;
+  return true;
+}
+
+bool shell_dep_scalar_equality_witness_bytes(
+    const shell_dep_cmd_t *cmd, shell_dep_scalar_equality_witness_t *test,
+    char *bytes, size_t capacity, size_t *written) {
+  shell_test_value_t words[5];
+  unsigned count;
+  bool bracket;
+  shell_test_scalar_string_recipe_t recipe;
+  if (cmd->has_redirections || cmd->backgrounded || cmd->status_pipeline ||
+      (cmd->group_kinds & SHELL_GROUP_SUBSHELL) ||
+      !dep_retained_scalar_test_words(cmd, words, &count, &bracket) ||
+      !shell_test_scalar_string_recipe(words, count, bracket, &recipe) ||
+      recipe.literal == UINT_MAX)
+    return false;
+  const shell_test_value_t *literal = &words[recipe.literal];
+  dep_counted_equality_literal_t output = {bytes, capacity};
+  size_t length;
+  if (!shell_word_visit_static_argument(literal->source, literal->length,
+                                        dep_counted_equality_byte, &output,
+                                        &length) ||
+      !length)
+    return false;
+  *test = (shell_dep_scalar_equality_witness_t){
+      recipe.test.name, recipe.test.name_length, recipe.match_success};
+  *written = length;
+  return true;
+}
+
 shell_dep_capture_state_t
 shell_dep_decimal_capture_slot(const shell_dep_cmd_t *cmd, unsigned slot,
                                const char **value, size_t *length) {

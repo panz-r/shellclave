@@ -20397,6 +20397,47 @@ TEST(nonraw_read_record_stream_matches_escape_and_count_semantics) {
   pass_count++;
 }
 
+TEST(counted_scalar_equality_supplies_literal_on_one_raw_lane) {
+  static const struct {
+    const char *source, *expected;
+    bool equal_success;
+  } cases[] = {
+      {"test \"$value\" = red", "red", true},
+      {"[ red != \"$value\" ]", "red", false},
+      {"test ! \"$value\" != 'a b'", "a b", true},
+      {"test ! 'a b' = \"$value\"", "a b", false},
+      {"test \"$value\" = ''", NULL, false},
+      {"test -n \"$value\"", NULL, false},
+      {"test \"$value\" = \"$other\"", NULL, false},
+      {"test \"$value\" -eq 1", NULL, false},
+      {"[[ \"$value\" == red ]]", NULL, false},
+      {"test \"$value\" = red >out", NULL, false},
+  };
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(cases[j].source, &graph) == SHELL_DEP_OK);
+    int owner = find_nth_cmd(&graph, 0);
+    ASSERT(owner >= 0);
+    shell_dep_scalar_equality_witness_t test = {.name_length = 777u};
+    char bytes[16];
+    size_t length = 999u;
+    bool ok = shell_dep_scalar_equality_witness_bytes(
+        &graph.nodes[owner].cmd, &test, bytes, sizeof bytes, &length);
+    ASSERT(ok == (cases[j].expected != NULL));
+    if (!ok) {
+      ASSERT(length == 999u && test.name_length == 777u);
+      continue;
+    }
+    ASSERT(test.name_length == 5u && !memcmp(test.name, "value", 5u));
+    ASSERT(length == strlen(cases[j].expected) &&
+           !memcmp(bytes, cases[j].expected, length));
+    ASSERT(test.equal_on_success == cases[j].equal_success);
+  }
+  shell_dep_graph_t rejected;
+  ASSERT(parse("test $value = red", &rejected) == SHELL_DEP_EPARSE);
+  pass_count++;
+}
+
 TEST(literal_inline_read_value_preserves_data_and_separates_eof) {
   static const struct {
     const char *source, *expected;
@@ -43220,6 +43261,7 @@ int main(int argc, char **argv) {
   RUN(read_local_process_line_keeps_a_partial_record_distinct_from_empty_eof);
   RUN(nonraw_read_record_stream_matches_escape_and_count_semantics);
   RUN(literal_process_read_value_uses_the_same_record_stream);
+  RUN(counted_scalar_equality_supplies_literal_on_one_raw_lane);
   RUN(literal_inline_read_value_preserves_data_and_separates_eof);
   RUN(read_target_proof_excludes_split_or_restored_destinations);
   RUN(validation_rejects_wrong_side_of_local_pipe);
