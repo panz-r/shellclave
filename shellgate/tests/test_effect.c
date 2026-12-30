@@ -2957,6 +2957,21 @@ static void test_protected_declared_operand(void) {
                     "p=audit; v=abc; if probe; then v=xyz; fi; logtool discard "
                     "--note -- \"$v\" \"$p\"",
                     &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  marked_model.setting_stop_at_operand = true;
+  marked_model.window_positional_data = true;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check_with_limits(gate,
+                    "p=audit; v=abc; if probe; then v=xyz; fi; logtool discard "
+                    "\"note$v\" \"$p\"",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 145);
+  check_with_limits(
+      gate,
+      "p=audit; v=a; if probe; then v=b; fi; logtool discard \"$v\" \"$p\"",
+      &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 145);
+  check_with_limits(
+      gate,
+      "p=audit; v=abc; if probe; then v=xyz; fi; logtool discard \"$v\" \"$p\"",
+      &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
   rules[0].first.operand_model = &model;
   CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
   check_with_limits(gate, "[[ a == a ]] | &>>audit", &limits,

@@ -18628,10 +18628,18 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t scan_option_window_input(
       expect_value = false;
       continue;
     }
-    if (opaque)
-      return FACT_UNKNOWN; /* Unless consumed by the previous exact option. */
-    if (model->setting_stop_at_operand &&
-        !setting_option_shaped(field.payload, field.payload_length)) {
+    bool positional;
+    if (opaque) {
+      const st_argv_shape_field_t *actual = &input->shape[input->next - 1u];
+      positional = actual->length <= 1u ||
+                   (actual->prefix_length && actual->prefix[0] != '-');
+      /* An opaque field might otherwise spell an option or marker, so
+       * only the independently proved non-option boundary may be used. */
+      if (!model->setting_stop_at_operand || !positional)
+        return FACT_UNKNOWN;
+    } else
+      positional = !setting_option_shaped(field.payload, field.payload_length);
+    if (model->setting_stop_at_operand && positional) {
       if (capture_option_value)
         return found ? FACT_YES : FACT_NO;
       if (!model->window_positional_data)
