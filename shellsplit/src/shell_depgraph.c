@@ -35127,6 +35127,29 @@ static SHELL_NONNULL(3) bool dep_printf_string_byte(unsigned char byte,
   return true;
 }
 
+static bool dep_printf_no_scalar(const char *name, size_t width,
+                                 const char **value, size_t *length,
+                                 void *context) {
+  (void)name;
+  (void)width;
+  (void)value;
+  (void)length;
+  (void)context;
+  return false;
+}
+
+/* Pure arithmetic in a quoted field is data, not a second format or
+ * an expansion that could split into several fields. Materialize before
+ * sending any bytes through the renderer, whose state is not reversible. */
+static SHELL_NONNULL(1, 3, 5) bool dep_printf_constant_field(
+    const dep_token_t *token, uint8_t mode, char *bytes, size_t capacity,
+    size_t *length) {
+  return memchr(token->start, '$', token->len) &&
+         shell_word_write_bound_quoted_argument(token->start, token->len,
+                                                dep_printf_no_scalar, NULL,
+                                                mode, bytes, capacity, length);
+}
+
 static SHELL_NONNULL(1) bool dep_printf_literal_operand(
     dep_printf_format_t *format, unsigned char conversion) {
   dep_printf_literal_args_t *data = format->literal_args;
@@ -35165,21 +35188,27 @@ static SHELL_NONNULL(1) bool dep_printf_literal_operand(
                            data->command->tokens[at],
                            data->command->token_lens[at], &name, &length))
     scalar = dep_printf_find_scalar(data->scalars, name, length);
+  char computed[SHELL_SCALAR_OPERAND_BYTES];
+  dep_token_t token = {data->command->tokens[at],
+                       data->command->token_lens[at]};
+  const char *exact = scalar ? scalar->value : NULL;
+  size_t exact_length = scalar ? scalar->value_length : 0u;
+  if (!exact &&
+      dep_printf_constant_field(&token, data->character_mode, computed,
+                                sizeof computed, &exact_length))
+    exact = computed;
   bool decoded_all;
-  if (scalar) {
-    /* The scalar already represents one quoted argv field. Do not feed
-     * those bytes back through the source decoder or a second expander. */
+  if (exact) {
     decoded_all = true;
-    for (size_t j = 0; j < scalar->value_length; ++j) {
-      if (!dep_printf_string_byte((unsigned char)scalar->value[j], j, format)) {
+    for (size_t j = 0; j < exact_length; ++j) {
+      if (!dep_printf_string_byte((unsigned char)exact[j], j, format)) {
         decoded_all = false;
         break;
       }
     }
   } else {
     decoded_all = shell_word_visit_static_argument(
-        data->command->tokens[at], data->command->token_lens[at],
-        dep_printf_string_byte, format, &decoded);
+        token.start, token.len, dep_printf_string_byte, format, &decoded);
   }
   return (decoded_all || format->literal_stopped) &&
          !format->literal_data_rejected &&
@@ -35596,7 +35625,11 @@ static SHELL_NONNULL(1) bool dep_printf_record_unread_static(
     const dep_token_t tail = {args->command->tokens[j],
                               args->command->token_lens[j]};
     dep_static_word_t decoded;
-    if (!dep_static_word(&tail, &decoded))
+    char computed[SHELL_SCALAR_OPERAND_BYTES];
+    size_t length;
+    if (!dep_static_word(&tail, &decoded) &&
+        !dep_printf_constant_field(&tail, args->character_mode, computed,
+                                   sizeof computed, &length))
       return false;
   }
   return true;
