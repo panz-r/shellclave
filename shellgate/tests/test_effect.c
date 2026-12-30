@@ -18740,6 +18740,11 @@ static void test_label_bounds_actual_argv_bytes(void) {
   st_policy_t *affix_shape = command_policy("label --label={*}");
   member.first.owner_policy = affix_shape;
   CHECK(sg_gate_set_effect_rules(gate, &member, 1) == SG_OK);
+  check_with_limits(gate, "set -- \"$unknown\" && label \"--label=$1\"",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, member.id);
+  check_with_limits(gate, "set -- \"$unknown\" && label \"--other=$1\"",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+
   check_with_limits(gate, "set -- \"$unknown\" && label \"--label=$@\"",
                     &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, member.id);
   check_with_limits(gate, "set -- \"$unknown\" && label \"--other=$@\"",
@@ -18769,6 +18774,15 @@ static void test_label_bounds_actual_argv_bytes(void) {
   rule.first.owner_policy = affix_shape;
   model.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("--label=");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "if probe; then set -- abc; else set -- xyz; fi; label \"--label=$1\"",
+      &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "if probe; then set -- abcd; else set -- wxyz; fi; label \"--label=$1\"",
+      &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+
   check_with_limits(gate,
                     "v=abc; if probe; then v=xyz; fi; label \"--label=$v\"",
                     &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
@@ -18778,6 +18792,11 @@ static void test_label_bounds_actual_argv_bytes(void) {
   st_policy_t *suffix_shape = command_policy("label --label={*}.txt");
   member.first.owner_policy = suffix_shape;
   CHECK(sg_gate_set_effect_rules(gate, &member, 1) == SG_OK);
+  check_with_limits(gate, "set -- \"$unknown\" && label \"--label=$1.txt\"",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, member.id);
+  check_with_limits(gate, "set -- \"$unknown\" && label \"--label=$1.log\"",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+
   check_with_limits(gate,
                     "v=abc; if probe; then v=xyz; fi; label \"--label=$v.txt\"",
                     &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, member.id);

@@ -1502,12 +1502,13 @@ bool shell_word_passive_literal_prefix(const char *text, size_t length,
                                        char *destination, size_t capacity,
                                        size_t *written) {
   passive_prefix_t prefix = {.out = destination, .capacity = capacity};
-  if (!shell_word_passive_quoted_scalar_argument(text, length) ||
-      !shell_builtin_visit_word_mode(text, length, passive_prefix_byte,
-                                     passive_prefix_stop, &prefix,
-                                     SHELL_WORD_VISIT_TEST_TRANSFORMS |
-                                         SHELL_WORD_VISIT_REJECT_EMPTY_PROCESS,
-                                     NULL))
+  if (!shell_word_passive_quoted_positional_argument(text, length) ||
+      !shell_builtin_visit_word_mode(
+          text, length, passive_prefix_byte, passive_prefix_stop, &prefix,
+          SHELL_WORD_VISIT_TEST_TRANSFORMS |
+              SHELL_WORD_VISIT_POSITIONAL_TRANSFORMS |
+              SHELL_WORD_VISIT_REJECT_EMPTY_PROCESS,
+          NULL))
     return false;
   *written = prefix.used;
   return true;
@@ -1549,12 +1550,13 @@ bool shell_word_passive_literal_suffix(const char *text, size_t length,
                                        char *destination, size_t capacity,
                                        size_t *written) {
   passive_suffix_t suffix = {.out = destination, .capacity = capacity};
-  if (!shell_word_passive_quoted_scalar_argument(text, length) ||
-      !shell_builtin_visit_word_mode(text, length, passive_suffix_byte,
-                                     passive_suffix_reset, &suffix,
-                                     SHELL_WORD_VISIT_TEST_TRANSFORMS |
-                                         SHELL_WORD_VISIT_REJECT_EMPTY_PROCESS,
-                                     NULL))
+  if (!shell_word_passive_quoted_positional_argument(text, length) ||
+      !shell_builtin_visit_word_mode(
+          text, length, passive_suffix_byte, passive_suffix_reset, &suffix,
+          SHELL_WORD_VISIT_TEST_TRANSFORMS |
+              SHELL_WORD_VISIT_POSITIONAL_TRANSFORMS |
+              SHELL_WORD_VISIT_REJECT_EMPTY_PROCESS,
+          NULL))
     return false;
   if (suffix.used == capacity && suffix.next) {
     reverse_suffix_bytes(destination, suffix.next);
