@@ -661,15 +661,24 @@ static SHELL_NONNULL(1, 3, 4,
                                                  char *decimal, size_t *count) {
   if (length < 5u || memcmp(source, "${#", 3u) || source[length - 1u] != '}')
     return false;
-  size_t width;
-  size_t end = shell_scalar_transform_name_end(source, length - 1u, 3u, &width);
-  if (!width || end != length - 1u || width != end - 3u ||
-      !shell_word_scalar_name(source + 3u, width))
-    return false;
   const char *bytes;
   size_t size;
-  shell_word_scalar_binding_t binding =
-      bound_scalar_binding(word, source + 3u, width, &bytes, &size);
+  unsigned index;
+  shell_word_scalar_binding_t binding;
+  if (word->positional &&
+      positional_decimal_span(source + 3u, length - 4u, &index)) {
+    if (!word->positional(index, &bytes, &size, word->context))
+      return false;
+    binding = SHELL_WORD_SCALAR_SET;
+  } else {
+    size_t width;
+    size_t end =
+        shell_scalar_transform_name_end(source, length - 1u, 3u, &width);
+    if (!width || end != length - 1u || width != end - 3u ||
+        !shell_word_scalar_name(source + 3u, width))
+      return false;
+    binding = bound_scalar_binding(word, source + 3u, width, &bytes, &size);
+  }
   if (binding == SHELL_WORD_SCALAR_SET_BYTE_COUNT) {
     if (word->characters != SHELL_DEP_ENTRY_CHARACTERS_C_POSIX)
       return false; /* Equal byte counts need not have equal characters. */

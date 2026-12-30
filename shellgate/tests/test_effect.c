@@ -15025,6 +15025,25 @@ static void test_reaching_positional_vector_command_policy(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "set -- audit more; logtool discard \"$1$#\"", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
+  rule.first.path = "/project/4";
+  rule.first.path_length = sizeof("/project/4") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "set -- word; logtool discard \"${#1}\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "set --; logtool discard \"${#1}\"", SG_EFFECT_NO_MATCH, 0, 0);
+  shell_dep_limits_t length_limits = SHELL_DEP_LIMITS_DEFAULT;
+  length_limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+  CHECK(sg_gate_set_entry_character_mode(
+            gate, SHELL_DEP_ENTRY_CHARACTERS_UTF8) == SG_OK);
+  check_with_limits(gate, "set -- $'\\303\\251abc'; logtool discard \"${#1}\"",
+                    &length_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  length_limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  CHECK(sg_gate_set_entry_character_mode(
+            gate, SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) == SG_OK);
+  check_with_limits(gate, "set -- $'\\303\\251abc'; logtool discard \"${#1}\"",
+                    &length_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_entry_character_mode(
+            gate, SHELL_DEP_ENTRY_CHARACTERS_EITHER) == SG_OK);
   rule.first.path = "/project/2";
   rule.first.path_length = sizeof("/project/2") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
