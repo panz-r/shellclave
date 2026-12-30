@@ -391,6 +391,11 @@ bool shell_dep_job_copy_document(const shell_dep_doc_t *doc, const char **name,
 bool shell_dep_job_capture_document(const shell_dep_doc_t *doc)
     SHELL_NONNULL(1);
 
+/* Static exact-count read ignores splitting irrespective of the incoming
+ * IFS binding. This is a request proof, not successful delivery. */
+bool shell_dep_read_exact_count_ignores_ifs(const shell_dep_graph_t *graph,
+                                            uint32_t owner) SHELL_NONNULL(1);
+
 bool shell_dep_read_empty_ifs_prefix(const shell_dep_node_t *from,
                                      const shell_dep_node_t *to,
                                      const shell_dep_edge_t *edge)

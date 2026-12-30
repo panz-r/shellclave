@@ -4974,7 +4974,7 @@ bool shell_flow_literal_scalar_catalog_build_limited(
   catalog->nullish_observers = (shell_flow_owner_set_t){0};
   catalog->multi_read_success = (shell_flow_owner_set_t){0};
   catalog->multi_read_assigned_failures = (shell_flow_owner_set_t){0};
-  catalog->multi_read_empty_ifs = (shell_flow_owner_set_t){0};
+  catalog->multi_read_unsplit = (shell_flow_owner_set_t){0};
   catalog->bound_printf = (shell_flow_owner_set_t){0};
   memset(catalog->copies, 0, sizeof catalog->copies);
   memset(catalog->equalities, 0, sizeof catalog->equalities);
@@ -5369,12 +5369,17 @@ bool shell_flow_literal_scalar_catalog_build_limited(
         !shell_dep_read_empty_ifs_prefix(&dep->nodes[edge->from],
                                          &dep->nodes[edge->to], edge))
       continue;
-    if (shell_flow_owner_contains(&catalog->multi_read_empty_ifs, edge->to))
+    if (shell_flow_owner_contains(&catalog->multi_read_unsplit, edge->to))
       shell_flow_owner_insert(&ambiguous_ifs, edge->to);
-    shell_flow_owner_insert(&catalog->multi_read_empty_ifs, edge->to);
+    shell_flow_owner_insert(&catalog->multi_read_unsplit, edge->to);
   }
   for (unsigned j = 0; j < sizeof(ambiguous_ifs.bits); ++j)
-    catalog->multi_read_empty_ifs.bits[j] &= (uint8_t)~ambiguous_ifs.bits[j];
+    catalog->multi_read_unsplit.bits[j] &= (uint8_t)~ambiguous_ifs.bits[j];
+  for (uint8_t owner = shell_flow_owner_next(&read_owners, 0u);
+       owner != SHELL_FLOW_NO_OWNER;
+       owner = shell_flow_owner_next(&read_owners, (uint8_t)(owner + 1u)))
+    if (shell_dep_read_exact_count_ignores_ifs(dep, owner))
+      shell_flow_owner_insert(&catalog->multi_read_unsplit, owner);
   for (uint8_t owner = 0; owner < dep->node_count; ++owner) {
     const char *name;
     size_t width;
@@ -6067,16 +6072,16 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
         state->literal_values[point->owner] != SHELL_FLOW_NO_OWNER &&
         point->kind == (assigned_read_failure ? SHELL_FLOW_RETURN_FAILURE
                                               : SHELL_FLOW_RETURN_SUCCESS);
-    bool empty_ifs = shell_flow_owner_contains(
-        &state->literal_catalog->multi_read_empty_ifs, point->owner);
+    bool unsplit = shell_flow_owner_contains(
+        &state->literal_catalog->multi_read_unsplit, point->owner);
     shell_dep_read_scalar_effect_t effect =
         shell_dep_read_scalar_effect(cmd, state->name, state->length);
     if (!(attributes & 1u)) {
       if (effect == SHELL_DEP_READ_SCALAR_REPLACE &&
           !(rendered && state->length == write->name_length &&
             !memcmp(state->name, write->name, state->length)))
-        saved = empty_ifs && shell_dep_read_later_target(cmd, state->name,
-                                                         state->length)
+        saved = unsplit && shell_dep_read_later_target(cmd, state->name,
+                                                       state->length)
                     ? FLOW_SCALAR_SET_EMPTY_TOKEN
                     : FLOW_SCALAR_SET_OPAQUE_TOKEN;
       else if (effect == SHELL_DEP_READ_SCALAR_EMPTY)
@@ -6090,8 +6095,8 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
             !(rendered && state->copy[j].length == write->name_length &&
               !memcmp(state->copy[j].name, write->name, state->copy[j].length)))
           copy[j] =
-              empty_ifs && shell_dep_read_later_target(cmd, state->copy[j].name,
-                                                       state->copy[j].length)
+              unsplit && shell_dep_read_later_target(cmd, state->copy[j].name,
+                                                     state->copy[j].length)
                   ? FLOW_SCALAR_SET_EMPTY_TOKEN
                   : FLOW_SCALAR_SET_OPAQUE_TOKEN;
         else if (effect == SHELL_DEP_READ_SCALAR_EMPTY)

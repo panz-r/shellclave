@@ -15409,6 +15409,15 @@ bool shell_dep_read_zero_count_target(const shell_dep_graph_t *graph,
          shell_dep_read_plain_target(cmd, name, length);
 }
 
+bool shell_dep_read_exact_count_ignores_ifs(const shell_dep_graph_t *graph,
+                                            uint32_t owner) {
+  if (owner >= graph->node_count || graph->status != SHELL_DEP_STATUS_OK)
+    return false;
+  dep_read_record_t record = {0};
+  return dep_read_plain_command(graph, owner, &record) &&
+         record.count_selected && record.ignore_delimiter;
+}
+
 static SHELL_NONNULL(1, 3) bool dep_read_local_inline_record(
     const shell_dep_graph_t *graph, uint32_t owner, dep_read_record_t *record) {
   const shell_dep_cmd_t *cmd = dep_read_plain_command(graph, owner, record);
