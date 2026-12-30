@@ -2173,8 +2173,25 @@ static SHELL_NONNULL(1, 3, 4) bool length_comparison_bound(
   return true;
 }
 
-bool shell_arithmetic_length_comparison(
-    const char *source, size_t length,
+static SHELL_NONNULL(1, 3, 4) bool comparison_source_operand(
+    const char *source, size_t length, size_t *at,
+    shell_arithmetic_length_comparison_t *test, bool incoming_status) {
+  if (!incoming_status)
+    return length_comparison_scalar(source, length, at, test);
+  size_t remaining = length - *at;
+  if (remaining >= 2u && !memcmp(source + *at, "$?", 2u)) {
+    *at += 2u;
+    return true;
+  }
+  if (remaining >= 4u && !memcmp(source + *at, "${?}", 4u)) {
+    *at += 4u;
+    return true;
+  }
+  return false;
+}
+
+static SHELL_NONNULL(1, 4) bool arithmetic_bounded_comparison(
+    const char *source, size_t length, bool incoming_status,
     shell_arithmetic_length_comparison_t *out) {
   if (!length || length > 256u || !shell_source_work_charge(length))
     return false;
@@ -2185,7 +2202,8 @@ bool shell_arithmetic_length_comparison(
   shell_arithmetic_length_comparison_t test = {.length_on_left =
                                                    source[at] == '$'};
   if (!(test.length_on_left
-            ? length_comparison_scalar(source, length, &at, &test)
+            ? comparison_source_operand(source, length, &at, &test,
+                                        incoming_status)
             : length_comparison_bound(source, length, &at, &test)))
     return false;
   length_comparison_space(source, length, &at);
@@ -2216,7 +2234,8 @@ bool shell_arithmetic_length_comparison(
   length_comparison_space(source, length, &at);
   if (!(test.length_on_left
             ? length_comparison_bound(source, length, &at, &test)
-            : length_comparison_scalar(source, length, &at, &test)))
+            : comparison_source_operand(source, length, &at, &test,
+                                        incoming_status)))
     return false;
   length_comparison_space(source, length, &at);
   if (at != length)
@@ -2225,11 +2244,33 @@ bool shell_arithmetic_length_comparison(
   return true;
 }
 
+bool shell_arithmetic_length_comparison(
+    const char *source, size_t length,
+    shell_arithmetic_length_comparison_t *out) {
+  return arithmetic_bounded_comparison(source, length, false, out);
+}
+
+bool shell_arithmetic_status_comparison(const char *source, size_t length,
+                                        uint8_t *status, bool *unequal) {
+  shell_arithmetic_length_comparison_t test;
+  if (!arithmetic_bounded_comparison(source, length, true, &test) ||
+      test.limit > UINT8_MAX ||
+      (test.comparison != SHELL_NUMERIC_EQUAL &&
+       test.comparison != SHELL_NUMERIC_NOT_EQUAL))
+    return false;
+  *status = (uint8_t)test.limit;
+  *unequal = test.comparison == SHELL_NUMERIC_NOT_EQUAL;
+  return true;
+}
+
 shell_arithmetic_result_t shell_arithmetic_analyze_command(const char *source,
                                                            size_t length) {
   shell_arithmetic_length_comparison_t test;
+  uint8_t status;
+  bool unequal;
   if (memchr(source, '$', length) &&
-      shell_arithmetic_length_comparison(source, length, &test))
+      (shell_arithmetic_length_comparison(source, length, &test) ||
+       shell_arithmetic_status_comparison(source, length, &status, &unequal)))
     return (shell_arithmetic_result_t){.supported = true};
   return shell_arithmetic_analyze(source, length);
 }

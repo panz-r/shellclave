@@ -240,7 +240,10 @@ static inline SHELL_NONNULL(1) uint8_t
   bool negated = cmd->pipeline_negated;
   if (cmd->kind == SHELL_COMMAND_ARITHMETIC) {
     shell_dep_scalar_length_test_t test;
-    if (shell_dep_scalar_length_test(cmd, &test))
+    uint8_t status;
+    bool equal_on_success;
+    if (shell_dep_scalar_length_test(cmd, &test) ||
+        shell_dep_exact_status_guard(cmd, &status, &equal_on_success))
       return CONTROL_SCALAR_READ |
              shell_flow_predicate_flags(SHELL_CONDITIONAL_UNKNOWN, negated);
     if (!shell_flow_is_pure_arithmetic(cmd))

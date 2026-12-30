@@ -40,6 +40,12 @@ bool shell_arithmetic_length_comparison(
     const char *source, size_t length,
     shell_arithmetic_length_comparison_t *out) SHELL_NONNULL(1, 3);
 
+/* Whole pure arithmetic command comparing one incoming status expansion
+ * with a fixed in-range literal. Out is unchanged when unsupported. */
+bool shell_arithmetic_status_comparison(const char *source, size_t length,
+                                        uint8_t *status, bool *unequal)
+    SHELL_NONNULL(1, 3, 4);
+
 shell_arithmetic_result_t shell_arithmetic_analyze_command(const char *source,
                                                            size_t length)
     SHELL_NONNULL(1);

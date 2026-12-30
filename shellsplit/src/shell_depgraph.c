@@ -28402,6 +28402,16 @@ bool shell_dep_scalar_string_comparison(const shell_dep_cmd_t *cmd,
 
 bool shell_dep_exact_status_guard(const shell_dep_cmd_t *cmd, uint8_t *value,
                                   bool *equal_on_success) {
+  if (cmd->kind == SHELL_COMMAND_ARITHMETIC) {
+    bool unequal;
+    if (cmd->status_pipeline || !cmd->arithmetic_expression ||
+        !shell_arithmetic_status_comparison(cmd->arithmetic_expression,
+                                            cmd->arithmetic_expression_length,
+                                            value, &unequal))
+      return false;
+    *equal_on_success = unequal == cmd->pipeline_negated;
+    return true;
+  }
   if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
       cmd->conditional_operand_count != 2u ||
       cmd->conditional_arithmetic_unresolved ||

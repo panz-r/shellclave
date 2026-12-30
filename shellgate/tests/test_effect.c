@@ -14857,9 +14857,10 @@ static void test_absent_status_is_not_generic_failure(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
-  CHECK(sg_gate_set_reject_mask(
-            gate, SG_REJECT_MASK_DEFAULT &
-                      ~(SHELL_FEAT_CASE | SHELL_FEAT_CONDITIONALS)) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~(SHELL_FEAT_CASE |
+                                            SHELL_FEAT_CONDITIONALS |
+                                            SHELL_FEAT_ARITH)) == SG_OK);
   st_policy_t *commands = command_policy("lookup key");
   add_command_pattern(commands, "create key");
   add_command_pattern(commands, "other");
@@ -14920,6 +14921,14 @@ static void test_absent_status_is_not_generic_failure(void) {
         0);
   check(gate, "lookup key; [[ 0x1 -ne \"$?\" ]] || create key",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "lookup key; (( $? == 1 )) && create key", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "lookup key; (( 01 != ${?} )) || create key", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "lookup key; ! (( $? == 1 )) || create key", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "lookup key; (( $? == 2 )) && create key", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
   check(gate, "lookup key; [[ $? -ne 1 ]] && create key", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
   check(gate, "lookup key; [[ $? == 2 ]] && create key", SG_EFFECT_UNKNOWN,
