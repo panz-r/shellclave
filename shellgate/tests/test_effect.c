@@ -12332,6 +12332,10 @@ test_read_inline_delivery_waives_only_empty_or_complete_records(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "IFS= read -r item < <(printf '%b\\n' row)", SG_EFFECT_NO_MATCH,
         0, 0);
+  check(gate, "IFS= read -r item < <(printf '%b' 'row\\nnext')",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "IFS= read -r item < <(printf '%b' 'row\\tnext')",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "IFS= read -r item < <(printf '%b\\n' 'row\\c')",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.read_recovery_preserve_scalar = false;
