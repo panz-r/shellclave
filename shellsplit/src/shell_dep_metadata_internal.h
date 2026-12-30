@@ -373,9 +373,10 @@ static inline SHELL_NONNULL(1) bool shell_dep_pipeline_external_return(
 /* Compare only a certified exact scalar's bytes. This returns the
  * conditional's result including internal !, before list/pipeline negation. */
 uint8_t shell_dep_bound_scalar_string_return(const shell_dep_cmd_t *cmd,
-                                             const shell_dep_doc_t *doc,
+                                             const char *name,
+                                             size_t name_length,
                                              const char *value, size_t length)
-    SHELL_NONNULL(1, 2, 3);
+    SHELL_NONNULL(1, 2, 4);
 
 /* Exact equality on one incoming status byte; reports which Boolean
  * continuation witnesses equality after both Bash inversions. */

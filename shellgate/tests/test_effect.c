@@ -15713,6 +15713,18 @@ static void test_label_bounds_actual_argv_bytes(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "value=red; value=local printf -v value blue && label \"$value\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "inspect; value=éé && test \"${#value}\" -le 1 && label \"$value\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "inspect; value=éé && test \"${#value}\" -le 2 && label \"$value\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "inspect; value=éé && test \"$value\" = short && label \"$value\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "inspect; value=éé && test \"$value\" = short >out || label \"$value\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "label \"$value\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_effect_rule_t bounds[] = {rule, rule};
   bounds[1].id++;

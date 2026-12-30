@@ -3,6 +3,7 @@
 #include "shell_depgraph_internal.h"
 #include "shell_flow_program_internal.h"
 #include "shell_source_internal.h"
+#include <stdlib.h>
 
 static control_connector_t control_connector(shell_dep_edge_type_t edge) {
   switch (edge) {
@@ -245,6 +246,28 @@ static SHELL_NONNULL(1, 2, 3) uint8_t
   return next;
 }
 
+static SHELL_NONNULL(1, 2, 3, 5) uint8_t
+    control_bound_scalar_return(const shell_dep_graph_t *dep,
+                                const shell_dep_cmd_t *cmd, const char *name,
+                                size_t name_length, const char *value,
+                                size_t length) {
+  uint8_t selected = shell_dep_bound_scalar_string_return(
+      cmd, name, name_length, value, length);
+  if (selected)
+    return selected;
+  shell_dep_scalar_length_test_t test;
+  shell_dep_scalar_length_outcomes_t outcomes;
+  if (!shell_dep_scalar_length_test(cmd, &test) ||
+      test.name_length != name_length || memcmp(test.name, name, name_length) ||
+      !shell_dep_scalar_length_outcomes(&test, value, length, &outcomes))
+    return 0u;
+  return dep->entry_character_mode == SHELL_DEP_ENTRY_CHARACTERS_C_POSIX
+             ? outcomes.c_posix
+         : dep->entry_character_mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8
+             ? outcomes.utf8
+             : outcomes.c_posix | outcomes.utf8;
+}
+
 /* Follow the normalized list through transparent operations, not a second
  * scalar-state pass. Both admitted locale outcomes must agree before the
  * default length comparison can exclude a route. */
@@ -300,8 +323,8 @@ static SHELL_NONNULL(1, 2, 3) void control_entry_scalar_guard(
       if (!control_literal_entry_scalar(literal, value, &length))
         return;
     }
-    uint8_t selected =
-        shell_dep_bound_scalar_string_return(cmd, doc, value, length);
+    uint8_t selected = control_bound_scalar_return(
+        dep, cmd, doc->name, doc->name_len, value, length);
     if (!selected) {
       shell_dep_scalar_comparison_t pair;
       if (shell_dep_scalar_string_comparison(cmd, &pair) && pair.left &&
@@ -331,19 +354,8 @@ static SHELL_NONNULL(1, 2, 3) void control_entry_scalar_guard(
             equal != invert ? SHELL_STATUS_SUCCESS : SHELL_STATUS_FAILURE;
       }
     }
-    if (!selected) {
-      shell_dep_scalar_length_test_t test;
-      shell_dep_scalar_length_outcomes_t outcomes;
-      if (!shell_dep_scalar_length_test(cmd, &test) ||
-          !shell_dep_doc_env_name_equals(doc, test.name, test.name_length) ||
-          !shell_dep_scalar_length_outcomes(&test, value, length, &outcomes))
-        return;
-      selected = dep->entry_character_mode == SHELL_DEP_ENTRY_CHARACTERS_C_POSIX
-                     ? outcomes.c_posix
-                 : dep->entry_character_mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8
-                     ? outcomes.utf8
-                     : outcomes.c_posix | outcomes.utf8;
-    }
+    if (!selected)
+      return;
     control_stage_t *guard = &model->stages[next - 1u];
     guard->flags = (uint8_t)(guard->flags & ~(CONTROL_RETURNS_SUCCESS |
                                               CONTROL_RETURNS_FAILURE)) |
@@ -1637,6 +1649,96 @@ bool shell_flow_program_from_depgraph(
   return true;
 }
 
+typedef struct {
+  control_scalar_name_t key;
+  uint8_t owner;
+} control_scalar_guard_request_t;
+
+static int control_guard_request_compare(const void *left, const void *right) {
+  const control_scalar_guard_request_t *a = left, *b = right;
+  if (a->key.length != b->key.length)
+    return a->key.length < b->key.length ? -1 : 1;
+  return memcmp(a->key.name, b->key.name, a->key.length);
+}
+
+/* Refine raw Boolean invocations from the same reaching values used by
+ * effect policy. Compute all masks over the initial conservative graph,
+ * then remove only independently excluded raw return edges. One grouped
+ * demand query per name; no all-pairs value state. */
+static SHELL_NONNULL(1, 2, 3) void control_refine_scalar_returns(
+    const shell_dep_graph_t *dep, const control_shape_t *shape,
+    shell_flow_graph_t *out) {
+  control_scalar_guard_request_t requests[SHELL_DEP_MAX_NODES];
+  unsigned count = 0;
+  bool stores = false;
+  for (uint32_t owner = 0; owner < dep->node_count; ++owner) {
+    const control_stage_t *stage = &shape->stages[owner];
+    if (stage->kind == CONTROL_ENTRY_SCALAR_STORE ||
+        stage->kind == CONTROL_JOB_CAPTURE)
+      stores = true;
+    if (stage->kind != CONTROL_RETURN ||
+        shell_flow_returning_mask(stage->flags) != SHELL_STATUS_EITHER ||
+        !control_scalar_guard_stage(dep, shape, owner + 1u))
+      continue;
+    const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+    shell_dep_scalar_comparison_t pair;
+    if (shell_dep_scalar_string_comparison(cmd, &pair) && pair.left &&
+        pair.right)
+      continue;
+    control_scalar_name_t key;
+    if (control_guard_scalar_name(cmd, &key))
+      requests[count++] = (control_scalar_guard_request_t){key, owner};
+  }
+  if (!count || !stores)
+    return;
+  qsort(requests, count, sizeof *requests, control_guard_request_compare);
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  shell_flow_command_index_t commands;
+  shell_flow_forward_index(out, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_schedule_build(out, &reached, &schedule);
+  shell_flow_command_index_build(out, &reached, &commands);
+  shell_flow_literal_scalar_catalog_t catalog;
+  shell_flow_literal_scalar_catalog_build(dep, out, &catalog);
+  uint8_t masks[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t values[SHELL_DEP_MAX_NODES];
+  for (unsigned first = 0, end; first < count; first = end) {
+    const control_scalar_name_t key = requests[first].key;
+    shell_flow_literal_scalar_origin_with_catalog(
+        dep, out, &commands, &schedule, &catalog, key.name, key.length, values);
+    for (end = first; end < count && !control_guard_request_compare(
+                                         &requests[first], &requests[end]);
+         ++end) {
+      uint8_t owner = requests[end].owner;
+      char value[CONTROL_LITERAL_ENTRY_SCALAR_BYTES];
+      size_t length;
+      if (shell_flow_literal_scalar_source_bytes(dep, values[owner], value,
+                                                 sizeof value, &length))
+        masks[owner] = control_bound_scalar_return(
+            dep, &dep->nodes[owner].cmd, key.name, key.length, value, length);
+    }
+  }
+  for (uint16_t at = 0; at < out->point_count; ++at) {
+    shell_flow_point_t *point = &out->points[at];
+    if (point->kind != SHELL_FLOW_INVOKE || point->successor_count != 2u)
+      continue;
+    uint8_t selected = masks[point->owner];
+    if (selected != SHELL_STATUS_SUCCESS && selected != SHELL_STATUS_FAILURE)
+      continue;
+    for (uint8_t e = 0; e < 2u; ++e) {
+      const shell_flow_point_t *target = &out->points[point->successor[e]];
+      if (target->owner == point->owner &&
+          target->kind == (selected == SHELL_STATUS_SUCCESS
+                               ? SHELL_FLOW_RETURN_SUCCESS
+                               : SHELL_FLOW_RETURN_FAILURE)) {
+        point->successor[0] = point->successor[e];
+        point->successor_count = 1u;
+        break;
+      }
+    }
+  }
+}
+
 static SHELL_NONNULL(1, 2) bool build_continuation_graph(
     const shell_dep_graph_t *graph, shell_flow_graph_t *out, bool parent_only,
     bool allow_launch_cohorts, shell_flow_owner_set_t *enclosing_setup) {
@@ -1646,9 +1748,12 @@ static SHELL_NONNULL(1, 2) bool build_continuation_graph(
                                         allow_launch_cohorts, enclosing_setup,
                                         NULL))
     return false;
-  return graph->entry_fixed_errexit
-             ? shell_flow_program_emit_fixed_errexit(&shape, out)
-             : shell_flow_program_emit(&shape, out);
+  bool emitted = graph->entry_fixed_errexit
+                     ? shell_flow_program_emit_fixed_errexit(&shape, out)
+                     : shell_flow_program_emit(&shape, out);
+  if (emitted)
+    control_refine_scalar_returns(graph, &shape, out);
+  return emitted;
 }
 
 bool shell_flow_graph_build(const shell_dep_graph_t *graph,

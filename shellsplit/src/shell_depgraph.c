@@ -28928,7 +28928,8 @@ static SHELL_NONNULL(2) bool dep_compare_bound_string_byte(unsigned char byte,
 }
 
 uint8_t shell_dep_bound_scalar_string_return(const shell_dep_cmd_t *cmd,
-                                             const shell_dep_doc_t *doc,
+                                             const char *name,
+                                             size_t name_length,
                                              const char *value, size_t length) {
   shell_dep_scalar_string_test_t test;
   dep_token_t literal = {0};
@@ -28954,7 +28955,7 @@ uint8_t shell_dep_bound_scalar_string_return(const shell_dep_cmd_t *cmd,
                         pred == SHELL_CONDITIONAL_STRING_NOT_EQUAL;
     match_success = invert == cmd->conditional_negated;
   }
-  if (!shell_dep_doc_env_name_equals(doc, test.name, test.name_length))
+  if (name_length != test.name_length || memcmp(name, test.name, name_length))
     return SHELL_DEP_RETURN_UNPROVED;
   bool matches = length == 0;
   if (literal.start) {
