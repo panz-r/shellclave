@@ -7066,12 +7066,11 @@ typedef struct {
 
 static unsigned flow_getopts_actual_count(const shell_dep_cmd_t *cmd,
                                           shell_flow_positional_frame_t frame) {
-  if (frame.count == UINT8_MAX)
-    return UINT8_MAX;
   if (shell_dep_getopts_form(cmd) == SHELL_DEP_GETOPTS_POSITIONAL)
     return frame.count;
   unsigned first, fixed, vectors;
   if (!shell_dep_getopts_explicit_vector_data(cmd, &first, &fixed, &vectors) ||
+      (vectors && frame.count == UINT8_MAX) ||
       fixed + vectors * frame.count > SHELL_DEP_MAX_TOKENS)
     return UINT8_MAX;
   return fixed + vectors * frame.count;
@@ -7125,8 +7124,6 @@ static bool flow_getopts_actual_data_read(unsigned index, char *bytes,
                                              cmd->token_lens[token], bytes,
                                              capacity, written))
           return true;
-        if (!actual->lookup)
-          return false;
         selected_replacement_composition_t input = {
             .dep = actual->dep,
             .flow = actual->flow,

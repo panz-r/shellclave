@@ -14760,6 +14760,14 @@ static bool dep_getopts_passive_scalar_field(const char *text, size_t width) {
   return true;
 }
 
+/* A protected positional scalar composition is one data argument, not
+ * an option role, and its actual bytes belong to the reaching frame. */
+static bool dep_getopts_positional_scalar_field(const char *text,
+                                                size_t width) {
+  return shell_word_passive_quoted_positional_argument(text, width) &&
+         !shell_word_passive_quoted_scalar_argument(text, width);
+}
+
 static shell_dep_getopts_form_t dep_getopts_form(dep_builtin_argv_t argv,
                                                  dep_token_t *destination) {
   unsigned operand = 0, vectors = 0;
@@ -14801,7 +14809,8 @@ static shell_dep_getopts_form_t dep_getopts_form(dep_builtin_argv_t argv,
       continue;
     }
     if (!rejected && operand >= 2u &&
-        dep_getopts_passive_scalar_field(word, width)) {
+        (dep_getopts_passive_scalar_field(word, width) ||
+         dep_getopts_positional_scalar_field(word, width))) {
       /* After the destination, these complete single fields remain data
        * even when a value begins with a dash. */
       ++operand;
@@ -17141,11 +17150,12 @@ bool shell_dep_getopts_explicit_vector_data(const shell_dep_cmd_t *cmd,
              SHELL_POSITIONAL_WORD_JOINED) {
       joined = true;
       ++*fixed;
+    } else if (dep_getopts_positional_scalar_field(word, width)) {
+      joined = true; /* An actual frame is needed even for a fixed field. */
+      ++*fixed;
     } else if (shell_word_visit_static_argument(word, width, NULL, NULL,
                                                 &decoded) ||
-               dep_getopts_passive_scalar_field(word, width) ||
-               shell_expand_positional_word(word, width) ==
-                   SHELL_POSITIONAL_WORD_JOINED)
+               dep_getopts_passive_scalar_field(word, width))
       ++*fixed;
     else
       return false;
