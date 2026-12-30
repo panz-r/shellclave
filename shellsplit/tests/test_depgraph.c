@@ -20303,6 +20303,48 @@ TEST(read_local_process_line_keeps_a_partial_record_distinct_from_empty_eof) {
   pass_count++;
 }
 
+TEST(nonraw_read_record_stream_matches_escape_and_count_semantics) {
+  static const struct {
+    const char *source;
+    size_t bytes;
+    bool complete;
+  } cases[] = {
+      {"IFS= read item < <(printf '\\134\\012')", 0, false},
+      {"IFS= read item < <(printf 'a\\134\\012')", 1, false},
+      {"IFS= read -d : item < <(printf '%s' 'a\\:b')", 3, false},
+      {"IFS= read -d : item < <(printf '%s' 'a\\:b:')", 3, true},
+      {"IFS= read -d : item < <(printf '%s%s' 'a\\' ':b:')", 3, true},
+      {"IFS= read -n 2 item < <(printf '\\134a')", 1, false},
+      {"IFS= read -n 1 item < <(printf '\\134a')", 1, true},
+      {"IFS= read -N 2 item < <(printf '\\134\\012a')", 1, false},
+      {"IFS= read -N 2 item < <(printf '\\134\\012ab')", 2, true},
+      {"IFS= read item < <(printf '\\134\\000\\012')", 0, true},
+      {"IFS= read -d '' item < <(printf '\\134\\000\\012')", 1, false},
+      {"IFS= read -d '' item < <(printf '\\134\\000\\000')", 0, true},
+      {"IFS= read -N 2 item < <(printf '\\134\\000\\012')", 1, false},
+      {"IFS= read -d : item <<< 'a\\:b:'", 3, true},
+  };
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(cases[t].source, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_nth_cmd(&graph, 0);
+    ASSERT(owner >= 0);
+    shell_dep_text_first_record_t record;
+    bool covered =
+        shell_dep_read_local_process_record(&graph, (uint32_t)owner, &record) ||
+        shell_dep_read_local_inline_record(&graph, (uint32_t)owner, &record);
+    if (!covered || record.bytes != cases[t].bytes ||
+        record.terminated != cases[t].complete)
+      fprintf(stderr, "nonraw record mismatch: %s (%d %zu %d)\n",
+              cases[t].source, covered, covered ? record.bytes : 0u,
+              covered && record.terminated);
+    ASSERT(covered && record.bytes == cases[t].bytes &&
+           record.terminated == cases[t].complete);
+  }
+  pass_count++;
+}
+
 TEST(read_target_proof_excludes_split_or_restored_destinations) {
   static const char *scripts[] = {
       "read -r <queue",
@@ -43050,6 +43092,7 @@ int main(int argc, char **argv) {
   RUN(read_local_inline_line_does_not_infer_an_inherited_cursor);
   RUN(read_local_process_source_is_one_whole_child_on_the_read_descriptor);
   RUN(read_local_process_line_keeps_a_partial_record_distinct_from_empty_eof);
+  RUN(nonraw_read_record_stream_matches_escape_and_count_semantics);
   RUN(read_target_proof_excludes_split_or_restored_destinations);
   RUN(validation_rejects_wrong_side_of_local_pipe);
   RUN(validation_rejects_list_neighbor_pipe_flow);

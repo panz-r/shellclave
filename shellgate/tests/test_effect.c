@@ -12461,6 +12461,21 @@ test_read_inline_delivery_waives_only_empty_or_complete_records(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "IFS='x' read -r item < <(printf record) || ingest \"$item\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS= read item <<< record", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "IFS= read -d : item < <(printf '%s' 'row\\:more')",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS= read -d : item < <(printf '%s' 'row\\:more:')",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "IFS= read item < <(printf '\\134\\012')", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "IFS= read item < <(printf 'a\\134\\012')", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS= read item < <(printf 'a\\134\\012') || ingest \"$item\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "IFS= read -N 2 item < <(printf '\\134\\012ab')",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "IFS= read -N 2 item < <(printf '\\134\\012a')",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "read -r item <<< record", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "IFS= read -r item <<'END'\nEND", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "IFS= read -r -u 3 -- item 3<<< record", SG_EFFECT_NO_MATCH, 0,

@@ -15110,20 +15110,37 @@ typedef struct {
   char utf8[4];
   uint8_t utf8_bytes;
   bool ignore_delimiter, ignore_nul_in_text;
+  bool raw, escaped;
 } dep_read_record_t;
 
 static SHELL_NONNULL(1, 3) bool dep_read_record_prefix(const char *data,
                                                        size_t length,
                                                        void *context) {
   dep_read_record_t *record = context;
-  if (record->count ||
+  if (!record->raw || record->count ||
       (record->delimiter > 127u &&
        record->character_mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8)) {
     for (size_t j = 0; j < length && !record->first.terminated; ++j) {
       unsigned char byte = (unsigned char)data[j];
+      /* Non-raw read handles a backslash before delimiter comparison.
+       * Escaped LF disappears, escaped delimiter remains data, and an
+       * escaped NUL is ignored but consumes the pending escape. Keep
+       * the state across producer fragments. Character decoding below
+       * remains the single raw and non-raw count transfer. */
+      bool escaped = false;
+      if (!record->raw && !record->utf8_bytes) {
+        escaped = record->escaped;
+        record->escaped = false;
+        if (escaped && (!byte || byte == '\n'))
+          continue;
+        if (!escaped && byte == '\\') {
+          record->escaped = true;
+          continue;
+        }
+      }
       /* Bash compares the delimiter before decoding a new character.
        * Interior continuation bytes do not start a delimiter. */
-      if (!record->utf8_bytes && !record->ignore_delimiter &&
+      if (!escaped && !record->utf8_bytes && !record->ignore_delimiter &&
           byte == record->delimiter) {
         record->first.terminated = true;
         continue;
@@ -15168,7 +15185,7 @@ static SHELL_NONNULL(3) bool dep_read_delimiter_byte(unsigned char byte,
   return true;
 }
 
-static SHELL_NONNULL(1, 3) const shell_dep_cmd_t *dep_read_plain_raw_command(
+static SHELL_NONNULL(1, 3) const shell_dep_cmd_t *dep_read_plain_command(
     const shell_dep_graph_t *graph, uint32_t owner, dep_read_record_t *record) {
   const shell_dep_node_t *node = &graph->nodes[owner];
   if (node->type != SHELL_NODE_CMD)
@@ -15221,11 +15238,13 @@ static SHELL_NONNULL(1, 3) const shell_dep_cmd_t *dep_read_plain_raw_command(
       fd_operand = false;
       continue;
     }
-    if (roles.end)
-      return raw && at + 1u == target &&
+    if (roles.end) {
+      record->raw = raw;
+      return at + 1u == target &&
                      dep_token_static_equals(&(dep_token_t){word, width}, "--")
                  ? cmd
                  : NULL;
+    }
     if (!roles.option || !roles.valid || roles.readline || roles.position < 2u)
       return NULL;
     raw |= roles.raw;
@@ -15262,13 +15281,13 @@ static SHELL_NONNULL(1, 3) const shell_dep_cmd_t *dep_read_plain_raw_command(
   }
   /* The read plan still owns which literal open supplied this invocation;
    * a numeric option is not itself proof of a descriptor binding. */
-  return raw && !fd_operand && !delimiter_operand && !count_operand ? cmd
-                                                                    : NULL;
+  record->raw = raw;
+  return !fd_operand && !delimiter_operand && !count_operand ? cmd : NULL;
 }
 
 static SHELL_NONNULL(1, 3) bool dep_read_local_inline_record(
     const shell_dep_graph_t *graph, uint32_t owner, dep_read_record_t *record) {
-  const shell_dep_cmd_t *cmd = dep_read_plain_raw_command(graph, owner, record);
+  const shell_dep_cmd_t *cmd = dep_read_plain_command(graph, owner, record);
   if (!cmd || !cmd->read_input_origin_local)
     return false;
   uint32_t origin = cmd->read_input_origin_document - 1u;
@@ -15294,8 +15313,8 @@ bool shell_dep_read_local_inline_line(const shell_dep_graph_t *graph,
                                       uint32_t owner,
                                       shell_dep_text_first_line_t *out) {
   dep_read_record_t record = {0};
-  if (!dep_read_local_inline_record(graph, owner, &record) || record.count ||
-      record.delimiter != '\n')
+  if (!dep_read_local_inline_record(graph, owner, &record) || !record.raw ||
+      record.count || record.delimiter != '\n')
     return false;
   *out = (shell_dep_text_first_line_t){record.first.bytes,
                                        record.first.terminated};
@@ -35750,14 +35769,14 @@ static SHELL_NONNULL(1, 3) bool dep_read_printf_record_stream(
 
 static SHELL_NONNULL(1, 3) bool dep_read_local_process_record(
     const shell_dep_graph_t *graph, uint32_t owner, dep_read_record_t *record) {
-  const shell_dep_cmd_t *cmd = dep_read_plain_raw_command(graph, owner, record);
+  const shell_dep_cmd_t *cmd = dep_read_plain_command(graph, owner, record);
   if (!cmd || !cmd->read_input_local_process_source)
     return false;
   uint32_t producer = cmd->read_input_local_process_source - 1u;
   bool high_delimiter =
       record->delimiter > 127u &&
       record->character_mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8;
-  if (high_delimiter ||
+  if (!record->raw || high_delimiter ||
       (record->count &&
        record->character_mode != SHELL_DEP_ENTRY_CHARACTERS_C_POSIX)) {
     /* Without a locale attestation, the same sink admits only ASCII until
@@ -35773,7 +35792,7 @@ static SHELL_NONNULL(1, 3) bool dep_read_local_process_record(
       *record = framed;
       return true;
     }
-    if (high_delimiter)
+    if (!record->raw || high_delimiter)
       return false; /* A byte search would also match UTF-8 continuation bytes.
                      */
   }
@@ -35815,8 +35834,8 @@ bool shell_dep_read_local_process_line(const shell_dep_graph_t *graph,
                                        uint32_t owner,
                                        shell_dep_text_first_line_t *out) {
   dep_read_record_t record = {0};
-  if (!dep_read_local_process_record(graph, owner, &record) || record.count ||
-      record.delimiter != '\n')
+  if (!dep_read_local_process_record(graph, owner, &record) || !record.raw ||
+      record.count || record.delimiter != '\n')
     return false;
   *out = (shell_dep_text_first_line_t){record.first.bytes,
                                        record.first.terminated};

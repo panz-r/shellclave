@@ -3865,11 +3865,13 @@ typedef struct {
 } shell_dep_text_first_line_t;
 
 typedef struct {
-  size_t bytes;    /* Raw payload bytes in the selected initial frame. */
+  size_t bytes;    /* Payload after modeled read escapes, before IFS. */
   bool terminated; /* Delimiter or certified count completed the frame. */
 } shell_dep_text_first_record_t;
 
-/* A certified raw read of its own newly opened literal inline input.
+/* A certified read of its own newly opened literal inline input.
+ * Non-raw records process escapes and line continuations through
+ * the same character-count and delimiter transfer.
  * The default LF or an explicitly admitted single ASCII delimiter frames
  * the first record. A positive -n can finish it at a character count;
  * -N ignores the delimiter. Counts accept ASCII under either mode, raw
@@ -3912,7 +3914,8 @@ bool shell_dep_read_local_process_line(const shell_dep_graph_t *graph,
 /* The same local producer and delivery assumptions, with the selected
  * record delimiter and positive count when proved. Counted UTF-8 output
  * uses a fully framed supported printf cycle or a literal option-free echo,
- * with the same strict character decoder as inline input. */
+ * with the same strict character decoder as inline input. Non-raw records
+ * stream through the same escape decoder as inline input. */
 bool shell_dep_read_local_process_record(const shell_dep_graph_t *graph,
                                          uint32_t owner,
                                          shell_dep_text_first_record_t *out)
