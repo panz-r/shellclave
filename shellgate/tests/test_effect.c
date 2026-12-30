@@ -18853,6 +18853,11 @@ static void test_label_bounds_actual_argv_bytes(void) {
                     &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "read -r v && label \"$v\" tail", &shape_limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, member.id);
+  check_with_limits(gate, "[[ -v 1 ]] && label \"$1\" tail", &shape_limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, member.id);
+  check_with_limits(gate, "[[ $# -eq 1 ]] && label \"$@\" tail", &shape_limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, member.id);
+
   check_with_limits(
       gate, "if probe; then set -- a; else set -- b c; fi; label \"$1\" tail",
       &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, member.id);
@@ -20101,6 +20106,19 @@ test_byte_policy_respects_attested_character_guard_reachability(void) {
   };
   static const char source[] = "value=éé; [[ ${#value} -le 3 ]] && label 'éé'";
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "[[ -v 1 ]] && [[ ! -v 1 ]] && label 'éé'", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "[[ $# -ge 2 ]] && [[ ! -v 2 ]] && label 'éé'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "test \"$#\" -ge 2 && [[ ! -v 2 ]] && label 'éé'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "test \"$#\" -ge 2 >log || [[ -v 2 ]] && label 'éé'",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "if probe; then set -- a; else set -- b c; fi; [[ $# -ge 1 ]] || label "
+        "'éé'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
   check(gate,
         "if probe; then set -- a; else set -- b c; fi; [[ ! -v 1 ]] && label "
         "'éé'",

@@ -1974,12 +1974,15 @@ static SHELL_NONNULL(1, 2, 3) unsigned control_refine_positional_returns(
     if (shell_dep_positional_length_test(&dep->nodes[owner].cmd, &test,
                                          &index) &&
         !index) {
-      if (frames[owner].count == UINT8_MAX) {
+      unsigned lo = shell_flow_positional_minimum(frames[owner]);
+      unsigned hi = shell_flow_positional_maximum(frames[owner]);
+      uint8_t selected = shell_dep_scalar_length_range_return(
+          &test, lo, hi == UINT8_MAX ? UINT64_MAX : hi);
+      if (selected != SHELL_STATUS_SUCCESS &&
+          selected != SHELL_STATUS_FAILURE) {
         result |= CONTROL_GUARDS_UNRESOLVED;
         continue;
       }
-      uint8_t selected =
-          shell_dep_scalar_length_count_return(&test, frames[owner].count);
       control_stage_t *stage = &shape->stages[owner];
       stage->flags = (uint8_t)(stage->flags & ~(CONTROL_RETURNS_SUCCESS |
                                                 CONTROL_RETURNS_FAILURE)) |

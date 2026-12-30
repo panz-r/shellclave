@@ -2506,6 +2506,76 @@ static bool flow_positional_invocation_preserves(const shell_dep_cmd_t *cmd,
             shell_dep_job_analysis_preserves_scalar(cmd, "OPTIND", 6u))));
 }
 
+/* Refine only the actual raw observation's continuation. Setup failure
+ * never proves a predicate. Count bounds are finite representation facts
+ * plus an unbounded upper tail, not an assumed maximum entry argv. */
+static shell_flow_positional_frame_t
+flow_positional_guard_frame(const shell_dep_cmd_t *cmd,
+                            const shell_flow_point_t *point, uint8_t edge,
+                            shell_flow_positional_frame_t frame) {
+  if (!cmd || frame.count != UINT8_MAX)
+    return frame;
+  uint8_t raw;
+  if (point->kind == SHELL_FLOW_PREDICATE) {
+    raw = shell_flow_predicate_edge_status(point, edge);
+    if (cmd->pipeline_negated)
+      raw = shell_status_invert(raw);
+  } else if (point->kind == SHELL_FLOW_RETURN_SUCCESS)
+    raw = SHELL_STATUS_SUCCESS;
+  else if (point->kind == SHELL_FLOW_RETURN_FAILURE)
+    raw = SHELL_STATUS_FAILURE;
+  else
+    return frame;
+  if (raw != SHELL_STATUS_SUCCESS && raw != SHELL_STATUS_FAILURE)
+    return frame;
+  unsigned lo = shell_flow_positional_minimum(frame);
+  unsigned hi = shell_flow_positional_maximum(frame);
+  unsigned index;
+  bool set_on_success;
+  if (shell_dep_positional_presence_test(cmd, &index, &set_on_success)) {
+    bool present = (raw == SHELL_STATUS_SUCCESS) == set_on_success;
+    if (present) {
+      if (hi != UINT8_MAX && index > hi)
+        return frame;
+      if (index > lo)
+        lo = index > SHELL_DEP_MAX_TOKENS ? SHELL_DEP_MAX_TOKENS : index;
+    } else {
+      if (!index || index <= lo)
+        return frame;
+      if (index - 1u < hi && index <= SHELL_DEP_MAX_TOKENS)
+        hi = index - 1u;
+    }
+  } else {
+    shell_dep_scalar_length_test_t test;
+    if (!shell_dep_positional_length_test(cmd, &test, &index) || index)
+      return frame;
+    unsigned least = UINT8_MAX, greatest = 0u;
+    unsigned end = hi == UINT8_MAX ? SHELL_DEP_MAX_TOKENS : hi;
+    for (unsigned count = lo; count <= end; ++count) {
+      if (shell_dep_scalar_length_count_return(&test, count) != raw)
+        continue;
+      if (least == UINT8_MAX)
+        least = count;
+      greatest = count;
+    }
+    if (hi == UINT8_MAX && (shell_dep_scalar_length_range_return(
+                                &test, SHELL_DEP_MAX_TOKENS + 1u, UINT64_MAX) &
+                            raw)) {
+      if (least == UINT8_MAX)
+        least = SHELL_DEP_MAX_TOKENS;
+      greatest = UINT8_MAX;
+    }
+    if (least == UINT8_MAX)
+      return frame;
+    lo = least;
+    hi = greatest;
+  }
+  frame.minimum = (uint8_t)lo;
+  frame.maximum = (uint8_t)hi;
+  frame.count = lo == hi ? (uint8_t)lo : UINT8_MAX;
+  return frame;
+}
+
 bool shell_flow_positional_frames_limited(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_schedule_t *schedule,
@@ -2699,11 +2769,14 @@ bool shell_flow_positional_frames_limited(
       return false;
     for (uint8_t e = 0; e < point->successor_count; ++e) {
       uint16_t to = point->successor[e];
+      shell_flow_positional_frame_t outgoing =
+          flow_positional_guard_frame(cmd, point, e, frame);
       if (!shell_flow_point_contains(&reached, to)) {
-        incoming[to] = frame;
+        incoming[to] = outgoing;
         shell_flow_point_insert(&reached, to);
       } else
-        flow_positional_merge(dep, &incoming[to], frame, remaining, &limited);
+        flow_positional_merge(dep, &incoming[to], outgoing, remaining,
+                              &limited);
     }
     if (limited)
       return false;

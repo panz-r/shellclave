@@ -73,6 +73,10 @@ bool shell_dep_literal_positional_shift(const shell_dep_cmd_t *cmd,
 /* Indexed positional character counts are not ordinary named bindings. */
 /* Compare an independently certified length count in the guard's units. */
 uint8_t
+shell_dep_scalar_length_range_return(const shell_dep_scalar_length_test_t *test,
+                                     uint64_t lower, uint64_t upper)
+    SHELL_NONNULL(1);
+uint8_t
 shell_dep_scalar_length_count_return(const shell_dep_scalar_length_test_t *test,
                                      uint64_t count) SHELL_NONNULL(1);
 typedef struct {
