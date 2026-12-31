@@ -2593,6 +2593,26 @@ static const shell_dep_word_value_t *flow_split_positional_input(
     shell_reached_positional_named_lookup_fn lookup, void *context,
     shell_reached_vector_cache_t *cache, uint32_t *remaining, bool *limited);
 
+/* Keep exact finite intervals until their upper limit exceeds the bounded
+ * coordinate model. The sentinel is unbounded, not 255 actual arguments. */
+static void flow_positional_add_range(unsigned *lo, unsigned *hi, size_t lower,
+                                      size_t upper) {
+  *lo = lower > SHELL_DEP_MAX_TOKENS - *lo ? SHELL_DEP_MAX_TOKENS
+                                           : *lo + (unsigned)lower;
+  if (*hi == UINT8_MAX || upper > SHELL_DEP_MAX_TOKENS - *hi)
+    *hi = UINT8_MAX;
+  else
+    *hi += (unsigned)upper;
+}
+static size_t flow_positive_slice_count(size_t count,
+                                        shell_word_positional_slice_t slice) {
+  if (slice.bounded && !slice.limit)
+    return 0u;
+  size_t before = slice.offset ? slice.offset - 1u : 0u;
+  size_t fields = count > before ? count - before : 0u;
+  return slice.bounded && fields > slice.limit ? slice.limit : fields;
+}
+
 bool shell_reached_positional_frames_bound_limited(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_schedule_t *schedule,
@@ -2683,20 +2703,23 @@ bool shell_reached_positional_frames_bound_limited(
       if (cmd && setter_counts[owner] != UINT8_MAX) {
         unsigned vectors = setter_vectors[owner], fixed = setter_counts[owner];
         if (setter_slices[owner]) {
-          unsigned count = fixed;
-          bool exact = !vectors || frame.count != UINT8_MAX;
-          if (vectors && exact)
-            count += vectors * frame.count;
+          unsigned input_lo = shell_flow_positional_minimum(frame);
+          unsigned input_hi = shell_flow_positional_maximum(frame);
+          unsigned lo = fixed, hi = fixed;
+          if (vectors)
+            flow_positional_add_range(
+                &lo, &hi, vectors * input_lo,
+                input_hi == UINT8_MAX ? UINT8_MAX : vectors * input_hi);
           for (unsigned token = cmd->effective_command_token + 2u;
-               exact && token < cmd->token_count; ++token) {
+               token < cmd->token_count; ++token) {
             if (shell_word_bare_split_reference(cmd->tokens[token],
                                                 cmd->token_lens[token])) {
               const char *name;
               size_t width;
               unsigned source;
               if (!lookup) {
-                exact = false;
-                break;
+                flow_positional_add_range(&lo, &hi, 0u, UINT8_MAX);
+                continue;
               }
               shell_reached_vector_cache_t cache = {0};
               const shell_dep_word_value_t *value = NULL;
@@ -2718,9 +2741,9 @@ bool shell_reached_positional_frames_bound_limited(
                                                owner, frame, &cache, remaining,
                                                &limited, lookup, context, 0u);
               if (value)
-                count += (unsigned)value->count;
+                flow_positional_add_range(&lo, &hi, value->count, value->count);
               else
-                exact = false;
+                flow_positional_add_range(&lo, &hi, 0u, UINT8_MAX);
               shell_reached_vector_destroy(&cache);
               continue;
             }
@@ -2730,9 +2753,12 @@ bool shell_reached_positional_frames_bound_limited(
               if (!*remaining)
                 return false;
               --*remaining;
-              exact = frame.count != UINT8_MAX;
-              if (exact && frame.count)
-                count += 1u + repetitions * (frame.count - 1u);
+              if (frame.count != UINT8_MAX) {
+                size_t fields =
+                    frame.count ? 1u + repetitions * (frame.count - 1u) : 0u;
+                flow_positional_add_range(&lo, &hi, fields, fields);
+              } else
+                flow_positional_add_range(&lo, &hi, 0u, UINT8_MAX);
               continue;
             }
             shell_word_positional_slice_t slice;
@@ -2742,9 +2768,11 @@ bool shell_reached_positional_frames_bound_limited(
               if (!*remaining)
                 return false;
               --*remaining;
-              exact = frame.count != UINT8_MAX;
-              if (exact)
-                count += frame.count ? frame.count : 1u;
+              if (frame.count != UINT8_MAX) {
+                size_t fields = frame.count ? frame.count : 1u;
+                flow_positional_add_range(&lo, &hi, fields, fields);
+              } else
+                flow_positional_add_range(&lo, &hi, 0u, UINT8_MAX);
               continue;
             }
             if (!shell_word_quoted_positional_slice(
@@ -2754,21 +2782,27 @@ bool shell_reached_positional_frames_bound_limited(
             if (!*remaining)
               return false;
             --*remaining;
-            shell_flow_positional_frame_t selected = frame;
-            exact = shell_reached_positional_slice_frame(&selected, slice);
-            if (exact)
-              count += selected.count;
+            if (!slice.negative) {
+              size_t lower = flow_positive_slice_count(input_lo, slice);
+              size_t upper = input_hi != UINT8_MAX
+                                 ? flow_positive_slice_count(input_hi, slice)
+                             : slice.bounded ? slice.limit
+                                             : UINT8_MAX;
+              flow_positional_add_range(&lo, &hi, lower, upper);
+            } else {
+              shell_flow_positional_frame_t selected = frame;
+              if (shell_reached_positional_slice_frame(&selected, slice))
+                flow_positional_add_range(&lo, &hi, selected.count,
+                                          selected.count);
+              else
+                flow_positional_add_range(&lo, &hi, 0u, UINT8_MAX);
+            }
           }
-          frame = exact && count <= SHELL_DEP_MAX_TOKENS
-                      ? (shell_flow_positional_frame_t){.owner =
-                                                            SHELL_FLOW_NO_OWNER,
-                                                        .skipped = 0u,
-                                                        .count = (uint8_t)count}
-                      : (shell_flow_positional_frame_t){
-                            .owner = SHELL_FLOW_NO_OWNER,
-                            .count = UINT8_MAX,
-                            .minimum = (uint8_t)fixed,
-                            .maximum = UINT8_MAX};
+          frame = (shell_flow_positional_frame_t){
+              .owner = SHELL_FLOW_NO_OWNER,
+              .count = lo == hi ? (uint8_t)lo : UINT8_MAX,
+              .minimum = (uint8_t)lo,
+              .maximum = (uint8_t)hi};
         } else if (!vectors) {
           frame = (shell_flow_positional_frame_t){
               .owner = shell_flow_owner_contains(&setters, owner)
