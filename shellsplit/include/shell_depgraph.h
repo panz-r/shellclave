@@ -1875,7 +1875,7 @@ typedef enum {
    * SAVE index is the variable slot; detail is the declaration assignment
    * index. RESTORE index is the restoring assignment index; detail is one
    * plus the owning declaration assignment index. Its source is the local
-   * declaration, not a second invocation of the declaration. */
+   * declaration operand, not a second invocation of the declaration. */
   SHELL_SAIR_LOCAL_SAVE,
   SHELL_SAIR_LOCAL_RESTORE,
   /* A second declaration of the same named binding in this activation.

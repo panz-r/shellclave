@@ -48727,15 +48727,46 @@ static bool dep_sair_return_byte(const char *bytes, size_t width,
   return true;
 }
 
-static bool dep_sair_local_shape(const dep_token_list_t *argv, size_t *equals) {
-  return argv->count == 2u && !argv->malformed &&
-         dep_token_static_equals(&argv->tokens[0], "local") &&
-         dep_loop_assignment(&argv->tokens[1], equals, false);
+static unsigned dep_sair_local_first(const dep_token_list_t *argv) {
+  return argv->count > 1u && dep_token_static_equals(&argv->tokens[1], "--")
+             ? 2u
+             : 1u;
 }
 
-static shell_dep_error_t
-dep_sair_declare_one_local(dep_loop_lowering_t *script, const dep_token_t *word,
-                           size_t equals, size_t offset, size_t length) {
+static bool dep_sair_local_shape(const dep_token_list_t *argv, size_t *equals) {
+  unsigned first = dep_sair_local_first(argv);
+  if (argv->malformed || argv->count <= first ||
+      !dep_token_static_equals(&argv->tokens[0], "local"))
+    return false;
+  for (unsigned j = first; j < argv->count; ++j) {
+    size_t eq;
+    if (!dep_loop_assignment(&argv->tokens[j], &eq, false))
+      return false;
+    if (j == first)
+      *equals = eq;
+  }
+  return true;
+}
+
+/* Literal multi-declaration operands are independent. Dynamic multi-word
+ * declarations require a pre-write expansion snapshot and remain refused. */
+static bool dep_sair_local_literal_multi(const dep_token_list_t *argv) {
+  unsigned first = dep_sair_local_first(argv);
+  if (argv->count == first + 1u)
+    return true;
+  for (unsigned j = first; j < argv->count; ++j)
+    if (shell_source_argument_has_dynamic_syntax(argv->tokens[j].start,
+                                                 argv->tokens[j].len))
+      return false;
+  return true;
+}
+
+static shell_dep_error_t dep_sair_declare_one_local(dep_loop_lowering_t *script,
+                                                    const dep_token_t *word) {
+  size_t equals;
+  size_t offset = word->start - script->source, length = word->len;
+  if (!script->active_function || !dep_loop_assignment(word, &equals, false))
+    return SHELL_DEP_EUNMODELED;
   const dep_loop_variable_view_t view = dep_loop_variable_view(script);
   const dep_loop_variable_t *prior =
       dep_for_find_bound_variable(&view, word->start, equals);
@@ -48782,15 +48813,17 @@ dep_sair_declare_one_local(dep_loop_lowering_t *script, const dep_token_t *word,
 
 static shell_dep_error_t
 dep_sair_declare_exact_local(dep_loop_lowering_t *script,
-                             const dep_token_list_t *argv, size_t offset,
-                             size_t length) {
+                             const dep_token_list_t *argv) {
   size_t equals;
-  if (!script->active_function || !dep_sair_local_shape(argv, &equals))
+  if (!dep_sair_local_shape(argv, &equals) ||
+      !dep_sair_local_literal_multi(argv))
     return SHELL_DEP_EUNMODELED;
-  shell_dep_error_t status = dep_sair_declare_one_local(
-      script, &argv->tokens[1], equals, offset, length);
-  if (status != SHELL_DEP_OK)
-    return status;
+  for (unsigned j = dep_sair_local_first(argv); j < argv->count; ++j) {
+    shell_dep_error_t status =
+        dep_sair_declare_one_local(script, &argv->tokens[j]);
+    if (status != SHELL_DEP_OK)
+      return status;
+  }
   script->operations[script->operation_count - 1u].detail = UINT32_MAX;
   script->observed_status = 1u;
   return SHELL_DEP_OK;
@@ -49185,7 +49218,7 @@ static SHELL_NONNULL(1) shell_dep_error_t
                                                  DEP_LOOP_TRANSFER_NONE);
         if (status != SHELL_DEP_OK)
           return status;
-        status = dep_sair_declare_exact_local(script, &argv, offset, r->len);
+        status = dep_sair_declare_exact_local(script, &argv);
         if (status != SHELL_DEP_OK)
           return status;
         cursor = shell_source_skip_inline_continuations(source, end,
@@ -62509,37 +62542,42 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
            parsed.cmds[j + 1u].type != SHELL_TYPE_SIMPLE &&
            parsed.cmds[j + 1u].type != SHELL_TYPE_SEMICOLON) ||
           !dep_sair_local_shape(&tokens, &equals) ||
+          !dep_sair_local_literal_multi(&tokens) ||
           r->local_count == sizeof r->local_saves / sizeof *r->local_saves)
         return false;
       if (last) {
         ++r->ordinal;
         last = NULL;
       }
-      size_t location = start + range->start;
-      bool redeclare = r->cursor < r->graph->sair_operation_count &&
-                       r->graph->sair_operations[r->cursor].kind ==
-                           SHELL_SAIR_LOCAL_REDECLARE;
-      const shell_sair_operation_t *save = dep_sair_journal_take(
-          r, redeclare ? SHELL_SAIR_LOCAL_REDECLARE : SHELL_SAIR_LOCAL_SAVE,
-          location, location + range->len, false);
-      const dep_token_t *word = &tokens.tokens[1];
-      const shell_sair_operation_t *assign = dep_sair_journal_take(
-          r, SHELL_SAIR_SCALAR_ASSIGNMENT, word->start - source,
-          word->start - source + word->len, true);
-      if (!save || !assign ||
-          assign->index >= r->graph->scalar_assignment_count ||
-          assign->detail != SHELL_SAIR_ASSIGNMENT_COMMAND_END ||
-          save->detail != assign->index ||
-          save->index !=
-              r->graph->scalar_assignments[assign->index].variable_index)
-        return false;
-      bool exists = false;
-      for (unsigned j = r->local_base; j < r->local_count; ++j)
-        exists |= r->local_saves[j]->index == save->index;
-      if (redeclare != exists)
-        return false;
-      if (!redeclare)
-        r->local_saves[r->local_count++] = save;
+      for (unsigned t = dep_sair_local_first(&tokens); t < tokens.count; ++t) {
+        const dep_token_t *word = &tokens.tokens[t];
+        size_t location = word->start - source;
+        bool redeclare = r->cursor < r->graph->sair_operation_count &&
+                         r->graph->sair_operations[r->cursor].kind ==
+                             SHELL_SAIR_LOCAL_REDECLARE;
+        const shell_sair_operation_t *save = dep_sair_journal_take(
+            r, redeclare ? SHELL_SAIR_LOCAL_REDECLARE : SHELL_SAIR_LOCAL_SAVE,
+            location, location + word->len, false);
+        const shell_sair_operation_t *assign = dep_sair_journal_take(
+            r, SHELL_SAIR_SCALAR_ASSIGNMENT, word->start - source,
+            word->start - source + word->len, true);
+        if (!save || !assign ||
+            assign->index >= r->graph->scalar_assignment_count ||
+            assign->detail != (t + 1u == tokens.count
+                                   ? SHELL_SAIR_ASSIGNMENT_COMMAND_END
+                                   : 0u) ||
+            save->detail != assign->index ||
+            save->index !=
+                r->graph->scalar_assignments[assign->index].variable_index)
+          return false;
+        bool exists = false;
+        for (unsigned j = r->local_base; j < r->local_count; ++j)
+          exists |= r->local_saves[j]->index == save->index;
+        if (redeclare != exists)
+          return false;
+        if (!redeclare)
+          r->local_saves[r->local_count++] = save;
+      }
       r->last_status = 1u;
       status_available = true;
       continue;
@@ -63948,14 +63986,13 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         break;
       }
       const dep_loop_variable_t *prior = &variables[op->index];
-      dep_token_list_t argv;
+      dep_token_t word = {graph->sair_source + op->source_offset,
+                          op->source_length};
       size_t equals;
       ok &= prior->kind == SHELL_DEP_SCALAR_EXACT && prior->value &&
-            !scan_tokens(graph->sair_source, op->source_offset,
-                         op->source_length, SHELL_COMMAND_SIMPLE, &argv) &&
-            dep_sair_local_shape(&argv, &equals) &&
+            dep_loop_assignment(&word, &equals, false) &&
             prior->name_length == equals &&
-            !memcmp(prior->name, argv.tokens[1].start, equals);
+            !memcmp(prior->name, word.start, equals);
       bool exists = false;
       for (unsigned j = activations[activation_depth - 1u].local_start;
            ok && j < local_count; ++j)
