@@ -299,6 +299,12 @@ void shell_dep_getopts_activation_local_reset(
 bool shell_dep_getopts_activation_local_restore(
     shell_dep_getopts_activation_cursor_t *cursor,
     shell_dep_getopts_activation_scope_t *scope) SHELL_NONNULL(1, 2);
+/* A different actual vector may be selected at an argument boundary;
+ * the hidden cluster offset never transfers to unrelated bytes. A new
+ * shorter exact vector corrects a boundary cursor to its actual end. */
+bool shell_dep_getopts_activation_boundary_rebind(
+    shell_dep_getopts_activation_cursor_t *cursor, const void *identity,
+    unsigned count) SHELL_NONNULL(1, 2);
 bool shell_dep_getopts_activation_index(
     const shell_dep_getopts_activation_cursor_t *cursor, unsigned *optind)
     SHELL_NONNULL(1, 2);

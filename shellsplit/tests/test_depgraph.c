@@ -28265,6 +28265,23 @@ TEST(getopts_activation_cursor_owns_actual_data_and_failure_progress) {
   pass_count++;
 }
 
+TEST(getopts_activation_argument_boundary_rebind_preserves_progress) {
+  shell_dep_getopts_activation_cursor_t cursor;
+  int first = 0, second = 0;
+  shell_dep_getopts_activation_reset(&cursor);
+  ASSERT(shell_dep_getopts_activation_boundary_rebind(&cursor, &first, 2));
+  cursor.next = (shell_dep_getopts_cursor_t){0u, 2u};
+  ASSERT(!shell_dep_getopts_activation_boundary_rebind(&cursor, &second, 2));
+  ASSERT(cursor.data_identity == &first && cursor.next.offset == 2u);
+  cursor.next = (shell_dep_getopts_cursor_t){1u, 1u};
+  ASSERT(!shell_dep_getopts_activation_boundary_rebind(&cursor, &first, 0));
+  ASSERT(cursor.data_identity == &first);
+  ASSERT(shell_dep_getopts_activation_boundary_rebind(&cursor, &second, 1));
+  ASSERT(cursor.data_identity == &second && cursor.next.argument == 1u &&
+         cursor.next.offset == 1u);
+  pass_count++;
+}
+
 TEST(getopts_activation_local_cursor_restores_hidden_cluster_offset) {
   shell_dep_graph_t graph;
   ASSERT(parse("getopts abc opt", &graph) == SHELL_DEP_OK);
@@ -48202,6 +48219,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_arithmetic_bitmask_update_values);
   RUN(lowered_function_arithmetic_checked_shift_store_values);
   RUN(getopts_activation_cursor_owns_actual_data_and_failure_progress);
+  RUN(getopts_activation_argument_boundary_rebind_preserves_progress);
   RUN(getopts_activation_local_cursor_restores_hidden_cluster_offset);
   RUN(getopts_activation_source_request_binds_actual_positional_parser);
   RUN(getopts_activation_assignment_projection_preserves_empty_and_unset);

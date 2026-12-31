@@ -17807,6 +17807,26 @@ bool shell_dep_getopts_activation_local_restore(
   scope->active = false;
   return true;
 }
+bool shell_dep_getopts_activation_boundary_rebind(
+    shell_dep_getopts_activation_cursor_t *cursor, const void *identity,
+    unsigned count) {
+  if (!cursor->known || !cursor->next.offset || count > SHELL_DEP_MAX_TOKENS)
+    return false;
+  bool changed = cursor->data_identity && cursor->data_identity != identity;
+  if (changed && cursor->next.offset != 1u)
+    return false;
+  if (cursor->next.argument > count) {
+    /* On a newly selected shorter complete vector Bash corrects an
+     * out-of-range boundary index to argc+1 and reports end of options.
+     * Do not apply this correction to a partial cluster or inconsistent
+     * identity/count certificate. */
+    if (!changed || cursor->next.offset != 1u)
+      return false;
+    cursor->next.argument = (uint8_t)count;
+  }
+  cursor->data_identity = identity;
+  return true;
+}
 bool shell_dep_getopts_activation_index(
     const shell_dep_getopts_activation_cursor_t *cursor, unsigned *optind) {
   if (!cursor->known || !cursor->next.offset)
@@ -17934,9 +17954,14 @@ bool shell_dep_getopts_actual_vector_bound_step(
                                     .count = count,
                                     .optstring = optstring,
                                     .optstring_token = optstring_token};
-  return shell_dep_getopts_activation_source_step(
-      cursor, identity, source, length, count, dep_getopts_vector_read,
-      dep_getopts_vector_optstring, &view, out);
+  shell_dep_getopts_activation_cursor_t next = *cursor;
+  if (!shell_dep_getopts_activation_boundary_rebind(&next, identity, count) ||
+      !shell_dep_getopts_activation_source_step(
+          &next, identity, source, length, count, dep_getopts_vector_read,
+          dep_getopts_vector_optstring, &view, out))
+    return false;
+  *cursor = next;
+  return true;
 }
 bool shell_dep_getopts_actual_vector_step(
     shell_dep_getopts_activation_cursor_t *cursor, const void *identity,
@@ -18199,9 +18224,15 @@ bool shell_dep_getopts_explicit_literal_step(
     return false;
   dep_getopts_literal_source_view_t view = {.request = &request,
                                             .first = first};
-  return shell_dep_getopts_activation_step(
-      cursor, source, &request, tokens.count - first,
-      dep_getopts_literal_source_read, NULL, &view, out);
+  shell_dep_getopts_activation_cursor_t next = *cursor;
+  if (!shell_dep_getopts_activation_boundary_rebind(&next, source,
+                                                    tokens.count - first) ||
+      !shell_dep_getopts_activation_step(
+          &next, source, &request, tokens.count - first,
+          dep_getopts_literal_source_read, NULL, &view, out))
+    return false;
+  *cursor = next;
+  return true;
 }
 
 static SHELL_NONNULL(1, 3, 4) bool dep_getopts_literal_field(
