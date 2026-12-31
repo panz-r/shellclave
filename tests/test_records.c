@@ -934,6 +934,32 @@ static void two_opens_of_queue_are_not_a_duplicate(void) {
   st_policy_free(p);
 }
 
+static void here_string_is_not_a_file_or_an_unterminated_stream(void) {
+  shell_record_inputs_t in = queue_inputs();
+  char buffer[32];
+  in.inline_storage = buffer;
+  in.inline_capacity = sizeof buffer;
+  in.files = NULL;
+  in.file_count = 0;
+  const char *s = "while IFS= read -r job; do worker \"$job\"; done <<< 'A\nB'";
+  st_policy_t *p = make_shape("worker *");
+  sg_record_rule_t rule = {.form = {.shape = p},
+                           .delimiter = '\n',
+                           .check_manifest = true,
+                           .manifest = SPAN("1:A,1:B,")};
+  sg_record_result_t r = sg_record_evaluate(s, strlen(s), &in, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && !r.coverage.partial &&
+        !memcmp(buffer, "A\nB\n", 4));
+  in.inline_capacity = 3;
+  CHECK(sg_record_evaluate(s, strlen(s), &in, &rule).analysis ==
+        SHELL_RECORD_LIMITED);
+  in.inline_capacity = sizeof buffer;
+  s = "while read job; do worker \"$job\"; done <<< \"$unknown\"";
+  CHECK(sg_record_evaluate(s, strlen(s), &in, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -965,6 +991,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  here_string_is_not_a_file_or_an_unterminated_stream();
   two_opens_of_queue_are_not_a_duplicate();
   descriptor_selected_read_has_real_shared_cursor();
   last_assignment_is_the_reached_scalar();

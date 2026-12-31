@@ -342,6 +342,11 @@ typedef struct {
   shell_record_bytes_t external;
   const shell_record_file_t *files;
   size_t file_count;
+  /* Optional disjoint scratch for one trailing literal here-string. May
+   * be overwritten during preparation even on refusal. On success keep
+   * immutable until the prepared program's last use. No implicit file fact. */
+  char *inline_storage;
+  size_t inline_capacity;
 } shell_record_inputs_t;
 typedef struct {
   shell_record_guard_plan_t guard;

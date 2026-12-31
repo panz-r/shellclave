@@ -777,6 +777,23 @@ shell_record_status_t shell_record_redirects(shell_record_bytes_t tail,
 static shell_record_status_t
 compound_inputs(shell_record_bytes_t tail, const shell_record_inputs_t *inputs,
                 shell_record_table_t *table) {
+  if (tail.length >= 3u && !memcmp(tail.data, "<<<", 3u)) {
+    shell_dep_literal_stream_source_t frame;
+    if (!shell_dep_literal_stream_source(tail.data, tail.length, 0, &frame) ||
+        frame.operand_end != tail.length)
+      return SHELL_RECORD_UNKNOWN;
+    shell_dep_doc_t doc = {
+        .kind = SHELL_DOC_HERESTRING,
+        .value = tail.data + frame.operand_start,
+        .value_len = (uint32_t)(frame.operand_end - frame.operand_start)};
+    size_t n;
+    if (!inputs->inline_storage ||
+        !shell_dep_literal_stream_materialize(&doc, inputs->inline_storage,
+                                              inputs->inline_capacity, &n))
+      return SHELL_RECORD_LIMITED;
+    return shell_record_open(table, 0,
+                             (shell_record_bytes_t){inputs->inline_storage, n});
+  }
   shell_record_redirects_t list;
   shell_record_status_t st =
       shell_record_redirects(tail, inputs->files, inputs->file_count, &list);
