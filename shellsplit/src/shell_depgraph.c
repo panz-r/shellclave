@@ -18268,6 +18268,38 @@ bool shell_dep_sparse_literal_select_key(
   return true;
 }
 
+static bool dep_sparse_whole_element_word(const char *source, size_t length,
+                                          shell_dep_sparse_reference_t *ref) {
+  return length > 2u && source[0] == '"' && source[length - 1u] == '"' &&
+         shell_dep_sparse_reference(source + 1u, length - 2u, ref) &&
+         ref->kind == SHELL_DEP_SPARSE_REFERENCE_ELEMENT;
+}
+bool shell_dep_sparse_element_marker(
+    const char *source, size_t length, size_t offset, size_t width,
+    uint32_t ordinal, const shell_dep_sparse_literal_array_t *array,
+    shell_arithmetic_lookup_fn lookup, void *context,
+    shell_sair_operation_t *out) {
+  shell_dep_sparse_reference_t ref;
+  uint64_t key;
+  unsigned entry;
+  bool present;
+  if (!ordinal || offset > UINT32_MAX || width > UINT32_MAX ||
+      offset > length || width > length - offset ||
+      !dep_sparse_whole_element_word(source + offset, width, &ref) ||
+      !shell_dep_sparse_literal_select_key(array, &ref, lookup, context, &key,
+                                           &entry, &present))
+    return false;
+  *out = (shell_sair_operation_t){
+      .kind = SHELL_SAIR_SPARSE_ARRAY_ELEMENT_READ,
+      .before_ordinal = ordinal,
+      .source_offset = (uint32_t)offset,
+      .source_length = (uint32_t)width,
+      .index = (uint32_t)key,
+      .detail = (uint32_t)(key >> 32) | (present ? UINT32_C(0x80000000) : 0u),
+      .value_kind = SHELL_SAIR_VALUE_NONE};
+  return true;
+}
+
 shell_dep_sparse_value_state_t shell_dep_sparse_literal_scalar_reference(
     const char *array_source, size_t array_length,
     const shell_dep_sparse_literal_array_t *array,

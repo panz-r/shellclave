@@ -29638,6 +29638,32 @@ TEST(lowered_source_request_trace_preserves_actual_order_and_raw_bytes) {
   pass_count++;
 }
 
+TEST(
+    sparse_array_element_marker_owns_actual_key_even_when_value_empty_or_absent) {
+  const char *literal = "jobs=([2]=a [5]=)",
+             *source = "dispatch \"${jobs[i]}\"";
+  shell_dep_sparse_literal_array_t array;
+  ASSERT(
+      shell_dep_sparse_literal_array_parse(literal, strlen(literal), &array));
+  int64_t index = 5;
+  shell_sair_operation_t op;
+  ASSERT(shell_dep_sparse_element_marker(source, strlen(source), 9u, 12u, 1,
+                                         &array, test_for_header_numeric_lookup,
+                                         &index, &op));
+  ASSERT(op.kind == SHELL_SAIR_SPARSE_ARRAY_ELEMENT_READ && op.index == 5u &&
+         op.detail == 0x80000000u);
+  index = 0;
+  ASSERT(shell_dep_sparse_element_marker(source, strlen(source), 9u, 12u, 1,
+                                         &array, test_for_header_numeric_lookup,
+                                         &index, &op));
+  ASSERT(op.index == 0u && op.detail == 0u);
+  index = -1;
+  ASSERT(!shell_dep_sparse_element_marker(
+      source, strlen(source), 9u, 12u, 1, &array,
+      test_for_header_numeric_lookup, &index, &op));
+  pass_count++;
+}
+
 TEST(lowered_function_terminal_getopts_returns_actual_parser_byte) {
   shell_dep_graph_t graph;
   const char *source =
@@ -49202,6 +49228,7 @@ int main(int argc, char **argv) {
   RUN(arithmetic_for_actual_array_count_phase_uses_typed_cardinality_not_dense_index);
   RUN(lowered_sparse_indexed_array_dispatches_defined_keys_and_distinguishes_dense_holes);
   RUN(lowered_source_request_trace_preserves_actual_order_and_raw_bytes);
+  RUN(sparse_array_element_marker_owns_actual_key_even_when_value_empty_or_absent);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);

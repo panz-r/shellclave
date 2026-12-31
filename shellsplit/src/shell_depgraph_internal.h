@@ -189,6 +189,11 @@ bool shell_dep_sparse_literal_select_key(
     const shell_dep_sparse_reference_t *reference,
     shell_arithmetic_lookup_fn lookup, void *context, uint64_t *key,
     unsigned *entry, bool *present) SHELL_NONNULL(1, 2, 3, 5, 6, 7);
+bool shell_dep_sparse_element_marker(
+    const char *source, size_t length, size_t offset, size_t width,
+    uint32_t ordinal, const shell_dep_sparse_literal_array_t *array,
+    shell_arithmetic_lookup_fn lookup, void *context,
+    shell_sair_operation_t *out) SHELL_NONNULL(1, 6, 7, 9);
 
 /* Static ordinary -v destination and complete passive data-field grammar.
  * The bound variant borrows exact incoming bytes from the caller and uses

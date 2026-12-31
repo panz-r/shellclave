@@ -1952,6 +1952,11 @@ typedef enum {
    * source word. index is its cardinality; following exact field snapshots
    * keep this source role rather than pretending to be positional slots. */
   SHELL_SAIR_SPARSE_ARRAY_KEYS,
+  /* A whole quoted actual indexed-array element operand, not a byte-copy
+   * scalar read. index contains the low 32 bits of the selected key, detail
+   * the high 31 bits plus bit 31 for presence. A missing key is retained as
+   * such, even when its quoted value is exactly empty. */
+  SHELL_SAIR_SPARSE_ARRAY_ELEMENT_READ,
 } shell_sair_operation_kind_t;
 
 typedef enum {
