@@ -51921,7 +51921,8 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
      * classes do not yet provide this independent intermediate witness. */
     bool fixed = dep_token_static_equals(&tokens.tokens[0], "true") ||
                  dep_token_static_equals(&tokens.tokens[0], "false") ||
-                 dep_token_static_equals(&tokens.tokens[0], ":");
+                 dep_token_static_equals(&tokens.tokens[0], ":") ||
+                 dep_loop_is_test_command(&tokens.tokens[0]);
     script->observed_status =
         (script->active_function || script->observe_root_status) && fixed
             ? (*success ? 1u : 2u)
@@ -63013,6 +63014,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
     uint16_t fixed = dep_sair_fixed_simple_raw(cmd);
     if (!fixed)
       fixed = dep_sair_pure_guard_raw(cmd);
+    if (!fixed && cmd->token_count &&
+        (command_raw == 1u || command_raw == 2u)) {
+      dep_token_t name = {cmd->tokens[0], cmd->token_lens[0]};
+      if (dep_loop_is_test_command(&name))
+        fixed = command_raw;
+    }
     variable_view.observed_status =
         (fixed == command_raw ||
          (frame_transition && frame_transition == command_raw))
@@ -64056,7 +64063,9 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
                         parsed.cmds[j + 1u].type != SHELL_TYPE_PIPELINE) &&
                        dep_sair_fixed_simple_raw(cmd) &&
                        last->detail == dep_sair_fixed_simple_raw(cmd);
-    if (guard && chain && positional_shift &&
+    if (guard && chain &&
+        (positional_shift || dep_loop_is_test_command(&(dep_token_t){
+                                 cmd->tokens[0], cmd->token_lens[0]})) &&
         r->truth[last->index] != SHELL_CONDITIONAL_UNKNOWN)
       status_available = true;
     if (status_available) {
@@ -65901,6 +65910,28 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         uint16_t raw = dep_sair_fixed_simple_raw(command);
         if (!raw && op->detail)
           raw = dep_sair_pure_guard_raw(command);
+        if (!raw && op->detail && dep_loop_is_test_command(&name)) {
+          shell_conditional_truth_t truth = command->abstract_predicate_truth;
+          if (truth == SHELL_CONDITIONAL_UNKNOWN) {
+            dep_token_list_t tokens;
+            const shell_sair_operation_t *retained[SHELL_DEP_MAX_TOKENS] = {0};
+            uint32_t cursor = first;
+            for (uint32_t t = 1; t < command->token_count; ++t)
+              if (last_dynamic_tokens & (UINT64_C(1) << t))
+                retained[t] = &graph->sair_operations[cursor++];
+            bool success;
+            if (!dep_validation_borrow_argv(command, command->token_count,
+                                            &tokens) ||
+                dep_loop_evaluate_test_guard(&variable_view, &tokens, retained,
+                                             NULL, &success) != SHELL_DEP_OK)
+              ok = false;
+            else
+              truth =
+                  success ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE;
+          }
+          if (truth != SHELL_CONDITIONAL_UNKNOWN)
+            raw = truth == SHELL_CONDITIONAL_TRUE ? 1u : 2u;
+        }
         if (raw) {
           frame_return[node] = raw;
           ok &= op->detail == raw;
@@ -65924,6 +65955,14 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           (command->pipeline_negation_count & 1u))
         variable_view.observed_status =
             variable_view.observed_status == 1u ? 2u : 1u;
+      if (frame_return[node] && frame_return[node] == op->detail &&
+          !index->pipe_predecessor_node[node] &&
+          !index->pipe_successor_node[node]) {
+        bool passed = (frame_return[node] == 1u) ^
+                      !!(command->pipeline_negation_count & 1u);
+        guard_truth[node] =
+            passed ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE;
+      }
       ++commands;
       last = node++;
       last_command_op = i;
