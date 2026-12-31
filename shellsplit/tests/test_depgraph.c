@@ -26151,6 +26151,40 @@ TEST(lowered_function_bare_return_replay_rejects_counterfeit_byte) {
   pass_count++;
 }
 
+TEST(lowered_function_if_compound_result_owned_by_selected_body) {
+  shell_dep_graph_t graph;
+  static const char *sources[] = {
+      "work() { if true; then false; else true; fi; }; work",
+      "work() { if false; then false; fi; }; work",
+      "work() { if true; then false; fi; return; }; work",
+      "work() { if true; then logtool unknown; fi; }; work"};
+  static const unsigned expected[] = {2, 1, 2, 0};
+  for (unsigned k = 0; k < 4; ++k) {
+    ASSERT(parse_function_entry(sources[k], strlen(sources[k]), ".", NULL, NULL,
+                                0, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    unsigned results = 0, returns = 0;
+    shell_sair_operation_t *ops =
+        (shell_sair_operation_t *)graph.sair_operations;
+    for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+      if (ops[j].kind == SHELL_SAIR_COMPOUND_RESULT) {
+        ASSERT(ops[j].detail == expected[k]);
+        ++results;
+      }
+      if (ops[j].kind == SHELL_SAIR_FUNCTION_RETURN) {
+        ASSERT(ops[j].detail == expected[k]);
+        ++returns;
+      }
+    }
+    ASSERT(results == 1 && returns == 1);
+    for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+      if (ops[j].kind == SHELL_SAIR_COMPOUND_RESULT)
+        ops[j].detail = expected[k] == 1u ? 2u : 1u;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -45406,6 +45440,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_while_until_progress_in_actual_activation);
   RUN(lowered_function_case_and_brace_prefix_scalar_state);
   RUN(lowered_function_bare_return_replay_rejects_counterfeit_byte);
+  RUN(lowered_function_if_compound_result_owned_by_selected_body);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

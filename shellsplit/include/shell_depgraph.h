@@ -1860,6 +1860,11 @@ typedef enum {
   /* One complete mixed for-list snapshot. index counts actual fields
    * contributed by all lexical words, including zero-field vectors. */
   SHELL_SAIR_POSITIONAL_MIXED_LIST,
+  /* A reached compound's completed aggregate byte, distinct from its
+   * guard predicate and the raw byte of any command inside its body.
+   * index is the compound source start; detail is one plus the byte, or
+   * zero when the aggregate is unknown. */
+  SHELL_SAIR_COMPOUND_RESULT,
 } shell_sair_operation_kind_t;
 
 typedef enum {

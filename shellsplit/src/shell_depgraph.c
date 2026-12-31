@@ -48626,7 +48626,7 @@ typedef struct {
   size_t execution_end, request_start, request_end;
   size_t last_start, last_end;
   uint16_t raw;
-  bool assignment_terminal, negated_terminal, compound_body;
+  bool assignment_terminal, negated_terminal, compound_body, compound_terminal;
 } dep_sair_function_tail_t;
 
 /* A direct literal return is a control transfer, not an external launch.
@@ -48710,7 +48710,7 @@ static bool dep_sair_function_tail(const char *source,
                                    size_t span_count, size_t function,
                                    dep_sair_function_tail_t *tail) {
   const shell_loop_span_t *def = &spans[function];
-  size_t terminal_start = def->body_start;
+  size_t terminal_start = def->body_start, terminal_owner = SIZE_MAX;
   /* Admit a compound prefix only behind a separately proved direct
    * terminal suffix. The existing list lowering and independent replay
    * own the reached branch; do not flatten its lexical commands. */
@@ -48725,8 +48725,10 @@ static bool dep_sair_function_tail(const char *source,
          spans[j].kind != SHELL_LOOP_CASE_ARM) ||
         spans[j].end > def->body_end)
       return false;
-    if (spans[j].end > terminal_start)
+    if (spans[j].end > terminal_start) {
       terminal_start = spans[j].end;
+      terminal_owner = j;
+    }
   }
   bool compound_body = terminal_start != def->body_start;
   if (compound_body) {
@@ -48736,8 +48738,17 @@ static bool dep_sair_function_tail(const char *source,
       ++terminal_start;
     terminal_start =
         shell_source_skip_list_trivia(source, def->body_end, terminal_start);
-    if (terminal_start == def->body_end)
-      return false;
+    if (terminal_start == def->body_end) {
+      const shell_loop_span_t *last = &spans[terminal_owner];
+      if (last->kind != SHELL_LOOP_IF)
+        return false;
+      *tail = (dep_sair_function_tail_t){.execution_end = def->body_end,
+                                         .last_start = last->start,
+                                         .last_end = last->end,
+                                         .compound_body = true,
+                                         .compound_terminal = true};
+      return true;
+    }
   }
   shell_dep_for_plan_t plan;
   if (dep_loop_parse_segment(source, terminal_start,
@@ -48912,6 +48923,8 @@ dep_loop_activate_function(dep_loop_lowering_t *script, size_t function,
   } else
     status = dep_loop_record_list(script, def->body_start, tail.execution_end,
                                   DEP_LOOP_TRANSFER_NONE);
+  if (status == SHELL_DEP_OK && tail.compound_terminal)
+    tail.raw = script->observed_status;
   if (status == SHELL_DEP_OK && tail.request_end) {
     const dep_loop_variable_view_t returning = dep_loop_variable_view(script);
     status =
@@ -53255,6 +53268,8 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
           } else {
             dep_loop_skip_compound_spans(script, span->body_end);
             if (!span->else_start) {
+              if (script->active_function)
+                script->observed_status = 1u; /* no selected arm */
               complete = true;
               break;
             }
@@ -53625,11 +53640,19 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
     }
     if (!complete)
       continue;
-    if (top->kind == DEP_LOOP_LOWER_COMPOUND)
-      script->observed_status =
-          script->spans[top->as.compound.owner].kind == SHELL_LOOP_FUNCTION
-              ? 1u
-              : 0u;
+    if (top->kind == DEP_LOOP_LOWER_COMPOUND) {
+      const shell_loop_span_t *owner = &script->spans[top->as.compound.owner];
+      if (script->active_function && owner->kind == SHELL_LOOP_IF &&
+          top->transfer == DEP_LOOP_TRANSFER_NONE) {
+        status = dep_sair_plan_op(
+            script, SHELL_SAIR_COMPOUND_RESULT, owner->start,
+            owner->end - owner->start, (uint32_t)owner->start,
+            script->observed_status, SHELL_SAIR_VALUE_NONE, NULL, 0);
+        if (status != SHELL_DEP_OK)
+          goto fail;
+      } else
+        script->observed_status = owner->kind == SHELL_LOOP_FUNCTION ? 1u : 0u;
+    }
     dep_loop_lower_frame_t *parent = top->parent;
     dep_loop_transfer_t completed_transfer = top->transfer;
     shell_source_stack_mark_t completed_mark = top->mark;
@@ -61376,6 +61399,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
         }
         variable_view.positionals = caller_positionals[--activation_depth];
         variable_view.observed_status = (uint16_t)op->detail;
+      } else if (op->kind == SHELL_SAIR_COMPOUND_RESULT) {
+        variable_view.observed_status = (uint16_t)op->detail;
       } else if (op->kind == SHELL_SAIR_FUNCTION_DEFINITION) {
         variable_view.observed_status = 1u;
       } else if (op->kind == SHELL_SAIR_FUNCTION_PREDICATE ||
@@ -61984,7 +62009,7 @@ typedef struct {
   unsigned active_function_depth;
   uint32_t function_guard_source;
   uint8_t function_guard_truth;
-  bool definition_status_available;
+  bool boundary_status_available;
   uint16_t last_status; /* independently replayed completed list byte */
   uint32_t cursor, ordinal, transfer_target;
   const dep_loop_documents_t *documents;
@@ -62056,7 +62081,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
   bool chain = guard && dep_guard_chain(source + start, &parsed);
   const shell_sair_operation_t *last = NULL;
   bool status_available = entry_status_available;
-  r->definition_status_available = false;
+  r->boundary_status_available = false;
   for (uint32_t j = 0; j < parsed.count; ++j) {
     const shell_range_t *range = &parsed.cmds[j];
     dep_token_list_t tokens;
@@ -62149,19 +62174,28 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       bool ok;
       if (tail.compound_body) {
         size_t caller_span = r->next_span;
-        bool caller_status = r->definition_status_available;
+        bool caller_status = r->boundary_status_available;
         r->next_span = function + 1u;
-        r->definition_status_available = incoming_status;
+        r->boundary_status_available = incoming_status;
         dep_loop_transfer_t transfer;
         ok = dep_sair_journal_list(r, def->body_start, tail.execution_end, 0, 0,
                                    SHELL_SAIR_NO_SELECTION, &transfer) &&
              transfer == DEP_LOOP_TRANSFER_NONE;
         r->next_span = caller_span;
-        r->definition_status_available = caller_status;
+        r->boundary_status_available = caller_status;
       } else
         ok = dep_sair_journal_segment(r, def->body_start, tail.execution_end,
                                       false, DEP_LOOP_TRANSFER_NONE,
                                       SHELL_SAIR_NO_SELECTION, incoming_status);
+      if (ok && tail.compound_terminal) {
+        const shell_sair_operation_t *result =
+            r->cursor ? &r->graph->sair_operations[r->cursor - 1u] : NULL;
+        ok = result && result->kind == SHELL_SAIR_COMPOUND_RESULT &&
+             result->source_offset == tail.last_start &&
+             result->source_offset + result->source_length == tail.last_end;
+        if (ok)
+          tail.raw = (uint16_t)result->detail;
+      }
       if (ok && tail.request_end) {
         const shell_sair_operation_t *request =
             dep_sair_journal_take(r, SHELL_SAIR_FUNCTION_RETURN_REQUEST,
@@ -62549,7 +62583,7 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
             !dep_sair_journal_segment(r, top->as.list.cursor, child->start,
                                       false, DEP_LOOP_TRANSFER_NONE,
                                       top->loop_target,
-                                      r->definition_status_available))
+                                      r->boundary_status_available))
           goto fail;
         top->as.list.child_end = child->end;
         top->state = DEP_SAIR_JOURNAL_LIST_AFTER_COMPOUND;
@@ -62560,10 +62594,9 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
         top = child_frame;
       } else {
         top->transfer = top->as.list.tail_transfer;
-        if (!dep_sair_journal_segment(r, top->as.list.cursor,
-                                      top->as.list.reached, false,
-                                      top->transfer, top->loop_target,
-                                      r->definition_status_available))
+        if (!dep_sair_journal_segment(
+                r, top->as.list.cursor, top->as.list.reached, false,
+                top->transfer, top->loop_target, r->boundary_status_available))
           goto fail;
         dep_sair_journal_skip(r, top->as.list.end);
         complete = true;
@@ -62573,7 +62606,7 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
       const shell_loop_span_t *span = &r->spans[owner];
       switch (top->state) {
       case DEP_SAIR_JOURNAL_COMPOUND_START:
-        r->definition_status_available = false;
+        r->boundary_status_available = false;
         r->last_status = 0u;
         top->transfer = DEP_LOOP_TRANSFER_NONE;
         if (span->kind == SHELL_LOOP_FUNCTION) {
@@ -62583,7 +62616,7 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
                                      span->start, span->end, false))
             goto fail;
           dep_sair_journal_skip(r, span->end);
-          r->definition_status_available = true;
+          r->boundary_status_available = true;
           r->last_status = 1u;
           complete = true;
           break;
@@ -62804,7 +62837,7 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
             !dep_sair_journal_segment(r, span->guard_start, span->guard_end,
                                       true, DEP_LOOP_TRANSFER_NONE,
                                       top->loop_target,
-                                      r->definition_status_available))
+                                      r->boundary_status_available))
           goto fail;
         bool function = r->function_guard_truth != 0;
         const shell_sair_operation_t *predicate =
@@ -62841,6 +62874,8 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
           top = child;
         } else {
           dep_sair_journal_skip(r, span->end);
+          if (!loop && r->active_function)
+            r->last_status = 1u;
           complete = true;
         }
         break;
@@ -62875,6 +62910,21 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
     }
     if (!complete)
       continue;
+    if (top->kind == DEP_SAIR_JOURNAL_COMPOUND) {
+      const shell_loop_span_t *owner = &r->spans[top->as.compound.owner];
+      if (r->active_function && owner->kind == SHELL_LOOP_IF &&
+          top->transfer == DEP_LOOP_TRANSFER_NONE) {
+        const shell_sair_operation_t *result = dep_sair_journal_take(
+            r, SHELL_SAIR_COMPOUND_RESULT, owner->start, owner->end, false);
+        if (!result || result->index != owner->start ||
+            result->detail != r->last_status)
+          goto fail;
+        r->boundary_status_available = r->last_status != 0u;
+      } else if (owner->kind != SHELL_LOOP_FUNCTION) {
+        r->boundary_status_available = false;
+        r->last_status = 0u;
+      }
+    }
     dep_sair_journal_frame_t *parent = top->parent;
     dep_loop_transfer_t completed_transfer = top->transfer;
     shell_source_stack_mark_t completed_mark = top->mark;
@@ -63013,7 +63063,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     observation_count += op->kind == SHELL_SAIR_SCALAR_READ ||
                          op->kind == SHELL_SAIR_VALUE_COMPOSITION;
     if (op->kind < SHELL_SAIR_SCALAR_READ ||
-        op->kind > SHELL_SAIR_POSITIONAL_MIXED_LIST || !op->before_ordinal ||
+        op->kind > SHELL_SAIR_COMPOUND_RESULT || !op->before_ordinal ||
         op->before_ordinal > final_ordinal + 1 ||
         (i &&
          op->before_ordinal < graph->sair_operations[i - 1].before_ordinal) ||
@@ -63371,7 +63421,12 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           preceding->kind == SHELL_SAIR_FUNCTION_RETURN &&
           preceding->source_offset == tail->last_start &&
           preceding->source_offset + preceding->source_length == tail->last_end;
-      if (terminal_call)
+      bool terminal_compound =
+          tail->compound_terminal && preceding &&
+          preceding->kind == SHELL_SAIR_COMPOUND_RESULT &&
+          preceding->source_offset == tail->last_start &&
+          preceding->source_offset + preceding->source_length == tail->last_end;
+      if (terminal_call || terminal_compound)
         tail->raw = (uint16_t)preceding->detail;
       ok &= op->index == call->index &&
             op->source_offset == call->source_offset &&
@@ -63387,7 +63442,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
               last->source_offset >= tail->last_start &&
               last->source_offset + last->source_length <= tail->last_end &&
               tail->raw == 1u;
-      } else if (terminal_call) {
+      } else if (terminal_call || terminal_compound) {
         ok &= !activations[depth].request && preceding->detail == tail->raw;
       } else {
         const shell_sair_operation_t *last =
@@ -63404,6 +63459,23 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       variable_view.positionals = activations[depth].caller;
       active_functions &= ~(UINT64_C(1) << activations[depth].owner);
       --activation_depth;
+      variable_view.observed_status = (uint16_t)op->detail;
+      break;
+    }
+    case SHELL_SAIR_COMPOUND_RESULT: {
+      bool owned = false;
+      for (size_t j = 0; activation_depth && j < span_count; ++j)
+        if (spans[j].kind == SHELL_LOOP_IF &&
+            spans[j].start == op->source_offset &&
+            spans[j].end - spans[j].start == op->source_length &&
+            op->index == spans[j].start) {
+          const shell_loop_span_t *function =
+              &spans[activations[activation_depth - 1u].owner];
+          owned = spans[j].start >= function->body_start &&
+                  spans[j].end <= function->body_end;
+          break;
+        }
+      ok &= owned && op->detail <= 256u;
       variable_view.observed_status = (uint16_t)op->detail;
       break;
     }
