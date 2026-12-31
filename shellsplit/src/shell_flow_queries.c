@@ -1280,6 +1280,69 @@ failed:
   return false;
 }
 
+bool shell_flow_sair_sparse_array_index_build(
+    const shell_dep_graph_t *dep, shell_sair_sparse_array_index_t *out) {
+  memset(out, 0, sizeof *out);
+  if (!dep->entry_plain_indexed_array_target || !dep->sair_source ||
+      !dep->sair_operations || !dep->sair_operation_count ||
+      dep->sair_operation_count > SHELL_SAIR_MAX_OPERATIONS ||
+      dep->node_count > SHELL_DEP_MAX_NODES)
+    return false;
+  shell_dep_sparse_literal_array_t array;
+  if (!shell_dep_sparse_array_marker_replay(dep->sair_source,
+                                            dep->sair_source_len, 1u,
+                                            &dep->sair_operations[0], &array))
+    return false;
+  out->name = array.name;
+  out->name_length = array.name_length;
+  out->count = array.count;
+  for (unsigned j = 0; j < array.count; ++j)
+    out->keys[j] = array.entries[j].key;
+  for (uint32_t j = 1u; j < dep->sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &dep->sair_operations[j];
+    if (op->kind == SHELL_SAIR_SPARSE_ARRAY_REPLACE)
+      goto failed;
+    if (op->kind != SHELL_SAIR_COMMAND_OCCURRENCE)
+      continue;
+    if (op->index >= dep->node_count || out->end[op->index])
+      goto failed;
+    out->begin[op->index] = (uint16_t)shell_sair_observation_begin(dep, j);
+    out->end[op->index] = (uint16_t)j;
+  }
+  out->dep = dep;
+  return true;
+failed:
+  memset(out, 0, sizeof *out);
+  return false;
+}
+bool shell_flow_sair_sparse_array_element_key(
+    const shell_sair_sparse_array_index_t *index, uint32_t owner,
+    unsigned token, uint64_t *key, bool *present) {
+  const shell_dep_graph_t *dep = index->dep;
+  if (!dep || owner >= dep->node_count ||
+      dep->nodes[owner].type != SHELL_NODE_CMD || !token ||
+      token >= dep->nodes[owner].cmd.token_count || !index->end[owner])
+    return false;
+  const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+  const shell_sair_operation_t *selected = NULL;
+  for (uint16_t j = index->begin[owner]; j < index->end[owner]; ++j) {
+    const shell_sair_operation_t *op = &dep->sair_operations[j];
+    if (op->kind != SHELL_SAIR_SPARSE_ARRAY_ELEMENT_READ ||
+        dep->sair_source + op->source_offset != cmd->tokens[token] ||
+        op->source_length != cmd->token_lens[token])
+      continue;
+    if (selected || op->before_ordinal != dep->nodes[owner].execution_ordinal)
+      return false;
+    selected = op;
+  }
+  if (!selected)
+    return false;
+  *key = ((uint64_t)(selected->detail & UINT32_C(0x7fffffff)) << 32) |
+         selected->index;
+  *present = (selected->detail & UINT32_C(0x80000000)) != 0u;
+  return true;
+}
+
 void shell_flow_status_guard_index_build(const shell_dep_graph_t *dep,
                                          const shell_flow_graph_t *flow,
                                          const shell_flow_reverse_t *reverse,

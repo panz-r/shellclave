@@ -29695,6 +29695,38 @@ TEST(
   pass_count++;
 }
 
+TEST(
+    lowered_array_key_index_distinguishes_same_value_at_different_defined_indices) {
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  limits.entry_plain_indexed_array_target = true;
+  const char *source = "jobs=([2]=a [5]=a); for i in \"${!jobs[@]}\"; do "
+                       "dispatch note \"${jobs[i]}\"; done";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  shell_sair_sparse_array_index_t index;
+  ASSERT(shell_flow_sair_sparse_array_index_build(&graph, &index));
+  ASSERT(index.count == 2u && index.keys[0] == 2u && index.keys[1] == 5u &&
+         index.name_length == 4u);
+  unsigned at = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+    if (graph.sair_operations[j].kind == SHELL_SAIR_COMMAND_OCCURRENCE) {
+      uint32_t owner = graph.sair_operations[j].index;
+      uint64_t key;
+      bool present;
+      ASSERT(!shell_flow_sair_sparse_array_element_key(&index, owner, 1, &key,
+                                                       &present));
+      ASSERT(shell_flow_sair_sparse_array_element_key(&index, owner, 2, &key,
+                                                      &present) &&
+             present && key == (at ? 5u : 2u));
+      ++at;
+    }
+  ASSERT(at == 2u);
+  pass_count++;
+}
+
 TEST(lowered_function_terminal_getopts_returns_actual_parser_byte) {
   shell_dep_graph_t graph;
   const char *source =
@@ -49261,6 +49293,7 @@ int main(int argc, char **argv) {
   RUN(lowered_source_request_trace_preserves_actual_order_and_raw_bytes);
   RUN(sparse_array_element_marker_owns_actual_key_even_when_value_empty_or_absent);
   RUN(lowered_sparse_array_element_key_markers_are_owned_by_actual_command_fields);
+  RUN(lowered_array_key_index_distinguishes_same_value_at_different_defined_indices);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);

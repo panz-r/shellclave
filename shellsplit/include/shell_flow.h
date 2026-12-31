@@ -567,6 +567,25 @@ bool shell_flow_sair_getopts_scope_index_build(
     const shell_dep_graph_t *dep, shell_sair_getopts_scope_index_t *out)
     SHELL_NONNULL(1, 2);
 
+/* Demand-built source array key index. The immutable declaration is
+ * borrowed once and owner ranges reference the same source operation
+ * journal, not a second per-argument value history. Keys remain actual
+ * nonnegative subscripts, including populated empty values. */
+typedef struct {
+  const shell_dep_graph_t *dep;
+  const char *name;
+  uint32_t name_length;
+  uint64_t keys[SHELL_DEP_MAX_TOKENS];
+  unsigned count;
+  uint16_t begin[SHELL_DEP_MAX_NODES], end[SHELL_DEP_MAX_NODES];
+} shell_sair_sparse_array_index_t;
+bool shell_flow_sair_sparse_array_index_build(
+    const shell_dep_graph_t *dep, shell_sair_sparse_array_index_t *out)
+    SHELL_NONNULL(1, 2);
+bool shell_flow_sair_sparse_array_element_key(
+    const shell_sair_sparse_array_index_t *index, uint32_t owner,
+    unsigned token, uint64_t *key, bool *present) SHELL_NONNULL(1, 4, 5);
+
 /* Sparse status-case observations by byte. Heads and next links are biased
  * by one; zero ends the list. Only a certified producer appears. Entries
  * are in increasing control-point order within each byte's list. */
