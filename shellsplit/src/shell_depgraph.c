@@ -36925,6 +36925,22 @@ dep_sair_printf_copy_values(const dep_token_list_t *argv,
   return SHELL_DEP_OK;
 }
 
+static bool dep_sair_vector_small_bytes(const dep_sair_vector_layout_t *layout,
+                                        size_t index, char bytes[32],
+                                        size_t *width) {
+  dep_sair_vector_field_t field;
+  if (!dep_sair_vector_field(layout, index, &field) || field.length > 32u)
+    return false;
+  size_t at = 0;
+  for (unsigned part = 0; part < 3; ++part)
+    for (unsigned copy = 0; copy < field.copies[part]; ++copy) {
+      memcpy(bytes + at, field.bytes[part], field.lengths[part]);
+      at += field.lengths[part];
+    }
+  *width = at;
+  return at == field.length;
+}
+
 static shell_dep_error_t
 dep_sair_shift_argv(const dep_token_list_t *tokens,
                     const dep_loop_variable_view_t *variables, unsigned *out) {
@@ -49553,6 +49569,16 @@ static bool dep_sair_literal_return_request(const dep_token_list_t *argv,
          dep_sair_return_byte(bytes, width, raw);
 }
 
+/* Source replay may defer a dynamic zero-byte result to the independently
+ * reconstructed actual operand vector. It must not infer that a dynamic
+ * operand necessarily supplied a numeric status. */
+static bool dep_sair_return_dynamic_operand(const dep_token_list_t *argv) {
+  unsigned operand = dep_sair_return_operand_index(argv);
+  return argv->count > operand &&
+         shell_source_argument_has_dynamic_syntax(argv->tokens[operand].start,
+                                                  argv->tokens[operand].len);
+}
+
 static shell_dep_error_t dep_sair_resolve_return_request(
     const char *source, const dep_sair_function_tail_t *tail,
     const dep_loop_variable_view_t *view, uint16_t *raw) {
@@ -49574,6 +49600,32 @@ static shell_dep_error_t dep_sair_resolve_return_request(
     return SHELL_DEP_OK;
   }
   const dep_token_t *arg = &argv.tokens[operand];
+  if (dep_sair_argument_vector_word(arg)) {
+    dep_sair_vector_layout_t layout;
+    if (!dep_sair_argument_vector_layout(arg, view->positionals, &layout) ||
+        layout.count > 2u)
+      return SHELL_DEP_EUNMODELED;
+    if (!layout.count) {
+      *raw = view->observed_status;
+      return SHELL_DEP_OK;
+    }
+    char bytes[32];
+    size_t width, index = 0u;
+    if (!dep_sair_vector_small_bytes(&layout, index, bytes, &width))
+      return SHELL_DEP_EUNMODELED;
+    if (operand == 1u && width == 2u && !memcmp(bytes, "--", 2u)) {
+      if (layout.count == 1u) {
+        *raw = view->observed_status;
+        return SHELL_DEP_OK;
+      }
+      if (!dep_sair_vector_small_bytes(&layout, ++index, bytes, &width))
+        return SHELL_DEP_EUNMODELED;
+    }
+    if (index + 1u != layout.count)
+      return SHELL_DEP_EUNMODELED;
+    return dep_sair_return_byte(bytes, width, raw) ? SHELL_DEP_OK
+                                                   : SHELL_DEP_EUNMODELED;
+  }
   if (!shell_source_argument_has_dynamic_syntax(arg->start, arg->len))
     return dep_sair_literal_return_request(&argv, raw) ? SHELL_DEP_OK
                                                        : SHELL_DEP_EUNMODELED;
@@ -49582,6 +49634,11 @@ static shell_dep_error_t dep_sair_resolve_return_request(
       dep_for_resolve_argument_field_mode(arg, view, true, NULL, false, &value);
   if (status != SHELL_DEP_OK)
     return status;
+  if (operand == 1u && value->first_length == 2u &&
+      !memcmp(value->first, "--", 2u)) {
+    *raw = view->observed_status;
+    return SHELL_DEP_OK;
+  }
   return dep_sair_return_byte(value->first, value->first_length, raw)
              ? SHELL_DEP_OK
              : dep_composition_status(SHELL_DEP_EUNMODELED);
@@ -63788,7 +63845,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
         if (!dep_sair_literal_return_request(&tokens, &literal) ||
             request->detail != literal)
           return false;
-      } else if (!request->detail)
+      } else if (!request->detail && !dep_sair_return_dynamic_operand(&tokens))
         return false;
       r->return_pending = true;
       r->return_raw = (uint16_t)request->detail;
@@ -63881,14 +63938,18 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
             dep_sair_journal_take(r, SHELL_SAIR_FUNCTION_RETURN_REQUEST,
                                   tail.request_start, tail.request_end, false);
         dep_token_list_t return_argv;
+        bool parsed_return = !scan_tokens(source, tail.request_start,
+                                          tail.request_end - tail.request_start,
+                                          SHELL_COMMAND_SIMPLE, &return_argv) &&
+                             dep_sair_return_request_shape(&return_argv);
         bool bare =
-            !scan_tokens(source, tail.request_start,
-                         tail.request_end - tail.request_start,
-                         SHELL_COMMAND_SIMPLE, &return_argv) &&
-            dep_sair_return_request_shape(&return_argv) &&
+            parsed_return &&
             return_argv.count == dep_sair_return_operand_index(&return_argv);
+        bool dynamic =
+            parsed_return && dep_sair_return_dynamic_operand(&return_argv);
         ok = request && request->index == def->start &&
-             (request->detail > 0u || bare) && request->detail <= 256u &&
+             (request->detail > 0u || bare || dynamic) &&
+             request->detail <= 256u &&
              (!tail.raw || request->detail == tail.raw) &&
              (!bare || request->detail == r->last_status);
         if (ok)
