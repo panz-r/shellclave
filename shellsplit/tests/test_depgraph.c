@@ -25470,7 +25470,15 @@ TEST(lowered_function_activation_restores_caller_positionals) {
                               &graph) != SHELL_DEP_OK);
   source = "work() { logtool unknown; }; work";
   ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
-                              &graph) != SHELL_DEP_OK);
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned unknown = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+    if (graph.sair_operations[j].kind == SHELL_SAIR_FUNCTION_RETURN) {
+      ASSERT(!graph.sair_operations[j].detail);
+      ++unknown;
+    }
+  ASSERT(unknown == 1);
   pass_count++;
 }
 
@@ -25688,9 +25696,23 @@ TEST(lowered_nested_nonrecursive_function_activation_stack) {
   pass_count++;
 }
 
-TEST(lowered_function_implicit_return_of_fixed_builtin) {
+TEST(lowered_function_implicit_return_keeps_unknown_result_distinct) {
   shell_dep_graph_t graph;
-  const char *source = "work() { true ignored; }; work";
+  const char *source = "work() { logtool apply; }; work; echo later";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         count_type(&graph, SHELL_NODE_CMD) == 2);
+  unsigned returns = 0;
+  shell_sair_operation_t *ops = (shell_sair_operation_t *)graph.sair_operations;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+    if (ops[j].kind == SHELL_SAIR_FUNCTION_RETURN) {
+      ASSERT(!ops[j].detail);
+      ops[j].detail = 1u;
+      ++returns;
+    }
+  ASSERT(returns == 1 && !shell_dep_graph_validate(&graph).valid);
+  source = "work() { true ignored; }; work";
   ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
                               &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
@@ -44761,7 +44783,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_forwards_actual_vector_and_selected_slice);
   RUN(lowered_function_mixed_actual_vector_contributions);
   RUN(lowered_nested_nonrecursive_function_activation_stack);
-  RUN(lowered_function_implicit_return_of_fixed_builtin);
+  RUN(lowered_function_implicit_return_keeps_unknown_result_distinct);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);

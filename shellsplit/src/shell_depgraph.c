@@ -48679,7 +48679,11 @@ static bool dep_sair_function_tail(const char *source,
     else if (dep_token_static_equals(&argv.tokens[0], "false"))
       tail->raw = 2u;
   }
-  return tail->raw != 0;
+  /* A passive ordinary command body may have an exact reached effect
+   * inventory but no exact exit byte. For an untested call in the default
+   * option lane, retain that unknown result instead of fabricating success.
+   * The whole reached body is independently admitted by the same lowering. */
+  return tail->raw || dep_for_stable_command(&argv.tokens[0]);
 }
 
 static bool dep_sair_register_function(const char *source,
