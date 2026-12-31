@@ -141,6 +141,12 @@ bool shell_word_quoted_positional_slice(const char *text, size_t length,
                                         shell_word_positional_slice_t *out)
     SHELL_NONNULL(1, 3);
 
+/* Select an exact frame-relative interval. Offset zero and the exact
+ * negative offset naming $0 cannot invent the independent script name. */
+bool shell_word_positional_exact_slice(shell_word_positional_slice_t slice,
+                                       size_t count, size_t *start,
+                                       size_t *selected) SHELL_NONNULL(3, 4);
+
 /* One protected positional list with exact inert literal affixes. A
  * vector's first and last actual fields own the surrounding bytes. */
 enum { SHELL_POSITIONAL_AFFIX_BYTES = 256u };

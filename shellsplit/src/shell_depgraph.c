@@ -50299,14 +50299,33 @@ static bool dep_sair_whole_for_vector(const char *source,
     return *start < *end;
   }
   size_t next, finish;
+  shell_word_positional_slice_t slice;
   return shell_tokenizer_for_list_word(source, span->words_end,
                                        span->words_start, start, end) &&
          *start != *end &&
-         shell_word_special_reference(source + *start, *end - *start, "@",
-                                      true) &&
+         (shell_word_special_reference(source + *start, *end - *start, "@",
+                                       true) ||
+          (shell_word_quoted_positional_slice(source + *start, *end - *start,
+                                              &slice) &&
+           !slice.joined)) &&
          shell_tokenizer_for_list_word(source, span->words_end, *end, &next,
                                        &finish) &&
          next == finish;
+}
+
+static bool dep_sair_for_vector_extent(const char *source,
+                                       const shell_loop_span_t *span,
+                                       size_t start, size_t end,
+                                       const dep_sair_positional_frame_t *frame,
+                                       size_t *first, size_t *count) {
+  shell_word_positional_slice_t slice;
+  if (span->words_start &&
+      shell_word_quoted_positional_slice(source + start, end - start, &slice))
+    return !slice.joined &&
+           shell_word_positional_exact_slice(slice, frame->count, first, count);
+  *first = 0;
+  *count = frame->count;
+  return true;
 }
 
 /* Resolve the list before assigning the loop variable so later words
@@ -50336,19 +50355,22 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
   size_t vector_start, vector_end;
   if (dep_sair_whole_for_vector(source, span, &vector_start, &vector_end)) {
     const dep_sair_positional_frame_t *frame = script->positionals;
-    if (!frame || frame->count > DEP_FOR_ITERATION_LIMIT)
+    size_t first;
+    if (!frame ||
+        !dep_sair_for_vector_extent(source, span, vector_start, vector_end,
+                                    frame, &first, count) ||
+        *count > DEP_FOR_ITERATION_LIMIT)
       return SHELL_DEP_EUNMODELED;
-    *count = frame->count;
     shell_dep_for_binding_t *bindings = shell_source_scratch_take_array(
         *count, sizeof(*bindings), _Alignof(shell_dep_for_binding_t));
     if (!bindings && *count)
       return SHELL_DEP_EWORKSPACE;
-    for (unsigned j = 0; j < frame->count; ++j) {
+    for (unsigned j = 0; j < *count; ++j) {
       if (!shell_source_work_charge(1))
         return SHELL_DEP_ETRUNC;
       bindings[j] = (shell_dep_for_binding_t){.source_start = vector_start,
                                               .source_end = vector_end,
-                                              .word = frame->fields[j]};
+                                              .word = frame->fields[first + j]};
     }
     list->values = bindings;
     return SHELL_DEP_OK;
@@ -52610,9 +52632,10 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
               goto fail;
           }
           size_t vector_start, vector_end;
-          if (!span->literal &&
-              dep_sair_whole_for_vector(script->source, span, &vector_start,
-                                        &vector_end)) {
+          bool vector = !span->literal &&
+                        dep_sair_whole_for_vector(script->source, span,
+                                                  &vector_start, &vector_end);
+          if (vector) {
             status = dep_sair_plan_op(script, SHELL_SAIR_POSITIONAL_LIST,
                                       vector_start, vector_end - vector_start,
                                       (uint32_t)count, 0, SHELL_SAIR_VALUE_NONE,
@@ -52629,10 +52652,18 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
             top->as.compound.for_snapshot = script->operation_count;
             for (size_t j = 0; j < count; ++j) {
               const shell_dep_for_binding_t *value = &list->values[j];
-              status = dep_sair_plan_value(
-                  script, value->source_start, value->source_end,
-                  value->word.first, value->word.first_length,
-                  SHELL_SAIR_VALUE_EXACT, value->word.retained_fragments);
+              status = vector
+                           ? dep_sair_plan_op(
+                                 script, SHELL_SAIR_VALUE_COMPOSITION,
+                                 value->source_start,
+                                 value->source_end - value->source_start, 0, 0,
+                                 SHELL_SAIR_VALUE_EXACT, value->word.first,
+                                 value->word.first_length)
+                           : dep_sair_plan_value(
+                                 script, value->source_start, value->source_end,
+                                 value->word.first, value->word.first_length,
+                                 SHELL_SAIR_VALUE_EXACT,
+                                 value->word.retained_fragments);
               if (status != SHELL_DEP_OK)
                 goto fail;
             }
@@ -62103,20 +62134,25 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       ok &= frame && op->value_kind == SHELL_SAIR_VALUE_NONE && !op->detail &&
             op->index <= DEP_FOR_ITERATION_LIMIT &&
             op->index <= graph->sair_operation_count - i - 1u &&
-            frame->count == op->index && i >= vector_field_end;
+            i >= vector_field_end;
       bool owned = false;
+      size_t first = 0, selected = 0;
       for (uint64_t pending = for_spans; pending; pending &= pending - 1u) {
         size_t j = (size_t)shell_ctz64(pending), start, end;
         if (dep_sair_whole_for_vector(graph->sair_source, &spans[j], &start,
                                       &end) &&
             op->source_offset == start && op->source_length == end - start)
-          owned = true;
+          owned =
+              frame &&
+              dep_sair_for_vector_extent(graph->sair_source, &spans[j], start,
+                                         end, frame, &first, &selected) &&
+              selected == op->index;
       }
       ok &= owned;
       for (unsigned j = 0; ok && j < op->index; ++j) {
         const shell_sair_operation_t *value =
             &graph->sair_operations[i + j + 1u];
-        const shell_dep_word_value_t *field = &frame->fields[j];
+        const shell_dep_word_value_t *field = &frame->fields[first + j];
         ok &= value->kind == SHELL_SAIR_VALUE_COMPOSITION &&
               value->before_ordinal == op->before_ordinal &&
               value->source_offset == op->source_offset &&

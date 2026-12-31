@@ -351,6 +351,29 @@ bool shell_word_quoted_positional_slice(const char *text, size_t length,
   return true;
 }
 
+bool shell_word_positional_exact_slice(shell_word_positional_slice_t slice,
+                                       size_t count, size_t *start,
+                                       size_t *selected) {
+  if (slice.bounded && !slice.limit) {
+    *start = *selected = 0u;
+    return true;
+  }
+  if (!slice.offset)
+    return false;
+  size_t first;
+  if (slice.negative) {
+    if (slice.offset == count + 1u)
+      return false;
+    first = slice.offset > count + 1u ? count : count - slice.offset;
+  } else
+    first = slice.offset > count ? count : slice.offset - 1u;
+  *start = first;
+  *selected = count - first;
+  if (slice.bounded && slice.limit < *selected)
+    *selected = slice.limit;
+  return true;
+}
+
 typedef struct {
   shell_word_positional_affix_t *out;
   bool vector, rejected;

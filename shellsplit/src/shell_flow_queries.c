@@ -3551,21 +3551,12 @@ bool shell_reached_positional_slice_frame(shell_flow_positional_frame_t *frame,
     frame->count = (uint8_t)lower;
     return true;
   }
-  size_t count = frame->count;
-  size_t start;
-  if (slice.negative) {
-    /* Bash measures negative offsets from one past the last positional
-     * argument. Exactly -($#+1) includes the independent $0, not entry argv.
-     * More negative offsets instead select no actual fields. */
-    if (slice.offset == count + 1u)
-      return false;
-    start = slice.offset > count + 1u ? count : count - slice.offset;
-  } else
-    start = slice.offset > count ? count : slice.offset - 1u;
+  size_t start, selected;
+  if (!shell_word_positional_exact_slice(slice, frame->count, &start,
+                                         &selected))
+    return false;
   frame->skipped += (uint8_t)start;
-  frame->count -= (uint8_t)start;
-  if (slice.bounded && slice.limit < frame->count)
-    frame->count = (uint8_t)slice.limit;
+  frame->count = (uint8_t)selected;
   return true;
 }
 

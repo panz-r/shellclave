@@ -25352,6 +25352,30 @@ TEST(lowered_implicit_for_uses_captured_positional_frame) {
   pass_count++;
 }
 
+TEST(lowered_positional_vector_slice_exact_interval) {
+  shell_dep_graph_t graph;
+  ASSERT(
+      parse("set -- a '' 'b c' d; for i in \"${@:2:2}\"; do echo \"$i\"; done",
+            &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.scalar_assignment_count == 2 &&
+         !graph.scalar_assignments[0].value_len);
+  ASSERT(graph.scalar_assignments[1].value_len == 3 &&
+         !memcmp(graph.scalar_assignments[1].value, "b c", 3));
+  ASSERT(parse("set -- a b; for i in \"${@: -1}\"; do echo \"$i\"; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         graph.scalar_assignment_count == 1);
+  ASSERT(graph.scalar_assignments[0].value[0] == 'b');
+  ASSERT(parse("set -- a b; for i in \"${@: -3}\"; do echo \"$i\"; done",
+               &graph) != SHELL_DEP_OK);
+  ASSERT(parse("set -- a b; for i in \"${@:9}\"; do echo wrong; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         !graph.scalar_assignment_count);
+  pass_count++;
+}
+
 TEST(lowered_loop_redirect_before_transfer) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x y; do >out echo \"$i\"; break; done", &graph) ==
@@ -44405,6 +44429,7 @@ int main(int argc, char **argv) {
   RUN(lowered_shift_from_actual_scalar_and_positional_count);
   RUN(lowered_positional_vector_for_snapshot_survives_replacement);
   RUN(lowered_implicit_for_uses_captured_positional_frame);
+  RUN(lowered_positional_vector_slice_exact_interval);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);
