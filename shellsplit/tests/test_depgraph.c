@@ -27419,6 +27419,26 @@ TEST(lowered_function_mixed_guard_chain_actual_return_and_reachability) {
   pass_count++;
 }
 
+TEST(lowered_function_mixed_sequential_guard_chain_status) {
+  shell_dep_graph_t graph;
+  const char *source = "a() { return 73; }; work() { if a; test \"$?\" = 73; "
+                       "then :; else return 9; fi; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  source = "a() { return \"$?\"; }; work() { if false; a; then return 9; else "
+           ":; fi; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_FUNCTION_RETURN && op->source_offset > 30u)
+      ASSERT(op->detail == 1u || op->detail == 2u);
+  }
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -46725,6 +46745,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_sequential_guard_chain_uses_completed_final_call);
   RUN(lowered_function_guard_chain_completed_test_term_status);
   RUN(lowered_function_mixed_guard_chain_actual_return_and_reachability);
+  RUN(lowered_function_mixed_sequential_guard_chain_status);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

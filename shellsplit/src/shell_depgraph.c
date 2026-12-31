@@ -52079,7 +52079,10 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
         SHELL_SAIR_VALUE_NONE, NULL, 0);
   }
   size_t first_segment = script->segment_count;
-  bool separated = dep_guard_chain(source + plan->body_start, &plan->body);
+  bool separated =
+      dep_guard_chain(source + plan->body_start, &plan->body) ||
+      dep_sair_guard_has_function(source, plan->body_start, &plan->body,
+                                  script->spans, script->function_definitions);
   if (separated) {
     uint32_t terminal_function = UINT32_MAX;
     status =
@@ -63579,11 +63582,11 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
   bool function_chain =
       guard && dep_sair_function_guard_chain_shape(
                    source, start, &parsed, r->spans, r->function_definitions);
-  bool chain =
-      guard && (function_chain || dep_guard_chain(source + start, &parsed));
   bool function_terms =
-      chain && dep_sair_guard_has_function(source, start, &parsed, r->spans,
+      guard && dep_sair_guard_has_function(source, start, &parsed, r->spans,
                                            r->function_definitions);
+  bool chain = guard && (function_chain || function_terms ||
+                         dep_guard_chain(source + start, &parsed));
   const shell_sair_operation_t *last = NULL;
   bool status_available = entry_status_available;
   r->boundary_status_available = false;
