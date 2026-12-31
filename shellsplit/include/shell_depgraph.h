@@ -1844,6 +1844,12 @@ typedef enum {
    * declaration does not execute the body; index is its source start,
    * detail is one plus the exact raw result (successful declaration). */
   SHELL_SAIR_FUNCTION_DEFINITION,
+  /* Call/return markers own activation boundaries without inventing an
+   * external execution node. index names the reached declaration's offset;
+   * CALL detail is actual argument count, RETURN detail is encoded raw status.
+   */
+  SHELL_SAIR_FUNCTION_CALL,
+  SHELL_SAIR_FUNCTION_RETURN,
 } shell_sair_operation_kind_t;
 
 typedef enum {

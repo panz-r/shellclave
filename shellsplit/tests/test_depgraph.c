@@ -25430,10 +25430,46 @@ TEST(lowered_function_definition_is_not_body_execution) {
   ASSERT(graph.sair_operations[0].kind == SHELL_SAIR_FUNCTION_DEFINITION &&
          graph.sair_operations[0].detail == 1u);
   const char *call = "work() { :; }; work";
-  ASSERT(parse_function_entry(call, strlen(call), ".", NULL, NULL, 0, &graph) !=
+  ASSERT(parse_function_entry(call, strlen(call), ".", NULL, NULL, 0, &graph) ==
          SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
   const char *shadow = "echo() { :; }; echo";
   ASSERT(parse_function_entry(shadow, strlen(shadow), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
+TEST(lowered_function_activation_restores_caller_positionals) {
+  shell_dep_graph_t graph;
+  const char *source = "set -- caller; work() { echo \"$1\"; set -- changed; "
+                       ":; }; work callee; echo \"$1\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const char *expected[] = {"callee", "caller"};
+  unsigned observed = 0, calls = 0, returns = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_FUNCTION_CALL) {
+      ASSERT(op->detail == 1);
+      ++calls;
+    }
+    if (op->kind == SHELL_SAIR_FUNCTION_RETURN) {
+      ASSERT(op->detail == 1);
+      ++returns;
+    }
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION) {
+      ASSERT(observed < 2 && op->value_len == strlen(expected[observed]) &&
+             !memcmp(op->value, expected[observed], op->value_len));
+      ++observed;
+    }
+  }
+  ASSERT(observed == 2 && calls == 1 && returns == 1);
+  source = "work() { work; :; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  source = "work() { logtool unknown; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
                               &graph) != SHELL_DEP_OK);
   pass_count++;
 }
@@ -44494,6 +44530,7 @@ int main(int argc, char **argv) {
   RUN(lowered_positional_vector_slice_exact_interval);
   RUN(lowered_raw_status_of_pure_body_builtins);
   RUN(lowered_function_definition_is_not_body_execution);
+  RUN(lowered_function_activation_restores_caller_positionals);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);
