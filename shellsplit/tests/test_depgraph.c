@@ -26240,6 +26240,34 @@ TEST(lowered_function_case_terminal_status_last_reached_arm) {
   pass_count++;
 }
 
+TEST(lowered_function_for_compound_result_actual_last_body) {
+  shell_dep_graph_t graph;
+  static const char *sources[] = {
+      "work() { for x in; do false; done; }; work",
+      "work() { for x in one two; do false; done; }; work",
+      "work() { for x in one two; do false; break; done; }; work",
+      "work() { for x in one two; do false; continue; done; }; work",
+      "work() { for x in one two; do logtool unknown; done; }; work"};
+  static const unsigned expected[] = {1, 2, 1, 1, 0};
+  for (unsigned k = 0; k < 5; ++k) {
+    ASSERT(parse_function_entry(sources[k], strlen(sources[k]), ".", NULL, NULL,
+                                0, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    unsigned results = 0;
+    for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+      const shell_sair_operation_t *op = &graph.sair_operations[j];
+      if (op->kind == SHELL_SAIR_COMPOUND_RESULT) {
+        ASSERT(op->detail == expected[k]);
+        ++results;
+      }
+      if (op->kind == SHELL_SAIR_FUNCTION_RETURN)
+        ASSERT(op->detail == expected[k]);
+    }
+    ASSERT(results == 1);
+  }
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -45498,6 +45526,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_if_compound_result_owned_by_selected_body);
   RUN(lowered_function_brace_compound_result_and_nested_status);
   RUN(lowered_function_case_terminal_status_last_reached_arm);
+  RUN(lowered_function_for_compound_result_actual_last_body);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);
