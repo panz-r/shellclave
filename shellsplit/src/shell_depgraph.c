@@ -48902,6 +48902,14 @@ static bool dep_sair_register_function(const char *source,
   return true;
 }
 
+static bool dep_guard_stage_start(const char *source,
+                                  const shell_dep_for_plan_t *plan,
+                                  uint32_t stage, size_t *start);
+
+static uint16_t dep_sair_invert_status(uint16_t raw, unsigned negations) {
+  return raw && (negations & 1u) ? (raw == 1u ? 2u : 1u) : raw;
+}
+
 static SHELL_NONNULL(1) shell_dep_error_t
     dep_loop_record_list(dep_loop_lowering_t *script, size_t start, size_t end,
                          dep_loop_transfer_t transfer);
@@ -48991,7 +48999,8 @@ dep_loop_activate_function(dep_loop_lowering_t *script, size_t function,
       script->operation_count) {
     const shell_sair_operation_t *last =
         &script->operations[script->operation_count - 1u];
-    if (last->kind == SHELL_SAIR_FUNCTION_RETURN &&
+    if ((last->kind == SHELL_SAIR_FUNCTION_RETURN ||
+         last->kind == SHELL_SAIR_FUNCTION_STATUS) &&
         last->source_offset == tail.last_start &&
         last->source_offset + last->source_length == tail.last_end)
       tail.raw = (uint16_t)last->detail;
@@ -49078,21 +49087,42 @@ static SHELL_NONNULL(1) shell_dep_error_t
       size_t function = dep_sair_function_target(
           source, script->spans, script->function_definitions, &argv);
       if (function != SIZE_MAX) {
-        if (plan->body.group_count || r->modifiers ||
+        if (plan->body.group_count ||
+            (r->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
             (r->type != SHELL_TYPE_SIMPLE && r->type != SHELL_TYPE_SEMICOLON) ||
             (j + 1u < plan->body.count &&
              plan->body.cmds[j + 1u].type != SHELL_TYPE_SIMPLE &&
              plan->body.cmds[j + 1u].type != SHELL_TYPE_SEMICOLON))
           return SHELL_DEP_EUNMODELED;
-        status = dep_loop_record_reached_segment(script, cursor, offset,
+        size_t prefix;
+        if (!dep_guard_stage_start(source, plan, j, &prefix))
+          return SHELL_DEP_EUNMODELED;
+        status = dep_loop_record_reached_segment(script, cursor, prefix,
                                                  DEP_LOOP_TRANSFER_NONE);
         if (status != SHELL_DEP_OK)
           return status;
         uint16_t raw;
+        /* Bash's effective odd inversion suppresses errexit in the
+         * complete called body. Even inversion does not. */
+        bool tested = (r->pipeline_negation_count & 1u) != 0;
+        if (tested)
+          ++script->tested_depth;
         status = dep_loop_activate_function(script, function, &argv, offset,
                                             r->len, false, &raw);
+        if (tested)
+          --script->tested_depth;
         if (status != SHELL_DEP_OK)
           return status;
+        if (r->pipeline_negation_count) {
+          script->observed_status =
+              dep_sair_invert_status(raw, r->pipeline_negation_count);
+          status = dep_sair_plan_op(script, SHELL_SAIR_FUNCTION_STATUS, offset,
+                                    r->len, r->pipeline_negation_count,
+                                    script->observed_status,
+                                    SHELL_SAIR_VALUE_NONE, NULL, 0);
+          if (status != SHELL_DEP_OK)
+            return status;
+        }
         cursor = shell_source_skip_inline_continuations(source, end,
                                                         offset + r->len);
         if (cursor < end && source[cursor] == ';')
@@ -61556,7 +61586,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
         }
         variable_view.positionals = caller_positionals[--activation_depth];
         variable_view.observed_status = (uint16_t)op->detail;
-      } else if (op->kind == SHELL_SAIR_COMPOUND_RESULT) {
+      } else if (op->kind == SHELL_SAIR_COMPOUND_RESULT ||
+                 op->kind == SHELL_SAIR_FUNCTION_STATUS) {
         variable_view.observed_status = (uint16_t)op->detail;
       } else if (op->kind == SHELL_SAIR_FUNCTION_DEFINITION) {
         variable_view.observed_status = 1u;
@@ -62356,7 +62387,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
                                         start + range->start,
                                         r->active_function, guard) ||
           (guard && parsed.count != 1u) ||
-          (range->modifiers & ~(guard ? SHELL_CMD_MOD_PIPE_NEGATED : 0u)) ||
+          (range->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
           range->type == SHELL_TYPE_PIPELINE ||
           (j + 1u < parsed.count &&
            parsed.cmds[j + 1u].type == SHELL_TYPE_PIPELINE) ||
@@ -62381,7 +62412,8 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       r->active_function = (uint32_t)function + 1u;
       r->active_function_mask |= UINT64_C(1) << function;
       ++r->active_function_depth;
-      if (guard)
+      bool tested = guard || ((range->pipeline_negation_count & 1u) != 0);
+      if (tested)
         ++r->tested_depth;
       r->last_status = incoming_byte;
       bool caller_pending = r->return_pending;
@@ -62442,7 +62474,8 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       if (ok && !tail.request_end && !tail.raw && r->cursor) {
         const shell_sair_operation_t *last =
             &r->graph->sair_operations[r->cursor - 1u];
-        if (last->kind == SHELL_SAIR_FUNCTION_RETURN &&
+        if ((last->kind == SHELL_SAIR_FUNCTION_RETURN ||
+             last->kind == SHELL_SAIR_FUNCTION_STATUS) &&
             last->source_offset == tail.last_start &&
             last->source_offset + last->source_length == tail.last_end)
           tail.raw = (uint16_t)last->detail;
@@ -62450,7 +62483,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       r->active_function = parent_function;
       r->active_function_mask &= ~(UINT64_C(1) << function);
       --r->active_function_depth;
-      if (guard)
+      if (tested)
         --r->tested_depth;
       if (!ok)
         return false;
@@ -62458,11 +62491,22 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
           r, SHELL_SAIR_FUNCTION_RETURN, call_start, call_end, false);
       if (!returned || returned->index != def->start ||
           returned->detail != tail.raw ||
-          (r->fixed_function_errexit && !guard && !r->tested_depth &&
+          (r->fixed_function_errexit && !tested && !r->tested_depth &&
            returned->detail != 1u))
         return false;
       status_available = !guard && returned->detail != 0u;
       r->last_status = status_available ? (uint16_t)returned->detail : 0u;
+      if (!guard && range->pipeline_negation_count) {
+        const shell_sair_operation_t *aggregate = dep_sair_journal_take(
+            r, SHELL_SAIR_FUNCTION_STATUS, call_start, call_end, false);
+        uint16_t result = dep_sair_invert_status(
+            (uint16_t)returned->detail, range->pipeline_negation_count);
+        if (!aggregate || aggregate->index != range->pipeline_negation_count ||
+            aggregate->detail != result)
+          return false;
+        r->last_status = result;
+        status_available = result != 0u;
+      }
       if (guard) {
         if (!returned->detail)
           return false;
@@ -63337,7 +63381,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     observation_count += op->kind == SHELL_SAIR_SCALAR_READ ||
                          op->kind == SHELL_SAIR_VALUE_COMPOSITION;
     if (op->kind < SHELL_SAIR_SCALAR_READ ||
-        op->kind > SHELL_SAIR_COMPOUND_RESULT || !op->before_ordinal ||
+        op->kind > SHELL_SAIR_FUNCTION_STATUS || !op->before_ordinal ||
         op->before_ordinal > final_ordinal + 1 ||
         (i &&
          op->before_ordinal < graph->sair_operations[i - 1].before_ordinal) ||
@@ -63714,7 +63758,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           i ? &graph->sair_operations[i - 1u] : NULL;
       bool terminal_call =
           !tail->request_end && !tail->raw && preceding &&
-          preceding->kind == SHELL_SAIR_FUNCTION_RETURN &&
+          (preceding->kind == SHELL_SAIR_FUNCTION_RETURN ||
+           preceding->kind == SHELL_SAIR_FUNCTION_STATUS) &&
           preceding->source_offset == tail->last_start &&
           preceding->source_offset + preceding->source_length == tail->last_end;
       bool terminal_compound =
@@ -63755,6 +63800,18 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       variable_view.positionals = activations[depth].caller;
       active_functions &= ~(UINT64_C(1) << activations[depth].owner);
       --activation_depth;
+      variable_view.observed_status = (uint16_t)op->detail;
+      break;
+    }
+    case SHELL_SAIR_FUNCTION_STATUS: {
+      const shell_sair_operation_t *returned =
+          i ? &graph->sair_operations[i - 1u] : NULL;
+      ok &= returned && returned->kind == SHELL_SAIR_FUNCTION_RETURN &&
+            returned->source_offset == op->source_offset &&
+            returned->source_length == op->source_length &&
+            returned->before_ordinal == op->before_ordinal && op->index &&
+            op->detail ==
+                dep_sair_invert_status((uint16_t)returned->detail, op->index);
       variable_view.observed_status = (uint16_t)op->detail;
       break;
     }

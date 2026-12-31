@@ -26462,6 +26462,36 @@ TEST(lowered_function_fixed_errexit_untested_proved_success_lane) {
   pass_count++;
 }
 
+TEST(lowered_function_standalone_negation_preserves_raw_result) {
+  shell_dep_graph_t graph;
+  const char *source = "work() { return 73; }; ! work; echo \"$?\"; ! ! work; "
+                       "echo \"$?\"; outer() { ! work; }; outer; echo \"$?\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const unsigned expected[] = {1, 74, 1};
+  unsigned count = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_FUNCTION_STATUS) {
+      ASSERT(count < 3 && op->detail == expected[count]);
+      ++count;
+    }
+  }
+  ASSERT(count == 3);
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  limits.entry_fixed_errexit = true;
+  source = "work() { false; return 73; }; ! work; : after";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  source = "work() { false; return 73; }; ! ! work; : after";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -45728,6 +45758,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_return_abandons_only_callee_iterations);
   RUN(lowered_function_fixed_errexit_tested_activation_lane);
   RUN(lowered_function_fixed_errexit_untested_proved_success_lane);
+  RUN(lowered_function_standalone_negation_preserves_raw_result);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

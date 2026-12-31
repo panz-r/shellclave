@@ -1865,6 +1865,10 @@ typedef enum {
    * index is the compound source start; detail is one plus the byte, or
    * zero when the aggregate is unknown. */
   SHELL_SAIR_COMPOUND_RESULT,
+  /* A standalone inverted function invocation. The preceding RETURN
+   * retains its raw byte. index is the exact lexical negation count;
+   * detail is the completed aggregate status encoding. */
+  SHELL_SAIR_FUNCTION_STATUS,
 } shell_sair_operation_kind_t;
 
 typedef enum {
