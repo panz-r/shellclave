@@ -35891,6 +35891,45 @@ bool shell_dep_arithmetic_for_phase_reads(const char *source, size_t length,
   return true;
 }
 
+bool shell_dep_arithmetic_for_phase_replay(
+    const char *source, size_t length, size_t owner,
+    shell_arithmetic_for_phase_t role, uint32_t ordinal,
+    shell_arithmetic_lookup_fn lookup, void *context,
+    const shell_sair_operation_t *phase, const shell_sair_operation_t *reads,
+    unsigned count, shell_arithmetic_for_result_t *result) {
+  shell_sair_operation_t expected, inventory[DEP_LOOP_WORD_FRAGMENT_LIMIT];
+  shell_arithmetic_for_result_t actual;
+  unsigned actual_count;
+  if (count > DEP_LOOP_WORD_FRAGMENT_LIMIT || (count && !reads) ||
+      !shell_dep_arithmetic_for_phase_marker(source, length, owner, role,
+                                             ordinal, lookup, context,
+                                             &expected, &actual) ||
+      !shell_dep_arithmetic_for_phase_reads(
+          source, length, owner, role, ordinal, inventory,
+          DEP_LOOP_WORD_FRAGMENT_LIMIT, &actual_count) ||
+      actual_count != count || phase->kind != expected.kind ||
+      phase->before_ordinal != ordinal || phase->index != expected.index ||
+      phase->detail != expected.detail ||
+      phase->source_offset != expected.source_offset ||
+      phase->source_length != expected.source_length ||
+      phase->value_kind != SHELL_SAIR_VALUE_NONE || phase->value ||
+      phase->value_len)
+    return false;
+  for (unsigned j = 0; j < count; ++j) {
+    const shell_sair_operation_t *read = &reads[j], *want = &inventory[j];
+    if (read->kind != want->kind ||
+        read->before_ordinal != want->before_ordinal ||
+        read->source_offset != want->source_offset ||
+        read->source_length != want->source_length || read->index ||
+        read->detail || read->value_kind != SHELL_SAIR_VALUE_NONE ||
+        !read->value || read->value_len != want->value_len ||
+        memcmp(read->value, want->value, read->value_len))
+      return false;
+  }
+  *result = actual;
+  return true;
+}
+
 static bool dep_arithmetic_source_projection(const char *source,
                                              size_t length) {
   uint8_t expected;

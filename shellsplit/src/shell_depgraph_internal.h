@@ -40,6 +40,17 @@ bool shell_dep_arithmetic_for_store_marker(
     const shell_dep_scalar_assignment_t *event, shell_sair_operation_t *out)
     SHELL_NONNULL(1, 3, 4, 6, 7);
 
+/* Independent semantic replay checks the phase source, ordinal, truth and
+ * actual write presence, plus every ordered source-owned read. No caller
+ * state changes until all of these proofs agree. */
+bool shell_dep_arithmetic_for_phase_replay(
+    const char *source, size_t length, size_t owner,
+    shell_arithmetic_for_phase_t role, uint32_t ordinal,
+    shell_arithmetic_lookup_fn lookup, void *context,
+    const shell_sair_operation_t *phase, const shell_sair_operation_t *reads,
+    unsigned count, shell_arithmetic_for_result_t *result)
+    SHELL_NONNULL(1, 6, 8, 11);
+
 /* Static ordinary -v destination and complete passive data-field grammar.
  * The bound variant borrows exact incoming bytes from the caller and uses
  * the same literal format replay as constant assignment/stdout. */

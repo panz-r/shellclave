@@ -29121,6 +29121,41 @@ TEST(
   pass_count++;
 }
 
+TEST(
+    arithmetic_for_actual_header_phase_replay_rejects_missing_or_forged_reads) {
+  const char *source = "for ((i=0;i+i<3;i++)); do :; done";
+  int64_t incoming = 1;
+  shell_sair_operation_t phase, reads[4];
+  unsigned count;
+  shell_arithmetic_for_result_t result, replay;
+  ASSERT(shell_dep_arithmetic_for_phase_marker(
+      source, strlen(source), 0, SHELL_ARITH_FOR_CONDITION, 1,
+      test_for_header_numeric_lookup, &incoming, &phase, &result));
+  ASSERT(shell_dep_arithmetic_for_phase_reads(source, strlen(source), 0,
+                                              SHELL_ARITH_FOR_CONDITION, 1,
+                                              reads, 4, &count));
+  ASSERT(count == 2u);
+  ASSERT(shell_dep_arithmetic_for_phase_replay(
+      source, strlen(source), 0, SHELL_ARITH_FOR_CONDITION, 1,
+      test_for_header_numeric_lookup, &incoming, &phase, reads, count,
+      &replay));
+  ASSERT(!shell_dep_arithmetic_for_phase_replay(
+      source, strlen(source), 0, SHELL_ARITH_FOR_CONDITION, 1,
+      test_for_header_numeric_lookup, &incoming, &phase, reads, 1, &replay));
+  ++reads[1].source_offset;
+  ASSERT(!shell_dep_arithmetic_for_phase_replay(
+      source, strlen(source), 0, SHELL_ARITH_FOR_CONDITION, 1,
+      test_for_header_numeric_lookup, &incoming, &phase, reads, count,
+      &replay));
+  --reads[1].source_offset;
+  phase.detail ^= 8u;
+  ASSERT(!shell_dep_arithmetic_for_phase_replay(
+      source, strlen(source), 0, SHELL_ARITH_FOR_CONDITION, 1,
+      test_for_header_numeric_lookup, &incoming, &phase, reads, count,
+      &replay));
+  pass_count++;
+}
+
 TEST(lowered_function_terminal_getopts_returns_actual_parser_byte) {
   shell_dep_graph_t graph;
   const char *source =
@@ -48669,6 +48704,7 @@ int main(int argc, char **argv) {
   RUN(arithmetic_for_actual_header_phase_marker_owns_expression_not_command_status);
   RUN(arithmetic_for_actual_header_read_inventory_preserves_source_occurrences);
   RUN(arithmetic_for_actual_header_store_marker_checks_written_not_expression_value);
+  RUN(arithmetic_for_actual_header_phase_replay_rejects_missing_or_forged_reads);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);
