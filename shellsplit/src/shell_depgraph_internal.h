@@ -163,6 +163,15 @@ bool shell_dep_sparse_array_source_prefix(
     const char *source, size_t length, size_t *start, size_t *end, size_t *next,
     shell_dep_sparse_literal_array_t *array) SHELL_NONNULL(1, 3, 4, 5, 6);
 
+/* The count selector is typed array evidence, not an ordinary scalar
+ * read. Only actual pure numeric left-operand reads enter this inventory,
+ * with their original absolute source coordinates. */
+bool shell_dep_sparse_literal_count_reads(
+    const char *source, size_t length, size_t offset, size_t width,
+    const shell_dep_sparse_literal_array_t *array, uint32_t ordinal,
+    shell_sair_operation_t *reads, unsigned capacity, unsigned *count)
+    SHELL_NONNULL(1, 5, 7, 9);
+
 /* Exact selected array key from the actual incoming numeric scalar or
  * literal subscript. Presence is a property of the inventory, not inferred
  * from nonempty bytes or cardinality. */

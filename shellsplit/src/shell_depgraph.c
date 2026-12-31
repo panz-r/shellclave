@@ -18343,10 +18343,11 @@ bool shell_dep_sparse_array_marker_replay(
   return true;
 }
 
-bool shell_dep_sparse_literal_count_condition(
-    const char *source, size_t length,
-    const shell_dep_sparse_literal_array_t *array,
-    shell_arithmetic_lookup_fn lookup, void *context, bool *truth) {
+static bool
+dep_sparse_count_condition_parts(const char *source, size_t length,
+                                 const shell_dep_sparse_literal_array_t *array,
+                                 size_t *left_length, char *comparison,
+                                 bool *inclusive) {
   size_t op = 0;
   while (op < length && source[op] != '<' && source[op] != '>' &&
          source[op] != '=' && source[op] != '!')
@@ -18370,6 +18371,22 @@ bool shell_dep_sparse_literal_count_condition(
       ref.kind != SHELL_DEP_SPARSE_REFERENCE_COUNT ||
       ref.name_length != array->name_length ||
       memcmp(ref.name, array->name, ref.name_length))
+    return false;
+  *left_length = op;
+  *comparison = relation;
+  *inclusive = equal;
+  return true;
+}
+
+bool shell_dep_sparse_literal_count_condition(
+    const char *source, size_t length,
+    const shell_dep_sparse_literal_array_t *array,
+    shell_arithmetic_lookup_fn lookup, void *context, bool *truth) {
+  size_t op;
+  char relation;
+  bool equal;
+  if (!dep_sparse_count_condition_parts(source, length, array, &op, &relation,
+                                        &equal))
     return false;
   shell_arithmetic_scalar_result_t pure =
       shell_arithmetic_analyze_scalar(source, op, NULL, NULL);
@@ -36320,6 +36337,30 @@ dep_arithmetic_for_read_expression(const char *source, size_t length,
       source, length, dep_arithmetic_for_read, in);
   return result.result.supported && !result.mutation && !in->failed;
 }
+bool shell_dep_sparse_literal_count_reads(
+    const char *source, size_t length, size_t offset, size_t width,
+    const shell_dep_sparse_literal_array_t *array, uint32_t ordinal,
+    shell_sair_operation_t *reads, unsigned capacity, unsigned *count) {
+  *count = 0u;
+  if (!ordinal || offset > length || width > length - offset)
+    return false;
+  size_t left;
+  char relation;
+  bool equal;
+  if (!dep_sparse_count_condition_parts(source + offset, width, array, &left,
+                                        &relation, &equal))
+    return false;
+  dep_arithmetic_for_read_inventory_t inventory = {.source = source,
+                                                   .length = length,
+                                                   .ordinal = ordinal,
+                                                   .reads = reads,
+                                                   .capacity = capacity};
+  if (!dep_arithmetic_for_read_expression(source + offset, left, &inventory))
+    return false;
+  *count = inventory.count;
+  return true;
+}
+
 bool shell_dep_arithmetic_for_phase_reads(const char *source, size_t length,
                                           size_t owner,
                                           shell_arithmetic_for_phase_t phase,
