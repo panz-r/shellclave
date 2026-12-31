@@ -51744,6 +51744,25 @@ static bool dep_sair_function_guard_chain_shape(
   }
   return true;
 }
+
+static bool dep_sair_guard_has_function(const char *source, size_t start,
+                                        const shell_parse_result_t *body,
+                                        const shell_loop_span_t *spans,
+                                        uint64_t definitions) {
+  if (!definitions || body->count < 2u || body->group_count)
+    return false;
+  for (uint32_t j = 0; j < body->count; ++j) {
+    const shell_range_t *range = &body->cmds[j];
+    dep_token_list_t argv;
+    if (range->kind == SHELL_COMMAND_SIMPLE &&
+        !scan_tokens(source, start + range->start, range->len, range->kind,
+                     &argv) &&
+        !argv.malformed &&
+        dep_sair_function_target(source, spans, definitions, &argv) != SIZE_MAX)
+      return true;
+  }
+  return false;
+}
 /* Arithmetic guard status is zero for a nonzero arithmetic result.
  * Admit only the pure, defined and exact constant-expression lane. An
  * unsupported expression, variable read or arithmetic fault is not false. */
@@ -51797,7 +51816,8 @@ static bool dep_guard_stage_start(const char *source,
 static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
     dep_loop_guard_chain(dep_loop_lowering_t *script,
                          const shell_loop_span_t *span,
-                         const shell_dep_for_plan_t *plan, bool *success) {
+                         const shell_dep_for_plan_t *plan, bool *success,
+                         uint32_t *terminal_function) {
   if (plan->body.group_count || plan->event_count != plan->body.count)
     return SHELL_DEP_EUNMODELED;
   for (uint32_t j = 0; j < plan->body.count; j++) {
@@ -51812,6 +51832,7 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
     if (j && !dep_guard_connector_reached(range->type, *success))
       continue;
     size_t start = plan->body_start + range->start;
+    *terminal_function = UINT32_MAX;
     if (range->kind == SHELL_COMMAND_ARITHMETIC) {
       if (!dep_guard_arithmetic_truth(script->source + start, range->len,
                                       success))
@@ -51825,6 +51846,7 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
           script, reached_start, start + range->len, DEP_LOOP_TRANSFER_NONE);
       if (status != SHELL_DEP_OK)
         return status;
+      script->segments[script->segment_count - 1u].guard = true;
       script->segments[script->segment_count - 1u].raw_status = raw_status;
       script->observed_status =
           (script->active_function || script->observe_root_status)
@@ -51852,6 +51874,7 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
       if (status != SHELL_DEP_OK)
         return status;
       script->segments[script->segment_count - 1].operands = operands;
+      script->segments[script->segment_count - 1].guard = true;
       script->segments[script->segment_count - 1].raw_status = raw_status;
       script->observed_status =
           (script->active_function || script->observe_root_status)
@@ -51864,6 +51887,32 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
       return SHELL_DEP_ETRUNC;
     if (tokens.malformed || !tokens.count)
       return SHELL_DEP_EPARSE;
+    size_t function = dep_sair_function_target(
+        script->source, script->spans, script->function_definitions, &tokens);
+    if (function != SIZE_MAX) {
+      uint16_t raw;
+      shell_dep_error_t status = dep_loop_activate_function(
+          script, function, &tokens, start, range->len, true, &raw);
+      if (status != SHELL_DEP_OK)
+        return status;
+      if (!raw)
+        return SHELL_DEP_EUNMODELED;
+      uint16_t completed =
+          dep_sair_invert_status(raw, range->pipeline_negation_count);
+      if (range->pipeline_negation_count) {
+        status = dep_sair_plan_op(script, SHELL_SAIR_FUNCTION_STATUS, start,
+                                  range->len, range->pipeline_negation_count,
+                                  completed, SHELL_SAIR_VALUE_NONE, NULL, 0);
+        if (status != SHELL_DEP_OK)
+          return status;
+      }
+      *success = completed == 1u;
+      script->observed_status =
+          (script->active_function || script->observe_root_status) ? completed
+                                                                   : 0u;
+      *terminal_function = (uint32_t)start;
+      continue;
+    }
     unsigned shift;
     if (dep_sair_shift_shape(&tokens, &shift)) {
       const dep_loop_variable_view_t incoming = dep_loop_variable_view(script);
@@ -51883,6 +51932,7 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
         return status;
       dep_loop_segment_span_t *segment =
           &script->segments[script->segment_count - 1u];
+      segment->guard = true;
       segment->positional_shift = true;
       segment->raw_status = shifted ? 1u : 2u;
       if (shifted) {
@@ -51915,6 +51965,7 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
     if (status != SHELL_DEP_OK)
       return status;
     script->segments[script->segment_count - 1].partial = partial;
+    script->segments[script->segment_count - 1].guard = true;
     script->segments[script->segment_count - 1].raw_status = raw_status;
     /* The next reached term observes the actual completed simple result,
      * not the byte with which the entire guard was entered. Other guard
@@ -52028,10 +52079,19 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
         SHELL_SAIR_VALUE_NONE, NULL, 0);
   }
   size_t first_segment = script->segment_count;
-  if (dep_guard_chain(source + plan->body_start, &plan->body)) {
-    status = dep_loop_guard_chain(script, span, plan, success);
+  bool separated = dep_guard_chain(source + plan->body_start, &plan->body);
+  if (separated) {
+    uint32_t terminal_function = UINT32_MAX;
+    status =
+        dep_loop_guard_chain(script, span, plan, success, &terminal_function);
     if (status != SHELL_DEP_OK)
       return status;
+    if (terminal_function != UINT32_MAX)
+      return dep_sair_plan_op(
+          script, SHELL_SAIR_FUNCTION_PREDICATE, span->guard_start,
+          span->guard_end - span->guard_start, terminal_function,
+          *success ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE,
+          SHELL_SAIR_VALUE_NONE, NULL, 0);
   } else {
     dep_token_list_t tokens;
     status = dep_loop_guard_argv(source, guard, plan, &tokens);
@@ -52072,8 +52132,9 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     script->segments[script->segment_count - 1].partial = partial;
     script->segments[script->segment_count - 1].raw_status = raw_status;
   }
-  for (size_t j = first_segment; j < script->segment_count; j++)
-    script->segments[j].guard = true;
+  if (!separated)
+    for (size_t j = first_segment; j < script->segment_count; j++)
+      script->segments[j].guard = true;
   if (script->active_function || script->observe_root_status)
     script->observed_status = *success ? 1u : 2u;
   /* dep_loop_guard_chain visits the first command of a chain body and each
@@ -63520,6 +63581,9 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
                    source, start, &parsed, r->spans, r->function_definitions);
   bool chain =
       guard && (function_chain || dep_guard_chain(source + start, &parsed));
+  bool function_terms =
+      chain && dep_sair_guard_has_function(source, start, &parsed, r->spans,
+                                           r->function_definitions);
   const shell_sair_operation_t *last = NULL;
   bool status_available = entry_status_available;
   r->boundary_status_available = false;
@@ -63527,9 +63591,9 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
     const shell_range_t *range = &parsed.cmds[j];
     dep_token_list_t tokens;
     if (chain && j) {
-      uint8_t prior = function_chain ? r->function_guard_truth
-                      : last         ? r->truth[last->index]
-                                     : SHELL_CONDITIONAL_UNKNOWN;
+      uint8_t prior = last             ? r->truth[last->index]
+                      : function_terms ? r->function_guard_truth
+                                       : SHELL_CONDITIONAL_UNKNOWN;
       if ((range->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
           !dep_guard_connector_admitted(range->type) ||
           prior == SHELL_CONDITIONAL_UNKNOWN)
@@ -63554,7 +63618,8 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
               range->pipeline_negation_count ||
           r->truth[last->index] == SHELL_CONDITIONAL_UNKNOWN)
         return false;
-      status_available = chain;
+      r->function_guard_truth = 0u;
+      status_available = true;
       r->last_status = dep_sair_invert_status((uint16_t)last->detail,
                                               range->pipeline_negation_count);
       continue;
@@ -63716,7 +63781,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
           !dep_sair_function_call_scope(r->spans, r->span_count,
                                         start + range->start,
                                         r->active_function, guard) ||
-          (guard && parsed.count != 1u && !function_chain) ||
+          (guard && parsed.count != 1u && !function_terms) ||
           (range->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
           range->type == SHELL_TYPE_PIPELINE ||
           (j + 1u < parsed.count &&
@@ -63859,7 +63924,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
         r->last_status = (range->pipeline_negation_count & 1u)
                              ? (passed ? 1u : 2u)
                              : (uint16_t)returned->detail;
-        if (function_chain && range->pipeline_negation_count) {
+        if (function_terms && range->pipeline_negation_count) {
           const shell_sair_operation_t *aggregate = dep_sair_journal_take(
               r, SHELL_SAIR_FUNCTION_STATUS, call_start, call_end, false);
           if (!aggregate ||
@@ -63867,7 +63932,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
               aggregate->detail != r->last_status)
             return false;
         }
-        status_available = function_chain;
+        status_available = function_terms;
         r->function_guard_truth =
             passed ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE;
         r->function_guard_source = (uint32_t)call_start;
@@ -64068,6 +64133,10 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
                                  cmd->tokens[0], cmd->token_lens[0]})) &&
         r->truth[last->index] != SHELL_CONDITIONAL_UNKNOWN)
       status_available = true;
+    if (guard && chain && r->truth[last->index] != SHELL_CONDITIONAL_UNKNOWN) {
+      r->function_guard_truth = 0u;
+      status_available = true;
+    }
     if (status_available) {
       r->last_status = (uint16_t)last->detail;
       if (range->pipeline_negation_count & 1u)
