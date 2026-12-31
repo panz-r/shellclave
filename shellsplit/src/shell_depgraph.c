@@ -49563,6 +49563,37 @@ static bool dep_guard_connector_reached(shell_cmd_type_t type, bool success) {
          : type == SHELL_TYPE_OR ? !success
                                  : true;
 }
+/* Recover the already parsed leading ! prefix from its lexical gap.
+ * The selected command keeps its raw status and the original inversion. */
+static bool dep_guard_stage_start(const char *source,
+                                  const shell_dep_for_plan_t *plan,
+                                  uint32_t stage, size_t *start) {
+  const shell_range_t *range = &plan->body.cmds[stage];
+  *start = plan->body_start + range->start;
+  if (!range->pipeline_negation_count)
+    return true;
+  size_t end = *start;
+  size_t gap = plan->body_start;
+  if (stage) {
+    const shell_range_t *previous = &plan->body.cmds[stage - 1u];
+    gap += previous->start + previous->len;
+  }
+  for (;;) {
+    gap = shell_source_skip_list_trivia(source, end, gap);
+    if (gap == end || !shell_ascii_in(";|&", source[gap]))
+      break;
+    ++gap;
+  }
+  shell_source_pipeline_prefix_t prefix =
+      shell_source_parse_pipeline_prefix(source, gap, end);
+  if (!prefix.valid || prefix.stage_start != end ||
+      prefix.negation_count != range->pipeline_negation_count ||
+      prefix.time_mode != SHELL_PIPE_TIME_NONE)
+    return false;
+  *start = prefix.prefix_start;
+  return true;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
     dep_loop_guard_chain(dep_loop_lowering_t *script,
                          const shell_loop_span_t *span,
@@ -49573,7 +49604,9 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
     const shell_range_t *range = &plan->body.cmds[j];
     if ((range->kind != SHELL_COMMAND_SIMPLE &&
          range->kind != SHELL_COMMAND_CONDITIONAL) ||
-        range->modifiers || range->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+        (range->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
+        (range->kind == SHELL_COMMAND_CONDITIONAL && range->modifiers) ||
+        range->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
         (j && !dep_guard_connector_admitted(range->type)))
       return SHELL_DEP_EUNMODELED;
     if (j && !dep_guard_connector_reached(range->type, *success))
@@ -49606,8 +49639,12 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
       return status;
     if (partial.truth != SHELL_CONDITIONAL_UNKNOWN)
       return SHELL_DEP_EUNMODELED;
-    status = dep_loop_record_reached_segment(script, start, start + range->len,
-                                             DEP_LOOP_TRANSFER_NONE);
+    *success ^= (range->pipeline_negation_count & 1u) != 0;
+    size_t reached_start;
+    if (!dep_guard_stage_start(script->source, plan, j, &reached_start))
+      return SHELL_DEP_EUNMODELED;
+    status = dep_loop_record_reached_segment(
+        script, reached_start, start + range->len, DEP_LOOP_TRANSFER_NONE);
     if (status != SHELL_DEP_OK)
       return status;
     script->segments[script->segment_count - 1].partial = partial;
@@ -60360,7 +60397,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
     const shell_range_t *range = &parsed.cmds[j];
     dep_token_list_t tokens;
     if (chain && j) {
-      if (!last || range->modifiers ||
+      if (!last || (range->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
           !dep_guard_connector_admitted(range->type) ||
           r->truth[last->index] == SHELL_CONDITIONAL_UNKNOWN)
         return false;

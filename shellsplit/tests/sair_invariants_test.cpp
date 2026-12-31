@@ -1471,6 +1471,11 @@ bool next_boundaries(arena &workspace) {
     if (!expect_status(source, limits, SHELL_DEP_OK, 1))
       return false;
 
+  // ! : fails, so neither true nor the branch body runs.
+  if (!expect_status("for x in a; do if ! : && true; then :; fi; done", limits,
+                     SHELL_DEP_OK, 1))
+    return false;
+
   const char *rejected[] = {
       "for x in a; do cat \"${#unknown}\"; done",
       "for x in a; do cat \"${x:08}\"; done",
@@ -1538,7 +1543,6 @@ bool next_boundaries(arena &workspace) {
       "for x in a; do y+=a; done",
       "for x in a; do y[0]=1; done",
       "for x in a; do ! break; done",
-      "for x in a; do if ! : && true; then :; fi; done",
       "for x in a; do if : | true; then :; fi; done",
       "for x in a; do if ! : | cat; then :; fi; done",
       "for x in a; do if echo >out; true; then :; fi; done",
