@@ -34964,8 +34964,10 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
       /* A positional slot never acquires an ordinary named-scalar origin.
        * The original incoming frame is independent of later replacements. */
       const dep_sair_positional_frame_t *frame = variables->positionals;
-      if ((!quote && !case_word) || !frame || !positional)
+      if (!frame || !positional)
         return SHELL_DEP_EUNMODELED;
+      /* The shared downstream field proof separately rules out splitting,
+       * pathname effects and zero-field elision for unquoted values. */
       /* Absence can be proved only by the actual frame count. A quoted
        * absent operand is empty under the stable nounset-off contract;
        * it is not an invented ordinary scalar or an actual vector slot. */

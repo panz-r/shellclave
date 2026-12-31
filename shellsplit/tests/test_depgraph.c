@@ -24971,6 +24971,23 @@ TEST(lowered_positional_character_count_values) {
   pass_count++;
 }
 
+TEST(lowered_inert_unquoted_positional_field) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("set -- audit; for i in a; do echo $1; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("set -- 'a b'; for i in a; do echo $1; done", &graph) !=
+         SHELL_DEP_OK);
+  ASSERT(parse("set -- '*'; for i in a; do echo $1; done", &graph) !=
+         SHELL_DEP_OK);
+  ASSERT(parse("set -- ''; for i in a; do echo $1; done", &graph) !=
+         SHELL_DEP_OK);
+  ASSERT(parse("set --; for i in a; do echo pre$1; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(lowered_loop_redirect_before_transfer) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x y; do >out echo \"$i\"; break; done", &graph) ==
@@ -44009,6 +44026,7 @@ int main(int argc, char **argv) {
   RUN(lowered_actual_positional_slot_values);
   RUN(lowered_actual_positional_count_values);
   RUN(lowered_positional_character_count_values);
+  RUN(lowered_inert_unquoted_positional_field);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);
