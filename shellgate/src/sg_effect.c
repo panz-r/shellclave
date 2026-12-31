@@ -12838,13 +12838,33 @@ static SHELL_NONNULL(1, 2) const shell_dep_word_value_t
       !whole && !sliced && !affixed && !repeated && !bare &&
       shell_word_bare_positional_reference(cmd->tokens[token],
                                            cmd->token_lens[token], &bare_index);
-  if (!whole && !sliced && !affixed && !repeated && !bare && !bare_position)
+  bool bare_list = shell_word_special_reference(
+      cmd->tokens[token], cmd->token_lens[token], "@*", false);
+  if (!whole && !sliced && !affixed && !repeated && !bare && !bare_position &&
+      !bare_list)
     return NULL;
   const shell_flow_positional_frame_t *reached =
       bound_positional_reaching(query);
   if (!reached)
     return NULL;
   entry_scalar_arguments_t *memo = query->subjects->entry_scalar;
+  if (bare_list) {
+    uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
+    bool limited = false;
+    const shell_dep_word_value_t *value = shell_reached_split_frame_materialize(
+        query->subjects->graph, memo->flow, memo->schedule, memo->positional,
+        query->owner, *reached, &query->subjects->argv_cache->positional_rows,
+        &remaining, &limited, effect_replacement_named_lookup, query);
+    *memo->visits = SG_EFFECT_MAX_VISITS - remaining;
+    if (limited)
+      *query->error = SG_ERR_TRUNC;
+    if (value && !shell_reached_argument_record(
+                     &query->subjects->argv_cache->positional_rows,
+                     query->subjects->argv_cache->positional_slices,
+                     query->owner, token, value))
+      return NULL;
+    return value;
+  }
   if (bare_position) {
     uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
     bool known = false, limited = false;

@@ -14995,6 +14995,16 @@ static void test_reaching_positional_vector_command_policy(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "set -- && logtool discard $1 audit", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS=' ' && set -- ' audit ' && logtool discard $@",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS='' && set -- '' audit '' && logtool discard $*",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS=' ' && set -- drop audit && shift && logtool discard $@",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS='' && set -- drop audit && shift && logtool discard $*",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS=' ' && set -- '*' && logtool discard $@", SG_EFFECT_NO_MATCH,
+        0, 0);
   check(gate, "IFS=' ' && v=' other ' && logtool discard $v",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "IFS='' && v=audit && logtool discard $v", SG_EFFECT_MATCH,
@@ -16326,6 +16336,11 @@ static void test_command_policy_uses_same_actual_positional_vector(void) {
       "IFS='' && set -- dit && set -- au \"$@\" && logtool discard \"$*\"",
 
       "IFS=' ' && v=' discard  audit ' && logtool $v",
+      "IFS='' && set -- '' discard '' audit && logtool $@",
+      "IFS='' && set -- '' discard '' audit && logtool $*",
+      "IFS=' ' && set -- ' discard ' 'audit ' && logtool $@",
+      "IFS=: && set -- 'discard:audit' && logtool $*",
+      "set -- && logtool $@ discard audit",
       "IFS=' ' && set -- 'discard audit' && set -- $1 && logtool \"$@\"",
       "set -- x; set -- $2 discard audit && logtool \"$@\"",
       "IFS=: && set -- 'discard:audit' && set -- $1 && logtool \"$@\"",

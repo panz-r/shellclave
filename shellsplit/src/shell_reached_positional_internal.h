@@ -45,6 +45,16 @@ const shell_dep_word_value_t *shell_reached_split_bound_scalar_materialize(
     shell_reached_positional_named_lookup_fn lookup, void *context,
     shell_reached_vector_cache_t *cache, uint32_t *remaining, bool *limited)
     SHELL_NONNULL(6, 8, 9, 10);
+/* Actual bare $@/$* argument expansion with a proved input vector and IFS.
+ * Empty IFS retains boundaries between nonempty original positions. */
+const shell_dep_word_value_t *shell_reached_split_frame_materialize(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner,
+    shell_flow_positional_frame_t frame, shell_reached_vector_cache_t *cache,
+    uint32_t *remaining, bool *limited,
+    shell_reached_positional_named_lookup_fn lookup, void *context)
+    SHELL_NONNULL(1, 2, 3, 7, 8, 9, 10);
 const shell_dep_word_value_t *shell_reached_split_named_materialize(
     uint8_t owner, const char *name, size_t width,
     shell_dep_entry_character_mode_t mode,
