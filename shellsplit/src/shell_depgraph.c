@@ -34932,9 +34932,18 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     char *decimal = plan->decimal[plan->count];
     unsigned positional;
     if (parameter.kind == SHELL_WORD_FRAGMENT_PARAMETER &&
-        shell_word_bare_positional_reference(word->start + parameter.start,
-                                             parameter.after - parameter.start,
-                                             &positional)) {
+        shell_word_special_reference(word->start + parameter.start,
+                                     parameter.after - parameter.start, "#",
+                                     false)) {
+      if (!variables->positionals)
+        return SHELL_DEP_EUNMODELED;
+      selected = dep_for_format_decimal_integer(
+          variables->positionals->count, false, decimal, &selected_length);
+      identity = (uintptr_t)variables->positionals;
+    } else if (parameter.kind == SHELL_WORD_FRAGMENT_PARAMETER &&
+               shell_word_bare_positional_reference(
+                   word->start + parameter.start,
+                   parameter.after - parameter.start, &positional)) {
       /* A positional slot never acquires an ordinary named-scalar origin.
        * The original incoming frame is independent of later replacements. */
       const dep_sair_positional_frame_t *frame = variables->positionals;
@@ -47520,7 +47529,10 @@ static SHELL_NONNULL(1, 2, 3) bool dep_sair_fragment_read(
   *parameter = (dep_loop_parameter_t){0};
   if (fragment->kind == SHELL_WORD_FRAGMENT_PARAMETER) {
     unsigned positional;
-    if (shell_word_bare_positional_reference(word->start + fragment->start,
+    if (shell_word_special_reference(word->start + fragment->start,
+                                     fragment->after - fragment->start, "#",
+                                     false) ||
+        shell_word_bare_positional_reference(word->start + fragment->start,
                                              fragment->after - fragment->start,
                                              &positional))
       return true; /* actual frame read, never a named environment read */
