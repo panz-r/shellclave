@@ -2,6 +2,7 @@
 #include "shell_ascii.h"
 #include "shell_builtin_internal.h"
 #include "shell_depgraph_internal.h"
+#include "shell_netstring.h"
 #include <string.h>
 
 shell_record_status_t shell_record_domain(shell_record_bytes_t input,
@@ -768,4 +769,25 @@ shell_record_status_t shell_record_analyze(const shell_record_program_t *p,
     return st;
   return shell_record_cover(&table, &p->guard.loop, delimiter, reached_request,
                             &ctx, out);
+}
+
+shell_record_status_t shell_record_netargv(const shell_record_request_t *r,
+                                           char *buffer, size_t capacity,
+                                           size_t *written) {
+  size_t head, arg;
+  if (shell_netstring_encoded_length(r->command.length, &head) !=
+          SHELL_NETSTRING_OK ||
+      shell_netstring_encoded_length(r->argument.length, &arg) !=
+          SHELL_NETSTRING_OK ||
+      head > SIZE_MAX - arg)
+    return SHELL_RECORD_UNKNOWN;
+  *written = head + arg;
+  if (*written > capacity)
+    return SHELL_RECORD_LIMITED;
+  if (shell_netstring_write(buffer, head, r->command.data, r->command.length,
+                            NULL) != SHELL_NETSTRING_OK ||
+      shell_netstring_write(buffer + head, arg, r->argument.data,
+                            r->argument.length, NULL) != SHELL_NETSTRING_OK)
+    return SHELL_RECORD_UNKNOWN;
+  return SHELL_RECORD_OK;
 }

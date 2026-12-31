@@ -590,6 +590,22 @@ static void real_requests_advance_the_loop_input(void) {
         c.missing == 2 && c.summary.last.assigned.bytes[0] == 'B');
 }
 
+static void canonical_argv_preserves_empty_and_punctuation(void) {
+  shell_record_request_t r = {.command = SPAN("tool"),
+                              .argument = SPAN("1:a, b")};
+  char b[32] = {'x'};
+  size_t n;
+  CHECK(shell_record_netargv(&r, NULL, 0, &n) == SHELL_RECORD_LIMITED &&
+        n == 16);
+  CHECK(shell_record_netargv(&r, b, n - 1, &n) == SHELL_RECORD_LIMITED &&
+        b[0] == 'x');
+  CHECK(shell_record_netargv(&r, b, sizeof b, &n) == SHELL_RECORD_OK &&
+        !memcmp(b, "4:tool,6:1:a, b,", 16));
+  r.argument = (shell_record_bytes_t){0};
+  CHECK(shell_record_netargv(&r, b, sizeof b, &n) == SHELL_RECORD_OK &&
+        n == 10 && !memcmp(b, "4:tool,0:,", 10));
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -621,6 +637,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  canonical_argv_preserves_empty_and_punctuation();
   real_requests_advance_the_loop_input();
   only_complete_bound_programs_are_prepared();
   redirect_list_rejects_partial_or_dynamic_roles();

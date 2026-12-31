@@ -376,6 +376,14 @@ shell_record_analyze(const shell_record_program_t *program,
                      unsigned char delimiter, shell_record_model_fn model,
                      void *context, shell_record_coverage_t *out)
     SHELL_NONNULL(1, 3, 5);
+
+/* Serialize a reached request into canonical netargv, without reparsing
+ * payload bytes as shell syntax. Supply disjoint storage (NULL only for
+ * zero capacity). LIMITED reports the required capacity in written and
+ * leaves storage untouched. */
+shell_record_status_t
+shell_record_netargv(const shell_record_request_t *request, char *buffer,
+                     size_t capacity, size_t *written) SHELL_NONNULL(1, 4);
 #ifdef __cplusplus
 }
 #endif
