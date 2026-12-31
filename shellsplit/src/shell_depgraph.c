@@ -50290,9 +50290,16 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
 static bool dep_sair_whole_for_vector(const char *source,
                                       const shell_loop_span_t *span,
                                       size_t *start, size_t *end) {
+  /* Bash's omitted in-list takes a snapshot of the actual positional
+   * frame. The loop variable span is its lexical owner; do not fabricate
+   * an expansion token or infer a zero list from missing source bytes. */
+  if (!span->words_start) {
+    *start = span->name_start;
+    *end = span->name_end;
+    return *start < *end;
+  }
   size_t next, finish;
-  return span->words_start &&
-         shell_tokenizer_for_list_word(source, span->words_end,
+  return shell_tokenizer_for_list_word(source, span->words_end,
                                        span->words_start, start, end) &&
          *start != *end &&
          shell_word_special_reference(source + *start, *end - *start, "@",
@@ -52580,10 +52587,6 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
           break;
         }
         {
-          if (!span->words_start) {
-            status = SHELL_DEP_EUNMODELED;
-            goto fail;
-          }
           dep_for_list_t *list = &script->lists[owner];
           size_t count = span->literal_word_count;
           if (span->literal) {
@@ -61486,8 +61489,6 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
         }
         if (span->kind == SHELL_LOOP_FOR_LIST) {
           size_t count = span->literal_word_count;
-          if (!span->words_start)
-            goto fail;
           if (span->literal && dep_for_validate_literal_iteration_list(
                                    r->graph->sair_source, span) != SHELL_DEP_OK)
             goto fail;
@@ -62148,6 +62149,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           break;
         }
       }
+      if (i < vector_field_end)
+        context = SHELL_SOURCE_WORD_FOR_LIST; /* independently owned implicit or
+                                                 explicit vector */
       linked_values += op->detail != 0;
       /* Predicates publish composition values first, then graph reads.
        * Other exact word owners publish reads immediately before the value. */
@@ -62272,7 +62276,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
             if (ok)
               word_cursor = end;
           }
-          if (ok && !loop->literal) {
+          if (ok && !loop->literal && !vector) {
             size_t start, end;
             ok = shell_tokenizer_for_list_word(graph->sair_source,
                                                loop->words_end, word_cursor,

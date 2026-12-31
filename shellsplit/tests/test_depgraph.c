@@ -25335,6 +25335,23 @@ TEST(lowered_positional_vector_for_snapshot_survives_replacement) {
   pass_count++;
 }
 
+TEST(lowered_implicit_for_uses_captured_positional_frame) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("set -- '' x; for item; do echo \"$item\"; set -- changed; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.scalar_assignment_count == 2);
+  ASSERT(graph.scalar_assignments[0].value_len == 0);
+  ASSERT(graph.scalar_assignments[1].value_len == 1 &&
+         graph.scalar_assignments[1].value[0] == 'x');
+  ASSERT(parse("set --; for item; do echo wrong; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         count_type(&graph, SHELL_NODE_CMD) == 1);
+  ASSERT(parse("for item; do echo \"$item\"; done", &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_loop_redirect_before_transfer) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x y; do >out echo \"$i\"; break; done", &graph) ==
@@ -44387,6 +44404,7 @@ int main(int argc, char **argv) {
   RUN(lowered_positional_trims_follow_actual_slot_and_pattern_mode);
   RUN(lowered_shift_from_actual_scalar_and_positional_count);
   RUN(lowered_positional_vector_for_snapshot_survives_replacement);
+  RUN(lowered_implicit_for_uses_captured_positional_frame);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);
