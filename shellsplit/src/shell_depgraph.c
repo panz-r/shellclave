@@ -64167,6 +64167,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
       } else if (op->kind == SHELL_SAIR_COMPOUND_RESULT ||
                  op->kind == SHELL_SAIR_FUNCTION_STATUS) {
         variable_view.observed_status = (uint16_t)op->detail;
+      } else if (op->kind == SHELL_SAIR_GETOPTS_LOCAL_RESET) {
+        variable_view.observed_status = 1u;
+      } else if (op->kind == SHELL_SAIR_GETOPTS_LOCAL_RESTORE) {
+        /* Scope unwind is not a completed command. */
       } else if (op->kind == SHELL_SAIR_FUNCTION_DEFINITION) {
         variable_view.observed_status = 1u;
       } else if (op->kind == SHELL_SAIR_BRANCH_SELECTION) {
@@ -64882,6 +64886,7 @@ typedef struct {
   const shell_sair_operation_t
       *local_saves[SHELL_MAX_GROUPS * DEP_SAIR_CALL_DEPTH];
   unsigned local_count, local_base;
+  const shell_sair_operation_t *getopts_local;
   bool return_pending;
   uint16_t return_raw;
   bool fixed_function_errexit, observe_root_status;
@@ -65090,6 +65095,33 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
     bool incoming_status = status_available;
     uint16_t incoming_byte = r->last_status;
     r->last_status = 0u;
+    if (r->active_function && dep_getopts_local_reset_request(
+                                  source + start + range->start, range->len)) {
+      if (guard || range->modifiers ||
+          (range->features & SHELL_FEAT_BACKGROUND) ||
+          (range->type != SHELL_TYPE_SIMPLE &&
+           range->type != SHELL_TYPE_SEMICOLON) ||
+          (j + 1u < parsed.count &&
+           parsed.cmds[j + 1u].type != SHELL_TYPE_SIMPLE &&
+           parsed.cmds[j + 1u].type != SHELL_TYPE_SEMICOLON))
+        return false;
+      if (last) {
+        ++r->ordinal;
+        last = NULL;
+      }
+      size_t location = start + range->start;
+      const shell_sair_operation_t *reset =
+          dep_sair_journal_take(r, SHELL_SAIR_GETOPTS_LOCAL_RESET, location,
+                                location + range->len, false);
+      if (!reset || reset->index != r->spans[r->active_function - 1u].start ||
+          reset->detail != 1u)
+        return false;
+      if (!r->getopts_local)
+        r->getopts_local = reset;
+      status_available = true;
+      r->last_status = 1u;
+      continue;
+    }
     if (r->active_function &&
         dep_token_static_equals(&tokens.tokens[0], "local")) {
       size_t equals;
@@ -65257,6 +65289,8 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       unsigned caller_locals = r->local_count,
                caller_local_base = r->local_base;
       r->local_base = caller_locals;
+      const shell_sair_operation_t *caller_getopts_local = r->getopts_local;
+      r->getopts_local = NULL;
       bool caller_pending = r->return_pending;
       uint16_t caller_raw = r->return_raw;
       uint32_t caller_transfer = r->transfer_target;
@@ -65352,6 +65386,14 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
              r->graph->scalar_assignments[restored->index].variable_index ==
                  save->index;
       }
+      if (ok && r->getopts_local) {
+        const shell_sair_operation_t *reset = r->getopts_local;
+        const shell_sair_operation_t *restored = dep_sair_journal_take(
+            r, SHELL_SAIR_GETOPTS_LOCAL_RESTORE, reset->source_offset,
+            reset->source_offset + reset->source_length, false);
+        ok = restored && restored->index == reset->index && !restored->detail;
+      }
+      r->getopts_local = caller_getopts_local;
       r->local_base = caller_local_base;
       r->active_function = parent_function;
       r->active_function_mask &= ~(UINT64_C(1) << function);
@@ -66286,7 +66328,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
                          op->kind == SHELL_SAIR_VALUE_COMPOSITION ||
                          op->kind == SHELL_SAIR_ARGUMENT_VECTOR;
     if (op->kind < SHELL_SAIR_SCALAR_READ ||
-        op->kind > SHELL_SAIR_ARITHMETIC_STORE || !op->before_ordinal ||
+        op->kind > SHELL_SAIR_GETOPTS_LOCAL_RESTORE || !op->before_ordinal ||
         op->before_ordinal > final_ordinal + 1 ||
         (i &&
          op->before_ordinal < graph->sair_operations[i - 1].before_ordinal) ||
@@ -66448,7 +66490,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     size_t owner;
     unsigned local_start;
     bool request;
+    shell_dep_getopts_source_scope_t getopts;
   } activations[DEP_SAIR_CALL_DEPTH];
+  shell_dep_getopts_activation_cursor_t getopts_cursor = {0};
   struct dep_local_replay_save {
     const shell_sair_operation_t *declaration;
     const char *bytes;
@@ -66619,6 +66663,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         activations[depth].owner = owner;
         activations[depth].local_start = local_count;
         activations[depth].request = false;
+        activations[depth].getopts = (shell_dep_getopts_source_scope_t){0};
         ok &= dep_sair_build_call_frame(&argv, &variable_view, true,
                                         &variable_view.positionals) ==
               SHELL_DEP_OK;
@@ -66629,6 +66674,24 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           ++activation_depth;
         }
       }
+      break;
+    }
+    case SHELL_SAIR_GETOPTS_LOCAL_RESET:
+    case SHELL_SAIR_GETOPTS_LOCAL_RESTORE: {
+      if (!activation_depth) {
+        ok = false;
+        break;
+      }
+      unsigned depth = activation_depth - 1u;
+      const shell_loop_span_t *def = &spans[activations[depth].owner];
+      ok &=
+          op->source_offset >= def->body_start &&
+          op->source_offset + op->source_length <= def->body_end &&
+          shell_dep_getopts_scope_marker_replay(
+              &getopts_cursor, &activations[depth].getopts, graph->sair_source,
+              graph->sair_source_len, op->before_ordinal, def->start, op);
+      if (op->kind == SHELL_SAIR_GETOPTS_LOCAL_RESET)
+        variable_view.observed_status = 1u;
       break;
     }
     case SHELL_SAIR_LOCAL_BATCH: {
@@ -66766,12 +66829,15 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       const shell_sair_operation_t *call = activations[depth].call;
       dep_sair_function_tail_t *tail = &activations[depth].tail;
       uint32_t terminal = i;
-      while (terminal && graph->sair_operations[terminal - 1u].kind ==
-                             SHELL_SAIR_LOCAL_RESTORE)
+      while (terminal && (graph->sair_operations[terminal - 1u].kind ==
+                              SHELL_SAIR_LOCAL_RESTORE ||
+                          graph->sair_operations[terminal - 1u].kind ==
+                              SHELL_SAIR_GETOPTS_LOCAL_RESTORE))
         --terminal;
       const shell_sair_operation_t *preceding =
           terminal ? &graph->sair_operations[terminal - 1u] : NULL;
-      ok &= local_count == activations[depth].local_start;
+      ok &= local_count == activations[depth].local_start &&
+            !activations[depth].getopts.scope.active;
       bool terminal_call =
           !tail->request_end && !tail->raw && preceding &&
           (preceding->kind == SHELL_SAIR_FUNCTION_RETURN ||
