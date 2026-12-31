@@ -31824,6 +31824,67 @@ static SHELL_NONNULL(2, 4) bool dep_for_character_bounds(
   return dep_for_character_bounds_impl(cache, value, length, bounds, false);
 }
 
+/* An activation's positional slots are distinct from the ordinary scalar
+ * namespace. A null frame means unknown entry arguments; a retained empty
+ * frame proves zero actual arguments. Immutable fields are borrowed by
+ * reached segments until the next successful replacement. */
+typedef struct {
+  unsigned count;
+  shell_dep_word_value_t fields[];
+} dep_sair_positional_frame_t;
+
+static shell_dep_error_t dep_composition_status(shell_dep_error_t status);
+
+static bool dep_sair_literal_set_argv(const dep_token_list_t *tokens) {
+  if (tokens->count < 2u ||
+      !dep_token_static_equals(&tokens->tokens[0], "set") ||
+      !dep_token_static_equals(&tokens->tokens[1], "--") ||
+      dep_set_literal_positional_return(tokens, 0) != SHELL_DEP_RETURN_SUCCESS)
+    return false;
+  for (uint32_t j = 2u; j < tokens->count; ++j) {
+    const dep_token_t *arg = &tokens->tokens[j];
+    size_t decoded;
+    if (classify_redirect(arg) != DEP_REDIRECT_NONE ||
+        !shell_word_visit_static_argument(arg->start, arg->len, NULL, NULL,
+                                          &decoded))
+      return false;
+  }
+  return true;
+}
+
+static shell_dep_error_t
+dep_sair_literal_positional_frame(const dep_token_list_t *tokens,
+                                  const dep_sair_positional_frame_t **out) {
+  if (!dep_sair_literal_set_argv(tokens))
+    return dep_composition_status(SHELL_DEP_EUNMODELED);
+  size_t count = tokens->count - 2u;
+  dep_sair_positional_frame_t *frame = shell_source_scratch_take_array(
+      1u, sizeof(*frame) + count * sizeof(frame->fields[0]),
+      _Alignof(dep_sair_positional_frame_t));
+  if (!frame)
+    return SHELL_DEP_EWORKSPACE;
+  frame->count = (unsigned)count;
+  for (unsigned j = 0; j < frame->count; ++j) {
+    const dep_token_t *arg = &tokens->tokens[j + 2u];
+    size_t width, actual;
+    if (!shell_word_visit_static_argument(arg->start, arg->len, NULL, NULL,
+                                          &width))
+      return dep_composition_status(SHELL_DEP_EUNMODELED);
+    char *bytes;
+    shell_dep_error_t status =
+        dep_for_allocate_word_record(width, &frame->fields[j], &bytes);
+    if (status != SHELL_DEP_OK)
+      return status;
+    if (!shell_word_write_static_argument(arg->start, arg->len, bytes, width,
+                                          &actual) ||
+        actual != width)
+      return dep_composition_status(SHELL_DEP_EUNMODELED);
+    frame->fields[j].loop_plain = dep_for_measure_display(&frame->fields[j]);
+  }
+  *out = frame;
+  return SHELL_DEP_OK;
+}
+
 typedef struct {
   const dep_loop_variable_t *values;
   const shell_avl_node_t *links;
@@ -31831,6 +31892,7 @@ typedef struct {
   const dep_loop_variable_t *refined; /* Private category projection array. */
   size_t refined_count;
   dep_scalar_bounds_cache_t *character_bounds;
+  const dep_sair_positional_frame_t *positionals;
 } dep_loop_variable_view_t;
 
 static int dep_compare_loop_variable_names(const void *context, uint32_t index,
@@ -42198,13 +42260,13 @@ static SHELL_NONNULL(1) uint32_t
   return word;
 }
 
-static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
+static SHELL_NONNULL(1, 2, 3, 10) shell_dep_error_t
     dep_loop_resolve_segment_arguments(
         const char *source, const shell_dep_for_plan_t *plan,
         const dep_loop_variable_view_t *variables, bool default_ifs,
         bool redirects, dep_loop_transfer_t transfer,
         dep_loop_word_cache_t *cache, const dep_partial_test_t *partial,
-        shell_dep_for_arguments_t *arguments) {
+        bool positional_set, shell_dep_for_arguments_t *arguments) {
   *arguments = (shell_dep_for_arguments_t){0};
   if (plan->body.group_count)
     return SHELL_DEP_EUNMODELED;
@@ -42306,7 +42368,9 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
         if (!dep_loop_help_report(&tokens, command_word))
           goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word], "set")) {
-        if (!dep_set_literal_return(&tokens, command_word))
+        if (!dep_set_literal_return(&tokens, command_word) &&
+            !(positional_set && plan->body.count == 1u && !command_word &&
+              dep_sair_literal_set_argv(&tokens)))
           goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "shopt")) {
@@ -42487,11 +42551,11 @@ shell_dep_error_t shell_dep_for_prepare_arguments(
                                   &plan->bindings[iteration],
                                   SHELL_DEP_SCALAR_EXACT, NULL};
   const shell_avl_node_t link = {.height = 1};
-  const dep_loop_variable_view_t variables = {&variable, &link, 1,
-                                              NULL,      0,     NULL};
+  const dep_loop_variable_view_t variables = {&variable, &link, 1,   NULL,
+                                              0,         NULL,  NULL};
   return dep_loop_resolve_segment_arguments(
       source, plan, &variables, default_ifs, false, DEP_LOOP_TRANSFER_NONE,
-      NULL, NULL, arguments);
+      NULL, NULL, false, arguments);
 }
 
 typedef struct {
@@ -47283,7 +47347,8 @@ typedef struct {
   const shell_dep_for_plan_t *plan;
   dep_loop_transfer_t transfer;
   dep_partial_test_t partial;
-  bool guard;
+  bool guard, positional_set;
+  const dep_sair_positional_frame_t *positionals;
   shell_analysis_argument_view_t operands;
 } dep_loop_segment_span_t;
 
@@ -47344,6 +47409,7 @@ typedef struct {
   shell_avl_node_t segment_plan_links[DEP_SCRIPT_UNROLL_LIMIT / 2];
   uint32_t segment_plan_root, segment_plan_recent;
   dep_loop_variable_t variables[SHELL_MAX_GROUPS];
+  const dep_sair_positional_frame_t *positionals;
   bool readonly[SHELL_MAX_GROUPS];
   shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
   uint32_t variable_root, variable_count;
@@ -47530,7 +47596,8 @@ static SHELL_NONNULL(1) dep_loop_variable_view_t
                                     script->variable_root,
                                     NULL,
                                     0,
-                                    &script->character_bounds};
+                                    &script->character_bounds,
+                                    script->positionals};
 }
 
 static SHELL_NONNULL(1) shell_dep_error_t
@@ -47767,7 +47834,8 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
       (dep_loop_segment_span_t){.start = start,
                                 .length = end - start,
                                 .plan = cached ? plan : NULL,
-                                .transfer = transfer};
+                                .transfer = transfer,
+                                .positionals = script->positionals};
   if (transfer != DEP_LOOP_TRANSFER_NONE) {
     const shell_range_t *last = &plan->body.cmds[plan->body.count - 1];
     dep_token_list_t tokens;
@@ -48013,6 +48081,42 @@ static SHELL_NONNULL(1) shell_dep_error_t
     size_t offset = start + r->start, eq;
     if (r->kind != SHELL_COMMAND_SIMPLE)
       continue;
+    size_t head_end;
+    if (shell_source_skip_shell_word(source, offset + r->len, offset,
+                                     &head_end) &&
+        shell_source_word_static_equals(source + offset, head_end - offset,
+                                        "set")) {
+      dep_token_list_t tokens;
+      if (scan_tokens(source, offset, r->len, r->kind, &tokens))
+        return SHELL_DEP_ETRUNC;
+      if (dep_sair_literal_set_argv(&tokens)) {
+        if (plan->body.group_count || r->modifiers ||
+            (r->features & SHELL_FEAT_BACKGROUND) ||
+            (r->type != SHELL_TYPE_SIMPLE && r->type != SHELL_TYPE_SEMICOLON) ||
+            (j + 1u < plan->body.count &&
+             plan->body.cmds[j + 1u].type != SHELL_TYPE_SIMPLE &&
+             plan->body.cmds[j + 1u].type != SHELL_TYPE_SEMICOLON))
+          return SHELL_DEP_EUNMODELED;
+        status = dep_loop_record_reached_segment(script, cursor, offset,
+                                                 DEP_LOOP_TRANSFER_NONE);
+        if (status != SHELL_DEP_OK)
+          return status;
+        status = dep_loop_record_reached_segment(
+            script, offset, offset + r->len, DEP_LOOP_TRANSFER_NONE);
+        if (status != SHELL_DEP_OK)
+          return status;
+        script->segments[script->segment_count - 1u].positional_set = true;
+        status =
+            dep_sair_literal_positional_frame(&tokens, &script->positionals);
+        if (status != SHELL_DEP_OK)
+          return status;
+        cursor = shell_source_skip_inline_continuations(source, end,
+                                                        offset + r->len);
+        if (cursor < end && source[cursor] == ';')
+          ++cursor;
+        continue;
+      }
+    }
     bool declaration =
         !shell_source_assignment_equals(source + offset, r->len, &eq);
     if (declaration) {
@@ -52396,7 +52500,8 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   }
   dep_route_workspace_t *workspace = build->limits->workspace;
   shell_dep_for_arguments_t arguments;
-  const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
+  dep_loop_variable_view_t variables = dep_loop_variable_view(script);
+  variables.positionals = span->positionals;
   bool conditional = span->guard && plan->body.count == 1 &&
                      plan->body.cmds[0].kind == SHELL_COMMAND_CONDITIONAL;
   bool arithmetic = span->guard && plan->body.count == 1 &&
@@ -52413,7 +52518,7 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
         &workspace->loop_words,
         span->partial.truth != SHELL_CONDITIONAL_UNKNOWN ? &span->partial
                                                          : NULL,
-        &arguments);
+        span->positional_set, &arguments);
   if (status != SHELL_DEP_OK)
     return status;
   const shell_analysis_segment_t segment = {.source = segment_source,
@@ -52664,7 +52769,8 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
                                  .before_ordinal = segment_ordinal,
                                  .source_offset = (uint32_t)(begin - source),
                                  .source_length = length,
-                                 .index = node_offset + n});
+                                 .index = node_offset + n,
+                                 .detail = span->positional_set ? 1u : 0u});
     if (status != SHELL_DEP_OK)
       return status;
   }
@@ -59670,7 +59776,11 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
   if (dep_token_static_equals(&target, "set")) {
     dep_token_list_t argv;
     return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
-           dep_set_literal_return(&argv, 0);
+           (dep_set_literal_return(&argv, 0) ||
+            (!cmd->has_redirections && !cmd->status_pipeline &&
+             !cmd->pipeline_negation_count &&
+             cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
+             dep_sair_literal_set_argv(&argv)));
   }
   if (dep_token_static_equals(&target, "shopt")) {
     dep_token_list_t argv;
@@ -59824,7 +59934,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
   shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
   dep_scalar_bounds_cache_t character_bounds = {0};
   dep_loop_variable_view_t variable_view = {
-      variables, variable_links, 0, NULL, 0, &character_bounds};
+      variables, variable_links, 0, NULL, 0, &character_bounds, NULL};
   shell_dep_for_binding_t bindings[SHELL_MAX_GROUPS] = {0};
   for (uint32_t i = 0; i < g->entry_scalar_count; ++i) {
     const shell_dep_entry_scalar_t *fact = &g->entry_scalars[i];
@@ -60507,6 +60617,17 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       }
       continue;
     }
+    bool positional_set = dep_sair_literal_set_argv(&tokens);
+    if (positional_set) {
+      if (guard || range->modifiers || range->type == SHELL_TYPE_PIPELINE ||
+          (j + 1u < parsed.count &&
+           parsed.cmds[j + 1u].type == SHELL_TYPE_PIPELINE))
+        return false;
+      if (last) {
+        ++r->ordinal;
+        last = NULL;
+      }
+    }
     /* A partial guard can advance the ordinal below. Remember the
      * prefix's ordinal now, and compare it with the final one there. */
     uint32_t k = r->cursor;
@@ -60641,6 +60762,12 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
                                  false);
     if (!last)
       return false;
+    if (positional_set) {
+      if (last->detail != 1u)
+        return false;
+      ++r->ordinal;
+      last = NULL;
+    }
   }
   if (!last)
     return transfer == DEP_LOOP_TRANSFER_NONE;
@@ -61258,7 +61385,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
   shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
   dep_scalar_bounds_cache_t character_bounds = {0};
   dep_loop_variable_view_t variable_view = {
-      variables, variable_links, 0, NULL, 0, &character_bounds};
+      variables, variable_links, 0, NULL, 0, &character_bounds, NULL};
   shell_dep_for_binding_t bindings[SHELL_MAX_GROUPS] = {0};
   for (uint32_t i = 0; i < graph->entry_scalar_count; ++i) {
     const shell_dep_entry_scalar_t *fact = &graph->entry_scalars[i];
@@ -61584,7 +61711,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       while (node < graph->node_count &&
              graph->nodes[node].type != SHELL_NODE_CMD)
         ++node;
-      if (node == graph->node_count || op->index != node || op->detail ||
+      if (node == graph->node_count || op->index != node || op->detail > 1u ||
           graph->nodes[node].execution_ordinal != op->before_ordinal) {
         ok = false;
         break;
@@ -61649,6 +61776,22 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
            dep_token_static_equals(&name, "continue")))
         ok &= i + 1 < graph->sair_operation_count &&
               graph->sair_operations[i + 1].kind == SHELL_SAIR_LOOP_TRANSFER;
+      bool positional_set = false;
+      if (!conditional && !arithmetic &&
+          dep_token_static_equals(&name, "set")) {
+        dep_token_list_t argv;
+        if (!dep_validation_borrow_argv(command, command->token_count, &argv))
+          ok = false;
+        else if (dep_sair_literal_set_argv(&argv)) {
+          positional_set = true;
+          ok &= dep_sair_literal_positional_frame(
+                    &argv, &variable_view.positionals) == SHELL_DEP_OK;
+        }
+      }
+      /* Lowering deliberately clears ordinary CFG certificates. The
+       * source-owned journal instead certifies the raw status of this exact
+       * reached state transfer, not a later compound or aggregate status. */
+      ok &= op->detail == (positional_set ? 1u : 0u);
       ++commands;
       last = node++;
       last_command_op = i;

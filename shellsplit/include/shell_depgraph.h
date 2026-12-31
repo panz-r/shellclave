@@ -1867,6 +1867,8 @@ typedef struct {
   uint32_t before_ordinal;
   uint32_t source_offset, source_length; /* within graph.sair_source */
   /* SCALAR_ASSIGNMENT: assignment index; COMMAND_OCCURRENCE: graph node ID;
+   * COMMAND_OCCURRENCE detail is zero when no exact raw return is supplied,
+   * otherwise one plus the certified raw status byte of that invocation.
    * PREDICATE_EVALUATION: final guard segment ordinal (detail is the
    * post-negation truth); CASE_SELECTION: first selected arm header offset
    * (subsequent ;& bodies follow without retesting; ;;& resumes pattern

@@ -23587,8 +23587,9 @@ TEST(lowered_loop_nullglob_query) {
   ASSERT(parse("for i in x y; do set '+o' >out; done", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
   ASSERT(find_file_doc(&graph, "out") >= 0);
-  ASSERT(parse("for i in x; do set -- new; done", &graph) ==
-         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in x; do set -- new; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("for i in x; do set -f; done", &graph) == SHELL_DEP_EUNMODELED);
   pass_count++;
 }
 
@@ -24851,6 +24852,38 @@ TEST(lowered_constant_arithmetic_guard_status) {
   ASSERT(parse("while (( 1/0 )); do break; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   ASSERT(parse("while (( n++ )); do break; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
+TEST(lowered_literal_positional_replacement_statements) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in a b; do set -- x '' y; echo ok; set --; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(count_type(&graph, SHELL_NODE_CMD) == 6);
+  unsigned setters = 0;
+  for (uint32_t n = 0; n < graph.node_count; ++n) {
+    if (graph.nodes[n].type != SHELL_NODE_CMD)
+      continue;
+    const shell_dep_cmd_t *cmd = &graph.nodes[n].cmd;
+    if (cmd->token_lens[0] == 3 && !memcmp(cmd->tokens[0], "set", 3)) {
+      ++setters;
+      unsigned proved = 0;
+      for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+        const shell_sair_operation_t *op = &graph.sair_operations[j];
+        proved += op->kind == SHELL_SAIR_COMMAND_OCCURRENCE && op->index == n &&
+                  op->detail == 1u;
+      }
+      ASSERT(proved == 1u);
+    }
+  }
+  ASSERT(setters == 4);
+  ASSERT(parse("for i in a; do set -- \"$unknown\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in a; do set -- x | cat; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("while set -- x; true; do break; done", &graph) ==
          SHELL_DEP_EUNMODELED);
   pass_count++;
 }
@@ -43889,6 +43922,7 @@ int main(int argc, char **argv) {
   RUN(lowered_guard_negated_conditional_stages);
   RUN(lowered_sequential_conditional_guards);
   RUN(lowered_constant_arithmetic_guard_status);
+  RUN(lowered_literal_positional_replacement_statements);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);
