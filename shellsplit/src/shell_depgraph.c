@@ -35073,7 +35073,8 @@ static bool dep_arithmetic_reached_names(const char *source, size_t length,
   return dep_arithmetic_names(source, length, names);
 }
 
-static bool dep_arithmetic_reached_status(const char *source, size_t length) {
+static bool dep_arithmetic_source_projection(const char *source,
+                                             size_t length) {
   uint8_t expected;
   bool unequal;
   shell_arithmetic_length_comparison_t positional;
@@ -35082,7 +35083,8 @@ static bool dep_arithmetic_reached_status(const char *source, size_t length) {
          shell_arithmetic_positional_length_comparison(source, length,
                                                        &positional) ||
          shell_arithmetic_positional_length_pair_comparison(source, length,
-                                                            &positional);
+                                                            &positional) ||
+         shell_arithmetic_length_comparison(source, length, &positional);
 }
 
 static bool dep_arithmetic_actual_length(const dep_loop_variable_view_t *view,
@@ -35174,6 +35176,37 @@ dep_arithmetic_reached_result(const char *source, size_t length,
     /* Both lengths use the same selected character mode. Do not mix the
      * lower bound in one operand with the byte count in the other. */
     unsigned possible = outcomes.c_posix | outcomes.utf8;
+    if (possible != SHELL_STATUS_SUCCESS && possible != SHELL_STATUS_FAILURE)
+      return (shell_arithmetic_result_t){0};
+    return (shell_arithmetic_result_t){.supported = true,
+                                       .known = true,
+                                       .value =
+                                           possible == SHELL_STATUS_SUCCESS};
+  }
+  if (shell_arithmetic_length_comparison(source, length, &length_test)) {
+    if (!view)
+      return (shell_arithmetic_result_t){0};
+    const dep_loop_variable_t *variable = dep_for_find_bound_variable(
+        view, length_test.name, length_test.name_length);
+    if (!variable || variable->kind != SHELL_DEP_SCALAR_EXACT ||
+        !variable->value)
+      return (shell_arithmetic_result_t){0};
+    const shell_dep_word_value_t *word = &variable->value->word;
+    const char *bytes = word->first ? word->first : "";
+    shell_scalar_character_bounds_t bounds;
+    if (!dep_for_character_bounds(view->character_bounds, bytes,
+                                  word->first_length, &bounds))
+      return (shell_arithmetic_result_t){0};
+    shell_dep_scalar_length_test_t test = {
+        .limit = length_test.limit,
+        .length_on_left = length_test.length_on_left,
+        .negated = length_test.negated,
+        .predicate =
+            (shell_conditional_predicate_t)(SHELL_CONDITIONAL_NUMERIC_EQUAL +
+                                            length_test.comparison -
+                                            SHELL_NUMERIC_EQUAL)};
+    uint8_t possible = shell_dep_scalar_length_range_return(&test, bounds.lower,
+                                                            word->first_length);
     if (possible != SHELL_STATUS_SUCCESS && possible != SHELL_STATUS_FAILURE)
       return (shell_arithmetic_result_t){0};
     return (shell_arithmetic_result_t){.supported = true,
@@ -45777,7 +45810,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         if (out->status & SHELL_DEP_STATUS_TRUNCATED)
           return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
       }
-      if (arithmetic_reached && !dep_arithmetic_reached_status(
+      if (arithmetic_reached && !dep_arithmetic_source_projection(
                                     node->cmd.arithmetic_expression,
                                     node->cmd.arithmetic_expression_length)) {
         dep_arithmetic_names_t names;
@@ -66389,6 +66422,20 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           }
           ok &= seen == ((1u << names.count) - 1u);
         }
+        shell_arithmetic_length_comparison_t named;
+        if (ok && shell_arithmetic_length_comparison(
+                      command->arithmetic_expression,
+                      command->arithmetic_expression_length, &named)) {
+          uint32_t link = index->read_head[node];
+          if (!link || index->read_next[link - 1u])
+            ok = false;
+          else {
+            const shell_dep_doc_t *doc =
+                &graph->nodes[graph->edges[link - 1u].from].doc;
+            ok &= doc->name_len == named.name_length &&
+                  !memcmp(doc->name, named.name, doc->name_len);
+          }
+        }
       } else {
         uint32_t last_token = command->token_count - 1;
         ok &= source == command->tokens[0] &&
@@ -67414,7 +67461,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                                            n->cmd.arithmetic_expression_length,
                                            &reached_names) &&
               reached_names.count) ||
-             dep_arithmetic_reached_status(
+             dep_arithmetic_source_projection(
                  n->cmd.arithmetic_expression,
                  n->cmd.arithmetic_expression_length)) &&
             n->cmd.arithmetic_truth != SHELL_ARITHMETIC_UNKNOWN;

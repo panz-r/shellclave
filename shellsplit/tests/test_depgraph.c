@@ -27658,6 +27658,19 @@ TEST(lowered_function_actual_positional_length_pair_shared_locale) {
   pass_count++;
 }
 
+TEST(lowered_function_named_character_length_arithmetic_truth) {
+  shell_dep_graph_t graph;
+  const char *source = "work() { x='雪'; if (( \x24{#x} <= 3 )); then logtool "
+                       "yes; else logtool no; fi; :; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  source = "work() { x='雪'; if (( \x24{#x} == 1 )); then :; fi; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -46974,6 +46987,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_arithmetic_guard_completed_status_byte);
   RUN(lowered_function_actual_positional_length_arithmetic_truth);
   RUN(lowered_function_actual_positional_length_pair_shared_locale);
+  RUN(lowered_function_named_character_length_arithmetic_truth);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);
