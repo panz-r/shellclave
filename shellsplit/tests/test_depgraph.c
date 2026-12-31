@@ -26883,6 +26883,28 @@ TEST(lowered_function_printf_escape_and_character_identity_boundaries) {
   pass_count++;
 }
 
+TEST(lowered_function_fixed_local_inheritance_option_proves_fresh_absence) {
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  const char *source =
+      "x=outer; work() { local x; echo \"${x-default}\"; }; work; echo \"$x\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  limits.entry_fixed_no_localvar_inherit = true;
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(graph.entry_fixed_no_localvar_inherit &&
+         shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.scalar_assignment_count == 3 &&
+         !graph.scalar_assignments[1].value &&
+         graph.scalar_assignments[2].value_len == 5 &&
+         !memcmp(graph.scalar_assignments[2].value, "outer", 5));
+  graph.entry_fixed_no_localvar_inherit = false;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -46168,6 +46190,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_printf_copy_reuses_format_over_actual_fields);
   RUN(lowered_function_printf_actual_fields_reuse_shared_formatter);
   RUN(lowered_function_printf_escape_and_character_identity_boundaries);
+  RUN(lowered_function_fixed_local_inheritance_option_proves_fresh_absence);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

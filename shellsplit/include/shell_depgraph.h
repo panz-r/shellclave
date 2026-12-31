@@ -596,6 +596,9 @@ typedef struct {
   /* The executor guarantees that Bash job control is disabled throughout.
    * This assertion does not apply or authorize a shell option mutation. */
   bool entry_fixed_no_monitor;
+  /* The caller enforces Bash localvar_inherit disabled throughout analysis
+   * and execution. This is not permission to change shopt from source. */
+  bool entry_fixed_no_localvar_inherit;
 } shell_dep_limits_t;
 
 static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
@@ -619,6 +622,7 @@ static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
     false,
     false,
     SHELL_DEP_ENTRY_CHARACTERS_EITHER,
+    false,
     false};
 
 /**
@@ -2009,6 +2013,7 @@ typedef struct {
   bool entry_fixed_errexit;
   uint8_t entry_character_mode;
   bool entry_fixed_no_monitor;
+  bool entry_fixed_no_localvar_inherit;
 } shell_dep_graph_t;
 
 /**

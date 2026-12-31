@@ -6104,6 +6104,11 @@ void sg_gate_set_entry_fixed_errexit(sg_gate_t *gate, bool enabled)
  * Does not change Bash settings or override a caller-supplied graph. */
 void sg_gate_set_entry_fixed_no_monitor(sg_gate_t *gate, bool enabled)
     SHELL_NONNULL(1);
+
+/* Caller asserts localvar_inherit is disabled throughout. Does not
+ * authorize shell option mutations or infer variable attributes. */
+void sg_gate_set_entry_fixed_no_localvar_inherit(sg_gate_t *gate, bool enabled)
+    SHELL_NONNULL(1);
 /* Raw-source evaluation only: certify an executor-enforced LC_ALL character
  * mode. EITHER clears the premise. Does not change Bash or host locale and
  * never overrides the mode of a supplied dependency graph. */

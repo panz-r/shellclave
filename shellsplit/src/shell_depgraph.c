@@ -27530,6 +27530,7 @@ static SHELL_NONNULL(1) shell_dep_error_t
   out->entry_editor_options = 0;
   out->entry_fixed_errexit = false;
   out->entry_fixed_no_monitor = false;
+  out->entry_fixed_no_localvar_inherit = false;
   out->entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_EITHER;
   out->sair_source = NULL;
   out->output_opens_captured = false;
@@ -47995,6 +47996,7 @@ typedef struct {
   bool return_pending;
   uint16_t return_raw;
   bool fixed_function_errexit, observe_root_status;
+  bool fixed_no_localvar_inherit;
   unsigned tested_depth;
   const dep_refinement_observer_t *refinement;
   dep_loop_segment_span_t segments[DEP_SCRIPT_UNROLL_LIMIT];
@@ -49072,8 +49074,13 @@ dep_sair_declare_one_local(dep_loop_lowering_t *script, const dep_token_t *word,
         return status;
       return SHELL_DEP_OK;
     }
-  if (!assigned && prior->value->word.first)
-    return SHELL_DEP_EUNMODELED; /* localvar_inherit is not an entry fact */
+  if (!assigned && prior->value->word.first &&
+      !script->fixed_no_localvar_inherit)
+    return SHELL_DEP_EUNMODELED;
+  /* A fresh declaration under the caller-enforced option starts unset.
+   * Redeclarations above preserve their binding. No mutable or invented
+   * value participates in the immutable absence representation. */
+  static const shell_dep_for_binding_t unset_local = {0};
   dep_sair_local_save_t *save = shell_source_scratch_take_array(
       1, sizeof(*save), _Alignof(dep_sair_local_save_t));
   if (!save)
@@ -49091,7 +49098,7 @@ dep_sair_declare_one_local(dep_loop_lowering_t *script, const dep_token_t *word,
   if (status != SHELL_DEP_OK)
     return status;
   status =
-      !assigned ? dep_loop_bind_owned(script, variable, prior->value, offset,
+      !assigned ? dep_loop_bind_owned(script, variable, &unset_local, offset,
                                       length, SHELL_SAIR_LOCAL_BINDING,
                                       SHELL_SAIR_ASSIGNMENT_COMMAND_END)
       : prepared
@@ -54993,6 +55000,7 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
       .spans = spans,
       .span_count = count,
       .fixed_function_errexit = fixed_function_errexit,
+      .fixed_no_localvar_inherit = limits->entry_fixed_no_localvar_inherit,
       .observe_root_status =
           (!limits->entry_fixed_errexit || fixed_function_errexit) &&
           dep_sair_root_status_demand(cmd, length),
@@ -55332,6 +55340,7 @@ static SHELL_NONNULL(1, 7) shell_dep_error_t dep_graph_parse_root(
   out->entry_editor_options = 0;
   out->entry_fixed_errexit = false;
   out->entry_fixed_no_monitor = false;
+  out->entry_fixed_no_localvar_inherit = false;
   out->entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_EITHER;
   out->sair_source = NULL;
   out->output_opens_captured = false;
@@ -55479,6 +55488,8 @@ static SHELL_NONNULL(1, 7) shell_dep_error_t dep_graph_parse_root(
     out->entry_editor_options = limits->entry_editor_options;
     out->entry_fixed_errexit = limits->entry_fixed_errexit;
     out->entry_fixed_no_monitor = limits->entry_fixed_no_monitor;
+    out->entry_fixed_no_localvar_inherit =
+        limits->entry_fixed_no_localvar_inherit;
     out->entry_character_mode = limits->entry_character_mode;
     if (!loop && !entry_mode) {
       if (!dep_certify_wait_numeric_operands(out, cmd, &streams))
@@ -57173,6 +57184,7 @@ shell_dep_error_t shell_dep_graph_parse_resolved(
     out->entry_editor_options = 0;
     out->entry_fixed_errexit = false;
     out->entry_fixed_no_monitor = false;
+    out->entry_fixed_no_localvar_inherit = false;
     out->entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_EITHER;
     out->sair_source = NULL;
     out->output_opens_captured = false;
@@ -64487,9 +64499,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       for (unsigned j = activations[activation_depth - 1u].local_start;
            ok && j < local_count; ++j)
         exists |= local_saves[j].declaration->index == op->index;
-      ok &=
-          exists == redeclare && (assigned || redeclare ||
-                                  (prior->value && !prior->value->word.first));
+      ok &= exists == redeclare &&
+            (assigned || redeclare || graph->entry_fixed_no_localvar_inherit ||
+             (prior->value && !prior->value->word.first));
       if (redeclare)
         break;
       if (ok && !local_saves)
@@ -64899,15 +64911,21 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       } else if (preserving) {
         bool assigned;
         const dep_loop_variable_t *prior = &variables[event->variable_index];
+        bool fresh =
+            i && graph->sair_operations[i - 1u].kind == SHELL_SAIR_LOCAL_SAVE &&
+            graph->sair_operations[i - 1u].detail == op->index;
+        bool clears = fresh && graph->entry_fixed_no_localvar_inherit;
         ok &= op->detail == SHELL_SAIR_ASSIGNMENT_COMMAND_END &&
               dep_sair_local_name(&word, &eq, &assigned) && !assigned &&
               eq == event->name_len && !memcmp(word.start, event->name, eq) &&
               prior->kind == SHELL_DEP_SCALAR_EXACT && prior->value &&
-              prior->value->word.first_length == event->value_len &&
-              (prior->value->word.first == event->value ||
-               (prior->value->word.first && event->value &&
-                shell_test_span_equal(prior->value->word.first, event->value,
-                                      event->value_len)));
+              (clears ? !event->value && !event->value_len
+                      : prior->value->word.first_length == event->value_len &&
+                            (prior->value->word.first == event->value ||
+                             (prior->value->word.first && event->value &&
+                              shell_test_span_equal(prior->value->word.first,
+                                                    event->value,
+                                                    event->value_len))));
         variable_view.observed_status = 1u;
       } else if (dep_loop_assignment(&word, &eq, false)) {
         if (op->detail == SHELL_SAIR_ASSIGNMENT_COMMAND_END)

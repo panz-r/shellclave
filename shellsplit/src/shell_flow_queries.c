@@ -17453,7 +17453,7 @@ void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
     uint64_t inherited = op->kind == SHELL_SAIR_LOCAL_RESTORE
                              ? local_origins[--local_count]
                          : op->kind == SHELL_SAIR_LOCAL_BINDING
-                             ? current[v]
+                             ? (event->value ? current[v] : 0u)
                              : events[op->index].inherited |
                                    scalar_origin_expand(direct, current);
     current[v] = inherited;
