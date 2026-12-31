@@ -772,6 +772,35 @@ static void ordered_payloads_are_not_sets(void) {
   st_policy_free(p);
 }
 
+static void counted_read_does_not_invent_complete_physical_lines(void) {
+  shell_record_inputs_t in = queue_inputs();
+  shell_record_file_t f = {SPAN("queue"), SPAN("\xc3\xa9\nB\n")};
+  in.files = &f;
+  in.file_count = 1;
+  in.entry.character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+  st_policy_t *p = make_shape("worker *");
+  sg_record_rule_t rule = {
+      .form = {.shape = p}, .delimiter = '\n', .require_original = true};
+  const char *exact =
+      "while IFS= read -r -N 2 x; do worker \"$x\"; done <queue";
+  const char *limit =
+      "while IFS= read -r -n 1 x; do worker \"$x\"; done <queue";
+  sg_record_result_t r = sg_record_evaluate(exact, strlen(exact), &in, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.coverage.visited == 3 &&
+        r.changed == 3);
+  r = sg_record_evaluate(limit, strlen(limit), &in, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.coverage.unaligned == 4 &&
+        r.coverage.missing == 3);
+  shell_record_guard_plan_t g;
+  CHECK(shell_record_guard_plan(SPAN("read -n 0 x"), &in.entry, &g) ==
+        SHELL_RECORD_UNKNOWN);
+  CHECK(shell_record_guard_plan(SPAN("read -N 2 -n 1 x"), &in.entry, &g) ==
+        SHELL_RECORD_UNKNOWN);
+  CHECK(shell_record_guard_plan(SPAN("read -n $k x"), &in.entry, &g) ==
+        SHELL_RECORD_UNKNOWN);
+  st_policy_free(p);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -803,6 +832,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  counted_read_does_not_invent_complete_physical_lines();
   ordered_payloads_are_not_sets();
   last_success_does_not_cover_prior_failure();
   record_bytes_differ_despite_complete_coverage();

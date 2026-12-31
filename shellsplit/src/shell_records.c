@@ -584,8 +584,21 @@ shell_record_status_t shell_record_guard_plan(shell_record_bytes_t guard,
   shell_record_guard_plan_t plan = {.target = options[--n]};
   const char *args[SHELL_DEP_MAX_TOKENS] = {0};
   uint32_t widths[SHELL_DEP_MAX_TOKENS] = {0};
+  bool counted = false;
   for (unsigned i = 0; i < n; ++i) {
-    if (!is_word(options[i], "-r") && !is_word(options[i], "--"))
+    if (is_word(options[i], "-n") || is_word(options[i], "-N")) {
+      if (counted || i + 1u >= n)
+        return SHELL_RECORD_UNKNOWN;
+      counted = true;
+      args[i] = options[i].data;
+      widths[i] = (uint32_t)options[i].length;
+      shell_record_bytes_t number = options[++i];
+      if (number.length > 9u || number.data[0] == '0')
+        return SHELL_RECORD_UNKNOWN;
+      for (size_t j = 0; j < number.length; ++j)
+        if (!shell_ascii_digit((unsigned char)number.data[j]))
+          return SHELL_RECORD_UNKNOWN;
+    } else if (!is_word(options[i], "-r") && !is_word(options[i], "--"))
       return SHELL_RECORD_UNKNOWN;
     args[i] = options[i].data;
     widths[i] = (uint32_t)options[i].length;
@@ -597,6 +610,9 @@ shell_record_status_t shell_record_guard_plan(shell_record_bytes_t guard,
   plan.loop.reader = (shell_record_reader_t){.target_count = 1,
                                              .ifs = ifs,
                                              .raw = q.raw,
+                                             .counted = q.count_selected,
+                                             .count = q.count,
+                                             .exact = q.ignore_delimiter,
                                              .character_mode = q.character_mode,
                                              .delimiter = q.delimiter};
   if (recover) {
