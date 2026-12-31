@@ -25038,6 +25038,54 @@ TEST(lowered_raw_return_per_reached_guard_stage) {
   pass_count++;
 }
 
+TEST(lowered_successful_shift_actual_frame) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("set -- a b; for i in x y; do echo \"$1\" \"$#\"; shift; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const char *expected[] = {"a", "2", "b", "1"};
+  unsigned observed = 0, shifts = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION) {
+      ASSERT(observed < 4 && op->value_len == 1 &&
+             op->value[0] == expected[observed++][0]);
+    } else if (op->kind == SHELL_SAIR_COMMAND_OCCURRENCE) {
+      const shell_dep_cmd_t *cmd = &graph.nodes[op->index].cmd;
+      if (cmd->token_lens[0] == 5 && !memcmp(cmd->tokens[0], "shift", 5)) {
+        uint8_t byte = 99;
+        ASSERT(shell_flow_sair_raw_status_byte(&graph, (uint8_t)op->index,
+                                               &byte) &&
+               byte == 0);
+        ++shifts;
+      }
+    }
+  }
+  ASSERT(observed == 4 && shifts == 2);
+  ASSERT(parse("set -- a; for i in x; do shift +1; echo \"$#\"; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("for i in x; do shift; done", &graph) == SHELL_DEP_EUNMODELED);
+  ASSERT(parse("set -- a; for i in x; do shift 2; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
+TEST(lowered_zero_shift_preserves_unknown_entry_frame) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in a; do shift 0; echo ok; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int owner = find_nth_cmd(&graph, 0);
+  uint8_t byte = 99;
+  ASSERT(owner >= 0 &&
+         shell_flow_sair_raw_status_byte(&graph, (uint8_t)owner, &byte) &&
+         byte == 0);
+  ASSERT(parse("for i in a; do shift 0; echo \"$#\"; done", &graph) !=
+         SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_loop_redirect_before_transfer) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x y; do >out echo \"$i\"; break; done", &graph) ==
@@ -44079,6 +44127,8 @@ int main(int argc, char **argv) {
   RUN(lowered_inert_unquoted_positional_field);
   RUN(lowered_raw_status_query_keeps_phase_separate);
   RUN(lowered_raw_return_per_reached_guard_stage);
+  RUN(lowered_successful_shift_actual_frame);
+  RUN(lowered_zero_shift_preserves_unknown_entry_frame);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);

@@ -31852,6 +31852,74 @@ static bool dep_sair_literal_set_argv(const dep_token_list_t *tokens) {
   return true;
 }
 
+static bool dep_sair_shift_count(const char *bytes, size_t width,
+                                 unsigned *out) {
+  size_t at = width && bytes[0] == '+' ? 1u : 0u;
+  if (at == width)
+    return false;
+  unsigned count = 0u;
+  for (; at < width; ++at) {
+    if (!shell_ascii_digit((unsigned char)bytes[at]))
+      return false;
+    count = count * 10u + (unsigned)(bytes[at] - '0');
+    if (count > SHELL_DEP_MAX_TOKENS)
+      return false;
+  }
+  *out = count;
+  return true;
+}
+
+/* A shift consumes an actual nonnegative scalar count. A too-large
+ * request is a separate failed transition and leaves the input unchanged. */
+static bool dep_sair_shift_argv(const dep_token_list_t *tokens, unsigned *out) {
+  if (!tokens->count || !dep_token_static_equals(&tokens->tokens[0], "shift"))
+    return false;
+  unsigned arg = 1u;
+  if (arg < tokens->count &&
+      dep_token_static_equals(&tokens->tokens[arg], "--"))
+    ++arg;
+  if (arg < tokens->count) {
+    char bytes[32];
+    size_t width;
+    if (arg + 1u != tokens->count ||
+        !shell_word_write_static_argument(tokens->tokens[arg].start,
+                                          tokens->tokens[arg].len, bytes,
+                                          sizeof bytes, &width))
+      return false;
+    return dep_sair_shift_count(bytes, width, out);
+  }
+  *out = 1u;
+  return true;
+}
+
+/* Successful shift creates a new immutable view, not a second copy of
+ * the actual fields. This is the same frame-relative view a call will
+ * eventually use when its positional arguments are restored. */
+static shell_dep_error_t
+dep_sair_shift_frame(const dep_sair_positional_frame_t *incoming,
+                     unsigned count, bool replay,
+                     const dep_sair_positional_frame_t **out) {
+  if (!count) {
+    /* Consuming no slots succeeds even if the entry frame's cardinality
+     * is unknown. The activation remains unknown, not proved empty. */
+    *out = incoming;
+    return SHELL_DEP_OK;
+  }
+  if (!incoming || count > incoming->count)
+    return SHELL_DEP_EUNMODELED;
+  dep_sair_positional_frame_t *frame =
+      replay ? shell_source_stack_push(sizeof(*frame),
+                                       _Alignof(dep_sair_positional_frame_t))
+             : shell_source_scratch_take_array(
+                   1u, sizeof(*frame), _Alignof(dep_sair_positional_frame_t));
+  if (!frame)
+    return SHELL_DEP_EWORKSPACE;
+  *frame = (dep_sair_positional_frame_t){.count = incoming->count - count,
+                                         .fields = incoming->fields + count};
+  *out = frame;
+  return SHELL_DEP_OK;
+}
+
 typedef struct {
   const dep_loop_variable_t *values;
   const shell_avl_node_t *links;
@@ -42349,7 +42417,7 @@ static SHELL_NONNULL(1, 2, 3, 10) shell_dep_error_t
         const dep_loop_variable_view_t *variables, bool default_ifs,
         bool redirects, dep_loop_transfer_t transfer,
         dep_loop_word_cache_t *cache, const dep_partial_test_t *partial,
-        bool positional_set, shell_dep_for_arguments_t *arguments) {
+        bool positional_edit, shell_dep_for_arguments_t *arguments) {
   *arguments = (shell_dep_for_arguments_t){0};
   if (plan->body.group_count)
     return SHELL_DEP_EUNMODELED;
@@ -42452,8 +42520,14 @@ static SHELL_NONNULL(1, 2, 3, 10) shell_dep_error_t
           goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word], "set")) {
         if (!dep_set_literal_return(&tokens, command_word) &&
-            !(positional_set && plan->body.count == 1u && !command_word &&
+            !(positional_edit && plan->body.count == 1u && !command_word &&
               dep_sair_literal_set_argv(&tokens)))
+          goto failed;
+      } else if (dep_token_static_equals(&tokens.tokens[command_word],
+                                         "shift")) {
+        unsigned count;
+        if (!positional_edit || plan->body.count != 1u || command_word ||
+            !dep_sair_shift_argv(&tokens, &count))
           goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "shopt")) {
@@ -47430,7 +47504,7 @@ typedef struct {
   const shell_dep_for_plan_t *plan;
   dep_loop_transfer_t transfer;
   dep_partial_test_t partial;
-  bool guard, positional_set;
+  bool guard, positional_set, positional_shift;
   uint16_t raw_status; /* one plus exact raw byte, independent of ! */
   const dep_sair_positional_frame_t *positionals;
   shell_analysis_argument_view_t operands;
@@ -48180,12 +48254,20 @@ static SHELL_NONNULL(1) shell_dep_error_t
     size_t head_end;
     if (shell_source_skip_shell_word(source, offset + r->len, offset,
                                      &head_end) &&
-        shell_source_word_static_equals(source + offset, head_end - offset,
-                                        "set")) {
+        (shell_source_word_static_equals(source + offset, head_end - offset,
+                                         "set") ||
+         shell_source_word_static_equals(source + offset, head_end - offset,
+                                         "shift"))) {
       dep_token_list_t tokens;
       if (scan_tokens(source, offset, r->len, r->kind, &tokens))
         return SHELL_DEP_ETRUNC;
-      if (dep_sair_literal_set_argv(&tokens)) {
+      unsigned shift = 0u;
+      bool setting = dep_sair_literal_set_argv(&tokens);
+      bool shifting = dep_sair_shift_argv(&tokens, &shift);
+      if (setting || shifting) {
+        if (shifting && shift &&
+            (!script->positionals || shift > script->positionals->count))
+          return SHELL_DEP_EUNMODELED;
         if (plan->body.group_count || r->modifiers ||
             (r->features & SHELL_FEAT_BACKGROUND) ||
             (r->type != SHELL_TYPE_SIMPLE && r->type != SHELL_TYPE_SEMICOLON) ||
@@ -48201,9 +48283,13 @@ static SHELL_NONNULL(1) shell_dep_error_t
             script, offset, offset + r->len, DEP_LOOP_TRANSFER_NONE);
         if (status != SHELL_DEP_OK)
           return status;
-        script->segments[script->segment_count - 1u].positional_set = true;
-        status = dep_sair_literal_positional_frame(&tokens, false,
-                                                   &script->positionals);
+        script->segments[script->segment_count - 1u].positional_set = setting;
+        script->segments[script->segment_count - 1u].positional_shift =
+            shifting;
+        status = setting ? dep_sair_literal_positional_frame(
+                               &tokens, false, &script->positionals)
+                         : dep_sair_shift_frame(script->positionals, shift,
+                                                false, &script->positionals);
         if (status != SHELL_DEP_OK)
           return status;
         cursor = shell_source_skip_inline_continuations(source, end,
@@ -52622,7 +52708,7 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
         &workspace->loop_words,
         span->partial.truth != SHELL_CONDITIONAL_UNKNOWN ? &span->partial
                                                          : NULL,
-        span->positional_set, &arguments);
+        span->positional_set || span->positional_shift, &arguments);
   if (status != SHELL_DEP_OK)
     return status;
   const shell_analysis_segment_t segment = {.source = segment_source,
@@ -52867,17 +52953,17 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
         if (status != SHELL_DEP_OK)
           return status;
       }
-    status =
-        dep_sair_push(build->operations, &build->operation_count,
-                      (shell_sair_operation_t){
-                          .kind = SHELL_SAIR_COMMAND_OCCURRENCE,
-                          .before_ordinal = segment_ordinal,
-                          .source_offset = (uint32_t)(begin - source),
-                          .source_length = length,
-                          .index = node_offset + n,
-                          .detail = span->positional_set     ? 1u
-                                    : n == last_command_node ? span->raw_status
-                                                             : 0u});
+    status = dep_sair_push(
+        build->operations, &build->operation_count,
+        (shell_sair_operation_t){
+            .kind = SHELL_SAIR_COMMAND_OCCURRENCE,
+            .before_ordinal = segment_ordinal,
+            .source_offset = (uint32_t)(begin - source),
+            .source_length = length,
+            .index = node_offset + n,
+            .detail = (span->positional_set || span->positional_shift) ? 1u
+                      : n == last_command_node ? span->raw_status
+                                               : 0u});
     if (status != SHELL_DEP_OK)
       return status;
   }
@@ -59889,6 +59975,15 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
              cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
              dep_sair_literal_set_argv(&argv)));
   }
+  if (dep_token_static_equals(&target, "shift")) {
+    dep_token_list_t argv;
+    unsigned count;
+    return !cmd->has_redirections && !cmd->status_pipeline &&
+           !cmd->pipeline_negation_count &&
+           cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
+           dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
+           dep_sair_shift_argv(&argv, &count);
+  }
   if (dep_token_static_equals(&target, "shopt")) {
     dep_token_list_t argv;
     return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
@@ -60217,6 +60312,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
                  &argv, true, &variable_view.positionals) != SHELL_DEP_OK))
           dep_validation_error(
               r, "CMD node %u: inconsistent positional replacement", i);
+      } else if (dep_token_static_equals(&name, "shift")) {
+        dep_token_list_t argv;
+        unsigned count;
+        if (!dep_validation_borrow_argv(cmd, cmd->token_count, &argv) ||
+            !dep_sair_shift_argv(&argv, &count) ||
+            dep_sair_shift_frame(variable_view.positionals, count, true,
+                                 &variable_view.positionals) != SHELL_DEP_OK)
+          dep_validation_error(r, "CMD node %u: inconsistent positional shift",
+                               i);
       }
     }
   }
@@ -60740,8 +60844,10 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       }
       continue;
     }
-    bool positional_set = dep_sair_literal_set_argv(&tokens);
-    if (positional_set) {
+    unsigned shift;
+    bool positional_edit = dep_sair_literal_set_argv(&tokens) ||
+                           dep_sair_shift_argv(&tokens, &shift);
+    if (positional_edit) {
       if (guard || range->modifiers || range->type == SHELL_TYPE_PIPELINE ||
           (j + 1u < parsed.count &&
            parsed.cmds[j + 1u].type == SHELL_TYPE_PIPELINE))
@@ -60885,7 +60991,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
                                  false);
     if (!last)
       return false;
-    if (positional_set) {
+    if (positional_edit) {
       if (last->detail != 1u)
         return false;
       ++r->ordinal;
@@ -61915,6 +62021,17 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       /* Lowering deliberately clears ordinary CFG certificates. The
        * source-owned journal instead certifies the raw status of this exact
        * reached state transfer, not a later compound or aggregate status. */
+      if (!conditional && !arithmetic &&
+          dep_token_static_equals(&name, "shift")) {
+        dep_token_list_t argv;
+        unsigned shift;
+        positional_set = true;
+        ok &=
+            dep_validation_borrow_argv(command, command->token_count, &argv) &&
+            dep_sair_shift_argv(&argv, &shift) &&
+            dep_sair_shift_frame(variable_view.positionals, shift, true,
+                                 &variable_view.positionals) == SHELL_DEP_OK;
+      }
       if (positional_set)
         ok &= op->detail == 1u;
       else
@@ -63138,6 +63255,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                 dep_token_static_equals(&word, "hash") ||
                 dep_token_static_equals(&word, "shopt") ||
                 dep_token_static_equals(&word, "set") ||
+                dep_token_static_equals(&word, "shift") ||
                 dep_token_static_equals(&word, "help") ||
                 dep_token_static_equals(&word, "umask");
           }
