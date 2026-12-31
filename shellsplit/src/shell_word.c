@@ -453,43 +453,104 @@ bool shell_word_positional_join_width(const char *ifs, size_t length,
   return true;
 }
 
+typedef struct {
+  unsigned char low[256];
+  uint32_t high[32];
+  unsigned high_count;
+} shell_word_split_ifs_t;
+
+enum { SPLIT_WHITE = 1u, SPLIT_OTHER = 2u };
+
+static SHELL_NONNULL(1, 2, 4) unsigned split_ifs_class(
+    const shell_word_split_ifs_t *ifs, const char *bytes, size_t length,
+    size_t *width) {
+  unsigned char byte = (unsigned char)bytes[0];
+  *width = 1u;
+  if (!ifs->high_count || byte < 128u)
+    return ifs->low[byte];
+  size_t decoded = shell_scalar_utf8_width(bytes, length);
+  if (!decoded)
+    return 0u; /* validated complete UTF-8 by caller */
+  *width = decoded;
+  uint32_t key = 0u;
+  for (size_t j = 0; j < decoded; ++j)
+    key = (key << 8u) | (unsigned char)bytes[j];
+  for (unsigned j = 0; j < ifs->high_count; ++j)
+    if (ifs->high[j] == key)
+      return SPLIT_OTHER;
+  return 0u;
+}
+
+static SHELL_NONNULL(1, 2,
+                     4) void split_skip_white(const shell_word_split_ifs_t *ifs,
+                                              const char *bytes, size_t length,
+                                              size_t *at) {
+  while (*at < length) {
+    size_t width;
+    if (split_ifs_class(ifs, bytes + *at, length - *at, &width) != SPLIT_WHITE)
+      break;
+    *at += width;
+  }
+}
+
 bool shell_word_split_scalar_fields(const char *bytes, size_t length,
                                     const char *ifs, size_t ifs_length,
+                                    shell_dep_entry_character_mode_t mode,
                                     shell_word_split_field_fn visit,
                                     void *context) {
-  enum { SEP_WHITE = 1u, SEP_OTHER = 2u };
-  unsigned char alphabet[256] = {0};
-  for (size_t j = 0; j < ifs_length; ++j) {
+  shell_word_split_ifs_t alphabet = {0};
+  for (size_t j = 0; j < ifs_length;) {
     unsigned char byte = (unsigned char)ifs[j];
-    if (!byte || byte >= 128u)
+    if (!byte)
       return false;
-    alphabet[byte] =
-        byte == ' ' || byte == '\t' || byte == '\n' ? SEP_WHITE : SEP_OTHER;
+    if (byte < 128u || mode == SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) {
+      alphabet.low[byte] = byte == ' ' || byte == '\t' || byte == '\n'
+                               ? SPLIT_WHITE
+                               : SPLIT_OTHER;
+      ++j;
+      continue;
+    }
+    if (mode != SHELL_DEP_ENTRY_CHARACTERS_UTF8)
+      return false;
+    size_t width = shell_scalar_utf8_width(ifs + j, ifs_length - j);
+    if (!width ||
+        alphabet.high_count == sizeof alphabet.high / sizeof *alphabet.high)
+      return false;
+    uint32_t key = 0u;
+    for (size_t n = 0; n < width; ++n)
+      key = (key << 8u) | (unsigned char)ifs[j + n];
+    alphabet.high[alphabet.high_count++] = key;
+    j += width;
   }
-  /* Unlike whitespace, a nonwhitespace IFS delimiter preserves the empty
-   * field before it. Its adjacent IFS whitespace forms one separator;
-   * one delimiter at the end does not invent an extra final field. */
+  if (alphabet.high_count && !shell_scalar_valid_literal_utf8(bytes, length))
+    return false;
+  /* Nonwhitespace separators include complete UTF-8 characters when that
+   * mode is attested. Never split the bytes of another valid character. */
   size_t at = 0u;
   unsigned fields = 0u;
-  while (at < length && alphabet[(unsigned char)bytes[at]] == SEP_WHITE)
-    ++at;
+  split_skip_white(&alphabet, bytes, length, &at);
   while (at < length) {
     size_t start = at;
-    while (at < length && !alphabet[(unsigned char)bytes[at]]) {
+    while (at < length) {
+      size_t width;
+      if (split_ifs_class(&alphabet, bytes + at, length - at, &width))
+        break;
       unsigned char byte = (unsigned char)bytes[at];
       if (!byte || strchr("*?[]()", byte))
         return false;
-      ++at;
+      at += width;
     }
     if (++fields > SHELL_DEP_MAX_TOKENS ||
         !visit(bytes + start, at - start, context))
       return false;
-    while (at < length && alphabet[(unsigned char)bytes[at]] == SEP_WHITE)
-      ++at;
-    if (at < length && alphabet[(unsigned char)bytes[at]] == SEP_OTHER)
-      ++at;
-    while (at < length && alphabet[(unsigned char)bytes[at]] == SEP_WHITE)
-      ++at;
+    split_skip_white(&alphabet, bytes, length, &at);
+    if (at < length) {
+      size_t width;
+      if (split_ifs_class(&alphabet, bytes + at, length - at, &width) ==
+          SPLIT_OTHER)
+        at += width;
+    }
+    split_skip_white(&alphabet, bytes, length, &at);
   }
   return true;
 }

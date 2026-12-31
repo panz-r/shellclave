@@ -21,8 +21,8 @@ const shell_dep_word_value_t *shell_reached_vector_materialize(
  * and may not borrow a quote-protected arena row with identical payload. */
 const shell_dep_word_value_t *shell_reached_split_scalar_materialize(
     const char *bytes, size_t length, const char *ifs, size_t ifs_length,
-    shell_reached_vector_cache_t *cache, uint32_t *remaining, bool *limited)
-    SHELL_NONNULL(1, 3, 5, 6, 7);
+    shell_dep_entry_character_mode_t mode, shell_reached_vector_cache_t *cache,
+    uint32_t *remaining, bool *limited) SHELL_NONNULL(1, 3, 6, 7, 8);
 /* An optional already-owned named catalog can supply actual selected
  * replacement operands. The callback receives the original input owner,
  * never the eventual command's later named binding. Catalog construction
@@ -32,9 +32,10 @@ typedef shell_word_scalar_binding_t (*shell_reached_positional_named_lookup_fn)(
     size_t *length, uint32_t *remaining, bool *limited, void *context);
 const shell_dep_word_value_t *shell_reached_split_named_materialize(
     uint8_t owner, const char *name, size_t width,
+    shell_dep_entry_character_mode_t mode,
     shell_reached_positional_named_lookup_fn lookup, void *context,
     shell_reached_vector_cache_t *cache, uint32_t *remaining, bool *limited)
-    SHELL_NONNULL(2, 4, 6, 7, 8);
+    SHELL_NONNULL(2, 5, 7, 8, 9);
 bool shell_reached_positional_field_with_bindings_limited(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_schedule_t *schedule,

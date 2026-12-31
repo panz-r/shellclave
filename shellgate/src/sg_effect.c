@@ -12843,9 +12843,10 @@ static SHELL_NONNULL(1, 2) const shell_dep_word_value_t
     uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
     bool limited = false;
     const shell_dep_word_value_t *value = shell_reached_split_named_materialize(
-        query->owner, bare_name, bare_width, effect_replacement_named_lookup,
-        query, &query->subjects->argv_cache->positional_rows, &remaining,
-        &limited);
+        query->owner, bare_name, bare_width,
+        query->subjects->graph->entry_character_mode,
+        effect_replacement_named_lookup, query,
+        &query->subjects->argv_cache->positional_rows, &remaining, &limited);
     *memo->visits = SG_EFFECT_MAX_VISITS - remaining;
     if (limited)
       *query->error = SG_ERR_TRUNC;

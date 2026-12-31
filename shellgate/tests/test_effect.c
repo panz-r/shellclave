@@ -16295,6 +16295,32 @@ static void test_command_policy_uses_same_actual_positional_vector(void) {
           !memcmp(last->netargv, split[j].argv, last->netargv_length));
     free(buffer);
   }
+  const char high[] = "IFS=é && v=xaéaudit && logtool discard $v";
+  CHECK(sg_gate_set_entry_character_mode(
+            gate, SHELL_DEP_ENTRY_CHARACTERS_UTF8) == SG_OK);
+  size_t n = strlen(high), cap = sg_gate_evaluate_size_hint(n);
+  char *high_buffer = malloc(cap);
+  CHECK(high_buffer);
+  CHECK(sg_gate_evaluate(gate, high, n, high_buffer, cap, &result) == SG_OK);
+  const sg_subcommand_result_t *high_last =
+      &result.subcommands[result.subcommand_count - 1u];
+  const char utf8[] = "7:logtool,7:discard,2:xa,5:audit,";
+  CHECK(
+      !(high_last->unresolved_expansion_flags & SG_EXPANSION_UNRESOLVED_ARGV) &&
+      high_last->netargv_length == sizeof utf8 - 1u &&
+      !memcmp(high_last->netargv, utf8, sizeof utf8 - 1u));
+  CHECK(sg_gate_set_entry_character_mode(
+            gate, SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) == SG_OK);
+  CHECK(sg_gate_evaluate(gate, high, n, high_buffer, cap, &result) == SG_OK);
+  high_last = &result.subcommands[result.subcommand_count - 1u];
+  const char cbytes[] = "7:logtool,7:discard,2:xa,0:,5:audit,";
+  CHECK(
+      !(high_last->unresolved_expansion_flags & SG_EXPANSION_UNRESOLVED_ARGV) &&
+      high_last->netargv_length == sizeof cbytes - 1u &&
+      !memcmp(high_last->netargv, cbytes, sizeof cbytes - 1u));
+  free(high_buffer);
+  CHECK(sg_gate_set_entry_character_mode(
+            gate, SHELL_DEP_ENTRY_CHARACTERS_EITHER) == SG_OK);
   const char *absent[] = {"set --; logtool discard \"$1\"",
                           "set -- x; logtool discard \"${2}\"",
                           "set -- x; shift && logtool discard \"$1\""};

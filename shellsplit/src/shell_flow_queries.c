@@ -2965,14 +2965,15 @@ static bool reached_split_field(const char *bytes, size_t length,
 
 const shell_dep_word_value_t *shell_reached_split_scalar_materialize(
     const char *bytes, size_t length, const char *ifs, size_t ifs_length,
-    shell_reached_vector_cache_t *cache, uint32_t *remaining, bool *limited) {
+    shell_dep_entry_character_mode_t mode, shell_reached_vector_cache_t *cache,
+    uint32_t *remaining, bool *limited) {
   if (length > *remaining || ifs_length >= *remaining - length) {
     *limited = true;
     return NULL;
   }
   *remaining -= (uint32_t)(length + ifs_length + 1u);
   reached_split_output_t output = {0};
-  if (!shell_word_split_scalar_fields(bytes, length, ifs, ifs_length,
+  if (!shell_word_split_scalar_fields(bytes, length, ifs, ifs_length, mode,
                                       reached_split_field, &output))
     return NULL;
   return reached_netargv_materialize_mode(cache, output.bytes, output.used,
@@ -2981,6 +2982,7 @@ const shell_dep_word_value_t *shell_reached_split_scalar_materialize(
 
 const shell_dep_word_value_t *shell_reached_split_named_materialize(
     uint8_t owner, const char *name, size_t width,
+    shell_dep_entry_character_mode_t mode,
     shell_reached_positional_named_lookup_fn lookup, void *context,
     shell_reached_vector_cache_t *cache, uint32_t *remaining, bool *limited) {
   const char *bytes, *ifs;
@@ -2992,7 +2994,7 @@ const shell_dep_word_value_t *shell_reached_split_named_materialize(
   if (binding == SHELL_WORD_SCALAR_UNSET ||
       binding == SHELL_WORD_SCALAR_EMPTY_OR_UNSET ||
       (binding == SHELL_WORD_SCALAR_SET && !length))
-    return shell_reached_split_scalar_materialize("", 0u, "", 0u, cache,
+    return shell_reached_split_scalar_materialize("", 0u, "", 0u, mode, cache,
                                                   remaining, limited);
   if (binding != SHELL_WORD_SCALAR_SET ||
       length > SHELL_REACHED_VECTOR_CAPACITY)
@@ -3009,7 +3011,7 @@ const shell_dep_word_value_t *shell_reached_split_named_materialize(
   } else if (separator != SHELL_WORD_SCALAR_SET)
     return NULL;
   return shell_reached_split_scalar_materialize(
-      snapshot, length, ifs, ifs_length, cache, remaining, limited);
+      snapshot, length, ifs, ifs_length, mode, cache, remaining, limited);
 }
 
 const shell_dep_word_value_t *shell_reached_selected_vector_materialize_bound(
@@ -3852,8 +3854,9 @@ bool shell_reached_positional_prepare(
           shell_builtin_plain_scalar_name(bare_name, bare_width)) {
         const shell_dep_word_value_t *value =
             shell_reached_split_named_materialize(
-                owner, bare_name, bare_width, reached_replacement_named_lookup,
-                &vector_input, &out->cache, remaining, &limited);
+                owner, bare_name, bare_width, dep->entry_character_mode,
+                reached_replacement_named_lookup, &vector_input, &out->cache,
+                remaining, &limited);
         if (value)
           (void)shell_reached_argument_record(&out->cache, out->scalars, owner,
                                               token, value);

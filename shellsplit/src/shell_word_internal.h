@@ -175,15 +175,16 @@ bool shell_word_write_assignment_literal(const char *value, size_t length,
                                          char *destination, size_t capacity,
                                          size_t *written) SHELL_NONNULL(3, 5);
 
-/* Visit actual unquoted scalar fields under a certified ASCII
- * IFS alphabet. No pathname expansion is manufactured: a field that could
- * contain an active pattern leaves the entire projection unknown. */
+/* Split an unquoted scalar using IFS in the selected character mode.
+ * Discard all visited fields on failure, including when a field may
+ * require pathname expansion. */
 typedef bool (*shell_word_split_field_fn)(const char *bytes, size_t length,
                                           void *context);
 bool shell_word_split_scalar_fields(const char *bytes, size_t length,
                                     const char *ifs, size_t ifs_length,
+                                    shell_dep_entry_character_mode_t mode,
                                     shell_word_split_field_fn visit,
-                                    void *context) SHELL_NONNULL(1, 3, 5);
+                                    void *context) SHELL_NONNULL(1, 3, 6);
 bool shell_word_bare_plain_scalar_parameter(const char *text, size_t length,
                                             const char **name, size_t *width)
     SHELL_NONNULL(1, 3, 4);
