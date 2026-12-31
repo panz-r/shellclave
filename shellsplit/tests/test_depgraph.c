@@ -25941,6 +25941,38 @@ TEST(lowered_function_implicit_negated_terminal_result) {
   pass_count++;
 }
 
+TEST(lowered_function_assignment_command_end_status) {
+  shell_dep_graph_t graph;
+  const char *source = "work() { false; a=$? b=$?; echo \"$a\" \"$b\" \"$?\"; "
+                       "x=y; return; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.scalar_assignment_count == 3);
+  ASSERT(graph.scalar_assignments[0].value_len == 1 &&
+         graph.scalar_assignments[0].value[0] == '1');
+  ASSERT(graph.scalar_assignments[1].value_len == 1 &&
+         graph.scalar_assignments[1].value[0] == '1');
+  shell_sair_operation_t *ops = (shell_sair_operation_t *)graph.sair_operations;
+  unsigned count = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    if (ops[j].kind == SHELL_SAIR_SCALAR_ASSIGNMENT) {
+      ASSERT(ops[j].detail == (count ? SHELL_SAIR_ASSIGNMENT_COMMAND_END : 0));
+      ++count;
+    }
+    if (ops[j].kind == SHELL_SAIR_FUNCTION_RETURN)
+      ASSERT(ops[j].detail == 1u);
+  }
+  ASSERT(count == 3);
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+    if (ops[j].kind == SHELL_SAIR_SCALAR_ASSIGNMENT && !ops[j].detail) {
+      ops[j].detail = SHELL_SAIR_ASSIGNMENT_COMMAND_END;
+      break;
+    }
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -45188,6 +45220,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_frame_transition_status_observation);
   RUN(lowered_function_post_negation_status_observation);
   RUN(lowered_function_implicit_negated_terminal_result);
+  RUN(lowered_function_assignment_command_end_status);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

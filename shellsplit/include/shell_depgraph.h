@@ -1886,11 +1886,17 @@ typedef enum {
   SHELL_SAIR_READ_COPY_IF_OUTPUT,
 } shell_sair_read_detail_t;
 
+/* A scalar assignment record that also completes a reached assignment-only
+ * command. Earlier words in that command retain the incoming status; a
+ * for-list binding is not itself a completed command. */
+#define SHELL_SAIR_ASSIGNMENT_COMMAND_END 1u
+
 typedef struct {
   shell_sair_operation_kind_t kind;
   uint32_t before_ordinal;
   uint32_t source_offset, source_length; /* within graph.sair_source */
-  /* SCALAR_ASSIGNMENT: assignment index; COMMAND_OCCURRENCE: graph node ID;
+  /* SCALAR_ASSIGNMENT: assignment index; detail is zero or
+   * SHELL_SAIR_ASSIGNMENT_COMMAND_END. COMMAND_OCCURRENCE: graph node ID;
    * COMMAND_OCCURRENCE detail is zero when no exact raw return is supplied,
    * otherwise one plus the certified raw status byte of that invocation.
    * PREDICATE_EVALUATION: final guard segment ordinal (detail is the

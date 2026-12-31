@@ -49073,15 +49073,25 @@ static SHELL_NONNULL(1) shell_dep_error_t
     /* Keep readonly in the command stream. Although publication does
      * not support the builtin, a reached reassignment is a parse error
      * and takes precedence over that refusal. */
+    uint16_t incoming_status = script->observed_status;
     for (uint32_t k = declaration; k < tokens.count; k++) {
       const dep_token_t *word = &tokens.tokens[k];
       /* Declaration operands expand against the same entry state. */
       if (declaration && tokens.count > 2 &&
           shell_source_argument_has_dynamic_syntax(word->start, word->len))
         return SHELL_DEP_EUNMODELED;
+      if (!declaration)
+        script->observed_status = incoming_status;
       status = dep_loop_assign_word(script, word, declaration);
       if (status != SHELL_DEP_OK)
         return status;
+    }
+    if (!declaration) {
+      /* Private assignment detail normally links a for-list snapshot.
+       * UINT32_MAX cannot be an operation index; publication translates
+       * it to the public command-end certificate without adding a record. */
+      script->operations[script->operation_count - 1u].detail = UINT32_MAX;
+      script->observed_status = 1u;
     }
     if (declaration) {
       cursor = offset;
@@ -54021,7 +54031,10 @@ static SHELL_NONNULL(1) shell_dep_error_t
         script->variables[variable].exclusion = NULL;
       }
       shell_sair_operation_t published = *op;
-      if (op->kind == SHELL_SAIR_SCALAR_ASSIGNMENT && op->detail) {
+      if (op->kind == SHELL_SAIR_SCALAR_ASSIGNMENT &&
+          op->detail == UINT32_MAX) {
+        published.detail = SHELL_SAIR_ASSIGNMENT_COMMAND_END;
+      } else if (op->kind == SHELL_SAIR_SCALAR_ASSIGNMENT && op->detail) {
         uint32_t snapshot = script->operations[op->detail - 1u].detail;
         build->operations[snapshot - 1u].detail = op->index + 1u;
         published.detail = 0;
@@ -61231,7 +61244,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
     while (journal_cursor < g->sair_operation_count && r->valid) {
       const shell_sair_operation_t *op = &g->sair_operations[journal_cursor++];
       if (op->kind == SHELL_SAIR_SCALAR_ASSIGNMENT) {
-        variable_view.observed_status = 0u;
+        if (op->detail == SHELL_SAIR_ASSIGNMENT_COMMAND_END)
+          variable_view.observed_status = 1u;
+        else {
+          size_t eq;
+          dep_token_t word = {g->sair_source + op->source_offset,
+                              op->source_length};
+          if (!dep_loop_assignment(&word, &eq, false))
+            variable_view.observed_status = 0u;
+        }
         if (op->index != next_assignment ||
             next_assignment >= g->scalar_assignment_count) {
           dep_validation_error(r, "inconsistent argument assignment order");
@@ -62018,7 +62039,6 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       ++r->ordinal;
       last = NULL;
     }
-    status_available = false;
     size_t function = dep_sair_function_target(
         source, r->spans, r->function_definitions, &tokens);
     if (function != SIZE_MAX) {
@@ -62115,11 +62135,16 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       }
       for (uint32_t t = 0; t < tokens.count; t++) {
         const dep_token_t *word = &tokens.tokens[t];
-        if (!dep_sair_journal_take(r, SHELL_SAIR_SCALAR_ASSIGNMENT,
-                                   word->start - source,
-                                   word->start - source + word->len, true))
+        const shell_sair_operation_t *assignment = dep_sair_journal_take(
+            r, SHELL_SAIR_SCALAR_ASSIGNMENT, word->start - source,
+            word->start - source + word->len, true);
+        if (!assignment ||
+            assignment->detail != (t + 1u == tokens.count
+                                       ? SHELL_SAIR_ASSIGNMENT_COMMAND_END
+                                       : 0u))
           return false;
       }
+      status_available = true;
       continue;
     }
     unsigned shift;
@@ -63245,6 +63270,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
             i ? &graph->sair_operations[i - 1u] : NULL;
         ok &= !activations[depth].request && last &&
               last->kind == SHELL_SAIR_SCALAR_ASSIGNMENT &&
+              last->detail == SHELL_SAIR_ASSIGNMENT_COMMAND_END &&
               last->source_offset >= tail->last_start &&
               last->source_offset + last->source_length <= tail->last_end &&
               tail->raw == 1u;
@@ -63452,9 +63478,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       break;
     }
     case SHELL_SAIR_SCALAR_ASSIGNMENT: {
-      variable_view.observed_status = 0u;
       if (assignment >= graph->scalar_assignment_count ||
-          op->index != assignment || op->detail) {
+          op->index != assignment ||
+          op->detail > SHELL_SAIR_ASSIGNMENT_COMMAND_END) {
         ok = false;
         break;
       }
@@ -63468,6 +63494,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       dep_token_t word = {source, op->source_length};
       size_t eq;
       if (dep_loop_assignment(&word, &eq, false)) {
+        if (op->detail == SHELL_SAIR_ASSIGNMENT_COMMAND_END)
+          variable_view.observed_status = 1u;
         ok &= eq == event->name_len && !memcmp(source, event->name, eq) &&
               dep_loop_scalar_name_allowed(source, eq);
         uint32_t first = shell_sair_observation_begin(graph, i);
@@ -63488,6 +63516,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         } else
           ok = false;
       } else {
+        variable_view.observed_status = 0u;
+        ok &= !op->detail;
         size_t decoded;
         dep_sair_value_check_t name = {
             .bytes = event->name, .length = event->name_len, .matches = true};
