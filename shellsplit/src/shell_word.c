@@ -570,7 +570,8 @@ bool shell_word_bare_split_reference(const char *text, size_t length) {
   unsigned index;
   return (shell_word_bare_named_parameter(text, length, &name, &width) &&
           shell_builtin_plain_scalar_name(name, width)) ||
-         shell_word_bare_positional_reference(text, length, &index);
+         shell_word_bare_positional_reference(text, length, &index) ||
+         shell_word_special_reference(text, length, "@*", false);
 }
 bool shell_word_bare_named_parameter(const char *text, size_t length,
                                      const char **name, size_t *name_length) {

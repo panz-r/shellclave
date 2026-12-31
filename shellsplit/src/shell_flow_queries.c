@@ -2576,6 +2576,15 @@ flow_positional_guard_frame(const shell_dep_cmd_t *cmd,
   return frame;
 }
 
+static const shell_dep_word_value_t *flow_split_frame_depth(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner,
+    shell_flow_positional_frame_t frame, shell_reached_vector_cache_t *cache,
+    uint32_t *remaining, bool *limited,
+    shell_reached_positional_named_lookup_fn lookup, void *context,
+    unsigned depth);
+
 static const shell_dep_word_value_t *flow_split_positional_input(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_schedule_t *schedule,
@@ -2702,6 +2711,12 @@ bool shell_reached_positional_frames_bound_limited(
                 value = flow_split_positional_input(
                     dep, flow, schedule, frames, owner, source, 0u, frame,
                     lookup, context, &cache, remaining, &limited);
+              else if (shell_word_special_reference(cmd->tokens[token],
+                                                    cmd->token_lens[token],
+                                                    "@*", false))
+                value = flow_split_frame_depth(dep, flow, schedule, frames,
+                                               owner, frame, &cache, remaining,
+                                               &limited, lookup, context, 0u);
               if (value)
                 count += (unsigned)value->count;
               else
@@ -3571,14 +3586,77 @@ bool shell_reached_positional_join_selected_bound(
   return true;
 }
 
-const shell_dep_word_value_t *shell_reached_split_frame_materialize(
+static bool flow_positional_field_impl(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner, unsigned index,
+    char *destination, size_t capacity, size_t *written, bool *known,
+    uint32_t *remaining, unsigned depth, bool measure,
+    shell_reached_positional_named_lookup_fn lookup, void *lookup_context,
+    shell_reached_positional_project_fn project, void *project_context,
+    bool completed);
+
+static const shell_dep_word_value_t *flow_split_frame_join_and_project(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_schedule_t *schedule,
     const shell_flow_positional_frame_t *frames, uint8_t owner,
     shell_flow_positional_frame_t frame, shell_reached_vector_cache_t *cache,
     uint32_t *remaining, bool *limited,
-    shell_reached_positional_named_lookup_fn lookup, void *context) {
-  if (frame.count == UINT8_MAX)
+    shell_reached_positional_named_lookup_fn lookup, void *context,
+    unsigned depth, const char *ifs, size_t ifs_length,
+    shell_dep_entry_character_mode_t mode) {
+  char alphabet[SHELL_REACHED_VECTOR_CAPACITY],
+      joined[SHELL_REACHED_VECTOR_CAPACITY];
+  size_t width, separator_width;
+  if (ifs_length > sizeof alphabet ||
+      !shell_word_positional_join_width(ifs, ifs_length, mode,
+                                        &separator_width))
+    return NULL;
+  memcpy(alphabet, ifs, ifs_length);
+  width = 0u;
+  for (unsigned j = 0; j < frame.count; ++j) {
+    if (j) {
+      if (separator_width > sizeof joined - width)
+        return NULL;
+      memcpy(joined + width, alphabet, separator_width);
+      width += separator_width;
+    }
+    bool known;
+    size_t field_width;
+    if (frame.owner != SHELL_FLOW_NO_OWNER) {
+      /* A literal representative uses its own original skipped coordinate.
+       * Reverse demand instead starts at the current invocation and already
+       * walks every shift. Never apply the representative offset twice. */
+      char field[SHELL_REACHED_VECTOR_CAPACITY];
+      known = reached_positional_scalar_bytes(dep, frame, j + 1u, field,
+                                              &field_width, remaining, limited);
+      if (known && field_width <= sizeof joined - width)
+        memcpy(joined + width, field, field_width);
+    } else if (!flow_positional_field_impl(
+                   dep, flow, schedule, frames, owner, frame.skipped + j + 1u,
+                   joined + width, sizeof joined - width, &field_width, &known,
+                   remaining, depth + 1u, false, lookup, context, NULL, NULL,
+                   false)) {
+      *limited = true;
+      return NULL;
+    }
+    if (!known || field_width > sizeof joined - width)
+      return NULL;
+    width += field_width;
+  }
+  return shell_reached_split_scalar_materialize(
+      joined, width, alphabet, ifs_length, mode, cache, remaining, limited);
+}
+
+static const shell_dep_word_value_t *flow_split_frame_depth(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner,
+    shell_flow_positional_frame_t frame, shell_reached_vector_cache_t *cache,
+    uint32_t *remaining, bool *limited,
+    shell_reached_positional_named_lookup_fn lookup, void *context,
+    unsigned depth) {
+  if (depth >= 8u || frame.count == UINT8_MAX)
     return NULL;
   if (!frame.count)
     return shell_reached_split_scalar_materialize(
@@ -3605,10 +3683,10 @@ const shell_dep_word_value_t *shell_reached_split_frame_materialize(
       if (frame.owner != SHELL_FLOW_NO_OWNER)
         known = reached_positional_scalar_bytes(dep, frame, j + 1u, field,
                                                 &width, remaining, limited);
-      else if (!shell_reached_positional_field_with_bindings_limited(
+      else if (!flow_positional_field_impl(
                    dep, flow, schedule, frames, owner, frame.skipped + j + 1u,
-                   field, sizeof field, &width, &known, remaining, lookup,
-                   context)) {
+                   field, sizeof field, &width, &known, remaining, depth + 1u,
+                   false, lookup, context, NULL, NULL, false)) {
         *limited = true;
         return NULL;
       }
@@ -3625,21 +3703,20 @@ const shell_dep_word_value_t *shell_reached_split_frame_materialize(
     return reached_netargv_materialize_mode(cache, out.bytes, out.used,
                                             remaining, limited, true);
   }
-  char alphabet[SHELL_REACHED_VECTOR_CAPACITY],
-      joined[SHELL_REACHED_VECTOR_CAPACITY];
-  size_t width, separator_width;
-  if (ifs_length > sizeof alphabet ||
-      !shell_word_positional_join_width(
-          ifs, ifs_length, dep->entry_character_mode, &separator_width))
-    return NULL;
-  memcpy(alphabet, ifs, ifs_length);
-  if (!shell_reached_positional_join_selected_bound(
-          dep, flow, schedule, frames, owner, frame, alphabet, separator_width,
-          joined, sizeof joined, &width, remaining, limited, lookup, context))
-    return NULL;
-  return shell_reached_split_scalar_materialize(
-      joined, width, alphabet, ifs_length, dep->entry_character_mode, cache,
-      remaining, limited);
+  return flow_split_frame_join_and_project(
+      dep, flow, schedule, frames, owner, frame, cache, remaining, limited,
+      lookup, context, depth, ifs, ifs_length, dep->entry_character_mode);
+}
+
+const shell_dep_word_value_t *shell_reached_split_frame_materialize(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner,
+    shell_flow_positional_frame_t frame, shell_reached_vector_cache_t *cache,
+    uint32_t *remaining, bool *limited,
+    shell_reached_positional_named_lookup_fn lookup, void *context) {
+  return flow_split_frame_depth(dep, flow, schedule, frames, owner, frame,
+                                cache, remaining, limited, lookup, context, 0u);
 }
 
 bool shell_reached_positional_join_selected(
@@ -4703,6 +4780,19 @@ static bool flow_positional_field_impl(
                         dep, flow, schedule, frames, point->owner, source_index,
                         depth, frames[point->owner], lookup, lookup_context,
                         &cache, remaining, &limited);
+                  } else if (shell_word_special_reference(
+                                 cmd->tokens[token], cmd->token_lens[token],
+                                 "@*", false)) {
+                    if (!frames) {
+                      if (!shell_flow_positional_frames_limited(
+                              dep, flow, schedule, owned_frames, remaining))
+                        return false;
+                      frames = owned_frames;
+                    }
+                    value = flow_split_frame_depth(
+                        dep, flow, schedule, frames, point->owner,
+                        frames[point->owner], &cache, remaining, &limited,
+                        lookup, lookup_context, depth);
                   }
                   if (!value) {
                     shell_reached_vector_destroy(&cache);

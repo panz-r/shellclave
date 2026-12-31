@@ -15003,6 +15003,14 @@ static void test_reaching_positional_vector_command_policy(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "IFS='' && set -- drop audit && shift && logtool discard $*",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "IFS=' ' && set -- drop audit other && shift && set -- $@ && logtool "
+        "discard \"$1\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "IFS=' ' && set -- drop other audit && shift && set -- $@ && logtool "
+        "discard \"$1\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "IFS=' ' && set -- '*' && logtool discard $@", SG_EFFECT_NO_MATCH,
         0, 0);
   check(gate, "IFS=' ' && v=' other ' && logtool discard $v",
@@ -15305,6 +15313,12 @@ static void test_reaching_positional_vector_command_policy(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "set -- $unknown audit && logtool discard \"$2\"",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "IFS='' && set -- '' audit && set -- $@ && logtool discard \"$1\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "IFS=: && set -- 'other:audit' && set -- $* && logtool discard \"$2\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "IFS=' ' && v='audit' && set -- $v && logtool discard \"$@\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "IFS=' ' && v='other' && set -- $v && logtool discard \"$@\"",
@@ -16336,6 +16350,10 @@ static void test_command_policy_uses_same_actual_positional_vector(void) {
       "IFS='' && set -- dit && set -- au \"$@\" && logtool discard \"$*\"",
 
       "IFS=' ' && v=' discard  audit ' && logtool $v",
+      "IFS='' && set -- '' discard audit && set -- $@ && logtool \"$@\"",
+      "IFS=' ' && set -- ' discard ' audit && set -- $* && logtool \"$@\"",
+      "set --; set -- $@ discard audit && logtool \"$@\"",
+      "IFS=: && set -- 'discard:audit' && set -- $@ && logtool \"$@\"",
       "IFS='' && set -- '' discard '' audit && logtool $@",
       "IFS='' && set -- '' discard '' audit && logtool $*",
       "IFS=' ' && set -- ' discard ' 'audit ' && logtool $@",
