@@ -77,6 +77,17 @@ bool shell_dep_literal_read_fields_step(
     shell_dep_literal_read_step_t *step, shell_dep_read_literal_fields_t *out)
     SHELL_NONNULL(1, 6, 8, 9, 10);
 
+/* Field projection of the same selected counted frame. Exact-count
+ * read (-N) bypasses IFS rather than pretending its separator is empty
+ * globally. More than one explicit target is not admitted on that lane
+ * until its actual assignment semantics are independently established. */
+bool shell_dep_literal_read_counted_fields_step(
+    const char *input, size_t length, size_t offset,
+    const shell_dep_literal_read_request_t *request, const char *ifs,
+    size_t ifs_length, const shell_dep_read_target_index_t *targets,
+    shell_dep_literal_read_step_t *step, shell_dep_read_literal_fields_t *out)
+    SHELL_NONNULL(1, 4, 5, 7, 8, 9);
+
 /* Actual source-certified ordinary getopts destination, not parser
  * freshness, a successful scan, OPTARG, or the special OPTIND cursor. */
 bool shell_dep_getopts_ordinary_target(const shell_dep_cmd_t *cmd,

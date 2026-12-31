@@ -15905,27 +15905,31 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_read_split_fields(
   }
 }
 
-bool shell_dep_literal_read_fields_step(
-    const char *input, size_t length, size_t offset, uint8_t delimiter,
-    bool raw, const char *ifs_bytes, size_t ifs_length,
-    const shell_dep_read_target_index_t *targets,
+bool shell_dep_literal_read_counted_fields_step(
+    const char *input, size_t length, size_t offset,
+    const shell_dep_literal_read_request_t *request, const char *ifs_bytes,
+    size_t ifs_length, const shell_dep_read_target_index_t *targets,
     shell_dep_literal_read_step_t *step, shell_dep_read_literal_fields_t *out) {
   if ((targets->implicit && targets->count) ||
       (!targets->implicit &&
-       (!targets->count || targets->count > SHELL_DEP_MAX_TOKENS)))
+       (!targets->count || targets->count > SHELL_DEP_MAX_TOKENS)) ||
+      (request->ignore_delimiter && targets->count > 1u))
     return false;
   shell_dep_read_literal_fields_t result = {0};
   uint8_t quoted[SHELL_DEP_READ_LITERAL_BYTES / 8u] = {0};
   shell_dep_literal_read_step_t next;
-  if (!dep_read_literal_step(input, length, offset, delimiter, raw,
-                             result.bytes, sizeof result.bytes, quoted, &next))
+  if (!dep_read_literal_requested_step(input, length, offset, request,
+                                       result.bytes, sizeof result.bytes,
+                                       quoted, &next))
     return false;
   dep_read_ifs_t ifs = {0};
-  bool unsplit = targets->implicit;
+  bool unsplit = targets->implicit || request->ignore_delimiter;
   if (!unsplit) {
     if (!shell_source_work_charge(ifs_length) ||
         !dep_read_ifs_actual(ifs_bytes, ifs_length, &ifs,
-                             SHELL_DEP_ENTRY_CHARACTERS_EITHER))
+                             request->character_mode) ||
+        (ifs.high_count &&
+         !shell_scalar_valid_literal_utf8(result.bytes, next.length)))
       return false;
     unsplit = !(ifs.high_count || ifs.bits[0] || ifs.bits[1] || ifs.bits[2] ||
                 ifs.bits[3]);
@@ -15936,6 +15940,19 @@ bool shell_dep_literal_read_fields_step(
   *step = next;
   *out = result;
   return true;
+}
+
+bool shell_dep_literal_read_fields_step(
+    const char *input, size_t length, size_t offset, uint8_t delimiter,
+    bool raw, const char *ifs, size_t ifs_length,
+    const shell_dep_read_target_index_t *targets,
+    shell_dep_literal_read_step_t *step, shell_dep_read_literal_fields_t *out) {
+  const shell_dep_literal_read_request_t request = {
+      .delimiter = delimiter,
+      .raw = raw,
+      .character_mode = SHELL_DEP_ENTRY_CHARACTERS_EITHER};
+  return shell_dep_literal_read_counted_fields_step(
+      input, length, offset, &request, ifs, ifs_length, targets, step, out);
 }
 
 static SHELL_NONNULL(1, 3, 4) bool dep_read_literal_fields(
