@@ -36039,178 +36039,194 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
                                              &selection))
         return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                              : SHELL_DEP_EPARSE;
-      const dep_loop_variable_t *variable = dep_for_find_bound_parameter(
-          variables, selection.name, selection.name_length,
-          selection.name_logical_length);
-      if (!variable) {
-        /* Both possible selections of an empty alternate operand are empty,
-         * independently of presence, nullness, or nounset. Do not invent a
-         * binding or infer absence. Special/array names are not ordinary
-         * scalar facts and cannot use this proof. */
-        if (shell_source_work_exhausted())
-          return SHELL_DEP_ETRUNC;
-        if ((selection.op != '+' && selection.op != 'A') ||
-            selection.operand_length ||
-            !dep_loop_parameter_name_allowed(&selection))
-          return SHELL_DEP_EPARSE;
-        selected = "";
-        selected_length = 0;
+      if (selection.name_length == 6u && selection.name_logical_length == 6u &&
+          !memcmp(selection.name, "OPTIND", 6u)) {
+        /* OPTIND is a typed parser index, never an ordinary writable
+         * scalar or a byte-copy ancestry witness. Only a simple read of
+         * the actual scoped index is admitted. */
+        if (selection.op || !variables->observed_optind)
+          return SHELL_DEP_EUNMODELED;
+        selected = dep_for_format_decimal_integer(
+            variables->observed_optind, false, decimal, &selected_length);
         identity = 0;
+        slot = UINT8_MAX;
+        plan->uncached_arithmetic = true;
       } else {
-        const shell_dep_for_binding_t *binding = variable->value;
-        selected = binding->word.first;
-        selected_length = binding->word.first_length;
-        identity = (uintptr_t)binding;
-        bool temporary = false;
-        for (size_t i = 0; i < variables->refined_count; ++i)
-          temporary |= variable == &variables->refined[i];
-        if (variable->kind == SHELL_DEP_SCALAR_EXACT && !temporary)
-          slot = (uint8_t)(variable - variables->values);
-        if (selection.op == 'R' && (selection.replacement.all_stars ||
-                                    selection.replacement.all_nonempty)) {
-          const shell_scalar_replacement_t *r = &selection.replacement;
-          shell_dep_scalar_fact_kind_t kind =
-              shell_dep_scalar_fact_category(variable->kind);
-          if ((kind == SHELL_DEP_SCALAR_EXACT && !selected) ||
-              (kind != SHELL_DEP_SCALAR_EXACT &&
-               kind != SHELL_DEP_SCALAR_PRESENT &&
-               kind != SHELL_DEP_SCALAR_NONEMPTY))
-            return SHELL_DEP_EPARSE;
-          /* Exactly one '?' with at least one star matches every nonempty
-           * scalar, but never the empty scalar. Do not select one output
-           * for a merely present binding unless both outputs are empty. */
-          if (!r->all_stars && kind == SHELL_DEP_SCALAR_PRESENT &&
-              r->replacement_length)
-            return SHELL_DEP_EPARSE;
-          bool empty = !r->all_stars && kind == SHELL_DEP_SCALAR_EXACT &&
-                       !selected_length;
-          selected = empty ? "" : r->replacement;
-          selected_length = empty ? 0 : r->replacement_length;
-          /* This operand can borrow a temporary validator source copy. */
-          if (!case_word && !quote && default_ifs) {
-            inert_known = true;
-            inert = dep_for_field_bytes_are_inert(selected, selected_length);
-          }
-        } else if (selection.op == 'R') {
-          if (variable->kind != SHELL_DEP_SCALAR_EXACT || !selected)
-            return SHELL_DEP_EPARSE;
-          /* Match positions depend on the input, pattern and search mode,
-           * not on replacement bytes. Preserve the per-word match ceiling. */
-          bool reused = false;
-          for (size_t j = 0; j < plan->count; ++j) {
-            if (!shell_source_work_charge(1))
-              return SHELL_DEP_ETRUNC;
-            dep_loop_replacement_plan_t r = plan->replacements[j];
-            if (!r.pattern_length || plan->identities[j] != identity ||
-                r.mode != selection.replacement.mode ||
-                r.wildcard != selection.replacement.wildcard ||
-                r.pattern_length != selection.replacement.pattern_length ||
-                !shell_test_span_equal(r.pattern, selection.replacement.pattern,
-                                       r.pattern_length))
-              continue;
-            if (r.count > DEP_LOOP_WORD_MATCH_LIMIT - plan->match_count)
-              return SHELL_DEP_EUNMODELED;
-            if (!shell_source_work_charge(r.count))
-              return SHELL_DEP_ETRUNC;
-            memcpy(plan->match_offsets + plan->match_count,
-                   plan->match_offsets + r.first_match,
-                   r.count * sizeof(plan->match_offsets[0]));
-            if (r.wildcard)
-              memcpy(plan->match_lengths + plan->match_count,
-                     plan->match_lengths + r.first_match,
-                     r.count * sizeof(plan->match_lengths[0]));
-            r.first_match = plan->match_count;
-            plan->match_count += r.count;
-            r.replacement = selection.replacement.replacement;
-            r.replacement_length = selection.replacement.replacement_length;
-            size_t retained = selected_length - r.removed;
-            if (r.count &&
-                r.replacement_length > (SIZE_MAX - retained) / r.count)
-              return SHELL_DEP_ETRUNC;
-            emitted_length = retained + r.count * r.replacement_length;
-            plan->replacements[plan->count] = r;
-            reused = true;
-            break;
-          }
+        const dep_loop_variable_t *variable = dep_for_find_bound_parameter(
+            variables, selection.name, selection.name_length,
+            selection.name_logical_length);
+        if (!variable) {
+          /* Both possible selections of an empty alternate operand are empty,
+           * independently of presence, nullness, or nounset. Do not invent a
+           * binding or infer absence. Special/array names are not ordinary
+           * scalar facts and cannot use this proof. */
           if (shell_source_work_exhausted())
             return SHELL_DEP_ETRUNC;
-          if (!reused) {
-            shell_dep_error_t status = dep_for_replacement_plan(
-                &selection.replacement, selected, selected_length, plan,
-                &emitted_length, mode,
-                slot != UINT8_MAX ? variables->character_bounds : NULL);
-            if (status != SHELL_DEP_OK)
-              return status;
-          }
-          replacement = true;
+          if ((selection.op != '+' && selection.op != 'A') ||
+              selection.operand_length ||
+              !dep_loop_parameter_name_allowed(&selection))
+            return SHELL_DEP_EPARSE;
+          selected = "";
+          selected_length = 0;
+          identity = 0;
         } else {
-          bool proved = false;
-          /* All fragments in a composition see the same scalar state. A
-           * repeated pure transform has the same selected bytes, including
-           * a decimal stored in this plan. Keep quote/cardinality checks
-           * occurrence-local. Replacement match inventories remain separate. */
-          if (variable->kind == SHELL_DEP_SCALAR_EXACT &&
-              (selection.op == 'L' || selection.op == 'S' ||
-               selection.op == '#' || selection.op == '%')) {
-            size_t raw = parameter.after - parameter.start;
+          const shell_dep_for_binding_t *binding = variable->value;
+          selected = binding->word.first;
+          selected_length = binding->word.first_length;
+          identity = (uintptr_t)binding;
+          bool temporary = false;
+          for (size_t i = 0; i < variables->refined_count; ++i)
+            temporary |= variable == &variables->refined[i];
+          if (variable->kind == SHELL_DEP_SCALAR_EXACT && !temporary)
+            slot = (uint8_t)(variable - variables->values);
+          if (selection.op == 'R' && (selection.replacement.all_stars ||
+                                      selection.replacement.all_nonempty)) {
+            const shell_scalar_replacement_t *r = &selection.replacement;
+            shell_dep_scalar_fact_kind_t kind =
+                shell_dep_scalar_fact_category(variable->kind);
+            if ((kind == SHELL_DEP_SCALAR_EXACT && !selected) ||
+                (kind != SHELL_DEP_SCALAR_EXACT &&
+                 kind != SHELL_DEP_SCALAR_PRESENT &&
+                 kind != SHELL_DEP_SCALAR_NONEMPTY))
+              return SHELL_DEP_EPARSE;
+            /* Exactly one '?' with at least one star matches every nonempty
+             * scalar, but never the empty scalar. Do not select one output
+             * for a merely present binding unless both outputs are empty. */
+            if (!r->all_stars && kind == SHELL_DEP_SCALAR_PRESENT &&
+                r->replacement_length)
+              return SHELL_DEP_EPARSE;
+            bool empty = !r->all_stars && kind == SHELL_DEP_SCALAR_EXACT &&
+                         !selected_length;
+            selected = empty ? "" : r->replacement;
+            selected_length = empty ? 0 : r->replacement_length;
+            /* This operand can borrow a temporary validator source copy. */
+            if (!case_word && !quote && default_ifs) {
+              inert_known = true;
+              inert = dep_for_field_bytes_are_inert(selected, selected_length);
+            }
+          } else if (selection.op == 'R') {
+            if (variable->kind != SHELL_DEP_SCALAR_EXACT || !selected)
+              return SHELL_DEP_EPARSE;
+            /* Match positions depend on the input, pattern and search mode,
+             * not on replacement bytes. Preserve the per-word match ceiling. */
+            bool reused = false;
             for (size_t j = 0; j < plan->count; ++j) {
-              const shell_word_fragment_view_t *prior = &plan->fragments[j];
               if (!shell_source_work_charge(1))
                 return SHELL_DEP_ETRUNC;
-              if (prior->kind != SHELL_WORD_FRAGMENT_PARAMETER ||
-                  plan->identities[j] != identity ||
-                  prior->after - prior->start != raw ||
-                  !shell_test_span_equal(word->start + prior->start,
-                                         word->start + parameter.start, raw))
+              dep_loop_replacement_plan_t r = plan->replacements[j];
+              if (!r.pattern_length || plan->identities[j] != identity ||
+                  r.mode != selection.replacement.mode ||
+                  r.wildcard != selection.replacement.wildcard ||
+                  r.pattern_length != selection.replacement.pattern_length ||
+                  !shell_test_span_equal(r.pattern,
+                                         selection.replacement.pattern,
+                                         r.pattern_length))
                 continue;
-              selected = plan->values[j];
-              selected_length = plan->lengths[j];
-              proved = true;
+              if (r.count > DEP_LOOP_WORD_MATCH_LIMIT - plan->match_count)
+                return SHELL_DEP_EUNMODELED;
+              if (!shell_source_work_charge(r.count))
+                return SHELL_DEP_ETRUNC;
+              memcpy(plan->match_offsets + plan->match_count,
+                     plan->match_offsets + r.first_match,
+                     r.count * sizeof(plan->match_offsets[0]));
+              if (r.wildcard)
+                memcpy(plan->match_lengths + plan->match_count,
+                       plan->match_lengths + r.first_match,
+                       r.count * sizeof(plan->match_lengths[0]));
+              r.first_match = plan->match_count;
+              plan->match_count += r.count;
+              r.replacement = selection.replacement.replacement;
+              r.replacement_length = selection.replacement.replacement_length;
+              size_t retained = selected_length - r.removed;
+              if (r.count &&
+                  r.replacement_length > (SIZE_MAX - retained) / r.count)
+                return SHELL_DEP_ETRUNC;
+              emitted_length = retained + r.count * r.replacement_length;
+              plan->replacements[plan->count] = r;
+              reused = true;
               break;
             }
             if (shell_source_work_exhausted())
               return SHELL_DEP_ETRUNC;
+            if (!reused) {
+              shell_dep_error_t status = dep_for_replacement_plan(
+                  &selection.replacement, selected, selected_length, plan,
+                  &emitted_length, mode,
+                  slot != UINT8_MAX ? variables->character_bounds : NULL);
+              if (status != SHELL_DEP_OK)
+                return status;
+            }
+            replacement = true;
+          } else {
+            bool proved = false;
+            /* All fragments in a composition see the same scalar state. A
+             * repeated pure transform has the same selected bytes, including
+             * a decimal stored in this plan. Keep quote/cardinality checks
+             * occurrence-local. Replacement match inventories remain separate.
+             */
+            if (variable->kind == SHELL_DEP_SCALAR_EXACT &&
+                (selection.op == 'L' || selection.op == 'S' ||
+                 selection.op == '#' || selection.op == '%')) {
+              size_t raw = parameter.after - parameter.start;
+              for (size_t j = 0; j < plan->count; ++j) {
+                const shell_word_fragment_view_t *prior = &plan->fragments[j];
+                if (!shell_source_work_charge(1))
+                  return SHELL_DEP_ETRUNC;
+                if (prior->kind != SHELL_WORD_FRAGMENT_PARAMETER ||
+                    plan->identities[j] != identity ||
+                    prior->after - prior->start != raw ||
+                    !shell_test_span_equal(word->start + prior->start,
+                                           word->start + parameter.start, raw))
+                  continue;
+                selected = plan->values[j];
+                selected_length = plan->lengths[j];
+                proved = true;
+                break;
+              }
+              if (shell_source_work_exhausted())
+                return SHELL_DEP_ETRUNC;
+            }
+            if (!proved)
+              proved = variable->kind == SHELL_DEP_SCALAR_EXACT
+                           ? dep_for_resolve_parameter_mode(
+                                 &selection, &selected, &selected_length,
+                                 decimal, mode, variables->character_bounds)
+                           : dep_for_resolve_parameter_from_fact(
+                                 &selection, variable->kind, &selected,
+                                 &selected_length);
+            if (!proved)
+              return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
+                                                   : SHELL_DEP_EPARSE;
           }
-          if (!proved)
-            proved = variable->kind == SHELL_DEP_SCALAR_EXACT
-                         ? dep_for_resolve_parameter_mode(
-                               &selection, &selected, &selected_length, decimal,
-                               mode, variables->character_bounds)
-                         : dep_for_resolve_parameter_from_fact(
-                               &selection, variable->kind, &selected,
-                               &selected_length);
-          if (!proved)
-            return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
-                                                 : SHELL_DEP_EPARSE;
-        }
-        /* Derive the certificate from selected scalar bytes, not total
-         * payload. Replacement already knows how many input bytes it removed.
-         * Branch-category plans must not introduce witness-specific evidence.
-         */
-        if (slot != UINT8_MAX &&
-            dep_sair_fragment_can_retain(word, &parameter, &selection) &&
-            (replacement
-                 ? selected_length > plan->replacements[plan->count].removed
-                 : selection.op != 'R' && selected_length != 0))
-          plan->retained_fragments |= (uint16_t)(1u << plan->count);
-        /* A literal operand may contain field separators. Check it directly
-         * so the cache never borrows a temporary validator source copy. */
-        if (!case_word && !quote && default_ifs && selected &&
-            (selection.op == '-' || selection.op == '+' ||
-             selection.op == 'D' || selection.op == 'A') &&
-            selected == selection.operand) {
-          inert_known = true;
-          inert = dep_for_field_bytes_are_inert(selected, selected_length);
-        }
-        /* Classification describes the original full exact span only. */
-        if (!case_word && !quote && default_ifs &&
-            variable->kind == SHELL_DEP_SCALAR_EXACT && selected &&
-            selected == binding->word.first &&
-            selected_length == binding->word.first_length &&
-            (binding->word.loop_path_known || slot != UINT8_MAX)) {
-          inert_known = true;
-          inert =
-              dep_for_binding_is_inert(variables->character_bounds, binding);
+          /* Derive the certificate from selected scalar bytes, not total
+           * payload. Replacement already knows how many input bytes it removed.
+           * Branch-category plans must not introduce witness-specific evidence.
+           */
+          if (slot != UINT8_MAX &&
+              dep_sair_fragment_can_retain(word, &parameter, &selection) &&
+              (replacement
+                   ? selected_length > plan->replacements[plan->count].removed
+                   : selection.op != 'R' && selected_length != 0))
+            plan->retained_fragments |= (uint16_t)(1u << plan->count);
+          /* A literal operand may contain field separators. Check it directly
+           * so the cache never borrows a temporary validator source copy. */
+          if (!case_word && !quote && default_ifs && selected &&
+              (selection.op == '-' || selection.op == '+' ||
+               selection.op == 'D' || selection.op == 'A') &&
+              selected == selection.operand) {
+            inert_known = true;
+            inert = dep_for_field_bytes_are_inert(selected, selected_length);
+          }
+          /* Classification describes the original full exact span only. */
+          if (!case_word && !quote && default_ifs &&
+              variable->kind == SHELL_DEP_SCALAR_EXACT && selected &&
+              selected == binding->word.first &&
+              selected_length == binding->word.first_length &&
+              (binding->word.loop_path_known || slot != UINT8_MAX)) {
+            inert_known = true;
+            inert =
+                dep_for_binding_is_inert(variables->character_bounds, binding);
+          }
         }
       }
     } else if (parameter.kind == SHELL_WORD_FRAGMENT_ANSI_C) {
@@ -37215,6 +37231,10 @@ static SHELL_NONNULL(1, 2, 6) shell_dep_error_t
       !dep_for_plain_parameter_name(word->start + parameter.start,
                                     parameter.after - parameter.start, &name,
                                     &name_length, &logical_length))
+    return dep_for_resolve_composed_argument(word, variables, default_ifs,
+                                             cache, require_frame,
+                                             SHELL_SOURCE_WORD_ARGUMENT, value);
+  if (name_length == 6u && logical_length == 6u && !memcmp(name, "OPTIND", 6u))
     return dep_for_resolve_composed_argument(word, variables, default_ifs,
                                              cache, require_frame,
                                              SHELL_SOURCE_WORD_ARGUMENT, value);
