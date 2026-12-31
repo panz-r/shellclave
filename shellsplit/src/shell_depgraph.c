@@ -67605,11 +67605,37 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
                                    r->graph->sair_source, span) != SHELL_DEP_OK)
             goto fail;
           size_t vector_start, vector_end;
-          if (!span->literal &&
-              dep_sair_whole_for_vector(r->graph->sair_source, span,
-                                        &vector_start, &vector_end)) {
-            const shell_sair_operation_t *marker = dep_sair_journal_take(
-                r, SHELL_SAIR_POSITIONAL_LIST, vector_start, vector_end, false);
+          shell_dep_sparse_reference_t sparse_reference;
+          bool sparse =
+              !span->literal && dep_sair_whole_for_sparse_keys(
+                                    r->graph->sair_source, span, &vector_start,
+                                    &vector_end, &sparse_reference);
+          if (sparse || (!span->literal && dep_sair_whole_for_vector(
+                                               r->graph->sair_source, span,
+                                               &vector_start, &vector_end))) {
+            const shell_sair_operation_t *marker =
+                dep_sair_journal_take(r,
+                                      sparse ? SHELL_SAIR_SPARSE_ARRAY_KEYS
+                                             : SHELL_SAIR_POSITIONAL_LIST,
+                                      vector_start, vector_end, false);
+            if (sparse) {
+              /* Bind even a zero-trip list to the source-owned declaration.
+               * No iteration assignments exist to witness an empty vector.
+               * The declaration was consumed at the head of this journal;
+               * reuse it rather than rescanning the initializer per visit. */
+              if (!marker || r->cursor < 2u)
+                goto fail;
+              const shell_sair_operation_t *owner = r->graph->sair_operations;
+              if (owner->kind != SHELL_SAIR_SPARSE_ARRAY_REPLACE ||
+                  owner->detail != marker->index ||
+                  owner->index != sparse_reference.name_length ||
+                  owner->source_offset > vector_start ||
+                  owner->source_length > vector_start - owner->source_offset ||
+                  owner->index > owner->source_length ||
+                  memcmp(r->graph->sair_source + owner->source_offset,
+                         sparse_reference.name, owner->index))
+                goto fail;
+            }
             if (!marker || marker->index > DEP_FOR_ITERATION_LIMIT)
               goto fail;
             count = marker->index;
@@ -68920,6 +68946,43 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       variable_view.observed_status = 0u;
       break;
     }
+    case SHELL_SAIR_SPARSE_ARRAY_KEYS: {
+      variable_view.observed_status = 0u;
+      const shell_dep_sparse_literal_array_t *array = variable_view.array;
+      ok &= array && op->value_kind == SHELL_SAIR_VALUE_NONE && !op->detail &&
+            op->index <= DEP_FOR_ITERATION_LIMIT &&
+            op->index <= graph->sair_operation_count - i - 1u &&
+            i >= vector_field_end;
+      bool owned = false;
+      for (uint64_t pending = for_spans; ok && pending;
+           pending &= pending - 1u) {
+        size_t j = (size_t)shell_ctz64(pending), start, end;
+        shell_dep_sparse_reference_t ref;
+        if (dep_sair_whole_for_sparse_keys(graph->sair_source, &spans[j],
+                                           &start, &end, &ref) &&
+            op->source_offset == start && op->source_length == end - start &&
+            ref.name_length == array->name_length &&
+            !memcmp(ref.name, array->name, ref.name_length) &&
+            op->index == array->count)
+          owned = true;
+      }
+      ok &= owned;
+      for (unsigned j = 0; ok && j < op->index; ++j) {
+        const shell_sair_operation_t *value =
+            &graph->sair_operations[i + j + 1u];
+        const shell_dep_sparse_literal_entry_t *key = &array->entries[j];
+        ok &= value->kind == SHELL_SAIR_VALUE_COMPOSITION &&
+              value->before_ordinal == op->before_ordinal &&
+              value->source_offset == op->source_offset &&
+              value->source_length == op->source_length && !value->index &&
+              value->value_kind == SHELL_SAIR_VALUE_EXACT &&
+              value->value_len == key->key_length && value->value &&
+              !memcmp(value->value, array->name + key->key_offset,
+                      key->key_length);
+      }
+      vector_field_end = i + 1u + op->index;
+      break;
+    }
     case SHELL_SAIR_POSITIONAL_LIST: {
       variable_view.observed_status = 0u;
       const dep_sair_positional_frame_t *frame = variable_view.positionals;
@@ -69371,7 +69434,12 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           ok &= loop->literal ? first == i : first != i;
           size_t word_cursor = loop->words_start;
           size_t vector_start, vector_end;
-          bool vector = dep_sair_whole_for_vector(graph->sair_source, loop,
+          shell_dep_sparse_reference_t sparse_reference;
+          bool sparse = dep_sair_whole_for_sparse_keys(
+              graph->sair_source, loop, &vector_start, &vector_end,
+              &sparse_reference);
+          bool vector =
+              sparse || dep_sair_whole_for_vector(graph->sair_source, loop,
                                                   &vector_start, &vector_end);
           bool mixed =
               !vector && dep_sair_mixed_for_vector(graph->sair_source, loop);
@@ -69410,7 +69478,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           if (vector) {
             const shell_sair_operation_t *marker =
                 first ? &graph->sair_operations[first - 1u] : NULL;
-            ok &= marker && marker->kind == SHELL_SAIR_POSITIONAL_LIST &&
+            ok &= marker &&
+                  marker->kind == (sparse ? SHELL_SAIR_SPARSE_ARRAY_KEYS
+                                          : SHELL_SAIR_POSITIONAL_LIST) &&
                   marker->index == i - first &&
                   marker->source_offset == vector_start &&
                   marker->source_length == vector_end - vector_start;
