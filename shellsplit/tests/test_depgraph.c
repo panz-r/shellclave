@@ -25973,6 +25973,34 @@ TEST(lowered_function_assignment_command_end_status) {
   pass_count++;
 }
 
+TEST(lowered_function_entry_observes_caller_precompletion_status) {
+  shell_dep_graph_t graph;
+  const char *source =
+      "work() { echo \"$?\"; return 7; }; false; work; echo \"$?\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const char expected[] = "17";
+  unsigned count = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION) {
+      ASSERT(count < 2 && op->value_len == 1 &&
+             op->value[0] == expected[count]);
+      ++count;
+    }
+  }
+  ASSERT(count == 2);
+  source = "work() { return; }; false; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  source = "work() { echo \"$?\"; }; logtool unknown; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -45221,6 +45249,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_post_negation_status_observation);
   RUN(lowered_function_implicit_negated_terminal_result);
   RUN(lowered_function_assignment_command_end_status);
+  RUN(lowered_function_entry_observes_caller_precompletion_status);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

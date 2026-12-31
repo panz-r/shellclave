@@ -48852,7 +48852,9 @@ dep_loop_activate_function(dep_loop_lowering_t *script, size_t function,
   if (status != SHELL_DEP_OK)
     return status;
   uint32_t parent_function = script->active_function;
-  script->observed_status = 0;
+  /* Bash enters a function with the caller's current last status; the
+   * call itself has not completed yet. The positional activation does not
+   * manufacture a successful result at entry. */
   script->active_function = (uint32_t)function + 1u;
   script->active_function_mask |= UINT64_C(1) << function;
   ++script->active_function_depth;
@@ -61312,7 +61314,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
           dep_validation_error(r, "invalid actual call frame");
         if (ok)
           ++activation_depth;
-        variable_view.observed_status = 0u;
       } else if (op->kind == SHELL_SAIR_FUNCTION_RETURN) {
         if (!activation_depth) {
           dep_validation_error(r, "orphan argument activation return");
@@ -61972,7 +61973,8 @@ static SHELL_NONNULL(1) void dep_sair_journal_skip(dep_sair_journal_t *r,
  * framing: its final predicate gets its own ordinal. */
 static SHELL_NONNULL(1) bool dep_sair_journal_segment(
     dep_sair_journal_t *r, size_t start, size_t end, bool guard,
-    dep_loop_transfer_t transfer, size_t loop_target) {
+    dep_loop_transfer_t transfer, size_t loop_target,
+    bool entry_status_available) {
   const char *source = r->graph->sair_source;
   start = shell_source_skip_list_trivia(source, end, start);
   if (start == end)
@@ -61989,7 +61991,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
     return false;
   bool chain = guard && dep_guard_chain(source + start, &parsed);
   const shell_sair_operation_t *last = NULL;
-  bool status_available = false;
+  bool status_available = entry_status_available;
   for (uint32_t j = 0; j < parsed.count; ++j) {
     const shell_range_t *range = &parsed.cmds[j];
     dep_token_list_t tokens;
@@ -62039,6 +62041,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       ++r->ordinal;
       last = NULL;
     }
+    bool incoming_status = status_available;
     size_t function = dep_sair_function_target(
         source, r->spans, r->function_definitions, &tokens);
     if (function != SIZE_MAX) {
@@ -62074,9 +62077,9 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       r->active_function = (uint32_t)function + 1u;
       r->active_function_mask |= UINT64_C(1) << function;
       ++r->active_function_depth;
-      bool ok = dep_sair_journal_segment(r, def->body_start, tail.execution_end,
-                                         false, DEP_LOOP_TRANSFER_NONE,
-                                         SHELL_SAIR_NO_SELECTION);
+      bool ok = dep_sair_journal_segment(
+          r, def->body_start, tail.execution_end, false, DEP_LOOP_TRANSFER_NONE,
+          SHELL_SAIR_NO_SELECTION, incoming_status);
       if (ok && tail.request_end) {
         const shell_sair_operation_t *request =
             dep_sair_journal_take(r, SHELL_SAIR_FUNCTION_RETURN_REQUEST,
@@ -62454,7 +62457,7 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
             child->end > top->as.list.reached ||
             !dep_sair_journal_segment(r, top->as.list.cursor, child->start,
                                       false, DEP_LOOP_TRANSFER_NONE,
-                                      top->loop_target))
+                                      top->loop_target, false))
           goto fail;
         top->as.list.child_end = child->end;
         top->state = DEP_SAIR_JOURNAL_LIST_AFTER_COMPOUND;
@@ -62467,7 +62470,7 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
         top->transfer = top->as.list.tail_transfer;
         if (!dep_sair_journal_segment(r, top->as.list.cursor,
                                       top->as.list.reached, false,
-                                      top->transfer, top->loop_target))
+                                      top->transfer, top->loop_target, false))
           goto fail;
         dep_sair_journal_skip(r, top->as.list.end);
         complete = true;
@@ -62703,7 +62706,7 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
         if ((loop && ++r->guard_visits[owner] > DEP_SCRIPT_UNROLL_LIMIT) ||
             !dep_sair_journal_segment(r, span->guard_start, span->guard_end,
                                       true, DEP_LOOP_TRANSFER_NONE,
-                                      top->loop_target))
+                                      top->loop_target, false))
           goto fail;
         bool function = r->function_guard_truth != 0;
         const shell_sair_operation_t *predicate =
@@ -63218,7 +63221,6 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         if (ok) {
           active_functions |= UINT64_C(1) << owner;
           ++activation_depth;
-          variable_view.observed_status = 0u;
         }
       }
       break;
