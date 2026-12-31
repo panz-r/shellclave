@@ -25659,6 +25659,35 @@ TEST(lowered_function_mixed_actual_vector_contributions) {
   pass_count++;
 }
 
+TEST(lowered_nested_nonrecursive_function_activation_stack) {
+  shell_dep_graph_t graph;
+  const char *source =
+      "set -- root; inner() { echo \"$1\"; set -- changed; :; }; outer() { "
+      "echo \"$1\"; inner nested; echo \"$1\"; :; }; outer parent; echo \"$1\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const char *expected[] = {"parent", "nested", "parent", "root"};
+  unsigned observed = 0, calls = 0, returns = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_FUNCTION_CALL)
+      ++calls;
+    if (op->kind == SHELL_SAIR_FUNCTION_RETURN)
+      ++returns;
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION) {
+      ASSERT(observed < 4 && op->value_len == strlen(expected[observed]) &&
+             !memcmp(op->value, expected[observed], op->value_len));
+      ++observed;
+    }
+  }
+  ASSERT(observed == 4 && calls == 2 && returns == 2);
+  source = "first() { second; :; }; second() { first; :; }; first";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_return_of_fixed_builtin) {
   shell_dep_graph_t graph;
   const char *source = "work() { true ignored; }; work";
@@ -44731,6 +44760,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_actual_arguments_precede_callee_scalar_changes);
   RUN(lowered_function_forwards_actual_vector_and_selected_slice);
   RUN(lowered_function_mixed_actual_vector_contributions);
+  RUN(lowered_nested_nonrecursive_function_activation_stack);
   RUN(lowered_function_implicit_return_of_fixed_builtin);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);

@@ -1825,6 +1825,7 @@ typedef struct {
  * An ordinal identifies the next command segment, or the final ordinal + 1
  * after the last segment. */
 #define SHELL_SAIR_MAX_OPERATIONS 8192u
+#define SHELL_SAIR_MAX_ACTIVE_FUNCTIONS 8u
 #define SHELL_SAIR_NO_SELECTION UINT32_MAX
 
 typedef enum {
