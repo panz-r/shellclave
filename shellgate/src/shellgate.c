@@ -1837,6 +1837,7 @@ static const char *rejected_feature_name(uint32_t bits) {
       {SHELL_FEAT_LOOPS, "loop"},
       {SHELL_FEAT_CONDITIONALS, "conditional"},
       {SHELL_FEAT_IF, "if statement"},
+      {SHELL_FEAT_FUNCTION, "function declaration"},
       {SHELL_FEAT_CASE, "case statement"},
       {SHELL_FEAT_VARS, "variable expansion"},
       {SHELL_FEAT_GLOBS, "glob pattern"},
@@ -2712,6 +2713,13 @@ sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd, size_t cmd_len,
   /* A lowered empty list has no segments. Its lexical loop keywords
    * are not execution stages. */
   bool lowered = graph.sair_source != NULL;
+  /* The semantic journal is the source of truth even if a truncated
+   * lexical feature inventory missed the declaration. Opt-in changes no
+   * external command policy or executor contract. */
+  if (lowered && (gate->reject_mask & SHELL_FEAT_FUNCTION))
+    for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+      if (graph.sair_operations[j].kind == SHELL_SAIR_FUNCTION_DEFINITION)
+        return sg_reject_feature(out, &bw, "function declaration");
   if (parse_truncated && lowered) {
     parse_truncated = false;
     feat = rejected_feature_name(ir.source_features & gate->reject_mask);

@@ -4830,14 +4830,14 @@ static void tokenizer_test_canonical_control_compounds_rejected(void) {
       {"while read line; do echo \"$line\"; done", SHELL_PROCESS_EUNMODELED},
       {"until test -f file; do sleep 1; done", SHELL_PROCESS_EUNMODELED},
       {"case value in *value[a-z]*) echo yes;; esac", SHELL_PROCESS_EPARSE},
-      {"function example { echo yes; }", SHELL_PROCESS_EPARSE},
-      {"example() { echo yes; }", SHELL_PROCESS_EPARSE},
+      {"function example { echo yes; }", SHELL_PROCESS_OK},
+      {"example() { echo yes; }", SHELL_PROCESS_OK},
       {"example() ( echo yes )", SHELL_PROCESS_EPARSE},
-      {"example () { echo yes; }", SHELL_PROCESS_EPARSE},
-      {"example ( ) { echo yes; }", SHELL_PROCESS_EPARSE},
+      {"example () { echo yes; }", SHELL_PROCESS_OK},
+      {"example ( ) { echo yes; }", SHELL_PROCESS_OK},
       {"example\t(\t) ( echo yes )", SHELL_PROCESS_EPARSE},
-      {"example\\\n() { echo yes; }", SHELL_PROCESS_EPARSE},
-      {"function example () { echo yes; }", SHELL_PROCESS_EPARSE},
+      {"example\\\n() { echo yes; }", SHELL_PROCESS_EUNMODELED},
+      {"function example () { echo yes; }", SHELL_PROCESS_OK},
       {"function example ( ) ( echo yes )", SHELL_PROCESS_EPARSE},
       {"cat <(while read line; do echo $line; done)", SHELL_PROCESS_EPARSE},
       {"echo prefix; do echo invalid; done", SHELL_PROCESS_EPARSE},
@@ -4848,7 +4848,7 @@ static void tokenizer_test_canonical_control_compounds_rejected(void) {
       {"sele\\\nct item in one; d\\\no :; do\\\nne", SHELL_PROCESS_EPARSE},
       {"ca\\\nse item i\\\nn *item[a-z]*) :;; esa\\\nc", SHELL_PROCESS_EPARSE},
       {"cop\\\nroc :", SHELL_PROCESS_EPARSE},
-      {"fun\\\nction example { :; }", SHELL_PROCESS_EPARSE},
+      {"fun\\\nction example { :; }", SHELL_PROCESS_OK},
   };
   bool valid = true;
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
@@ -4870,34 +4870,41 @@ static void tokenizer_test_canonical_control_compounds_rejected(void) {
     size_t count = SIZE_MAX;
     bool features = true;
     size_t length = strlen(cases[i].source);
-    valid =
-        valid &&
-        shell_process_command(cases[i].source, length, NULL, &infos,
-                              &info_count) == SHELL_PROCESS_EPARSE &&
-        infos == NULL && info_count == 0 &&
-        shell_process_commands(cases[i].source, length, NULL, &processed) ==
-            SHELL_PROCESS_EPARSE &&
-        processed.commands == NULL && processed.command_count == 0 &&
-        processed.groups == NULL && processed.group_count == 0 &&
-        processed.group_io_ops == NULL && processed.group_io_op_count == 0 &&
-        shell_build_netargv_sequence_buffer(cases[i].source, length, NULL,
-                                            &netargv, &count, &features) ==
-            SHELL_PROCESS_EPARSE &&
-        netargv.data == NULL && count == 0 && !features &&
-        shell_build_command_netseq_buffer(cases[i].source, length, NULL,
-                                          &command_netseq,
-                                          &count) == cases[i].sequence_status &&
-        command_netseq.data == NULL && count == 0 &&
-        shell_build_type_netseq_buffer(cases[i].source, length, NULL,
-                                       &type_netseq,
-                                       &count) == cases[i].sequence_status &&
-        type_netseq.data == NULL && count == 0 &&
-        shell_build_anomaly_netseqs_buffer(
-            cases[i].source, length, NULL, &paired_command, &paired_type,
-            &count) == cases[i].sequence_status &&
-        paired_command.data == NULL && paired_type.data == NULL && count == 0;
+    valid = valid &&
+            shell_process_command(cases[i].source, length, NULL, &infos,
+                                  &info_count) == SHELL_PROCESS_EPARSE &&
+            infos == NULL && info_count == 0 &&
+            shell_process_commands(cases[i].source, length, NULL, &processed) ==
+                SHELL_PROCESS_EPARSE &&
+            processed.commands == NULL && processed.command_count == 0 &&
+            processed.groups == NULL && processed.group_count == 0 &&
+            processed.group_io_ops == NULL &&
+            processed.group_io_op_count == 0 &&
+            shell_build_netargv_sequence_buffer(cases[i].source, length, NULL,
+                                                &netargv, &count, &features) ==
+                SHELL_PROCESS_EPARSE &&
+            netargv.data == NULL && count == 0 && !features &&
+            shell_build_command_netseq_buffer(cases[i].source, length, NULL,
+                                              &command_netseq, &count) ==
+                cases[i].sequence_status &&
+            command_netseq.length == 0 && count == 0 &&
+            shell_build_type_netseq_buffer(cases[i].source, length, NULL,
+                                           &type_netseq, &count) ==
+                cases[i].sequence_status &&
+            type_netseq.length == 0 && count == 0 &&
+            shell_build_anomaly_netseqs_buffer(
+                cases[i].source, length, NULL, &paired_command, &paired_type,
+                &count) == cases[i].sequence_status &&
+            paired_command.length == 0 && paired_type.length == 0 && count == 0;
+    if (cases[i].sequence_status != SHELL_PROCESS_OK)
+      valid = valid && !command_netseq.data && !type_netseq.data &&
+              !paired_command.data && !paired_type.data;
+    shell_netstring_buffer_free(&command_netseq);
+    shell_netstring_buffer_free(&type_netseq);
+    shell_netstring_buffer_free(&paired_command);
+    shell_netstring_buffer_free(&paired_type);
   }
-  test("Canonical APIs reject unsupported control compounds", valid);
+  test("Flat APIs reject compounds and dormant bodies emit no commands", valid);
 
   /* A well-formed `if` is supported: the canonical APIs return its commands,
    * without the keywords, and its group. */
@@ -18239,19 +18246,22 @@ TEST(malformed_syntax_is_rejected_atomically) {
 }
 
 /* These sources are valid shell syntax and must remain lexically available for
- * diagnostics. The semantic adapters deliberately reject them together: they
+ * diagnostics. Flat adapters reject them. Graph-backed adapters
  * must never flatten definition, control, or array semantics into executable
  * argv records. This test runs against both Shellsplit library variants. */
 TEST(unsupported_semantics_are_rejected_atomically) {
   static const char infinite_loop[] = "while true; do :; done";
   static const char array_declaration[] = "declare -a items";
-  static const char *const cases[] = {
+  static const char continued_name[] = "worker\\\n() { :; }";
+  static const char *const declarations[] = {
       "worker () { :; }",
       "worker ( ) { :; }",
-      "worker\t(\t) ( : )",
-      "worker\\\n() { :; }",
       "function worker () { :; }",
+  };
+  static const char *const cases[] = {
+      "worker\t(\t) ( : )",
       "function worker ( ) ( : )",
+      continued_name,
       "select item in one; do :; done",
       infinite_loop,
       "coproc worker { :; }",
@@ -18275,8 +18285,10 @@ TEST(unsupported_semantics_are_rejected_atomically) {
       "case value in [a-z]) :;; esac",
       "case value in [[:ascii:]]) :;; esac",
   };
-  for (size_t i = 0; i < ARRAY_COUNT(cases); i++) {
-    const char *input = cases[i];
+  for (size_t i = 0; i < ARRAY_COUNT(declarations) + ARRAY_COUNT(cases); i++) {
+    bool definition = i < ARRAY_COUNT(declarations);
+    const char *input =
+        definition ? declarations[i] : cases[i - ARRAY_COUNT(declarations)];
     size_t length = strlen(input);
     shell_limits_t strict = {.max_subcommands = SHELL_MAX_SUBCOMMANDS,
                              .strict_mode = true};
@@ -18324,25 +18336,32 @@ TEST(unsupported_semantics_are_rejected_atomically) {
     CHECK(netargv.data == NULL && netargv.length == 0 && count == 0 &&
           !features);
     count = SIZE_MAX;
+    bool unmodeled = input == infinite_loop || input == array_declaration ||
+                     input == continued_name;
     const shell_process_status_t sequence_status =
-        (input == infinite_loop || input == array_declaration)
-            ? SHELL_PROCESS_EUNMODELED
-            : SHELL_PROCESS_EPARSE;
+        definition  ? SHELL_PROCESS_OK
+        : unmodeled ? SHELL_PROCESS_EUNMODELED
+                    : SHELL_PROCESS_EPARSE;
     CHECK(shell_build_command_netseq_buffer(
               input, length, NULL, &command_netseq, &count) == sequence_status);
-    CHECK(command_netseq.data == NULL && command_netseq.length == 0 &&
-          count == 0);
+    CHECK(command_netseq.length == 0 && count == 0);
     count = SIZE_MAX;
     CHECK(shell_build_type_netseq_buffer(input, length, NULL, &type_netseq,
                                          &count) == sequence_status);
-    CHECK(type_netseq.data == NULL && type_netseq.length == 0 && count == 0);
+    CHECK(type_netseq.length == 0 && count == 0);
     count = SIZE_MAX;
     CHECK(shell_build_anomaly_netseqs_buffer(input, length, NULL,
                                              &anomaly_commands, &anomaly_types,
                                              &count) == sequence_status);
-    CHECK(anomaly_commands.data == NULL && anomaly_commands.length == 0 &&
-          anomaly_types.data == NULL && anomaly_types.length == 0 &&
+    CHECK(anomaly_commands.length == 0 && anomaly_types.length == 0 &&
           count == 0);
+    if (!definition)
+      CHECK(!command_netseq.data && !type_netseq.data &&
+            !anomaly_commands.data && !anomaly_types.data);
+    shell_netstring_buffer_free(&command_netseq);
+    shell_netstring_buffer_free(&type_netseq);
+    shell_netstring_buffer_free(&anomaly_commands);
+    shell_netstring_buffer_free(&anomaly_types);
     CHECK(shell_transform_command_line(input, length, NULL, &transformed,
                                        &transformed_count) ==
           SHELL_TRANSFORM_EPARSE);
@@ -18350,10 +18369,16 @@ TEST(unsupported_semantics_are_rejected_atomically) {
     CHECK(shell_abstract_command_parse(input, length, &abstract) ==
           SHELL_ABSTRACT_EPARSE);
     CHECK(abstract == NULL);
+    if (definition) {
+      CHECK(shell_dep_graph_parse(input, length, ".", NULL, &graph) ==
+            SHELL_DEP_OK);
+      CHECK(!graph.node_count && !graph.edge_count &&
+            graph.sair_operation_count == 1 &&
+            graph.sair_operations[0].kind == SHELL_SAIR_FUNCTION_DEFINITION);
+      continue;
+    }
     CHECK(shell_dep_graph_parse(input, length, ".", NULL, &graph) ==
-          ((input == infinite_loop || input == array_declaration)
-               ? SHELL_DEP_EUNMODELED
-               : SHELL_DEP_EPARSE));
+          (unmodeled ? SHELL_DEP_EUNMODELED : SHELL_DEP_EPARSE));
     CHECK(graph.node_count == 0 && graph.edge_count == 0 &&
           graph.cwd_buf.len == 0 &&
           (graph.status & SHELL_DEP_STATUS_ERROR) != 0);

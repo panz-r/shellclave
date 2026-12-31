@@ -42,7 +42,8 @@ extern "C" {
    (1u << 4) | /* HEREDOC      */                                              \
    (1u << 5) | /* HERESTRING   */                                              \
    (1u << 8) | /* CONDITIONALS */                                              \
-   (1u << 9))  /* CASE         */
+   (1u << 9) | /* CASE         */                                              \
+   (1u << 20)) /* FUNCTION     */
 
 /* Ensure SG_REJECT_MASK_DEFAULT bits match SHELL_FEAT_* in shell_tokenizer.h */
 #ifdef __cplusplus
@@ -65,7 +66,7 @@ SG_STATIC_ASSERT((SG_REJECT_MASK_DEFAULT & SHELL_FEAT_IF) == 0,
 SG_STATIC_ASSERT(SG_REJECT_MASK_DEFAULT ==
                      (SHELL_FEAT_ARITH | SHELL_FEAT_HEREDOC |
                       SHELL_FEAT_HERESTRING | SHELL_FEAT_CONDITIONALS |
-                      SHELL_FEAT_CASE),
+                      SHELL_FEAT_CASE | SHELL_FEAT_FUNCTION),
                  "the default mask holds exactly these features");
 #undef SG_STATIC_ASSERT
 

@@ -1313,10 +1313,13 @@ TEST(basic_evaluation_matrix) {
        i < sizeof(function_declarations) / sizeof(function_declarations[0]);
        i++) {
     memset(&result, 0, sizeof(result));
-    ASSERT(eval_with_prefix(g, function_declarations[i], 32, &result) ==
-           SG_ERR_PARSE);
+    bool modeled_declaration = i != 3u && i != 6u;
+    ASSERT(eval_with_prefix(g, function_declarations[i], 64, &result) ==
+           (modeled_declaration ? SG_OK : SG_ERR_PARSE));
     ASSERT(result.verdict == SG_VERDICT_REJECT && !result.truncated);
-    ASSERT(strcmp(result.deny_reason, "parse error") == 0);
+    ASSERT(strcmp(result.deny_reason, modeled_declaration
+                                          ? "function declaration not allowed"
+                                          : "parse error") == 0);
   }
 
   ASSERT(eval_with_prefix(g, "{ echo x; }", 4, &result) == SG_ERR_TRUNC);

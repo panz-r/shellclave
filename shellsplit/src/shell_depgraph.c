@@ -54183,6 +54183,12 @@ size_t shell_analysis_loop_start(const char *source, size_t length) {
   if (length > UINT32_MAX)
     return length;
   size_t start = shell_source_skip_list_trivia(source, length, 0);
+  /* Function declarations enter the same source-owned semantic engine.
+   * Do not interpret dormant body ranges as ordinary reached commands. */
+  bool possible_function = memchr(source, '{', length) != NULL;
+  if (possible_function &&
+      shell_source_sair_function_candidate(source, length, start))
+    return start;
   size_t candidate = start;
   while (shell_source_match_plain_word(source, length, candidate, "{", 1, NULL))
     candidate = shell_source_skip_list_trivia(source, length, candidate + 1);
@@ -54196,7 +54202,9 @@ size_t shell_analysis_loop_start(const char *source, size_t length) {
     if (byte != ';' && byte != '\n')
       continue;
     cursor = shell_source_skip_inline_continuations(source, length, cursor);
-    if (dep_loop_keyword(source, length, cursor))
+    if (dep_loop_keyword(source, length, cursor) ||
+        (possible_function &&
+         shell_source_sair_function_candidate(source, length, cursor)))
       break;
   }
   if (cursor == length)
@@ -54212,6 +54220,9 @@ size_t shell_analysis_loop_start(const char *source, size_t length) {
     return length;
   bool separated = false;
   while (shell_tokenizer_next(&state, &token)) {
+    if (possible_function && separated &&
+        shell_source_sair_function_candidate(source, length, token.position))
+      return start;
     if (state.loop_depth)
       return separated && dep_loop_keyword(source, length, token.position)
                  ? start
@@ -54486,7 +54497,9 @@ static SHELL_NONNULL(1, 7) shell_dep_error_t dep_graph_parse_root(
   bool try_loop = !fast || range_limit;
   if (fast && fast->status == SHELL_STATUS_OK) {
     for (uint32_t i = 0; i < fast->count; ++i)
-      if (fast->cmds[i].features & SHELL_FEAT_LOOPS) {
+      if ((fast->cmds[i].features & SHELL_FEAT_LOOPS) ||
+          (fast->group_count && shell_source_sair_function_candidate(
+                                    cmd, cmd_len, fast->cmds[i].start))) {
         try_loop = true;
         break;
       }

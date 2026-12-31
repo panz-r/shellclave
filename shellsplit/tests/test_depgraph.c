@@ -25911,6 +25911,26 @@ TEST(lowered_function_keyword_definition_and_reached_replacement) {
   pass_count++;
 }
 
+TEST(source_function_syntax_enters_verified_activation_lowering) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("work() { echo \"$1\"; return 3; }; work actual; echo \"$?\"",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.sair_source && count_type(&graph, SHELL_NODE_CMD) == 2);
+  ASSERT(parse("set -- caller; function work { echo \"$1\"; :; }; work inner; "
+               "echo \"$1\"",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("work() { logtool wrong; }; echo ok", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         count_type(&graph, SHELL_NODE_CMD) == 1);
+  ASSERT(parse("echo 'work() { :; }'; echo ok", &graph) == SHELL_DEP_OK);
+  ASSERT(!graph.sair_source);
+  ASSERT(parse("work() { work; :; }; work", &graph) != SHELL_DEP_OK);
+  ASSERT(parse("work() { local x=opaque; :; }; work", &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_loop_redirect_before_transfer) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x y; do >out echo \"$i\"; break; done", &graph) ==
@@ -44983,6 +45003,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_result_consumed_by_actual_status_expansion);
   RUN(lowered_for_mixed_vector_and_scalar_snapshot);
   RUN(lowered_function_keyword_definition_and_reached_replacement);
+  RUN(source_function_syntax_enters_verified_activation_lowering);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);

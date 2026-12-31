@@ -2770,6 +2770,12 @@ static void semantics_test_modern_shell_syntax_boundaries(void) {
       "declare \\-a values",
       "declare -$'a' values",
   };
+  static const char continued_name[] = "worker\\\n() { :; }";
+  static const char *const declarations[] = {
+      "worker () { :; }",
+      "worker ( ) { :; }",
+      "function worker () { :; }",
+  };
   static const char *const rejected[] = {
       "items=(one two)",
       "echo \"$( (time;) )\"",
@@ -2803,12 +2809,9 @@ static void semantics_test_modern_shell_syntax_boundaries(void) {
       "echo one { literal; }",
       "echo one (cat)",
       "echo one ((1))",
-      "worker () { :; }",
-      "worker ( ) { :; }",
       "worker\t(\t) ( : )",
-      "worker\\\n() { :; }",
-      "function worker () { :; }",
       "function worker ( ) ( : )",
+      continued_name,
       "declare arr[0]",
       "declare 'arr[0]'",
       "declare arr\\[0\\]",
@@ -2820,11 +2823,16 @@ static void semantics_test_modern_shell_syntax_boundaries(void) {
       "printf '%s' \"${values[0]}\"",
   };
   const size_t count_unmodeled = sizeof(unmodeled) / sizeof(*unmodeled);
-  for (size_t i = 0; i < count_unmodeled + sizeof(rejected) / sizeof(*rejected);
+  const size_t count_rejected = sizeof(rejected) / sizeof(*rejected);
+  const size_t count_definitions = sizeof(declarations) / sizeof(*declarations);
+  for (size_t i = 0; i < count_unmodeled + count_rejected + count_definitions;
        i++) {
     bool unmodeled_case = i < count_unmodeled;
-    const char *input =
-        unmodeled_case ? unmodeled[i] : rejected[i - count_unmodeled];
+    bool definition = i >= count_unmodeled + count_rejected;
+    const char *input = unmodeled_case ? unmodeled[i]
+                        : definition
+                            ? declarations[i - count_unmodeled - count_rejected]
+                            : rejected[i - count_unmodeled];
     shell_process_status_t expected =
         unmodeled_case ? SHELL_PROCESS_EUNMODELED : SHELL_PROCESS_EPARSE;
     shell_parse_result_t fast = {0};
@@ -2847,24 +2855,26 @@ static void semantics_test_modern_shell_syntax_boundaries(void) {
         shell_abstract_command_parse(input, strlen(input), &abstract);
     shell_dep_error_t graph_status =
         shell_dep_graph_parse(input, strlen(input), ".", NULL, &graph);
-    bool rejected_everywhere =
+    bool expected_results =
         process_status == expected && processed.commands == NULL &&
         processed.command_count == 0 && flat_status == expected &&
         flat == NULL && flat_count == 0 &&
         transform_status == SHELL_TRANSFORM_EPARSE && transformed == NULL &&
         transformed_count == 0 && abstract_status == SHELL_ABSTRACT_EPARSE &&
         abstract == NULL &&
-        graph_status ==
-            (unmodeled_case ? SHELL_DEP_EUNMODELED : SHELL_DEP_EPARSE) &&
+        graph_status == (definition ? SHELL_DEP_OK
+                         : (unmodeled_case || input == continued_name)
+                             ? SHELL_DEP_EUNMODELED
+                             : SHELL_DEP_EPARSE) &&
         graph.node_count == 0 && graph.edge_count == 0 &&
         (fast_status == SHELL_OK || fast_status == SHELL_EPARSE);
-    if (!rejected_everywhere)
+    if (!expected_results)
       fprintf(stderr,
-              "modern rejection mismatch for %s: fast=%d process=%d flat=%d "
+              "adapter status mismatch for %s: fast=%d process=%d flat=%d "
               "transform=%d abstract=%d graph=%d\n",
               input, (int)fast_status, (int)process_status, (int)flat_status,
               (int)transform_status, (int)abstract_status, (int)graph_status);
-    CHECK(rejected_everywhere);
+    CHECK(expected_results);
     shell_command_infos_free(flat, flat_count);
     shell_processed_commands_free(&processed);
     shell_transformed_command_list_free(transformed, transformed_count);
