@@ -13806,6 +13806,41 @@ test_array_derived_dispatch_manifest_requires_defined_keys_not_unique_value_byte
   st_policy_free(dispatch);
 }
 
+static void
+test_source_lowered_dispatch_manifest_uses_actual_successful_checkpoint_intervals(
+    void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  sg_gate_set_retain_sair_arguments(gate, true);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_LOOPS) == SG_OK);
+  st_policy_t *dispatch = command_policy("dispatch *"),
+              *checkpoint = command_policy("true");
+  sg_effect_operand_model_t id = {.shape_policy = dispatch,
+                                  .command = OPERAND_TEXT("dispatch"),
+                                  .argument = 1};
+  const sg_effect_rule_t rule = {
+      .id = 606596,
+      .first = {.kind = SG_EFFECT_COMMAND_KEY,
+                .owner_policy = dispatch,
+                .operand_model = &id},
+      .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = checkpoint},
+      .action = SG_EFFECT_REQUIRE_EXACT_DISPATCH_IDS,
+      .outcome = SG_VERDICT_DENY,
+      .exact_dispatch_ids = OPERAND_TEXT("1:a,1:b,"),
+      .exact_dispatch_count = 2};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "for i in x y; do dispatch a; dispatch b; true; done; dispatch phantom",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "for i in x y; do dispatch a; true; dispatch b; done",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(dispatch);
+  st_policy_free(checkpoint);
+}
+
 static void test_sparse_dispatch_requires_each_authored_id_once(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -82635,6 +82670,7 @@ int main(void) {
   test_root_loop_borrowed_effect_uses_actual_reached_argument_values();
   test_source_lowered_dispatch_manifest_uses_actual_bounded_occurrences();
   test_array_derived_dispatch_manifest_requires_defined_keys_not_unique_value_bytes();
+  test_source_lowered_dispatch_manifest_uses_actual_successful_checkpoint_intervals();
   test_sparse_dispatch_requires_each_authored_id_once();
   test_literal_recipe_input_prefix();
   test_reaching_positional_vector_command_policy();

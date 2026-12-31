@@ -45661,6 +45661,8 @@ static sg_error_t eval_sair_exact_dispatch_ids(
   }
   uint8_t first = SHELL_FLOW_NO_OWNER;
   uint64_t seen = 0;
+  bool interval_unproved = false;
+  const st_policy_t *checkpoint = step->rule.second.owner_policy;
   if (!memo->ready)
     goto unproved;
   unsigned required_count = step->rule.exact_dispatch_count;
@@ -45693,71 +45695,107 @@ static sg_error_t eval_sair_exact_dispatch_ids(
                                                &error, subjects, &slot);
     if (error != SG_OK)
       return error;
-    if (picked == FACT_NO)
-      continue;
-    if (picked != FACT_YES ||
-        !shell_flow_owner_contains(&memo->trace.standalone, owner)) {
+    if (picked != FACT_NO &&
+        (picked != FACT_YES ||
+         !shell_flow_owner_contains(&memo->trace.standalone, owner))) {
+      if (!checkpoint) {
+        first = owner;
+        goto unproved;
+      }
+      interval_unproved = true;
       first = owner;
-      goto unproved;
+      picked = FACT_NO;
     }
     uint16_t raw = memo->trace.raw_by_owner[owner];
-    if (step->rule.observation_phase == SG_EFFECT_PROTOCOL_RAW_SUCCESS ||
-        step->rule.observation_phase == SG_EFFECT_PROTOCOL_RAW_FAILURE) {
+    if (picked == FACT_YES &&
+        (step->rule.observation_phase == SG_EFFECT_PROTOCOL_RAW_SUCCESS ||
+         step->rule.observation_phase == SG_EFFECT_PROTOCOL_RAW_FAILURE)) {
       if (!raw) {
+        if (!checkpoint) {
+          first = owner;
+          goto unproved;
+        }
+        interval_unproved = true;
         first = owner;
-        goto unproved;
-      }
-      if ((raw == 1u) !=
-          (step->rule.observation_phase == SG_EFFECT_PROTOCOL_RAW_SUCCESS))
-        continue;
+        picked = FACT_NO;
+      } else if ((raw == 1u) != (step->rule.observation_phase ==
+                                 SG_EFFECT_PROTOCOL_RAW_SUCCESS))
+        picked = FACT_NO;
     }
-    uint64_t bit = 0;
-    if (array_mode) {
-      shell_command_field_cursor_t cursor = shell_command_field_cursor();
-      uint32_t remaining = SG_EFFECT_MAX_VISITS - *visits, initial = remaining;
-      if (slot == UINT32_MAX || !slot || !key.length) {
+    if (picked == FACT_YES) {
+      uint64_t bit = 0;
+      if (array_mode) {
+        shell_command_field_cursor_t cursor = shell_command_field_cursor();
+        uint32_t remaining = SG_EFFECT_MAX_VISITS - *visits,
+                 initial = remaining;
+        if (slot == UINT32_MAX || !slot || !key.length) {
+          first = owner;
+          goto unproved;
+        }
+        shell_command_field_seek_t seek =
+            shell_command_seek_certified_field_metered(
+                node, subjects->arguments, slot, &cursor, &remaining);
+        *visits += initial - remaining;
+        if (seek == SHELL_FIELD_BUDGET)
+          return SG_ERR_TRUNC;
+        uint64_t selected_key;
+        bool present;
+        if (seek != SHELL_FIELD_FOUND ||
+            shell_command_certified_field_count(cursor.value) != 1u ||
+            !shell_flow_sair_sparse_array_element_key(
+                &memo->array, owner, cursor.token, &selected_key, &present) ||
+            !present) {
+          first = owner;
+          goto unproved;
+        }
+        unsigned lo = 0, hi = memo->array.count;
+        while (lo < hi) {
+          unsigned mid = lo + (hi - lo) / 2u;
+          if (memo->array.keys[mid] < selected_key)
+            lo = mid + 1u;
+          else
+            hi = mid;
+        }
+        if (lo < memo->array.count && memo->array.keys[lo] == selected_key)
+          bit = UINT64_C(1) << lo;
+      } else
+        bit = declared_id_bit(step->rule.exact_dispatch_ids,
+                              step->rule.exact_dispatch_count, key, visits,
+                              &error);
+      if (error != SG_OK)
+        return error;
+      if (!bit || (seen & bit)) {
         first = owner;
-        goto unproved;
-      }
-      shell_command_field_seek_t seek =
-          shell_command_seek_certified_field_metered(node, subjects->arguments,
-                                                     slot, &cursor, &remaining);
-      *visits += initial - remaining;
-      if (seek == SHELL_FIELD_BUDGET)
-        return SG_ERR_TRUNC;
-      uint64_t selected_key;
-      bool present;
-      if (seek != SHELL_FIELD_FOUND ||
-          shell_command_certified_field_count(cursor.value) != 1u ||
-          !shell_flow_sair_sparse_array_element_key(
-              &memo->array, owner, cursor.token, &selected_key, &present) ||
-          !present) {
-        first = owner;
-        goto unproved;
-      }
-      unsigned lo = 0, hi = memo->array.count;
-      while (lo < hi) {
-        unsigned mid = lo + (hi - lo) / 2u;
-        if (memo->array.keys[mid] < selected_key)
-          lo = mid + 1u;
-        else
-          hi = mid;
-      }
-      if (lo < memo->array.count && memo->array.keys[lo] == selected_key)
-        bit = UINT64_C(1) << lo;
-    } else
-      bit =
-          declared_id_bit(step->rule.exact_dispatch_ids,
-                          step->rule.exact_dispatch_count, key, visits, &error);
-    if (error != SG_OK)
-      return error;
-    if (!bit || (seen & bit)) {
-      first = owner;
-      goto unproved;
+        if (!checkpoint)
+          goto unproved;
+        interval_unproved = true;
+      } else
+        seen |= bit;
     }
-    seen |= bit;
+    if (checkpoint) {
+      fact_truth_t grade =
+          memoized_command_test(subjects, node, checkpoint, &error);
+      if (error != SG_OK)
+        return error;
+      if (grade == FACT_UNKNOWN ||
+          (grade == FACT_YES &&
+           (!raw ||
+            !shell_flow_owner_contains(&memo->trace.standalone, owner)))) {
+        first = owner;
+        goto unproved;
+      }
+      if (grade == FACT_YES && raw == 1u) {
+        if (interval_unproved ||
+            seen != shell_flow_label_plane(1u, required_count)) {
+          first = owner;
+          goto unproved;
+        }
+        seen = 0;
+        interval_unproved = false;
+      }
+    }
   }
-  if (seen == shell_flow_label_plane(1u, required_count))
+  if (checkpoint || seen == shell_flow_label_plane(1u, required_count))
     return SG_OK;
 unproved:
   if (first == SHELL_FLOW_NO_OWNER)
@@ -45783,7 +45821,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                             sg_effect_result_t *best, int *rank,
                             sair_request_memo_t *source_requests) {
   if (step->rule.exact_dispatch_array.length ||
-      (graph->sair_source && !step->rule.second.owner_policy &&
+      (graph->sair_source &&
        (!step->rule.budget_exits ||
         step->rule.budget_exits == SG_EFFECT_CLEANUP_EXIT_ALL)))
     return eval_sair_exact_dispatch_ids(step, graph, source_requests, subjects,
