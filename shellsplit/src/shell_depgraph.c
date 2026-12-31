@@ -48650,7 +48650,7 @@ typedef struct {
   const shell_dep_for_plan_t *plan;
   dep_loop_transfer_t transfer;
   dep_partial_test_t partial;
-  bool guard, positional_set, positional_shift, printf_copy;
+  bool guard, positional_set, positional_shift, printf_copy, arithmetic_command;
   uint16_t raw_status; /* one plus exact raw byte, independent of ! */
   const dep_sair_positional_frame_t *positionals;
   uint16_t observed_status;
@@ -50124,6 +50124,17 @@ static bool dep_sair_function_tail(const char *source,
     dep_token_list_t request;
     uint16_t raw = 0u;
     size_t start = terminal_start + range->start;
+    if (range->kind == SHELL_COMMAND_ARITHMETIC) {
+      if ((range->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
+          range->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+          (range->type != SHELL_TYPE_SIMPLE &&
+           range->type != SHELL_TYPE_SEMICOLON) ||
+          (j + 1u < plan.body.count &&
+           plan.body.cmds[j + 1u].type != SHELL_TYPE_SIMPLE &&
+           plan.body.cmds[j + 1u].type != SHELL_TYPE_SEMICOLON))
+        return false;
+      continue;
+    }
     if (range->kind != SHELL_COMMAND_SIMPLE ||
         scan_tokens(source, start, range->len, range->kind, &request) ||
         request.malformed || !request.count)
@@ -50366,6 +50377,13 @@ dep_loop_activate_function(dep_loop_lowering_t *script, size_t function,
   return SHELL_DEP_OK;
 }
 
+static bool dep_guard_arithmetic_truth(const char *source, size_t length,
+                                       const dep_loop_variable_view_t *view,
+                                       bool *success);
+static bool dep_guard_stage_start(const char *source,
+                                  const shell_dep_for_plan_t *plan,
+                                  uint32_t stage, size_t *start);
+
 /* Flush a run of commands before a binding changes. The next run sees
  * all assignments up to its ordinal, including earlier words on this line. */
 static SHELL_NONNULL(1) shell_dep_error_t
@@ -50386,6 +50404,43 @@ static SHELL_NONNULL(1) shell_dep_error_t
   for (uint32_t j = 0; j < plan->body.count; j++) {
     const shell_range_t *r = &plan->body.cmds[j];
     size_t offset = start + r->start, eq;
+    if (r->kind == SHELL_COMMAND_ARITHMETIC) {
+      if (plan->body.group_count ||
+          (r->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
+          r->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+          (r->type != SHELL_TYPE_SIMPLE && r->type != SHELL_TYPE_SEMICOLON) ||
+          (j + 1u < plan->body.count &&
+           plan->body.cmds[j + 1u].type != SHELL_TYPE_SIMPLE &&
+           plan->body.cmds[j + 1u].type != SHELL_TYPE_SEMICOLON))
+        return SHELL_DEP_EUNMODELED;
+      size_t reached_start;
+      if (!dep_guard_stage_start(source, plan, j, &reached_start))
+        return SHELL_DEP_EUNMODELED;
+      status = dep_loop_record_reached_segment(script, cursor, reached_start,
+                                               DEP_LOOP_TRANSFER_NONE);
+      if (status != SHELL_DEP_OK)
+        return status;
+      const dep_loop_variable_view_t view = dep_loop_variable_view(script);
+      bool success;
+      if (!dep_guard_arithmetic_truth(source + offset, r->len, &view, &success))
+        return dep_composition_status(SHELL_DEP_EUNMODELED);
+      uint16_t raw = success ? 1u : 2u;
+      status = dep_loop_record_reached_segment(
+          script, reached_start, offset + r->len, DEP_LOOP_TRANSFER_NONE);
+      if (status != SHELL_DEP_OK)
+        return status;
+      dep_loop_segment_span_t *segment =
+          &script->segments[script->segment_count - 1u];
+      segment->arithmetic_command = true;
+      segment->raw_status = raw;
+      script->observed_status =
+          dep_sair_invert_status(raw, r->pipeline_negation_count);
+      cursor =
+          shell_source_skip_inline_continuations(source, end, offset + r->len);
+      if (cursor < end && source[cursor] == ';')
+        ++cursor;
+      continue;
+    }
     if (r->kind != SHELL_COMMAND_SIMPLE)
       continue;
     if (script->function_definitions) {
@@ -55628,7 +55683,8 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   variables.observed_status = span->observed_status;
   bool conditional = span->guard && plan->body.count == 1 &&
                      plan->body.cmds[0].kind == SHELL_COMMAND_CONDITIONAL;
-  bool arithmetic = span->guard && plan->body.count == 1 &&
+  bool arithmetic = (span->guard || span->arithmetic_command) &&
+                    plan->body.count == 1 &&
                     plan->body.cmds[0].kind == SHELL_COMMAND_ARITHMETIC;
   bool local_predicate = conditional || arithmetic;
   shell_dep_error_t status = SHELL_DEP_OK;
@@ -64116,6 +64172,37 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
         ++r->ordinal;
         last = NULL;
       }
+    }
+    if (!guard && range->kind == SHELL_COMMAND_ARITHMETIC) {
+      if ((range->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
+          range->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+          (range->type != SHELL_TYPE_SIMPLE &&
+           range->type != SHELL_TYPE_SEMICOLON) ||
+          (j + 1u < parsed.count &&
+           parsed.cmds[j + 1u].type != SHELL_TYPE_SIMPLE &&
+           parsed.cmds[j + 1u].type != SHELL_TYPE_SEMICOLON))
+        return false;
+      if (last) {
+        ++r->ordinal;
+        last = NULL;
+      }
+      const shell_sair_operation_t *arithmetic = dep_sair_journal_take(
+          r, SHELL_SAIR_COMMAND_OCCURRENCE, start + range->start,
+          start + range->start + range->len, true);
+      if (!arithmetic ||
+          r->graph->nodes[arithmetic->index].cmd.kind !=
+              SHELL_COMMAND_ARITHMETIC ||
+          r->graph->nodes[arithmetic->index].cmd.pipeline_negation_count !=
+              range->pipeline_negation_count ||
+          r->truth[arithmetic->index] == SHELL_CONDITIONAL_UNKNOWN)
+        return false;
+      r->last_status = dep_sair_invert_status((uint16_t)arithmetic->detail,
+                                              range->pipeline_negation_count);
+      if (!r->last_status)
+        return false;
+      status_available = true;
+      ++r->ordinal;
+      continue;
     }
     if (guard && (chain || parsed.count == 1) &&
         (range->kind == SHELL_COMMAND_CONDITIONAL ||
