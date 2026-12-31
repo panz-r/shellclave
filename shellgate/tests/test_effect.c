@@ -20485,6 +20485,18 @@ test_byte_policy_respects_attested_character_guard_reachability(void) {
         SG_VERDICT_DENY, rule.id);
 
   check(gate, "set --; [[ $# -ge 1 ]] && label 'éé'", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "IFS=' ' && v='a b' && set -- $v && [[ $# -gt 2 ]] && label 'éé'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(
+      gate,
+      "IFS=: && set -- 'a:b:c' && set -- $1 && test \"$#\" -lt 3 && label 'éé'",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "v='' && set -- $v && [[ -v 1 ]] && label 'éé'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "IFS=' ' && v='a b' && set -- $v && [[ ! -v 2 ]] && label 'éé'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "IFS=' ' && v='*' && set -- $v && [[ -v 2 ]] && label 'éé'",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "set -- ''; [[ $# -eq 1 ]] && label 'éé'", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
   check(gate, "set -- a b; shift && (( $# > 1 )) && label 'éé'",

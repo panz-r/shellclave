@@ -1950,9 +1950,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) unsigned control_refine_positional_returns(
   uint32_t remaining = UINT32_C(1) << 20;
   shell_flow_forward_index(flow, SHELL_FLOW_ENTRY_ID, &reached);
   shell_flow_schedule_build(flow, &reached, &schedule);
-  if (!shell_flow_positional_frames_limited(dep, flow, &schedule, frames,
-                                            &remaining))
-    return CONTROL_GUARDS_UNRESOLVED;
   shell_flow_command_index_t commands;
   shell_flow_command_index_build(flow, &reached, &commands);
   control_positional_binding_query_t bindings = {.dep = dep,
@@ -1962,6 +1959,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) unsigned control_refine_positional_returns(
                                                  .catalog = catalog,
                                                  .catalog_ready =
                                                      catalog_ready};
+  /* Build the same demand-owned actual frame used by command/effect policy;
+   * the catalog itself still uses the unbound census, avoiding recursion. */
+  if (!shell_reached_positional_frames_bound_limited(
+          dep, flow, &schedule, frames, &remaining,
+          control_positional_named_lookup, &bindings)) {
+    bindings.view.literal_catalog = NULL;
+    shell_reached_positional_destroy(&bindings.view);
+    return CONTROL_GUARDS_UNRESOLVED;
+  }
   unsigned result = 0u;
   for (uint8_t owner = shell_flow_owner_next(&guards, 0u);
        owner != SHELL_FLOW_NO_OWNER;
