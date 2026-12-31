@@ -29283,6 +29283,29 @@ TEST(
   pass_count++;
 }
 
+TEST(
+    sparse_literal_indexed_array_inventory_keeps_defined_keys_not_dense_count) {
+  const char *source = "jobs=([5]=b [2]=a [9]= [5]='last value')";
+  shell_dep_sparse_literal_array_t array;
+  ASSERT(shell_dep_sparse_literal_array_parse(source, strlen(source), &array));
+  ASSERT(array.name_length == 4u && !memcmp(array.name, "jobs", 4u) &&
+         array.count == 3u);
+  ASSERT(array.entries[0].key == 2u && array.entries[1].key == 5u &&
+         array.entries[2].key == 9u);
+  ASSERT(array.entries[2].value_length == 0u);
+  ASSERT(array.entries[1].value_length == 12u &&
+         !memcmp(source + array.entries[1].value_offset, "'last value'", 12u));
+  ASSERT(shell_dep_sparse_literal_array_parse("jobs=()", 7u, &array) &&
+         !array.count);
+  static const char *bad[] = {
+      "jobs=([01]=a)", "jobs=([-1]=a)", "jobs=([2]=$x)",
+      "jobs=([2]=*)",  "jobs=(a b)",    "jobs=([9223372036854775808]=x)"};
+  for (unsigned j = 0; j < sizeof bad / sizeof bad[0]; ++j)
+    ASSERT(
+        !shell_dep_sparse_literal_array_parse(bad[j], strlen(bad[j]), &array));
+  pass_count++;
+}
+
 TEST(lowered_function_terminal_getopts_returns_actual_parser_byte) {
   shell_dep_graph_t graph;
   const char *source =
@@ -48835,6 +48858,7 @@ int main(int argc, char **argv) {
   RUN(arithmetic_for_actual_body_marker_separates_transfer_and_completed_byte);
   RUN(lowered_arithmetic_for_actual_header_writes_and_body_occurrences);
   RUN(lowered_arithmetic_for_header_store_has_actual_binding_scope_not_stale_copy_origin);
+  RUN(sparse_literal_indexed_array_inventory_keeps_defined_keys_not_dense_count);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);

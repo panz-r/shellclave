@@ -18032,6 +18032,82 @@ static bool dep_getopts_restart_request(const char *source, size_t length) {
   return length == 8u && !memcmp(source, "OPTIND=1", 8u);
 }
 
+bool shell_dep_sparse_literal_array_parse(
+    const char *source, size_t length, shell_dep_sparse_literal_array_t *out) {
+  if (length < 4u || length > UINT32_MAX || source[length - 1u] != ')')
+    return false;
+  const char *eq = memchr(source, '=', length);
+  if (!eq || eq + 2 >= source + length || eq[1] != '(')
+    return false;
+  size_t name = (size_t)(eq - source), at = name + 2u, end = length - 1u;
+  if (!dep_logical_env_name_valid(source, (uint32_t)name) ||
+      shell_builtin_name_index(source, name) ||
+      !shell_builtin_plain_scalar_extra_name(source, name))
+    return false;
+  shell_dep_sparse_literal_array_t array = {.name = source,
+                                            .name_length = (uint32_t)name,
+                                            .source_length = (uint32_t)length};
+  unsigned words = 0;
+  while (at < end) {
+    while (at < end && (source[at] == ' ' || source[at] == '\t'))
+      ++at;
+    if (at == end)
+      break;
+    if (++words > SHELL_DEP_MAX_TOKENS || source[at++] != '[' || at == end ||
+        !shell_ascii_digit((unsigned char)source[at]))
+      return false;
+    if (source[at] == '0' && at + 1u < end &&
+        shell_ascii_digit((unsigned char)source[at + 1u]))
+      return false;
+    uint64_t key = 0;
+    do {
+      unsigned digit = (unsigned)(source[at++] - '0');
+      if (key > (INT64_MAX - (uint64_t)digit) / 10u ||
+          !shell_source_work_charge(1))
+        return false;
+      key = key * 10u + digit;
+    } while (at < end && shell_ascii_digit((unsigned char)source[at]));
+    if (at + 1u >= end || source[at] != ']' || source[at + 1u] != '=')
+      return false;
+    at += 2u;
+    size_t value = at;
+    if (at < end && source[at] != ' ' && source[at] != '\t') {
+      size_t decoded;
+      if (!shell_source_skip_shell_word(source, end, at, &at) || at <= value ||
+          shell_source_argument_has_dynamic_syntax(source + value,
+                                                   at - value) ||
+          !shell_word_visit_static_argument(source + value, at - value, NULL,
+                                            NULL, &decoded))
+        return false;
+    }
+    if (at < end && source[at] != ' ' && source[at] != '\t')
+      return false;
+    unsigned lo = 0, hi = array.count;
+    while (lo < hi) {
+      unsigned mid = lo + (hi - lo) / 2u;
+      if (array.entries[mid].key < key)
+        lo = mid + 1u;
+      else
+        hi = mid;
+    }
+    if (lo == array.count || array.entries[lo].key != key) {
+      if (array.count == SHELL_DEP_MAX_TOKENS)
+        return false;
+      memmove(&array.entries[lo + 1u], &array.entries[lo],
+              (array.count - lo) * sizeof array.entries[0]);
+      ++array.count;
+    }
+    array.entries[lo] = (shell_dep_sparse_literal_entry_t){
+        .key = key,
+        .value_offset = (uint32_t)value,
+        .value_length = (uint32_t)(at - value)};
+  }
+  if (shell_source_work_exhausted())
+    return false;
+  *out = array;
+  return true;
+}
+
 bool shell_dep_arithmetic_for_phase_marker(
     const char *source, size_t length, size_t owner,
     shell_arithmetic_for_phase_t phase, uint32_t ordinal,

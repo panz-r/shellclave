@@ -63,6 +63,23 @@ bool shell_dep_arithmetic_for_body_replay(
     shell_arithmetic_for_body_transfer_t transfer, uint16_t raw,
     uint32_t ordinal, const shell_sair_operation_t *op) SHELL_NONNULL(1, 2, 6);
 
+/* Immutable source-borrowed inventory of one exact ordinary indexed-array
+ * literal request. Keys are sorted actual defined indices, not a dense
+ * cardinality. A duplicate literal key retains only its last source value.
+ * This request does not establish a caller variable's array attributes. */
+typedef struct {
+  uint64_t key;
+  uint32_t value_offset, value_length;
+} shell_dep_sparse_literal_entry_t;
+typedef struct {
+  const char *name;
+  uint32_t name_length, count, source_length;
+  shell_dep_sparse_literal_entry_t entries[SHELL_DEP_MAX_TOKENS];
+} shell_dep_sparse_literal_array_t;
+bool shell_dep_sparse_literal_array_parse(const char *source, size_t length,
+                                          shell_dep_sparse_literal_array_t *out)
+    SHELL_NONNULL(1, 3);
+
 /* Static ordinary -v destination and complete passive data-field grammar.
  * The bound variant borrows exact incoming bytes from the caller and uses
  * the same literal format replay as constant assignment/stdout. */
