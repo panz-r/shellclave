@@ -25846,6 +25846,36 @@ TEST(lowered_function_result_consumed_by_actual_status_expansion) {
   pass_count++;
 }
 
+TEST(lowered_for_mixed_vector_and_scalar_snapshot) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("set -- '' z; v=middle; for i in first \"$@\" \"$v\" "
+               "\"${@:2:1}\" last; do v=changed; set -- bad; echo \"$i\"; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const char *expected[] = {"first", "", "z", "middle", "z", "last"};
+  unsigned markers = 0, observed = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_POSITIONAL_MIXED_LIST) {
+      ASSERT(op->index == 6);
+      ++markers;
+    }
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION &&
+        j + 1u < graph.sair_operation_count &&
+        graph.sair_operations[j + 1u].kind == SHELL_SAIR_COMMAND_OCCURRENCE) {
+      ASSERT(observed < 6 && op->value_len == strlen(expected[observed]) &&
+             !memcmp(op->value, expected[observed], op->value_len));
+      ++observed;
+    }
+  }
+  ASSERT(markers == 1 && observed == 6);
+  ASSERT(parse("set --; for i in \"$@\" \"$@\"; do echo wrong; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         !graph.scalar_assignment_count);
+  pass_count++;
+}
+
 TEST(lowered_loop_redirect_before_transfer) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x y; do >out echo \"$i\"; break; done", &graph) ==
@@ -44916,6 +44946,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);
   RUN(lowered_function_result_consumed_by_actual_status_expansion);
+  RUN(lowered_for_mixed_vector_and_scalar_snapshot);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);

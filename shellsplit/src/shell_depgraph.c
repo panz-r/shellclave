@@ -50839,6 +50839,39 @@ static bool dep_sair_whole_for_vector(const char *source,
          next == finish;
 }
 
+static bool dep_sair_for_word_vector(const char *source, size_t start,
+                                     size_t end,
+                                     shell_word_positional_slice_t *slice,
+                                     bool *sliced) {
+  *sliced =
+      shell_word_quoted_positional_slice(source + start, end - start, slice) &&
+      !slice->joined;
+  return *sliced ||
+         shell_word_special_reference(source + start, end - start, "@", true);
+}
+
+static bool dep_sair_mixed_for_vector(const char *source,
+                                      const shell_loop_span_t *span) {
+  if (!span->words_start || !memchr(source + span->words_start, '@',
+                                    span->words_end - span->words_start))
+    return false;
+  size_t words = 0, vectors = 0;
+  for (size_t cursor = span->words_start; cursor < span->words_end;) {
+    size_t start, end;
+    if (!shell_tokenizer_for_list_word(source, span->words_end, cursor, &start,
+                                       &end))
+      return false;
+    if (start == end)
+      break;
+    shell_word_positional_slice_t slice;
+    bool sliced;
+    vectors += dep_sair_for_word_vector(source, start, end, &slice, &sliced);
+    ++words;
+    cursor = end;
+  }
+  return words > 1u && vectors != 0u;
+}
+
 static bool dep_sair_for_vector_extent(const char *source,
                                        const shell_loop_span_t *span,
                                        size_t start, size_t end,
@@ -50932,16 +50965,54 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
     list->words = plan;
     list->word_count = n;
   }
-  *count = list->word_count;
+  *count = 0;
+  const dep_sair_positional_frame_t *frame = script->positionals;
+  for (size_t j = 0; j < list->word_count; ++j) {
+    const dep_for_list_word_t *word = &list->words[j];
+    shell_word_positional_slice_t slice;
+    bool sliced;
+    size_t first, selected = 1u;
+    if (dep_sair_for_word_vector(source, word->start, word->end, &slice,
+                                 &sliced)) {
+      if (!frame ||
+          !dep_sair_for_vector_extent(source, span, word->start, word->end,
+                                      frame, &first, &selected))
+        return SHELL_DEP_EUNMODELED;
+    }
+    if (selected > DEP_FOR_ITERATION_LIMIT - *count)
+      return SHELL_DEP_EUNMODELED;
+    *count += selected;
+  }
   shell_dep_for_binding_t *bindings = shell_source_scratch_take_array(
       *count, sizeof(*bindings), _Alignof(shell_dep_for_binding_t));
-  if (!bindings && *count)
+  if (!bindings) {
+    if (shell_source_work_exhausted() || shell_source_structural_exhausted())
+      return SHELL_DEP_ETRUNC;
     return SHELL_DEP_EWORKSPACE;
-  for (size_t i = 0; i < *count; ++i) {
+  }
+  size_t at = 0;
+  for (size_t i = 0; i < list->word_count; ++i) {
     DEP_METADATA_EVENT(SHELLSPLIT_TEST_WORK_LOOP_LIST_BINDING);
     dep_for_list_word_t *plan = &list->words[i];
     size_t start = plan->start, end = plan->end;
-    shell_dep_for_binding_t *binding = &bindings[i];
+    shell_word_positional_slice_t slice;
+    bool sliced;
+    if (dep_sair_for_word_vector(source, start, end, &slice, &sliced)) {
+      size_t first, selected;
+      if (!frame || !dep_sair_for_vector_extent(source, span, start, end, frame,
+                                                &first, &selected))
+        return SHELL_DEP_EUNMODELED;
+      for (size_t j = 0; j < selected; ++j) {
+        if (!shell_source_work_charge(1))
+          return SHELL_DEP_ETRUNC;
+        bindings[at++] =
+            (shell_dep_for_binding_t){.source_start = start,
+                                      .source_end = end,
+                                      .word = frame->fields[first + j]};
+      }
+      continue;
+    }
+    shell_dep_for_binding_t *binding = &bindings[at++];
     binding->source_start = start;
     binding->source_end = end;
     if (plan->dynamic) {
@@ -53178,6 +53249,16 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
           bool vector = !span->literal &&
                         dep_sair_whole_for_vector(script->source, span,
                                                   &vector_start, &vector_end);
+          bool mixed = !vector && !span->literal &&
+                       dep_sair_mixed_for_vector(script->source, span);
+          if (mixed) {
+            status = dep_sair_plan_op(
+                script, SHELL_SAIR_POSITIONAL_MIXED_LIST, span->words_start,
+                span->words_end - span->words_start, (uint32_t)count, 0,
+                SHELL_SAIR_VALUE_NONE, NULL, 0);
+            if (status != SHELL_DEP_OK)
+              goto fail;
+          }
           if (vector) {
             status = dep_sair_plan_op(script, SHELL_SAIR_POSITIONAL_LIST,
                                       vector_start, vector_end - vector_start,
@@ -53195,7 +53276,13 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
             top->as.compound.for_snapshot = script->operation_count;
             for (size_t j = 0; j < count; ++j) {
               const shell_dep_for_binding_t *value = &list->values[j];
-              status = vector
+              shell_word_positional_slice_t slice;
+              bool sliced;
+              bool vector_field =
+                  vector || (mixed && dep_sair_for_word_vector(
+                                          script->source, value->source_start,
+                                          value->source_end, &slice, &sliced));
+              status = vector_field
                            ? dep_sair_plan_op(
                                  script, SHELL_SAIR_VALUE_COMPOSITION,
                                  value->source_start,
@@ -62281,6 +62368,49 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
               if (!dep_sair_journal_take(r, SHELL_SAIR_VALUE_COMPOSITION,
                                          vector_start, vector_end, false))
                 goto fail;
+          } else if (!span->literal &&
+                     dep_sair_mixed_for_vector(r->graph->sair_source, span)) {
+            const shell_sair_operation_t *marker = dep_sair_journal_take(
+                r, SHELL_SAIR_POSITIONAL_MIXED_LIST, span->words_start,
+                span->words_end, false);
+            if (!marker || marker->index > DEP_FOR_ITERATION_LIMIT)
+              goto fail;
+            count = 0;
+            for (size_t cursor = span->words_start; cursor < span->words_end;) {
+              size_t start, end;
+              if (!shell_tokenizer_for_list_word(r->graph->sair_source,
+                                                 span->words_end, cursor,
+                                                 &start, &end))
+                goto fail;
+              if (start == end)
+                break;
+              shell_word_positional_slice_t slice;
+              bool sliced;
+              if (dep_sair_for_word_vector(r->graph->sair_source, start, end,
+                                           &slice, &sliced)) {
+                while (r->cursor < r->graph->sair_operation_count) {
+                  const shell_sair_operation_t *value =
+                      &r->graph->sair_operations[r->cursor];
+                  if (value->kind != SHELL_SAIR_VALUE_COMPOSITION ||
+                      value->source_offset != start ||
+                      value->source_length != end - start ||
+                      value->before_ordinal != r->ordinal)
+                    break;
+                  if (++count > marker->index ||
+                      !dep_sair_journal_take(r, SHELL_SAIR_VALUE_COMPOSITION,
+                                             start, end, false))
+                    goto fail;
+                }
+              } else {
+                if (++count > marker->index ||
+                    !dep_sair_journal_take(r, SHELL_SAIR_VALUE_COMPOSITION,
+                                           start, end, true))
+                  goto fail;
+              }
+              cursor = end;
+            }
+            if (count != marker->index)
+              goto fail;
           } else if (!span->literal) {
             size_t cursor = span->words_start;
             count = 0;
@@ -62634,7 +62764,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     observation_count += op->kind == SHELL_SAIR_SCALAR_READ ||
                          op->kind == SHELL_SAIR_VALUE_COMPOSITION;
     if (op->kind < SHELL_SAIR_SCALAR_READ ||
-        op->kind > SHELL_SAIR_FUNCTION_PREDICATE || !op->before_ordinal ||
+        op->kind > SHELL_SAIR_POSITIONAL_MIXED_LIST || !op->before_ordinal ||
         op->before_ordinal > final_ordinal + 1 ||
         (i &&
          op->before_ordinal < graph->sair_operations[i - 1].before_ordinal) ||
@@ -62780,6 +62910,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
   size_t assignment_owner = span_count;
   uint32_t linked_values = 0, linked_bindings = 0;
   uint32_t vector_field_end = 0;
+  uint64_t mixed_vector_fields[(SHELL_SAIR_MAX_OPERATIONS + 63u) / 64u] = {0};
   uint64_t function_definitions = 0;
   struct {
     const shell_sair_operation_t *call;
@@ -63037,6 +63168,76 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
                    : SHELL_CONDITIONAL_FALSE);
       break;
     }
+    case SHELL_SAIR_POSITIONAL_MIXED_LIST: {
+      const dep_sair_positional_frame_t *frame = variable_view.positionals;
+      const shell_loop_span_t *owner = NULL;
+      for (uint64_t pending = for_spans; pending; pending &= pending - 1u) {
+        const shell_loop_span_t *span = &spans[shell_ctz64(pending)];
+        if (op->source_offset == span->words_start &&
+            op->source_length == span->words_end - span->words_start &&
+            dep_sair_mixed_for_vector(graph->sair_source, span))
+          owner = span;
+      }
+      ok &= owner && frame && !op->detail &&
+            op->value_kind == SHELL_SAIR_VALUE_NONE &&
+            op->index <= DEP_FOR_ITERATION_LIMIT;
+      uint32_t cursor = i + 1u;
+      size_t fields = 0;
+      for (size_t word = ok ? owner->words_start : 0u;
+           ok && word < owner->words_end;) {
+        size_t start, end;
+        if (!shell_tokenizer_for_list_word(graph->sair_source, owner->words_end,
+                                           word, &start, &end)) {
+          ok = false;
+          break;
+        }
+        if (start == end)
+          break;
+        shell_word_positional_slice_t slice;
+        bool sliced;
+        size_t first = 0, selected = 1u;
+        bool vector = dep_sair_for_word_vector(graph->sair_source, start, end,
+                                               &slice, &sliced);
+        if (vector)
+          ok &= dep_sair_for_vector_extent(graph->sair_source, owner, start,
+                                           end, frame, &first, &selected);
+        if (!ok || selected > op->index - fields) {
+          ok = false;
+          break;
+        }
+        for (size_t n = 0; ok && n < selected; ++n) {
+          if (!vector) {
+            while (cursor < graph->sair_operation_count &&
+                   graph->sair_operations[cursor].kind ==
+                       SHELL_SAIR_SCALAR_READ)
+              ++cursor;
+          }
+          if (cursor == graph->sair_operation_count) {
+            ok = false;
+            break;
+          }
+          const shell_sair_operation_t *value = &graph->sair_operations[cursor];
+          ok &= value->kind == SHELL_SAIR_VALUE_COMPOSITION &&
+                value->before_ordinal == op->before_ordinal &&
+                value->source_offset == start &&
+                value->source_length == end - start &&
+                value->value_kind == SHELL_SAIR_VALUE_EXACT;
+          if (vector && ok) {
+            const shell_dep_word_value_t *field = &frame->fields[first + n];
+            ok &= !value->index && value->value_len == field->first_length &&
+                  shell_test_span_equal(value->value, field->first,
+                                        field->first_length);
+            mixed_vector_fields[cursor / 64u] |= UINT64_C(1) << (cursor % 64u);
+          }
+          ++cursor;
+          ++fields;
+        }
+        word = end;
+      }
+      ok &= fields == op->index;
+      variable_view.observed_status = 0u;
+      break;
+    }
     case SHELL_SAIR_POSITIONAL_LIST: {
       variable_view.observed_status = 0u;
       const dep_sair_positional_frame_t *frame = variable_view.positionals;
@@ -63105,7 +63306,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       ok &= (!op->detail || (context == SHELL_SOURCE_WORD_FOR_LIST &&
                              op->detail <= graph->scalar_assignment_count)) &&
             op->value_kind != SHELL_SAIR_VALUE_NONE &&
-            ((i < vector_field_end && context == SHELL_SOURCE_WORD_FOR_LIST) ||
+            (((i < vector_field_end ||
+               (mixed_vector_fields[i / 64u] & (UINT64_C(1) << (i % 64u)))) &&
+              context == SHELL_SOURCE_WORD_FOR_LIST) ||
              context == SHELL_SOURCE_WORD_CASE ||
              dep_sair_validate_value(graph->sair_source, op, &variable_view,
                                      context, &selector, value_cache,
@@ -63187,6 +63390,40 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           size_t vector_start, vector_end;
           bool vector = dep_sair_whole_for_vector(graph->sair_source, loop,
                                                   &vector_start, &vector_end);
+          bool mixed =
+              !vector && dep_sair_mixed_for_vector(graph->sair_source, loop);
+          if (mixed) {
+            const shell_sair_operation_t *marker =
+                first ? &graph->sair_operations[first - 1u] : NULL;
+            ok &= marker && marker->kind == SHELL_SAIR_POSITIONAL_MIXED_LIST &&
+                  marker->source_offset == loop->words_start;
+            unsigned fields = 0;
+            for (uint32_t cursor = first; ok && cursor < i;) {
+              uint32_t read_start = cursor;
+              while (cursor < i && graph->sair_operations[cursor].kind ==
+                                       SHELL_SAIR_SCALAR_READ)
+                ++cursor;
+              if (cursor == i) {
+                ok = false;
+                break;
+              }
+              const shell_sair_operation_t *value =
+                  &graph->sair_operations[cursor];
+              uint32_t actual_first;
+              bool vector_field = (mixed_vector_fields[cursor / 64u] &
+                                   (UINT64_C(1) << (cursor % 64u))) != 0;
+              ok &= value->kind == SHELL_SAIR_VALUE_COMPOSITION &&
+                    value->before_ordinal == op->before_ordinal &&
+                    (vector_field ? cursor == read_start
+                                  : dep_sair_validate_word_reads(
+                                        graph, cursor, &actual_first) &&
+                                        actual_first == read_start);
+              ++fields;
+              ++cursor;
+            }
+            ok &= marker && fields == marker->index;
+            word_cursor = loop->words_end;
+          }
           if (vector) {
             const shell_sair_operation_t *marker =
                 first ? &graph->sair_operations[first - 1u] : NULL;
@@ -63196,7 +63433,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
                   marker->source_length == vector_end - vector_start;
             word_cursor = vector_end;
           }
-          for (uint32_t cursor = first; ok && !vector && cursor < i; ++cursor) {
+          for (uint32_t cursor = first; ok && !vector && !mixed && cursor < i;
+               ++cursor) {
             uint32_t read_start = cursor;
             while (cursor < i && graph->sair_operations[cursor].kind ==
                                      SHELL_SAIR_SCALAR_READ)
@@ -63222,7 +63460,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
             if (ok)
               word_cursor = end;
           }
-          if (ok && !loop->literal && !vector) {
+          if (ok && !loop->literal && !vector && !mixed) {
             size_t start, end;
             ok = shell_tokenizer_for_list_word(graph->sair_source,
                                                loop->words_end, word_cursor,

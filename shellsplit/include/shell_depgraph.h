@@ -1857,6 +1857,9 @@ typedef enum {
   /* A sole tested function activation supplies a guard truth after its
    * lexical pipeline negation; index is the reached call source offset. */
   SHELL_SAIR_FUNCTION_PREDICATE,
+  /* One complete mixed for-list snapshot. index counts actual fields
+   * contributed by all lexical words, including zero-field vectors. */
+  SHELL_SAIR_POSITIONAL_MIXED_LIST,
 } shell_sair_operation_kind_t;
 
 typedef enum {
