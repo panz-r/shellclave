@@ -58578,6 +58578,28 @@ static SHELL_NONNULL(1, 3, 5) bool dep_loop_literal_documents(
   return true;
 }
 
+/* Fixed errexit has a separately modeled function activation lane. Header
+ * expression truth itself never terminates the shell; an untested failing
+ * body still requires the existing fixed-function proof. Root arithmetic
+ * loops under that profile remain unsupported. */
+static bool dep_sair_arithmetic_for_fixed_scope(const shell_loop_span_t *spans,
+                                                size_t count) {
+  for (size_t j = 0; j < count; ++j)
+    if (spans[j].kind == SHELL_LOOP_FOR_ARITHMETIC) {
+      bool function = false;
+      for (size_t k = j; k--;)
+        if (spans[k].kind == SHELL_LOOP_FUNCTION &&
+            spans[j].start >= spans[k].body_start &&
+            spans[j].end <= spans[k].body_end) {
+          function = true;
+          break;
+        }
+      if (!function)
+        return false;
+    }
+  return true;
+}
+
 /* Lower the reached command segments using the supplied entry bindings.
  * Apply the recorded assignments while building the dependency graph and
  * retain their order alongside the resulting command occurrences. */
@@ -58613,10 +58635,9 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
   /* Header evaluation, not its arithmetic truth, must be total. The
    * initial bounded arithmetic-for lane deliberately does not admit a
    * caller-fixed errexit profile until its external termination is proved. */
-  if (limits->entry_fixed_errexit)
-    for (size_t j = 0; j < count; ++j)
-      if (spans[j].kind == SHELL_LOOP_FOR_ARITHMETIC)
-        return dep_stop_graph_construction(out, SHELL_DEP_EUNMODELED);
+  if (limits->entry_fixed_errexit &&
+      !dep_sair_arithmetic_for_fixed_scope(spans, count))
+    return dep_stop_graph_construction(out, SHELL_DEP_EUNMODELED);
   bool fixed_function_errexit = false;
   if (limits->entry_fixed_errexit)
     for (size_t j = 0; j < count; ++j)
@@ -68459,13 +68480,12 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     dep_validation_error(result, "invalid SAIR source spans");
     goto finish;
   }
-  if (graph->entry_fixed_errexit)
-    for (size_t j = 0; j < span_count; ++j)
-      if (spans[j].kind == SHELL_LOOP_FOR_ARITHMETIC) {
-        dep_validation_error(result,
-                             "arithmetic for fixed errexit is not admitted");
-        goto finish;
-      }
+  if (graph->entry_fixed_errexit &&
+      !dep_sair_arithmetic_for_fixed_scope(spans, span_count)) {
+    dep_validation_error(result,
+                         "root arithmetic for fixed errexit is not admitted");
+    goto finish;
+  }
   dep_loop_redirects_t redirects[SHELL_DEP_MAX_NODES];
   for (uint32_t i = 0; i < graph->node_count; ++i) {
     redirects[i].heredoc = NULL;

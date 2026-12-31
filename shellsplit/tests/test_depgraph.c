@@ -29832,6 +29832,30 @@ TEST(
   pass_count++;
 }
 
+TEST(
+    lowered_arithmetic_for_fixed_function_errexit_never_treats_header_zero_as_failure) {
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  limits.entry_fixed_errexit = true;
+  const char *source = "f(){ for ((i=0;i<2;i++)); do :; done; }; f";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  source = "f(){ for ((i=0;i<2;i++)); do false; done; :; }; f";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  source =
+      "f(){ for ((i=0;i<2;i++)); do false; done; }; if f; then :; else :; fi";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  source = "for ((i=0;i<2;i++)); do :; done";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_function_terminal_getopts_returns_actual_parser_byte) {
   shell_dep_graph_t graph;
   const char *source =
@@ -49402,6 +49426,7 @@ int main(int argc, char **argv) {
   RUN(lowered_sparse_array_negative_indices_use_maximum_defined_key);
   RUN(lowered_nested_arithmetic_for_nonlocal_transfers_skip_inner_advance);
   RUN(lowered_arithmetic_for_function_activation_returns_body_byte_and_skips_advance_on_return);
+  RUN(lowered_arithmetic_for_fixed_function_errexit_never_treats_header_zero_as_failure);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);
