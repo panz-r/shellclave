@@ -10064,8 +10064,25 @@ static bool arithmetic_unit_store_checked_values(void) {
         &store, j < 2u ? INT64_MAX : INT64_MIN, &written, &result));
     CHECK(written == 17 && result == 19);
   }
-  static const char *invalid[] = {"a[0]++", "i++ + 1", "++$i", "i++++",
-                                  "i+=1",   "i = 1",   "++"};
+  static const char *updates[] = {"i+=2+3", "i-=7", "i+=-3", "i-=-3"};
+  static const int64_t expected[] = {7, -5, -1, 5};
+  for (unsigned j = 0; j < 4; ++j) {
+    shell_arithmetic_scalar_update_t store;
+    int64_t written, result;
+    CHECK(
+        shell_arithmetic_scalar_update(updates[j], strlen(updates[j]), &store));
+    CHECK(shell_arithmetic_apply_scalar_update(&store, 2, &written, &result));
+    CHECK(written == expected[j] && result == written && !store.postfix);
+  }
+  shell_arithmetic_scalar_update_t overflow;
+  int64_t written = 17, result = 19;
+  CHECK(shell_arithmetic_scalar_update("i+=2", 4, &overflow));
+  CHECK(!shell_arithmetic_apply_scalar_update(&overflow, INT64_MAX - 1,
+                                              &written, &result));
+  CHECK(written == 17 && result == 19);
+  CHECK(!shell_arithmetic_scalar_update("i+=other", 8, &overflow));
+  static const char *invalid[] = {"a[0]++", "i++ + 1", "++$i",
+                                  "i++++",  "i = 1",   "++"};
   for (unsigned j = 0; j < sizeof(invalid) / sizeof(invalid[0]); ++j) {
     shell_arithmetic_scalar_update_t store;
     CHECK(!shell_arithmetic_scalar_update(invalid[j], strlen(invalid[j]),

@@ -117,10 +117,9 @@ shell_arithmetic_resolve_scalar(const char *source, size_t length,
                                 shell_arithmetic_lookup_fn lookup,
                                 void *context) SHELL_NONNULL(1, 3);
 
-/* A single direct ordinary-name increment or decrement, with no
- * recursive arithmetic interpretation or other source side effects.
- * Recognition is not source admission. Checked application distinguishes
- * the newly written value from the value of the expression itself. */
+/* A single direct ordinary-name increment/decrement or constant
+ * additive compound assignment. No recursive arithmetic interpretation
+ * or additional writes are part of this bounded mutation. */
 typedef struct {
   const char *name;
   size_t name_length;

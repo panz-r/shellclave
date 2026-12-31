@@ -2145,6 +2145,7 @@ bool shell_arithmetic_scalar_update(const char *source, size_t length,
     return false;
   size_t at = 0;
   length_comparison_space(source, length, &at);
+  int64_t operand = 1;
   bool prefix = false, subtract = false, postfix = false;
   if (length - at >= 2u && (source[at] == '+' || source[at] == '-') &&
       source[at + 1u] == source[at]) {
@@ -2165,19 +2166,29 @@ bool shell_arithmetic_scalar_update(const char *source, size_t length,
   size_t width = at - name;
   length_comparison_space(source, length, &at);
   if (!prefix) {
-    if (length - at < 2u || (source[at] != '+' && source[at] != '-') ||
-        source[at + 1u] != source[at])
+    if (length - at < 2u || (source[at] != '+' && source[at] != '-'))
       return false;
     subtract = source[at] == '-';
-    postfix = true;
-    at += 2u;
-    length_comparison_space(source, length, &at);
+    if (source[at + 1u] == source[at]) {
+      postfix = true;
+      at += 2u;
+      length_comparison_space(source, length, &at);
+    } else if (source[at + 1u] == '=') {
+      at += 2u;
+      shell_arithmetic_result_t rhs =
+          shell_arithmetic_analyze(source + at, length - at);
+      if (!rhs.supported || !rhs.known)
+        return false;
+      operand = rhs.value;
+      at = length;
+    } else
+      return false;
   }
   if (at != length)
     return false;
   *out = (shell_arithmetic_scalar_update_t){.name = source + name,
                                             .name_length = width,
-                                            .operand = 1,
+                                            .operand = operand,
                                             .subtract = subtract,
                                             .postfix = postfix};
   return true;
