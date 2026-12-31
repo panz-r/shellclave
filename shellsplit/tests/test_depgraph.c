@@ -20597,6 +20597,40 @@ TEST(read_local_process_line_keeps_a_partial_record_distinct_from_empty_eof) {
   pass_count++;
 }
 
+TEST(literal_read_cursor_keeps_consumed_and_stored_bytes_distinct) {
+  static const char input[] = "a\0b\n\nlast";
+  char bytes[16];
+  shell_dep_literal_read_step_t step;
+  ASSERT(shell_dep_literal_read_step(input, sizeof input - 1u, 0, '\n', true,
+                                     bytes, sizeof bytes, &step));
+  ASSERT(step.next == 4u && step.length == 2u && step.terminated &&
+         !memcmp(bytes, "ab", 2));
+  ASSERT(shell_dep_literal_read_step(input, sizeof input - 1u, step.next, '\n',
+                                     true, bytes, sizeof bytes, &step));
+  ASSERT(step.next == 5u && !step.length && step.terminated);
+  ASSERT(shell_dep_literal_read_step(input, sizeof input - 1u, step.next, '\n',
+                                     true, bytes, sizeof bytes, &step));
+  ASSERT(step.next == sizeof input - 1u && step.length == 4u &&
+         !step.terminated && !memcmp(bytes, "last", 4));
+  ASSERT(shell_dep_literal_read_step(input, sizeof input - 1u, step.next, '\n',
+                                     true, bytes, sizeof bytes, &step));
+  ASSERT(step.next == sizeof input - 1u && !step.length && !step.terminated);
+  const char *escaped = "a\\\nb\nnext";
+  ASSERT(shell_dep_literal_read_step(escaped, strlen(escaped), 0, '\n', false,
+                                     bytes, sizeof bytes, &step));
+  ASSERT(step.next == 5u && step.length == 2u && step.terminated &&
+         !memcmp(bytes, "ab", 2));
+  shell_dep_literal_read_step_t before = step;
+  ASSERT(!shell_dep_literal_read_step(escaped, strlen(escaped), 0, '\n', false,
+                                      bytes, 1u, &step));
+  ASSERT(step.next == before.next && step.length == before.length &&
+         step.terminated == before.terminated);
+  ASSERT(!shell_dep_literal_read_step(escaped, strlen(escaped),
+                                      strlen(escaped) + 1u, '\n', false, bytes,
+                                      sizeof bytes, &step));
+  pass_count++;
+}
+
 TEST(nonraw_read_record_stream_matches_escape_and_count_semantics) {
   static const struct {
     const char *source;
@@ -47424,6 +47458,7 @@ int main(int argc, char **argv) {
   RUN(read_local_inline_line_does_not_infer_an_inherited_cursor);
   RUN(read_local_process_source_is_one_whole_child_on_the_read_descriptor);
   RUN(read_local_process_line_keeps_a_partial_record_distinct_from_empty_eof);
+  RUN(literal_read_cursor_keeps_consumed_and_stored_bytes_distinct);
   RUN(nonraw_read_record_stream_matches_escape_and_count_semantics);
   RUN(literal_process_read_value_uses_the_same_record_stream);
   RUN(counted_scalar_equality_supplies_literal_on_one_raw_lane);

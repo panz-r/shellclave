@@ -36,6 +36,21 @@ bool shell_dep_read_static_target_index(const shell_dep_cmd_t *cmd,
 bool shell_dep_read_later_target(const shell_dep_cmd_t *cmd, const char *name,
                                  size_t width) SHELL_NONNULL(1, 2);
 
+/* One bounded exact record from an independently established literal
+ * byte stream. The caller owns the stream identity and its current offset.
+ * Success advances exactly the consumed input, including a terminating
+ * delimiter or discarded escape bytes; EOF is a completed failed read,
+ * not an unsupported transfer. No file or descriptor claim is made. */
+typedef struct {
+  size_t next, length;
+  bool terminated;
+} shell_dep_literal_read_step_t;
+bool shell_dep_literal_read_step(const char *input, size_t length,
+                                 size_t offset, uint8_t delimiter, bool raw,
+                                 char *bytes, size_t capacity,
+                                 shell_dep_literal_read_step_t *out)
+    SHELL_NONNULL(1, 6, 8);
+
 /* Actual source-certified ordinary getopts destination, not parser
  * freshness, a successful scan, OPTARG, or the special OPTIND cursor. */
 bool shell_dep_getopts_ordinary_target(const shell_dep_cmd_t *cmd,

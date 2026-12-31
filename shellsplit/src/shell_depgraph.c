@@ -15284,6 +15284,7 @@ typedef struct {
   uint8_t *quoted; /* Optional bitset of escaped actual payload bytes. */
   char *output;    /* Optional bounded exact payload sink. */
   size_t capacity;
+  size_t consumed; /* Actual source bytes, distinct from stored payload. */
 } dep_read_record_t;
 
 static SHELL_NONNULL(1,
@@ -15311,6 +15312,7 @@ static SHELL_NONNULL(1, 3) bool dep_read_record_prefix(const char *data,
       (record->delimiter > 127u &&
        record->character_mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8)) {
     for (size_t j = 0; j < length && !record->first.terminated; ++j) {
+      ++record->consumed;
       unsigned char byte = (unsigned char)data[j];
       /* Non-raw read handles a backslash before delimiter comparison.
        * Escaped LF disappears, escaped delimiter remains data, and an
@@ -15376,6 +15378,7 @@ static SHELL_NONNULL(1, 3) bool dep_read_record_prefix(const char *data,
   } else if (!record->first.terminated) {
     const char *end = memchr(data, record->delimiter, length);
     size_t width = end ? (size_t)(end - data) : length;
+    record->consumed += width + (end != NULL);
     /* Bash discards NUL bytes even in raw read. Only an explicit NUL
      * delimiter terminates the frame there; count or store the same
      * surviving spans for both the census and the exact-value sink. */
@@ -15391,6 +15394,29 @@ static SHELL_NONNULL(1, 3) bool dep_read_record_prefix(const char *data,
     }
     record->first.terminated = end != NULL;
   }
+  return true;
+}
+
+bool shell_dep_literal_read_step(const char *input, size_t length,
+                                 size_t offset, uint8_t delimiter, bool raw,
+                                 char *bytes, size_t capacity,
+                                 shell_dep_literal_read_step_t *out) {
+  if (offset > length || delimiter > 127u)
+    return false;
+  dep_read_record_t record = {.delimiter = delimiter,
+                              .raw = raw,
+                              .character_mode =
+                                  SHELL_DEP_ENTRY_CHARACTERS_EITHER,
+                              .output = bytes,
+                              .capacity = capacity};
+  /* The caller can replay the next record without scanning any already
+   * consumed source. A bounded record callback cannot invent EOF. */
+  if (!dep_read_record_prefix(input + offset, length - offset, &record) ||
+      record.utf8_bytes || !shell_source_work_charge(record.consumed))
+    return false;
+  *out = (shell_dep_literal_read_step_t){.next = offset + record.consumed,
+                                         .length = record.first.bytes,
+                                         .terminated = record.first.terminated};
   return true;
 }
 
