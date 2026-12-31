@@ -48762,8 +48762,12 @@ static bool dep_sair_register_function(const char *source,
     if (old->name_end - old->name_start == def->name_end - def->name_start &&
         shell_test_span_equal(source + old->name_start,
                               source + def->name_start,
-                              def->name_end - def->name_start))
-      return false;
+                              def->name_end - def->name_start)) {
+      /* A reached root declaration replaces only this name's active
+       * source identity. The previous body remains lexical, not callable
+       * on a later activation. No active definition is changed mid-call. */
+      *definitions &= ~(UINT64_C(1) << shell_ctz64(pending));
+    }
   }
   *definitions |= UINT64_C(1) << owner;
   return true;

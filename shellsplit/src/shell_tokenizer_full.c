@@ -4437,8 +4437,8 @@ static shell_error_t shell_list_validate_substitutions(
   bool prefix_only = false;
   bool group_needs_content = false, compound_tail = false;
   size_t tail_redirect_end = 0, function_header_end = 0;
-  size_t sair_function_start = 0, sair_function_name_end = 0,
-         sair_function_brace = SIZE_MAX;
+  size_t sair_function_start = 0, sair_function_name_start = 0,
+         sair_function_name_end = 0, sair_function_brace = SIZE_MAX;
   enum { IF_CONDITION, IF_BODY, IF_ELSE_BODY } if_phase[SHELL_MAX_GROUPS];
   bool if_list_content[SHELL_MAX_GROUPS];
   loop_lexical_scope_t if_scopes[SHELL_MAX_GROUPS],
@@ -4668,7 +4668,7 @@ static shell_error_t shell_list_validate_substitutions(
           loops->spans[loops->count++] = (shell_loop_span_t){
               .start = function ? sair_function_start : token.position,
               .kind = function ? SHELL_LOOP_FUNCTION : SHELL_LOOP_BRACE,
-              .name_start = function ? sair_function_start : 0u,
+              .name_start = function ? sair_function_name_start : 0u,
               .name_end = function ? sair_function_name_end : 0u,
               .body_start = token.position + token.length};
           if (function)
@@ -4927,29 +4927,37 @@ static shell_error_t shell_list_validate_substitutions(
              * The ordinary parser's lexical admission remains unchanged.
              * Dynamic definitions/conditional setup are not silently
              * converted to an ordinary brace execution. */
+            bool keyword_form = reserved == SHELL_KEYWORD_FUNCTION;
+            size_t name_start =
+                keyword_form
+                    ? shell_source_skip_inline_continuations(
+                          input, input_length, token.position + token.length)
+                    : token.position;
             size_t name_end, body = shell_source_skip_list_trivia(
                                  input, input_length,
                                  control_list_start(&tokenizer, header_end));
-            if (reserved != SHELL_KEYWORD_NONE || prior_brace_depth ||
-                prior_paren_depth || prior_loop_depth || prior_if_depth ||
-                prior_case_depth || pending_connector || prefix_only ||
+            if ((reserved != SHELL_KEYWORD_NONE && !keyword_form) ||
+                prior_brace_depth || prior_paren_depth || prior_loop_depth ||
+                prior_if_depth || prior_case_depth || pending_connector ||
+                prefix_only ||
                 !shell_source_function_name_word(
-                    input, input_length, token.position, false, &name_end) ||
-                name_end - token.position > 64u ||
+                    input, input_length, name_start, keyword_form, &name_end) ||
+                name_end - name_start > 64u ||
                 !shell_source_match_plain_word(input, input_length, body, "{",
                                                1, NULL))
               return SHELL_EINPUT;
-            for (size_t n = token.position; n < name_end; ++n)
+            for (size_t n = name_start; n < name_end; ++n)
               if (!(shell_ascii_alpha((unsigned char)input[n]) ||
                     input[n] == '_' ||
-                    (n > token.position &&
+                    (n > name_start &&
                      shell_ascii_digit((unsigned char)input[n]))))
                 return SHELL_EINPUT;
-            if (shell_source_word_is_builtin(input + token.position,
-                                             name_end - token.position))
+            if (shell_source_word_is_builtin(input + name_start,
+                                             name_end - name_start))
               return SHELL_EINPUT; /* no builtin shadowing until call dispatch
                                       proves it */
             sair_function_start = token.position;
+            sair_function_name_start = name_start;
             sair_function_name_end = name_end;
             sair_function_brace = body;
           }

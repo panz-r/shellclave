@@ -25433,9 +25433,20 @@ TEST(lowered_function_definition_is_not_body_execution) {
   ASSERT(parse_function_entry(call, strlen(call), ".", NULL, NULL, 0, &graph) ==
          SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
-  const char *shadow = "echo() { :; }; echo";
-  ASSERT(parse_function_entry(shadow, strlen(shadow), ".", NULL, NULL, 0,
-                              &graph) != SHELL_DEP_OK);
+  static const char *shadows[] = {
+      "echo() { :; }; echo", "function echo { :; }; echo",
+      "function false() { :; }; false", "function local { :; }; local"};
+  for (size_t j = 0; j < sizeof shadows / sizeof *shadows; ++j) {
+    const char *shadow = shadows[j];
+    ASSERT(parse_function_entry(shadow, strlen(shadow), ".", NULL, NULL, 0,
+                                &graph) != SHELL_DEP_OK);
+  }
+  /* A non-builtin keyword-form name of matching length must not be
+   * rejected because the declaration keyword shares its source prefix. */
+  const char *valid = "function worker { return 7; }; worker";
+  ASSERT(parse_function_entry(valid, strlen(valid), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
 
@@ -25873,6 +25884,30 @@ TEST(lowered_for_mixed_vector_and_scalar_snapshot) {
          SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid &&
          !graph.scalar_assignment_count);
+  pass_count++;
+}
+
+TEST(lowered_function_keyword_definition_and_reached_replacement) {
+  shell_dep_graph_t graph;
+  const char *source = "work() { return 2; }; work; function work { return 7; "
+                       "}; work; function work() { return 9; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const unsigned expected[] = {2, 7, 9};
+  unsigned calls = 0;
+  uint32_t previous = UINT32_MAX;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind != SHELL_SAIR_FUNCTION_CALL)
+      continue;
+    shell_sair_function_result_t result;
+    ASSERT(calls < 3 && op->index != previous &&
+           shell_flow_sair_function_result(&graph, j, &result) &&
+           result.raw_known && result.raw_byte == expected[calls++]);
+    previous = op->index;
+  }
+  ASSERT(calls == 3);
   pass_count++;
 }
 
@@ -44947,6 +44982,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_guard_uses_actual_return_and_negation);
   RUN(lowered_function_result_consumed_by_actual_status_expansion);
   RUN(lowered_for_mixed_vector_and_scalar_snapshot);
+  RUN(lowered_function_keyword_definition_and_reached_replacement);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);
