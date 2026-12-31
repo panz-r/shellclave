@@ -25273,6 +25273,28 @@ TEST(lowered_positional_trims_follow_actual_slot_and_pattern_mode) {
   pass_count++;
 }
 
+TEST(lowered_shift_from_actual_scalar_and_positional_count) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("set -- 2 a b; for i in x; do shift \"$1\"; echo \"$1\"; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const char expected[] = "2b";
+  unsigned observed = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION)
+      ASSERT(observed < 2 && op->value_len == 1 &&
+             op->value[0] == expected[observed++]);
+  }
+  ASSERT(observed == 2);
+  ASSERT(parse("set -- a; n=2; while shift \"$n\"; do echo wrong; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("set -- a; for i in x; do shift \"$i\"; done", &graph) !=
+         SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_loop_redirect_before_transfer) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x y; do >out echo \"$i\"; break; done", &graph) ==
@@ -44323,6 +44345,7 @@ int main(int argc, char **argv) {
   RUN(lowered_positional_selection_distinguishes_unset_and_empty);
   RUN(lowered_positional_substrings_preserve_selected_slot_bytes);
   RUN(lowered_positional_trims_follow_actual_slot_and_pattern_mode);
+  RUN(lowered_shift_from_actual_scalar_and_positional_count);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);

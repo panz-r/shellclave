@@ -31852,6 +31852,25 @@ static bool dep_sair_set_argv_shape(const dep_token_list_t *tokens) {
   return !shell_source_work_exhausted();
 }
 
+/* A shift consumes an actual nonnegative scalar count. A too-large
+ * request is a separate failed transition and leaves the input unchanged. */
+static bool dep_sair_shift_shape(const dep_token_list_t *tokens,
+                                 unsigned *arg) {
+  if (!tokens->count || !dep_token_static_equals(&tokens->tokens[0], "shift"))
+    return false;
+  unsigned at = 1u;
+  if (at < tokens->count && dep_token_static_equals(&tokens->tokens[at], "--"))
+    ++at;
+  if (at < tokens->count &&
+      (at + 1u != tokens->count ||
+       classify_redirect(&tokens->tokens[at]) != DEP_REDIRECT_NONE))
+    return false;
+  *arg = at;
+  return true;
+}
+
+/* A malformed count, an unsupported expansion and a proved excessive
+ * nonnegative count are distinct. Only the last is a modeled failure. */
 static bool dep_sair_shift_count(const char *bytes, size_t width,
                                  unsigned *out) {
   size_t at = width && bytes[0] == '+' ? 1u : 0u;
@@ -31859,36 +31878,14 @@ static bool dep_sair_shift_count(const char *bytes, size_t width,
     return false;
   unsigned count = 0u;
   for (; at < width; ++at) {
-    if (!shell_ascii_digit((unsigned char)bytes[at]))
+    if (!shell_ascii_digit((unsigned char)bytes[at]) ||
+        !shell_source_work_charge(1))
       return false;
     count = count * 10u + (unsigned)(bytes[at] - '0');
     if (count > SHELL_DEP_MAX_TOKENS)
       return false;
   }
   *out = count;
-  return true;
-}
-
-/* A shift consumes an actual nonnegative scalar count. A too-large
- * request is a separate failed transition and leaves the input unchanged. */
-static bool dep_sair_shift_argv(const dep_token_list_t *tokens, unsigned *out) {
-  if (!tokens->count || !dep_token_static_equals(&tokens->tokens[0], "shift"))
-    return false;
-  unsigned arg = 1u;
-  if (arg < tokens->count &&
-      dep_token_static_equals(&tokens->tokens[arg], "--"))
-    ++arg;
-  if (arg < tokens->count) {
-    char bytes[32];
-    size_t width;
-    if (arg + 1u != tokens->count ||
-        !shell_word_write_static_argument(tokens->tokens[arg].start,
-                                          tokens->tokens[arg].len, bytes,
-                                          sizeof bytes, &width))
-      return false;
-    return dep_sair_shift_count(bytes, width, out);
-  }
-  *out = 1u;
   return true;
 }
 
@@ -36515,6 +36512,39 @@ dep_sair_set_frame(const dep_token_list_t *tokens,
   return dep_sair_set_argv_shape(tokens)
              ? dep_sair_build_frame(tokens, 2u, variables, replay, out)
              : dep_composition_status(SHELL_DEP_EUNMODELED);
+}
+
+static shell_dep_error_t
+dep_sair_shift_argv(const dep_token_list_t *tokens,
+                    const dep_loop_variable_view_t *variables, unsigned *out) {
+  unsigned at;
+  if (!dep_sair_shift_shape(tokens, &at))
+    return SHELL_DEP_EUNMODELED;
+  if (at == tokens->count) {
+    *out = 1u;
+    return SHELL_DEP_OK;
+  }
+  const dep_token_t *arg = &tokens->tokens[at];
+  char bytes[32];
+  size_t width;
+  if (shell_source_argument_has_dynamic_syntax(arg->start, arg->len)) {
+    const shell_dep_word_value_t *value;
+    shell_dep_error_t status = dep_for_resolve_argument_field_mode(
+        arg, variables, true, NULL, false, &value);
+    if (status != SHELL_DEP_OK)
+      return status == SHELL_DEP_EPARSE ? SHELL_DEP_EUNMODELED : status;
+    if (at == 1u && value->first_length == 2u &&
+        !memcmp(value->first, "--", 2u)) {
+      *out = 1u;
+      return SHELL_DEP_OK;
+    }
+    if (!dep_sair_shift_count(value->first, value->first_length, out))
+      return dep_composition_status(SHELL_DEP_EUNMODELED);
+  } else if (!shell_word_write_static_argument(arg->start, arg->len, bytes,
+                                               sizeof bytes, &width) ||
+             !dep_sair_shift_count(bytes, width, out))
+    return dep_composition_status(SHELL_DEP_EUNMODELED);
+  return SHELL_DEP_OK;
 }
 
 static bool dep_for_command_byte(unsigned char byte, size_t offset,
@@ -42665,7 +42695,7 @@ static SHELL_NONNULL(1, 2, 3, 10) shell_dep_error_t
                                          "shift")) {
         unsigned count;
         if (!positional_edit || plan->body.count != 1u || command_word ||
-            !dep_sair_shift_argv(&tokens, &count))
+            !dep_sair_shift_shape(&tokens, &count))
           goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "shopt")) {
@@ -48405,8 +48435,15 @@ static SHELL_NONNULL(1) shell_dep_error_t
         return SHELL_DEP_ETRUNC;
       unsigned shift = 0u;
       bool setting = dep_sair_set_argv_shape(&tokens);
-      bool shifting = dep_sair_shift_argv(&tokens, &shift);
+      bool shifting = dep_sair_shift_shape(&tokens, &shift);
       if (setting || shifting) {
+        if (shifting) {
+          const dep_loop_variable_view_t incoming =
+              dep_loop_variable_view(script);
+          status = dep_sair_shift_argv(&tokens, &incoming, &shift);
+          if (status != SHELL_DEP_OK)
+            return status;
+        }
         if (shifting && shift &&
             (!script->positionals || shift > script->positionals->count))
           return SHELL_DEP_EUNMODELED;
@@ -50118,7 +50155,12 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
     if (tokens.malformed || !tokens.count)
       return SHELL_DEP_EPARSE;
     unsigned shift;
-    if (dep_sair_shift_argv(&tokens, &shift)) {
+    if (dep_sair_shift_shape(&tokens, &shift)) {
+      const dep_loop_variable_view_t incoming = dep_loop_variable_view(script);
+      shell_dep_error_t actual =
+          dep_sair_shift_argv(&tokens, &incoming, &shift);
+      if (actual != SHELL_DEP_OK)
+        return actual;
       if (shift && !script->positionals)
         return SHELL_DEP_EUNMODELED;
       bool shifted = !shift || shift <= script->positionals->count;
@@ -60167,7 +60209,7 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
 
            cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
            dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
-           dep_sair_shift_argv(&argv, &count);
+           dep_sair_shift_shape(&argv, &count);
   }
   if (dep_token_static_equals(&target, "shopt")) {
     dep_token_list_t argv;
@@ -60519,9 +60561,24 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
       } else if (dep_token_static_equals(&name, "shift")) {
         dep_token_list_t argv;
         unsigned count;
-        if (!dep_validation_borrow_argv(cmd, cmd->token_count, &argv) ||
-            !dep_sair_shift_argv(&argv, &count) ||
-            (count && !variable_view.positionals) ||
+        if (!scratch)
+          scratch = shell_source_stack_push(replay_size, _Alignof(max_align_t));
+        if (!scratch ||
+            !dep_validation_borrow_argv(cmd, cmd->token_count, &argv)) {
+          dep_validation_error(r, "CMD node %u: inconsistent positional shift",
+                               i);
+          break;
+        }
+        shell_source_workspace_scope_t scope;
+        const char *begin = cmd->tokens[0];
+        const char *end = cmd->tokens[cmd->token_count - 1u] +
+                          cmd->token_lens[cmd->token_count - 1u];
+        shell_source_workspace_begin_retained(
+            &scope, begin, (size_t)(end - begin), scratch, replay_size);
+        shell_dep_error_t status =
+            dep_sair_shift_argv(&argv, &variable_view, &count);
+        shell_source_workspace_end(&scope);
+        if (status != SHELL_DEP_OK || (count && !variable_view.positionals) ||
             ((!count || count <= variable_view.positionals->count) &&
              dep_sair_shift_frame(variable_view.positionals, count, true,
                                   &variable_view.positionals) != SHELL_DEP_OK))
@@ -61052,7 +61109,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
     }
     unsigned shift;
     bool positional_set = dep_sair_set_argv_shape(&tokens);
-    bool positional_shift = dep_sair_shift_argv(&tokens, &shift);
+    bool positional_shift = dep_sair_shift_shape(&tokens, &shift);
     bool positional_edit = positional_set || positional_shift;
     if (positional_edit) {
       if ((guard && positional_set) || (!guard && range->modifiers) ||
@@ -62236,7 +62293,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         unsigned shift;
         positional_set = true;
         if (!dep_validation_borrow_argv(command, command->token_count, &argv) ||
-            !dep_sair_shift_argv(&argv, &shift) ||
+            dep_sair_shift_argv(&argv, &variable_view, &shift) !=
+                SHELL_DEP_OK ||
             (shift && !variable_view.positionals)) {
           ok = false;
         } else {
