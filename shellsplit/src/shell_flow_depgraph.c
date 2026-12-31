@@ -1844,6 +1844,18 @@ static bool control_positional_equal_pair(const char *left, size_t ln,
   return true;
 }
 
+static bool control_positional_numeric_pair_path(const char *left, size_t ln,
+                                                 const char *right, size_t rn,
+                                                 size_t *value, void *context) {
+  const shell_dep_scalar_numeric_test_t *test = context;
+  uint8_t selected =
+      shell_dep_bound_positional_numeric_pair_return(test, left, ln, right, rn);
+  if (selected != SHELL_STATUS_SUCCESS && selected != SHELL_STATUS_FAILURE)
+    return false;
+  *value = selected;
+  return true;
+}
+
 static bool control_positional_numeric_path(const char *bytes, size_t length,
                                             size_t *value, void *context) {
   uint8_t selected =
@@ -2085,7 +2097,21 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) unsigned control_refine_positional_returns(
               sizeof right, &rn, &known, &remaining,
               control_positional_named_lookup, &bindings) ||
           !known) {
-        result |= CONTROL_GUARDS_UNRESOLVED;
+        size_t verdict;
+        if (!shell_reached_positional_pair_project_limited(
+                dep, flow, &schedule, owner, positional_indices[0],
+                positional_indices[1], &verdict, &known, &remaining,
+                control_positional_numeric_pair_path, &pair_numeric) ||
+            !known) {
+          result |= CONTROL_GUARDS_UNRESOLVED;
+          continue;
+        }
+        uint8_t selected = (uint8_t)verdict;
+        control_stage_t *stage = &shape->stages[owner];
+        stage->flags = (uint8_t)(stage->flags & ~(CONTROL_RETURNS_SUCCESS |
+                                                  CONTROL_RETURNS_FAILURE)) |
+                       shell_flow_returning_flags(selected);
+        result |= CONTROL_GUARDS_CHANGED;
         continue;
       }
       uint8_t selected = shell_dep_bound_positional_numeric_pair_return(

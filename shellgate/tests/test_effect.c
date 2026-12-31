@@ -20524,6 +20524,22 @@ test_byte_policy_respects_attested_character_guard_reachability(void) {
 
   check(gate, "set -- 2 3; test \"$1\" -gt \"$2\" && label 'éé'",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then set -- 1 2; else set -- 3 4; fi; "
+        "test \"$1\" -ge \"$2\" && label 'éé'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then set -- 08 8; else set -- 9 09; fi; "
+        "[ \"$1\" -ne \"$2\" ] && label 'éé'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then set -- 1 2; else set -- 4 3; fi; "
+        "test \"$1\" -ge \"$2\" && label 'éé'",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "if probe; then set -- x 2; else set -- 3 4; fi; "
+        "test \"$1\" -ge \"$2\" && label 'éé'",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "n=3 && set -- 2 && test \"$1\" -gt \"$n\" && label 'éé'",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "n=3 && set -- 2 && [ \"$n\" -gt \"$1\" ] && label 'éé'",
