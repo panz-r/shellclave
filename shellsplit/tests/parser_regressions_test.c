@@ -10045,6 +10045,35 @@ static bool audit_literal_heredoc_newline_work(void) {
   return true;
 }
 
+static bool arithmetic_unit_store_checked_values(void) {
+  static const char *forms[] = {"i++", "++i", "i --", "-- i"};
+  for (unsigned j = 0; j < 4; ++j) {
+    shell_arithmetic_scalar_update_t store;
+    CHECK(shell_arithmetic_scalar_update(forms[j], strlen(forms[j]), &store));
+    CHECK(store.name_length == 1u && store.name[0] == 'i' &&
+          store.postfix == (j % 2u == 0u));
+    for (int64_t before = -1; before <= 1; ++before) {
+      int64_t written, result;
+      CHECK(shell_arithmetic_apply_scalar_update(&store, before, &written,
+                                                 &result));
+      CHECK(written == before + (j < 2u ? 1 : -1));
+      CHECK(result == (store.postfix ? before : written));
+    }
+    int64_t written = 17, result = 19;
+    CHECK(!shell_arithmetic_apply_scalar_update(
+        &store, j < 2u ? INT64_MAX : INT64_MIN, &written, &result));
+    CHECK(written == 17 && result == 19);
+  }
+  static const char *invalid[] = {"a[0]++", "i++ + 1", "++$i", "i++++",
+                                  "i+=1",   "i = 1",   "++"};
+  for (unsigned j = 0; j < sizeof(invalid) / sizeof(invalid[0]); ++j) {
+    shell_arithmetic_scalar_update_t store;
+    CHECK(!shell_arithmetic_scalar_update(invalid[j], strlen(invalid[j]),
+                                          &store));
+  }
+  return true;
+}
+
 static bool audit_arithmetic_blank_work(void) {
   char source[1001];
   memset(source, ' ', sizeof(source) - 1);
@@ -18619,6 +18648,8 @@ int main(void) {
        audit_parameter_glob_prefilter_work},
       {"audit literal heredoc newline work",
        audit_literal_heredoc_newline_work},
+      {"checked arithmetic unit store expression and value",
+       arithmetic_unit_store_checked_values},
       {"audit arithmetic blank work", audit_arithmetic_blank_work},
       {"audit arithmetic identifier work", audit_arithmetic_identifier_work},
       {"audit arithmetic unary replay work",

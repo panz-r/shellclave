@@ -2139,6 +2139,67 @@ static SHELL_NONNULL(1, 3) void length_comparison_space(const char *source,
     ++*at;
 }
 
+bool shell_arithmetic_scalar_update(const char *source, size_t length,
+                                    shell_arithmetic_scalar_update_t *out) {
+  if (!shell_source_work_charge(length))
+    return false;
+  size_t at = 0;
+  length_comparison_space(source, length, &at);
+  bool prefix = false, subtract = false, postfix = false;
+  if (length - at >= 2u && (source[at] == '+' || source[at] == '-') &&
+      source[at + 1u] == source[at]) {
+    subtract = source[at] == '-';
+    prefix = true;
+    at += 2u;
+    length_comparison_space(source, length, &at);
+  }
+  size_t name = at;
+  if (at == length ||
+      (!shell_ascii_alpha((unsigned char)source[at]) && source[at] != '_'))
+    return false;
+  ++at;
+  while (at < length &&
+         (shell_ascii_alpha((unsigned char)source[at]) ||
+          shell_ascii_digit((unsigned char)source[at]) || source[at] == '_'))
+    ++at;
+  size_t width = at - name;
+  length_comparison_space(source, length, &at);
+  if (!prefix) {
+    if (length - at < 2u || (source[at] != '+' && source[at] != '-') ||
+        source[at + 1u] != source[at])
+      return false;
+    subtract = source[at] == '-';
+    postfix = true;
+    at += 2u;
+    length_comparison_space(source, length, &at);
+  }
+  if (at != length)
+    return false;
+  *out = (shell_arithmetic_scalar_update_t){.name = source + name,
+                                            .name_length = width,
+                                            .operand = 1,
+                                            .subtract = subtract,
+                                            .postfix = postfix};
+  return true;
+}
+
+bool shell_arithmetic_apply_scalar_update(
+    const shell_arithmetic_scalar_update_t *update, int64_t previous,
+    int64_t *written, int64_t *result) {
+  int64_t operand = update->operand;
+  bool overflow = update->subtract
+                      ? (operand > 0 && previous < INT64_MIN + operand) ||
+                            (operand < 0 && previous > INT64_MAX + operand)
+                      : (operand > 0 && previous > INT64_MAX - operand) ||
+                            (operand < 0 && previous < INT64_MIN - operand);
+  if (overflow)
+    return false;
+  int64_t updated = update->subtract ? previous - operand : previous + operand;
+  *written = updated;
+  *result = update->postfix ? previous : updated;
+  return true;
+}
+
 static SHELL_NONNULL(1, 3, 4) bool length_comparison_scalar(
     const char *source, size_t length, size_t *at,
     shell_arithmetic_length_comparison_t *test, bool positional) {
