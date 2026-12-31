@@ -4920,8 +4920,23 @@ static bool flow_positional_field_impl(
                     .skipped = 0u,
                     .count = (uint8_t)prior_count};
                 if (sliced &&
-                    !shell_reached_positional_slice_frame(&span, request))
-                  return true;
+                    !shell_reached_positional_slice_frame(&span, request)) {
+                  /* An admitted positive slice has stable source ordinals.
+                   * Its suffix may vary, but a guaranteed selected field
+                   * can be forwarded without claiming a complete span. */
+                  unsigned lower =
+                      shell_flow_positional_minimum(frames[point->owner]);
+                  if (request.negative ||
+                      selected >= flow_positive_slice_count(lower, request))
+                    return true;
+                  size_t source = request.offset - 1u + selected;
+                  if (source >= SHELL_DEP_MAX_TOKENS)
+                    return true;
+                  forwarded |= UINT64_C(1) << source;
+                  forwarded_required |= UINT64_C(1) << source;
+                  token = cmd->token_count + 1u;
+                  break;
+                }
                 if (list && prior_count == UINT8_MAX) {
                   /* The selected ordinal is invariant over all admissible
                    * counts if it belongs to the guaranteed input prefix. */

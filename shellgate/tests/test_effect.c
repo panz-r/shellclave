@@ -15307,6 +15307,21 @@ static void test_reaching_positional_vector_command_policy(void) {
 
   check(gate, "set -- \"$unknown\" audit && logtool discard \"$2\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_ARITH) == SG_OK);
+  check(gate,
+        "if probe; then set -- a audit; else set -- b audit more; fi; "
+        "set -- \"${@:2}\" && logtool discard \"$1\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "if probe; then set -- a audit; else set -- b audit more; fi; "
+        "set -- pre \"${@:2}\" && logtool discard \"$2\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "if probe; then set -- a; else set -- b audit more; fi; "
+        "set -- \"${@:2}\" && logtool discard \"$1\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT) == SG_OK);
   check(gate,
         "if probe; then set -- audit; else set -- audit more; fi; "
         "set -- \"$@\" && logtool discard \"$1\"",
