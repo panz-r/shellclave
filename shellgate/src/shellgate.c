@@ -598,11 +598,14 @@ static SHELL_NONNULL(1, 2) sg_error_t
       while (first && (graph->sair_operations[first - 1u].kind ==
                            SHELL_SAIR_SCALAR_READ ||
                        graph->sair_operations[first - 1u].kind ==
-                           SHELL_SAIR_VALUE_COMPOSITION))
+                           SHELL_SAIR_VALUE_COMPOSITION ||
+                       graph->sair_operations[first - 1u].kind ==
+                           SHELL_SAIR_ARGUMENT_VECTOR))
         --first;
       for (uint32_t j = first; j < i; ++j) {
         const shell_sair_operation_t *value = &graph->sair_operations[j];
-        if (value->kind != SHELL_SAIR_VALUE_COMPOSITION)
+        bool vector = value->kind == SHELL_SAIR_ARGUMENT_VECTOR;
+        if (value->kind != SHELL_SAIR_VALUE_COMPOSITION && !vector)
           continue;
         uint32_t token = 1u;
         while (
@@ -613,7 +616,10 @@ static SHELL_NONNULL(1, 2) sg_error_t
         if (token == cmd->token_count)
           continue; /* e.g. redirect operand */
         size_t encoded = 0;
-        if (value->value_kind == SHELL_SAIR_VALUE_EXACT) {
+        if (vector) {
+          if (value->index > SHELL_DEP_MAX_TOKENS)
+            return SG_ERR_PARSE;
+        } else if (value->value_kind == SHELL_SAIR_VALUE_EXACT) {
           if (shell_netstring_encoded_length(value->value_len, &encoded) !=
               SHELL_NETSTRING_OK)
             return SG_ERR_PARSE;
@@ -632,7 +638,26 @@ static SHELL_NONNULL(1, 2) sg_error_t
                                              .dynamic = true,
                                              .retained_fragments =
                                                  (uint16_t)value->index};
-          if (encoded) {
+          if (vector) {
+            shell_netstring_iter_t iter;
+            shell_netstring_view_t field;
+            if (shell_netstring_iter_init(&iter, value->value,
+                                          value->value_len) !=
+                SHELL_NETSTRING_OK)
+              return SG_ERR_PARSE;
+            record->netargv = value->value;
+            record->length = value->value_len;
+            record->count = value->index;
+            record->resolved = true;
+            record->retained_fragments = 0;
+            if (value->index) {
+              if (shell_netstring_iter_next(&iter, &field) !=
+                  SHELL_NETSTRING_OK)
+                return SG_ERR_PARSE;
+              record->first = (const char *)field.payload;
+              record->first_length = field.payload_length;
+            }
+          } else if (encoded) {
             size_t written;
             if (shell_netstring_write(view->arena + used, encoded, value->value,
                                       value->value_len,

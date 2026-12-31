@@ -100,7 +100,8 @@ static inline bool shell_sair_scalar_read_copies(uint32_t condition, bool set,
 static inline SHELL_NONNULL(1) uint32_t
     shell_sair_observation_begin(const shell_dep_graph_t *g, uint32_t i) {
   while (i && (g->sair_operations[i - 1].kind == SHELL_SAIR_SCALAR_READ ||
-               g->sair_operations[i - 1].kind == SHELL_SAIR_VALUE_COMPOSITION))
+               g->sair_operations[i - 1].kind == SHELL_SAIR_VALUE_COMPOSITION ||
+               g->sair_operations[i - 1].kind == SHELL_SAIR_ARGUMENT_VECTOR))
     --i;
   return i;
 }

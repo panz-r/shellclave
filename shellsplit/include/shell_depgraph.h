@@ -1898,6 +1898,10 @@ typedef enum {
    * occurrence retains actual argv; index names the resulting assignment.
    * Source is the real invocation, not an invented shell assignment word. */
   SHELL_SAIR_PRINTF_STORE,
+  /* One actual expanded argv vector for a single source operand. index
+   * is field count (zero permitted), value is canonical netargv bytes.
+   * Unlike scalar composition this never invents a one-field join. */
+  SHELL_SAIR_ARGUMENT_VECTOR,
 } shell_sair_operation_kind_t;
 
 typedef enum {

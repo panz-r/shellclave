@@ -36557,14 +36557,100 @@ dep_sair_set_frame(const dep_token_list_t *tokens,
              : dep_composition_status(SHELL_DEP_EUNMODELED);
 }
 
-/* A single data-only %s renders precisely its one actual field. Reuse
- * the ordinary field composer for both the destination and payload; this
- * does not reinterpret either as format syntax. */
+static bool dep_sair_argument_vector_word(const dep_token_t *word) {
+  return shell_word_special_reference(word->start, word->len, "@", true);
+}
+
+static shell_dep_error_t
+dep_sair_argument_vector_record(const dep_token_t *word,
+                                const dep_loop_variable_view_t *view,
+                                const shell_dep_word_value_t **out) {
+  const dep_sair_positional_frame_t *frame = view->positionals;
+  if (!frame || !dep_sair_argument_vector_word(word) ||
+      frame->count > SHELL_DEP_MAX_TOKENS)
+    return SHELL_DEP_EUNMODELED;
+  size_t total = 0, display = 0;
+  for (unsigned j = 0; j < frame->count; ++j) {
+    const shell_dep_word_value_t *field = &frame->fields[j];
+    size_t encoded;
+    if (!field->first ||
+        dep_bytes_look_like_path(field->first, field->first_length))
+      return SHELL_DEP_EUNMODELED; /* no unproved multi-path inventory */
+    if (shell_netstring_encoded_length(field->first_length, &encoded) !=
+            SHELL_NETSTRING_OK ||
+        total > SIZE_MAX - encoded || !shell_source_work_charge(encoded))
+      return SHELL_DEP_ETRUNC;
+    total += encoded;
+    if (field->display_length > SIZE_MAX - display - (j != 0u))
+      return SHELL_DEP_ETRUNC;
+    display += field->display_length + (j != 0u);
+  }
+  shell_dep_word_value_t *value = shell_source_scratch_take_array(
+      1, sizeof(*value), _Alignof(shell_dep_word_value_t));
+  char *wire = shell_source_scratch_take(total ? total : 1u);
+  if (!value || !wire)
+    return SHELL_DEP_EWORKSPACE;
+  size_t at = 0, first_prefix = 0;
+  for (unsigned j = 0; j < frame->count; ++j) {
+    const shell_dep_word_value_t *field = &frame->fields[j];
+    size_t encoded;
+    if (shell_netstring_write(wire + at, total - at, field->first,
+                              field->first_length,
+                              &encoded) != SHELL_NETSTRING_OK)
+      return SHELL_DEP_ETRUNC;
+    if (!j)
+      first_prefix = encoded - field->first_length - 1u;
+    at += encoded;
+  }
+  *value = (shell_dep_word_value_t){
+      .netargv = wire,
+      .length = total,
+      .count = frame->count,
+      .display_length = display,
+      .first = frame->count ? wire + first_prefix : NULL,
+      .first_length = frame->count ? frame->fields[0].first_length : 0u,
+      .resolved = true,
+      .dynamic = true,
+      .loop_path_known = true};
+  *out = value;
+  return SHELL_DEP_OK;
+}
+
+static bool
+dep_sair_argument_vector_matches(const dep_token_t *word,
+                                 const dep_loop_variable_view_t *view,
+                                 const shell_sair_operation_t *op) {
+  const dep_sair_positional_frame_t *frame = view->positionals;
+  if (!frame || !dep_sair_argument_vector_word(word) ||
+      op->kind != SHELL_SAIR_ARGUMENT_VECTOR ||
+      op->value_kind != SHELL_SAIR_VALUE_EXACT || op->index != frame->count ||
+      op->detail || !op->value)
+    return false;
+  shell_netstring_iter_t iter;
+  if (shell_netstring_iter_init(&iter, op->value, op->value_len) !=
+      SHELL_NETSTRING_OK)
+    return false;
+  shell_netstring_view_t field;
+  for (unsigned j = 0; j < frame->count; ++j) {
+    const shell_dep_word_value_t *expected = &frame->fields[j];
+    if (shell_netstring_iter_next(&iter, &field) != SHELL_NETSTRING_OK ||
+        field.payload_length != expected->first_length ||
+        dep_bytes_look_like_path((const char *)field.payload,
+                                 field.payload_length) ||
+        !shell_test_span_equal((const char *)field.payload, expected->first,
+                               field.payload_length))
+      return false;
+  }
+  return shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_DONE;
+}
+
 static shell_dep_error_t
 dep_sair_printf_render_actual(const dep_token_list_t *argv,
                               const dep_loop_variable_view_t *view, bool replay,
                               shell_dep_word_value_t *out);
 
+/* Expand the printf -v destination and the data for a literal %s
+ * as arguments. Neither supplies format syntax. */
 static shell_dep_error_t
 dep_sair_printf_copy_values(const dep_token_list_t *argv,
                             const dep_loop_variable_view_t *view, bool replay,
@@ -42830,7 +42916,7 @@ static SHELL_NONNULL(1, 2, 3, 10) shell_dep_error_t
   /* Keep the token inventory local. Only actual argument expansions
    * need entries in the arena retained across lowered segments. */
   dep_token_t dynamic[SHELL_MAX_SUBCOMMANDS * (SHELL_DEP_MAX_TOKENS - 1)];
-  bool data_only[SHELL_MAX_SUBCOMMANDS * (SHELL_DEP_MAX_TOKENS - 1)];
+  uint8_t data_only[SHELL_MAX_SUBCOMMANDS * (SHELL_DEP_MAX_TOKENS - 1)];
   uint8_t abstract_kind[SHELL_MAX_SUBCOMMANDS * (SHELL_DEP_MAX_TOKENS - 1)];
   if (partial && plan->body.count != 1)
     return SHELL_DEP_EUNMODELED;
@@ -43045,7 +43131,13 @@ static SHELL_NONNULL(1, 2, 3, 10) shell_dep_error_t
       if (shell_source_argument_has_dynamic_syntax(arg->start, arg->len)) {
         if (word != preceding_operand)
           preceding_file = 0;
-        data_only[count] = require_data;
+        data_only[count] =
+            (require_data ? 1u : 0u) |
+            (dep_sair_argument_vector_word(arg) && !require_data &&
+                     !dep_loop_is_test_command(&tokens.tokens[command_word]) &&
+                     !positional_edit && word != preceding_operand
+                 ? 2u
+                 : 0u);
         uint64_t bit = UINT64_C(1) << word;
         abstract_kind[count] =
             !partial                  ? SHELL_DEP_SCALAR_EXACT
@@ -43078,13 +43170,18 @@ static SHELL_NONNULL(1, 2, 3, 10) shell_dep_error_t
                                : &present;
         continue;
       }
-      shell_dep_error_t resolved = dep_for_resolve_argument_field(
-          &dynamic[i], variables, default_ifs, cache, &entries[i].value);
+      shell_dep_error_t resolved;
+      if ((data_only[i] & 2u) && dep_sair_argument_vector_word(&dynamic[i]))
+        resolved = dep_sair_argument_vector_record(&dynamic[i], variables,
+                                                   &entries[i].value);
+      else
+        resolved = dep_for_resolve_argument_field(
+            &dynamic[i], variables, default_ifs, cache, &entries[i].value);
       if (resolved != SHELL_DEP_OK) {
         error = resolved;
         goto failed;
       }
-      if (data_only[i] &&
+      if ((data_only[i] & 1u) &&
           shell_test_static_roles(entries[i].value->first,
                                   entries[i].value->first_length)) {
         goto failed;
@@ -54776,6 +54873,25 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
                 : NULL;
         if (!value)
           continue;
+        if (dep_sair_argument_vector_word(&word)) {
+          if (predicate || !value->resolved || !value->netargv ||
+              value->length > UINT32_MAX)
+            return SHELL_DEP_EUNMODELED;
+          status = dep_sair_push(
+              build->operations, &build->operation_count,
+              (shell_sair_operation_t){.kind = SHELL_SAIR_ARGUMENT_VECTOR,
+                                       .before_ordinal = segment_ordinal,
+                                       .source_offset =
+                                           (uint32_t)(word.start - source),
+                                       .source_length = word.len,
+                                       .index = (uint32_t)value->count,
+                                       .value_kind = SHELL_SAIR_VALUE_EXACT,
+                                       .value = value->netargv,
+                                       .value_len = (uint32_t)value->length});
+          if (status != SHELL_DEP_OK)
+            return status;
+          continue;
+        }
         if (!predicate) {
           status =
               dep_sair_word_reads(source, &word, segment_ordinal,
@@ -62274,6 +62390,26 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
         continue;
       }
       dep_token_t token = {word, (uint32_t)length};
+      if (dep_sair_argument_vector_word(&token)) {
+        const shell_sair_operation_t *vector = NULL;
+        uint32_t end = journal_cursor - 1u;
+        for (uint32_t q = shell_sair_observation_begin(g, end); q < end; ++q) {
+          const shell_sair_operation_t *candidate = &g->sair_operations[q];
+          if (candidate->kind == SHELL_SAIR_ARGUMENT_VECTOR &&
+              g->sair_source + candidate->source_offset == word &&
+              candidate->source_length == length) {
+            vector = candidate;
+            break;
+          }
+        }
+        if (doc || !vector ||
+            !dep_sair_argument_vector_matches(&token, &variable_view, vector)) {
+          dep_validation_error(
+              r, "CMD node %u: inconsistent actual argv vector", i);
+          break;
+        }
+        continue;
+      }
       if (!scratch) {
         scratch = shell_source_stack_push(replay_size, _Alignof(max_align_t));
         if (!scratch) {
@@ -62636,14 +62772,19 @@ static SHELL_NONNULL(1, 5, 6, 7, 8) bool dep_sair_validate_command_ops(
         cmd->abstract_nonempty_args & bit  ? SHELL_SAIR_VALUE_NONEMPTY
         : cmd->abstract_present_args & bit ? SHELL_SAIR_VALUE_PRESENT
                                            : SHELL_SAIR_VALUE_EXACT;
-    if (value->kind != SHELL_SAIR_VALUE_COMPOSITION ||
+    dep_token_t word = {cmd->tokens[t], cmd->token_lens[t]};
+    bool vector = dep_sair_argument_vector_word(&word);
+    if ((vector ? predicate || value->kind != SHELL_SAIR_ARGUMENT_VECTOR
+                : value->kind != SHELL_SAIR_VALUE_COMPOSITION) ||
         value->before_ordinal != command->before_ordinal ||
         g->sair_source + value->source_offset != cmd->tokens[t] ||
         value->source_length != cmd->token_lens[t] || value->value_kind != kind)
       return false;
     uint32_t first;
     if (!predicate &&
-        (!dep_sair_validate_word_reads(g, cursor, &first) || first != start))
+        (vector ? cursor != start
+                : (!dep_sair_validate_word_reads(g, cursor, &first) ||
+                   first != start)))
       return false;
     ++cursor;
   }
@@ -62828,8 +62969,9 @@ static SHELL_NONNULL(1) const shell_sair_operation_t *dep_sair_journal_take(
   while (observations && r->cursor < g->sair_operation_count) {
     const shell_sair_operation_t *op = &g->sair_operations[r->cursor];
     if (op->kind != SHELL_SAIR_SCALAR_READ &&
-        (op->kind != SHELL_SAIR_VALUE_COMPOSITION ||
-         kind == SHELL_SAIR_VALUE_COMPOSITION))
+        ((op->kind != SHELL_SAIR_VALUE_COMPOSITION ||
+          kind == SHELL_SAIR_VALUE_COMPOSITION) &&
+         op->kind != SHELL_SAIR_ARGUMENT_VECTOR))
       break;
     if (op->before_ordinal != r->ordinal)
       return NULL;
@@ -63265,7 +63407,8 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
     while (k < r->graph->sair_operation_count) {
       const shell_sair_operation_t *op = &r->graph->sair_operations[k];
       if (op->kind != SHELL_SAIR_SCALAR_READ &&
-          op->kind != SHELL_SAIR_VALUE_COMPOSITION)
+          op->kind != SHELL_SAIR_VALUE_COMPOSITION &&
+          op->kind != SHELL_SAIR_ARGUMENT_VECTOR)
         break;
       if (k == r->cursor)
         prefix_ordinal = op->before_ordinal;
@@ -64085,9 +64228,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     if (case_graph && op->kind == SHELL_SAIR_CASE_SELECTION)
       ++case_capacity;
     observation_count += op->kind == SHELL_SAIR_SCALAR_READ ||
-                         op->kind == SHELL_SAIR_VALUE_COMPOSITION;
+                         op->kind == SHELL_SAIR_VALUE_COMPOSITION ||
+                         op->kind == SHELL_SAIR_ARGUMENT_VECTOR;
     if (op->kind < SHELL_SAIR_SCALAR_READ ||
-        op->kind > SHELL_SAIR_PRINTF_STORE || !op->before_ordinal ||
+        op->kind > SHELL_SAIR_ARGUMENT_VECTOR || !op->before_ordinal ||
         op->before_ordinal > final_ordinal + 1 ||
         (i &&
          op->before_ordinal < graph->sair_operations[i - 1].before_ordinal) ||
@@ -64373,6 +64517,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         op->kind != SHELL_SAIR_LOCAL_RESTORE &&
         op->kind != SHELL_SAIR_LOCAL_BINDING &&
         op->kind != SHELL_SAIR_PRINTF_STORE &&
+        op->kind != SHELL_SAIR_ARGUMENT_VECTOR &&
         op->value_kind != SHELL_SAIR_VALUE_NONE)
       ok = false;
     switch (op->kind) {
@@ -64793,6 +64938,11 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
                                     field->first_length);
       }
       vector_field_end = i + 1u + op->index;
+      break;
+    }
+    case SHELL_SAIR_ARGUMENT_VECTOR: {
+      dep_token_t word = {source, op->source_length};
+      ok &= dep_sair_argument_vector_matches(&word, &variable_view, op);
       break;
     }
     case SHELL_SAIR_VALUE_COMPOSITION: {
@@ -65581,7 +65731,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
        ++j) {
     shell_sair_operation_kind_t kind = graph->sair_operations[j].kind;
     if ((kind == SHELL_SAIR_SCALAR_READ ||
-         kind == SHELL_SAIR_VALUE_COMPOSITION) &&
+         kind == SHELL_SAIR_VALUE_COMPOSITION ||
+         kind == SHELL_SAIR_ARGUMENT_VECTOR) &&
         !(claimed[j >> 6] & (UINT64_C(1) << (j & 63u))))
       dep_validation_error(result, "unowned SAIR observation %u", j);
   }
