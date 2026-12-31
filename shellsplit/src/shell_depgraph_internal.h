@@ -51,6 +51,18 @@ bool shell_dep_arithmetic_for_phase_replay(
     unsigned count, shell_arithmetic_for_result_t *result)
     SHELL_NONNULL(1, 6, 8, 11);
 
+/* Publish only a completed body of the owned arithmetic-for activation.
+ * The caller has independently proved the body status and transfer; the
+ * header controller cannot substitute an expression truth for either. */
+bool shell_dep_arithmetic_for_body_marker(
+    const shell_loop_span_t *span, shell_arithmetic_for_control_t *control,
+    shell_arithmetic_for_body_transfer_t transfer, uint16_t raw,
+    uint32_t ordinal, shell_sair_operation_t *out) SHELL_NONNULL(1, 2, 6);
+bool shell_dep_arithmetic_for_body_replay(
+    const shell_loop_span_t *span, shell_arithmetic_for_control_t *control,
+    shell_arithmetic_for_body_transfer_t transfer, uint16_t raw,
+    uint32_t ordinal, const shell_sair_operation_t *op) SHELL_NONNULL(1, 2, 6);
+
 /* Static ordinary -v destination and complete passive data-field grammar.
  * The bound variant borrows exact incoming bytes from the caller and uses
  * the same literal format replay as constant assignment/stdout. */

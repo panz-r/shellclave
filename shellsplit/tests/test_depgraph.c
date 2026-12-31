@@ -29156,6 +29156,42 @@ TEST(
   pass_count++;
 }
 
+TEST(arithmetic_for_actual_body_marker_separates_transfer_and_completed_byte) {
+  const char *source = "for ((;;)); do :; done";
+  shell_loop_span_t span;
+  size_t count;
+  bool heredoc;
+  ASSERT(shell_tokenizer_analysis_spans(source, strlen(source), &span, 1,
+                                        &count, &heredoc, false) == SHELL_OK &&
+         count == 1u);
+  shell_arithmetic_for_control_t state, checked;
+  shell_arithmetic_for_result_t blank = {.empty = true},
+                                truth = {.empty = true, .value = 1};
+  ASSERT(shell_arithmetic_for_control_begin(74u, &state));
+  ASSERT(shell_arithmetic_for_control_expression(
+      &state, SHELL_ARITH_FOR_INITIALIZE, &blank));
+  ASSERT(shell_arithmetic_for_control_expression(
+      &state, SHELL_ARITH_FOR_CONDITION, &truth));
+  ASSERT(state.observed_status == 74u);
+  checked = state;
+  shell_sair_operation_t body;
+  ASSERT(!shell_dep_arithmetic_for_body_marker(
+      &span, &state, SHELL_ARITH_FOR_BODY_BREAK, 2u, 2u, &body));
+  ASSERT(state.phase == SHELL_ARITH_FOR_CONTROL_BODY);
+  ASSERT(shell_dep_arithmetic_for_body_marker(
+      &span, &state, SHELL_ARITH_FOR_BODY_NORMAL, 18u, 2u, &body));
+  ASSERT(state.observed_status == 18u &&
+         state.phase == SHELL_ARITH_FOR_CONTROL_ADVANCE);
+  ASSERT(!shell_dep_arithmetic_for_body_replay(
+      &span, &checked, SHELL_ARITH_FOR_BODY_NORMAL, 1u, 2u, &body));
+  ASSERT(checked.phase == SHELL_ARITH_FOR_CONTROL_BODY);
+  ASSERT(shell_dep_arithmetic_for_body_replay(
+      &span, &checked, SHELL_ARITH_FOR_BODY_NORMAL, 18u, 2u, &body));
+  ASSERT(checked.observed_status == 18u &&
+         checked.phase == SHELL_ARITH_FOR_CONTROL_ADVANCE);
+  pass_count++;
+}
+
 TEST(lowered_function_terminal_getopts_returns_actual_parser_byte) {
   shell_dep_graph_t graph;
   const char *source =
@@ -48705,6 +48741,7 @@ int main(int argc, char **argv) {
   RUN(arithmetic_for_actual_header_read_inventory_preserves_source_occurrences);
   RUN(arithmetic_for_actual_header_store_marker_checks_written_not_expression_value);
   RUN(arithmetic_for_actual_header_phase_replay_rejects_missing_or_forged_reads);
+  RUN(arithmetic_for_actual_body_marker_separates_transfer_and_completed_byte);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);

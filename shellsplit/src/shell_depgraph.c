@@ -18061,6 +18061,47 @@ bool shell_dep_arithmetic_for_phase_marker(
   return true;
 }
 
+bool shell_dep_arithmetic_for_body_marker(
+    const shell_loop_span_t *span, shell_arithmetic_for_control_t *control,
+    shell_arithmetic_for_body_transfer_t transfer, uint16_t raw,
+    uint32_t ordinal, shell_sair_operation_t *out) {
+  shell_arithmetic_for_control_t next = *control;
+  if (span->kind != SHELL_LOOP_FOR_ARITHMETIC || !ordinal ||
+      span->start > UINT32_MAX || span->body_start > UINT32_MAX ||
+      span->body_end <= span->body_start ||
+      span->body_end - span->body_start > UINT32_MAX ||
+      span->body_end >= span->end ||
+      !shell_arithmetic_for_control_body(&next, transfer, raw))
+    return false;
+  *out = (shell_sair_operation_t){
+      .kind = SHELL_SAIR_ARITHMETIC_FOR_BODY_RESULT,
+      .before_ordinal = ordinal,
+      .source_offset = (uint32_t)span->body_start,
+      .source_length = (uint32_t)(span->body_end - span->body_start),
+      .index = (uint32_t)span->start,
+      .detail = ((uint32_t)transfer << 9) | raw,
+      .value_kind = SHELL_SAIR_VALUE_NONE};
+  *control = next;
+  return true;
+}
+bool shell_dep_arithmetic_for_body_replay(
+    const shell_loop_span_t *span, shell_arithmetic_for_control_t *control,
+    shell_arithmetic_for_body_transfer_t transfer, uint16_t raw,
+    uint32_t ordinal, const shell_sair_operation_t *op) {
+  shell_arithmetic_for_control_t next = *control;
+  shell_sair_operation_t expected;
+  if (!shell_dep_arithmetic_for_body_marker(span, &next, transfer, raw, ordinal,
+                                            &expected) ||
+      op->kind != expected.kind || op->before_ordinal != ordinal ||
+      op->index != expected.index || op->detail != expected.detail ||
+      op->source_offset != expected.source_offset ||
+      op->source_length != expected.source_length ||
+      op->value_kind != SHELL_SAIR_VALUE_NONE || op->value || op->value_len)
+    return false;
+  *control = next;
+  return true;
+}
+
 bool shell_dep_getopts_scope_marker(
     shell_dep_getopts_activation_cursor_t *cursor,
     shell_dep_getopts_source_scope_t *scope, const char *source,

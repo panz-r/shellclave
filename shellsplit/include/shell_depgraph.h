@@ -1936,6 +1936,9 @@ typedef enum {
    * expression. index is its scalar assignment; detail is the header phase
    * tag, not command status. Source is the exact expression field. */
   SHELL_SAIR_ARITHMETIC_FOR_STORE,
+  /* Independently completed actual arithmetic-for body, with transfer and
+   * compact completed body byte kept separate from header expression truth. */
+  SHELL_SAIR_ARITHMETIC_FOR_BODY_RESULT,
 } shell_sair_operation_kind_t;
 
 typedef enum {
