@@ -18142,6 +18142,47 @@ bool shell_dep_getopts_store_marker_matches(
          (!op->value || !memcmp(op->value, expected.value, op->value_len));
 }
 
+typedef struct {
+  const shell_dep_cmd_t *request;
+  unsigned first;
+} dep_getopts_literal_source_view_t;
+static bool dep_getopts_literal_source_read(unsigned index, char *bytes,
+                                            size_t capacity, size_t *written,
+                                            void *context) {
+  const dep_getopts_literal_source_view_t *view = context;
+  unsigned at = view->first + index;
+  return at < view->request->token_count &&
+         shell_word_write_static_argument(view->request->tokens[at],
+                                          view->request->token_lens[at], bytes,
+                                          capacity, written);
+}
+bool shell_dep_getopts_explicit_literal_step(
+    shell_dep_getopts_activation_cursor_t *cursor, const char *source,
+    size_t length, shell_dep_getopts_fresh_result_t *out) {
+  dep_token_list_t tokens;
+  shell_dep_cmd_t request;
+  if (scan_tokens(source, 0, length, SHELL_COMMAND_SIMPLE, &tokens) ||
+      !dep_getopts_borrow_source_request_form(
+          &tokens, SHELL_DEP_GETOPTS_EXPLICIT, &request))
+    return false;
+  unsigned first = dep_token_static_equals(&tokens.tokens[1], "--") ? 4u : 3u;
+  if (first >= tokens.count)
+    return false;
+  for (unsigned j = 1u; j < tokens.count; ++j) {
+    size_t decoded;
+    if (shell_source_argument_has_dynamic_syntax(tokens.tokens[j].start,
+                                                 tokens.tokens[j].len) ||
+        !shell_word_visit_static_argument(
+            tokens.tokens[j].start, tokens.tokens[j].len, NULL, NULL, &decoded))
+      return false;
+  }
+  dep_getopts_literal_source_view_t view = {.request = &request,
+                                            .first = first};
+  return shell_dep_getopts_activation_step(
+      cursor, source, &request, tokens.count - first,
+      dep_getopts_literal_source_read, NULL, &view, out);
+}
+
 static SHELL_NONNULL(1, 3, 4) bool dep_getopts_literal_field(
     const shell_dep_cmd_t *cmd, unsigned token, uint32_t *remaining,
     bool *limited) {

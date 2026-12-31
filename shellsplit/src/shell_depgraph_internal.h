@@ -426,6 +426,15 @@ bool shell_dep_getopts_store_marker_matches(
     const shell_dep_scalar_assignment_t *event,
     const shell_sair_operation_t *op) SHELL_NONNULL(1, 2, 5, 6);
 
+/* Direct parent getopts with a nonempty independently certified literal
+ * explicit data vector. The immutable source span is the cursor data
+ * identity; only selected argument words are decoded on demand.
+ * A changed source occurrence or dynamic data cannot inherit this cursor. */
+bool shell_dep_getopts_explicit_literal_step(
+    shell_dep_getopts_activation_cursor_t *cursor, const char *source,
+    size_t length, shell_dep_getopts_fresh_result_t *out)
+    SHELL_NONNULL(1, 2, 4);
+
 /* A bounded actual literal option-parser batch view. It borrows the
  * optstring and actual data fields, independently of destination spelling,
  * parser cursor, and raw return. NULL data means no published view. */

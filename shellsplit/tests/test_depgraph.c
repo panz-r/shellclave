@@ -28810,6 +28810,42 @@ TEST(lowered_getopts_plain_optind_reads_preserve_actual_parser_index) {
   pass_count++;
 }
 
+TEST(getopts_explicit_literal_cursor_reuses_only_actual_source_data) {
+  shell_dep_getopts_activation_cursor_t cursor;
+  shell_dep_getopts_fresh_result_t result;
+  static const char source[] = "getopts :ao: option -ao value",
+                    other[] = "getopts :ao: option -ao value";
+  shell_dep_getopts_activation_reset(&cursor);
+  ASSERT(shell_dep_getopts_explicit_literal_step(&cursor, source,
+                                                 strlen(source), &result));
+  ASSERT(result.option == 'a' && cursor.next.argument == 0u &&
+         cursor.next.offset == 2u);
+  ASSERT(!shell_dep_getopts_explicit_literal_step(&cursor, other, strlen(other),
+                                                  &result));
+  ASSERT(result.option == 'a' && cursor.next.offset == 2u);
+  ASSERT(shell_dep_getopts_explicit_literal_step(&cursor, source,
+                                                 strlen(source), &result));
+  ASSERT(result.option == 'o' && result.optarg_bytes_known &&
+         result.optarg_length == 5u &&
+         !memcmp(result.optarg_bytes, "value", 5u) &&
+         cursor.next.argument == 2u);
+  ASSERT(shell_dep_getopts_explicit_literal_step(&cursor, source,
+                                                 strlen(source), &result));
+  ASSERT(result.raw_return == SHELL_DEP_RETURN_FAILURE);
+  shell_dep_getopts_activation_reset(&cursor);
+  static const char quoted[] = "getopts -- 'a:' option -avalue";
+  ASSERT(shell_dep_getopts_explicit_literal_step(&cursor, quoted,
+                                                 strlen(quoted), &result));
+  ASSERT(result.option == 'a' && result.optarg_bytes_known &&
+         result.optarg_length == 5 && !memcmp(result.optarg_bytes, "value", 5));
+  shell_dep_getopts_activation_reset(&cursor);
+  const char *dynamic = "getopts a x \"$arg\"";
+  ASSERT(!shell_dep_getopts_explicit_literal_step(&cursor, dynamic,
+                                                  strlen(dynamic), &result));
+  ASSERT(!cursor.data_identity);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -48160,6 +48196,7 @@ int main(int argc, char **argv) {
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);
   RUN(lowered_getopts_actual_optind_arithmetic_drives_positional_shift);
   RUN(lowered_getopts_plain_optind_reads_preserve_actual_parser_index);
+  RUN(getopts_explicit_literal_cursor_reuses_only_actual_source_data);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);
