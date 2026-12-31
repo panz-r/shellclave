@@ -4922,8 +4922,17 @@ static bool flow_positional_field_impl(
                 if (sliced &&
                     !shell_reached_positional_slice_frame(&span, request))
                   return true;
-                if (list && prior_count == UINT8_MAX)
-                  return true;
+                if (list && prior_count == UINT8_MAX) {
+                  /* The selected ordinal is invariant over all admissible
+                   * counts if it belongs to the guaranteed input prefix. */
+                  if (selected >=
+                      shell_flow_positional_minimum(frames[point->owner]))
+                    return true;
+                  forwarded |= UINT64_C(1) << selected;
+                  forwarded_required |= UINT64_C(1) << selected;
+                  token = cmd->token_count + 1u;
+                  break;
+                }
                 unsigned contribution =
                     repeated
                         ? (prior_count ? 1u + repetitions * (prior_count - 1u)
