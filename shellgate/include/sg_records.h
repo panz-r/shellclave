@@ -43,6 +43,10 @@ typedef struct {
   /* Invocation and declared successful completion are distinct. Missing
    * raw outcomes leave a success requirement unknown. */
   bool require_success;
+  /* Count delivered operand bytes (not characters, framing or command
+   * bytes). An enabled zero limit admits only empty payloads. */
+  bool bound_field, bound_total;
+  size_t field_limit, total_limit;
   /* Optional canonical sequence of netstrings: one expected data field
    * per request in source execution order. An empty enabled manifest
    * requires no invocations. Equal bytes at different positions count
@@ -57,6 +61,8 @@ typedef struct {
   shell_record_coverage_t coverage;
   /* Bits index reached invocations, not physical record numbers. */
   uint64_t changed, empty, failed, unresolved_status;
+  size_t total_bytes, largest_field;
+  uint64_t over_field, over_total;
   uint64_t unexpected;
   bool remaining;
 } sg_record_result_t;

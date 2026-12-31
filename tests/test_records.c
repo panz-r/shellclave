@@ -960,6 +960,35 @@ static void here_string_is_not_a_file_or_an_unterminated_stream(void) {
   st_policy_free(p);
 }
 
+static void utf8_request_and_cumulative_byte_caps(void) {
+  shell_record_inputs_t in = queue_inputs();
+  in.entry.character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+  in.external = SPAN("ingest");
+  shell_record_file_t f = {SPAN("list"), SPAN("\xc3\xa9\xc3\xa9\nA")};
+  in.files = &f;
+  in.file_count = 1;
+  st_policy_t *p = make_shape("ingest *");
+  sg_record_rule_t rule = {.form = {.shape = p},
+                           .delimiter = '\n',
+                           .bound_field = true,
+                           .field_limit = 3,
+                           .bound_total = true,
+                           .total_limit = 4};
+  sg_record_result_t r =
+      sg_record_evaluate(tail_source, strlen(tail_source), &in, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.over_field == 1 && r.over_total == 2 &&
+        r.largest_field == 4 && r.total_bytes == 5);
+  rule.field_limit = 4;
+  rule.total_limit = 5;
+  CHECK(
+      sg_record_evaluate(tail_source, strlen(tail_source), &in, &rule).status ==
+      SG_EFFECT_NO_MATCH);
+  rule.total_limit = 0;
+  CHECK(sg_record_evaluate(tail_source, strlen(tail_source), &in, &rule)
+            .over_total == 3);
+  st_policy_free(p);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -991,6 +1020,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  utf8_request_and_cumulative_byte_caps();
   here_string_is_not_a_file_or_an_unterminated_stream();
   two_opens_of_queue_are_not_a_duplicate();
   descriptor_selected_read_has_real_shared_cursor();

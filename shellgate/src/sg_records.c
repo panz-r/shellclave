@@ -74,6 +74,8 @@ typedef struct {
   const sg_record_rule_t *rule;
   shell_record_bytes_t input;
   uint64_t changed, empty, failed, unresolved_status;
+  size_t total_bytes, largest_field;
+  uint64_t over_field, over_total;
   uint64_t unexpected;
   shell_netstring_iter_t expected;
 } observation_t;
@@ -85,6 +87,15 @@ static shell_record_status_t model_request(const shell_record_request_t *r,
   if (st != SHELL_RECORD_OK)
     return st;
   uint64_t bit = UINT64_C(1) << r->ordinal;
+  /* At most SHELL_RECORD_LIMIT fields, each bounded by the existing
+   * read materializer. The running total is independent of route bytes. */
+  obs->total_bytes += r->argument.length;
+  if (r->argument.length > obs->largest_field)
+    obs->largest_field = r->argument.length;
+  if (obs->rule->bound_field && r->argument.length > obs->rule->field_limit)
+    obs->over_field |= bit;
+  if (obs->rule->bound_total && obs->total_bytes > obs->rule->total_limit)
+    obs->over_total |= bit;
   if (obs->rule->check_manifest) {
     shell_netstring_view_t field;
     shell_netstring_status_t next =
@@ -159,6 +170,12 @@ sg_record_result_t sg_record_evaluate(const char *source, size_t length,
     if (r.unexpected || r.remaining)
       r.status = SG_EFFECT_MATCH;
   }
+  r.total_bytes = obs.total_bytes;
+  r.largest_field = obs.largest_field;
+  r.over_field = obs.over_field;
+  r.over_total = obs.over_total;
+  if (r.over_field || r.over_total)
+    r.status = SG_EFFECT_MATCH;
   if (rule->require_success) {
     if (r.failed)
       r.status = SG_EFFECT_MATCH;
