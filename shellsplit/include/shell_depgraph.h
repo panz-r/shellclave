@@ -1925,6 +1925,9 @@ typedef enum {
    * index is its scalar assignment; detail distinguishes the actual
    * option write from the optional-argument binding (including unset). */
   SHELL_SAIR_GETOPTS_STORE,
+  /* A reached exact standalone OPTIND=1 assignment to a cursor already
+   * owned by this activation. This does not save another caller cursor. */
+  SHELL_SAIR_GETOPTS_RESTART,
 } shell_sair_operation_kind_t;
 
 typedef enum {

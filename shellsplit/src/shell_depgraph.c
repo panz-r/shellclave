@@ -18016,6 +18016,12 @@ bool shell_dep_getopts_source_local_restore(
   return shell_dep_getopts_activation_local_restore(cursor, &scope->scope);
 }
 
+static bool dep_getopts_restart_request(const char *source, size_t length) {
+  /* Exact ordinary assignment only: no indirection, prefix, redirection,
+   * scalar synthesis or unknown assignment status can certify a reset. */
+  return length == 8u && !memcmp(source, "OPTIND=1", 8u);
+}
+
 bool shell_dep_getopts_scope_marker(
     shell_dep_getopts_activation_cursor_t *cursor,
     shell_dep_getopts_source_scope_t *scope, const char *source,
@@ -18031,6 +18037,11 @@ bool shell_dep_getopts_scope_marker(
     if (!shell_dep_getopts_source_local_reset(
             &next, &saved, source, source_length, owner, offset, length))
       return false;
+  } else if (kind == SHELL_SAIR_GETOPTS_RESTART) {
+    if (owner >= offset || !saved.scope.active || saved.owner != owner ||
+        !dep_getopts_restart_request(source + offset, length))
+      return false;
+    shell_dep_getopts_activation_reset(&next);
   } else if (kind == SHELL_SAIR_GETOPTS_LOCAL_RESTORE) {
     if (!shell_dep_getopts_source_local_restore(&next, &saved, owner, offset,
                                                 length))
@@ -18045,7 +18056,7 @@ bool shell_dep_getopts_scope_marker(
       .source_offset = (uint32_t)offset,
       .source_length = (uint32_t)length,
       .index = (uint32_t)owner,
-      .detail = kind == SHELL_SAIR_GETOPTS_LOCAL_RESET ? 1u : 0u,
+      .detail = kind == SHELL_SAIR_GETOPTS_LOCAL_RESTORE ? 0u : 1u,
       .value_kind = SHELL_SAIR_VALUE_NONE};
   return true;
 }
@@ -18057,8 +18068,9 @@ bool shell_dep_getopts_scope_marker_replay(
   if (op->before_ordinal != ordinal || op->index != owner ||
       op->value_kind != SHELL_SAIR_VALUE_NONE || op->value || op->value_len ||
       (op->kind != SHELL_SAIR_GETOPTS_LOCAL_RESET &&
+       op->kind != SHELL_SAIR_GETOPTS_RESTART &&
        op->kind != SHELL_SAIR_GETOPTS_LOCAL_RESTORE) ||
-      op->detail != (op->kind == SHELL_SAIR_GETOPTS_LOCAL_RESET ? 1u : 0u))
+      op->detail != (op->kind == SHELL_SAIR_GETOPTS_LOCAL_RESTORE ? 0u : 1u))
     return false;
   shell_sair_operation_t replay;
   return shell_dep_getopts_scope_marker(

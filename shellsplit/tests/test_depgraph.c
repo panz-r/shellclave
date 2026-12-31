@@ -28909,6 +28909,38 @@ TEST(lowered_getopts_actual_dynamic_optstring_uses_the_selected_scalar_role) {
   pass_count++;
 }
 
+TEST(getopts_owned_restart_marker_does_not_replace_original_caller_save) {
+  const char *source = "f(){ local OPTIND=1; OPTIND=1; :; }";
+  size_t local = (size_t)(strstr(source, "local") - source),
+         restart = (size_t)(strstr(source + local + 14u, "OPTIND") - source);
+  shell_dep_getopts_activation_cursor_t cursor;
+  shell_dep_getopts_source_scope_t scope = {0};
+  shell_dep_getopts_activation_reset(&cursor);
+  cursor.next = (shell_dep_getopts_cursor_t){2u, 3u};
+  shell_sair_operation_t reset, step, restore;
+  ASSERT(!shell_dep_getopts_scope_marker(
+      &cursor, &scope, source, strlen(source), SHELL_SAIR_GETOPTS_RESTART, 1, 0,
+      restart, 8, &step));
+  ASSERT(shell_dep_getopts_scope_marker(&cursor, &scope, source, strlen(source),
+                                        SHELL_SAIR_GETOPTS_LOCAL_RESET, 1, 0,
+                                        local, 14, &reset));
+  cursor.next = (shell_dep_getopts_cursor_t){1u, 2u};
+  ASSERT(!shell_dep_getopts_scope_marker(
+      &cursor, &scope, source, strlen(source), SHELL_SAIR_GETOPTS_RESTART, 2, 1,
+      restart, 8, &step));
+  ASSERT(cursor.next.offset == 2u);
+  ASSERT(shell_dep_getopts_scope_marker(&cursor, &scope, source, strlen(source),
+                                        SHELL_SAIR_GETOPTS_RESTART, 2, 0,
+                                        restart, 8, &step));
+  ASSERT(cursor.next.argument == 0u && cursor.next.offset == 1u &&
+         step.detail == 1u);
+  ASSERT(shell_dep_getopts_scope_marker(&cursor, &scope, source, strlen(source),
+                                        SHELL_SAIR_GETOPTS_LOCAL_RESTORE, 3, 0,
+                                        local, 14, &restore));
+  ASSERT(cursor.next.argument == 2u && cursor.next.offset == 3u);
+  pass_count++;
+}
+
 TEST(lowered_getopts_shorter_actual_replacement_corrects_out_of_range_cursor) {
   shell_dep_graph_t graph;
   shell_dep_limits_t limits;
@@ -48472,6 +48504,7 @@ int main(int argc, char **argv) {
   RUN(lowered_getopts_scope_index_reports_incoming_cursor_and_distinct_call_ids);
   RUN(getopts_bound_optstring_step_marker_checks_actual_role_and_replay);
   RUN(lowered_getopts_actual_dynamic_optstring_uses_the_selected_scalar_role);
+  RUN(getopts_owned_restart_marker_does_not_replace_original_caller_save);
   RUN(lowered_getopts_shorter_actual_replacement_corrects_out_of_range_cursor);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
