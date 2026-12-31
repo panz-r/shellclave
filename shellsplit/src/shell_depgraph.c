@@ -49550,8 +49550,19 @@ static SHELL_NONNULL(1) bool dep_guard_chain(const shell_parse_result_t *body) {
   return false;
 }
 
-/* Bash gives && and || equal precedence. A skipped command leaves the
- * previous status in force for the next connector. */
+/* Bash gives && and || equal precedence; a sequential separator starts
+ * a new AND-OR list regardless of the previous result. A skipped command
+ * leaves the previous status in force for the next conditional connector. */
+static bool dep_guard_connector_admitted(shell_cmd_type_t type) {
+  return type == SHELL_TYPE_AND || type == SHELL_TYPE_OR ||
+         type == SHELL_TYPE_SEMICOLON || type == SHELL_TYPE_SIMPLE;
+}
+
+static bool dep_guard_connector_reached(shell_cmd_type_t type, bool success) {
+  return type == SHELL_TYPE_AND  ? success
+         : type == SHELL_TYPE_OR ? !success
+                                 : true;
+}
 static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
     dep_loop_guard_chain(dep_loop_lowering_t *script,
                          const shell_loop_span_t *span,
@@ -49563,9 +49574,9 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
     if ((range->kind != SHELL_COMMAND_SIMPLE &&
          range->kind != SHELL_COMMAND_CONDITIONAL) ||
         range->modifiers || range->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
-        (j && range->type != SHELL_TYPE_AND && range->type != SHELL_TYPE_OR))
+        (j && !dep_guard_connector_admitted(range->type)))
       return SHELL_DEP_EUNMODELED;
-    if (j && (range->type == SHELL_TYPE_AND) != *success)
+    if (j && !dep_guard_connector_reached(range->type, *success))
       continue;
     size_t start = plan->body_start + range->start;
     if (range->kind == SHELL_COMMAND_CONDITIONAL) {
@@ -60350,11 +60361,11 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
     dep_token_list_t tokens;
     if (chain && j) {
       if (!last || range->modifiers ||
-          (range->type != SHELL_TYPE_AND && range->type != SHELL_TYPE_OR) ||
+          !dep_guard_connector_admitted(range->type) ||
           r->truth[last->index] == SHELL_CONDITIONAL_UNKNOWN)
         return false;
-      if ((range->type == SHELL_TYPE_AND) !=
-          (r->truth[last->index] == SHELL_CONDITIONAL_TRUE))
+      if (!dep_guard_connector_reached(range->type, r->truth[last->index] ==
+                                                        SHELL_CONDITIONAL_TRUE))
         continue;
       ++r->ordinal;
     }

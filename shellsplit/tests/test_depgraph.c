@@ -24729,6 +24729,32 @@ TEST(lowered_loop_umask_query_end_options) {
   pass_count++;
 }
 
+TEST(lowered_guard_sequence_after_short_circuit) {
+  shell_dep_graph_t graph;
+  static const struct {
+    const char *source;
+    uint32_t commands;
+  } cases[] = {
+      {"while false && test \"$unknown\"; true; do break; done", 3},
+      {"while true || test \"$unknown\"; false; do echo never; done", 2},
+      {"until false || true; false; do break; done", 4},
+      {"for i in a b; do if false && test \"$unknown\"; true; then echo "
+       "\"$i\"; fi; done",
+       6},
+      {"while false && test \"$unknown\"; true || test \"$unknown\"; false; do "
+       "echo never; done",
+       3},
+  };
+  for (size_t j = 0; j < sizeof cases / sizeof cases[0]; ++j) {
+    ASSERT(parse(cases[j].source, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(count_type(&graph, SHELL_NODE_CMD) == cases[j].commands);
+  }
+  ASSERT(parse("while true || test \"$unknown\"; probe; do break; done",
+               &graph) == SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(lowered_loop_redirect_before_transfer) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x y; do >out echo \"$i\"; break; done", &graph) ==
@@ -43758,6 +43784,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_umask_read_only_print_forms);
   RUN(lowered_loop_umask_separate_print_options);
   RUN(lowered_loop_umask_query_end_options);
+  RUN(lowered_guard_sequence_after_short_circuit);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);
