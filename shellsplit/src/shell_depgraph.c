@@ -49024,6 +49024,7 @@ static SHELL_NONNULL(1) shell_dep_error_t
                                                 false, &script->positionals);
         if (status != SHELL_DEP_OK)
           return status;
+        script->observed_status = 1u;
         cursor = shell_source_skip_inline_continuations(source, end,
                                                         offset + r->len);
         if (cursor < end && source[cursor] == ';')
@@ -61418,6 +61419,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
      * only an independently admitted literal replacement, after verifying
      * arguments against the old activation. The operation journal separately
      * proves that each occurrence was actually reached. */
+    bool frame_transition = false;
     if (r->valid && cmd->token_count) {
       dep_token_t name = {cmd->tokens[0], cmd->token_lens[0]};
       if (dep_token_static_equals(&name, "set")) {
@@ -61446,6 +61448,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
           if (status != SHELL_DEP_OK)
             dep_validation_error(
                 r, "CMD node %u: inconsistent positional replacement", i);
+          else
+            frame_transition = true;
         }
       } else if (dep_token_static_equals(&name, "shift")) {
         dep_token_list_t argv;
@@ -61473,11 +61477,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
                                   &variable_view.positionals) != SHELL_DEP_OK))
           dep_validation_error(r, "CMD node %u: inconsistent positional shift",
                                i);
+        else
+          frame_transition = command_raw == 1u;
       }
     }
     uint16_t fixed = dep_sair_fixed_simple_raw(cmd);
     variable_view.observed_status =
-        !cmd->pipeline_negation_count && fixed == command_raw ? fixed : 0u;
+        !cmd->pipeline_negation_count &&
+                (fixed == command_raw ||
+                 (frame_transition && command_raw == 1u))
+            ? command_raw
+            : 0u;
   }
   shell_source_stack_rewind(mark);
   shell_source_operation_restore(&previous);
@@ -62257,6 +62267,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
     if (positional_edit && !guard) {
       if (last->detail != 1u)
         return false;
+      status_available = true;
       ++r->ordinal;
       last = NULL;
     } else if (status_read && !guard) {
@@ -63727,7 +63738,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           !command->pipeline_negation_count &&
                   !index->pipe_predecessor_node[node] &&
                   !index->pipe_successor_node[node] &&
-                  dep_sair_fixed_simple_raw(command) == op->detail
+                  (dep_sair_fixed_simple_raw(command) == op->detail ||
+                   (positional_set && op->detail == 1u))
               ? (uint16_t)op->detail
               : 0u;
       ++commands;
