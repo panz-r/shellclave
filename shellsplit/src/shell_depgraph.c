@@ -48716,7 +48716,9 @@ static bool dep_sair_function_tail(const char *source,
    * own the reached branch; do not flatten its lexical commands. */
   for (size_t j = function + 1u;
        j < span_count && spans[j].start < def->body_end; ++j) {
-    if (spans[j].kind != SHELL_LOOP_IF || spans[j].end > def->body_end)
+    if ((spans[j].kind != SHELL_LOOP_IF &&
+         spans[j].kind != SHELL_LOOP_FOR_LIST) ||
+        spans[j].end > def->body_end)
       return false;
     if (spans[j].end > terminal_start)
       terminal_start = spans[j].end;
