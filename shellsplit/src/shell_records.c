@@ -107,3 +107,18 @@ shell_record_status_t shell_record_assign(shell_record_table_t *table,
                        reader->ifs.length ? reader->ifs.data : "",
                        reader->ifs.length, &targets, out);
 }
+
+shell_record_status_t shell_record_branch(const shell_record_read_t *read,
+                                          shell_record_guard_t guard,
+                                          shell_record_branch_t *out) {
+  if (guard.recover && guard.field >= read->assigned.count)
+    return SHELL_RECORD_UNKNOWN;
+  shell_record_branch_t branch = {.status = read->status};
+  if (read->status && guard.recover) {
+    branch.tested = true;
+    branch.status = read->assigned.fields[guard.field].length ? 0u : 1u;
+  }
+  branch.enter = branch.status == 0;
+  *out = branch;
+  return SHELL_RECORD_OK;
+}

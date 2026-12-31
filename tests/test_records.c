@@ -128,6 +128,32 @@ static void character_budget_is_not_byte_budget(void) {
         t.opens[1].offset == 1);
 }
 
+static void recovery_uses_selected_destination(void) {
+  shell_record_table_t t = {0};
+  shell_record_read_t r;
+  shell_record_branch_t b;
+  shell_record_reader_t q = {
+      .delimiter = '\n', .raw = true, .target_count = 2, .ifs = {":", 1}};
+  CHECK(shell_record_open(&t, 0, (shell_record_bytes_t){"\n:a", 3}) ==
+        SHELL_RECORD_OK);
+  shell_record_guard_t g = {.recover = true, .field = 1};
+  CHECK(shell_record_assign(&t, 0, &q, &r) == SHELL_RECORD_OK &&
+        shell_record_branch(&r, g, &b) == SHELL_RECORD_OK && !b.tested &&
+        b.enter);
+  CHECK(shell_record_assign(&t, 0, &q, &r) == SHELL_RECORD_OK &&
+        shell_record_branch(&r, g, &b) == SHELL_RECORD_OK && b.tested &&
+        b.enter && !b.status && r.status == 1);
+  CHECK(shell_record_branch(&r, (shell_record_guard_t){.recover = true}, &b) ==
+            SHELL_RECORD_OK &&
+        !b.enter);
+  CHECK(shell_record_branch(&r, (shell_record_guard_t){0}, &b) ==
+            SHELL_RECORD_OK &&
+        !b.enter && !b.tested);
+  CHECK(shell_record_assign(&t, 0, &q, &r) == SHELL_RECORD_OK &&
+        shell_record_branch(&r, g, &b) == SHELL_RECORD_OK && b.tested &&
+        !b.enter);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -159,6 +185,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  recovery_uses_selected_destination();
   character_budget_is_not_byte_budget();
   escaped_ifs_and_partial_remainder();
   failed_read_commits_assignment();

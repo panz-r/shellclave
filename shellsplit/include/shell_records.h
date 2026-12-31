@@ -90,6 +90,22 @@ shell_record_status_t shell_record_assign(shell_record_table_t *table,
                                           const shell_record_reader_t *reader,
                                           shell_record_read_t *out)
     SHELL_NONNULL(1, 3, 4);
+
+/* The actual raw read status is not the status of an OR-list. With
+ * recover=true, test the selected assigned field only on read failure.
+ * Field zero is also the implicit REPLY slot. */
+typedef struct {
+  bool recover;
+  unsigned field;
+} shell_record_guard_t;
+typedef struct {
+  unsigned char status;
+  bool tested, enter;
+} shell_record_branch_t;
+shell_record_status_t shell_record_branch(const shell_record_read_t *read,
+                                          shell_record_guard_t guard,
+                                          shell_record_branch_t *out)
+    SHELL_NONNULL(1, 3);
 #ifdef __cplusplus
 }
 #endif
