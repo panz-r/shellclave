@@ -36563,17 +36563,28 @@ dep_sair_set_frame(const dep_token_list_t *tokens,
              : dep_composition_status(SHELL_DEP_EUNMODELED);
 }
 
-static bool dep_sair_argument_vector_word(const dep_token_t *word) {
-  shell_word_positional_slice_t slice;
-  return shell_word_special_reference(word->start, word->len, "@", true) ||
-         (shell_word_quoted_positional_slice(word->start, word->len, &slice) &&
-          !slice.joined);
-}
-
 typedef struct {
   const dep_sair_positional_frame_t *frame;
   size_t first, count;
+  shell_word_positional_affix_t affix;
+  bool affixed;
 } dep_sair_vector_layout_t;
+
+static bool dep_sair_vector_affixes(const dep_token_t *word,
+                                    shell_word_positional_affix_t *affix) {
+  /* Do not run the fragment decoder on the much more common scalar lane. */
+  return memchr(word->start, '@', word->len) &&
+         shell_word_positional_affixes(word->start, word->len, affix);
+}
+
+static bool dep_sair_argument_vector_word(const dep_token_t *word) {
+  shell_word_positional_slice_t slice;
+  shell_word_positional_affix_t affix;
+  return shell_word_special_reference(word->start, word->len, "@", true) ||
+         (shell_word_quoted_positional_slice(word->start, word->len, &slice) &&
+          !slice.joined) ||
+         dep_sair_vector_affixes(word, &affix);
+}
 
 static bool
 dep_sair_argument_vector_layout(const dep_token_t *word,
@@ -36584,6 +36595,7 @@ dep_sair_argument_vector_layout(const dep_token_t *word,
   layout->frame = frame;
   layout->first = 0;
   layout->count = frame->count;
+  layout->affixed = false;
   if (shell_word_special_reference(word->start, word->len, "@", true))
     return true;
   shell_word_positional_slice_t slice;
@@ -36591,7 +36603,59 @@ dep_sair_argument_vector_layout(const dep_token_t *word,
       !slice.joined)
     return shell_word_positional_exact_slice(slice, frame->count,
                                              &layout->first, &layout->count);
-  return false;
+  layout->affixed = dep_sair_vector_affixes(word, &layout->affix);
+  if (layout->affixed && !frame->count)
+    layout->count = 1u; /* the explicit affix or empty sibling is one field */
+  return layout->affixed;
+}
+
+/* The expanded field is a bounded list of borrowed parts. No temporary
+ * concatenation is needed before framing, classification, or source replay. */
+typedef struct {
+  const char *bytes[3];
+  size_t lengths[3], display, length;
+  bool path;
+} dep_sair_vector_field_t;
+
+static bool dep_sair_vector_field(const dep_sair_vector_layout_t *layout,
+                                  size_t index,
+                                  dep_sair_vector_field_t *field) {
+  *field = (dep_sair_vector_field_t){.bytes = {"", "", ""}};
+  if (layout->frame->count) {
+    const shell_dep_word_value_t *scalar =
+        &layout->frame->fields[layout->first + index];
+    if (!scalar->first)
+      return false;
+    field->bytes[1] = scalar->first;
+    field->lengths[1] = scalar->first_length;
+    field->display = scalar->display_length;
+    field->path = dep_bytes_look_like_path(scalar->first, scalar->first_length);
+  }
+  if (layout->affixed) {
+    if (!index) {
+      field->bytes[0] = layout->affix.prefix;
+      field->lengths[0] = layout->affix.prefix_length;
+    }
+    if (index + 1u == layout->count) {
+      field->bytes[2] = layout->affix.suffix;
+      field->lengths[2] = layout->affix.suffix_length;
+    }
+    for (unsigned part = 0; part < 3; part += 2) {
+      field->path |=
+          dep_bytes_look_like_path(field->bytes[part], field->lengths[part]);
+      for (size_t j = 0; j < field->lengths[part]; ++j)
+        field->display += shell_expand_display_byte_plain(
+                              (unsigned char)field->bytes[part][j])
+                              ? 1u
+                              : 4u;
+    }
+  }
+  for (unsigned part = 0; part < 3; ++part) {
+    if (field->lengths[part] > SIZE_MAX - field->length)
+      return false;
+    field->length += field->lengths[part];
+  }
+  return true;
 }
 
 static shell_dep_error_t
@@ -36604,51 +36668,57 @@ dep_sair_argument_vector_record(const dep_token_t *word,
     return SHELL_DEP_EUNMODELED;
   size_t total = 0, display = 0;
   bool any_path = false;
-  for (unsigned j = 0; j < layout.count; ++j) {
-    const shell_dep_word_value_t *field =
-        &layout.frame->fields[layout.first + j];
+  for (size_t j = 0; j < layout.count; ++j) {
+    dep_sair_vector_field_t field;
     size_t encoded;
-    if (!field->first)
+    if (!dep_sair_vector_field(&layout, j, &field))
       return SHELL_DEP_EUNMODELED;
-    any_path |= dep_bytes_look_like_path(field->first, field->first_length);
-    if (shell_netstring_encoded_length(field->first_length, &encoded) !=
+    if (shell_netstring_encoded_length(field.length, &encoded) !=
             SHELL_NETSTRING_OK ||
-        total > SIZE_MAX - encoded || !shell_source_work_charge(encoded))
+        total > SIZE_MAX - encoded || !shell_source_work_charge(encoded) ||
+        display > SIZE_MAX - (j != 0u) ||
+        field.display > SIZE_MAX - display - (j != 0u))
       return SHELL_DEP_ETRUNC;
     total += encoded;
-    if (field->display_length > SIZE_MAX - display - (j != 0u))
-      return SHELL_DEP_ETRUNC;
-    display += field->display_length + (j != 0u);
+    display += field.display + (j != 0u);
+    any_path |= field.path;
   }
   shell_dep_word_value_t *value = shell_source_scratch_take_array(
       1, sizeof(*value), _Alignof(shell_dep_word_value_t));
   char *wire = shell_source_scratch_take(total ? total : 1u);
   if (!value || !wire)
     return SHELL_DEP_EWORKSPACE;
-  size_t at = 0, first_prefix = 0;
-  for (unsigned j = 0; j < layout.count; ++j) {
-    const shell_dep_word_value_t *field =
-        &layout.frame->fields[layout.first + j];
-    size_t encoded;
-    if (shell_netstring_write(wire + at, total - at, field->first,
-                              field->first_length,
-                              &encoded) != SHELL_NETSTRING_OK)
+  size_t at = 0, first_prefix = 0, first_length = 0;
+  for (size_t j = 0; j < layout.count; ++j) {
+    dep_sair_vector_field_t field;
+    size_t prefix;
+    if (!dep_sair_vector_field(&layout, j, &field) ||
+        shell_netstring_write_prefix(wire + at, total - at, field.length,
+                                     &prefix) != SHELL_NETSTRING_OK)
       return SHELL_DEP_ETRUNC;
-    if (!j)
-      first_prefix = encoded - field->first_length - 1u;
-    at += encoded;
+    if (!j) {
+      first_prefix = prefix;
+      first_length = field.length;
+    }
+    at += prefix;
+    for (unsigned part = 0; part < 3; ++part) {
+      memcpy(wire + at, field.bytes[part], field.lengths[part]);
+      at += field.lengths[part];
+    }
+    wire[at++] = ',';
   }
-  *value = (shell_dep_word_value_t){
-      .netargv = wire,
-      .length = total,
-      .count = layout.count,
-      .display_length = display,
-      .first = layout.count ? wire + first_prefix : NULL,
-      .first_length =
-          layout.count ? layout.frame->fields[layout.first].first_length : 0u,
-      .resolved = true,
-      .dynamic = true,
-      .loop_path_known = !any_path};
+  if (at != total)
+    return SHELL_DEP_EUNMODELED;
+  *value = (shell_dep_word_value_t){.netargv = wire,
+                                    .length = total,
+                                    .count = layout.count,
+                                    .display_length = display,
+                                    .first = layout.count ? wire + first_prefix
+                                                          : NULL,
+                                    .first_length = first_length,
+                                    .resolved = true,
+                                    .dynamic = true,
+                                    .loop_path_known = !any_path};
   *out = value;
   return SHELL_DEP_OK;
 }
@@ -36668,14 +36738,19 @@ dep_sair_argument_vector_matches(const dep_token_t *word,
       SHELL_NETSTRING_OK)
     return false;
   shell_netstring_view_t field;
-  for (unsigned j = 0; j < layout.count; ++j) {
-    const shell_dep_word_value_t *expected =
-        &layout.frame->fields[layout.first + j];
-    if (shell_netstring_iter_next(&iter, &field) != SHELL_NETSTRING_OK ||
-        field.payload_length != expected->first_length ||
-        !shell_test_span_equal((const char *)field.payload, expected->first,
-                               field.payload_length))
+  for (size_t j = 0; j < layout.count; ++j) {
+    dep_sair_vector_field_t expected;
+    if (!dep_sair_vector_field(&layout, j, &expected) ||
+        shell_netstring_iter_next(&iter, &field) != SHELL_NETSTRING_OK ||
+        field.payload_length != expected.length)
       return false;
+    size_t at = 0;
+    for (unsigned part = 0; part < 3; ++part) {
+      if (!shell_test_span_equal((const char *)field.payload + at,
+                                 expected.bytes[part], expected.lengths[part]))
+        return false;
+      at += expected.lengths[part];
+    }
   }
   return shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_DONE;
 }
