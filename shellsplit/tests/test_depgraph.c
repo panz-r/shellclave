@@ -25564,6 +25564,35 @@ TEST(lowered_function_return_value_from_current_callee_frame) {
   pass_count++;
 }
 
+TEST(lowered_function_actual_arguments_precede_callee_scalar_changes) {
+  shell_dep_graph_t graph;
+  const char *source = "v=caller; work() { v=changed; echo \"$1\"; :; }; work "
+                       "\"$v\"; echo \"$v\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const char *expected[] = {"caller", "changed", "caller", "changed"};
+  /* Assignment RHS and command observations retain independent source
+   * ownership; check the two actual command values rather than all bytes. */
+  unsigned observed = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind != SHELL_SAIR_VALUE_COMPOSITION)
+      continue;
+    if (j + 1u < graph.sair_operation_count &&
+        graph.sair_operations[j + 1u].kind == SHELL_SAIR_COMMAND_OCCURRENCE) {
+      ASSERT(observed < 2 && op->value_len == strlen(expected[observed + 2]) &&
+             !memcmp(op->value, expected[observed + 2], op->value_len));
+      ++observed;
+    }
+  }
+  ASSERT(observed == 2);
+  source = "work() { echo \"$1\"; :; }; work \"$unknown\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_return_of_fixed_builtin) {
   shell_dep_graph_t graph;
   const char *source = "work() { true ignored; }; work";
@@ -44633,6 +44662,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_terminal_return_exact_byte);
   RUN(lowered_function_return_excludes_unreached_suffix_effects);
   RUN(lowered_function_return_value_from_current_callee_frame);
+  RUN(lowered_function_actual_arguments_precede_callee_scalar_changes);
   RUN(lowered_function_implicit_return_of_fixed_builtin);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);

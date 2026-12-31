@@ -48438,14 +48438,16 @@ static bool dep_sair_function_call_root(const shell_loop_span_t *spans,
   return true;
 }
 
-static bool dep_sair_literal_function_argv(const dep_token_list_t *argv) {
+static bool dep_sair_function_argv_shape(const dep_token_list_t *argv) {
   if (!argv->count || argv->malformed)
     return false;
   for (unsigned j = 0; j < argv->count; ++j) {
     size_t width;
     if (classify_redirect(&argv->tokens[j]) != DEP_REDIRECT_NONE ||
-        !shell_word_visit_static_argument(
-            argv->tokens[j].start, argv->tokens[j].len, NULL, NULL, &width))
+        ((!j || !shell_source_argument_has_dynamic_syntax(
+                    argv->tokens[j].start, argv->tokens[j].len)) &&
+         !shell_word_visit_static_argument(
+             argv->tokens[j].start, argv->tokens[j].len, NULL, NULL, &width)))
       return false;
   }
   return true;
@@ -48684,7 +48686,7 @@ static SHELL_NONNULL(1) shell_dep_error_t
             (j + 1u < plan->body.count &&
              plan->body.cmds[j + 1u].type != SHELL_TYPE_SIMPLE &&
              plan->body.cmds[j + 1u].type != SHELL_TYPE_SEMICOLON) ||
-            !dep_sair_literal_function_argv(&argv) ||
+            !dep_sair_function_argv_shape(&argv) ||
             !dep_sair_function_tail(source, def, &tail))
           return SHELL_DEP_EUNMODELED;
         status = dep_loop_record_reached_segment(script, cursor, offset,
@@ -60755,7 +60757,7 @@ static bool dep_sair_borrow_function_argv(const shell_dep_graph_t *graph,
     return false;
   return !scan_tokens(graph->sair_source, op->source_offset, op->source_length,
                       SHELL_COMMAND_SIMPLE, argv) &&
-         dep_sair_literal_function_argv(argv);
+         dep_sair_function_argv_shape(argv);
 }
 
 /* A complete lowered segment has one scalar field for every admitted
@@ -60802,26 +60804,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
     const shell_dep_node_t *node = &g->nodes[i];
     if (node->type != SHELL_NODE_CMD)
       continue;
-    while (next_assignment < g->scalar_assignment_count &&
-           g->scalar_assignments[next_assignment].before_ordinal <=
-               node->execution_ordinal) {
-      const shell_dep_scalar_assignment_t *entry =
-          &g->scalar_assignments[next_assignment++];
-      uint32_t index = entry->variable_index;
-      bindings[index].word.first = entry->value;
-      bindings[index].word.first_length = entry->value_len;
-      bool new_variable = !variables[index].value;
-      variables[index] =
-          (dep_loop_variable_t){entry->name, entry->name_len, &bindings[index],
-                                SHELL_DEP_SCALAR_EXACT, NULL};
-      if (new_variable) {
-        uint32_t match = 0;
-        variable_view.root =
-            shell_avl_insert(variable_links, variable_view.root, index + 1,
-                             SHELL_MAX_GROUPS, dep_compare_loop_variable_names,
-                             variables, &variables[index], &match);
-      }
-    }
     if (g->sair_operation_count > SHELL_SAIR_MAX_OPERATIONS ||
         (g->sair_operation_count && !g->sair_operations)) {
       dep_validation_error(r, "invalid argument activation journal");
@@ -60829,6 +60811,31 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
     }
     while (journal_cursor < g->sair_operation_count && r->valid) {
       const shell_sair_operation_t *op = &g->sair_operations[journal_cursor++];
+      if (op->kind == SHELL_SAIR_SCALAR_ASSIGNMENT) {
+        if (op->index != next_assignment ||
+            next_assignment >= g->scalar_assignment_count) {
+          dep_validation_error(r, "inconsistent argument assignment order");
+          break;
+        }
+        const shell_dep_scalar_assignment_t *entry =
+            &g->scalar_assignments[next_assignment++];
+        uint32_t index = entry->variable_index;
+        bindings[index].word.first = entry->value;
+        bindings[index].word.first_length = entry->value_len;
+        bool new_variable = !variables[index].value;
+        variables[index] = (dep_loop_variable_t){entry->name, entry->name_len,
+                                                 &bindings[index],
+                                                 SHELL_DEP_SCALAR_EXACT, NULL};
+        if (new_variable) {
+          uint32_t match = 0;
+          variable_view.root = shell_avl_insert(
+              variable_links, variable_view.root, index + 1, SHELL_MAX_GROUPS,
+              dep_compare_loop_variable_names, variables, &variables[index],
+              &match);
+        }
+
+        continue;
+      }
       if (op->kind == SHELL_SAIR_COMMAND_OCCURRENCE) {
         if (op->index != i)
           dep_validation_error(r, "inconsistent argument activation order");
@@ -61562,7 +61569,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
           guard || range->modifiers || range->type == SHELL_TYPE_PIPELINE ||
           (j + 1u < parsed.count &&
            parsed.cmds[j + 1u].type == SHELL_TYPE_PIPELINE) ||
-          !dep_sair_literal_function_argv(&tokens) ||
+          !dep_sair_function_argv_shape(&tokens) ||
           !dep_sair_function_tail(source, def, &tail))
         return false;
       if (last) {
