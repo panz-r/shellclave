@@ -810,8 +810,6 @@ static SHELL_NONNULL(1, 2, 4, 5) bool bound_completed_scalar(
       bound_parameter_binding(word, name, width, value, length);
   if (binding == SHELL_WORD_SCALAR_SET)
     return true;
-  if (shell_ascii_digit((unsigned char)name[0]))
-    return false;
   if ((binding != SHELL_WORD_SCALAR_UNSET &&
        binding != SHELL_WORD_SCALAR_EMPTY_OR_UNSET) ||
       !word->completed)
@@ -837,9 +835,8 @@ static SHELL_NONNULL(1, 3, 4,
   if (word->positional &&
       positional_decimal_span(source + 3u, length - 4u, &index)) {
     binding = word->positional(index, &bytes, &size, word->context);
-    if (binding != SHELL_WORD_SCALAR_SET &&
-        binding != SHELL_WORD_SCALAR_SET_BYTE_COUNT)
-      return false;
+    /* Completed length of a proved absent positional is zero; the same
+     * ordinary unset handling below applies, not a byte-count guess. */
   } else {
     size_t width;
     size_t end =
@@ -918,8 +915,6 @@ static SHELL_NONNULL(1, 3, 4, 5) bool bound_quoted_substring(
     return word->measure;
   }
   if (binding != SHELL_WORD_SCALAR_SET) {
-    if (shell_ascii_digit((unsigned char)source[start]))
-      return false;
     if ((binding != SHELL_WORD_SCALAR_UNSET &&
          binding != SHELL_WORD_SCALAR_EMPTY_OR_UNSET) ||
         !word->completed)
