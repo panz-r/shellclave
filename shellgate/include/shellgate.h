@@ -5251,6 +5251,13 @@ typedef struct {
    * strict netstring list. The compiled rule takes a private copy. */
   sg_effect_operand_bytes_t exact_dispatch_ids;
   uint8_t exact_dispatch_count;
+  /* Instead of authoring a byte-ID list, require the actual defined keys of
+   * this named source-certified immutable indexed array. The independently
+   * selected nonempty command field must be a whole exact element read;
+   * equal values at different keys remain distinct. Invocation only, no
+   * checkpoint mode or runtime array inference. Mutually exclusive with
+   * exact_dispatch_ids and exact_dispatch_count. */
+  sg_effect_operand_bytes_t exact_dispatch_array;
   /* LIFO_RESTORE only. Save and restore phases independently default to
    * invocation. A raw-success effect does not credit failed setup or an
    * attempted call that returned failure; the converse applies to

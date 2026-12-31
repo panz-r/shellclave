@@ -13747,6 +13747,65 @@ test_source_lowered_dispatch_manifest_uses_actual_bounded_occurrences(void) {
   st_policy_free(dispatch);
 }
 
+static void
+test_array_derived_dispatch_manifest_requires_defined_keys_not_unique_value_bytes(
+    void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  sg_gate_set_retain_sair_arguments(gate, true);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(
+      sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                        ~(SHELL_FEAT_LOOPS | SHELL_FEAT_ARRAY |
+                                          SHELL_FEAT_ARITH)) == SG_OK);
+  sg_gate_set_entry_plain_indexed_array_target(gate, true);
+  shell_dep_limits_t limits;
+  CHECK(shellsplit_test_dep_limits(NULL, &limits));
+  limits.entry_plain_indexed_array_target = true;
+  st_policy_t *dispatch = command_policy("dispatch *");
+  CHECK(sg_gate_add_policy_borrowed(gate, dispatch, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t id = {.shape_policy = dispatch,
+                                  .command = OPERAND_TEXT("dispatch"),
+                                  .argument = 1};
+  char array_name[] = "jobs";
+  sg_effect_rule_t rule = {.id = 606595,
+                           .first = {.kind = SG_EFFECT_COMMAND_KEY,
+                                     .owner_policy = dispatch,
+                                     .operand_model = &id},
+                           .action = SG_EFFECT_REQUIRE_EXACT_DISPATCH_IDS,
+                           .outcome = SG_VERDICT_DENY,
+                           .exact_dispatch_array = {array_name, 4u}};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  array_name[0] = 'x'; /* the installed policy owns the original name */
+  check_with_limits(gate,
+                    "jobs=([2]=a [5]=b); for i in \"${!jobs[@]}\"; do dispatch "
+                    "\"${jobs[i]}\"; done",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(result.verdict == SG_VERDICT_ALLOW);
+  check_with_limits(gate,
+                    "jobs=([2]=a [5]=a); for i in \"${!jobs[@]}\"; do dispatch "
+                    "\"${jobs[i]}\"; done",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "jobs=([2]=a [5]=a); for i in 2 2; do dispatch \"${jobs[i]}\"; done",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "jobs=([2]=a [5]=); for i in \"${!jobs[@]}\"; do dispatch "
+                    "\"${jobs[i]}\"; done",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "jobs=([2]=a [5]=b); for ((i=0;i<${#jobs[@]};i++)); do "
+                    "dispatch \"${jobs[i]}\"; done",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  array_name[0] = 'j';
+  rule.exact_dispatch_ids = (sg_effect_operand_bytes_t)OPERAND_TEXT("1:a,");
+  rule.exact_dispatch_count = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(dispatch);
+}
+
 static void test_sparse_dispatch_requires_each_authored_id_once(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -82575,6 +82634,7 @@ int main(void) {
   test_case_handler_policy_distinguishes_exclusive_and_forced_arms();
   test_root_loop_borrowed_effect_uses_actual_reached_argument_values();
   test_source_lowered_dispatch_manifest_uses_actual_bounded_occurrences();
+  test_array_derived_dispatch_manifest_requires_defined_keys_not_unique_value_bytes();
   test_sparse_dispatch_requires_each_authored_id_once();
   test_literal_recipe_input_prefix();
   test_reaching_positional_vector_command_policy();

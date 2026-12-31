@@ -5820,10 +5820,23 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if ((unsigned)r->observation_phase > SG_EFFECT_PROTOCOL_RAW_FAILURE ||
       (r->observation_phase && !observation))
     return false;
-  if (r->action == SG_EFFECT_REQUIRE_EXACT_DISPATCH_IDS
-          ? !valid_id_list(r->exact_dispatch_ids, r->exact_dispatch_count)
-          : r->exact_dispatch_ids.data || r->exact_dispatch_ids.length ||
-                r->exact_dispatch_count)
+  bool array_dispatch = r->exact_dispatch_array.length != 0u;
+  if (array_dispatch) {
+    if (r->action != SG_EFFECT_REQUIRE_EXACT_DISPATCH_IDS ||
+        !r->exact_dispatch_array.data ||
+        !valid_environment_name(r->exact_dispatch_array.data,
+                                r->exact_dispatch_array.length) ||
+        r->exact_dispatch_ids.data || r->exact_dispatch_ids.length ||
+        r->exact_dispatch_count || r->second.kind != SG_EFFECT_NONE ||
+        r->budget_exits || r->observation_phase > SG_EFFECT_PROTOCOL_INVOCATION)
+      return false;
+  } else if (r->exact_dispatch_array.data ||
+             (r->action == SG_EFFECT_REQUIRE_EXACT_DISPATCH_IDS
+                  ? !valid_id_list(r->exact_dispatch_ids,
+                                   r->exact_dispatch_count)
+                  : r->exact_dispatch_ids.data ||
+                        r->exact_dispatch_ids.length ||
+                        r->exact_dispatch_count))
     return false;
   if ((r->restore_checkpoint && r->action != SG_EFFECT_REQUIRE_LIFO_RESTORE &&
        r->action != SG_EFFECT_REQUIRE_SNAPSHOT_RESTORATION) ||
@@ -9099,6 +9112,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                rules[i].pathname_budget_checkpoint_workspace_prefix.length +
                rules[i].retention_catalogue.ids.length +
                rules[i].exact_dispatch_ids.length +
+               rules[i].exact_dispatch_array.length +
                events * sizeof(sg_effect_protocol_event_t) +
                tasks * sizeof(sg_effect_timed_task_t) +
                protocol_rows * sizeof(uint64_t) +
@@ -9526,6 +9540,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     if (step->rule.action == SG_EFFECT_REQUIRE_SAFE_CATALOGUE_PRUNE)
       compile_retention_catalogue(step, &paths);
     copy_operand_bytes(&step->rule.exact_dispatch_ids, &paths);
+    copy_operand_bytes(&step->rule.exact_dispatch_array, &paths);
     if (cleanup_shares_exact_path(&step->rule)) {
       /* Installation validates any explicitly repeated key, so all exact
        * cleanup forms can borrow the one installed key from the selector. */
@@ -45623,15 +45638,19 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint8_t
 }
 
 typedef struct {
-  bool checked, ready;
+  bool checked, ready, array_checked, array_ready;
   shell_sair_request_trace_t trace;
+  shell_sair_sparse_array_index_t array;
 } sair_request_memo_t;
 static sg_error_t eval_sair_exact_dispatch_ids(
     const sg_effect_step_t *step, const shell_dep_graph_t *graph,
     sair_request_memo_t *memo, command_subject_index_t *subjects,
     uint32_t *visits, sg_effect_result_t *best, int *rank) {
+  bool array_mode = step->rule.exact_dispatch_array.length != 0u;
   uint32_t charge = graph->node_count;
   if (!memo->checked)
+    charge += graph->sair_operation_count;
+  if (array_mode && !memo->array_checked)
     charge += graph->sair_operation_count;
   if (charge > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
@@ -45644,6 +45663,20 @@ static sg_error_t eval_sair_exact_dispatch_ids(
   uint64_t seen = 0;
   if (!memo->ready)
     goto unproved;
+  unsigned required_count = step->rule.exact_dispatch_count;
+  if (array_mode) {
+    if (!memo->array_checked) {
+      memo->array_checked = true;
+      memo->array_ready =
+          shell_flow_sair_sparse_array_index_build(graph, &memo->array);
+    }
+    if (!memo->array_ready ||
+        memo->array.name_length != step->rule.exact_dispatch_array.length ||
+        memcmp(memo->array.name, step->rule.exact_dispatch_array.data,
+               memo->array.name_length))
+      goto unproved;
+    required_count = memo->array.count;
+  }
   const sg_effect_clause_t *selector = &step->rule.first;
   for (unsigned j = 0; j < memo->trace.count; ++j) {
     uint8_t owner = memo->trace.owners[j];
@@ -45655,8 +45688,9 @@ static sg_error_t eval_sair_exact_dispatch_ids(
     sg_error_t error = SG_OK;
     operand_storage_t scratch;
     sg_effect_operand_bytes_t key;
+    uint32_t slot;
     fact_truth_t picked = selected_command_key(node, selector, &scratch, &key,
-                                               &error, subjects, NULL);
+                                               &error, subjects, &slot);
     if (error != SG_OK)
       return error;
     if (picked == FACT_NO)
@@ -45677,9 +45711,44 @@ static sg_error_t eval_sair_exact_dispatch_ids(
           (step->rule.observation_phase == SG_EFFECT_PROTOCOL_RAW_SUCCESS))
         continue;
     }
-    uint64_t bit =
-        declared_id_bit(step->rule.exact_dispatch_ids,
-                        step->rule.exact_dispatch_count, key, visits, &error);
+    uint64_t bit = 0;
+    if (array_mode) {
+      shell_command_field_cursor_t cursor = shell_command_field_cursor();
+      uint32_t remaining = SG_EFFECT_MAX_VISITS - *visits, initial = remaining;
+      if (slot == UINT32_MAX || !slot || !key.length) {
+        first = owner;
+        goto unproved;
+      }
+      shell_command_field_seek_t seek =
+          shell_command_seek_certified_field_metered(node, subjects->arguments,
+                                                     slot, &cursor, &remaining);
+      *visits += initial - remaining;
+      if (seek == SHELL_FIELD_BUDGET)
+        return SG_ERR_TRUNC;
+      uint64_t selected_key;
+      bool present;
+      if (seek != SHELL_FIELD_FOUND ||
+          shell_command_certified_field_count(cursor.value) != 1u ||
+          !shell_flow_sair_sparse_array_element_key(
+              &memo->array, owner, cursor.token, &selected_key, &present) ||
+          !present) {
+        first = owner;
+        goto unproved;
+      }
+      unsigned lo = 0, hi = memo->array.count;
+      while (lo < hi) {
+        unsigned mid = lo + (hi - lo) / 2u;
+        if (memo->array.keys[mid] < selected_key)
+          lo = mid + 1u;
+        else
+          hi = mid;
+      }
+      if (lo < memo->array.count && memo->array.keys[lo] == selected_key)
+        bit = UINT64_C(1) << lo;
+    } else
+      bit =
+          declared_id_bit(step->rule.exact_dispatch_ids,
+                          step->rule.exact_dispatch_count, key, visits, &error);
     if (error != SG_OK)
       return error;
     if (!bit || (seen & bit)) {
@@ -45688,7 +45757,7 @@ static sg_error_t eval_sair_exact_dispatch_ids(
     }
     seen |= bit;
   }
-  if (seen == shell_flow_label_plane(1u, step->rule.exact_dispatch_count))
+  if (seen == shell_flow_label_plane(1u, required_count))
     return SG_OK;
 unproved:
   if (first == SHELL_FLOW_NO_OWNER)
@@ -45713,9 +45782,10 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                             command_subject_index_t *subjects, uint32_t *visits,
                             sg_effect_result_t *best, int *rank,
                             sair_request_memo_t *source_requests) {
-  if (graph->sair_source && !step->rule.second.owner_policy &&
-      (!step->rule.budget_exits ||
-       step->rule.budget_exits == SG_EFFECT_CLEANUP_EXIT_ALL))
+  if (step->rule.exact_dispatch_array.length ||
+      (graph->sair_source && !step->rule.second.owner_policy &&
+       (!step->rule.budget_exits ||
+        step->rule.budget_exits == SG_EFFECT_CLEANUP_EXIT_ALL)))
     return eval_sair_exact_dispatch_ids(step, graph, source_requests, subjects,
                                         visits, best, rank);
   uint32_t charge = graph->node_count + (flow ? 12u * flow->point_count : 0u);
