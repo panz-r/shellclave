@@ -25629,6 +25629,36 @@ TEST(lowered_function_forwards_actual_vector_and_selected_slice) {
   pass_count++;
 }
 
+TEST(lowered_function_mixed_actual_vector_contributions) {
+  shell_dep_graph_t graph;
+  const char *source =
+      "set -- '' z; work() { echo \"$#\" \"$1\" \"$2\" \"$3\" \"$4\" \"$5\"; "
+      ":; }; work first \"$@\" \"${@:2:1}\" last";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const char *expected[] = {"5", "first", "", "z", "z", "last"};
+  unsigned observed = 0, calls = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_FUNCTION_CALL) {
+      ASSERT(op->detail == 5u);
+      ++calls;
+    }
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION) {
+      ASSERT(observed < 6 && op->value_len == strlen(expected[observed]) &&
+             !memcmp(op->value, expected[observed], op->value_len));
+      ++observed;
+    }
+  }
+  ASSERT(observed == 6 && calls == 1);
+  source = "set --; work() { echo \"$#\"; :; }; work a \"$@\" b";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_return_of_fixed_builtin) {
   shell_dep_graph_t graph;
   const char *source = "work() { true ignored; }; work";
@@ -44700,6 +44730,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_return_value_from_current_callee_frame);
   RUN(lowered_function_actual_arguments_precede_callee_scalar_changes);
   RUN(lowered_function_forwards_actual_vector_and_selected_slice);
+  RUN(lowered_function_mixed_actual_vector_contributions);
   RUN(lowered_function_implicit_return_of_fixed_builtin);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);

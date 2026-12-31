@@ -48446,44 +48446,78 @@ static bool dep_sair_call_word_vector(const dep_token_t *arg,
   return *sliced ||
          shell_word_special_reference(arg->start, arg->len, "@", true);
 }
-static bool dep_sair_call_vector(const dep_token_list_t *argv,
-                                 shell_word_positional_slice_t *slice,
-                                 bool *sliced) {
-  return argv->count == 2u &&
-         dep_sair_call_word_vector(&argv->tokens[1], slice, sliced);
+
+static bool dep_sair_call_has_vector(const dep_token_list_t *argv) {
+  for (unsigned j = 1u; j < argv->count; ++j) {
+    shell_word_positional_slice_t slice;
+    bool sliced;
+    if (dep_sair_call_word_vector(&argv->tokens[j], &slice, &sliced))
+      return true;
+  }
+  return false;
 }
 
 static shell_dep_error_t
 dep_sair_build_call_frame(const dep_token_list_t *argv,
                           const dep_loop_variable_view_t *incoming, bool replay,
                           const dep_sair_positional_frame_t **out) {
-  shell_word_positional_slice_t slice;
-  bool sliced;
-  if (!dep_sair_call_vector(argv, &slice, &sliced))
+  if (!dep_sair_call_has_vector(argv))
     return dep_sair_build_frame(argv, 1u, incoming, replay, out);
   const dep_sair_positional_frame_t *frame = incoming->positionals;
   if (!frame)
     return SHELL_DEP_EUNMODELED;
-  /* A fresh activation can borrow a complete immutable vector. Its
-   * replacement or consuming shift changes only its own frame pointer. */
-  if (!sliced) {
+  /* Each lexical operand has an independent complete field contribution.
+   * A zero vector creates no slot; repeated vectors retain repeated actual
+   * fields, not one joined string. Scalar and vector operands are evaluated
+   * against the same immutable caller frame. */
+  struct {
+    size_t first, count;
+    bool vector;
+  } words[SHELL_DEP_MAX_TOKENS];
+  const unsigned argc = argv->count;
+  size_t total = 0;
+  for (unsigned j = 1u; j < argc; ++j) {
+    shell_word_positional_slice_t slice;
+    bool sliced;
+    words[j].vector =
+        dep_sair_call_word_vector(&argv->tokens[j], &slice, &sliced);
+    words[j].first = 0u;
+    words[j].count = words[j].vector ? frame->count : 1u;
+    if (words[j].vector && sliced &&
+        !shell_word_positional_exact_slice(slice, frame->count, &words[j].first,
+                                           &words[j].count))
+      return SHELL_DEP_EUNMODELED;
+    if (words[j].count > SHELL_DEP_MAX_TOKENS - total ||
+        !shell_source_work_charge(1))
+      return dep_composition_status(SHELL_DEP_EUNMODELED);
+    total += words[j].count;
+  }
+  if (argc == 2u && words[1].vector && !words[1].first &&
+      total == frame->count) {
     *out = frame;
     return SHELL_DEP_OK;
   }
-  size_t first, count;
-  if (!shell_word_positional_exact_slice(slice, frame->count, &first, &count))
-    return SHELL_DEP_EUNMODELED;
-  dep_sair_positional_frame_t *selected =
-      replay
-          ? shell_source_stack_push(sizeof(*selected),
-                                    _Alignof(dep_sair_positional_frame_t))
-          : shell_source_scratch_take_array(
-                1u, sizeof(*selected), _Alignof(dep_sair_positional_frame_t));
-  if (!selected)
+  shell_dep_word_value_t *fields;
+  dep_sair_positional_frame_t *activation =
+      dep_sair_allocate_frame(total, replay, &fields);
+  if (!activation)
     return SHELL_DEP_EWORKSPACE;
-  *selected = (dep_sair_positional_frame_t){.count = (unsigned)count,
-                                            .fields = frame->fields + first};
-  *out = selected;
+  size_t at = 0;
+  for (unsigned j = 1u; j < argc; ++j) {
+    if (words[j].vector) {
+      if (!shell_source_work_charge(words[j].count))
+        return SHELL_DEP_ETRUNC;
+      memcpy(fields + at, frame->fields + words[j].first,
+             words[j].count * sizeof(*fields));
+      at += words[j].count;
+    } else {
+      shell_dep_error_t status = dep_sair_materialize_frame_field(
+          &argv->tokens[j], incoming, replay, &fields[at++]);
+      if (status != SHELL_DEP_OK)
+        return status;
+    }
+  }
+  *out = activation;
   return SHELL_DEP_OK;
 }
 
@@ -61631,9 +61665,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
              call_end = call_start + range->len;
       const shell_sair_operation_t *call = dep_sair_journal_take(
           r, SHELL_SAIR_FUNCTION_CALL, call_start, call_end, false);
-      shell_word_positional_slice_t slice;
-      bool sliced;
-      bool vector = dep_sair_call_vector(&tokens, &slice, &sliced);
+      bool vector = dep_sair_call_has_vector(&tokens);
       if (!call || call->index != def->start ||
           call->detail > SHELL_DEP_MAX_TOKENS ||
           (!vector && call->detail != tokens.count - 1u))
