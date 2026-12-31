@@ -26930,6 +26930,44 @@ TEST(lowered_function_printf_literal_format_preserves_caller_local_boundary) {
   pass_count++;
 }
 
+TEST(lowered_function_indirect_write_scope_owner_is_actual_activation) {
+  shell_dep_graph_t graph;
+  const char *source = "x=outer; child() { printf -v x red; }; parent() { "
+                       "local x=inner; child; }; parent; parent; child";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint32_t previous_owner = UINT32_MAX;
+  unsigned stores = 0, restores = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_PRINTF_STORE) {
+      shell_sair_binding_scope_t scope;
+      ASSERT(shell_flow_sair_binding_scope(&graph, op->index, &scope));
+      ASSERT(!scope.restoring &&
+             scope.write_call_operation != SHELL_SAIR_NO_SELECTION);
+      if (stores < 2) {
+        ASSERT(scope.binding_call_operation != SHELL_SAIR_NO_SELECTION &&
+               scope.binding_call_operation != scope.write_call_operation &&
+               scope.binding_call_operation != previous_owner &&
+               scope.declaration_assignment != SHELL_SAIR_NO_SELECTION);
+        previous_owner = scope.binding_call_operation;
+      } else {
+        ASSERT(scope.binding_call_operation == SHELL_SAIR_NO_SELECTION &&
+               scope.declaration_assignment == SHELL_SAIR_NO_SELECTION);
+      }
+      ++stores;
+    } else if (op->kind == SHELL_SAIR_LOCAL_RESTORE) {
+      shell_sair_binding_scope_t scope;
+      ASSERT(shell_flow_sair_binding_scope(&graph, op->index, &scope) &&
+             scope.restoring && scope.binding_call_operation == previous_owner);
+      ++restores;
+    }
+  }
+  ASSERT(stores == 3 && restores == 2);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -46217,6 +46255,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_printf_escape_and_character_identity_boundaries);
   RUN(lowered_function_fixed_local_inheritance_option_proves_fresh_absence);
   RUN(lowered_function_printf_literal_format_preserves_caller_local_boundary);
+  RUN(lowered_function_indirect_write_scope_owner_is_actual_activation);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

@@ -943,6 +943,74 @@ bool shell_flow_sair_function_result(const shell_dep_graph_t *dep,
   return false;
 }
 
+bool shell_flow_sair_binding_scope(const shell_dep_graph_t *dep,
+                                   uint32_t assignment,
+                                   shell_sair_binding_scope_t *out) {
+  *out = (shell_sair_binding_scope_t){
+      .write_call_operation = SHELL_SAIR_NO_SELECTION,
+      .binding_call_operation = SHELL_SAIR_NO_SELECTION,
+      .declaration_assignment = SHELL_SAIR_NO_SELECTION};
+  if (!dep->sair_source || !dep->sair_operations || !dep->scalar_assignments ||
+      assignment >= dep->scalar_assignment_count ||
+      dep->sair_operation_count > SHELL_SAIR_MAX_OPERATIONS)
+    return false;
+  uint32_t variable = dep->scalar_assignments[assignment].variable_index;
+  /* Only the selected variable's scope chain is needed. No directory
+   * indexed by script size, command count or unrelated variable names. */
+  enum { MAX_ACTIVE = SHELL_SAIR_MAX_ACTIVE_FUNCTIONS };
+  uint32_t calls[MAX_ACTIVE];
+  struct {
+    uint32_t call, declaration;
+  } locals[MAX_ACTIVE];
+  unsigned depth = 0, local_count = 0;
+  for (uint32_t j = 0; j < dep->sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &dep->sair_operations[j];
+    if (op->kind == SHELL_SAIR_FUNCTION_CALL) {
+      if (depth == MAX_ACTIVE)
+        return false;
+      calls[depth++] = j;
+    } else if (op->kind == SHELL_SAIR_FUNCTION_RETURN) {
+      if (!depth ||
+          (local_count && locals[local_count - 1u].call == calls[depth - 1u]))
+        return false;
+      --depth;
+    } else if (op->kind == SHELL_SAIR_LOCAL_SAVE && op->index == variable) {
+      if (!depth || local_count == MAX_ACTIVE ||
+          (local_count && locals[local_count - 1u].call == calls[depth - 1u]))
+        return false;
+      locals[local_count].call = calls[depth - 1u];
+      locals[local_count++].declaration = op->detail;
+    } else if (op->kind == SHELL_SAIR_SCALAR_ASSIGNMENT ||
+               op->kind == SHELL_SAIR_LOCAL_RESTORE ||
+               op->kind == SHELL_SAIR_LOCAL_BINDING ||
+               op->kind == SHELL_SAIR_PRINTF_STORE) {
+      if (op->index >= dep->scalar_assignment_count)
+        return false;
+      if (dep->scalar_assignments[op->index].variable_index != variable)
+        continue;
+      bool restoring = op->kind == SHELL_SAIR_LOCAL_RESTORE;
+      if (restoring &&
+          (!local_count || !depth ||
+           locals[local_count - 1u].declaration + 1u != op->detail ||
+           locals[local_count - 1u].call != calls[depth - 1u]))
+        return false;
+      if (op->index == assignment) {
+        out->write_call_operation =
+            depth ? calls[depth - 1u] : SHELL_SAIR_NO_SELECTION;
+        if (local_count) {
+          out->binding_call_operation = locals[local_count - 1u].call;
+          out->declaration_assignment = locals[local_count - 1u].declaration;
+        }
+        out->restoring = restoring;
+        return true;
+      }
+      if (restoring)
+        --local_count;
+    }
+  }
+  return false;
+}
+
 void shell_flow_status_guard_index_build(const shell_dep_graph_t *dep,
                                          const shell_flow_graph_t *flow,
                                          const shell_flow_reverse_t *reverse,

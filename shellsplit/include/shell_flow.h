@@ -517,6 +517,22 @@ bool shell_flow_sair_function_result(const shell_dep_graph_t *dep,
                                      shell_sair_function_result_t *result)
     SHELL_NONNULL(1, 3);
 
+/* The nearest dynamically active named binding for one reached assignment.
+ * The write activation can differ from the binding activation when a helper
+ * mutates its caller's local. A restoration is an internal scope exit,
+ * not another write by the declaration source. */
+typedef struct {
+  uint32_t write_call_operation;   /* SHELL_SAIR_NO_SELECTION for root */
+  uint32_t binding_call_operation; /* SHELL_SAIR_NO_SELECTION for global */
+  uint32_t declaration_assignment; /* SHELL_SAIR_NO_SELECTION for global */
+  bool restoring;
+} shell_sair_binding_scope_t;
+
+bool shell_flow_sair_binding_scope(const shell_dep_graph_t *dep,
+                                   uint32_t assignment,
+                                   shell_sair_binding_scope_t *out)
+    SHELL_NONNULL(1, 3);
+
 /* Sparse status-case observations by byte. Heads and next links are biased
  * by one; zero ends the list. Only a certified producer appears. Entries
  * are in increasing control-point order within each byte's list. */
