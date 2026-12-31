@@ -20,6 +20,18 @@ bool shell_dep_arithmetic_for_phase_marker(
     shell_sair_operation_t *op, shell_arithmetic_for_result_t *result)
     SHELL_NONNULL(1, 6, 8, 9);
 
+/* Exact ordered lexical read inventory of an admitted arithmetic-for phase.
+ * Old destinations of read-modify-write expressions are real reads; plain
+ * assignments do not read their destination. Short-circuit forms are not
+ * admitted by this inventory. Records borrow the original source bytes. */
+bool shell_dep_arithmetic_for_phase_reads(const char *source, size_t length,
+                                          size_t owner,
+                                          shell_arithmetic_for_phase_t phase,
+                                          uint32_t ordinal,
+                                          shell_sair_operation_t *reads,
+                                          unsigned capacity, unsigned *count)
+    SHELL_NONNULL(1, 6, 8);
+
 /* Static ordinary -v destination and complete passive data-field grammar.
  * The bound variant borrows exact incoming bytes from the caller and uses
  * the same literal format replay as constant assignment/stdout. */

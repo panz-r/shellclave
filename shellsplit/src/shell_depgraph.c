@@ -35815,6 +35815,82 @@ static bool dep_arithmetic_reached_names(const char *source, size_t length,
   return dep_arithmetic_names(source, length, names);
 }
 
+typedef struct {
+  const char *source;
+  size_t length;
+  uint32_t ordinal;
+  shell_sair_operation_t *reads;
+  unsigned capacity, count;
+  bool failed;
+} dep_arithmetic_for_read_inventory_t;
+static void dep_arithmetic_for_read(const char *name, size_t length,
+                                    void *context) {
+  dep_arithmetic_for_read_inventory_t *in = context;
+  if (in->failed || in->count == in->capacity || name < in->source ||
+      (size_t)(name - in->source) > in->length ||
+      length > in->length - (size_t)(name - in->source) || !length ||
+      length > UINT32_MAX || (size_t)(name - in->source) > UINT32_MAX) {
+    in->failed = true;
+    return;
+  }
+  in->reads[in->count++] =
+      (shell_sair_operation_t){.kind = SHELL_SAIR_SCALAR_READ,
+                               .before_ordinal = in->ordinal,
+                               .source_offset = (uint32_t)(name - in->source),
+                               .source_length = (uint32_t)length,
+                               .value = name,
+                               .value_len = (uint32_t)length};
+}
+static bool
+dep_arithmetic_for_read_expression(const char *source, size_t length,
+                                   dep_arithmetic_for_read_inventory_t *in) {
+  for (size_t j = 0; j < length; ++j)
+    if (source[j] == '?' ||
+        (j + 1u < length && ((source[j] == '&' && source[j + 1u] == '&') ||
+                             (source[j] == '|' && source[j + 1u] == '|'))))
+      return false;
+  shell_arithmetic_scalar_result_t result = shell_arithmetic_analyze_scalar(
+      source, length, dep_arithmetic_for_read, in);
+  return result.result.supported && !result.mutation && !in->failed;
+}
+bool shell_dep_arithmetic_for_phase_reads(const char *source, size_t length,
+                                          size_t owner,
+                                          shell_arithmetic_for_phase_t phase,
+                                          uint32_t ordinal,
+                                          shell_sair_operation_t *reads,
+                                          unsigned capacity, unsigned *count) {
+  *count = 0u;
+  if (!ordinal || phase > SHELL_ARITH_FOR_ADVANCE)
+    return false;
+  shell_arithmetic_for_source_t header;
+  if (!shell_tokenizer_arithmetic_for_source(source, length, owner, &header))
+    return false;
+  const char *text = source + header.fields.starts[phase];
+  size_t width = header.fields.lengths[phase], at = 0;
+  while (at < width && shell_ascii_space((unsigned char)text[at]))
+    ++at;
+  if (at == width)
+    return true;
+  dep_arithmetic_for_read_inventory_t inventory = {.source = source,
+                                                   .length = length,
+                                                   .ordinal = ordinal,
+                                                   .reads = reads,
+                                                   .capacity = capacity};
+  shell_arithmetic_scalar_update_t update;
+  if (shell_arithmetic_scalar_update(text, width, &update)) {
+    if (update.operation != SHELL_ARITH_UPDATE_ASSIGN)
+      dep_arithmetic_for_read(update.name, update.name_length, &inventory);
+    if (update.rhs && !dep_arithmetic_for_read_expression(
+                          update.rhs, update.rhs_length, &inventory))
+      return false;
+  } else if (!dep_arithmetic_for_read_expression(text, width, &inventory))
+    return false;
+  if (inventory.failed)
+    return false;
+  *count = inventory.count;
+  return true;
+}
+
 static bool dep_arithmetic_source_projection(const char *source,
                                              size_t length) {
   uint8_t expected;

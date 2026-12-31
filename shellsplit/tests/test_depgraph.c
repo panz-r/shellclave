@@ -29059,6 +29059,38 @@ TEST(
   pass_count++;
 }
 
+TEST(arithmetic_for_actual_header_read_inventory_preserves_source_occurrences) {
+  const char *source = "for ((i=j+j; i<limit; i+=delta)); do :; done";
+  shell_sair_operation_t reads[4];
+  unsigned count;
+  ASSERT(shell_dep_arithmetic_for_phase_reads(source, strlen(source), 0,
+                                              SHELL_ARITH_FOR_INITIALIZE, 1,
+                                              reads, 4, &count));
+  ASSERT(count == 2u && reads[0].value_len == 1u && reads[0].value[0] == 'j' &&
+         reads[1].value[0] == 'j' &&
+         reads[0].source_offset != reads[1].source_offset);
+  ASSERT(shell_dep_arithmetic_for_phase_reads(source, strlen(source), 0,
+                                              SHELL_ARITH_FOR_CONDITION, 1,
+                                              reads, 4, &count));
+  ASSERT(count == 2u && reads[0].value[0] == 'i' && reads[1].value_len == 5u &&
+         !memcmp(reads[1].value, "limit", 5u));
+  ASSERT(shell_dep_arithmetic_for_phase_reads(
+      source, strlen(source), 0, SHELL_ARITH_FOR_ADVANCE, 2, reads, 4, &count));
+  ASSERT(count == 2u && reads[0].value[0] == 'i' && reads[1].value_len == 5u &&
+         !memcmp(reads[1].value, "delta", 5u));
+  ASSERT(!shell_dep_arithmetic_for_phase_reads(
+      source, strlen(source), 0, SHELL_ARITH_FOR_ADVANCE, 2, reads, 1, &count));
+  source = "for ((; i && limit;)); do :; done";
+  ASSERT(!shell_dep_arithmetic_for_phase_reads(source, strlen(source), 0,
+                                               SHELL_ARITH_FOR_CONDITION, 1,
+                                               reads, 4, &count));
+  ASSERT(shell_dep_arithmetic_for_phase_reads(source, strlen(source), 0,
+                                              SHELL_ARITH_FOR_ADVANCE, 1, reads,
+                                              4, &count) &&
+         !count);
+  pass_count++;
+}
+
 TEST(lowered_function_terminal_getopts_returns_actual_parser_byte) {
   shell_dep_graph_t graph;
   const char *source =
@@ -48605,6 +48637,7 @@ int main(int argc, char **argv) {
   RUN(lowered_getopts_shorter_actual_replacement_corrects_out_of_range_cursor);
   RUN(lowered_getopts_reset_literal_local_initializers_restore_caller_values);
   RUN(arithmetic_for_actual_header_phase_marker_owns_expression_not_command_status);
+  RUN(arithmetic_for_actual_header_read_inventory_preserves_source_occurrences);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);
