@@ -1230,6 +1230,56 @@ failed:
   return false;
 }
 
+bool shell_flow_sair_request_trace_build(const shell_dep_graph_t *dep,
+                                         shell_sair_request_trace_t *out) {
+  memset(out, 0, sizeof *out);
+  if (dep->status != SHELL_DEP_STATUS_OK || dep->entry_fixed_errexit ||
+      !dep->sair_source ||
+      (dep->sair_operation_count && !dep->sair_operations) ||
+      dep->sair_operation_count > SHELL_SAIR_MAX_OPERATIONS ||
+      dep->node_count > SHELL_DEP_MAX_NODES)
+    return false;
+  shell_flow_owner_set_t seen = {0};
+  uint32_t previous = 0;
+  for (uint32_t j = 0; j < dep->sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &dep->sair_operations[j];
+    if (op->kind != SHELL_SAIR_COMMAND_OCCURRENCE)
+      continue;
+    if (op->index >= dep->node_count ||
+        shell_flow_owner_contains(&seen, (uint8_t)op->index) ||
+        !op->before_ordinal || op->before_ordinal < previous ||
+        op->detail > 256u)
+      goto failed;
+    const shell_dep_node_t *node = &dep->nodes[op->index];
+    if (node->type != SHELL_NODE_CMD ||
+        node->execution_ordinal != op->before_ordinal ||
+        node->cmd.execution_excluded || node->cmd.backgrounded ||
+        node->cmd.status_shell_exit != SHELL_DEP_SHELL_EXIT_NONE)
+      goto failed;
+    previous = op->before_ordinal;
+    uint8_t owner = (uint8_t)op->index;
+    shell_flow_owner_insert(&seen, owner);
+    out->owners[out->count++] = owner;
+    out->raw_by_owner[owner] = (uint16_t)op->detail;
+    if (node->cmd.kind == SHELL_COMMAND_SIMPLE && node->cmd.token_count &&
+        !node->cmd.has_redirections && node->cmd.effective_command_known &&
+        node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+        node->cmd.pipe_stdin_source == UINT32_MAX &&
+        node->cmd.pipe_stdout_target == UINT32_MAX)
+      shell_flow_owner_insert(&out->standalone, owner);
+  }
+  /* Every command represented by the completed bounded graph must occur
+   * once in this trace. No lexical body or unmodeled candidate is dropped. */
+  for (uint32_t j = 0; j < dep->node_count; ++j)
+    if (dep->nodes[j].type == SHELL_NODE_CMD &&
+        !shell_flow_owner_contains(&seen, (uint8_t)j))
+      goto failed;
+  return true;
+failed:
+  memset(out, 0, sizeof *out);
+  return false;
+}
+
 void shell_flow_status_guard_index_build(const shell_dep_graph_t *dep,
                                          const shell_flow_graph_t *flow,
                                          const shell_flow_reverse_t *reverse,

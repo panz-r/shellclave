@@ -29613,6 +29613,31 @@ TEST(
   pass_count++;
 }
 
+TEST(lowered_source_request_trace_preserves_actual_order_and_raw_bytes) {
+  shell_dep_graph_t graph;
+  const char *source = "for i in a b; do send \"$i\"; false; done";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  shell_sair_request_trace_t trace;
+  ASSERT(shell_flow_sair_request_trace_build(&graph, &trace) &&
+         trace.count == 4u);
+  for (unsigned j = 0; j < trace.count; ++j) {
+    uint8_t owner = trace.owners[j];
+    ASSERT(shell_flow_owner_contains(&trace.standalone, owner));
+    ASSERT(trace.raw_by_owner[owner] == (j % 2u ? 2u : 0u));
+    ASSERT(!j || graph.nodes[owner].execution_ordinal >=
+                     graph.nodes[trace.owners[j - 1u]].execution_ordinal);
+  }
+  source = "for i in a; do send \"$i\" >out; done";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_flow_sair_request_trace_build(&graph, &trace) &&
+         trace.count == 1u &&
+         !shell_flow_owner_contains(&trace.standalone, trace.owners[0]));
+  pass_count++;
+}
+
 TEST(lowered_function_terminal_getopts_returns_actual_parser_byte) {
   shell_dep_graph_t graph;
   const char *source =
@@ -49176,6 +49201,7 @@ int main(int argc, char **argv) {
   RUN(sparse_array_count_condition_read_inventory_does_not_invent_array_scalar);
   RUN(arithmetic_for_actual_array_count_phase_uses_typed_cardinality_not_dense_index);
   RUN(lowered_sparse_indexed_array_dispatches_defined_keys_and_distinguishes_dense_holes);
+  RUN(lowered_source_request_trace_preserves_actual_order_and_raw_bytes);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);

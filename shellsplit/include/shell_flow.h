@@ -952,6 +952,21 @@ static inline SHELL_NONNULL(1) bool shell_flow_owner_contains(
   return (set->bits[owner / 8u] & (1u << (owner % 8u))) != 0;
 }
 
+/* Exact reached source-lowered command request trace. The bounded SAIR
+ * journal is the source of order and raw return facts, not dependency-edge
+ * reconstruction. Standalone direct requests exclude known setup-sensitive
+ * forms. This is not a general CFG, a proof of exec success, or a claim that
+ * an unsupported descriptor or environment transition is absent. */
+typedef struct {
+  shell_flow_owner_set_t standalone;
+  uint16_t count;
+  uint8_t owners[SHELL_DEP_MAX_NODES];
+  uint16_t raw_by_owner[SHELL_DEP_MAX_NODES];
+} shell_sair_request_trace_t;
+bool shell_flow_sair_request_trace_build(const shell_dep_graph_t *dep,
+                                         shell_sair_request_trace_t *out)
+    SHELL_NONNULL(1, 2);
+
 /* Return the first member at or after start in dependency owner order,
  * or NO_OWNER. start can equal SHELL_DEP_MAX_NODES (past the end). */
 uint8_t shell_flow_owner_next(const shell_flow_owner_set_t *set, uint8_t start)
