@@ -10222,6 +10222,30 @@ static bool arithmetic_for_phase_value_and_store_are_separate(void) {
   return true;
 }
 
+static bool arithmetic_for_control_nonlocal_transfer_never_advances(void) {
+  shell_arithmetic_for_control_t state;
+  shell_arithmetic_for_result_t truth = {.value = 1};
+  uint16_t raw;
+  for (unsigned transfer = SHELL_ARITH_FOR_BODY_OUTER_BREAK;
+       transfer <= SHELL_ARITH_FOR_BODY_OUTER_CONTINUE; ++transfer) {
+    CHECK(shell_arithmetic_for_control_begin(74u, &state));
+    CHECK(shell_arithmetic_for_control_expression(
+        &state, SHELL_ARITH_FOR_INITIALIZE, &truth));
+    CHECK(shell_arithmetic_for_control_expression(
+        &state, SHELL_ARITH_FOR_CONDITION, &truth));
+    CHECK(!shell_arithmetic_for_control_body(
+        &state, (shell_arithmetic_for_body_transfer_t)transfer, 2u));
+    CHECK(shell_arithmetic_for_control_body(
+        &state, (shell_arithmetic_for_body_transfer_t)transfer, 1u));
+    CHECK(state.phase == SHELL_ARITH_FOR_CONTROL_TRANSFERRED &&
+          state.observed_status == 1u);
+    CHECK(!shell_arithmetic_for_control_result(&state, &raw));
+    CHECK(!shell_arithmetic_for_control_expression(
+        &state, SHELL_ARITH_FOR_ADVANCE, &truth));
+  }
+  return true;
+}
+
 static bool arithmetic_for_control_preserves_completed_body_status(void) {
   shell_arithmetic_for_control_t control;
   shell_arithmetic_for_result_t zero = {.value = 0}, one = {.value = 1};
@@ -18896,6 +18920,8 @@ int main(void) {
        arithmetic_update_resolves_against_incoming_bindings},
       {"arithmetic for phase value and writes",
        arithmetic_for_phase_value_and_store_are_separate},
+      {"arithmetic for nonlocal transfer",
+       arithmetic_for_control_nonlocal_transfer_never_advances},
       {"arithmetic for phase control and status",
        arithmetic_for_control_preserves_completed_body_status},
       {"arithmetic for private body inventory",

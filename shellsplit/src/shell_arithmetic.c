@@ -2347,14 +2347,19 @@ bool shell_arithmetic_for_control_body(
     shell_arithmetic_for_control_t *control,
     shell_arithmetic_for_body_transfer_t transfer, uint16_t raw) {
   if (control->phase != SHELL_ARITH_FOR_CONTROL_BODY || raw > 256u ||
-      transfer > SHELL_ARITH_FOR_BODY_RETURN ||
+      transfer > SHELL_ARITH_FOR_BODY_OUTER_CONTINUE ||
       ((transfer == SHELL_ARITH_FOR_BODY_BREAK ||
-        transfer == SHELL_ARITH_FOR_BODY_CONTINUE) &&
+        transfer == SHELL_ARITH_FOR_BODY_OUTER_BREAK ||
+        transfer == SHELL_ARITH_FOR_BODY_CONTINUE ||
+        transfer == SHELL_ARITH_FOR_BODY_OUTER_CONTINUE) &&
        raw != 1u))
     return false;
   control->observed_status = raw;
   control->last_body_status = raw;
-  control->phase = transfer == SHELL_ARITH_FOR_BODY_RETURN
+  control->phase = transfer == SHELL_ARITH_FOR_BODY_OUTER_BREAK ||
+                           transfer == SHELL_ARITH_FOR_BODY_OUTER_CONTINUE
+                       ? SHELL_ARITH_FOR_CONTROL_TRANSFERRED
+                   : transfer == SHELL_ARITH_FOR_BODY_RETURN
                        ? SHELL_ARITH_FOR_CONTROL_RETURNED
                    : transfer == SHELL_ARITH_FOR_BODY_BREAK
                        ? SHELL_ARITH_FOR_CONTROL_DONE

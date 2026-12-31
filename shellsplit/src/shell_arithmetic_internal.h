@@ -189,13 +189,18 @@ typedef enum {
   SHELL_ARITH_FOR_CONTROL_BODY,
   SHELL_ARITH_FOR_CONTROL_ADVANCE,
   SHELL_ARITH_FOR_CONTROL_DONE,
-  SHELL_ARITH_FOR_CONTROL_RETURNED
+  SHELL_ARITH_FOR_CONTROL_RETURNED,
+  SHELL_ARITH_FOR_CONTROL_TRANSFERRED
 } shell_arithmetic_for_control_phase_t;
 typedef enum {
   SHELL_ARITH_FOR_BODY_NORMAL,
   SHELL_ARITH_FOR_BODY_CONTINUE,
   SHELL_ARITH_FOR_BODY_BREAK,
-  SHELL_ARITH_FOR_BODY_RETURN
+  SHELL_ARITH_FOR_BODY_RETURN,
+  /* A source-owned transfer to an enclosing loop. This loop cannot
+   * publish a normal compound completion or run its advance phase. */
+  SHELL_ARITH_FOR_BODY_OUTER_BREAK,
+  SHELL_ARITH_FOR_BODY_OUTER_CONTINUE
 } shell_arithmetic_for_body_transfer_t;
 typedef struct {
   shell_arithmetic_for_control_phase_t phase;
