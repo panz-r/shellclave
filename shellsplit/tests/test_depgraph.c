@@ -27191,6 +27191,32 @@ TEST(lowered_function_printf_store_actual_vector_data_fields) {
   pass_count++;
 }
 
+TEST(lowered_function_printf_store_actual_vector_format_cycles) {
+  shell_dep_graph_t graph;
+  const char *source =
+      "x=outer; work() { local x=before; printf -v x '[%s:%s]' pre \"$@\"; "
+      "logtool \"$x\"; :; }; work a b c; work; work ''";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const char *expected[] = {"[pre:a][b:c]", "[pre:]", "[pre:]"};
+  unsigned at = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_PRINTF_STORE) {
+      ASSERT(at < 3 && op->value_len == strlen(expected[at]) &&
+             !memcmp(op->value, expected[at], op->value_len));
+      ++at;
+    }
+  }
+  ASSERT(at == 3);
+  source = "x=outer; work() { local x=before; printf -v x '[%c]' \"$@\"; :; }; "
+           "work two";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -46487,6 +46513,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_actual_command_repeated_vector_boundary_fields);
   RUN(lowered_function_nested_composed_actual_vector_frames);
   RUN(lowered_function_printf_store_actual_vector_data_fields);
+  RUN(lowered_function_printf_store_actual_vector_format_cycles);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

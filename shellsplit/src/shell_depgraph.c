@@ -39091,10 +39091,12 @@ dep_sair_printf_render_actual(const dep_token_list_t *argv,
                              &recipe) != DEP_PRINTF_DATA_FORMAT ||
       (!recipe.separators && argv->count != 4u))
     return SHELL_DEP_EUNMODELED;
-  bool dynamic_data = false;
-  for (unsigned j = 4u; j < argv->count; ++j)
+  bool dynamic_data = false, vector_data = false;
+  for (unsigned j = 4u; j < argv->count; ++j) {
     dynamic_data |= shell_source_argument_has_dynamic_syntax(
         argv->tokens[j].start, argv->tokens[j].len);
+    vector_data |= dep_sair_argument_vector_word(&argv->tokens[j]);
+  }
   for (unsigned j = 0; j < recipe.separators; ++j)
     if (runs[j].conversion != 's' && runs[j].conversion != 'b' &&
         runs[j].conversion != 'c')
@@ -39107,27 +39109,55 @@ dep_sair_printf_render_actual(const dep_token_list_t *argv,
     command.token_lens[j] = argv->tokens[j].len;
   }
   shell_dep_error_t status = SHELL_DEP_OK;
-  for (unsigned j = 4u; j < argv->count; ++j) {
-    command.tokens[j] = argv->tokens[j].start;
-    command.token_lens[j] = argv->tokens[j].len;
-    status = dep_sair_materialize_frame_field(&argv->tokens[j], view, true,
-                                              &fields[j]);
-    if (status != SHELL_DEP_OK)
-      break;
-    unsigned char conversion = runs[(j - 4u) % recipe.separators].conversion;
-    /* Positive copy provenance may use every actual data field only when
-     * non-string conversions are identity on those fields. Otherwise a
-     * literal-only invocation can still render without inventing origins. */
-    if (dynamic_data &&
-        ((conversion == 'b' &&
-          memchr(fields[j].first, '\\', fields[j].first_length)) ||
-         (conversion == 'c' && (fields[j].first_length != 1u ||
-                                (unsigned char)fields[j].first[0] >= 128u ||
-                                !fields[j].first[0])))) {
+  if (vector_data) {
+    const dep_sair_positional_frame_t *frame = NULL;
+    status = dep_sair_build_argument_frame(argv, 4u, view, true, &frame);
+    if (status == SHELL_DEP_OK &&
+        (!frame || frame->count > SHELL_DEP_MAX_TOKENS - 4u))
       status = SHELL_DEP_EUNMODELED;
-      break;
+    if (status == SHELL_DEP_OK) {
+      command.token_count = 4u + frame->count;
+      for (unsigned j = 0; j < frame->count; ++j) {
+        fields[j + 4u] = frame->fields[j];
+        /* Local renderer view only. The actual field provider supplies data;
+         * this is not a new lexical graph or a fabricated source occurrence. */
+        command.tokens[j + 4u] = frame->fields[j].first;
+        command.token_lens[j + 4u] = frame->fields[j].first_length;
+        unsigned char conversion = runs[j % recipe.separators].conversion;
+        if ((conversion == 'b' &&
+             memchr(fields[j + 4u].first, '\\', fields[j + 4u].first_length)) ||
+            (conversion == 'c' &&
+             (fields[j + 4u].first_length != 1u ||
+              (unsigned char)fields[j + 4u].first[0] >= 128u ||
+              !fields[j + 4u].first[0]))) {
+          status = SHELL_DEP_EUNMODELED;
+          break;
+        }
+      }
     }
-  }
+  } else
+    for (unsigned j = 4u; j < argv->count; ++j) {
+      command.tokens[j] = argv->tokens[j].start;
+      command.token_lens[j] = argv->tokens[j].len;
+      status = dep_sair_materialize_frame_field(&argv->tokens[j], view, true,
+                                                &fields[j]);
+      if (status != SHELL_DEP_OK)
+        break;
+      unsigned char conversion = runs[(j - 4u) % recipe.separators].conversion;
+      /* Positive copy provenance may use every actual data field only when
+       * non-string conversions are identity on those fields. Otherwise a
+       * literal-only invocation can still render without inventing origins.
+       */
+      if (dynamic_data &&
+          ((conversion == 'b' &&
+            memchr(fields[j].first, '\\', fields[j].first_length)) ||
+           (conversion == 'c' && (fields[j].first_length != 1u ||
+                                  (unsigned char)fields[j].first[0] >= 128u ||
+                                  !fields[j].first[0])))) {
+        status = SHELL_DEP_EUNMODELED;
+        break;
+      }
+    }
   char rendered[256];
   size_t length = 0;
   if (status == SHELL_DEP_OK &&
