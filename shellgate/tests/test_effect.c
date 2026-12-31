@@ -15295,6 +15295,18 @@ static void test_reaching_positional_vector_command_policy(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "set -- $unknown audit && logtool discard \"$2\"",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "IFS=' ' && v='other audit' && set -- $v && logtool discard \"$2\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "IFS=' ' && v='other other' && set -- $v && logtool discard \"$2\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "IFS=: && v='other:audit' && set -- $v && v=other && IFS=' ' && "
+        "logtool discard \"$2\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "v='' && set -- $v audit && logtool discard \"$1\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "set -- audit $unknown && logtool discard \"$1\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "set -- other $unknown && logtool discard \"$1\"",

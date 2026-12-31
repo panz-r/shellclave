@@ -4506,11 +4506,52 @@ static bool flow_positional_field_impl(
                 if (!*remaining)
                   return false;
                 --*remaining;
-                /* A selected coordinate before an unknown split remains
-                 * exact; at or after it no lexical index is authorized. */
+                /* An actual split at this original setter may supply
+                 * several or zero fields. Resolve at that input owner,
+                 * never using the later observer's IFS or named value. */
                 if (shell_word_bare_split_reference(cmd->tokens[token],
-                                                    cmd->token_lens[token]))
-                  return true;
+                                                    cmd->token_lens[token])) {
+                  const char *name;
+                  size_t width;
+                  if (!lookup || !shell_word_bare_plain_scalar_parameter(
+                                     cmd->tokens[token], cmd->token_lens[token],
+                                     &name, &width))
+                    return true;
+                  shell_reached_vector_cache_t cache = {0};
+                  bool limited = false;
+                  const shell_dep_word_value_t *value =
+                      shell_reached_split_named_materialize(
+                          point->owner, name, width, dep->entry_character_mode,
+                          lookup, lookup_context, &cache, remaining, &limited);
+                  if (!value) {
+                    shell_reached_vector_destroy(&cache);
+                    return !limited;
+                  }
+                  if (selected < value->count) {
+                    shell_netstring_iter_t iter;
+                    shell_netstring_view_t field;
+                    bool ok = shell_netstring_iter_init(&iter, value->netargv,
+                                                        value->length) ==
+                              SHELL_NETSTRING_OK;
+                    for (unsigned j = 0; ok && j <= selected; ++j)
+                      ok = shell_netstring_iter_next(&iter, &field) ==
+                           SHELL_NETSTRING_OK;
+                    bool accepted =
+                        ok &&
+                        flow_positional_offer(
+                            &candidate, &extent, destination, capacity,
+                            (const char *)field.payload, field.payload_length,
+                            measure, project, project_context);
+                    shell_reached_vector_destroy(&cache);
+                    if (!accepted)
+                      return true;
+                    token = cmd->token_count + 1u;
+                    break;
+                  }
+                  selected -= (unsigned)value->count;
+                  shell_reached_vector_destroy(&cache);
+                  continue;
+                }
                 bool list = shell_expand_positional_word(
                                 cmd->tokens[token], cmd->token_lens[token]) ==
                             SHELL_POSITIONAL_WORD_VECTOR;
