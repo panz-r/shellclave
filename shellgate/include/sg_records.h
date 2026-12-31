@@ -40,6 +40,9 @@ typedef struct {
    * exactly one physical terminator. IFS trimming, discarded NUL and
    * escape removal can change a payload without changing visit count. */
   bool require_original, require_nonempty;
+  /* Invocation and declared successful completion are distinct. Missing
+   * raw outcomes leave a success requirement unknown. */
+  bool require_success;
 } sg_record_rule_t;
 typedef struct {
   sg_effect_status_t status;
@@ -47,7 +50,7 @@ typedef struct {
   shell_record_status_t analysis; /* coverage is valid exactly when OK */
   shell_record_coverage_t coverage;
   /* Bits index reached invocations, not physical record numbers. */
-  uint64_t changed, empty;
+  uint64_t changed, empty, failed, unresolved_status;
 } sg_record_result_t;
 sg_record_result_t sg_record_evaluate(const char *source, size_t length,
                                       const shell_record_inputs_t *inputs,

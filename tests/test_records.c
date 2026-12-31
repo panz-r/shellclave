@@ -723,6 +723,30 @@ static void record_bytes_differ_despite_complete_coverage(void) {
   st_policy_free(p);
 }
 
+static void last_success_does_not_cover_prior_failure(void) {
+  st_policy_t *a = make_shape("worker A"), *b = make_shape("worker B");
+  shell_record_inputs_t in = queue_inputs();
+  sg_record_form_t second = {.shape = b, .contract = {.result = {true, 0}}};
+  sg_record_rule_t rule = {
+      .form = {.shape = a, .contract = {.result = {true, 7}}},
+      .alternatives = &second,
+      .alternative_count = 1,
+      .require_success = true,
+      .delimiter = '\n'};
+  sg_record_result_t r =
+      sg_record_evaluate(shared_source, strlen(shared_source), &in, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.failed == 1 &&
+        r.coverage.summary.result.known && !r.coverage.summary.result.byte);
+  rule.form.contract.result.known = false;
+  r = sg_record_evaluate(shared_source, strlen(shared_source), &in, &rule);
+  CHECK(r.status == SG_EFFECT_UNKNOWN && r.unresolved_status == 1 && !r.failed);
+  rule.form.contract.result = (shell_record_result_t){true, 0};
+  CHECK(sg_record_evaluate(shared_source, strlen(shared_source), &in, &rule)
+            .status == SG_EFFECT_NO_MATCH);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -754,6 +778,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  last_success_does_not_cover_prior_failure();
   record_bytes_differ_despite_complete_coverage();
   overlapping_models_never_guess_a_cursor();
   effect_queue_consumption_and_tail_recovery();

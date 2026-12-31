@@ -72,7 +72,7 @@ static shell_record_status_t resolve_contract(const shell_record_request_t *r,
 typedef struct {
   const sg_record_rule_t *rule;
   shell_record_bytes_t input;
-  uint64_t changed, empty;
+  uint64_t changed, empty, failed, unresolved_status;
 } observation_t;
 static shell_record_status_t model_request(const shell_record_request_t *r,
                                            shell_record_contract_t *out,
@@ -82,6 +82,10 @@ static shell_record_status_t model_request(const shell_record_request_t *r,
   if (st != SHELL_RECORD_OK)
     return st;
   uint64_t bit = UINT64_C(1) << r->ordinal;
+  if (!out->result.known)
+    obs->unresolved_status |= bit;
+  else if (out->result.byte)
+    obs->failed |= bit;
   if (!r->argument.length)
     obs->empty |= bit;
   size_t begin = r->read->begin, end = r->read->end;
@@ -107,6 +111,8 @@ sg_record_result_t sg_record_evaluate(const char *source, size_t length,
                                     &obs, &r.coverage);
   if (r.analysis != SHELL_RECORD_OK)
     return r;
+  r.failed = obs.failed;
+  r.unresolved_status = obs.unresolved_status;
   r.changed = obs.changed;
   r.empty = obs.empty;
   r.status = (rule->require_nonempty && r.empty) ||
@@ -114,5 +120,11 @@ sg_record_result_t sg_record_evaluate(const char *source, size_t length,
                      r.coverage.missing || r.coverage.unaligned
                  ? SG_EFFECT_MATCH
                  : SG_EFFECT_NO_MATCH;
+  if (rule->require_success) {
+    if (r.failed)
+      r.status = SG_EFFECT_MATCH;
+    else if (r.unresolved_status && r.status == SG_EFFECT_NO_MATCH)
+      r.status = SG_EFFECT_UNKNOWN;
+  }
   return r;
 }
