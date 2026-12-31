@@ -48706,7 +48706,8 @@ static shell_dep_error_t dep_sair_resolve_return_request(
 }
 
 static bool dep_sair_compound_result_kind(shell_loop_kind_t kind) {
-  return kind == SHELL_LOOP_IF || kind == SHELL_LOOP_BRACE;
+  return kind == SHELL_LOOP_IF || kind == SHELL_LOOP_BRACE ||
+         kind == SHELL_LOOP_CASE;
 }
 
 static bool dep_sair_function_tail(const char *source,
@@ -53349,6 +53350,8 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
               selector.kind != SHELL_SAIR_VALUE_EXACT;
           if (!arm) {
             dep_loop_skip_compound_spans(script, span->end);
+            if (script->active_function)
+              script->observed_status = 1u;
             complete = true;
             break;
           }
@@ -53472,6 +53475,13 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
         complete = true;
         break;
       case DEP_LOOP_LOWER_CASE_AFTER_ARM: {
+        const shell_loop_span_t *completed_arm =
+            &script->spans[top->as.compound.body_index];
+        if (script->active_function &&
+            shell_source_skip_list_trivia(
+                script->source, completed_arm->body_end,
+                completed_arm->body_start) == completed_arm->body_end)
+          script->observed_status = 1u;
         top->transfer = top->child_transfer;
         size_t next =
             top->transfer == DEP_LOOP_TRANSFER_NONE
@@ -62746,6 +62756,8 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
           top->as.compound.case_path = r->case_paths[low].path;
           if (selection->index == SHELL_SAIR_NO_SELECTION) {
             dep_sair_journal_skip(r, span->end);
+            if (r->active_function)
+              r->last_status = 1u;
             complete = true;
             break;
           }
@@ -62810,6 +62822,13 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
         }
         break;
       case DEP_SAIR_JOURNAL_COMPOUND_AFTER_CASE_ARM: {
+        const shell_loop_span_t *completed_arm =
+            &r->spans[top->as.compound.body_index];
+        if (r->active_function &&
+            shell_source_skip_list_trivia(
+                r->graph->sair_source, completed_arm->body_end,
+                completed_arm->body_start) == completed_arm->body_end)
+          r->last_status = 1u;
         top->transfer = top->child_transfer;
         size_t next =
             top->transfer == DEP_LOOP_TRANSFER_NONE
@@ -63300,7 +63319,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       }
       if (op->source_offset == owner->start &&
           (op->kind == SHELL_SAIR_CASE_SELECTION ||
-           op->kind == SHELL_SAIR_BRANCH_SELECTION))
+           op->kind == SHELL_SAIR_BRANCH_SELECTION ||
+           op->kind == SHELL_SAIR_COMPOUND_RESULT))
         continue;
       if (control_offset >= owner->words_start &&
           control_offset < owner->words_end) {
