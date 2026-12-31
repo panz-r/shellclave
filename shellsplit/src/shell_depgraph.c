@@ -52086,6 +52086,7 @@ typedef struct dep_loop_lower_frame {
         size_t assignments_before; /* Progress guard for while/until. */
         size_t for_snapshot;       /* Next planned list observation. */
       };
+      const dep_sair_positional_frame_t *positionals_before;
       dep_sair_case_path_t case_path;
       dep_loop_variable_view_t case_variables; /* Retest discovery only. */
       bool case_snapshot;
@@ -52465,6 +52466,10 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
         break;
       }
       case DEP_LOOP_LOWER_WHILE_GUARD: {
+        /* A tested transition may itself consume positional fields before
+         * its body starts. Take the pre-guard activation snapshot. Neither
+         * unchanged successful shift 0 nor a failed shift proves progress. */
+        top->as.compound.positionals_before = script->positionals;
         if (++script->visits[owner] > DEP_SCRIPT_UNROLL_LIMIT) {
           status = SHELL_DEP_EUNMODELED;
           goto fail;
@@ -52512,7 +52517,8 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
           dep_loop_skip_compound_spans(script, span->body_end);
           complete = true;
         } else if (script->assignment_count ==
-                   top->as.compound.assignments_before) {
+                       top->as.compound.assignments_before &&
+                   script->positionals == top->as.compound.positionals_before) {
           status = SHELL_DEP_EUNMODELED;
           goto fail;
         } else {
