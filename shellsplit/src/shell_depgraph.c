@@ -18059,6 +18059,7 @@ bool shell_dep_sparse_literal_array_parse(
     if (source[at] == '0' && at + 1u < end &&
         shell_ascii_digit((unsigned char)source[at + 1u]))
       return false;
+    size_t key_start = at;
     uint64_t key = 0;
     do {
       unsigned digit = (unsigned)(source[at++] - '0');
@@ -18069,6 +18070,7 @@ bool shell_dep_sparse_literal_array_parse(
     } while (at < end && shell_ascii_digit((unsigned char)source[at]));
     if (at + 1u >= end || source[at] != ']' || source[at + 1u] != '=')
       return false;
+    size_t key_end = at;
     at += 2u;
     size_t value = at;
     if (at < end && source[at] != ' ' && source[at] != '\t') {
@@ -18099,6 +18101,8 @@ bool shell_dep_sparse_literal_array_parse(
     }
     array.entries[lo] = (shell_dep_sparse_literal_entry_t){
         .key = key,
+        .key_offset = (uint32_t)key_start,
+        .key_length = (uint32_t)(key_end - key_start),
         .value_offset = (uint32_t)value,
         .value_length = (uint32_t)(at - value)};
   }
@@ -18149,6 +18153,30 @@ shell_dep_sparse_literal_value(const char *source, size_t length,
     return SHELL_DEP_SPARSE_VALUE_UNKNOWN;
   }
   return SHELL_DEP_SPARSE_VALUE_PRESENT;
+}
+
+bool shell_dep_sparse_literal_keys(
+    const char *source, size_t length,
+    const shell_dep_sparse_literal_array_t *array,
+    shell_dep_word_value_t *fields, unsigned capacity, unsigned *count) {
+  *count = 0u;
+  if (array->name != source || array->source_length != length ||
+      array->count > SHELL_DEP_MAX_TOKENS || array->count > capacity ||
+      (array->count && !fields))
+    return false;
+  for (unsigned j = 0; j < array->count; ++j) {
+    const shell_dep_sparse_literal_entry_t *entry = &array->entries[j];
+    if (!entry->key_length || entry->key_offset > length ||
+        entry->key_length > length - entry->key_offset ||
+        (j && array->entries[j - 1u].key >= entry->key))
+      return false;
+    fields[j] = (shell_dep_word_value_t){.resolved = true,
+                                         .count = 1u,
+                                         .first = source + entry->key_offset,
+                                         .first_length = entry->key_length};
+  }
+  *count = array->count;
+  return true;
 }
 
 bool shell_dep_arithmetic_for_phase_marker(

@@ -69,6 +69,7 @@ bool shell_dep_arithmetic_for_body_replay(
  * This request does not establish a caller variable's array attributes. */
 typedef struct {
   uint64_t key;
+  uint32_t key_offset, key_length;
   uint32_t value_offset, value_length;
 } shell_dep_sparse_literal_entry_t;
 typedef struct {
@@ -93,6 +94,15 @@ shell_dep_sparse_literal_value(const char *source, size_t length,
                                const shell_dep_sparse_literal_array_t *array,
                                uint64_t key, char *bytes, size_t capacity,
                                size_t *written) SHELL_NONNULL(1, 3, 7);
+
+/* Actual sorted key vector: each exact canonical decimal source key is
+ * one field, including keys whose assigned element is empty. No dense
+ * index range or cardinality-derived placeholder is materialized. */
+bool shell_dep_sparse_literal_keys(
+    const char *source, size_t length,
+    const shell_dep_sparse_literal_array_t *array,
+    shell_dep_word_value_t *fields, unsigned capacity, unsigned *count)
+    SHELL_NONNULL(1, 3, 6);
 
 /* Static ordinary -v destination and complete passive data-field grammar.
  * The bound variant borrows exact incoming bytes from the caller and uses

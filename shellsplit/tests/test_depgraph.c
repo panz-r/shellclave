@@ -29337,6 +29337,29 @@ TEST(sparse_literal_indexed_array_values_distinguish_absence_and_exact_empty) {
   pass_count++;
 }
 
+TEST(sparse_literal_indexed_array_key_fields_are_defined_subscripts_not_count) {
+  const char *source = "jobs=([40]= [2]=a [5]=b [5]=c)";
+  shell_dep_sparse_literal_array_t array;
+  shell_dep_word_value_t keys[3];
+  unsigned count;
+  ASSERT(shell_dep_sparse_literal_array_parse(source, strlen(source), &array));
+  ASSERT(shell_dep_sparse_literal_keys(source, strlen(source), &array, keys, 3,
+                                       &count));
+  ASSERT(count == 3u && keys[0].count == 1u && keys[0].first_length == 1u &&
+         keys[0].first[0] == '2' && keys[1].first_length == 1u &&
+         keys[1].first[0] == '5' && keys[2].first_length == 2u &&
+         !memcmp(keys[2].first, "40", 2u));
+  ASSERT(!shell_dep_sparse_literal_keys(source, strlen(source), &array, keys, 2,
+                                        &count) &&
+         !count);
+  source = "jobs=()";
+  ASSERT(shell_dep_sparse_literal_array_parse(source, strlen(source), &array));
+  ASSERT(shell_dep_sparse_literal_keys(source, strlen(source), &array, NULL, 0,
+                                       &count) &&
+         !count);
+  pass_count++;
+}
+
 TEST(lowered_function_terminal_getopts_returns_actual_parser_byte) {
   shell_dep_graph_t graph;
   const char *source =
@@ -48891,6 +48914,7 @@ int main(int argc, char **argv) {
   RUN(lowered_arithmetic_for_header_store_has_actual_binding_scope_not_stale_copy_origin);
   RUN(sparse_literal_indexed_array_inventory_keeps_defined_keys_not_dense_count);
   RUN(sparse_literal_indexed_array_values_distinguish_absence_and_exact_empty);
+  RUN(sparse_literal_indexed_array_key_fields_are_defined_subscripts_not_count);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);
