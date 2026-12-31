@@ -38810,7 +38810,7 @@ dep_sair_printf_render_actual(const dep_token_list_t *argv,
   if (dep_printf_format_scan(&argv->tokens[3], true, NULL, &runs[0].extent,
                              &runs[0].first,
                              &recipe) != DEP_PRINTF_DATA_FORMAT ||
-      !recipe.separators)
+      (!recipe.separators && argv->count != 4u))
     return SHELL_DEP_EUNMODELED;
   bool dynamic_data = false;
   for (unsigned j = 4u; j < argv->count; ++j)
