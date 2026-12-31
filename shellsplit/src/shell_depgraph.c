@@ -35257,12 +35257,21 @@ dep_arithmetic_update_result(const char *source, size_t length,
                              shell_arithmetic_scalar_update_t *update,
                              int64_t *written, int64_t *result) {
   int64_t previous = 0;
-  return view && shell_arithmetic_scalar_update(source, length, update) &&
-         dep_loop_scalar_name_allowed(update->name, update->name_length) &&
-         (update->assignment ||
-          dep_arithmetic_view_lookup(update->name, update->name_length,
-                                     &previous, (void *)view)) &&
-         shell_arithmetic_apply_scalar_update(update, previous, written,
+  if (!view || !shell_arithmetic_scalar_update(source, length, update) ||
+      !dep_loop_scalar_name_allowed(update->name, update->name_length) ||
+      (!update->assignment &&
+       !dep_arithmetic_view_lookup(update->name, update->name_length, &previous,
+                                   (void *)view)))
+    return false;
+  if (!update->operand_known) {
+    shell_arithmetic_result_t rhs =
+        dep_arithmetic_reached_result(update->rhs, update->rhs_length, view);
+    if (!rhs.supported || !rhs.known)
+      return false;
+    update->operand = rhs.value;
+    update->operand_known = true;
+  }
+  return shell_arithmetic_apply_scalar_update(update, previous, written,
                                               result);
 }
 
@@ -35273,7 +35282,14 @@ static bool dep_arithmetic_command_names(const char *source, size_t length,
     *names = (dep_arithmetic_names_t){0};
     if (!update.assignment)
       dep_arithmetic_name_read(update.name, update.name_length, names);
-    return true;
+    if (update.rhs) {
+      dep_arithmetic_names_t rhs;
+      if (!dep_arithmetic_reached_names(update.rhs, update.rhs_length, &rhs))
+        return false;
+      for (unsigned j = 0; j < rhs.count; ++j)
+        dep_arithmetic_name_read(rhs.names[j].name, rhs.names[j].length, names);
+    }
+    return !names->overflow;
   }
   return dep_arithmetic_reached_names(source, length, names);
 }

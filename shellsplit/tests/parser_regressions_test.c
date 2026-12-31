@@ -10080,7 +10080,9 @@ static bool arithmetic_unit_store_checked_values(void) {
   CHECK(!shell_arithmetic_apply_scalar_update(&overflow, INT64_MAX - 1,
                                               &written, &result));
   CHECK(written == 17 && result == 19);
-  CHECK(!shell_arithmetic_scalar_update("i+=other", 8, &overflow));
+  CHECK(shell_arithmetic_scalar_update("i+=other", 8, &overflow));
+  CHECK(!overflow.operand_known &&
+        !shell_arithmetic_apply_scalar_update(&overflow, 1, &written, &result));
   CHECK(shell_arithmetic_scalar_update("i=2+3", 5, &overflow));
   CHECK(shell_arithmetic_apply_scalar_update(&overflow, INT64_MIN, &written,
                                              &result));

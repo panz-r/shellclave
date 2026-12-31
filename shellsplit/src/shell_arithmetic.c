@@ -2146,6 +2146,9 @@ bool shell_arithmetic_scalar_update(const char *source, size_t length,
   size_t at = 0;
   length_comparison_space(source, length, &at);
   int64_t operand = 1;
+  const char *rhs_source = NULL;
+  size_t rhs_length = 0;
+  bool known = true;
   bool prefix = false, subtract = false, postfix = false, assignment = false;
   if (length - at >= 2u && (source[at] == '+' || source[at] == '-') &&
       source[at + 1u] == source[at]) {
@@ -2168,11 +2171,15 @@ bool shell_arithmetic_scalar_update(const char *source, size_t length,
   if (!prefix && at < length && source[at] == '=' &&
       (at + 1u == length || source[at + 1u] != '=')) {
     ++at;
-    shell_arithmetic_result_t rhs =
-        shell_arithmetic_analyze(source + at, length - at);
-    if (!rhs.supported || !rhs.known)
+    rhs_source = source + at;
+    rhs_length = length - at;
+    shell_arithmetic_scalar_result_t rhs =
+        shell_arithmetic_analyze_scalar(rhs_source, rhs_length, NULL, NULL);
+    if (!rhs.result.supported || (!rhs.result.known && !rhs.references) ||
+        rhs.mutation)
       return false;
-    operand = rhs.value;
+    known = rhs.result.known && !rhs.references;
+    operand = rhs.result.value;
     assignment = true;
     at = length;
   } else if (!prefix) {
@@ -2185,11 +2192,15 @@ bool shell_arithmetic_scalar_update(const char *source, size_t length,
       length_comparison_space(source, length, &at);
     } else if (source[at + 1u] == '=') {
       at += 2u;
-      shell_arithmetic_result_t rhs =
-          shell_arithmetic_analyze(source + at, length - at);
-      if (!rhs.supported || !rhs.known)
+      rhs_source = source + at;
+      rhs_length = length - at;
+      shell_arithmetic_scalar_result_t rhs =
+          shell_arithmetic_analyze_scalar(rhs_source, rhs_length, NULL, NULL);
+      if (!rhs.result.supported || (!rhs.result.known && !rhs.references) ||
+          rhs.mutation)
         return false;
-      operand = rhs.value;
+      known = rhs.result.known && !rhs.references;
+      operand = rhs.result.value;
       at = length;
     } else
       return false;
@@ -2199,6 +2210,9 @@ bool shell_arithmetic_scalar_update(const char *source, size_t length,
   *out = (shell_arithmetic_scalar_update_t){.name = source + name,
                                             .name_length = width,
                                             .operand = operand,
+                                            .rhs = rhs_source,
+                                            .rhs_length = rhs_length,
+                                            .operand_known = known,
                                             .subtract = subtract,
                                             .postfix = postfix,
                                             .assignment = assignment};
@@ -2208,6 +2222,8 @@ bool shell_arithmetic_scalar_update(const char *source, size_t length,
 bool shell_arithmetic_apply_scalar_update(
     const shell_arithmetic_scalar_update_t *update, int64_t previous,
     int64_t *written, int64_t *result) {
+  if (!update->operand_known)
+    return false;
   int64_t operand = update->operand;
   if (update->assignment) {
     *written = operand;
