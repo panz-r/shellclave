@@ -584,9 +584,20 @@ shell_record_status_t shell_record_guard_plan(shell_record_bytes_t guard,
   shell_record_guard_plan_t plan = {.target = options[--n]};
   const char *args[SHELL_DEP_MAX_TOKENS] = {0};
   uint32_t widths[SHELL_DEP_MAX_TOKENS] = {0};
-  bool counted = false;
+  bool counted = false, delimited = false;
   for (unsigned i = 0; i < n; ++i) {
-    if (is_word(options[i], "-n") || is_word(options[i], "-N")) {
+    if (is_word(options[i], "-d")) {
+      if (delimited || i + 1u >= n)
+        return SHELL_RECORD_UNKNOWN;
+      delimited = true;
+      args[i] = options[i].data;
+      widths[i] = (uint32_t)options[i].length;
+      shell_record_bytes_t d = options[++i];
+      if (!is_word(d, "''") && !is_word(d, "\"\"") &&
+          !(d.length == 1u && (shell_ascii_alnum((unsigned char)*d.data) ||
+                               shell_ascii_in(":,._-/", *d.data))))
+        return SHELL_RECORD_UNKNOWN;
+    } else if (is_word(options[i], "-n") || is_word(options[i], "-N")) {
       if (counted || i + 1u >= n)
         return SHELL_RECORD_UNKNOWN;
       counted = true;
@@ -603,6 +614,8 @@ shell_record_status_t shell_record_guard_plan(shell_record_bytes_t guard,
     args[i] = options[i].data;
     widths[i] = (uint32_t)options[i].length;
   }
+  if (counted && delimited)
+    return SHELL_RECORD_UNKNOWN;
   shell_dep_literal_read_request_t q;
   if (!shell_dep_literal_read_request_decode(args, widths, n,
                                              entry->character_mode, &q))
