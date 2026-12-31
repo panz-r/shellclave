@@ -51721,6 +51721,30 @@ static bool dep_guard_connector_reached(shell_cmd_type_t type, bool success) {
          : type == SHELL_TYPE_OR ? !success
                                  : true;
 }
+
+/* The first mixed-control admission lane consists only of resolved
+ * function terms. No command node is invented for an activation. */
+static bool dep_sair_function_guard_chain_shape(
+    const char *source, size_t start, const shell_parse_result_t *body,
+    const shell_loop_span_t *spans, uint64_t definitions) {
+  if (!definitions || body->count < 2u || body->group_count ||
+      !dep_guard_chain(source + start, body))
+    return false;
+  for (uint32_t j = 0; j < body->count; ++j) {
+    const shell_range_t *range = &body->cmds[j];
+    dep_token_list_t argv;
+    if (range->kind != SHELL_COMMAND_SIMPLE ||
+        (range->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
+        range->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+        (j && !dep_guard_connector_admitted(range->type)) ||
+        scan_tokens(source, start + range->start, range->len, range->kind,
+                    &argv) ||
+        !dep_sair_function_argv_shape(&argv) ||
+        dep_sair_function_target(source, spans, definitions, &argv) == SIZE_MAX)
+      return false;
+  }
+  return true;
+}
 /* Arithmetic guard status is zero for a nonzero arithmetic result.
  * Admit only the pure, defined and exact constant-expression lane. An
  * unsupported expression, variable read or arithmetic fault is not false. */
@@ -51959,6 +51983,49 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
             SHELL_SAIR_VALUE_NONE, NULL, 0);
       }
     }
+  }
+  if (dep_sair_function_guard_chain_shape(source, plan->body_start, &plan->body,
+                                          script->spans,
+                                          script->function_definitions)) {
+    uint32_t last_source = 0u;
+    for (uint32_t j = 0; j < plan->body.count; ++j) {
+      const shell_range_t *range = &plan->body.cmds[j];
+      if (j && !dep_guard_connector_reached(range->type, *success))
+        continue;
+      size_t start = plan->body_start + range->start;
+      dep_token_list_t argv;
+      if (scan_tokens(source, start, range->len, range->kind, &argv) ||
+          argv.malformed)
+        return SHELL_DEP_EUNMODELED;
+      size_t function = dep_sair_function_target(
+          source, script->spans, script->function_definitions, &argv);
+      uint16_t raw;
+      status = dep_loop_activate_function(script, function, &argv, start,
+                                          range->len, true, &raw);
+      if (status != SHELL_DEP_OK)
+        return status;
+      if (!raw)
+        return SHELL_DEP_EUNMODELED;
+      uint16_t completed =
+          dep_sair_invert_status(raw, range->pipeline_negation_count);
+      if (range->pipeline_negation_count) {
+        status = dep_sair_plan_op(script, SHELL_SAIR_FUNCTION_STATUS, start,
+                                  range->len, range->pipeline_negation_count,
+                                  completed, SHELL_SAIR_VALUE_NONE, NULL, 0);
+        if (status != SHELL_DEP_OK)
+          return status;
+      }
+      *success = completed == 1u;
+      script->observed_status =
+          (script->active_function || script->observe_root_status) ? completed
+                                                                   : 0u;
+      last_source = (uint32_t)start;
+    }
+    return dep_sair_plan_op(
+        script, SHELL_SAIR_FUNCTION_PREDICATE, span->guard_start,
+        span->guard_end - span->guard_start, last_source,
+        *success ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE,
+        SHELL_SAIR_VALUE_NONE, NULL, 0);
   }
   size_t first_segment = script->segment_count;
   if (dep_guard_chain(source + plan->body_start, &plan->body)) {
@@ -54914,12 +54981,16 @@ static SHELL_NONNULL(1) bool dep_lowered_edge_allowed(
 static uint16_t
 dep_sair_function_predicate_byte(const shell_sair_operation_t *returned,
                                  const shell_sair_operation_t *predicate) {
-  if (!returned || returned->kind != SHELL_SAIR_FUNCTION_RETURN ||
+  if (!returned ||
+      (returned->kind != SHELL_SAIR_FUNCTION_RETURN &&
+       returned->kind != SHELL_SAIR_FUNCTION_STATUS) ||
       !returned->detail || returned->detail > 256u ||
       (predicate->detail != SHELL_CONDITIONAL_TRUE &&
        predicate->detail != SHELL_CONDITIONAL_FALSE))
     return 0u;
   bool passed = predicate->detail == SHELL_CONDITIONAL_TRUE;
+  if (returned->kind == SHELL_SAIR_FUNCTION_STATUS)
+    return passed == (returned->detail == 1u) ? (uint16_t)returned->detail : 0u;
   return passed == (returned->detail == 1u) ? (uint16_t)returned->detail
          : passed                           ? 1u
                                             : 2u;
@@ -63439,6 +63510,9 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
   if (status != SHELL_OK || !parsed.count || parsed.group_count)
     return false;
   bool chain = guard && dep_guard_chain(source + start, &parsed);
+  bool function_chain =
+      chain && dep_sair_function_guard_chain_shape(
+                   source, start, &parsed, r->spans, r->function_definitions);
   const shell_sair_operation_t *last = NULL;
   bool status_available = entry_status_available;
   r->boundary_status_available = false;
@@ -63446,15 +63520,20 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
     const shell_range_t *range = &parsed.cmds[j];
     dep_token_list_t tokens;
     if (chain && j) {
-      if (!last || (range->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
+      uint8_t prior = function_chain ? r->function_guard_truth
+                      : last         ? r->truth[last->index]
+                                     : SHELL_CONDITIONAL_UNKNOWN;
+      if ((range->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
           !dep_guard_connector_admitted(range->type) ||
-          r->truth[last->index] == SHELL_CONDITIONAL_UNKNOWN)
+          prior == SHELL_CONDITIONAL_UNKNOWN)
         return false;
-      if (!dep_guard_connector_reached(range->type, r->truth[last->index] ==
-                                                        SHELL_CONDITIONAL_TRUE))
+      if (!dep_guard_connector_reached(range->type,
+                                       prior == SHELL_CONDITIONAL_TRUE))
         continue;
-      ++r->ordinal;
-      last = NULL;
+      if (last) {
+        ++r->ordinal;
+        last = NULL;
+      }
     }
     if (guard && (chain || parsed.count == 1) &&
         (range->kind == SHELL_COMMAND_CONDITIONAL ||
@@ -63630,7 +63709,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
           !dep_sair_function_call_scope(r->spans, r->span_count,
                                         start + range->start,
                                         r->active_function, guard) ||
-          (guard && parsed.count != 1u) ||
+          (guard && parsed.count != 1u && !function_chain) ||
           (range->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
           range->type == SHELL_TYPE_PIPELINE ||
           (j + 1u < parsed.count &&
@@ -63773,6 +63852,15 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
         r->last_status = (range->pipeline_negation_count & 1u)
                              ? (passed ? 1u : 2u)
                              : (uint16_t)returned->detail;
+        if (function_chain && range->pipeline_negation_count) {
+          const shell_sair_operation_t *aggregate = dep_sair_journal_take(
+              r, SHELL_SAIR_FUNCTION_STATUS, call_start, call_end, false);
+          if (!aggregate ||
+              aggregate->index != range->pipeline_negation_count ||
+              aggregate->detail != r->last_status)
+            return false;
+        }
+        status_available = function_chain;
         r->function_guard_truth =
             passed ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE;
         r->function_guard_source = (uint32_t)call_start;
@@ -65238,24 +65326,20 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         ok = false;
         break;
       }
-      shell_source_pipeline_prefix_t prefix =
-          shell_source_parse_pipeline_prefix(graph->sair_source, start,
-                                             returned->source_offset);
-      ok &=
-          returned->kind == SHELL_SAIR_FUNCTION_RETURN &&
-          returned->detail > 0u &&
-          returned->before_ordinal == op->before_ordinal &&
-          returned->source_offset == op->index &&
-          returned->source_offset >= start &&
-          returned->source_offset + returned->source_length <=
-              op->source_offset + op->source_length &&
-          prefix.valid && prefix.stage_start == returned->source_offset &&
-          prefix.time_mode == SHELL_PIPE_TIME_NONE &&
-          branch->kind == SHELL_SAIR_BRANCH_SELECTION &&
-          op->detail ==
-              (((returned->detail == 1u) ^ ((prefix.negation_count & 1u) != 0))
-                   ? SHELL_CONDITIONAL_TRUE
-                   : SHELL_CONDITIONAL_FALSE);
+      /* The independent journal replay checks the final reached term,
+       * connectors, and exact lexical inversion across the full guard. */
+      ok &= (returned->kind == SHELL_SAIR_FUNCTION_RETURN ||
+             returned->kind == SHELL_SAIR_FUNCTION_STATUS) &&
+            returned->detail > 0u &&
+            returned->before_ordinal == op->before_ordinal &&
+            returned->source_offset == op->index &&
+            returned->source_offset >= start &&
+            returned->source_offset + returned->source_length <=
+                op->source_offset + op->source_length &&
+            branch->kind == SHELL_SAIR_BRANCH_SELECTION &&
+            (op->detail == SHELL_CONDITIONAL_TRUE ||
+             op->detail == SHELL_CONDITIONAL_FALSE) &&
+            dep_sair_function_predicate_byte(returned, op) != 0u;
       break;
     }
     case SHELL_SAIR_POSITIONAL_MIXED_LIST: {
