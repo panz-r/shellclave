@@ -676,6 +676,32 @@ static void effect_queue_consumption_and_tail_recovery(void) {
   st_policy_free(ingest);
 }
 
+static void overlapping_models_never_guess_a_cursor(void) {
+  shell_record_inputs_t in = queue_inputs();
+  st_policy_t *one = make_shape("worker A"), *any = make_shape("worker *");
+  sg_record_form_t other = {.shape = one,
+                            .contract = {.mode = SHELL_RECORD_TAKE_RECORDS,
+                                         .demand = 1,
+                                         .delimiter = '\n'}};
+  sg_record_rule_t rule = {.id = 50,
+                           .form = {.shape = any},
+                           .delimiter = '\n',
+                           .alternatives = &other,
+                           .alternative_count = 1};
+  CHECK(sg_record_evaluate(shared_source, strlen(shared_source), &in, &rule)
+            .status == SG_EFFECT_UNKNOWN);
+  rule.form.contract = other.contract;
+  rule.form.contract.result = (shell_record_result_t){true, 0};
+  sg_record_result_t r =
+      sg_record_evaluate(shared_source, strlen(shared_source), &in, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && !r.coverage.summary.result.known);
+  other.contract.result = (shell_record_result_t){true, 0};
+  CHECK(sg_record_evaluate(shared_source, strlen(shared_source), &in, &rule)
+            .coverage.summary.result.known);
+  st_policy_free(one);
+  st_policy_free(any);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -707,6 +733,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  overlapping_models_never_guess_a_cursor();
   effect_queue_consumption_and_tail_recovery();
   only_exact_trie_forms_supply_consumption();
   canonical_argv_preserves_empty_and_punctuation();

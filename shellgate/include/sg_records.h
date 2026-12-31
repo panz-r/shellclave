@@ -30,6 +30,11 @@ shell_record_status_t sg_record_contract(const shell_record_request_t *request,
 typedef struct {
   uint64_t id;
   sg_record_form_t form;
+  /* Additional borrowed alternatives, NULL when count is zero. Matching
+   * forms must agree on input behavior. Raw outcomes are joined rather
+   * than selected by declaration order. */
+  const sg_record_form_t *alternatives;
+  size_t alternative_count;
   unsigned char delimiter;
 } sg_record_rule_t;
 typedef struct {

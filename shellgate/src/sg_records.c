@@ -31,7 +31,43 @@ static shell_record_status_t model_request(const shell_record_request_t *r,
                                            shell_record_contract_t *out,
                                            void *opaque) {
   const sg_record_rule_t *rule = opaque;
-  return sg_record_contract(r, &rule->form, out);
+  if (!rule->alternative_count)
+    return sg_record_contract(r, &rule->form, out);
+  if (rule->alternative_count >= SG_EFFECT_MAX_RULES)
+    return SHELL_RECORD_LIMITED;
+  char bytes[SG_EFFECT_MAX_PATH + SHELL_DEP_READ_LITERAL_BYTES + 32u];
+  size_t size;
+  shell_record_status_t st =
+      shell_record_netargv(r, bytes, sizeof bytes, &size);
+  if (st != SHELL_RECORD_OK)
+    return st;
+  bool found = false;
+  shell_record_contract_t c = {0};
+  for (size_t i = 0; i <= rule->alternative_count; ++i) {
+    const sg_record_form_t *f = i ? rule->alternatives + i - 1u : &rule->form;
+    bool matched;
+    st = match_form(f, (st_netargv_view_t){bytes, size}, &matched);
+    if (st != SHELL_RECORD_OK)
+      return st;
+    if (!matched)
+      continue;
+    if (!found) {
+      c = f->contract;
+      found = true;
+      continue;
+    }
+    if (c.mode != f->contract.mode ||
+        (c.mode != SHELL_RECORD_PASSIVE && c.demand != f->contract.demand) ||
+        (c.mode == SHELL_RECORD_TAKE_RECORDS &&
+         c.delimiter != f->contract.delimiter))
+      return SHELL_RECORD_UNKNOWN;
+    if (!f->contract.result.known || f->contract.result.byte != c.result.byte)
+      c.result = (shell_record_result_t){0};
+  }
+  if (!found)
+    return SHELL_RECORD_UNKNOWN;
+  *out = c;
+  return SHELL_RECORD_OK;
 }
 sg_record_result_t sg_record_evaluate(const char *source, size_t length,
                                       const shell_record_inputs_t *inputs,
