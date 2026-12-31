@@ -3249,6 +3249,38 @@ static inline SHELL_NONNULL(1) size_t
   return compound && !shell_source_work_exhausted() ? body : length;
 }
 
+/* A cheap source-dispatch candidate for the exact SAIR declaration lane.
+ * This is not grammar admission: the complete structural collector still
+ * validates the function, its body and where the declaration is reached. */
+static inline SHELL_NONNULL(1) bool shell_source_sair_function_candidate(
+    const char *input, size_t length, size_t start) {
+  size_t end, name = start;
+  bool keyword =
+      shell_source_match_plain_word(input, length, start, "function", 8u, &end);
+  if (keyword)
+    name = shell_source_skip_inline_continuations(input, length, end);
+  if (name >= length ||
+      !(shell_ascii_alpha((unsigned char)input[name]) || input[name] == '_'))
+    return false;
+  size_t at = name + 1u;
+  while (at < length &&
+         (shell_ascii_alnum((unsigned char)input[at]) || input[at] == '_')) {
+    if (at - name == 64u)
+      return false;
+    ++at;
+  }
+  end = at;
+  if (shell_source_function_declarator_after(input, length, at)) {
+    size_t open = shell_source_skip_inline_continuations(input, length, at);
+    size_t close =
+        shell_source_skip_inline_continuations(input, length, open + 1u);
+    end = close + 1u;
+  } else if (!keyword)
+    return false;
+  size_t body = shell_source_skip_list_trivia(input, length, end);
+  return shell_source_match_plain_word(input, length, body, "{", 1u, NULL);
+}
+
 /* The keyword spelling has a name and optional empty declarator. This
  * same-line lookahead must not jump over a pending here-document's LF. A
  * physical newline already restores lexical command position. */

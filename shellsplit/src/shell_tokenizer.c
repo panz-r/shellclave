@@ -3966,6 +3966,19 @@ truncated:
 #undef FLUSH_PENDING_RANGE
 #undef DETECT_RANGE_FEATURES
 
+/* Keep the function declarator separate from its body group's feature.
+ * This only records the bounded source candidate; the semantic engine
+ * still independently admits the declaration and each reached activation. */
+static void feature_function_candidates(const char *cmd, size_t length,
+                                        shell_parse_result_t *result) {
+  if (!result->group_count)
+    return;
+  for (uint32_t j = 0; j < result->count; ++j)
+    if (shell_source_sair_function_candidate(cmd, length,
+                                             result->cmds[j].start))
+      result->cmds[j].features |= SHELL_FEAT_FUNCTION;
+}
+
 static SHELL_NONNULL(1, 4) shell_error_t
     shell_parse_fast_impl(const char *cmd, size_t cmd_len,
                           const shell_limits_t *limits,
@@ -3986,9 +3999,14 @@ static SHELL_NONNULL(1, 4) shell_error_t
    * Shared resource refusal is sticky and must never trigger another scan. */
   if (prefix.reached && error == SHELL_EPARSE && !prevalidated &&
       (!limits || !limits->strict_mode) &&
-      shell_source_resource_error() == SHELL_OK)
-    return shell_parse_fast_collect(cmd, cmd_len, limits, result, false,
-                                    prefix.limit, NULL);
+      shell_source_resource_error() == SHELL_OK) {
+    error = shell_parse_fast_collect(cmd, cmd_len, limits, result, false,
+                                     prefix.limit, NULL);
+    prefix.reached = false;
+  }
+  /* Preserve range features before projection drops completed body groups. */
+  if (error == SHELL_OK || error == SHELL_ETRUNC)
+    feature_function_candidates(cmd, cmd_len, result);
   return fast_output_prefix_project(&prefix, result, error);
 }
 

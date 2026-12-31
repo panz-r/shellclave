@@ -645,7 +645,7 @@ static int validate_fast_result(const char *input, size_t length,
       SHELL_FEAT_CASE | SHELL_FEAT_SUBSHELL_FILE | SHELL_FEAT_PIPELINE |
       SHELL_FEAT_GROUP | SHELL_FEAT_BACKGROUND | SHELL_FEAT_EXTGLOB |
       SHELL_FEAT_ANSI_C_QUOTE | SHELL_FEAT_ARRAY | SHELL_FEAT_NAMED_FD |
-      SHELL_FEAT_COMBINED_REDIRECT | SHELL_FEAT_IF;
+      SHELL_FEAT_COMBINED_REDIRECT | SHELL_FEAT_IF | SHELL_FEAT_FUNCTION;
   for (uint32_t i = 0; i < result->count; i++) {
     const shell_range_t *r = &result->cmds[i];
     bool known_type =

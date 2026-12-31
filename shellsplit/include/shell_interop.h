@@ -49,6 +49,7 @@ void shell_interop_free(shell_interop_handle_t *handle);
  *   SHELL_FEAT_NAMED_FD        = 0x20000 // Bash {name} redirection
  *   SHELL_FEAT_COMBINED_REDIRECT = 0x40000 // Bash &> or &>> redirect
  *   SHELL_FEAT_IF            = 0x80000 // if/then/elif/else/fi
+ *   SHELL_FEAT_FUNCTION      = 0x100000 // function declaration
  *
  * Command types (upper bits of type) describe the operator or structural
  * marker associated with one subcommand. The outer separator takes precedence

@@ -8439,9 +8439,40 @@ static bool audit_function_declarator_group_feature(void) {
   CHECK(shell_parse_fast(source, strlen(source), &strict, &result) == SHELL_OK);
   CHECK(result.count == 2 && result.group_count == 1);
   CHECK(!(result.cmds[0].features & SHELL_FEAT_GROUP));
+  CHECK(result.cmds[0].features & SHELL_FEAT_FUNCTION);
   CHECK(result.cmds[1].features & SHELL_FEAT_GROUP);
+  CHECK(!(result.cmds[1].features & SHELL_FEAT_FUNCTION));
   CHECK(check_case_lexical_features("echo $( ( : ) )", SHELL_FEAT_GROUP, 0, -1,
                                     -1));
+  return true;
+}
+
+static bool audit_function_declarator_prefix_features(void) {
+  static const char *const sources[] = {
+      "foo() { cat \"$1\"; }\n",
+      "function foo { :; echo body; }",
+      "before; f() { :; g() { :; }; }; after",
+      "f() { :; } | cat",
+  };
+  for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); ++i) {
+    for (unsigned strict = 0; strict < 2; ++strict) {
+      shell_limits_t limits = SHELL_LIMITS_DEFAULT;
+      limits.strict_mode = strict;
+      shell_parse_result_t complete, prefix;
+      size_t length = strlen(sources[i]);
+      CHECK(shell_parse_fast(sources[i], length, &limits, &complete) ==
+            SHELL_OK);
+      for (uint32_t count = 0; count <= complete.count; ++count) {
+        limits.max_subcommands = count;
+        CHECK(shell_parse_fast(sources[i], length, &limits, &prefix) ==
+              (count < complete.count ? SHELL_ETRUNC : SHELL_OK));
+        CHECK(prefix.count == count);
+        for (uint32_t j = 0; j < count; ++j)
+          CHECK(!shellsplit_test_range_difference(complete.cmds + j,
+                                                  prefix.cmds + j));
+      }
+    }
+  }
   return true;
 }
 
@@ -18680,6 +18711,8 @@ int main(void) {
        audit_unsupported_parameter_lexical_recovery},
       {"audit function declarator group feature",
        audit_function_declarator_group_feature},
+      {"audit function declarator prefix features",
+       audit_function_declarator_prefix_features},
       {"audit coproc compound body boundary",
        audit_coproc_compound_body_boundary},
       {"audit redirect operand work", audit_redirect_operand_work},

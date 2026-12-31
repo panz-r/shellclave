@@ -184,19 +184,22 @@ static void test_formatters(void) {
       SHELL_FEAT_CASE | SHELL_FEAT_SUBSHELL_FILE | SHELL_FEAT_PIPELINE |
       SHELL_FEAT_GROUP | SHELL_FEAT_BACKGROUND | SHELL_FEAT_EXTGLOB |
       SHELL_FEAT_ANSI_C_QUOTE | SHELL_FEAT_ARRAY | SHELL_FEAT_NAMED_FD |
-      SHELL_FEAT_COMBINED_REDIRECT;
+      SHELL_FEAT_COMBINED_REDIRECT | SHELL_FEAT_FUNCTION;
   CHECK(shell_interop_format_features(all_features, buffer, sizeof(buffer),
                                       &written) == SHELL_OK);
-  CHECK(written == strlen(buffer) &&
-        strcmp(buffer,
-               "VAR GLOB SUBSHELL ARITH HEREDOC HERESTRING PROCSUB LOOPS "
-               "COND CASE SUBSHELL_FILE PIPELINE GROUP BACKGROUND EXTGLOB "
-               "ANSI_C_QUOTE ARRAY NAMED_FD COMBINED_REDIRECT") == 0);
+  CHECK(
+      written == strlen(buffer) &&
+      strcmp(
+          buffer,
+          "VAR GLOB SUBSHELL ARITH HEREDOC HERESTRING PROCSUB LOOPS "
+          "COND FUNCTION CASE SUBSHELL_FILE PIPELINE GROUP BACKGROUND EXTGLOB "
+          "ANSI_C_QUOTE ARRAY NAMED_FD COMBINED_REDIRECT") == 0);
 
   static const struct {
     uint32_t feature;
     const char *name;
   } individual_features[] = {
+      {SHELL_FEAT_FUNCTION, "FUNCTION"},
       {SHELL_FEAT_BACKGROUND, "BACKGROUND"},
       {SHELL_FEAT_EXTGLOB, "EXTGLOB"},
       {SHELL_FEAT_ANSI_C_QUOTE, "ANSI_C_QUOTE"},

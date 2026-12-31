@@ -236,6 +236,7 @@ typedef enum {
   SHELL_FEAT_NAMED_FD = UINT32_C(1) << 17, // Bash {name} redirect
   SHELL_FEAT_COMBINED_REDIRECT = UINT32_C(1) << 18, // Bash &>/&>>
   SHELL_FEAT_IF = UINT32_C(1) << 19,                // if/then/elif/else/fi
+  SHELL_FEAT_FUNCTION = UINT32_C(1) << 20,          // function declaration
 } shell_cmd_features_t;
 
 /**
