@@ -24888,6 +24888,49 @@ TEST(lowered_literal_positional_replacement_statements) {
   pass_count++;
 }
 
+TEST(lowered_actual_positional_slot_values) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("set -- audit; for i in a b; do logtool discard \"$1\"; set -- "
+               "other; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned observations = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind != SHELL_SAIR_VALUE_COMPOSITION)
+      continue;
+    const char *expected = observations++ ? "other" : "audit";
+    ASSERT(op->value_kind == SHELL_SAIR_VALUE_EXACT &&
+           op->value_len == strlen(expected) &&
+           !memcmp(op->value, expected, op->value_len));
+    ASSERT(!op->index); /* not named scalar provenance */
+  }
+  ASSERT(observations == 2);
+  ASSERT(parse("for i in a; do set -- '' p; echo \"$1\" \"pre${2}post\"; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("for i in a; do echo \"$1\"; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  ASSERT(parse("for i in a; do set --; echo \"$1\"; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("set -- ''; for i in a; do echo \"$1\":\"$2\"; set --; echo "
+               "\"$1\"; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned exact_empty = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION &&
+        op->value_kind == SHELL_SAIR_VALUE_EXACT && !op->value_len)
+      ++exact_empty;
+  }
+  ASSERT(exact_empty == 1);
+  ASSERT(parse("for i in a; do set --; echo \"$0\"; done", &graph) !=
+         SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_loop_redirect_before_transfer) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x y; do >out echo \"$i\"; break; done", &graph) ==
@@ -43923,6 +43966,7 @@ int main(int argc, char **argv) {
   RUN(lowered_sequential_conditional_guards);
   RUN(lowered_constant_arithmetic_guard_status);
   RUN(lowered_literal_positional_replacement_statements);
+  RUN(lowered_actual_positional_slot_values);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);

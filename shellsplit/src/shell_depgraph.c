@@ -31853,14 +31853,18 @@ static bool dep_sair_literal_set_argv(const dep_token_list_t *tokens) {
 }
 
 static shell_dep_error_t
-dep_sair_literal_positional_frame(const dep_token_list_t *tokens,
+dep_sair_literal_positional_frame(const dep_token_list_t *tokens, bool replay,
                                   const dep_sair_positional_frame_t **out) {
   if (!dep_sair_literal_set_argv(tokens))
     return dep_composition_status(SHELL_DEP_EUNMODELED);
   size_t count = tokens->count - 2u;
-  dep_sair_positional_frame_t *frame = shell_source_scratch_take_array(
-      1u, sizeof(*frame) + count * sizeof(frame->fields[0]),
-      _Alignof(dep_sair_positional_frame_t));
+  size_t bytes = sizeof(dep_sair_positional_frame_t) +
+                 count * sizeof(shell_dep_word_value_t);
+  dep_sair_positional_frame_t *frame =
+      replay ? shell_source_stack_push(bytes,
+                                       _Alignof(dep_sair_positional_frame_t))
+             : shell_source_scratch_take_array(
+                   1u, bytes, _Alignof(dep_sair_positional_frame_t));
   if (!frame)
     return SHELL_DEP_EWORKSPACE;
   frame->count = (unsigned)count;
@@ -31871,10 +31875,21 @@ dep_sair_literal_positional_frame(const dep_token_list_t *tokens,
                                           &width))
       return dep_composition_status(SHELL_DEP_EUNMODELED);
     char *bytes;
-    shell_dep_error_t status =
-        dep_for_allocate_word_record(width, &frame->fields[j], &bytes);
-    if (status != SHELL_DEP_OK)
-      return status;
+    if (replay) {
+      bytes = shell_source_stack_push(width ? width : 1u, 1u);
+      if (!bytes)
+        return SHELL_DEP_EWORKSPACE;
+      frame->fields[j] = (shell_dep_word_value_t){.first = bytes,
+                                                  .first_length = width,
+                                                  .count = 1u,
+                                                  .resolved = true,
+                                                  .dynamic = true};
+    } else {
+      shell_dep_error_t status =
+          dep_for_allocate_word_record(width, &frame->fields[j], &bytes);
+      if (status != SHELL_DEP_OK)
+        return status;
+    }
     if (!shell_word_write_static_argument(arg->start, arg->len, bytes, width,
                                           &actual) ||
         actual != width)
@@ -31939,6 +31954,10 @@ static SHELL_NONNULL(1, 3, 4, 5) bool dep_for_plain_parameter_name(
     const char *text, size_t length, const char **name, size_t *raw_length,
     size_t *logical_length) {
   if (shell_source_word_parameter_name(text, length, name, raw_length)) {
+    /* Numeric slots use the actual positional frame, never the named
+     * fast path (including when the frame is not known). */
+    if (shell_ascii_digit((unsigned char)(*name)[0]))
+      return false;
     *logical_length = *raw_length;
     return true;
   }
@@ -34911,7 +34930,30 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     uintptr_t identity;
     uint8_t slot = UINT8_MAX;
     char *decimal = plan->decimal[plan->count];
-    if (parameter.kind == SHELL_WORD_FRAGMENT_PARAMETER) {
+    unsigned positional;
+    if (parameter.kind == SHELL_WORD_FRAGMENT_PARAMETER &&
+        shell_word_bare_positional_reference(word->start + parameter.start,
+                                             parameter.after - parameter.start,
+                                             &positional)) {
+      /* A positional slot never acquires an ordinary named-scalar origin.
+       * The original incoming frame is independent of later replacements. */
+      const dep_sair_positional_frame_t *frame = variables->positionals;
+      if ((!quote && !case_word) || !frame || !positional)
+        return SHELL_DEP_EUNMODELED;
+      /* Absence can be proved only by the actual frame count. A quoted
+       * absent operand is empty under the stable nounset-off contract;
+       * it is not an invented ordinary scalar or an actual vector slot. */
+      if (positional > frame->count) {
+        selected = "";
+        selected_length = 0u;
+        identity = (uintptr_t)frame;
+      } else {
+        const shell_dep_word_value_t *field = &frame->fields[positional - 1u];
+        selected = field->first;
+        selected_length = field->first_length;
+        identity = (uintptr_t)field;
+      }
+    } else if (parameter.kind == SHELL_WORD_FRAGMENT_PARAMETER) {
       dep_loop_parameter_t selection;
       if (!dep_for_parse_parameter_expansion(word->start + parameter.start,
                                              parameter.after - parameter.start,
@@ -47476,10 +47518,16 @@ static SHELL_NONNULL(1, 2, 3) bool dep_sair_fragment_read(
     const dep_token_t *word, const shell_word_fragment_view_t *fragment,
     dep_loop_parameter_t *parameter) {
   *parameter = (dep_loop_parameter_t){0};
-  if (fragment->kind == SHELL_WORD_FRAGMENT_PARAMETER)
+  if (fragment->kind == SHELL_WORD_FRAGMENT_PARAMETER) {
+    unsigned positional;
+    if (shell_word_bare_positional_reference(word->start + fragment->start,
+                                             fragment->after - fragment->start,
+                                             &positional))
+      return true; /* actual frame read, never a named environment read */
     return dep_for_parse_parameter_expansion(word->start + fragment->start,
                                              fragment->after - fragment->start,
                                              parameter);
+  }
   if (fragment->kind != SHELL_WORD_FRAGMENT_ARITHMETIC)
     return true;
   size_t start, length, after;
@@ -48106,8 +48154,8 @@ static SHELL_NONNULL(1) shell_dep_error_t
         if (status != SHELL_DEP_OK)
           return status;
         script->segments[script->segment_count - 1u].positional_set = true;
-        status =
-            dep_sair_literal_positional_frame(&tokens, &script->positionals);
+        status = dep_sair_literal_positional_frame(&tokens, false,
+                                                   &script->positionals);
         if (status != SHELL_DEP_OK)
           return status;
         cursor = shell_source_skip_inline_continuations(source, end,
@@ -60096,6 +60144,22 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
         break;
       }
     }
+    /* The path proof has its own source-derived positional replay. Apply
+     * only an independently admitted literal replacement, after verifying
+     * arguments against the old activation. The operation journal separately
+     * proves that each occurrence was actually reached. */
+    if (r->valid && cmd->token_count) {
+      dep_token_t name = {cmd->tokens[0], cmd->token_lens[0]};
+      if (dep_token_static_equals(&name, "set")) {
+        dep_token_list_t argv;
+        if (!dep_validation_borrow_argv(cmd, cmd->token_count, &argv) ||
+            (dep_sair_literal_set_argv(&argv) &&
+             dep_sair_literal_positional_frame(
+                 &argv, true, &variable_view.positionals) != SHELL_DEP_OK))
+          dep_validation_error(
+              r, "CMD node %u: inconsistent positional replacement", i);
+      }
+    }
   }
   shell_source_stack_rewind(mark);
   shell_source_operation_restore(&previous);
@@ -61785,7 +61849,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         else if (dep_sair_literal_set_argv(&argv)) {
           positional_set = true;
           ok &= dep_sair_literal_positional_frame(
-                    &argv, &variable_view.positionals) == SHELL_DEP_OK;
+                    &argv, true, &variable_view.positionals) == SHELL_DEP_OK;
         }
       }
       /* Lowering deliberately clears ordinary CFG certificates. The
