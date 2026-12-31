@@ -53224,12 +53224,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) shell_dep_error_t
  * even when a surrounding sequential list happens to contain no AND/OR. */
 static SHELL_NONNULL(1,
                      2) bool dep_guard_chain(const char *source,
-                                             const shell_parse_result_t *body) {
+                                             const shell_parse_result_t *body,
+                                             bool allow_getopts) {
   for (uint32_t j = 0; j < body->count; j++) {
     size_t start = body->cmds[j].start, end = start + body->cmds[j].len, head;
     if (body->cmds[j].kind == SHELL_COMMAND_SIMPLE &&
         shell_source_skip_shell_word(source, end, start, &head) &&
-        shell_source_word_static_equals(source + start, head - start, "shift"))
+        (shell_source_word_static_equals(source + start, head - start,
+                                         "shift") ||
+         (allow_getopts && shell_source_word_static_equals(
+                               source + start, head - start, "getopts"))))
       return true;
     if (body->cmds[j].kind == SHELL_COMMAND_CONDITIONAL ||
         body->cmds[j].kind == SHELL_COMMAND_ARITHMETIC ||
@@ -53472,6 +53476,22 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
       *terminal_function = (uint32_t)start;
       continue;
     }
+    if (script->getopts_scope && script->getopts_scope->scope.active &&
+        dep_token_static_equals(&tokens.tokens[0], "getopts")) {
+      if (plan->body.count != 1u || !script->active_function)
+        return SHELL_DEP_EUNMODELED;
+      size_t reached_start;
+      if (!dep_guard_stage_start(script->source, plan, j, &reached_start))
+        return SHELL_DEP_EUNMODELED;
+      uint16_t raw;
+      shell_dep_error_t status = dep_loop_record_getopts_step(
+          script, start, range->len, reached_start,
+          range->pipeline_negation_count, true, &raw);
+      if (status != SHELL_DEP_OK)
+        return status;
+      *success = (raw == 1u) ^ ((range->pipeline_negation_count & 1u) != 0);
+      continue;
+    }
     unsigned shift;
     if (dep_sair_shift_shape(&tokens, &shift)) {
       const dep_loop_variable_view_t incoming = dep_loop_variable_view(script);
@@ -53639,7 +53659,9 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   }
   size_t first_segment = script->segment_count;
   bool separated =
-      dep_guard_chain(source + plan->body_start, &plan->body) ||
+      dep_guard_chain(source + plan->body_start, &plan->body,
+                      script->getopts_scope &&
+                          script->getopts_scope->scope.active) ||
       dep_sair_guard_has_function(source, plan->body_start, &plan->body,
                                   script->spans, script->function_definitions);
   if (separated) {
@@ -65202,7 +65224,8 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       guard && dep_sair_guard_has_function(source, start, &parsed, r->spans,
                                            r->function_definitions);
   bool chain = guard && (function_chain || function_terms ||
-                         dep_guard_chain(source + start, &parsed));
+                         dep_guard_chain(source + start, &parsed,
+                                         r->getopts_local != NULL));
   const shell_sair_operation_t *last = NULL;
   bool status_available = entry_status_available;
   r->boundary_status_available = false;

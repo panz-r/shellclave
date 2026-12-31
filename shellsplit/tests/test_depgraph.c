@@ -28652,6 +28652,36 @@ TEST(lowered_function_getopts_actual_local_cursor_and_scalar_outputs) {
   pass_count++;
 }
 
+TEST(lowered_function_getopts_while_cursor_guard_and_final_failed_assignment) {
+  shell_dep_graph_t graph;
+  const char *source =
+      "work() { local OPTIND=1; while getopts :ao: option; do case \"$option\" "
+      "in a) printf a;; o) printf '%s' \"$OPTARG\";; *) printf bad;; esac; "
+      "done; printf '%s' \"$option\"; :; }; work -a -oval";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const char *options[] = {"a", "o", "?"};
+  static const unsigned expected[] = {1u, 1u, 2u};
+  unsigned at = 0, commands = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_GETOPTS_STORE &&
+        op->detail == SHELL_GETOPTS_STORE_OPTION) {
+      ASSERT(at < 3u && op->value_len == 1u && op->value[0] == options[at][0]);
+      ++at;
+    }
+    if (op->kind == SHELL_SAIR_COMMAND_OCCURRENCE &&
+        shell_dep_getopts_form(&graph.nodes[op->index].cmd) ==
+            SHELL_DEP_GETOPTS_POSITIONAL) {
+      ASSERT(commands < 3u && op->detail == expected[commands]);
+      ++commands;
+    }
+  }
+  ASSERT(at == 3u && commands == 3u);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -47996,6 +48026,7 @@ int main(int argc, char **argv) {
   RUN(getopts_scope_marker_is_not_an_ordinary_local_or_syntax_admission);
   RUN(getopts_step_marker_cannot_replace_an_unrelated_command_or_scope);
   RUN(lowered_function_getopts_actual_local_cursor_and_scalar_outputs);
+  RUN(lowered_function_getopts_while_cursor_guard_and_final_failed_assignment);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);
