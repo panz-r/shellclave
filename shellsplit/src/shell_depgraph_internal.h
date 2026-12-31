@@ -51,6 +51,17 @@ bool shell_dep_literal_read_step(const char *input, size_t length,
                                  shell_dep_literal_read_step_t *out)
     SHELL_NONNULL(1, 6, 8);
 
+/* Project a consumed record into the actual selected target occurrences,
+ * without copying its payload per field. The supplied IFS bytes and target
+ * inventory must be independently established; implicit REPLY is unsplit.
+ * On failure neither the cursor witness nor the field result is changed. */
+bool shell_dep_literal_read_fields_step(
+    const char *input, size_t length, size_t offset, uint8_t delimiter,
+    bool raw, const char *ifs, size_t ifs_length,
+    const shell_dep_read_target_index_t *targets,
+    shell_dep_literal_read_step_t *step, shell_dep_read_literal_fields_t *out)
+    SHELL_NONNULL(1, 6, 8, 9, 10);
+
 /* Actual source-certified ordinary getopts destination, not parser
  * freshness, a successful scan, OPTARG, or the special OPTIND cursor. */
 bool shell_dep_getopts_ordinary_target(const shell_dep_cmd_t *cmd,

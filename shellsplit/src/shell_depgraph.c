@@ -15397,10 +15397,10 @@ static SHELL_NONNULL(1, 3) bool dep_read_record_prefix(const char *data,
   return true;
 }
 
-bool shell_dep_literal_read_step(const char *input, size_t length,
-                                 size_t offset, uint8_t delimiter, bool raw,
-                                 char *bytes, size_t capacity,
-                                 shell_dep_literal_read_step_t *out) {
+static bool dep_read_literal_step(const char *input, size_t length,
+                                  size_t offset, uint8_t delimiter, bool raw,
+                                  char *bytes, size_t capacity, uint8_t *quoted,
+                                  shell_dep_literal_read_step_t *out) {
   if (offset > length || delimiter > 127u)
     return false;
   dep_read_record_t record = {.delimiter = delimiter,
@@ -15408,7 +15408,8 @@ bool shell_dep_literal_read_step(const char *input, size_t length,
                               .character_mode =
                                   SHELL_DEP_ENTRY_CHARACTERS_EITHER,
                               .output = bytes,
-                              .capacity = capacity};
+                              .capacity = capacity,
+                              .quoted = quoted};
   /* The caller can replay the next record without scanning any already
    * consumed source. A bounded record callback cannot invent EOF. */
   if (!dep_read_record_prefix(input + offset, length - offset, &record) ||
@@ -15418,6 +15419,14 @@ bool shell_dep_literal_read_step(const char *input, size_t length,
                                          .length = record.first.bytes,
                                          .terminated = record.first.terminated};
   return true;
+}
+
+bool shell_dep_literal_read_step(const char *input, size_t length,
+                                 size_t offset, uint8_t delimiter, bool raw,
+                                 char *bytes, size_t capacity,
+                                 shell_dep_literal_read_step_t *out) {
+  return dep_read_literal_step(input, length, offset, delimiter, raw, bytes,
+                               capacity, NULL, out);
 }
 
 static SHELL_NONNULL(3) bool dep_read_delimiter_byte(unsigned char byte,
@@ -15864,6 +15873,39 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_read_split_fields(
         targets->implicit ? UINT8_MAX : targets->tokens[j]};
     next = field.next;
   }
+}
+
+bool shell_dep_literal_read_fields_step(
+    const char *input, size_t length, size_t offset, uint8_t delimiter,
+    bool raw, const char *ifs_bytes, size_t ifs_length,
+    const shell_dep_read_target_index_t *targets,
+    shell_dep_literal_read_step_t *step, shell_dep_read_literal_fields_t *out) {
+  if ((targets->implicit && targets->count) ||
+      (!targets->implicit &&
+       (!targets->count || targets->count > SHELL_DEP_MAX_TOKENS)))
+    return false;
+  shell_dep_read_literal_fields_t result = {0};
+  uint8_t quoted[SHELL_DEP_READ_LITERAL_BYTES / 8u] = {0};
+  shell_dep_literal_read_step_t next;
+  if (!dep_read_literal_step(input, length, offset, delimiter, raw,
+                             result.bytes, sizeof result.bytes, quoted, &next))
+    return false;
+  dep_read_ifs_t ifs = {0};
+  bool unsplit = targets->implicit;
+  if (!unsplit) {
+    if (!shell_source_work_charge(ifs_length) ||
+        !dep_read_ifs_actual(ifs_bytes, ifs_length, &ifs,
+                             SHELL_DEP_ENTRY_CHARACTERS_EITHER))
+      return false;
+    unsplit = !(ifs.high_count || ifs.bits[0] || ifs.bits[1] || ifs.bits[2] ||
+                ifs.bits[3]);
+  }
+  result.count = targets->implicit ? 1u : (uint8_t)targets->count;
+  result.complete = next.terminated;
+  dep_read_split_fields(&ifs, quoted, targets, &result, next.length, unsplit);
+  *step = next;
+  *out = result;
+  return true;
 }
 
 static SHELL_NONNULL(1, 3, 4) bool dep_read_literal_fields(

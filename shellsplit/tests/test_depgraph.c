@@ -20631,6 +20631,40 @@ TEST(literal_read_cursor_keeps_consumed_and_stored_bytes_distinct) {
   pass_count++;
 }
 
+TEST(literal_read_cursor_assigns_fields_of_the_same_consumed_record) {
+  const char *input = " a :b:c\nlast";
+  shell_dep_read_target_index_t targets = {.count = 2, .tokens = {3, 4}};
+  shell_dep_literal_read_step_t step;
+  shell_dep_read_literal_fields_t fields;
+  ASSERT(shell_dep_literal_read_fields_step(input, strlen(input), 0, '\n', true,
+                                            " :", 2, &targets, &step, &fields));
+  ASSERT(step.next == 8u && fields.count == 2u && fields.complete);
+  ASSERT(fields.fields[0].target_token == 3u && fields.fields[0].length == 1u &&
+         fields.bytes[fields.fields[0].offset] == 'a');
+  ASSERT(fields.fields[1].target_token == 4u && fields.fields[1].length == 3u &&
+         !memcmp(fields.bytes + fields.fields[1].offset, "b:c", 3));
+  ASSERT(shell_dep_literal_read_fields_step(input, strlen(input), step.next,
+                                            '\n', true, " :", 2, &targets,
+                                            &step, &fields));
+  ASSERT(!fields.complete && fields.fields[0].length == 4u &&
+         !fields.fields[1].length);
+  input = "a\\:b:c\n";
+  ASSERT(shell_dep_literal_read_fields_step(
+      input, strlen(input), 0, '\n', false, ":", 1, &targets, &step, &fields));
+  ASSERT(fields.fields[0].length == 3u &&
+         !memcmp(fields.bytes + fields.fields[0].offset, "a:b", 3) &&
+         fields.fields[1].length == 1u &&
+         fields.bytes[fields.fields[1].offset] == 'c');
+  targets = (shell_dep_read_target_index_t){.implicit = true};
+  input = "  a  \n";
+  ASSERT(shell_dep_literal_read_fields_step(input, strlen(input), 0, '\n', true,
+                                            " ", 1, &targets, &step, &fields));
+  ASSERT(fields.fields[0].target_token == UINT8_MAX &&
+         fields.fields[0].length == 5u &&
+         !memcmp(fields.bytes + fields.fields[0].offset, "  a  ", 5));
+  pass_count++;
+}
+
 TEST(nonraw_read_record_stream_matches_escape_and_count_semantics) {
   static const struct {
     const char *source;
@@ -47459,6 +47493,7 @@ int main(int argc, char **argv) {
   RUN(read_local_process_source_is_one_whole_child_on_the_read_descriptor);
   RUN(read_local_process_line_keeps_a_partial_record_distinct_from_empty_eof);
   RUN(literal_read_cursor_keeps_consumed_and_stored_bytes_distinct);
+  RUN(literal_read_cursor_assigns_fields_of_the_same_consumed_record);
   RUN(nonraw_read_record_stream_matches_escape_and_count_semantics);
   RUN(literal_process_read_value_uses_the_same_record_stream);
   RUN(counted_scalar_equality_supplies_literal_on_one_raw_lane);
