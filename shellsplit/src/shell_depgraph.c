@@ -48719,7 +48719,10 @@ static bool dep_sair_function_tail(const char *source,
     if ((spans[j].kind != SHELL_LOOP_IF &&
          spans[j].kind != SHELL_LOOP_FOR_LIST &&
          spans[j].kind != SHELL_LOOP_WHILE &&
-         spans[j].kind != SHELL_LOOP_UNTIL) ||
+         spans[j].kind != SHELL_LOOP_UNTIL &&
+         spans[j].kind != SHELL_LOOP_BRACE &&
+         spans[j].kind != SHELL_LOOP_CASE &&
+         spans[j].kind != SHELL_LOOP_CASE_ARM) ||
         spans[j].end > def->body_end)
       return false;
     if (spans[j].end > terminal_start)
