@@ -29020,6 +29020,45 @@ TEST(lowered_getopts_reset_literal_local_initializers_restore_caller_values) {
   pass_count++;
 }
 
+static bool test_for_header_numeric_lookup(const char *name, size_t length,
+                                           int64_t *value, void *context) {
+  if (length != 1u || name[0] != 'i')
+    return false;
+  *value = *(const int64_t *)context;
+  return true;
+}
+TEST(
+    arithmetic_for_actual_header_phase_marker_owns_expression_not_command_status) {
+  const char *source = "x=3; for ((i=0;i<2;i++)); do :; done";
+  int64_t incoming = 1;
+  shell_sair_operation_t op;
+  shell_arithmetic_for_result_t result;
+  ASSERT(shell_dep_arithmetic_for_phase_marker(
+      source, strlen(source), 5, SHELL_ARITH_FOR_INITIALIZE, 1,
+      test_for_header_numeric_lookup, &incoming, &op, &result));
+  ASSERT(op.kind == SHELL_SAIR_ARITHMETIC_FOR_PHASE && op.index == 5u &&
+         op.detail == 16u && result.store && result.written == 0 &&
+         !result.value);
+  ASSERT(shell_dep_arithmetic_for_phase_marker(
+      source, strlen(source), 5, SHELL_ARITH_FOR_CONDITION, 1,
+      test_for_header_numeric_lookup, &incoming, &op, &result));
+  ASSERT(op.detail == 9u && result.value == 1 && !result.store);
+  ASSERT(shell_dep_arithmetic_for_phase_marker(
+      source, strlen(source), 5, SHELL_ARITH_FOR_ADVANCE, 2,
+      test_for_header_numeric_lookup, &incoming, &op, &result));
+  ASSERT(op.detail == 26u && result.value == 1 && result.written == 2);
+  ASSERT(!shell_dep_arithmetic_for_phase_marker(
+      source, strlen(source), 0, SHELL_ARITH_FOR_CONDITION, 1,
+      test_for_header_numeric_lookup, &incoming, &op, &result));
+  source = "for ((;;)); do :; done";
+  ASSERT(shell_dep_arithmetic_for_phase_marker(
+      source, strlen(source), 0, SHELL_ARITH_FOR_CONDITION, 1,
+      test_for_header_numeric_lookup, &incoming, &op, &result));
+  ASSERT(op.detail == 13u && op.source_length && result.empty &&
+         result.value == 1);
+  pass_count++;
+}
+
 TEST(lowered_function_terminal_getopts_returns_actual_parser_byte) {
   shell_dep_graph_t graph;
   const char *source =
@@ -48565,6 +48604,7 @@ int main(int argc, char **argv) {
   RUN(lowered_getopts_owned_cursor_restart_rescans_actual_data);
   RUN(lowered_getopts_shorter_actual_replacement_corrects_out_of_range_cursor);
   RUN(lowered_getopts_reset_literal_local_initializers_restore_caller_values);
+  RUN(arithmetic_for_actual_header_phase_marker_owns_expression_not_command_status);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);

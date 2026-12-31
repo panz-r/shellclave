@@ -1928,6 +1928,10 @@ typedef enum {
   /* A reached exact standalone OPTIND=1 assignment to a cursor already
    * owned by this activation. This does not save another caller cursor. */
   SHELL_SAIR_GETOPTS_RESTART,
+  /* A reached arithmetic-for header phase at the actual source header.
+   * index is the lexical for owner; detail encodes phase, empty, truth and
+   * write presence, not a command return. Separate store records own bytes. */
+  SHELL_SAIR_ARITHMETIC_FOR_PHASE,
 } shell_sair_operation_kind_t;
 
 typedef enum {

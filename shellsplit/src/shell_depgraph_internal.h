@@ -4,10 +4,21 @@
 #include "shell_depgraph.h"
 #include "shell_tokenizer.h"
 
+#include "shell_arithmetic_internal.h"
 #include "shell_expand_internal.h"
 #include "shell_tokenizer_full_internal.h"
 
 #include "shell_word_internal.h"
+
+/* Bind one independently evaluated header expression to its immutable
+ * actual source frame. A blank expression owns the full header span but
+ * has no fabricated command occurrence or scalar read. */
+bool shell_dep_arithmetic_for_phase_marker(
+    const char *source, size_t length, size_t owner,
+    shell_arithmetic_for_phase_t phase, uint32_t ordinal,
+    shell_arithmetic_lookup_fn lookup, void *context,
+    shell_sair_operation_t *op, shell_arithmetic_for_result_t *result)
+    SHELL_NONNULL(1, 6, 8, 9);
 
 /* Static ordinary -v destination and complete passive data-field grammar.
  * The bound variant borrows exact incoming bytes from the caller and uses

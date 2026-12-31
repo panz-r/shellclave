@@ -18032,6 +18032,35 @@ static bool dep_getopts_restart_request(const char *source, size_t length) {
   return length == 8u && !memcmp(source, "OPTIND=1", 8u);
 }
 
+bool shell_dep_arithmetic_for_phase_marker(
+    const char *source, size_t length, size_t owner,
+    shell_arithmetic_for_phase_t phase, uint32_t ordinal,
+    shell_arithmetic_lookup_fn lookup, void *context,
+    shell_sair_operation_t *op, shell_arithmetic_for_result_t *result) {
+  if (!ordinal || owner > UINT32_MAX || phase > SHELL_ARITH_FOR_ADVANCE)
+    return false;
+  shell_arithmetic_for_source_t header;
+  shell_arithmetic_for_result_t actual;
+  if (!shell_tokenizer_arithmetic_for_source(source, length, owner, &header) ||
+      header.header_start > UINT32_MAX ||
+      header.header_end - header.header_start > UINT32_MAX ||
+      !shell_arithmetic_for_evaluate(source + header.fields.starts[phase],
+                                     header.fields.lengths[phase], phase,
+                                     lookup, context, &actual))
+    return false;
+  *op = (shell_sair_operation_t){
+      .kind = SHELL_SAIR_ARITHMETIC_FOR_PHASE,
+      .before_ordinal = ordinal,
+      .source_offset = (uint32_t)header.header_start,
+      .source_length = (uint32_t)(header.header_end - header.header_start),
+      .index = (uint32_t)owner,
+      .detail = (uint32_t)phase | (actual.empty ? 4u : 0u) |
+                (actual.value ? 8u : 0u) | (actual.store ? 16u : 0u),
+      .value_kind = SHELL_SAIR_VALUE_NONE};
+  *result = actual;
+  return true;
+}
+
 bool shell_dep_getopts_scope_marker(
     shell_dep_getopts_activation_cursor_t *cursor,
     shell_dep_getopts_source_scope_t *scope, const char *source,
