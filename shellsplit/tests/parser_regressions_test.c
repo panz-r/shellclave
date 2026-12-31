@@ -10191,6 +10191,37 @@ static bool arithmetic_update_resolves_against_incoming_bindings(void) {
   return true;
 }
 
+static bool arithmetic_for_phase_value_and_store_are_separate(void) {
+  unsigned reads[2] = {0};
+  shell_arithmetic_for_result_t result;
+  CHECK(shell_arithmetic_for_evaluate(" ", 1, SHELL_ARITH_FOR_INITIALIZE,
+                                      arithmetic_update_lookup, reads,
+                                      &result));
+  CHECK(result.empty && !result.store && !result.value);
+  CHECK(shell_arithmetic_for_evaluate("", 0, SHELL_ARITH_FOR_CONDITION,
+                                      arithmetic_update_lookup, reads,
+                                      &result));
+  CHECK(result.empty && !result.store && result.value == 1);
+  CHECK(shell_arithmetic_for_evaluate("i=0", 3, SHELL_ARITH_FOR_INITIALIZE,
+                                      arithmetic_update_lookup, reads,
+                                      &result));
+  CHECK(result.store && !result.empty && !result.value && !result.written &&
+        !reads[0]);
+  CHECK(shell_arithmetic_for_evaluate("i<j", 3, SHELL_ARITH_FOR_CONDITION,
+                                      arithmetic_update_lookup, reads,
+                                      &result));
+  CHECK(!result.store && result.value == 1 && reads[0] == 1u && reads[1] == 1u);
+  CHECK(shell_arithmetic_for_evaluate("i++", 3, SHELL_ARITH_FOR_ADVANCE,
+                                      arithmetic_update_lookup, reads,
+                                      &result));
+  CHECK(result.store && result.value == 2 && result.written == 3);
+  CHECK(!shell_arithmetic_for_evaluate("i+=x", 4, SHELL_ARITH_FOR_ADVANCE,
+                                       arithmetic_update_lookup, reads,
+                                       &result));
+  CHECK(result.store && result.value == 2 && result.written == 3);
+  return true;
+}
+
 static bool audit_arithmetic_blank_work(void) {
   char source[1001];
   memset(source, ' ', sizeof(source) - 1);
@@ -18771,6 +18802,8 @@ int main(void) {
        arithmetic_for_exact_field_boundaries},
       {"arithmetic update incoming numeric bindings",
        arithmetic_update_resolves_against_incoming_bindings},
+      {"arithmetic for phase value and writes",
+       arithmetic_for_phase_value_and_store_are_separate},
       {"audit arithmetic blank work", audit_arithmetic_blank_work},
       {"audit arithmetic identifier work", audit_arithmetic_identifier_work},
       {"audit arithmetic unary replay work",

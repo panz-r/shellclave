@@ -2281,6 +2281,36 @@ bool shell_arithmetic_resolve_update(
                                               result);
 }
 
+bool shell_arithmetic_for_evaluate(const char *source, size_t length,
+                                   shell_arithmetic_for_phase_t phase,
+                                   shell_arithmetic_lookup_fn lookup,
+                                   void *context,
+                                   shell_arithmetic_for_result_t *out) {
+  if (phase > SHELL_ARITH_FOR_ADVANCE || !shell_source_work_charge(length))
+    return false;
+  size_t at = 0;
+  length_comparison_space(source, length, &at);
+  shell_arithmetic_for_result_t result = {0};
+  if (at == length) {
+    result.empty = true;
+    result.value = phase == SHELL_ARITH_FOR_CONDITION;
+  } else if (shell_arithmetic_scalar_update(source, length, &result.update)) {
+    if (!shell_arithmetic_resolve_update(&result.update, lookup, context,
+                                         &result.written, &result.value))
+      return false;
+    result.store = true;
+  } else {
+    shell_arithmetic_result_t pure = shell_arithmetic_analyze(source, length);
+    if (!pure.supported || !pure.known)
+      pure = shell_arithmetic_resolve_scalar(source, length, lookup, context);
+    if (!pure.supported || !pure.known)
+      return false;
+    result.value = pure.value;
+  }
+  *out = result;
+  return true;
+}
+
 static int64_t arithmetic_signed_bits(uint64_t bits) {
   return bits <= (uint64_t)INT64_MAX
              ? (int64_t)bits

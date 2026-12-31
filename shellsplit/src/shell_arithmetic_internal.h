@@ -156,6 +156,28 @@ bool shell_arithmetic_resolve_update(
     shell_arithmetic_lookup_fn lookup, void *context, int64_t *written,
     int64_t *result) SHELL_NONNULL(1, 2, 4, 5);
 
+/* Arithmetic-for expressions are not arithmetic commands. The
+ * condition's nonzero value controls entry without publishing a shell
+ * command return; empty condition is true, empty init/update is a no-op.
+ * Evaluation describes any single direct write separately from that
+ * value; the caller owns application and loop transfer. */
+typedef enum {
+  SHELL_ARITH_FOR_INITIALIZE,
+  SHELL_ARITH_FOR_CONDITION,
+  SHELL_ARITH_FOR_ADVANCE
+} shell_arithmetic_for_phase_t;
+typedef struct {
+  bool empty, store;
+  int64_t value, written;
+  shell_arithmetic_scalar_update_t update;
+} shell_arithmetic_for_result_t;
+bool shell_arithmetic_for_evaluate(const char *source, size_t length,
+                                   shell_arithmetic_for_phase_t phase,
+                                   shell_arithmetic_lookup_fn lookup,
+                                   void *context,
+                                   shell_arithmetic_for_result_t *out)
+    SHELL_NONNULL(1, 4, 6);
+
 bool shell_arithmetic_apply_scalar_update(
     const shell_arithmetic_scalar_update_t *update, int64_t previous,
     int64_t *written, int64_t *result) SHELL_NONNULL(1, 3, 4);
