@@ -482,6 +482,24 @@ static void command_field_must_be_whole_and_quoted(void) {
         SHELL_RECORD_UNKNOWN);
 }
 
+static void redirect_list_rejects_partial_or_dynamic_roles(void) {
+  shell_record_file_t f = {SPAN("input"), SPAN("a\n")};
+  shell_record_redirects_t l;
+  CHECK(shell_record_redirects(SPAN("3<&0 < input 0<&3-"), &f, 1, &l) ==
+            SHELL_RECORD_OK &&
+        l.count == 3 && l.actions[2].kind == SHELL_RECORD_MOVE);
+  CHECK(shell_record_redirects(SPAN("<&0"), NULL, 0, &l) == SHELL_RECORD_OK &&
+        l.count == 1 && l.actions[0].src == 0);
+  CHECK(shell_record_redirects(SPAN("<&-"), NULL, 0, &l) == SHELL_RECORD_OK &&
+        l.actions[0].kind == SHELL_RECORD_CLOSE);
+  CHECK(shell_record_redirects(SPAN("<input <&$fd"), &f, 1, &l) ==
+        SHELL_RECORD_UNKNOWN);
+  CHECK(shell_record_redirects(SPAN("<input | more"), &f, 1, &l) ==
+        SHELL_RECORD_UNKNOWN);
+  CHECK(shell_record_redirects(SPAN("</dev/null"), &f, 1, &l) ==
+        SHELL_RECORD_UNKNOWN);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -513,6 +531,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  redirect_list_rejects_partial_or_dynamic_roles();
   command_field_must_be_whole_and_quoted();
   recovery_requires_the_written_scalar();
   temporary_ifs_restores_external_context();

@@ -313,6 +313,19 @@ shell_record_status_t
 shell_record_command(shell_record_bytes_t body,
                      const shell_record_guard_plan_t *plan,
                      shell_record_command_t *out) SHELL_NONNULL(2, 3);
+
+/* Parse an entire command input tail, never just a recognized prefix.
+ * Lists and paths borrow source and facts. /dev/null is not presumed
+ * empty by pathname: supply an explicit empty byte fact. */
+typedef struct {
+  shell_record_redirect_t actions[SHELL_DEP_MAX_TOKENS];
+  unsigned count;
+} shell_record_redirects_t;
+shell_record_status_t shell_record_redirects(shell_record_bytes_t tail,
+                                             const shell_record_file_t *files,
+                                             size_t count,
+                                             shell_record_redirects_t *out)
+    SHELL_NONNULL(4);
 #ifdef __cplusplus
 }
 #endif

@@ -629,3 +629,57 @@ shell_record_command(shell_record_bytes_t body,
   *out = cmd;
   return SHELL_RECORD_OK;
 }
+
+shell_record_status_t shell_record_redirects(shell_record_bytes_t tail,
+                                             const shell_record_file_t *files,
+                                             size_t count,
+                                             shell_record_redirects_t *out) {
+  if (tail.length > SHELL_RECORD_INPUT_LIMIT)
+    return SHELL_RECORD_LIMITED;
+  shell_record_redirects_t list = {0};
+  while (tail.length) {
+    if (list.count == SHELL_DEP_MAX_TOKENS)
+      return SHELL_RECORD_LIMITED;
+    shell_record_redirect_t *a = &list.actions[list.count++];
+    shell_record_bytes_t word;
+    if (!take_word(&tail, &word))
+      return SHELL_RECORD_UNKNOWN;
+    size_t i = 0;
+    if (shell_ascii_digit((unsigned char)*word.data))
+      a->dst = (unsigned)(word.data[i++] - '0');
+    if (i >= word.length || word.data[i++] != '<')
+      return SHELL_RECORD_UNKNOWN;
+    if (i < word.length && word.data[i] == '&') {
+      ++i;
+      if (i == word.length)
+        return SHELL_RECORD_UNKNOWN;
+      if (word.data[i] == '-') {
+        a->kind = SHELL_RECORD_CLOSE;
+        ++i;
+      } else {
+        if (!shell_ascii_digit((unsigned char)word.data[i]))
+          return SHELL_RECORD_UNKNOWN;
+        a->src = (unsigned)(word.data[i++] - '0');
+        a->kind = SHELL_RECORD_DUP;
+        if (i < word.length && word.data[i] == '-') {
+          a->kind = SHELL_RECORD_MOVE;
+          ++i;
+        }
+      }
+      if (i != word.length)
+        return SHELL_RECORD_UNKNOWN;
+    } else {
+      if (i == word.length) {
+        shell_record_bytes_t operand;
+        if (!take_word(&tail, &operand))
+          return SHELL_RECORD_UNKNOWN;
+        word.length = (size_t)(operand.data - word.data) + operand.length;
+      }
+      shell_record_status_t st = shell_record_bind_file(word, files, count, a);
+      if (st != SHELL_RECORD_OK)
+        return st;
+    }
+  }
+  *out = list;
+  return SHELL_RECORD_OK;
+}
