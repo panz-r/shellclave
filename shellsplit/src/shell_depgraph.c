@@ -64576,6 +64576,8 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       if (ok && tail.arithmetic_terminal) {
         const shell_sair_operation_t *terminal =
             r->cursor ? &r->graph->sair_operations[r->cursor - 1u] : NULL;
+        if (terminal && terminal->kind == SHELL_SAIR_ARITHMETIC_STORE)
+          terminal = r->cursor >= 2u ? terminal - 1 : NULL;
         ok = terminal && terminal->kind == SHELL_SAIR_COMMAND_OCCURRENCE &&
              terminal->source_offset == tail.last_start &&
              terminal->source_offset + terminal->source_length ==
@@ -66070,15 +66072,17 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       if (terminal_call || terminal_compound)
         tail->raw = (uint16_t)preceding->detail;
       if (!activations[depth].request && tail->arithmetic_terminal) {
-        ok &= preceding && preceding->kind == SHELL_SAIR_COMMAND_OCCURRENCE &&
-              preceding->source_offset == tail->last_start &&
-              preceding->source_offset + preceding->source_length ==
-                  tail->last_end &&
-              graph->nodes[preceding->index].cmd.kind ==
-                  SHELL_COMMAND_ARITHMETIC &&
-              preceding->detail != 0u;
+        const shell_sair_operation_t *command = preceding;
+        if (command && command->kind == SHELL_SAIR_ARITHMETIC_STORE)
+          command = terminal >= 2u ? command - 1 : NULL;
+        ok &=
+            command && command->kind == SHELL_SAIR_COMMAND_OCCURRENCE &&
+            command->source_offset == tail->last_start &&
+            command->source_offset + command->source_length == tail->last_end &&
+            graph->nodes[command->index].cmd.kind == SHELL_COMMAND_ARITHMETIC &&
+            command->detail != 0u;
         if (ok)
-          tail->raw = dep_sair_invert_status((uint16_t)preceding->detail,
+          tail->raw = dep_sair_invert_status((uint16_t)command->detail,
                                              tail->negated_terminal ? 1u : 0u);
       }
       ok &= op->index == call->index &&
