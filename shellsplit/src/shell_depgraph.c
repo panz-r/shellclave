@@ -17860,6 +17860,38 @@ bool shell_dep_getopts_activation_source_step(
                                            read, optstring, context, out);
 }
 
+bool shell_dep_getopts_assignment_projection(
+    const shell_dep_getopts_activation_cursor_t *cursor,
+    const shell_dep_getopts_fresh_result_t *result,
+    shell_dep_getopts_assignment_projection_t *out) {
+  unsigned index;
+  if (!shell_dep_getopts_activation_index(cursor, &index) ||
+      cursor->next.argument != result->next.argument ||
+      cursor->next.offset != result->next.offset || !result->target.name ||
+      !result->target.name_length || !result->option ||
+      !shell_builtin_plain_scalar_name(result->target.name,
+                                       result->target.name_length) ||
+      (result->target.name_length == 6u &&
+       !memcmp(result->target.name, "OPTARG", 6)) ||
+      (result->raw_return != SHELL_DEP_RETURN_SUCCESS &&
+       result->raw_return != SHELL_DEP_RETURN_FAILURE) ||
+      (result->optarg_present &&
+       (!result->optarg_length_known || !result->optarg_bytes_known ||
+        result->optarg_length > sizeof result->optarg_bytes ||
+        memchr(result->optarg_bytes, 0, result->optarg_length))))
+    return false;
+  *out = (shell_dep_getopts_assignment_projection_t){
+      .target = result->target.name,
+      .target_length = result->target.name_length,
+      .option = result->option,
+      .optarg = result->optarg_present ? result->optarg_bytes : NULL,
+      .optarg_length = result->optarg_present ? result->optarg_length : 0u,
+      .optarg_present = result->optarg_present,
+      .optind = index,
+      .raw_status = result->raw_return == SHELL_DEP_RETURN_SUCCESS ? 1u : 2u};
+  return true;
+}
+
 static SHELL_NONNULL(1, 3, 4) bool dep_getopts_literal_field(
     const shell_dep_cmd_t *cmd, unsigned token, uint32_t *remaining,
     bool *limited) {

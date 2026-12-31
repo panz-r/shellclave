@@ -315,6 +315,23 @@ bool shell_dep_getopts_activation_source_step(
     shell_dep_getopts_data_read_fn optstring, void *context,
     shell_dep_getopts_fresh_result_t *out) SHELL_NONNULL(1, 2, 3, 6, 7, 9);
 
+/* One complete selected parser transfer, projected into its distinct
+ * ordinary destination, OPTARG binding (unset differs from empty),
+ * displayed OPTIND and raw status. Bytes borrow the reached result.
+ * An opaque OPTARG is not an exact scalar assignment witness. */
+typedef struct {
+  const char *target, *optarg;
+  size_t target_length, optarg_length;
+  unsigned optind;
+  unsigned char option;
+  uint16_t raw_status;
+  bool optarg_present;
+} shell_dep_getopts_assignment_projection_t;
+bool shell_dep_getopts_assignment_projection(
+    const shell_dep_getopts_activation_cursor_t *cursor,
+    const shell_dep_getopts_fresh_result_t *result,
+    shell_dep_getopts_assignment_projection_t *out) SHELL_NONNULL(1, 2, 3);
+
 /* A bounded actual literal option-parser batch view. It borrows the
  * optstring and actual data fields, independently of destination spelling,
  * parser cursor, and raw return. NULL data means no published view. */

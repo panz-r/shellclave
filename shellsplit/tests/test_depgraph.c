@@ -28343,6 +28343,41 @@ TEST(getopts_activation_source_request_binds_actual_positional_parser) {
   pass_count++;
 }
 
+TEST(getopts_activation_assignment_projection_preserves_empty_and_unset) {
+  static const char *values[] = {"-o", "", "-a"};
+  test_activation_option_data_t data = {values, 3};
+  shell_dep_getopts_activation_cursor_t cursor;
+  shell_dep_getopts_fresh_result_t result;
+  shell_dep_getopts_assignment_projection_t assigned;
+  shell_dep_getopts_activation_reset(&cursor);
+  const char *source = "getopts :o:a option";
+  ASSERT(shell_dep_getopts_activation_source_step(
+      &cursor, &data, source, strlen(source), 3, test_activation_option_data,
+      test_activation_option_data, &data, &result));
+  ASSERT(shell_dep_getopts_assignment_projection(&cursor, &result, &assigned));
+  ASSERT(assigned.option == 'o' && assigned.optarg_present && assigned.optarg &&
+         !assigned.optarg_length && assigned.optind == 3u &&
+         assigned.raw_status == 1u);
+  ASSERT(shell_dep_getopts_activation_source_step(
+      &cursor, &data, source, strlen(source), 3, test_activation_option_data,
+      test_activation_option_data, &data, &result));
+  ASSERT(shell_dep_getopts_assignment_projection(&cursor, &result, &assigned));
+  ASSERT(assigned.option == 'a' && !assigned.optarg_present &&
+         !assigned.optarg && assigned.optind == 4u &&
+         assigned.raw_status == 1u);
+  ASSERT(shell_dep_getopts_activation_source_step(
+      &cursor, &data, source, strlen(source), 3, test_activation_option_data,
+      test_activation_option_data, &data, &result));
+  ASSERT(shell_dep_getopts_assignment_projection(&cursor, &result, &assigned));
+  ASSERT(assigned.option == '?' && !assigned.optarg_present &&
+         assigned.raw_status == 2u);
+  result.optarg_present = true;
+  result.optarg_bytes_known = false;
+  ASSERT(!shell_dep_getopts_assignment_projection(&cursor, &result, &assigned));
+  ASSERT(assigned.option == '?' && !assigned.optarg_present);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -47677,6 +47712,7 @@ int main(int argc, char **argv) {
   RUN(getopts_activation_cursor_owns_actual_data_and_failure_progress);
   RUN(getopts_activation_local_cursor_restores_hidden_cluster_offset);
   RUN(getopts_activation_source_request_binds_actual_positional_parser);
+  RUN(getopts_activation_assignment_projection_preserves_empty_and_unset);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);
