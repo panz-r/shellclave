@@ -52028,15 +52028,11 @@ static bool dep_sair_whole_for_vector(const char *source,
     return *start < *end;
   }
   size_t next, finish;
-  shell_word_positional_slice_t slice;
   return shell_tokenizer_for_list_word(source, span->words_end,
                                        span->words_start, start, end) &&
          *start != *end &&
-         (shell_word_special_reference(source + *start, *end - *start, "@",
-                                       true) ||
-          (shell_word_quoted_positional_slice(source + *start, *end - *start,
-                                              &slice) &&
-           !slice.joined)) &&
+         dep_sair_argument_vector_word(
+             &(dep_token_t){source + *start, (uint32_t)(*end - *start)}) &&
          shell_tokenizer_for_list_word(source, span->words_end, *end, &next,
                                        &finish) &&
          next == finish;
@@ -52073,6 +52069,41 @@ static bool dep_sair_mixed_for_vector(const char *source,
     cursor = end;
   }
   return words > 1u && vectors != 0u;
+}
+
+static bool dep_sair_for_vector_layout(const char *source,
+                                       const shell_loop_span_t *span,
+                                       size_t start, size_t end,
+                                       const dep_sair_positional_frame_t *frame,
+                                       dep_sair_vector_layout_t *layout) {
+  if (!frame)
+    return false;
+  if (!span->words_start) {
+    *layout = (dep_sair_vector_layout_t){
+        .frame = frame, .count = frame->count, .repeat = 1u};
+    return true;
+  }
+  dep_token_t word = {source + start, (uint32_t)(end - start)};
+  return dep_sair_argument_vector_layout(&word, frame, layout);
+}
+
+static bool
+dep_sair_for_vector_field_matches(const dep_sair_vector_layout_t *layout,
+                                  size_t index,
+                                  const shell_sair_operation_t *value) {
+  dep_sair_vector_field_t field;
+  if (!dep_sair_vector_field(layout, index, &field) ||
+      value->value_len != field.length || !value->value)
+    return false;
+  size_t at = 0;
+  for (unsigned part = 0; part < 3; ++part)
+    for (unsigned copy = 0; copy < field.copies[part]; ++copy) {
+      if (!shell_test_span_equal(value->value + at, field.bytes[part],
+                                 field.lengths[part]))
+        return false;
+      at += field.lengths[part];
+    }
+  return at == field.length;
 }
 
 static bool dep_sair_for_vector_extent(const char *source,
@@ -52117,12 +52148,12 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
   size_t vector_start, vector_end;
   if (dep_sair_whole_for_vector(source, span, &vector_start, &vector_end)) {
     const dep_sair_positional_frame_t *frame = script->positionals;
-    size_t first;
-    if (!frame ||
-        !dep_sair_for_vector_extent(source, span, vector_start, vector_end,
-                                    frame, &first, count) ||
-        *count > DEP_FOR_ITERATION_LIMIT)
+    dep_sair_vector_layout_t layout;
+    if (!dep_sair_for_vector_layout(source, span, vector_start, vector_end,
+                                    frame, &layout) ||
+        layout.count > DEP_FOR_ITERATION_LIMIT)
       return SHELL_DEP_EUNMODELED;
+    *count = layout.count;
     shell_dep_for_binding_t *bindings = shell_source_scratch_take_array(
         *count, sizeof(*bindings), _Alignof(shell_dep_for_binding_t));
     if (!bindings && *count)
@@ -52131,8 +52162,15 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
       if (!shell_source_work_charge(1))
         return SHELL_DEP_ETRUNC;
       bindings[j] = (shell_dep_for_binding_t){.source_start = vector_start,
-                                              .source_end = vector_end,
-                                              .word = frame->fields[first + j]};
+                                              .source_end = vector_end};
+      if (!layout.affixed && layout.repeat == 1u)
+        bindings[j].word = frame->fields[layout.first + j];
+      else {
+        shell_dep_error_t status = dep_sair_materialize_vector_frame_field(
+            &layout, j, false, &bindings[j].word);
+        if (status != SHELL_DEP_OK)
+          return status;
+      }
     }
     list->values = bindings;
     return SHELL_DEP_OK;
@@ -65241,31 +65279,26 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
             op->index <= graph->sair_operation_count - i - 1u &&
             i >= vector_field_end;
       bool owned = false;
-      size_t first = 0, selected = 0;
+      dep_sair_vector_layout_t layout;
       for (uint64_t pending = for_spans; pending; pending &= pending - 1u) {
         size_t j = (size_t)shell_ctz64(pending), start, end;
         if (dep_sair_whole_for_vector(graph->sair_source, &spans[j], &start,
                                       &end) &&
             op->source_offset == start && op->source_length == end - start)
-          owned =
-              frame &&
-              dep_sair_for_vector_extent(graph->sair_source, &spans[j], start,
-                                         end, frame, &first, &selected) &&
-              selected == op->index;
+          owned = dep_sair_for_vector_layout(graph->sair_source, &spans[j],
+                                             start, end, frame, &layout) &&
+                  layout.count == op->index;
       }
       ok &= owned;
       for (unsigned j = 0; ok && j < op->index; ++j) {
         const shell_sair_operation_t *value =
             &graph->sair_operations[i + j + 1u];
-        const shell_dep_word_value_t *field = &frame->fields[first + j];
         ok &= value->kind == SHELL_SAIR_VALUE_COMPOSITION &&
               value->before_ordinal == op->before_ordinal &&
               value->source_offset == op->source_offset &&
               value->source_length == op->source_length && !value->index &&
               value->value_kind == SHELL_SAIR_VALUE_EXACT &&
-              value->value_len == field->first_length &&
-              shell_test_span_equal(value->value, field->first,
-                                    field->first_length);
+              dep_sair_for_vector_field_matches(&layout, j, value);
       }
       vector_field_end = i + 1u + op->index;
       break;
