@@ -31,6 +31,15 @@ bool shell_reached_positional_field_with_bindings_limited(
     char *destination, size_t capacity, size_t *written, bool *known,
     uint32_t *remaining, shell_reached_positional_named_lookup_fn lookup,
     void *context) SHELL_NONNULL(1, 2, 3, 7, 9, 10, 11);
+/* Completed quoted scalar (or selected successful store), not a vector
+ * member: an absent position can contribute the empty scalar. */
+bool shell_reached_positional_scalar_with_bindings_limited(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner, unsigned index,
+    char *destination, size_t capacity, size_t *written, bool *known,
+    uint32_t *remaining, shell_reached_positional_named_lookup_fn lookup,
+    void *context) SHELL_NONNULL(1, 2, 3, 7, 9, 10, 11);
 /* A selected field may have a common exact byte count without common bytes.
  * This query does not expose a fabricated representative. */
 bool shell_reached_positional_field_extent_limited(

@@ -16269,6 +16269,7 @@ test_command_policy_demands_one_reaching_positional_coordinate(void) {
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *shape = command_policy("logtool discard audit");
+  add_command_pattern(shape, "logtool discard \"\"");
   CHECK(sg_gate_add_policy_borrowed(gate, shape, SG_VERDICT_DENY) == SG_OK);
   const char *scripts[] = {
       "if probe; then set -- one audit; else set -- two audit; fi; logtool "
@@ -16277,6 +16278,10 @@ test_command_policy_demands_one_reaching_positional_coordinate(void) {
       "logtool discard \"$1\"",
       "if probe; then set -- one audit; else set -- two other; fi; logtool "
       "discard \"$2\"",
+      "if probe; then set -- one ''; else set -- one; fi; logtool discard "
+      "\"$2\"",
+      "if probe; then set -- one audit; else set -- one; fi; logtool discard "
+      "\"$2\"",
   };
   for (unsigned j = 0; j < sizeof scripts / sizeof *scripts; ++j) {
     size_t length = strlen(scripts[j]);
@@ -16288,7 +16293,7 @@ test_command_policy_demands_one_reaching_positional_coordinate(void) {
     CHECK(result.subcommand_count);
     const sg_subcommand_result_t *command =
         &result.subcommands[result.subcommand_count - 1u];
-    if (j < 2u)
+    if (j < 2u || j == 3u)
       CHECK(command->verdict == SG_VERDICT_DENY &&
             !(command->unresolved_expansion_flags &
               SG_EXPANSION_UNRESOLVED_ARGV));

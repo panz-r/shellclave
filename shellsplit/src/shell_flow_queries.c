@@ -3867,7 +3867,7 @@ bool shell_reached_positional_prepare(
                                          .commands = &commands,
                                          .schedule = &schedule,
                                          .view = out};
-          if (!shell_reached_positional_field_with_bindings_limited(
+          if (!shell_reached_positional_scalar_with_bindings_limited(
                   dep, &flow, &schedule, out->frames, owner, index, scratch,
                   sizeof scratch, &written, &exact, remaining,
                   reached_replacement_named_lookup, &input))
@@ -4023,7 +4023,8 @@ static bool flow_positional_field_impl(
     char *destination, size_t capacity, size_t *written, bool *known,
     uint32_t *remaining, unsigned depth, bool measure,
     shell_reached_positional_named_lookup_fn lookup, void *lookup_context,
-    shell_reached_positional_project_fn project, void *project_context);
+    shell_reached_positional_project_fn project, void *project_context,
+    bool completed);
 
 /* Selected joined replacement data uses the IFS binding at that input
  * occurrence, not at a later consumer. Copy the separator before any
@@ -4072,7 +4073,7 @@ static bool flow_selected_replacement_join(
     if (!flow_positional_field_impl(
             dep, flow, schedule, frames, owner, span.skipped + index,
             out + used, capacity - used, &width, &known, remaining, depth + 1u,
-            measure, lookup, lookup_context, NULL, NULL)) {
+            measure, lookup, lookup_context, NULL, NULL, false)) {
       *limited = true;
       return false;
     }
@@ -4139,7 +4140,7 @@ selected_replacement_position(unsigned index, const char **value,
     if (!flow_positional_field_impl(
             c->dep, c->flow, c->schedule, c->frames, c->owner, index, c->value,
             sizeof c->value, length, &known, c->remaining, c->depth + 1u, false,
-            c->lookup, c->lookup_context, NULL, NULL))
+            c->lookup, c->lookup_context, NULL, NULL, false))
       c->limited = true;
     else if (known)
       return SHELL_WORD_SCALAR_SET;
@@ -4149,7 +4150,8 @@ selected_replacement_position(unsigned index, const char **value,
       if (!flow_positional_field_impl(
               c->dep, c->flow, c->schedule, c->frames, c->owner, index,
               c->value, sizeof c->value, length, &known, c->remaining,
-              c->depth + 1u, true, c->lookup, c->lookup_context, NULL, NULL))
+              c->depth + 1u, true, c->lookup, c->lookup_context, NULL, NULL,
+              false))
         c->limited = true;
       else if (known) {
         *value = *length ? NULL : "";
@@ -4183,7 +4185,8 @@ static bool flow_positional_field_impl(
     char *destination, size_t capacity, size_t *written, bool *known,
     uint32_t *remaining, unsigned depth, bool measure,
     shell_reached_positional_named_lookup_fn lookup, void *lookup_context,
-    shell_reached_positional_project_fn project, void *project_context) {
+    shell_reached_positional_project_fn project, void *project_context,
+    bool completed) {
   *known = false;
   *written = 0u;
   if (depth >= 8u || !schedule->acyclic || !index ||
@@ -4351,7 +4354,7 @@ static bool flow_positional_field_impl(
                                   dep, flow, schedule, frames, point->owner,
                                   source, field, sizeof field, &length, &known,
                                   remaining, depth + 1u, measure, lookup,
-                                  lookup_context, NULL, NULL))
+                                  lookup_context, NULL, NULL, false))
                             return false;
                           if (!known)
                             return true;
@@ -4400,7 +4403,7 @@ static bool flow_positional_field_impl(
                                   dep, flow, schedule, frames, point->owner,
                                   selected + 1u, actual, sizeof actual, &width,
                                   &known, remaining, depth + 1u, measure,
-                                  lookup, lookup_context, NULL, NULL))
+                                  lookup, lookup_context, NULL, NULL, false))
                             return false;
                           if (!known)
                             return true;
@@ -4630,8 +4633,11 @@ static bool flow_positional_field_impl(
          point->kind == SHELL_FLOW_ENTRY_SCALAR_STORE)) {
       observed = true;
       uint64_t bit = UINT64_C(1) << (index - 1u);
+      if (completed && !(needed & ~optional & bit))
+        optional |= bit;
+      else
+        optional &= ~bit;
       needed |= bit;
-      optional &= ~bit;
     }
     demand[at] = needed;
     empty_ok[at] = optional;
@@ -4651,7 +4657,7 @@ bool shell_flow_positional_field_with_frames_limited(
     uint32_t *remaining) {
   return flow_positional_field_impl(
       dep, flow, schedule, frames, owner, index, destination, capacity, written,
-      known, remaining, 0u, false, NULL, NULL, NULL, NULL);
+      known, remaining, 0u, false, NULL, NULL, NULL, NULL, false);
 }
 
 bool shell_reached_positional_field_with_bindings_limited(
@@ -4663,7 +4669,21 @@ bool shell_reached_positional_field_with_bindings_limited(
     void *context) {
   return flow_positional_field_impl(
       dep, flow, schedule, frames, owner, index, destination, capacity, written,
-      known, remaining, 0u, false, lookup, context, NULL, NULL);
+      known, remaining, 0u, false, lookup, context, NULL, NULL, false);
+}
+
+/* Completed scalar expansion, unlike an actual vector slot, can offer
+ * empty bytes on a route with no such position. */
+bool shell_reached_positional_scalar_with_bindings_limited(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner, unsigned index,
+    char *destination, size_t capacity, size_t *written, bool *known,
+    uint32_t *remaining, shell_reached_positional_named_lookup_fn lookup,
+    void *context) {
+  return flow_positional_field_impl(
+      dep, flow, schedule, frames, owner, index, destination, capacity, written,
+      known, remaining, 0u, false, lookup, context, NULL, NULL, true);
 }
 
 bool shell_reached_positional_field_extent_limited(
@@ -4675,7 +4695,7 @@ bool shell_reached_positional_field_extent_limited(
   char scratch[SHELL_REACHED_VECTOR_CAPACITY];
   return flow_positional_field_impl(
       dep, flow, schedule, frames, owner, index, scratch, sizeof scratch,
-      written, known, remaining, 0u, true, lookup, context, NULL, NULL);
+      written, known, remaining, 0u, true, lookup, context, NULL, NULL, false);
 }
 
 bool shell_reached_positional_field_project_limited(
@@ -4686,10 +4706,10 @@ bool shell_reached_positional_field_project_limited(
     shell_reached_positional_project_fn project, void *project_context,
     shell_reached_positional_named_lookup_fn lookup, void *lookup_context) {
   char scratch[SHELL_REACHED_VECTOR_CAPACITY];
-  return flow_positional_field_impl(dep, flow, schedule, frames, owner, index,
-                                    scratch, sizeof scratch, value, known,
-                                    remaining, 0u, false, lookup,
-                                    lookup_context, project, project_context);
+  return flow_positional_field_impl(
+      dep, flow, schedule, frames, owner, index, scratch, sizeof scratch, value,
+      known, remaining, 0u, false, lookup, lookup_context, project,
+      project_context, false);
 }
 
 static bool flow_positional_nonempty(const char *bytes, size_t length,
@@ -10662,7 +10682,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
             &limited);
         if (!exact && index && !limited &&
             positional[point->owner].owner == SHELL_FLOW_NO_OWNER) {
-          if (!shell_reached_positional_field_with_bindings_limited(
+          if (!shell_reached_positional_scalar_with_bindings_limited(
                   dep, flow, &schedule, positional, point->owner, index, actual,
                   sizeof actual, &written, &exact, remaining,
                   flow_catalog_replacement_binding, &query))
