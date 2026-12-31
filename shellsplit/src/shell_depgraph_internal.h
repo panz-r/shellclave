@@ -104,6 +104,24 @@ bool shell_dep_sparse_literal_keys(
     shell_dep_word_value_t *fields, unsigned capacity, unsigned *count)
     SHELL_NONNULL(1, 3, 6);
 
+typedef enum {
+  SHELL_DEP_SPARSE_REFERENCE_ELEMENT,
+  SHELL_DEP_SPARSE_REFERENCE_KEYS,
+  SHELL_DEP_SPARSE_REFERENCE_COUNT
+} shell_dep_sparse_reference_kind_t;
+typedef struct {
+  shell_dep_sparse_reference_kind_t kind;
+  const char *name, *index_name;
+  uint32_t name_length, index_name_length;
+  uint64_t literal_index;
+} shell_dep_sparse_reference_t;
+/* Parse one exact braced indexed-array reference, not a string assembled
+ * from parameter values. Only an ordinary scalar index name or canonical
+ * nonnegative decimal index is admitted. Quoting belongs to the caller. */
+bool shell_dep_sparse_reference(const char *source, size_t length,
+                                shell_dep_sparse_reference_t *out)
+    SHELL_NONNULL(1, 3);
+
 /* Static ordinary -v destination and complete passive data-field grammar.
  * The bound variant borrows exact incoming bytes from the caller and uses
  * the same literal format replay as constant assignment/stdout. */

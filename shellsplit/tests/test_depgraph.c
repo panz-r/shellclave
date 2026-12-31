@@ -29360,6 +29360,25 @@ TEST(sparse_literal_indexed_array_key_fields_are_defined_subscripts_not_count) {
   pass_count++;
 }
 
+TEST(sparse_array_reference_distinguishes_keys_count_and_actual_index_role) {
+  shell_dep_sparse_reference_t ref;
+  ASSERT(shell_dep_sparse_reference("${!jobs[@]}", 11u, &ref) &&
+         ref.kind == SHELL_DEP_SPARSE_REFERENCE_KEYS && ref.name_length == 4u);
+  ASSERT(shell_dep_sparse_reference("${#jobs[@]}", 11u, &ref) &&
+         ref.kind == SHELL_DEP_SPARSE_REFERENCE_COUNT);
+  ASSERT(shell_dep_sparse_reference("${jobs[i]}", 10u, &ref) &&
+         ref.kind == SHELL_DEP_SPARSE_REFERENCE_ELEMENT &&
+         ref.index_name_length == 1u && ref.index_name[0] == 'i');
+  ASSERT(shell_dep_sparse_reference("${jobs[99]}", 11u, &ref) &&
+         !ref.index_name && ref.literal_index == 99u);
+  static const char *bad[] = {"${jobs[@]}",   "${!jobs[*]}",  "${jobs[01]}",
+                              "${jobs[$i]}",  "${jobs[i++]}", "${jobs[-1]}",
+                              "${jobs[2]:-x}"};
+  for (unsigned j = 0; j < sizeof bad / sizeof bad[0]; ++j)
+    ASSERT(!shell_dep_sparse_reference(bad[j], strlen(bad[j]), &ref));
+  pass_count++;
+}
+
 TEST(lowered_function_terminal_getopts_returns_actual_parser_byte) {
   shell_dep_graph_t graph;
   const char *source =
@@ -48915,6 +48934,7 @@ int main(int argc, char **argv) {
   RUN(sparse_literal_indexed_array_inventory_keeps_defined_keys_not_dense_count);
   RUN(sparse_literal_indexed_array_values_distinguish_absence_and_exact_empty);
   RUN(sparse_literal_indexed_array_key_fields_are_defined_subscripts_not_count);
+  RUN(sparse_array_reference_distinguishes_keys_count_and_actual_index_role);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);

@@ -18179,6 +18179,60 @@ bool shell_dep_sparse_literal_keys(
   return true;
 }
 
+bool shell_dep_sparse_reference(const char *source, size_t length,
+                                shell_dep_sparse_reference_t *out) {
+  if (length < 7u || length > UINT32_MAX || source[0] != '$' ||
+      source[1] != '{' || source[length - 1u] != '}')
+    return false;
+  size_t end = length - 1u, start = 2u;
+  shell_dep_sparse_reference_kind_t kind = SHELL_DEP_SPARSE_REFERENCE_ELEMENT;
+  if (source[start] == '!') {
+    kind = SHELL_DEP_SPARSE_REFERENCE_KEYS;
+    ++start;
+  } else if (source[start] == '#') {
+    kind = SHELL_DEP_SPARSE_REFERENCE_COUNT;
+    ++start;
+  }
+  const char *bracket = memchr(source + start, '[', end - start);
+  if (!bracket || source[end - 1u] != ']')
+    return false;
+  size_t name = (size_t)(bracket - (source + start)),
+         at = (size_t)(bracket - source) + 1u, limit = end - 1u;
+  if (!dep_logical_env_name_valid(source + start, (uint32_t)name) ||
+      shell_builtin_name_index(source + start, name) ||
+      !shell_builtin_plain_scalar_extra_name(source + start, name) ||
+      at >= limit)
+    return false;
+  shell_dep_sparse_reference_t ref = {
+      .kind = kind, .name = source + start, .name_length = (uint32_t)name};
+  if (kind != SHELL_DEP_SPARSE_REFERENCE_ELEMENT) {
+    if (at + 1u != limit || source[at] != '@')
+      return false;
+  } else if (shell_ascii_digit((unsigned char)source[at])) {
+    if (source[at] == '0' && at + 1u != limit)
+      return false;
+    for (; at < limit; ++at) {
+      if (!shell_ascii_digit((unsigned char)source[at]))
+        return false;
+      unsigned digit = (unsigned)(source[at] - '0');
+      if (ref.literal_index > (INT64_MAX - (uint64_t)digit) / 10u ||
+          !shell_source_work_charge(1))
+        return false;
+      ref.literal_index = ref.literal_index * 10u + digit;
+    }
+  } else {
+    size_t width = limit - at;
+    if (!dep_logical_env_name_valid(source + at, (uint32_t)width) ||
+        shell_builtin_name_index(source + at, width) ||
+        !shell_builtin_plain_scalar_extra_name(source + at, width))
+      return false;
+    ref.index_name = source + at;
+    ref.index_name_length = (uint32_t)width;
+  }
+  *out = ref;
+  return true;
+}
+
 bool shell_dep_arithmetic_for_phase_marker(
     const char *source, size_t length, size_t owner,
     shell_arithmetic_for_phase_t phase, uint32_t ordinal,
