@@ -27017,6 +27017,27 @@ TEST(lowered_function_actual_command_vector_cardinality) {
   pass_count++;
 }
 
+TEST(lowered_function_actual_command_vector_selected_slices) {
+  shell_dep_graph_t graph;
+  const char *source = "work() { logtool \"${@:2:2}\" \"${@: -2}\" "
+                       "\"${@:9:1}\"; :; }; work a b c d";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const char *expected[] = {"1:b,1:c,", "1:c,1:d,", ""};
+  unsigned observed = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_ARGUMENT_VECTOR) {
+      ASSERT(observed < 3 && op->value_len == strlen(expected[observed]) &&
+             !memcmp(op->value, expected[observed], op->value_len));
+      ++observed;
+    }
+  }
+  ASSERT(observed == 3);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -46306,6 +46327,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_printf_literal_format_preserves_caller_local_boundary);
   RUN(lowered_function_indirect_write_scope_owner_is_actual_activation);
   RUN(lowered_function_actual_command_vector_cardinality);
+  RUN(lowered_function_actual_command_vector_selected_slices);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

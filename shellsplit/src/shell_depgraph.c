@@ -36558,20 +36558,48 @@ dep_sair_set_frame(const dep_token_list_t *tokens,
 }
 
 static bool dep_sair_argument_vector_word(const dep_token_t *word) {
-  return shell_word_special_reference(word->start, word->len, "@", true);
+  shell_word_positional_slice_t slice;
+  return shell_word_special_reference(word->start, word->len, "@", true) ||
+         (shell_word_quoted_positional_slice(word->start, word->len, &slice) &&
+          !slice.joined);
+}
+
+typedef struct {
+  const dep_sair_positional_frame_t *frame;
+  size_t first, count;
+} dep_sair_vector_layout_t;
+
+static bool
+dep_sair_argument_vector_layout(const dep_token_t *word,
+                                const dep_sair_positional_frame_t *frame,
+                                dep_sair_vector_layout_t *layout) {
+  if (!frame)
+    return false;
+  layout->frame = frame;
+  layout->first = 0;
+  layout->count = frame->count;
+  if (shell_word_special_reference(word->start, word->len, "@", true))
+    return true;
+  shell_word_positional_slice_t slice;
+  if (shell_word_quoted_positional_slice(word->start, word->len, &slice) &&
+      !slice.joined)
+    return shell_word_positional_exact_slice(slice, frame->count,
+                                             &layout->first, &layout->count);
+  return false;
 }
 
 static shell_dep_error_t
 dep_sair_argument_vector_record(const dep_token_t *word,
                                 const dep_loop_variable_view_t *view,
                                 const shell_dep_word_value_t **out) {
-  const dep_sair_positional_frame_t *frame = view->positionals;
-  if (!frame || !dep_sair_argument_vector_word(word) ||
-      frame->count > SHELL_DEP_MAX_TOKENS)
+  dep_sair_vector_layout_t layout;
+  if (!dep_sair_argument_vector_layout(word, view->positionals, &layout) ||
+      layout.count > SHELL_DEP_MAX_TOKENS)
     return SHELL_DEP_EUNMODELED;
   size_t total = 0, display = 0;
-  for (unsigned j = 0; j < frame->count; ++j) {
-    const shell_dep_word_value_t *field = &frame->fields[j];
+  for (unsigned j = 0; j < layout.count; ++j) {
+    const shell_dep_word_value_t *field =
+        &layout.frame->fields[layout.first + j];
     size_t encoded;
     if (!field->first ||
         dep_bytes_look_like_path(field->first, field->first_length))
@@ -36591,8 +36619,9 @@ dep_sair_argument_vector_record(const dep_token_t *word,
   if (!value || !wire)
     return SHELL_DEP_EWORKSPACE;
   size_t at = 0, first_prefix = 0;
-  for (unsigned j = 0; j < frame->count; ++j) {
-    const shell_dep_word_value_t *field = &frame->fields[j];
+  for (unsigned j = 0; j < layout.count; ++j) {
+    const shell_dep_word_value_t *field =
+        &layout.frame->fields[layout.first + j];
     size_t encoded;
     if (shell_netstring_write(wire + at, total - at, field->first,
                               field->first_length,
@@ -36605,10 +36634,11 @@ dep_sair_argument_vector_record(const dep_token_t *word,
   *value = (shell_dep_word_value_t){
       .netargv = wire,
       .length = total,
-      .count = frame->count,
+      .count = layout.count,
       .display_length = display,
-      .first = frame->count ? wire + first_prefix : NULL,
-      .first_length = frame->count ? frame->fields[0].first_length : 0u,
+      .first = layout.count ? wire + first_prefix : NULL,
+      .first_length =
+          layout.count ? layout.frame->fields[layout.first].first_length : 0u,
       .resolved = true,
       .dynamic = true,
       .loop_path_known = true};
@@ -36620,10 +36650,10 @@ static bool
 dep_sair_argument_vector_matches(const dep_token_t *word,
                                  const dep_loop_variable_view_t *view,
                                  const shell_sair_operation_t *op) {
-  const dep_sair_positional_frame_t *frame = view->positionals;
-  if (!frame || !dep_sair_argument_vector_word(word) ||
+  dep_sair_vector_layout_t layout;
+  if (!dep_sair_argument_vector_layout(word, view->positionals, &layout) ||
       op->kind != SHELL_SAIR_ARGUMENT_VECTOR ||
-      op->value_kind != SHELL_SAIR_VALUE_EXACT || op->index != frame->count ||
+      op->value_kind != SHELL_SAIR_VALUE_EXACT || op->index != layout.count ||
       op->detail || !op->value)
     return false;
   shell_netstring_iter_t iter;
@@ -36631,8 +36661,9 @@ dep_sair_argument_vector_matches(const dep_token_t *word,
       SHELL_NETSTRING_OK)
     return false;
   shell_netstring_view_t field;
-  for (unsigned j = 0; j < frame->count; ++j) {
-    const shell_dep_word_value_t *expected = &frame->fields[j];
+  for (unsigned j = 0; j < layout.count; ++j) {
+    const shell_dep_word_value_t *expected =
+        &layout.frame->fields[layout.first + j];
     if (shell_netstring_iter_next(&iter, &field) != SHELL_NETSTRING_OK ||
         field.payload_length != expected->first_length ||
         dep_bytes_look_like_path((const char *)field.payload,
