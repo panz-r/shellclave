@@ -15308,6 +15308,18 @@ static void test_reaching_positional_vector_command_policy(void) {
   check(gate, "set -- \"$unknown\" audit && logtool discard \"$2\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate,
+        "if probe; then set -- audit x; else set -- audit y z; fi; "
+        "set -- \"$@\"\"$@\" && logtool discard \"$1\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "if probe; then set -- x audit z; else set -- y audit z more; fi; "
+        "set -- \"$@\"\"$@\" && logtool discard \"$2\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "if probe; then set -- x audit; else set -- y audit z; fi; "
+        "set -- \"$@\"\"$@\" && logtool discard \"$2\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
         "if probe; then set -- x audit z; else set -- y audit z more; fi; "
         "set -- \"pre$@post\" && logtool discard \"$2\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);

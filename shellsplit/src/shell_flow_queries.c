@@ -4938,8 +4938,18 @@ static bool flow_positional_field_impl(
                 unsigned repetitions;
                 bool repeated = shell_word_repeated_positional_vectors(
                     cmd->tokens[token], cmd->token_lens[token], &repetitions);
-                if (repeated && prior_count == UINT8_MAX)
-                  return true;
+                if (repeated && prior_count == UINT8_MAX) {
+                  unsigned lower =
+                      shell_flow_positional_minimum(frames[point->owner]);
+                  /* Before the last field of the shortest admissible list,
+                   * no concatenation boundary can affect the actual bytes. */
+                  if (!lower || selected >= lower - 1u)
+                    return true;
+                  forwarded |= UINT64_C(1) << selected;
+                  forwarded_required |= UINT64_C(1) << selected;
+                  token = cmd->token_count + 1u;
+                  break;
+                }
                 shell_word_positional_slice_t request;
                 bool sliced =
                     shell_word_quoted_positional_slice(
