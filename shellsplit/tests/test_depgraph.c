@@ -26600,6 +26600,33 @@ TEST(lowered_function_exact_named_local_scope_restoration) {
   pass_count++;
 }
 
+TEST(lowered_function_local_redeclaration_keeps_first_scope_delta) {
+  shell_dep_graph_t graph;
+  const char *source =
+      "x=global; work() { local x=first; for i in 1 2; do local x=$i; done; "
+      "echo \"$x\"; return; }; work; echo \"$x\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned saves = 0, redeclares = 0, restores = 0, observed = 0;
+  static const char *expected[] = {"2", "global"};
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    saves += op->kind == SHELL_SAIR_LOCAL_SAVE;
+    redeclares += op->kind == SHELL_SAIR_LOCAL_REDECLARE;
+    restores += op->kind == SHELL_SAIR_LOCAL_RESTORE;
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION &&
+        j + 1u < graph.sair_operation_count &&
+        graph.sair_operations[j + 1u].kind == SHELL_SAIR_COMMAND_OCCURRENCE) {
+      ASSERT(observed < 2 && op->value_len == strlen(expected[observed]) &&
+             !memcmp(op->value, expected[observed], op->value_len));
+      ++observed;
+    }
+  }
+  ASSERT(saves == 1 && redeclares == 2 && restores == 1 && observed == 2);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -45875,6 +45902,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_query_distinguishes_raw_and_aggregate_status);
   RUN(lowered_root_compound_status_demand_is_sparse_and_exact);
   RUN(lowered_function_exact_named_local_scope_restoration);
+  RUN(lowered_function_local_redeclaration_keeps_first_scope_delta);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

@@ -1876,6 +1876,10 @@ typedef enum {
    * declaration, not a second invocation of the declaration. */
   SHELL_SAIR_LOCAL_SAVE,
   SHELL_SAIR_LOCAL_RESTORE,
+  /* A second declaration of the same named binding in this activation.
+   * Coordinates and indices match LOCAL_SAVE, but no new saved delta
+   * exists and the original restoration owner is unchanged. */
+  SHELL_SAIR_LOCAL_REDECLARE,
 } shell_sair_operation_kind_t;
 
 typedef enum {

@@ -48747,8 +48747,17 @@ dep_sair_declare_one_local(dep_loop_lowering_t *script, const dep_token_t *word,
     return SHELL_DEP_EUNMODELED;
   for (dep_sair_local_save_t *save = script->locals; save;
        save = save->previous)
-    if (save->variable == variable)
-      return SHELL_DEP_EUNMODELED;
+    if (save->variable == variable) {
+      shell_dep_error_t status = dep_sair_plan_op(
+          script, SHELL_SAIR_LOCAL_REDECLARE, offset, length, variable,
+          (uint32_t)script->assignment_count, SHELL_SAIR_VALUE_NONE, NULL, 0);
+      if (status != SHELL_DEP_OK)
+        return status;
+      status = dep_loop_assign_word(script, word, false);
+      if (status != SHELL_DEP_OK)
+        return status;
+      return SHELL_DEP_OK;
+    }
   dep_sair_local_save_t *save = shell_source_scratch_take_array(
       1, sizeof(*save), _Alignof(dep_sair_local_save_t));
   if (!save)
@@ -62359,7 +62368,7 @@ typedef struct {
   uint16_t last_status; /* independently replayed completed list byte */
   const shell_sair_operation_t
       *local_saves[SHELL_MAX_GROUPS * DEP_SAIR_CALL_DEPTH];
-  unsigned local_count;
+  unsigned local_count, local_base;
   bool return_pending;
   uint16_t return_raw;
   bool fixed_function_errexit, observe_root_status;
@@ -62505,8 +62514,12 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
         last = NULL;
       }
       size_t location = start + range->start;
+      bool redeclare = r->cursor < r->graph->sair_operation_count &&
+                       r->graph->sair_operations[r->cursor].kind ==
+                           SHELL_SAIR_LOCAL_REDECLARE;
       const shell_sair_operation_t *save = dep_sair_journal_take(
-          r, SHELL_SAIR_LOCAL_SAVE, location, location + range->len, false);
+          r, redeclare ? SHELL_SAIR_LOCAL_REDECLARE : SHELL_SAIR_LOCAL_SAVE,
+          location, location + range->len, false);
       const dep_token_t *word = &tokens.tokens[1];
       const shell_sair_operation_t *assign = dep_sair_journal_take(
           r, SHELL_SAIR_SCALAR_ASSIGNMENT, word->start - source,
@@ -62518,7 +62531,13 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
           save->index !=
               r->graph->scalar_assignments[assign->index].variable_index)
         return false;
-      r->local_saves[r->local_count++] = save;
+      bool exists = false;
+      for (unsigned j = r->local_base; j < r->local_count; ++j)
+        exists |= r->local_saves[j]->index == save->index;
+      if (redeclare != exists)
+        return false;
+      if (!redeclare)
+        r->local_saves[r->local_count++] = save;
       r->last_status = 1u;
       status_available = true;
       continue;
@@ -62600,7 +62619,9 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       if (tested)
         ++r->tested_depth;
       r->last_status = incoming_byte;
-      unsigned caller_locals = r->local_count;
+      unsigned caller_locals = r->local_count,
+               caller_local_base = r->local_base;
+      r->local_base = caller_locals;
       bool caller_pending = r->return_pending;
       uint16_t caller_raw = r->return_raw;
       uint32_t caller_transfer = r->transfer_target;
@@ -62675,6 +62696,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
              r->graph->scalar_assignments[restored->index].variable_index ==
                  save->index;
       }
+      r->local_base = caller_local_base;
       r->active_function = parent_function;
       r->active_function_mask &= ~(UINT64_C(1) << function);
       --r->active_function_depth;
@@ -63577,7 +63599,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     observation_count += op->kind == SHELL_SAIR_SCALAR_READ ||
                          op->kind == SHELL_SAIR_VALUE_COMPOSITION;
     if (op->kind < SHELL_SAIR_SCALAR_READ ||
-        op->kind > SHELL_SAIR_LOCAL_RESTORE || !op->before_ordinal ||
+        op->kind > SHELL_SAIR_LOCAL_REDECLARE || !op->before_ordinal ||
         op->before_ordinal > final_ordinal + 1 ||
         (i &&
          op->before_ordinal < graph->sair_operations[i - 1].before_ordinal) ||
@@ -63913,7 +63935,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       }
       break;
     }
+    case SHELL_SAIR_LOCAL_REDECLARE:
     case SHELL_SAIR_LOCAL_SAVE: {
+      bool redeclare = op->kind == SHELL_SAIR_LOCAL_REDECLARE;
       if (!activation_depth ||
           local_count >= SHELL_MAX_GROUPS * DEP_SAIR_CALL_DEPTH ||
           op->index >= SHELL_MAX_GROUPS || op->detail != assignment) {
@@ -63930,9 +63954,13 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
             dep_sair_local_shape(&argv, &equals) &&
             prior->name_length == equals &&
             !memcmp(prior->name, argv.tokens[1].start, equals);
+      bool exists = false;
       for (unsigned j = activations[activation_depth - 1u].local_start;
            ok && j < local_count; ++j)
-        ok &= local_saves[j].declaration->index != op->index;
+        exists |= local_saves[j].declaration->index == op->index;
+      ok &= exists == redeclare;
+      if (redeclare)
+        break;
       if (ok && !local_saves)
         local_saves = shell_source_stack_push(
             sizeof(*local_saves) * SHELL_MAX_GROUPS * DEP_SAIR_CALL_DEPTH,
