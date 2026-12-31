@@ -1840,6 +1840,10 @@ typedef enum {
    * index is field cardinality, including zero; subsequent exact field
    * observations retain original source coordinates and order. */
   SHELL_SAIR_POSITIONAL_LIST,
+  /* A reached function declaration installs its source identity. The
+   * declaration does not execute the body; index is its source start,
+   * detail is one plus the exact raw result (successful declaration). */
+  SHELL_SAIR_FUNCTION_DEFINITION,
 } shell_sair_operation_kind_t;
 
 typedef enum {

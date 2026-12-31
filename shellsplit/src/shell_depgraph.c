@@ -47723,6 +47723,7 @@ typedef struct {
   const char *source;
   const shell_loop_span_t *spans;
   size_t span_count, next_span;
+  uint64_t function_definitions;
   const dep_refinement_observer_t *refinement;
   dep_loop_segment_span_t segments[DEP_SCRIPT_UNROLL_LIMIT];
   size_t segment_count, remaining_stages;
@@ -48401,6 +48402,49 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   return status;
 }
 
+static size_t dep_sair_function_target(const char *source,
+                                       const shell_loop_span_t *spans,
+                                       uint64_t definitions,
+                                       const dep_token_list_t *tokens) {
+  if (!definitions)
+    return SIZE_MAX;
+  unsigned at = 0;
+  while (at < tokens->count && dep_skip_nonargument(tokens, &at))
+    ++at;
+  if (at == tokens->count)
+    return SIZE_MAX;
+  char name[64];
+  size_t length;
+  if (!shell_word_write_static_argument(tokens->tokens[at].start,
+                                        tokens->tokens[at].len, name,
+                                        sizeof name, &length))
+    return SIZE_MAX;
+  for (; definitions; definitions &= definitions - 1u) {
+    size_t owner = (size_t)shell_ctz64(definitions);
+    const shell_loop_span_t *def = &spans[owner];
+    if (def->name_end - def->name_start == length &&
+        shell_test_span_equal(source + def->name_start, name, length))
+      return owner;
+  }
+  return SIZE_MAX;
+}
+
+static bool dep_sair_register_function(const char *source,
+                                       const shell_loop_span_t *spans,
+                                       size_t owner, uint64_t *definitions) {
+  const shell_loop_span_t *def = &spans[owner];
+  for (uint64_t pending = *definitions; pending; pending &= pending - 1u) {
+    const shell_loop_span_t *old = &spans[shell_ctz64(pending)];
+    if (old->name_end - old->name_start == def->name_end - def->name_start &&
+        shell_test_span_equal(source + old->name_start,
+                              source + def->name_start,
+                              def->name_end - def->name_start))
+      return false;
+  }
+  *definitions |= UINT64_C(1) << owner;
+  return true;
+}
+
 /* Flush a run of commands before a binding changes. The next run sees
  * all assignments up to its ordinal, including earlier words on this line. */
 static SHELL_NONNULL(1) shell_dep_error_t
@@ -48423,6 +48467,17 @@ static SHELL_NONNULL(1) shell_dep_error_t
     size_t offset = start + r->start, eq;
     if (r->kind != SHELL_COMMAND_SIMPLE)
       continue;
+    if (script->function_definitions) {
+      dep_token_list_t argv;
+      if (scan_tokens(source, offset, r->len, r->kind, &argv) || argv.malformed)
+        return SHELL_DEP_EUNMODELED;
+      /* A call cannot masquerade as an external program before its
+       * actual activation and return have been modeled. */
+      if (dep_sair_function_target(source, script->spans,
+                                   script->function_definitions,
+                                   &argv) != SIZE_MAX)
+        return SHELL_DEP_EUNMODELED;
+    }
     size_t head_end;
     if (shell_source_skip_shell_word(source, offset + r->len, offset,
                                      &head_end) &&
@@ -52471,6 +52526,22 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
       switch (top->state) {
       case DEP_LOOP_LOWER_COMPOUND_START:
         top->transfer = DEP_LOOP_TRANSFER_NONE;
+        if (span->kind == SHELL_LOOP_FUNCTION) {
+          if (!dep_sair_register_function(script->source, script->spans, owner,
+                                          &script->function_definitions)) {
+            status = SHELL_DEP_EUNMODELED;
+            goto fail;
+          }
+          status = dep_sair_plan_op(script, SHELL_SAIR_FUNCTION_DEFINITION,
+                                    span->start, span->end - span->start,
+                                    (uint32_t)span->start, 1u,
+                                    SHELL_SAIR_VALUE_NONE, NULL, 0);
+          if (status != SHELL_DEP_OK)
+            goto fail;
+          dep_loop_skip_compound_spans(script, span->end);
+          complete = true;
+          break;
+        }
         if (span->kind == SHELL_LOOP_BRACE) {
           top->state = DEP_LOOP_LOWER_IF_AFTER_BODY;
           top = dep_loop_lower_push_list(top, span->body_start, span->body_end,
@@ -61089,6 +61160,7 @@ typedef struct {
   const dep_validation_index_t *index;
   const shell_loop_span_t *spans;
   size_t span_count, next_span;
+  uint64_t function_definitions;
   uint32_t cursor, ordinal, transfer_target;
   const dep_loop_documents_t *documents;
   uint32_t last_heredoc; /* marked span index plus one */
@@ -61191,6 +61263,10 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
         scan_tokens(source + start, range->start, range->len, range->kind,
                     &tokens) ||
         tokens.malformed || !tokens.count)
+      return false;
+    if (r->function_definitions &&
+        dep_sair_function_target(source, r->spans, r->function_definitions,
+                                 &tokens) != SIZE_MAX)
       return false;
     size_t equals;
     if (!guard && dep_loop_assignment(&tokens.tokens[0], &equals, false)) {
@@ -61531,6 +61607,16 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
       switch (top->state) {
       case DEP_SAIR_JOURNAL_COMPOUND_START:
         top->transfer = DEP_LOOP_TRANSFER_NONE;
+        if (span->kind == SHELL_LOOP_FUNCTION) {
+          if (!dep_sair_register_function(r->graph->sair_source, r->spans,
+                                          owner, &r->function_definitions) ||
+              !dep_sair_journal_take(r, SHELL_SAIR_FUNCTION_DEFINITION,
+                                     span->start, span->end, false))
+            goto fail;
+          dep_sair_journal_skip(r, span->end);
+          complete = true;
+          break;
+        }
         if (span->kind == SHELL_LOOP_BRACE) {
           top->state = DEP_SAIR_JOURNAL_COMPOUND_AFTER_BODY;
           top->as.compound.loop = false;
@@ -61903,7 +61989,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     observation_count += op->kind == SHELL_SAIR_SCALAR_READ ||
                          op->kind == SHELL_SAIR_VALUE_COMPOSITION;
     if (op->kind < SHELL_SAIR_SCALAR_READ ||
-        op->kind > SHELL_SAIR_POSITIONAL_LIST || !op->before_ordinal ||
+        op->kind > SHELL_SAIR_FUNCTION_DEFINITION || !op->before_ordinal ||
         op->before_ordinal > final_ordinal + 1 ||
         (i &&
          op->before_ordinal < graph->sair_operations[i - 1].before_ordinal) ||
@@ -62152,6 +62238,17 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       ok &= op->index <= DEP_LOOP_WORD_FRAGMENT_LIMIT &&
             op->detail <= SHELL_SAIR_READ_COPY_IF_OUTPUT;
       break;
+    case SHELL_SAIR_FUNCTION_DEFINITION: {
+      bool definition = false;
+      for (size_t j = 0; j < span_count; ++j)
+        if (spans[j].kind == SHELL_LOOP_FUNCTION &&
+            spans[j].start == op->source_offset &&
+            spans[j].end - spans[j].start == op->source_length)
+          definition = true;
+      ok &= definition && op->index == op->source_offset && op->detail == 1u &&
+            op->value_kind == SHELL_SAIR_VALUE_NONE;
+      break;
+    }
     case SHELL_SAIR_POSITIONAL_LIST: {
       const dep_sair_positional_frame_t *frame = variable_view.positionals;
       ok &= frame && op->value_kind == SHELL_SAIR_VALUE_NONE && !op->detail &&

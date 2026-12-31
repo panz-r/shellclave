@@ -4437,6 +4437,8 @@ static shell_error_t shell_list_validate_substitutions(
   bool prefix_only = false;
   bool group_needs_content = false, compound_tail = false;
   size_t tail_redirect_end = 0, function_header_end = 0;
+  size_t sair_function_start = 0, sair_function_name_end = 0,
+         sair_function_brace = SIZE_MAX;
   enum { IF_CONDITION, IF_BODY, IF_ELSE_BODY } if_phase[SHELL_MAX_GROUPS];
   bool if_list_content[SHELL_MAX_GROUPS];
   loop_lexical_scope_t if_scopes[SHELL_MAX_GROUPS],
@@ -4662,10 +4664,15 @@ static shell_error_t shell_list_validate_substitutions(
           brace_scopes[prior_brace_depth] = (loop_lexical_scope_t){
               tokenizer.paren_depth, tokenizer.brace_group_depth,
               tokenizer.if_depth, cases.depth};
-          loops->spans[loops->count++] =
-              (shell_loop_span_t){.start = token.position,
-                                  .kind = SHELL_LOOP_BRACE,
-                                  .body_start = token.position + token.length};
+          bool function = token.position == sair_function_brace;
+          loops->spans[loops->count++] = (shell_loop_span_t){
+              .start = function ? sair_function_start : token.position,
+              .kind = function ? SHELL_LOOP_FUNCTION : SHELL_LOOP_BRACE,
+              .name_start = function ? sair_function_start : 0u,
+              .name_end = function ? sair_function_name_end : 0u,
+              .body_start = token.position + token.length};
+          if (function)
+            sair_function_brace = SIZE_MAX;
         } else if (tokenizer.brace_group_depth < prior_brace_depth) {
           shell_loop_span_t *brace =
               &loops->spans[loops->brace_indices[prior_brace_depth - 1]];
@@ -4915,6 +4922,37 @@ static shell_error_t shell_list_validate_substitutions(
           }
         }
         if (header_end) {
+          if (loops && loops->analysis) {
+            /* Only statically named root declarations with brace bodies.
+             * The ordinary parser's lexical admission remains unchanged.
+             * Dynamic definitions/conditional setup are not silently
+             * converted to an ordinary brace execution. */
+            size_t name_end, body = shell_source_skip_list_trivia(
+                                 input, input_length,
+                                 control_list_start(&tokenizer, header_end));
+            if (reserved != SHELL_KEYWORD_NONE || prior_brace_depth ||
+                prior_paren_depth || prior_loop_depth || prior_if_depth ||
+                prior_case_depth || pending_connector || prefix_only ||
+                !shell_source_function_name_word(
+                    input, input_length, token.position, false, &name_end) ||
+                name_end - token.position > 64u ||
+                !shell_source_match_plain_word(input, input_length, body, "{",
+                                               1, NULL))
+              return SHELL_EINPUT;
+            for (size_t n = token.position; n < name_end; ++n)
+              if (!(shell_ascii_alpha((unsigned char)input[n]) ||
+                    input[n] == '_' ||
+                    (n > token.position &&
+                     shell_ascii_digit((unsigned char)input[n]))))
+                return SHELL_EINPUT;
+            if (shell_source_word_is_builtin(input + token.position,
+                                             name_end - token.position))
+              return SHELL_EINPUT; /* no builtin shadowing until call dispatch
+                                      proves it */
+            sair_function_start = token.position;
+            sair_function_name_end = name_end;
+            sair_function_brace = body;
+          }
           function_header_end = header_end;
           declarator = true;
         }

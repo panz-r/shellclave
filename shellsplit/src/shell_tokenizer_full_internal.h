@@ -239,6 +239,7 @@ typedef enum {
   SHELL_LOOP_CASE,
   SHELL_LOOP_CASE_ARM,
   SHELL_LOOP_BRACE,
+  SHELL_LOOP_FUNCTION, /* declaration in the private SAIR source inventory */
 } shell_loop_kind_t;
 
 typedef struct {

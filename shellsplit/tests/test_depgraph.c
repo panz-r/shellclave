@@ -25405,6 +25405,39 @@ TEST(lowered_raw_status_of_pure_body_builtins) {
   pass_count++;
 }
 
+static shell_dep_error_t
+parse_function_entry(const char *source, size_t length, const char *cwd,
+                     const shell_dep_limits_t *limits,
+                     const shell_dep_entry_scalar_t *entry, size_t entry_count,
+                     shell_dep_graph_t *graph) {
+  shell_dep_limits_t fallback;
+  if (!limits) {
+    if (!shellsplit_test_dep_limits(NULL, &fallback))
+      return SHELL_DEP_EWORKSPACE;
+    limits = &fallback;
+  }
+  return shell_dep_graph_parse_with_entry_scalars(source, length, cwd, limits,
+                                                  entry, entry_count, graph);
+}
+
+TEST(lowered_function_definition_is_not_body_execution) {
+  shell_dep_graph_t graph;
+  const char *source = "work() { logtool wrong; set -- bad; }; echo ok";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(count_type(&graph, SHELL_NODE_CMD) == 1);
+  ASSERT(graph.sair_operations[0].kind == SHELL_SAIR_FUNCTION_DEFINITION &&
+         graph.sair_operations[0].detail == 1u);
+  const char *call = "work() { :; }; work";
+  ASSERT(parse_function_entry(call, strlen(call), ".", NULL, NULL, 0, &graph) !=
+         SHELL_DEP_OK);
+  const char *shadow = "echo() { :; }; echo";
+  ASSERT(parse_function_entry(shadow, strlen(shadow), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_loop_redirect_before_transfer) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x y; do >out echo \"$i\"; break; done", &graph) ==
@@ -44460,6 +44493,7 @@ int main(int argc, char **argv) {
   RUN(lowered_implicit_for_uses_captured_positional_frame);
   RUN(lowered_positional_vector_slice_exact_interval);
   RUN(lowered_raw_status_of_pure_body_builtins);
+  RUN(lowered_function_definition_is_not_body_execution);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);
