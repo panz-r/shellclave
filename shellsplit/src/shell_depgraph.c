@@ -17946,6 +17946,40 @@ bool shell_dep_getopts_actual_vector_step(
       cursor, identity, source, length, fields, count, UINT_MAX, NULL, out);
 }
 
+static bool dep_getopts_local_reset_request(const char *source, size_t length) {
+  dep_token_list_t tokens;
+  return !scan_tokens(source, 0, length, SHELL_COMMAND_SIMPLE, &tokens) &&
+         !tokens.malformed && tokens.count == 2u &&
+         dep_token_static_equals(&tokens.tokens[0], "local") &&
+         dep_token_static_equals(&tokens.tokens[1], "OPTIND=1");
+}
+bool shell_dep_getopts_source_local_reset(
+    shell_dep_getopts_activation_cursor_t *cursor,
+    shell_dep_getopts_source_scope_t *scope, const char *source,
+    size_t source_length, size_t owner, size_t offset, size_t length) {
+  if (owner >= offset || offset > source_length ||
+      length > source_length - offset ||
+      !dep_getopts_local_reset_request(source + offset, length) ||
+      (scope->scope.active && scope->owner != owner))
+    return false;
+  if (!scope->scope.active) {
+    scope->owner = owner;
+    scope->reset_offset = offset;
+    scope->reset_length = length;
+  }
+  shell_dep_getopts_activation_local_reset(cursor, &scope->scope);
+  return true;
+}
+bool shell_dep_getopts_source_local_restore(
+    shell_dep_getopts_activation_cursor_t *cursor,
+    shell_dep_getopts_source_scope_t *scope, size_t owner, size_t offset,
+    size_t length) {
+  if (!scope->scope.active || scope->owner != owner ||
+      scope->reset_offset != offset || scope->reset_length != length)
+    return false;
+  return shell_dep_getopts_activation_local_restore(cursor, &scope->scope);
+}
+
 static SHELL_NONNULL(1, 3, 4) bool dep_getopts_literal_field(
     const shell_dep_cmd_t *cmd, unsigned token, uint32_t *remaining,
     bool *limited) {

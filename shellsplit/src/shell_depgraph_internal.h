@@ -353,6 +353,25 @@ bool shell_dep_getopts_actual_vector_bound_step(
     const shell_dep_word_value_t *optstring,
     shell_dep_getopts_fresh_result_t *out) SHELL_NONNULL(1, 2, 3, 9);
 
+/* Source and activation ownership of a localized parser cursor. The
+ * first actual direct local OPTIND=1 owns the saved caller state; another
+ * direct reset in that activation does not replace the first source
+ * witness. Restoring has no command-status effect. This is a semantic
+ * witness, not source admission. */
+typedef struct {
+  shell_dep_getopts_activation_scope_t scope;
+  size_t owner, reset_offset, reset_length;
+} shell_dep_getopts_source_scope_t;
+bool shell_dep_getopts_source_local_reset(
+    shell_dep_getopts_activation_cursor_t *cursor,
+    shell_dep_getopts_source_scope_t *scope, const char *source,
+    size_t source_length, size_t owner, size_t offset, size_t length)
+    SHELL_NONNULL(1, 2, 3);
+bool shell_dep_getopts_source_local_restore(
+    shell_dep_getopts_activation_cursor_t *cursor,
+    shell_dep_getopts_source_scope_t *scope, size_t owner, size_t offset,
+    size_t length) SHELL_NONNULL(1, 2);
+
 /* A bounded actual literal option-parser batch view. It borrows the
  * optstring and actual data fields, independently of destination spelling,
  * parser cursor, and raw return. NULL data means no published view. */
