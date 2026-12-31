@@ -48705,6 +48705,10 @@ static shell_dep_error_t dep_sair_resolve_return_request(
              : dep_composition_status(SHELL_DEP_EUNMODELED);
 }
 
+static bool dep_sair_compound_result_kind(shell_loop_kind_t kind) {
+  return kind == SHELL_LOOP_IF || kind == SHELL_LOOP_BRACE;
+}
+
 static bool dep_sair_function_tail(const char *source,
                                    const shell_loop_span_t *spans,
                                    size_t span_count, size_t function,
@@ -48740,7 +48744,7 @@ static bool dep_sair_function_tail(const char *source,
         shell_source_skip_list_trivia(source, def->body_end, terminal_start);
     if (terminal_start == def->body_end) {
       const shell_loop_span_t *last = &spans[terminal_owner];
-      if (last->kind != SHELL_LOOP_IF)
+      if (!dep_sair_compound_result_kind(last->kind))
         return false;
       *tail = (dep_sair_function_tail_t){.execution_end = def->body_end,
                                          .last_start = last->start,
@@ -53642,7 +53646,8 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
       continue;
     if (top->kind == DEP_LOOP_LOWER_COMPOUND) {
       const shell_loop_span_t *owner = &script->spans[top->as.compound.owner];
-      if (script->active_function && owner->kind == SHELL_LOOP_IF &&
+      if (script->active_function &&
+          dep_sair_compound_result_kind(owner->kind) &&
           top->transfer == DEP_LOOP_TRANSFER_NONE) {
         status = dep_sair_plan_op(
             script, SHELL_SAIR_COMPOUND_RESULT, owner->start,
@@ -62912,7 +62917,7 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
       continue;
     if (top->kind == DEP_SAIR_JOURNAL_COMPOUND) {
       const shell_loop_span_t *owner = &r->spans[top->as.compound.owner];
-      if (r->active_function && owner->kind == SHELL_LOOP_IF &&
+      if (r->active_function && dep_sair_compound_result_kind(owner->kind) &&
           top->transfer == DEP_LOOP_TRANSFER_NONE) {
         const shell_sair_operation_t *result = dep_sair_journal_take(
             r, SHELL_SAIR_COMPOUND_RESULT, owner->start, owner->end, false);
@@ -63465,7 +63470,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     case SHELL_SAIR_COMPOUND_RESULT: {
       bool owned = false;
       for (size_t j = 0; activation_depth && j < span_count; ++j)
-        if (spans[j].kind == SHELL_LOOP_IF &&
+        if (dep_sair_compound_result_kind(spans[j].kind) &&
             spans[j].start == op->source_offset &&
             spans[j].end - spans[j].start == op->source_length &&
             op->index == spans[j].start) {

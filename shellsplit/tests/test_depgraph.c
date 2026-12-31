@@ -26185,6 +26185,32 @@ TEST(lowered_function_if_compound_result_owned_by_selected_body) {
   pass_count++;
 }
 
+TEST(lowered_function_brace_compound_result_and_nested_status) {
+  shell_dep_graph_t graph;
+  static const char *sources[] = {
+      "work() { { false; }; }; work; echo \"$?\"",
+      "work() { { if false; then false; fi; }; return; }; work",
+      "work() { { logtool unknown; }; }; work"};
+  static const unsigned expected[] = {2, 1, 0};
+  for (unsigned k = 0; k < 3; ++k) {
+    ASSERT(parse_function_entry(sources[k], strlen(sources[k]), ".", NULL, NULL,
+                                0, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    unsigned results = 0;
+    for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+      const shell_sair_operation_t *op = &graph.sair_operations[j];
+      if (op->kind == SHELL_SAIR_COMPOUND_RESULT) {
+        ASSERT(op->detail == expected[k]);
+        ++results;
+      }
+      if (op->kind == SHELL_SAIR_FUNCTION_RETURN)
+        ASSERT(op->detail == expected[k]);
+    }
+    ASSERT(results == (k == 1 ? 2u : 1u));
+  }
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -45441,6 +45467,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_case_and_brace_prefix_scalar_state);
   RUN(lowered_function_bare_return_replay_rejects_counterfeit_byte);
   RUN(lowered_function_if_compound_result_owned_by_selected_body);
+  RUN(lowered_function_brace_compound_result_and_nested_status);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);
