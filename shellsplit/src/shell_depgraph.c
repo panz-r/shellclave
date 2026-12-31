@@ -51099,7 +51099,8 @@ static shell_dep_error_t dep_sair_resolve_return_request(
 static bool dep_sair_compound_result_kind(shell_loop_kind_t kind) {
   return kind == SHELL_LOOP_IF || kind == SHELL_LOOP_BRACE ||
          kind == SHELL_LOOP_CASE || kind == SHELL_LOOP_FOR_LIST ||
-         kind == SHELL_LOOP_WHILE || kind == SHELL_LOOP_UNTIL;
+         kind == SHELL_LOOP_FOR_ARITHMETIC || kind == SHELL_LOOP_WHILE ||
+         kind == SHELL_LOOP_UNTIL;
 }
 
 static bool dep_sair_function_tail(const char *source,
@@ -51474,9 +51475,10 @@ static bool dep_guard_stage_start(const char *source,
                                   const shell_dep_for_plan_t *plan,
                                   uint32_t stage, size_t *start);
 
-static shell_dep_error_t dep_loop_commit_arithmetic_store(
+static shell_dep_error_t dep_loop_commit_owned_arithmetic_store(
     dep_loop_lowering_t *script, const shell_arithmetic_scalar_update_t *update,
-    int64_t written, size_t start, size_t length, uint16_t raw) {
+    int64_t written, size_t start, size_t length,
+    shell_sair_operation_kind_t kind, uint32_t detail) {
   uint32_t variable;
   shell_dep_error_t status = dep_loop_register_variable(
       script, update->name, update->name_length, &variable);
@@ -51500,8 +51502,15 @@ static shell_dep_error_t dep_loop_commit_arithmetic_store(
   binding->word.loop_plain = dep_for_measure_display(&binding->word);
   binding->source_start = start;
   binding->source_end = start + length;
-  return dep_loop_bind_owned(script, variable, binding, start, length,
-                             SHELL_SAIR_ARITHMETIC_STORE, raw);
+  return dep_loop_bind_owned(script, variable, binding, start, length, kind,
+                             detail);
+}
+
+static shell_dep_error_t dep_loop_commit_arithmetic_store(
+    dep_loop_lowering_t *script, const shell_arithmetic_scalar_update_t *update,
+    int64_t written, size_t start, size_t length, uint16_t raw) {
+  return dep_loop_commit_owned_arithmetic_store(
+      script, update, written, start, length, SHELL_SAIR_ARITHMETIC_STORE, raw);
 }
 
 bool shell_dep_arithmetic_for_store_marker(
@@ -51547,6 +51556,58 @@ bool shell_dep_arithmetic_for_store_marker(
       .value = event->value,
       .value_len = event->value_len};
   return true;
+}
+
+static shell_dep_error_t
+dep_loop_plan_arithmetic_for_phase(dep_loop_lowering_t *script,
+                                   const shell_loop_span_t *span,
+                                   shell_arithmetic_for_phase_t role,
+                                   shell_arithmetic_for_control_t *control) {
+  const dep_loop_variable_view_t view = dep_loop_variable_view(script);
+  uint32_t ordinal = (uint32_t)script->segment_count + 1u;
+  shell_sair_operation_t phase, reads[DEP_LOOP_WORD_FRAGMENT_LIMIT];
+  shell_arithmetic_for_result_t actual;
+  unsigned count;
+  if (!shell_dep_arithmetic_for_phase_marker(
+          script->source, span->end, span->start, role, ordinal,
+          dep_arithmetic_view_lookup, (void *)&view, &phase, &actual) ||
+      !shell_dep_arithmetic_for_phase_reads(
+          script->source, span->end, span->start, role, ordinal, reads,
+          DEP_LOOP_WORD_FRAGMENT_LIMIT, &count) ||
+      !shell_arithmetic_for_control_expression(control, role, &actual))
+    return dep_composition_status(SHELL_DEP_EUNMODELED);
+  for (unsigned j = 0; j < count; ++j) {
+    shell_dep_error_t status =
+        dep_sair_push(script->operations, &script->operation_count, reads[j]);
+    if (status != SHELL_DEP_OK)
+      return status;
+  }
+  shell_dep_error_t status =
+      dep_sair_push(script->operations, &script->operation_count, phase);
+  if (status != SHELL_DEP_OK)
+    return status;
+  if (actual.store) {
+    shell_arithmetic_for_source_t header;
+    if (!shell_tokenizer_arithmetic_for_source(script->source, span->end,
+                                               span->start, &header))
+      return SHELL_DEP_EUNMODELED;
+    status = dep_loop_commit_owned_arithmetic_store(
+        script, &actual.update, actual.written, header.fields.starts[role],
+        header.fields.lengths[role], SHELL_SAIR_ARITHMETIC_FOR_STORE,
+        (uint32_t)role);
+    if (status != SHELL_DEP_OK)
+      return status;
+    shell_sair_operation_t expected;
+    uint32_t assignment = (uint32_t)script->assignment_count - 1u;
+    if (!shell_dep_arithmetic_for_store_marker(
+            script->source, span->end, &phase, &actual, assignment,
+            &script->assignments[assignment], &expected))
+      return SHELL_DEP_EUNMODELED;
+  }
+  /* An ordinary scalar store clears the command status observation. An
+   * arithmetic-for header is not a command, so restore the controlled byte. */
+  script->observed_status = control->observed_status;
+  return SHELL_DEP_OK;
 }
 
 static shell_dep_error_t
@@ -56429,6 +56490,8 @@ typedef enum {
   DEP_LOOP_LOWER_CASE_AFTER_ARM,
   DEP_LOOP_LOWER_WHILE_GUARD,
   DEP_LOOP_LOWER_WHILE_AFTER_BODY,
+  DEP_LOOP_LOWER_ARITH_FOR_CONDITION,
+  DEP_LOOP_LOWER_ARITH_FOR_AFTER_BODY,
   DEP_LOOP_LOWER_FOR_ITERATION,
   DEP_LOOP_LOWER_FOR_AFTER_BODY
 } dep_loop_lower_frame_state_t;
@@ -56456,6 +56519,7 @@ typedef struct dep_loop_lower_frame {
       bool case_snapshot;
       uint32_t variable, parent_loop_target;
       uint16_t last_body_status;
+      shell_arithmetic_for_control_t arithmetic;
     } compound;
   } as;
 } dep_loop_lower_frame_t;
@@ -56594,7 +56658,8 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
       switch (top->state) {
       case DEP_LOOP_LOWER_COMPOUND_START:
         /* An if guard enters with the previous completed status. */
-        if (span->kind != SHELL_LOOP_IF)
+        if (span->kind != SHELL_LOOP_IF &&
+            span->kind != SHELL_LOOP_FOR_ARITHMETIC)
           script->observed_status = 0u;
         top->transfer = DEP_LOOP_TRANSFER_NONE;
         if (span->kind == SHELL_LOOP_FUNCTION) {
@@ -56748,6 +56813,22 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
         if (span->kind == SHELL_LOOP_CASE_ARM) {
           status = SHELL_DEP_EUNMODELED;
           goto fail;
+        }
+        if (span->kind == SHELL_LOOP_FOR_ARITHMETIC) {
+          if (!shell_arithmetic_for_control_begin(
+                  script->observed_status, &top->as.compound.arithmetic)) {
+            status = SHELL_DEP_EUNMODELED;
+            goto fail;
+          }
+          top->as.compound.body_index = script->next_span;
+          top->as.compound.last_body_status = 1u;
+          status = dep_loop_plan_arithmetic_for_phase(
+              script, span, SHELL_ARITH_FOR_INITIALIZE,
+              &top->as.compound.arithmetic);
+          if (status != SHELL_DEP_OK)
+            goto fail;
+          top->state = DEP_LOOP_LOWER_ARITH_FOR_CONDITION;
+          break;
         }
         if (span->kind != SHELL_LOOP_FOR_LIST) {
           top->as.compound.body_index = script->next_span;
@@ -56904,6 +56985,87 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
         top = child;
         break;
       }
+      case DEP_LOOP_LOWER_ARITH_FOR_CONDITION: {
+        if (++script->visits[owner] > DEP_SCRIPT_UNROLL_LIMIT) {
+          status = SHELL_DEP_EUNMODELED;
+          goto fail;
+        }
+        status = dep_loop_plan_arithmetic_for_phase(
+            script, span, SHELL_ARITH_FOR_CONDITION,
+            &top->as.compound.arithmetic);
+        if (status != SHELL_DEP_OK)
+          goto fail;
+        if (top->as.compound.arithmetic.phase == SHELL_ARITH_FOR_CONTROL_DONE) {
+          dep_loop_skip_compound_spans(script, span->body_end);
+          top->as.compound.last_body_status =
+              top->as.compound.arithmetic.last_body_status;
+          complete = true;
+          break;
+        }
+        top->as.compound.parent_loop_target = script->loop_target;
+        script->loop_target = (uint32_t)span->start;
+        script->next_span = top->as.compound.body_index;
+        top->state = DEP_LOOP_LOWER_ARITH_FOR_AFTER_BODY;
+        dep_loop_lower_frame_t *child =
+            dep_loop_lower_push_list(top, span->body_start, span->body_end,
+                                     span->break_end, span->continue_end);
+        if (!child) {
+          status = SHELL_DEP_EWORKSPACE;
+          goto fail;
+        }
+        top = child;
+        break;
+      }
+      case DEP_LOOP_LOWER_ARITH_FOR_AFTER_BODY: {
+        script->loop_target = top->as.compound.parent_loop_target;
+        shell_arithmetic_for_body_transfer_t transfer =
+            SHELL_ARITH_FOR_BODY_NORMAL;
+        uint16_t raw = script->observed_status;
+        if (top->child_transfer == DEP_LOOP_TRANSFER_RETURN) {
+          transfer = SHELL_ARITH_FOR_BODY_RETURN;
+          raw = script->return_raw;
+        } else if (top->child_transfer != DEP_LOOP_TRANSFER_NONE) {
+          if (script->transfer_target != span->start) {
+            status = SHELL_DEP_EUNMODELED;
+            goto fail;
+          }
+          transfer = top->child_transfer == DEP_LOOP_TRANSFER_BREAK
+                         ? SHELL_ARITH_FOR_BODY_BREAK
+                         : SHELL_ARITH_FOR_BODY_CONTINUE;
+          raw = 1u;
+        }
+        shell_sair_operation_t body;
+        if (!shell_dep_arithmetic_for_body_marker(
+                span, &top->as.compound.arithmetic, transfer, raw,
+                (uint32_t)script->segment_count + 1u, &body)) {
+          status = SHELL_DEP_EUNMODELED;
+          goto fail;
+        }
+        status =
+            dep_sair_push(script->operations, &script->operation_count, body);
+        if (status != SHELL_DEP_OK)
+          goto fail;
+        script->observed_status = top->as.compound.arithmetic.observed_status;
+        top->as.compound.last_body_status = raw;
+        if (transfer == SHELL_ARITH_FOR_BODY_RETURN) {
+          top->transfer = DEP_LOOP_TRANSFER_RETURN;
+          dep_loop_skip_compound_spans(script, span->end);
+          complete = true;
+          break;
+        }
+        if (transfer == SHELL_ARITH_FOR_BODY_BREAK) {
+          dep_loop_skip_compound_spans(script, span->body_end);
+          complete = true;
+          break;
+        }
+        status = dep_loop_plan_arithmetic_for_phase(
+            script, span, SHELL_ARITH_FOR_ADVANCE,
+            &top->as.compound.arithmetic);
+        if (status != SHELL_DEP_OK)
+          goto fail;
+        top->state = DEP_LOOP_LOWER_ARITH_FOR_CONDITION;
+        break;
+      }
       case DEP_LOOP_LOWER_WHILE_GUARD: {
         /* A tested transition may itself consume positional fields before
          * its body starts. Take the pre-guard activation snapshot. Neither
@@ -57048,6 +57210,7 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
           dep_sair_compound_result_kind(owner->kind) &&
           top->transfer == DEP_LOOP_TRANSFER_NONE) {
         if (owner->kind == SHELL_LOOP_FOR_LIST ||
+            owner->kind == SHELL_LOOP_FOR_ARITHMETIC ||
             owner->kind == SHELL_LOOP_WHILE || owner->kind == SHELL_LOOP_UNTIL)
           script->observed_status = top->as.compound.last_body_status;
         status = dep_sair_plan_op(
@@ -57582,6 +57745,7 @@ static SHELL_NONNULL(1) shell_dep_error_t
           op->kind == SHELL_SAIR_LOCAL_BINDING ||
           op->kind == SHELL_SAIR_PRINTF_STORE ||
           op->kind == SHELL_SAIR_ARITHMETIC_STORE ||
+          op->kind == SHELL_SAIR_ARITHMETIC_FOR_STORE ||
           op->kind == SHELL_SAIR_GETOPTS_STORE) {
         uint32_t variable = script->assignments[op->index].variable_index;
         script->variables[variable].value =
