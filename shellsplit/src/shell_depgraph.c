@@ -47418,6 +47418,7 @@ typedef struct {
   dep_loop_transfer_t transfer;
   dep_partial_test_t partial;
   bool guard, positional_set;
+  uint16_t raw_status; /* one plus exact raw byte, independent of ! */
   const dep_sair_positional_frame_t *positionals;
   shell_analysis_argument_view_t operands;
 } dep_loop_segment_span_t;
@@ -49825,6 +49826,7 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
       if (!dep_guard_arithmetic_truth(script->source + start, range->len,
                                       success))
         return dep_composition_status(SHELL_DEP_EUNMODELED);
+      uint16_t raw_status = *success ? 1u : 2u;
       *success ^= (range->pipeline_negation_count & 1u) != 0;
       size_t reached_start;
       if (!dep_guard_stage_start(script->source, plan, j, &reached_start))
@@ -49833,6 +49835,7 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
           script, reached_start, start + range->len, DEP_LOOP_TRANSFER_NONE);
       if (status != SHELL_DEP_OK)
         return status;
+      script->segments[script->segment_count - 1u].raw_status = raw_status;
       continue;
     }
     if (range->kind == SHELL_COMMAND_CONDITIONAL) {
@@ -49845,6 +49848,7 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
         return status;
       /* The conditional's internal truth and the enclosing pipeline's
        * negation are distinct. Publish the entire original modifier prefix. */
+      uint16_t raw_status = *success ? 1u : 2u;
       *success ^= (range->pipeline_negation_count & 1u) != 0;
       size_t reached_start;
       if (!dep_guard_stage_start(script->source, plan, j, &reached_start))
@@ -49854,6 +49858,7 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
       if (status != SHELL_DEP_OK)
         return status;
       script->segments[script->segment_count - 1].operands = operands;
+      script->segments[script->segment_count - 1].raw_status = raw_status;
       continue;
     }
     dep_token_list_t tokens;
@@ -49868,6 +49873,7 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
       return status;
     if (partial.truth != SHELL_CONDITIONAL_UNKNOWN)
       return SHELL_DEP_EUNMODELED;
+    uint16_t raw_status = *success ? 1u : 2u;
     *success ^= (range->pipeline_negation_count & 1u) != 0;
     size_t reached_start;
     if (!dep_guard_stage_start(script->source, plan, j, &reached_start))
@@ -49877,6 +49883,7 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
     if (status != SHELL_DEP_OK)
       return status;
     script->segments[script->segment_count - 1].partial = partial;
+    script->segments[script->segment_count - 1].raw_status = raw_status;
   }
   return SHELL_DEP_OK;
 }
@@ -49914,6 +49921,7 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     status = dep_loop_guard_truth(script, span, &tokens, &partial, success);
     if (status != SHELL_DEP_OK)
       return status;
+    uint16_t raw_status = *success ? 1u : 2u;
     *success ^= (range->pipeline_negation_count & 1u) != 0;
     /* Arguments still undergo ordinary stable-segment admission/resolution.
      * A status builtin ignores its argv, not the effects of expanding it. */
@@ -49941,6 +49949,7 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     if (status != SHELL_DEP_OK)
       return status;
     script->segments[script->segment_count - 1].partial = partial;
+    script->segments[script->segment_count - 1].raw_status = raw_status;
   }
   for (size_t j = first_segment; j < script->segment_count; j++)
     script->segments[j].guard = true;
@@ -52845,14 +52854,17 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
         if (status != SHELL_DEP_OK)
           return status;
       }
-    status = dep_sair_push(
-        build->operations, &build->operation_count,
-        (shell_sair_operation_t){.kind = SHELL_SAIR_COMMAND_OCCURRENCE,
-                                 .before_ordinal = segment_ordinal,
-                                 .source_offset = (uint32_t)(begin - source),
-                                 .source_length = length,
-                                 .index = node_offset + n,
-                                 .detail = span->positional_set ? 1u : 0u});
+    status =
+        dep_sair_push(build->operations, &build->operation_count,
+                      (shell_sair_operation_t){
+                          .kind = SHELL_SAIR_COMMAND_OCCURRENCE,
+                          .before_ordinal = segment_ordinal,
+                          .source_offset = (uint32_t)(begin - source),
+                          .source_length = length,
+                          .index = node_offset + n,
+                          .detail = span->positional_set     ? 1u
+                                    : n == last_command_node ? span->raw_status
+                                                             : 0u});
     if (status != SHELL_DEP_OK)
       return status;
   }
@@ -61508,6 +61520,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
                      SHELL_CONDITIONAL_FALSE <= UINT8_MAX,
                  "journal guard truth fits a byte");
   uint8_t guard_truth[SHELL_DEP_MAX_NODES] = {0};
+  uint16_t unclaimed_return[SHELL_DEP_MAX_NODES] = {0};
   uint32_t last_command_op = UINT32_MAX;
   uint64_t last_dynamic_tokens = 0;
   bool seen_case = false, seen_abstract_case = false;
@@ -61809,7 +61822,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       while (node < graph->node_count &&
              graph->nodes[node].type != SHELL_NODE_CMD)
         ++node;
-      if (node == graph->node_count || op->index != node || op->detail > 1u ||
+      if (node == graph->node_count || op->index != node || op->detail > 256u ||
           graph->nodes[node].execution_ordinal != op->before_ordinal) {
         ok = false;
         break;
@@ -61889,7 +61902,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       /* Lowering deliberately clears ordinary CFG certificates. The
        * source-owned journal instead certifies the raw status of this exact
        * reached state transfer, not a later compound or aggregate status. */
-      ok &= op->detail == (positional_set ? 1u : 0u);
+      if (positional_set)
+        ok &= op->detail == 1u;
+      else
+        unclaimed_return[node] = (uint16_t)op->detail;
       ++commands;
       last = node++;
       last_command_op = i;
@@ -61968,6 +61984,16 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
             ok = false;
             break;
           }
+          /* Every separately reached guard stage has an independently
+           * reconstructed raw byte. A forged return cannot be rescued by
+           * an equal post-negation or final aggregate status. */
+          uint16_t expected_raw = truth == SHELL_CONDITIONAL_TRUE ? 1u : 2u;
+          if (stage->detail != expected_raw ||
+              unclaimed_return[stage->index] != expected_raw) {
+            ok = false;
+            break;
+          }
+          unclaimed_return[stage->index] = 0u;
           bool passed = (truth == SHELL_CONDITIONAL_TRUE) ^
                         !!(command->pipeline_negation_count & 1u);
           guard_truth[stage->index] =
@@ -62151,6 +62177,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       dep_validation_error(result, "inconsistent SAIR operation %u (kind %u)",
                            i, op->kind);
   }
+  for (uint32_t j = 0; j < graph->node_count && result->valid; ++j)
+    if (unclaimed_return[j])
+      dep_validation_error(result, "unowned SAIR raw return on command %u", j);
   for (size_t j = 0; j < span_count && result->valid; ++j) {
     if (guard_state[j] == DEP_SAIR_GUARD_PENDING)
       dep_validation_error(result,

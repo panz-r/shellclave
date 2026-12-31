@@ -25015,6 +25015,29 @@ TEST(lowered_raw_status_query_keeps_phase_separate) {
   pass_count++;
 }
 
+TEST(lowered_raw_return_per_reached_guard_stage) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("while ! test -z x; false || test -n x; do break; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const uint8_t expected[] = {1, 1, 0};
+  for (unsigned j = 0; j < 3u; ++j) {
+    int owner = find_nth_cmd(&graph, j);
+    uint8_t byte = 99;
+    ASSERT(owner >= 0 &&
+           shell_flow_sair_raw_status_byte(&graph, (uint8_t)owner, &byte) &&
+           byte == expected[j]);
+  }
+  shell_sair_operation_t *ops = (shell_sair_operation_t *)graph.sair_operations;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+    if (ops[j].kind == SHELL_SAIR_COMMAND_OCCURRENCE && ops[j].detail) {
+      ops[j].detail = ops[j].detail == 1u ? 2u : 1u;
+      break;
+    }
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(lowered_loop_redirect_before_transfer) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x y; do >out echo \"$i\"; break; done", &graph) ==
@@ -44055,6 +44078,7 @@ int main(int argc, char **argv) {
   RUN(lowered_positional_character_count_values);
   RUN(lowered_inert_unquoted_positional_field);
   RUN(lowered_raw_status_query_keeps_phase_separate);
+  RUN(lowered_raw_return_per_reached_guard_stage);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);
