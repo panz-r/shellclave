@@ -36567,6 +36567,7 @@ typedef struct {
   const dep_sair_positional_frame_t *frame;
   size_t first, count;
   shell_word_positional_affix_t affix;
+  unsigned repeat;
   bool affixed;
 } dep_sair_vector_layout_t;
 
@@ -36580,9 +36581,12 @@ static bool dep_sair_vector_affixes(const dep_token_t *word,
 static bool dep_sair_argument_vector_word(const dep_token_t *word) {
   shell_word_positional_slice_t slice;
   shell_word_positional_affix_t affix;
+  unsigned repeat;
   return shell_word_special_reference(word->start, word->len, "@", true) ||
          (shell_word_quoted_positional_slice(word->start, word->len, &slice) &&
           !slice.joined) ||
+         shell_word_repeated_positional_vectors(word->start, word->len,
+                                                &repeat) ||
          dep_sair_vector_affixes(word, &affix);
 }
 
@@ -36596,6 +36600,7 @@ dep_sair_argument_vector_layout(const dep_token_t *word,
   layout->first = 0;
   layout->count = frame->count;
   layout->affixed = false;
+  layout->repeat = 1u;
   if (shell_word_special_reference(word->start, word->len, "@", true))
     return true;
   shell_word_positional_slice_t slice;
@@ -36603,6 +36608,17 @@ dep_sair_argument_vector_layout(const dep_token_t *word,
       !slice.joined)
     return shell_word_positional_exact_slice(slice, frame->count,
                                              &layout->first, &layout->count);
+  if (shell_word_repeated_positional_vectors(word->start, word->len,
+                                             &layout->repeat)) {
+    if (!frame->count) {
+      layout->count = 0u;
+      return true;
+    }
+    if (frame->count - 1u > (SHELL_DEP_MAX_TOKENS - 1u) / layout->repeat)
+      return false;
+    layout->count = 1u + (frame->count - 1u) * layout->repeat;
+    return true;
+  }
   layout->affixed = dep_sair_vector_affixes(word, &layout->affix);
   if (layout->affixed && !frame->count)
     layout->count = 1u; /* the explicit affix or empty sibling is one field */
@@ -36614,22 +36630,49 @@ dep_sair_argument_vector_layout(const dep_token_t *word,
 typedef struct {
   const char *bytes[3];
   size_t lengths[3], display, length;
+  unsigned copies[3];
   bool path;
 } dep_sair_vector_field_t;
 
 static bool dep_sair_vector_field(const dep_sair_vector_layout_t *layout,
                                   size_t index,
                                   dep_sair_vector_field_t *field) {
-  *field = (dep_sair_vector_field_t){.bytes = {"", "", ""}};
+  *field =
+      (dep_sair_vector_field_t){.bytes = {"", "", ""}, .copies = {1u, 1u, 1u}};
   if (layout->frame->count) {
-    const shell_dep_word_value_t *scalar =
-        &layout->frame->fields[layout->first + index];
+    size_t selected = layout->first + index;
+    const unsigned count = layout->frame->count;
+    if (layout->repeat > 1u) {
+      if (count == 1u) {
+        selected = 0u;
+        field->copies[1] = layout->repeat;
+      } else if (index + 1u == layout->count)
+        selected = count - 1u;
+      else {
+        selected = index % (count - 1u);
+        if (index && !selected) {
+          const shell_dep_word_value_t *last =
+              &layout->frame->fields[count - 1u];
+          if (!last->first)
+            return false;
+          field->bytes[0] = last->first;
+          field->lengths[0] = last->first_length;
+          field->display = last->display_length;
+          field->path =
+              dep_bytes_look_like_path(last->first, last->first_length);
+        }
+      }
+    }
+    const shell_dep_word_value_t *scalar = &layout->frame->fields[selected];
     if (!scalar->first)
       return false;
     field->bytes[1] = scalar->first;
     field->lengths[1] = scalar->first_length;
-    field->display = scalar->display_length;
-    field->path = dep_bytes_look_like_path(scalar->first, scalar->first_length);
+    if (scalar->display_length > (SIZE_MAX - field->display) / field->copies[1])
+      return false;
+    field->display += scalar->display_length * field->copies[1];
+    field->path |=
+        dep_bytes_look_like_path(scalar->first, scalar->first_length);
   }
   if (layout->affixed) {
     if (!index) {
@@ -36651,9 +36694,9 @@ static bool dep_sair_vector_field(const dep_sair_vector_layout_t *layout,
     }
   }
   for (unsigned part = 0; part < 3; ++part) {
-    if (field->lengths[part] > SIZE_MAX - field->length)
+    if (field->lengths[part] > (SIZE_MAX - field->length) / field->copies[part])
       return false;
-    field->length += field->lengths[part];
+    field->length += field->lengths[part] * field->copies[part];
   }
   return true;
 }
@@ -36702,8 +36745,10 @@ dep_sair_argument_vector_record(const dep_token_t *word,
     }
     at += prefix;
     for (unsigned part = 0; part < 3; ++part) {
-      memcpy(wire + at, field.bytes[part], field.lengths[part]);
-      at += field.lengths[part];
+      for (unsigned copy = 0; copy < field.copies[part]; ++copy) {
+        memcpy(wire + at, field.bytes[part], field.lengths[part]);
+        at += field.lengths[part];
+      }
     }
     wire[at++] = ',';
   }
@@ -36746,10 +36791,13 @@ dep_sair_argument_vector_matches(const dep_token_t *word,
       return false;
     size_t at = 0;
     for (unsigned part = 0; part < 3; ++part) {
-      if (!shell_test_span_equal((const char *)field.payload + at,
-                                 expected.bytes[part], expected.lengths[part]))
-        return false;
-      at += expected.lengths[part];
+      for (unsigned copy = 0; copy < expected.copies[part]; ++copy) {
+        if (!shell_test_span_equal((const char *)field.payload + at,
+                                   expected.bytes[part],
+                                   expected.lengths[part]))
+          return false;
+        at += expected.lengths[part];
+      }
     }
   }
   return shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_DONE;

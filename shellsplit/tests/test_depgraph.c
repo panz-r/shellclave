@@ -27115,6 +27115,28 @@ TEST(lowered_function_actual_command_vector_affixed_field_boundaries) {
   pass_count++;
 }
 
+TEST(lowered_function_actual_command_repeated_vector_boundary_fields) {
+  shell_dep_graph_t graph;
+  const char *source = "work() { logtool \"$@\"\"$@\"\"$@\"; :; }; work a b c; "
+                       "work x; work; work ''";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const char *expected[] = {"1:a,1:b,2:ca,1:b,2:ca,1:b,1:c,", "3:xxx,",
+                                   "", "0:,"};
+  unsigned at = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_ARGUMENT_VECTOR) {
+      ASSERT(at < 4 && op->value_len == strlen(expected[at]) &&
+             !memcmp(op->value, expected[at], op->value_len));
+      ++at;
+    }
+  }
+  ASSERT(at == 4);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -46408,6 +46430,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_actual_command_vector_path_occurrences);
   RUN(lowered_function_set_rebuilds_actual_mixed_positional_vector);
   RUN(lowered_function_actual_command_vector_affixed_field_boundaries);
+  RUN(lowered_function_actual_command_repeated_vector_boundary_fields);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);
