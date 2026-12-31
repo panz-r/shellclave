@@ -258,6 +258,16 @@ shell_record_witness_t
 shell_record_first_gap(const shell_record_domain_t *domain,
                        const shell_record_coverage_t *coverage)
     SHELL_NONNULL(1, 2);
+
+/* Lexical evidence only. A single foreground while with a trailing
+ * input request, no prefixes or nested compounds. Slices borrow source
+ * and omit list terminators. No command, pathname or status is inferred. */
+typedef struct {
+  shell_record_bytes_t guard, body, tail;
+} shell_record_frame_t;
+shell_record_status_t shell_record_frame(const char *source, size_t length,
+                                         shell_record_frame_t *out)
+    SHELL_NONNULL(1, 3);
 #ifdef __cplusplus
 }
 #endif

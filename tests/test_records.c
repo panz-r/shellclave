@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#define SPAN(s) ((shell_record_bytes_t){s, sizeof(s) - 1u})
 #define CHECK(x)                                                               \
   do {                                                                         \
     if (!(x)) {                                                                \
@@ -369,6 +370,21 @@ static void missing_witness_distinguishes_terminal_failure(void) {
         shell_record_first_gap(&d, &c).kind == SHELL_RECORD_PARTIAL_OVERLAP);
 }
 
+static void one_while_owner_not_a_script_prefix(void) {
+  shell_record_frame_t f;
+  const char s[] = "  while read -r job; do worker \"$job\" <&0; done <queue\n";
+  CHECK(shell_record_frame(s, sizeof s - 1, &f) == SHELL_RECORD_OK &&
+        f.guard.length == 11 && !memcmp(f.guard.data, "read -r job", 11) &&
+        f.tail.length == 6 && f.body.length == 17);
+  const char *bad[] = {"prefix; while read x; do a; done <q",
+                       "until read x; do a; done <q",
+                       "while read x; do a; done | b",
+                       "while read x; do while read y; do a; done; done <q",
+                       "while read x; do a; done"};
+  for (unsigned j = 0; j < sizeof bad / sizeof *bad; ++j)
+    CHECK(shell_record_frame(bad[j], strlen(bad[j]), &f) != SHELL_RECORD_OK);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -400,6 +416,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  one_while_owner_not_a_script_prefix();
   missing_witness_distinguishes_terminal_failure();
   coverage_uses_original_offsets();
   transfer_owns_the_last_record();

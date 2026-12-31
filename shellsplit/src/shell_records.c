@@ -1,4 +1,6 @@
 #include "shell_records.h"
+#include "shell_ascii.h"
+#include "shell_builtin_internal.h"
 #include "shell_depgraph_internal.h"
 #include <string.h>
 
@@ -399,4 +401,45 @@ shell_record_first_gap(const shell_record_domain_t *d,
   else if (coverage->overlap & (UINT64_C(1) << j))
     w.kind = SHELL_RECORD_PARTIAL_OVERLAP;
   return w;
+}
+
+static bool inline_blank(char c) { return c == ' ' || c == '\t'; }
+static shell_record_bytes_t trimmed(const char *s, size_t n, bool list) {
+  while (n && (inline_blank(*s) || *s == '\n')) {
+    ++s;
+    --n;
+  }
+  while (n && (inline_blank(s[n - 1u]) || s[n - 1u] == '\n'))
+    --n;
+  if (list && n && s[n - 1u] == ';')
+    --n;
+  while (n && inline_blank(s[n - 1u]))
+    --n;
+  return (shell_record_bytes_t){s, n};
+}
+shell_record_status_t shell_record_frame(const char *source, size_t length,
+                                         shell_record_frame_t *out) {
+  if (length > SHELL_RECORD_INPUT_LIMIT)
+    return SHELL_RECORD_LIMITED;
+  shell_loop_span_t span;
+  size_t count;
+  bool doc;
+  if (shell_tokenizer_analysis_spans(source, length, &span, 1, &count, &doc,
+                                     true) != SHELL_OK ||
+      count != 1 || doc || span.kind != SHELL_LOOP_WHILE ||
+      trimmed(source, span.start, false).length)
+    return SHELL_RECORD_UNKNOWN;
+  shell_record_frame_t f = {
+      trimmed(source + span.guard_start, span.guard_end - span.guard_start,
+              true),
+      trimmed(source + span.body_start, span.body_end - span.body_start, true),
+      trimmed(source + span.end, length - span.end, true)};
+  if (!f.guard.length || !f.body.length || !f.tail.length ||
+      (f.tail.data[0] != '<' &&
+       !(f.tail.length > 1u &&
+         shell_ascii_digit((unsigned char)f.tail.data[0]) &&
+         f.tail.data[1] == '<')))
+    return SHELL_RECORD_UNKNOWN;
+  *out = f;
+  return SHELL_RECORD_OK;
 }
