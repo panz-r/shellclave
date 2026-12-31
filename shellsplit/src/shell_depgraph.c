@@ -48199,6 +48199,31 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
                                 .positionals = script->positionals,
                                 .observed_status = script->observed_status};
   script->observed_status = 0; /* an ordinary reached command replaces it */
+  /* Only a standalone direct fixed-result builtin can publish its status
+   * here. The segment may contain earlier unknown commands; they do not
+   * determine the terminal command's return. */
+  const shell_range_t *terminal = &plan->body.cmds[plan->body.count - 1u];
+  if (transfer == DEP_LOOP_TRANSFER_NONE &&
+      terminal->kind == SHELL_COMMAND_SIMPLE &&
+      (terminal->type == SHELL_TYPE_SIMPLE ||
+       terminal->type == SHELL_TYPE_SEMICOLON) &&
+      !terminal->modifiers && !(terminal->features & SHELL_FEAT_BACKGROUND)) {
+    dep_token_list_t argv;
+    if (!scan_tokens(script->source + start, terminal->start, terminal->len,
+                     terminal->kind, &argv) &&
+        !argv.malformed && argv.count) {
+      bool redirect = false;
+      for (unsigned j = 1u; j < argv.count; ++j)
+        redirect |= classify_redirect(&argv.tokens[j]) != DEP_REDIRECT_NONE;
+      if (!redirect) {
+        if (dep_token_static_equals(&argv.tokens[0], "true") ||
+            dep_token_static_equals(&argv.tokens[0], ":"))
+          script->observed_status = 1u;
+        else if (dep_token_static_equals(&argv.tokens[0], "false"))
+          script->observed_status = 2u;
+      }
+    }
+  }
   if (transfer != DEP_LOOP_TRANSFER_NONE) {
     const shell_range_t *last = &plan->body.cmds[plan->body.count - 1];
     dep_token_list_t tokens;
@@ -48917,6 +48942,11 @@ static SHELL_NONNULL(1) shell_dep_error_t
          status_argv.malformed))
       return SHELL_DEP_EUNMODELED;
     if (possible_status && dep_sair_status_reference(&status_argv)) {
+      status = dep_loop_record_reached_segment(script, cursor, offset,
+                                               DEP_LOOP_TRANSFER_NONE);
+      if (status != SHELL_DEP_OK)
+        return status;
+      cursor = offset;
       if (!script->observed_status || r->modifiers ||
           (r->type != SHELL_TYPE_SIMPLE && r->type != SHELL_TYPE_SEMICOLON) ||
           (j + 1u < plan->body.count &&
@@ -61184,6 +61214,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
       dep_validation_error(r, "invalid argument activation journal");
       break;
     }
+    uint16_t command_raw = 0u;
     while (journal_cursor < g->sair_operation_count && r->valid) {
       const shell_sair_operation_t *op = &g->sair_operations[journal_cursor++];
       if (op->kind == SHELL_SAIR_SCALAR_ASSIGNMENT) {
@@ -61215,6 +61246,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
       if (op->kind == SHELL_SAIR_COMMAND_OCCURRENCE) {
         if (op->index != i)
           dep_validation_error(r, "inconsistent argument activation order");
+        if (op->detail <= 256u)
+          command_raw = (uint16_t)op->detail;
         break;
       }
       if (op->kind == SHELL_SAIR_FUNCTION_CALL) {
@@ -61442,7 +61475,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
                                i);
       }
     }
-    variable_view.observed_status = 0u;
+    uint16_t fixed = dep_sair_fixed_simple_raw(cmd);
+    variable_view.observed_status =
+        !cmd->pipeline_negation_count && fixed == command_raw ? fixed : 0u;
   }
   shell_source_stack_rewind(mark);
   shell_source_operation_restore(&previous);
@@ -61956,6 +61991,10 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
                        dep_sair_status_reference(&tokens);
     if (status_read && (!status_available || guard))
       return false;
+    if (status_read && last) {
+      ++r->ordinal;
+      last = NULL;
+    }
     status_available = false;
     size_t function = dep_sair_function_target(
         source, r->spans, r->function_definitions, &tokens);
@@ -62209,6 +62248,12 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
                                  false);
     if (!last)
       return false;
+    status_available = !guard && !range->modifiers &&
+                       range->type != SHELL_TYPE_PIPELINE &&
+                       (j + 1u == parsed.count ||
+                        parsed.cmds[j + 1u].type != SHELL_TYPE_PIPELINE) &&
+                       dep_sair_fixed_simple_raw(cmd) &&
+                       last->detail == dep_sair_fixed_simple_raw(cmd);
     if (positional_edit && !guard) {
       if (last->detail != 1u)
         return false;
@@ -63678,7 +63723,13 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           ok &= op->detail == 1u;
       } else
         unclaimed_return[node] = (uint16_t)op->detail;
-      variable_view.observed_status = 0u;
+      variable_view.observed_status =
+          !command->pipeline_negation_count &&
+                  !index->pipe_predecessor_node[node] &&
+                  !index->pipe_successor_node[node] &&
+                  dep_sair_fixed_simple_raw(command) == op->detail
+              ? (uint16_t)op->detail
+              : 0u;
       ++commands;
       last = node++;
       last_command_op = i;
