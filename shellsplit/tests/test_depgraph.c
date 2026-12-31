@@ -28265,6 +28265,52 @@ TEST(getopts_activation_cursor_owns_actual_data_and_failure_progress) {
   pass_count++;
 }
 
+TEST(getopts_activation_local_cursor_restores_hidden_cluster_offset) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("getopts abc opt", &graph) == SHELL_DEP_OK);
+  int owner = find_nth_cmd(&graph, 0);
+  ASSERT(owner >= 0);
+  const shell_dep_cmd_t *cmd = &graph.nodes[owner].cmd;
+  static const char *outer_values[] = {"-abc"}, *inner_values[] = {"-ca"};
+  test_activation_option_data_t outer = {outer_values, 1},
+                                inner = {inner_values, 1};
+  shell_dep_getopts_activation_cursor_t cursor;
+  shell_dep_getopts_activation_scope_t scope = {0}, nested = {0};
+  shell_dep_getopts_fresh_result_t result;
+  unsigned index;
+  shell_dep_getopts_activation_reset(&cursor);
+  ASSERT(shell_dep_getopts_activation_step(
+      &cursor, &outer, cmd, 1, test_activation_option_data,
+      test_activation_option_data, &outer, &result));
+  ASSERT(result.option == 'a' &&
+         shell_dep_getopts_activation_index(&cursor, &index) && index == 1u);
+  shell_dep_getopts_activation_local_reset(&cursor, &scope);
+  ASSERT(shell_dep_getopts_activation_step(
+      &cursor, &inner, cmd, 1, test_activation_option_data,
+      test_activation_option_data, &inner, &result));
+  ASSERT(result.option == 'c');
+  shell_dep_getopts_activation_local_reset(&cursor, &nested);
+  ASSERT(shell_dep_getopts_activation_step(
+      &cursor, &inner, cmd, 1, test_activation_option_data,
+      test_activation_option_data, &inner, &result));
+  ASSERT(result.option == 'c');
+  ASSERT(shell_dep_getopts_activation_local_restore(&cursor, &nested));
+  ASSERT(shell_dep_getopts_activation_step(
+      &cursor, &inner, cmd, 1, test_activation_option_data,
+      test_activation_option_data, &inner, &result));
+  ASSERT(result.option == 'a' &&
+         shell_dep_getopts_activation_index(&cursor, &index) && index == 2u);
+  shell_dep_getopts_activation_local_reset(&cursor, &scope);
+  ASSERT(shell_dep_getopts_activation_local_restore(&cursor, &scope));
+  ASSERT(shell_dep_getopts_activation_step(
+      &cursor, &outer, cmd, 1, test_activation_option_data,
+      test_activation_option_data, &outer, &result));
+  ASSERT(result.option == 'b' &&
+         shell_dep_getopts_activation_index(&cursor, &index) && index == 1u);
+  ASSERT(!shell_dep_getopts_activation_local_restore(&cursor, &scope));
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -47597,6 +47643,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_arithmetic_bitmask_update_values);
   RUN(lowered_function_arithmetic_checked_shift_store_values);
   RUN(getopts_activation_cursor_owns_actual_data_and_failure_progress);
+  RUN(getopts_activation_local_cursor_restores_hidden_cluster_offset);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

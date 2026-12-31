@@ -17789,6 +17789,32 @@ bool shell_dep_getopts_activation_step(
   return true;
 }
 
+void shell_dep_getopts_activation_local_reset(
+    shell_dep_getopts_activation_cursor_t *cursor,
+    shell_dep_getopts_activation_scope_t *scope) {
+  if (!scope->active) {
+    scope->saved = *cursor;
+    scope->active = true;
+  }
+  shell_dep_getopts_activation_reset(cursor);
+}
+bool shell_dep_getopts_activation_local_restore(
+    shell_dep_getopts_activation_cursor_t *cursor,
+    shell_dep_getopts_activation_scope_t *scope) {
+  if (!scope->active)
+    return false;
+  *cursor = scope->saved;
+  scope->active = false;
+  return true;
+}
+bool shell_dep_getopts_activation_index(
+    const shell_dep_getopts_activation_cursor_t *cursor, unsigned *optind) {
+  if (!cursor->known || !cursor->next.offset)
+    return false;
+  *optind = (unsigned)cursor->next.argument + 1u;
+  return true;
+}
+
 static SHELL_NONNULL(1, 3, 4) bool dep_getopts_literal_field(
     const shell_dep_cmd_t *cmd, unsigned token, uint32_t *remaining,
     bool *limited) {

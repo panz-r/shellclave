@@ -284,6 +284,25 @@ bool shell_dep_getopts_activation_step(
     shell_dep_getopts_data_read_fn optstring, void *context,
     shell_dep_getopts_fresh_result_t *out) SHELL_NONNULL(1, 2, 3, 5, 8);
 
+/* Explicit local OPTIND=1 owns both the displayed argument index and
+ * the hidden byte offset. Save once for the owning activation; repeated
+ * local reset in that same activation must not overwrite the caller delta.
+ * OPTARG and the ordinary destination are distinct bindings, not restored
+ * as a side effect of leaving this cursor scope. */
+typedef struct {
+  shell_dep_getopts_activation_cursor_t saved;
+  bool active;
+} shell_dep_getopts_activation_scope_t;
+void shell_dep_getopts_activation_local_reset(
+    shell_dep_getopts_activation_cursor_t *cursor,
+    shell_dep_getopts_activation_scope_t *scope) SHELL_NONNULL(1, 2);
+bool shell_dep_getopts_activation_local_restore(
+    shell_dep_getopts_activation_cursor_t *cursor,
+    shell_dep_getopts_activation_scope_t *scope) SHELL_NONNULL(1, 2);
+bool shell_dep_getopts_activation_index(
+    const shell_dep_getopts_activation_cursor_t *cursor, unsigned *optind)
+    SHELL_NONNULL(1, 2);
+
 /* A bounded actual literal option-parser batch view. It borrows the
  * optstring and actual data fields, independently of destination spelling,
  * parser cursor, and raw return. NULL data means no published view. */
