@@ -35073,12 +35073,28 @@ static bool dep_arithmetic_reached_names(const char *source, size_t length,
   return dep_arithmetic_names(source, length, names);
 }
 
+static bool dep_arithmetic_reached_status(const char *source, size_t length) {
+  uint8_t expected;
+  bool unequal;
+  return shell_arithmetic_status_comparison(source, length, &expected,
+                                            &unequal);
+}
+
 static shell_arithmetic_result_t
 dep_arithmetic_reached_result(const char *source, size_t length,
                               const dep_loop_variable_view_t *view) {
   shell_arithmetic_result_t result = shell_arithmetic_analyze(source, length);
   if (result.supported)
     return result;
+  uint8_t expected;
+  bool unequal;
+  if (shell_arithmetic_status_comparison(source, length, &expected, &unequal)) {
+    if (!view || !view->observed_status)
+      return (shell_arithmetic_result_t){0};
+    bool equal = view->observed_status == (uint16_t)expected + 1u;
+    return (shell_arithmetic_result_t){
+        .supported = true, .known = true, .value = equal != unequal};
+  }
   dep_arithmetic_names_t names;
   if (!view || !dep_arithmetic_reached_names(source, length, &names) ||
       !names.count)
@@ -45675,7 +45691,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         if (out->status & SHELL_DEP_STATUS_TRUNCATED)
           return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
       }
-      if (arithmetic_reached) {
+      if (arithmetic_reached && !dep_arithmetic_reached_status(
+                                    node->cmd.arithmetic_expression,
+                                    node->cmd.arithmetic_expression_length)) {
         dep_arithmetic_names_t names;
         if (!dep_arithmetic_reached_names(
                 node->cmd.arithmetic_expression,
@@ -54805,7 +54823,9 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
       const shell_loop_span_t *span = &script->spans[owner];
       switch (top->state) {
       case DEP_LOOP_LOWER_COMPOUND_START:
-        script->observed_status = 0u;
+        /* An if guard enters with the previous completed status. */
+        if (span->kind != SHELL_LOOP_IF)
+          script->observed_status = 0u;
         top->transfer = DEP_LOOP_TRANSFER_NONE;
         if (span->kind == SHELL_LOOP_FUNCTION) {
           if (!dep_sair_register_function(script->source, script->spans, owner,
@@ -67304,10 +67324,13 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         dep_arithmetic_names_t reached_names;
         bool reached_arithmetic =
             g->sair_source && n->execution_ordinal &&
-            dep_arithmetic_reached_names(n->cmd.arithmetic_expression,
-                                         n->cmd.arithmetic_expression_length,
-                                         &reached_names) &&
-            reached_names.count &&
+            ((dep_arithmetic_reached_names(n->cmd.arithmetic_expression,
+                                           n->cmd.arithmetic_expression_length,
+                                           &reached_names) &&
+              reached_names.count) ||
+             dep_arithmetic_reached_status(
+                 n->cmd.arithmetic_expression,
+                 n->cmd.arithmetic_expression_length)) &&
             n->cmd.arithmetic_truth != SHELL_ARITHMETIC_UNKNOWN;
         if (!reached_arithmetic &&
             (!arithmetic.supported ||
