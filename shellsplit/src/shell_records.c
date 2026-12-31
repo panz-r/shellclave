@@ -491,3 +491,67 @@ shell_record_status_t shell_record_bind_file(shell_record_bytes_t tail,
       .kind = SHELL_RECORD_FRESH, .dst = fd, .input = found->input};
   return SHELL_RECORD_OK;
 }
+
+static bool ordinary_identifier(shell_record_bytes_t b) {
+  if (!b.length || shell_ascii_digit((unsigned char)b.data[0]))
+    return false;
+  for (size_t i = 0; i < b.length; ++i)
+    if (b.data[i] != '_' && !shell_ascii_alnum((unsigned char)b.data[i]))
+      return false;
+  return shell_builtin_plain_scalar_name(b.data, b.length);
+}
+static bool take_word(shell_record_bytes_t *rest, shell_record_bytes_t *out) {
+  if (!rest->length)
+    return false;
+  size_t n = 0;
+  while (n < rest->length && !inline_blank(rest->data[n]))
+    ++n;
+  *out = (shell_record_bytes_t){rest->data, n};
+  while (n < rest->length && inline_blank(rest->data[n]))
+    ++n;
+  rest->data += n;
+  rest->length -= n;
+  return out->length != 0;
+}
+static bool is_word(shell_record_bytes_t word, const char *name) {
+  return equal_bytes(word, (shell_record_bytes_t){name, strlen(name)});
+}
+shell_record_status_t shell_record_guard_plan(shell_record_bytes_t guard,
+                                              const shell_record_entry_t *entry,
+                                              shell_record_guard_plan_t *out) {
+  if (guard.length > SHELL_RECORD_INPUT_LIMIT)
+    return SHELL_RECORD_LIMITED;
+  shell_record_bytes_t word;
+  if (!entry->ordinary_targets || !entry->known_ifs ||
+      !take_word(&guard, &word) || !is_word(word, "read"))
+    return SHELL_RECORD_UNKNOWN;
+  shell_record_bytes_t options[SHELL_DEP_MAX_TOKENS];
+  unsigned n = 0;
+  while (take_word(&guard, &word)) {
+    if (n == SHELL_DEP_MAX_TOKENS)
+      return SHELL_RECORD_LIMITED;
+    options[n++] = word;
+  }
+  if (!n || !ordinary_identifier(options[n - 1u]))
+    return SHELL_RECORD_UNKNOWN;
+  shell_record_guard_plan_t plan = {.target = options[--n]};
+  const char *args[SHELL_DEP_MAX_TOKENS] = {0};
+  uint32_t widths[SHELL_DEP_MAX_TOKENS] = {0};
+  for (unsigned i = 0; i < n; ++i) {
+    if (!is_word(options[i], "-r") && !is_word(options[i], "--"))
+      return SHELL_RECORD_UNKNOWN;
+    args[i] = options[i].data;
+    widths[i] = (uint32_t)options[i].length;
+  }
+  shell_dep_literal_read_request_t q;
+  if (!shell_dep_literal_read_request_decode(args, widths, n,
+                                             entry->character_mode, &q))
+    return SHELL_RECORD_UNKNOWN;
+  plan.loop.reader = (shell_record_reader_t){.target_count = 1,
+                                             .ifs = entry->ifs,
+                                             .raw = q.raw,
+                                             .character_mode = q.character_mode,
+                                             .delimiter = q.delimiter};
+  *out = plan;
+  return SHELL_RECORD_OK;
+}

@@ -405,6 +405,28 @@ static void only_uniquely_certified_spellings_bind(void) {
         SHELL_RECORD_UNKNOWN);
 }
 
+static void guard_binds_real_destination_and_entry_ifs(void) {
+  shell_record_entry_t entry = {
+      .ordinary_targets = true, .known_ifs = true, .ifs = SPAN(" \t\n")};
+  shell_record_guard_plan_t p;
+  CHECK(shell_record_guard_plan(SPAN("read -r job"), &entry, &p) ==
+            SHELL_RECORD_OK &&
+        p.loop.reader.raw && p.target.length == 3 &&
+        p.loop.reader.ifs.length == 3);
+  CHECK(shell_record_guard_plan(SPAN("read job"), &entry, &p) ==
+            SHELL_RECORD_OK &&
+        !p.loop.reader.raw);
+  CHECK(shell_record_guard_plan(SPAN("read -r IFS"), &entry, &p) ==
+        SHELL_RECORD_UNKNOWN);
+  CHECK(shell_record_guard_plan(SPAN("read -r x; y"), &entry, &p) ==
+        SHELL_RECORD_UNKNOWN);
+  CHECK(shell_record_guard_plan(SPAN("read -r x y"), &entry, &p) ==
+        SHELL_RECORD_UNKNOWN);
+  entry.known_ifs = false;
+  CHECK(shell_record_guard_plan(SPAN("read job"), &entry, &p) ==
+        SHELL_RECORD_UNKNOWN);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -436,6 +458,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  guard_binds_real_destination_and_entry_ifs();
   only_uniquely_certified_spellings_bind();
   one_while_owner_not_a_script_prefix();
   missing_witness_distinguishes_terminal_failure();

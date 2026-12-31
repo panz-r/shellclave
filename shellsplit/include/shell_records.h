@@ -281,6 +281,26 @@ shell_record_status_t shell_record_bind_file(shell_record_bytes_t tail,
                                              size_t count,
                                              shell_record_redirect_t *out)
     SHELL_NONNULL(4);
+
+/* Frozen Bash entry premises: read resolves to the builtin; no traps,
+ * aliases, errexit or implicit scope changes. Named destinations must
+ * be ordinary mutable scalars, without case conversion, nameref or
+ * integer attributes. IFS is an exact entry value, not assumed default. */
+typedef struct {
+  bool ordinary_targets, known_ifs;
+  shell_record_bytes_t ifs;
+  unsigned char character_mode;
+} shell_record_entry_t;
+typedef struct {
+  shell_record_loop_t loop;
+  shell_record_bytes_t target;
+} shell_record_guard_plan_t;
+/* Complete direct guard word list. Target and separator spans borrow
+ * the caller's source/entry. No caller-supplied success is assumed. */
+shell_record_status_t shell_record_guard_plan(shell_record_bytes_t guard,
+                                              const shell_record_entry_t *entry,
+                                              shell_record_guard_plan_t *out)
+    SHELL_NONNULL(2, 3);
 #ifdef __cplusplus
 }
 #endif
