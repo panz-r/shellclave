@@ -50894,6 +50894,10 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
         if (!raw)
           return SHELL_DEP_EUNMODELED;
         *success = (raw == 1u) ^ ((range->pipeline_negation_count & 1u) != 0);
+        if (script->active_function)
+          script->observed_status = (range->pipeline_negation_count & 1u)
+                                        ? (*success ? 1u : 2u)
+                                        : raw;
         return dep_sair_plan_op(
             script, SHELL_SAIR_FUNCTION_PREDICATE, span->guard_start,
             span->guard_end - span->guard_start, (uint32_t)start,
@@ -53784,9 +53788,25 @@ static SHELL_NONNULL(1) bool dep_lowered_edge_allowed(
           e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ);
 }
 
-/* Pure fixed-result builtins do not borrow a later guard's truth.
- * Setup failures and pipeline scheduling are separate lanes; only a
- * reached direct command without either is certified here. */
+/* A tested function can return any byte. Predicate truth is sufficient
+ * to infer whether inversion occurred, but does not collapse an unnegated
+ * nonzero return to 1. The source replay separately validates negation. */
+static uint16_t
+dep_sair_function_predicate_byte(const shell_sair_operation_t *returned,
+                                 const shell_sair_operation_t *predicate) {
+  if (!returned || returned->kind != SHELL_SAIR_FUNCTION_RETURN ||
+      !returned->detail || returned->detail > 256u ||
+      (predicate->detail != SHELL_CONDITIONAL_TRUE &&
+       predicate->detail != SHELL_CONDITIONAL_FALSE))
+    return 0u;
+  bool passed = predicate->detail == SHELL_CONDITIONAL_TRUE;
+  return passed == (returned->detail == 1u) ? (uint16_t)returned->detail
+         : passed                           ? 1u
+                                            : 2u;
+}
+
+/* Encode the exit status of a direct true, : or false as status + 1.
+ * Zero means no fixed status was established. */
 static uint16_t dep_sair_fixed_simple_raw(const shell_dep_cmd_t *cmd) {
   if (cmd->kind != SHELL_COMMAND_SIMPLE || !cmd->token_count ||
       cmd->has_redirections ||
@@ -61445,6 +61465,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
                     predicate->kind == SHELL_SAIR_PREDICATE_EVALUATION
                 ? (predicate->detail == SHELL_CONDITIONAL_TRUE ? 1u : 2u)
                 : 0u;
+        if (activation_depth && predicate &&
+            predicate->kind == SHELL_SAIR_FUNCTION_PREDICATE &&
+            journal_cursor >= 3u)
+          variable_view.observed_status = dep_sair_function_predicate_byte(
+              &g->sair_operations[journal_cursor - 3u], predicate);
       } else if (op->kind == SHELL_SAIR_FUNCTION_PREDICATE ||
                  op->kind == SHELL_SAIR_POSITIONAL_LIST) {
         variable_view.observed_status = 0u;
@@ -62279,6 +62304,9 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
           return false;
         bool passed = (returned->detail == 1u) ^
                       ((range->pipeline_negation_count & 1u) != 0);
+        r->last_status = (range->pipeline_negation_count & 1u)
+                             ? (passed ? 1u : 2u)
+                             : (uint16_t)returned->detail;
         r->function_guard_truth =
             passed ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE;
         r->function_guard_source = (uint32_t)call_start;
@@ -62910,10 +62938,11 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
             r, SHELL_SAIR_BRANCH_SELECTION, span->start, span->end, false);
         if (!selection)
           goto fail;
-        if (r->active_function && !function) {
-          r->last_status =
-              predicate->detail == SHELL_CONDITIONAL_TRUE ? 1u : 2u;
-          r->boundary_status_available = true;
+        if (r->active_function) {
+          if (!function)
+            r->last_status =
+                predicate->detail == SHELL_CONDITIONAL_TRUE ? 1u : 2u;
+          r->boundary_status_available = r->last_status != 0u;
         }
         if (selection->index == span->body_start) {
           r->next_span = top->as.compound.body_index;
@@ -64228,6 +64257,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
                      ? 1u
                      : 2u)
               : 0u;
+      if (activation_depth && i >= 2u &&
+          graph->sair_operations[i - 1u].kind == SHELL_SAIR_FUNCTION_PREDICATE)
+        variable_view.observed_status = dep_sair_function_predicate_byte(
+            &graph->sair_operations[i - 2u], &graph->sair_operations[i - 1u]);
       ok &=
           !op->detail && i &&
           (graph->sair_operations[i - 1].kind ==
