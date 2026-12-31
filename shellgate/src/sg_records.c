@@ -1,4 +1,5 @@
 #include "sg_records.h"
+#include "shell_netstring.h"
 #include <string.h>
 
 static shell_record_status_t match_form(const sg_record_form_t *form,
@@ -73,6 +74,8 @@ typedef struct {
   const sg_record_rule_t *rule;
   shell_record_bytes_t input;
   uint64_t changed, empty, failed, unresolved_status;
+  uint64_t unexpected;
+  shell_netstring_iter_t expected;
 } observation_t;
 static shell_record_status_t model_request(const shell_record_request_t *r,
                                            shell_record_contract_t *out,
@@ -82,6 +85,19 @@ static shell_record_status_t model_request(const shell_record_request_t *r,
   if (st != SHELL_RECORD_OK)
     return st;
   uint64_t bit = UINT64_C(1) << r->ordinal;
+  if (obs->rule->check_manifest) {
+    shell_netstring_view_t field;
+    shell_netstring_status_t next =
+        shell_netstring_iter_next(&obs->expected, &field);
+    if (next == SHELL_NETSTRING_DONE ||
+        (next == SHELL_NETSTRING_OK &&
+         (field.payload_length != r->argument.length ||
+          (field.payload_length &&
+           memcmp(field.payload, r->argument.data, field.payload_length)))))
+      obs->unexpected |= bit;
+    else if (next != SHELL_NETSTRING_OK)
+      return SHELL_RECORD_UNKNOWN;
+  }
   if (!out->result.known)
     obs->unresolved_status |= bit;
   else if (out->result.byte)
@@ -107,6 +123,21 @@ sg_record_result_t sg_record_evaluate(const char *source, size_t length,
   if (r.analysis != SHELL_RECORD_OK)
     return r;
   observation_t obs = {.rule = rule, .input = program.input.input};
+  if (rule->check_manifest) {
+    size_t count;
+    if (rule->manifest.length > SHELL_RECORD_INPUT_LIMIT) {
+      r.analysis = SHELL_RECORD_LIMITED;
+      return r;
+    }
+    if (shell_netstring_validate(rule->manifest.data, rule->manifest.length,
+                                 &count) != SHELL_NETSTRING_OK ||
+        shell_netstring_iter_init(&obs.expected, rule->manifest.data,
+                                  rule->manifest.length) !=
+            SHELL_NETSTRING_OK) {
+      r.analysis = SHELL_RECORD_UNKNOWN;
+      return r;
+    }
+  }
   r.analysis = shell_record_analyze(&program, rule->delimiter, model_request,
                                     &obs, &r.coverage);
   if (r.analysis != SHELL_RECORD_OK)
@@ -120,6 +151,12 @@ sg_record_result_t sg_record_evaluate(const char *source, size_t length,
                      r.coverage.missing || r.coverage.unaligned
                  ? SG_EFFECT_MATCH
                  : SG_EFFECT_NO_MATCH;
+  if (rule->check_manifest) {
+    r.unexpected = obs.unexpected;
+    r.remaining = obs.expected.offset < obs.expected.length;
+    if (r.unexpected || r.remaining)
+      r.status = SG_EFFECT_MATCH;
+  }
   if (rule->require_success) {
     if (r.failed)
       r.status = SG_EFFECT_MATCH;

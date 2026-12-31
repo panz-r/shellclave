@@ -747,6 +747,31 @@ static void last_success_does_not_cover_prior_failure(void) {
   st_policy_free(b);
 }
 
+static void ordered_payloads_are_not_sets(void) {
+  st_policy_t *p = make_shape("ingest *");
+  shell_record_inputs_t in = queue_inputs();
+  in.external = SPAN("ingest");
+  sg_record_rule_t rule = {.form = {.shape = p},
+                           .delimiter = '\n',
+                           .check_manifest = true,
+                           .manifest = SPAN("1:A,1:B,")};
+  CHECK(
+      sg_record_evaluate(tail_source, strlen(tail_source), &in, &rule).status ==
+      SG_EFFECT_NO_MATCH);
+  rule.manifest = SPAN("1:B,1:A,");
+  sg_record_result_t r =
+      sg_record_evaluate(tail_source, strlen(tail_source), &in, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.unexpected == 3);
+  rule.manifest = SPAN("1:A,1:B,1:B,");
+  r = sg_record_evaluate(tail_source, strlen(tail_source), &in, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.remaining && !r.unexpected);
+  rule.manifest = SPAN("1:A,1:B,0:");
+  CHECK(
+      sg_record_evaluate(tail_source, strlen(tail_source), &in, &rule).status ==
+      SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -778,6 +803,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  ordered_payloads_are_not_sets();
   last_success_does_not_cover_prior_failure();
   record_bytes_differ_despite_complete_coverage();
   overlapping_models_never_guess_a_cursor();

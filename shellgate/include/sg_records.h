@@ -43,6 +43,12 @@ typedef struct {
   /* Invocation and declared successful completion are distinct. Missing
    * raw outcomes leave a success requirement unknown. */
   bool require_success;
+  /* Optional canonical sequence of netstrings: one expected data field
+   * per request in source execution order. An empty enabled manifest
+   * requires no invocations. Equal bytes at different positions count
+   * independently. Malformed input never certifies a match. */
+  bool check_manifest;
+  shell_record_bytes_t manifest;
 } sg_record_rule_t;
 typedef struct {
   sg_effect_status_t status;
@@ -51,6 +57,8 @@ typedef struct {
   shell_record_coverage_t coverage;
   /* Bits index reached invocations, not physical record numbers. */
   uint64_t changed, empty, failed, unresolved_status;
+  uint64_t unexpected;
+  bool remaining;
 } sg_record_result_t;
 sg_record_result_t sg_record_evaluate(const char *source, size_t length,
                                       const shell_record_inputs_t *inputs,
