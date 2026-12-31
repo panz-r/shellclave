@@ -1382,7 +1382,8 @@ static SHELL_NONNULL(1, 4) void passive_positional_assignment_fragment(
     const char *source, size_t length, bool quoted, void *context) {
   (void)quoted; /* The assignment context suppresses splitting. */
   bool *rejected = context;
-  if (!passive_quoted_transform_mode(source, length, true))
+  if (!passive_quoted_transform_mode(source, length, true) &&
+      !shell_word_special_reference(source, length, "@", false))
     *rejected = true;
 }
 
@@ -1396,6 +1397,7 @@ bool shell_word_passive_positional_assignment_value(const char *text,
              text, length, origin_ignore_literal,
              passive_positional_assignment_fragment, &rejected,
              SHELL_WORD_VISIT_POSITIONAL_TRANSFORMS |
+                 SHELL_WORD_VISIT_POSITIONAL_VECTOR |
                  SHELL_WORD_VISIT_ASSIGNMENT_TRANSFORMS |
                  SHELL_WORD_VISIT_UNQUOTED_DYNAMIC |
                  SHELL_WORD_VISIT_REJECT_EMPTY_PROCESS,
@@ -1446,6 +1448,13 @@ static SHELL_NONNULL(1, 4) void bound_quoted_fragment(const char *source,
         count = 0u;
         known = true;
       }
+    } else if (word->positional && word->assignment &&
+               shell_word_special_reference(source, length, "@", false)) {
+      shell_word_scalar_binding_t binding =
+          word->positional(SHELL_WORD_POSITIONAL_ASSIGNMENT_AT_REQUEST, &value,
+                           &count, word->context);
+      known = binding == SHELL_WORD_SCALAR_SET ||
+              (word->measure && binding == SHELL_WORD_SCALAR_SET_BYTE_COUNT);
     } else if (word->positional &&
                shell_word_special_reference(source, length, "*", false)) {
       shell_word_scalar_binding_t binding = word->positional(
@@ -1522,8 +1531,11 @@ static SHELL_NONNULL(1, 9, 11) bool write_bound_scalar_word(
     return false;
   unsigned mode =
       SHELL_WORD_VISIT_TEST_TRANSFORMS | SHELL_WORD_VISIT_REJECT_EMPTY_PROCESS;
-  if (positional)
+  if (positional) {
     mode |= SHELL_WORD_VISIT_POSITIONAL_TRANSFORMS;
+    if (assignment)
+      mode |= SHELL_WORD_VISIT_POSITIONAL_VECTOR;
+  }
   if (assignment)
     mode |= SHELL_WORD_VISIT_UNQUOTED_DYNAMIC |
             SHELL_WORD_VISIT_ASSIGNMENT_TRANSFORMS;

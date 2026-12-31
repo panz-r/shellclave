@@ -1694,7 +1694,8 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_mode(
           scalar = shell_builtin_positional_transform(word + position,
                                                       after - position);
         if (!scalar && (mode & SHELL_WORD_VISIT_POSITIONAL_VECTOR) &&
-            quote == '"') {
+            (quote == '"' || ((mode & SHELL_WORD_VISIT_ASSIGNMENT_TRANSFORMS) &&
+                              (mode & SHELL_WORD_VISIT_UNQUOTED_DYNAMIC)))) {
           size_t span = after - position;
           scalar = (span == 2u && !memcmp(word + position, "$@", 2u)) ||
                    (span == 4u && !memcmp(word + position, "${@}", 4u));

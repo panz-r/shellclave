@@ -338,7 +338,12 @@ bool shell_word_write_completed_binding_value(
  * are separate from exact bytes; plain reads still need a present value. No $@
  * list composition, unquoted splitting, or new ordinary-variable provenance is
  * implied. */
-enum { SHELL_WORD_POSITIONAL_JOINED_REQUEST = SHELL_DEP_MAX_TOKENS + 1u };
+enum {
+  SHELL_WORD_POSITIONAL_JOINED_REQUEST = SHELL_DEP_MAX_TOKENS + 1u,
+  /* $@ in a scalar assignment, not a quoted argv vector. Bash joins with
+   * one literal ASCII space irrespective of the selected IFS. */
+  SHELL_WORD_POSITIONAL_ASSIGNMENT_AT_REQUEST
+};
 typedef shell_word_scalar_binding_t (*shell_word_positional_lookup_fn)(
     unsigned index, const char **value, size_t *length, void *context);
 shell_word_references_status_t

@@ -15045,6 +15045,10 @@ static void test_reaching_positional_vector_command_policy(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "IFS='' && set -- au dit && item=$* && logtool discard \"$item\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS='' && set -- audit && item=$@ && logtool discard \"$item\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS='' && set -- au dit && item=$@ && logtool discard \"$item\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "set -- au other; item=$1$2 && logtool discard \"$item\"",
         SG_EFFECT_NO_MATCH, 0, 0);
 
@@ -15123,6 +15127,16 @@ static void test_reaching_positional_vector_command_policy(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "set -- 'audit note'; item=$1 && logtool discard \"$item\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "IFS=: && set -- audit note && item=$@ && logtool discard \"$item\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(
+      gate,
+      "IFS='' && set -- audit note && item=\"$@\" && logtool discard \"$item\"",
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "IFS=: && set -- audit note && item=$* && logtool discard \"$item\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "set -- 'other note'; item=${1} && logtool discard \"$item\"",
         SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.path = "/project/audit";

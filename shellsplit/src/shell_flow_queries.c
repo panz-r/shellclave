@@ -4210,19 +4210,21 @@ static bool flow_positional_field_impl(
 /* Selected joined replacement data uses the IFS binding at that input
  * occurrence, not at a later consumer. Copy the separator before any
  * nested demand may evict a named catalog row. */
-static bool flow_selected_replacement_join(
+static bool flow_selected_replacement_join_mode(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_schedule_t *schedule,
     const shell_flow_positional_frame_t *frames, uint8_t owner,
     shell_flow_positional_frame_t span, char *out, size_t capacity,
     size_t *written, uint32_t *remaining, unsigned depth, bool measure,
     shell_reached_positional_named_lookup_fn lookup, void *lookup_context,
-    bool *limited) {
+    bool *limited, bool space_join) {
   if (span.count == UINT8_MAX)
     return false;
   char separator[4] = {' '};
   size_t separator_width = 0u;
-  if (span.count > 1u) {
+  if (span.count > 1u && space_join)
+    separator_width = 1u;
+  else if (span.count > 1u) {
     if (!lookup)
       return false;
     const char *ifs;
@@ -4266,6 +4268,19 @@ static bool flow_selected_replacement_join(
   return true;
 }
 
+static bool flow_selected_replacement_join(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner,
+    shell_flow_positional_frame_t span, char *out, size_t capacity,
+    size_t *written, uint32_t *remaining, unsigned depth, bool measure,
+    shell_reached_positional_named_lookup_fn lookup, void *lookup_context,
+    bool *limited) {
+  return flow_selected_replacement_join_mode(
+      dep, flow, schedule, frames, owner, span, out, capacity, written,
+      remaining, depth, measure, lookup, lookup_context, limited, false);
+}
+
 typedef struct {
   const shell_dep_graph_t *dep;
   const shell_flow_graph_t *flow;
@@ -4298,22 +4313,26 @@ selected_replacement_position(unsigned index, const char **value,
   if (reached_positional_scalar_bytes(c->dep, c->frame, index, c->value, length,
                                       c->remaining, &c->limited))
     return SHELL_WORD_SCALAR_SET;
-  if (index == SHELL_WORD_POSITIONAL_JOINED_REQUEST && !c->limited) {
+  if ((index == SHELL_WORD_POSITIONAL_JOINED_REQUEST ||
+       index == SHELL_WORD_POSITIONAL_ASSIGNMENT_AT_REQUEST) &&
+      !c->limited) {
+    bool space_join = index == SHELL_WORD_POSITIONAL_ASSIGNMENT_AT_REQUEST;
     shell_flow_positional_frame_t span = {.owner = SHELL_FLOW_NO_OWNER,
                                           .count = c->frame.count};
-    if (flow_selected_replacement_join(
+    if (flow_selected_replacement_join_mode(
             c->dep, c->flow, c->schedule, c->frames, c->owner, span, c->value,
             sizeof c->value, length, c->remaining, c->depth, false, c->lookup,
-            c->lookup_context, &c->limited))
+            c->lookup_context, &c->limited, space_join))
       return SHELL_WORD_SCALAR_SET;
     if (c->measure && !c->limited &&
-        flow_selected_replacement_join(
+        flow_selected_replacement_join_mode(
             c->dep, c->flow, c->schedule, c->frames, c->owner, span, c->value,
             sizeof c->value, length, c->remaining, c->depth, true, c->lookup,
-            c->lookup_context, &c->limited)) {
+            c->lookup_context, &c->limited, space_join)) {
       *value = *length ? NULL : "";
       return *length ? SHELL_WORD_SCALAR_SET_BYTE_COUNT : SHELL_WORD_SCALAR_SET;
     }
+    return SHELL_WORD_SCALAR_UNKNOWN;
   }
   if (index && index != SHELL_WORD_POSITIONAL_JOINED_REQUEST && !c->limited &&
       (c->frame.count == UINT8_MAX || index <= c->frame.count)) {
