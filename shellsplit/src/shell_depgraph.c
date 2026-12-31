@@ -48707,7 +48707,8 @@ static shell_dep_error_t dep_sair_resolve_return_request(
 
 static bool dep_sair_compound_result_kind(shell_loop_kind_t kind) {
   return kind == SHELL_LOOP_IF || kind == SHELL_LOOP_BRACE ||
-         kind == SHELL_LOOP_CASE || kind == SHELL_LOOP_FOR_LIST;
+         kind == SHELL_LOOP_CASE || kind == SHELL_LOOP_FOR_LIST ||
+         kind == SHELL_LOOP_WHILE || kind == SHELL_LOOP_UNTIL;
 }
 
 static bool dep_sair_function_tail(const char *source,
@@ -53375,6 +53376,7 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
         }
         if (span->kind != SHELL_LOOP_FOR_LIST) {
           top->as.compound.body_index = script->next_span;
+          top->as.compound.last_body_status = 1u;
           top->state = DEP_LOOP_LOWER_WHILE_GUARD;
           break;
         }
@@ -53569,6 +53571,10 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
         break;
       }
       case DEP_LOOP_LOWER_WHILE_AFTER_BODY:
+        top->as.compound.last_body_status =
+            top->child_transfer != DEP_LOOP_TRANSFER_NONE
+                ? 1u
+                : script->observed_status;
         script->loop_target = top->as.compound.parent_loop_target;
         if (top->child_transfer != DEP_LOOP_TRANSFER_NONE &&
             script->transfer_target != span->start) {
@@ -53666,7 +53672,8 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
       if (script->active_function &&
           dep_sair_compound_result_kind(owner->kind) &&
           top->transfer == DEP_LOOP_TRANSFER_NONE) {
-        if (owner->kind == SHELL_LOOP_FOR_LIST)
+        if (owner->kind == SHELL_LOOP_FOR_LIST ||
+            owner->kind == SHELL_LOOP_WHILE || owner->kind == SHELL_LOOP_UNTIL)
           script->observed_status = top->as.compound.last_body_status;
         status = dep_sair_plan_op(
             script, SHELL_SAIR_COMPOUND_RESULT, owner->start,
@@ -62795,6 +62802,7 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
         if (span->kind == SHELL_LOOP_CASE_ARM)
           goto fail;
         top->as.compound.loop = span->kind != SHELL_LOOP_IF;
+        top->as.compound.last_body_status = 1u;
         top->as.compound.body_index = r->next_span;
         top->state = DEP_SAIR_JOURNAL_COMPOUND_GUARD;
         break;
@@ -62920,6 +62928,10 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
         break;
       }
       case DEP_SAIR_JOURNAL_COMPOUND_AFTER_BODY:
+        if (top->as.compound.loop)
+          top->as.compound.last_body_status =
+              top->child_transfer != DEP_LOOP_TRANSFER_NONE ? 1u
+                                                            : r->last_status;
         if (!top->as.compound.loop) {
           top->transfer = top->child_transfer;
           dep_sair_journal_skip(r, span->end);
@@ -62953,7 +62965,8 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
       const shell_loop_span_t *owner = &r->spans[top->as.compound.owner];
       if (r->active_function && dep_sair_compound_result_kind(owner->kind) &&
           top->transfer == DEP_LOOP_TRANSFER_NONE) {
-        if (owner->kind == SHELL_LOOP_FOR_LIST)
+        if (owner->kind == SHELL_LOOP_FOR_LIST ||
+            owner->kind == SHELL_LOOP_WHILE || owner->kind == SHELL_LOOP_UNTIL)
           r->last_status = top->as.compound.last_body_status;
         const shell_sair_operation_t *result = dep_sair_journal_take(
             r, SHELL_SAIR_COMPOUND_RESULT, owner->start, owner->end, false);

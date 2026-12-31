@@ -26268,6 +26268,36 @@ TEST(lowered_function_for_compound_result_actual_last_body) {
   pass_count++;
 }
 
+TEST(lowered_function_while_until_compound_result_not_final_guard) {
+  shell_dep_graph_t graph;
+  static const char *sources[] = {
+      "work() { while false; do false; done; }; work",
+      "work() { until true; do false; done; }; work",
+      "work() { while [ \"$#\" -gt 0 ]; do shift; false; done; }; work 1 2",
+      "work() { until [ \"$#\" -eq 0 ]; do shift; false; done; }; work 1 2",
+      "work() { while true; do false; break; done; }; work",
+      ("work() { while [ \"$#\" -gt 0 ]; do shift; logtool unknown; done; }; "
+       "work 1")};
+  static const unsigned expected[] = {1, 1, 2, 2, 1, 0};
+  for (unsigned k = 0; k < 6; ++k) {
+    ASSERT(parse_function_entry(sources[k], strlen(sources[k]), ".", NULL, NULL,
+                                0, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    unsigned results = 0;
+    for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+      const shell_sair_operation_t *op = &graph.sair_operations[j];
+      if (op->kind == SHELL_SAIR_COMPOUND_RESULT) {
+        ASSERT(op->detail == expected[k]);
+        ++results;
+      }
+      if (op->kind == SHELL_SAIR_FUNCTION_RETURN)
+        ASSERT(op->detail == expected[k]);
+    }
+    ASSERT(results == 1);
+  }
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -45527,6 +45557,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_brace_compound_result_and_nested_status);
   RUN(lowered_function_case_terminal_status_last_reached_arm);
   RUN(lowered_function_for_compound_result_actual_last_body);
+  RUN(lowered_function_while_until_compound_result_not_final_guard);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);
