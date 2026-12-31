@@ -27013,7 +27013,8 @@ TEST(lowered_function_actual_command_vector_cardinality) {
   ASSERT(count == 3);
   source = "work() { logtool \"$@\"; :; }; work dir/path";
   ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
-                              &graph) != SHELL_DEP_OK);
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
 
@@ -27035,6 +27036,33 @@ TEST(lowered_function_actual_command_vector_selected_slices) {
     }
   }
   ASSERT(observed == 3);
+  pass_count++;
+}
+
+TEST(lowered_function_actual_command_vector_path_occurrences) {
+  shell_dep_graph_t graph;
+  const char *source =
+      "work() { logtool \"$@\"; :; }; work ./a label ./a /tmp/b";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const char *expected[] = {"./a", "./a", "/tmp/b"};
+  unsigned paths = 0;
+  shell_dep_doc_t *last = NULL;
+  for (uint32_t j = 0; j < graph.edge_count; ++j) {
+    const shell_dep_edge_t *edge = &graph.edges[j];
+    if (edge->type == SHELL_EDGE_ARG) {
+      shell_dep_doc_t *doc = &graph.nodes[edge->to].doc;
+      ASSERT(paths < 3 && doc->value_len == strlen(expected[paths]) &&
+             !memcmp(doc->value, expected[paths], doc->value_len));
+      ++paths;
+      last = doc;
+    }
+  }
+  ASSERT(paths == 3 && last);
+  last->value = "./a";
+  last->value_len = 3;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
 
@@ -46328,6 +46356,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_indirect_write_scope_owner_is_actual_activation);
   RUN(lowered_function_actual_command_vector_cardinality);
   RUN(lowered_function_actual_command_vector_selected_slices);
+  RUN(lowered_function_actual_command_vector_path_occurrences);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

@@ -2968,6 +2968,39 @@ static void test_actual_function_vector_shared_command_effect_view(void) {
   st_policy_free(forbidden);
 }
 
+static void test_function_vector_declared_actual_path_operand(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_FUNCTION) == SG_OK);
+  st_policy_t *commands = command_policy("chmod 0640 *");
+  add_command_pattern(commands, "chmod 0640 * *");
+  add_command_pattern(commands, ":");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *shape = command_policy("chmod 0640 *");
+  add_command_pattern(shape, "chmod 0640 * *");
+  sg_effect_operand_model_t model = mode_model(shape);
+  const sg_effect_rule_t rule = {
+      .id = 9618,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF,
+      .first = {.kind = SG_EFFECT_PERMISSION_TARGET,
+                .operand_model = &model,
+                .path = "/project/private",
+                .path_length = 16u,
+                .file_path_match = SG_EFFECT_PATH_IN_TREE}};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "work() { chmod 0640 \"$@\"; :; }; work public/a private/b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 9618);
+  check(gate, "work() { chmod 0640 \"$@\"; :; }; work private/a public/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(result.verdict == SG_VERDICT_ALLOW);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(shape);
+}
+
 static void test_function_activation_shared_command_and_effect_argv(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -82255,6 +82288,7 @@ int main(void) {
   test_function_printf_requires_own_dynamic_binding_scope();
   test_function_local_destination_observable_policy_pair();
   test_actual_function_vector_shared_command_effect_view();
+  test_function_vector_declared_actual_path_operand();
   test_function_activation_shared_command_and_effect_argv();
   test_protected_declared_operand();
   test_same_command_operand_pair();

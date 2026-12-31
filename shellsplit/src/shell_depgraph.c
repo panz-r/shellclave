@@ -36597,13 +36597,14 @@ dep_sair_argument_vector_record(const dep_token_t *word,
       layout.count > SHELL_DEP_MAX_TOKENS)
     return SHELL_DEP_EUNMODELED;
   size_t total = 0, display = 0;
+  bool any_path = false;
   for (unsigned j = 0; j < layout.count; ++j) {
     const shell_dep_word_value_t *field =
         &layout.frame->fields[layout.first + j];
     size_t encoded;
-    if (!field->first ||
-        dep_bytes_look_like_path(field->first, field->first_length))
-      return SHELL_DEP_EUNMODELED; /* no unproved multi-path inventory */
+    if (!field->first)
+      return SHELL_DEP_EUNMODELED;
+    any_path |= dep_bytes_look_like_path(field->first, field->first_length);
     if (shell_netstring_encoded_length(field->first_length, &encoded) !=
             SHELL_NETSTRING_OK ||
         total > SIZE_MAX - encoded || !shell_source_work_charge(encoded))
@@ -36641,7 +36642,7 @@ dep_sair_argument_vector_record(const dep_token_t *word,
           layout.count ? layout.frame->fields[layout.first].first_length : 0u,
       .resolved = true,
       .dynamic = true,
-      .loop_path_known = true};
+      .loop_path_known = !any_path};
   *out = value;
   return SHELL_DEP_OK;
 }
@@ -36666,8 +36667,6 @@ dep_sair_argument_vector_matches(const dep_token_t *word,
         &layout.frame->fields[layout.first + j];
     if (shell_netstring_iter_next(&iter, &field) != SHELL_NETSTRING_OK ||
         field.payload_length != expected->first_length ||
-        dep_bytes_look_like_path((const char *)field.payload,
-                                 field.payload_length) ||
         !shell_test_span_equal((const char *)field.payload, expected->first,
                                field.payload_length))
       return false;
@@ -58709,8 +58708,18 @@ static SHELL_NONNULL(1) bool dep_arg_edge_endpoints_valid(
    * both resolved and unresolved representations. */
   /* Literal loop lowering admits exactly one field per argument, even
    * when it is resolved. Ordinary expansion callbacks may return many. */
-  bool single_field = graph->nodes[owner].execution_ordinal ||
-                      !(doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH);
+  bool vector_field = false;
+  if (graph->nodes[owner].execution_ordinal &&
+      (doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH))
+    for (uint32_t t = 1; t < cmd->token_count; ++t)
+      if (cmd->tokens[t] == doc->path && cmd->token_lens[t] == doc->path_len) {
+        dep_token_t word = {cmd->tokens[t], cmd->token_lens[t]};
+        vector_field = dep_sair_argument_vector_word(&word);
+        break;
+      }
+  bool single_field =
+      (graph->nodes[owner].execution_ordinal && !vector_field) ||
+      !(doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH);
   uintptr_t start = (uintptr_t)doc->path;
   bool complete = !(graph->status & SHELL_DEP_STATUS_TRUNCATED);
   uint64_t spelling_candidates = 0;
@@ -58740,6 +58749,14 @@ static SHELL_NONNULL(1) bool dep_arg_edge_endpoints_valid(
   }
   if (!complete)
     return true;
+  if (vector_field) {
+    for (uint32_t t = 1; t < cmd->token_count; ++t)
+      if (cmd->tokens[t] == doc->path && cmd->token_lens[t] == doc->path_len) {
+        *matched_token = t;
+        return true;
+      }
+    return false;
+  }
   while (spelling_candidates) {
     unsigned token = (unsigned)shell_ctz64(spelling_candidates);
     spelling_candidates &= spelling_candidates - 1;
@@ -62351,6 +62368,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
     }
     _Static_assert(SHELL_DEP_MAX_TOKENS <= 64, "argument presence mask");
     const shell_dep_doc_t *path_by_token[SHELL_DEP_MAX_TOKENS];
+    uint16_t path_counts[SHELL_DEP_MAX_TOKENS] = {0};
+    uint16_t path_offsets[SHELL_DEP_MAX_TOKENS + 1u];
+    uint16_t path_documents[SHELL_DEP_MAX_EDGES];
     uint64_t path_tokens = 0;
     for (uint32_t link = first_arg_edge[i]; link;
          link = next_arg_edge[link - 1]) {
@@ -62359,7 +62379,25 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
       uint32_t doc = edge->from == i ? edge->to : edge->from;
       unsigned token = token_by_arg_edge[e];
       path_by_token[token] = &g->nodes[doc].doc;
+      ++path_counts[token];
       path_tokens |= UINT64_C(1) << token;
+    }
+    path_offsets[0] = 0;
+    for (unsigned t = 0; t < SHELL_DEP_MAX_TOKENS; ++t)
+      path_offsets[t + 1u] = path_offsets[t] + path_counts[t];
+    if (path_offsets[SHELL_DEP_MAX_TOKENS] > SHELL_DEP_MAX_EDGES) {
+      dep_validation_error(
+          r, "CMD node %u: excessive actual argv path inventory", i);
+      break;
+    }
+    uint16_t next_path[SHELL_DEP_MAX_TOKENS];
+    memcpy(next_path, path_offsets + 1, sizeof next_path);
+    for (uint32_t link = first_arg_edge[i]; link;
+         link = next_arg_edge[link - 1u]) {
+      uint32_t e = link - 1u;
+      const shell_dep_edge_t *edge = &g->edges[e];
+      uint32_t doc = edge->from == i ? edge->to : edge->from;
+      path_documents[--next_path[token_by_arg_edge[e]]] = (uint16_t)doc;
     }
     const shell_dep_cmd_t *cmd = &node->cmd;
     /* Conditional commands have no argv. Their unused token slots can
@@ -62433,10 +62471,36 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
             break;
           }
         }
-        if (doc || !vector ||
+        if (!vector ||
             !dep_sair_argument_vector_matches(&token, &variable_view, vector)) {
           dep_validation_error(
               r, "CMD node %u: inconsistent actual argv vector", i);
+          break;
+        }
+        unsigned at = path_offsets[w], path_end = path_offsets[w + 1u];
+        shell_netstring_iter_t iter;
+        shell_netstring_view_t field;
+        bool ok =
+            shell_netstring_iter_init(&iter, vector->value,
+                                      vector->value_len) == SHELL_NETSTRING_OK;
+        while (ok &&
+               shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK) {
+          if (!dep_bytes_look_like_path((const char *)field.payload,
+                                        field.payload_length))
+            continue;
+          if (at == path_end) {
+            ok = false;
+            break;
+          }
+          const shell_dep_doc_t *actual = &g->nodes[path_documents[at++]].doc;
+          ok = actual->flags == SHELL_DEP_DOC_FLAG_RESOLVED_PATH &&
+               actual->value_len == field.payload_length && actual->value &&
+               shell_test_span_equal(actual->value, (const char *)field.payload,
+                                     field.payload_length);
+        }
+        if (!ok || at != path_end) {
+          dep_validation_error(
+              r, "CMD node %u: incomplete actual argv path inventory", i);
           break;
         }
         continue;
