@@ -92,6 +92,42 @@ static void escaped_ifs_and_partial_remainder(void) {
         r.assigned.fields[0].length == 3 && r.assigned.fields[0].offset == 1);
 }
 
+static void character_budget_is_not_byte_budget(void) {
+  const char data[] = "\xc3\xa9\nA";
+  shell_record_table_t t = {0};
+  shell_record_read_t r;
+  shell_record_reader_t q = {.delimiter = '\n',
+                             .character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8,
+                             .target_count = 1,
+                             .ifs = {" \t\n", 3},
+                             .raw = true,
+                             .counted = true,
+                             .count = 1};
+  CHECK(
+      shell_record_open(&t, 0, (shell_record_bytes_t){data, sizeof data - 1}) ==
+      SHELL_RECORD_OK);
+  CHECK(shell_record_assign(&t, 0, &q, &r) == SHELL_RECORD_OK && r.end == 2 &&
+        !r.status && r.assigned.fields[0].length == 2);
+  q.count = 0;
+  CHECK(shell_record_assign(&t, 0, &q, &r) == SHELL_RECORD_OK &&
+        r.begin == r.end && !r.status);
+  q.count = 3;
+  q.exact = true;
+  CHECK(shell_record_assign(&t, 0, &q, &r) == SHELL_RECORD_OK && r.status &&
+        r.end == 4 && r.assigned.fields[0].length == 2 &&
+        !memcmp(r.assigned.bytes, "\nA", 2));
+  q.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  q.count = 1;
+  CHECK(
+      shell_record_open(&t, 0, (shell_record_bytes_t){data, sizeof data - 1}) ==
+      SHELL_RECORD_OK);
+  CHECK(shell_record_assign(&t, 0, &q, &r) == SHELL_RECORD_OK && r.end == 1 &&
+        r.assigned.fields[0].length == 1);
+  q.counted = false;
+  CHECK(shell_record_assign(&t, 0, &q, &r) == SHELL_RECORD_UNKNOWN &&
+        t.opens[1].offset == 1);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -123,6 +159,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  character_budget_is_not_byte_budget();
   escaped_ifs_and_partial_remainder();
   failed_read_commits_assignment();
   stable_open_aliases();

@@ -79,6 +79,11 @@ typedef struct {
   shell_record_bytes_t ifs;
   unsigned char delimiter, character_mode;
   bool raw;
+  /* -n stops on the selected delimiter or count; -N ignores delimiters
+   * and bypasses IFS. Both count characters in the declared entry mode.
+   * An explicit zero count succeeds without advancing. */
+  bool counted, exact;
+  uint32_t count;
 } shell_record_reader_t;
 shell_record_status_t shell_record_assign(shell_record_table_t *table,
                                           unsigned fd,

@@ -99,7 +99,10 @@ shell_record_status_t shell_record_assign(shell_record_table_t *table,
   const shell_dep_literal_read_request_t request = {
       .delimiter = reader->delimiter,
       .raw = reader->raw,
-      .character_mode = reader->character_mode};
+      .character_mode = reader->character_mode,
+      .count_selected = reader->counted,
+      .count = reader->count,
+      .ignore_delimiter = reader->exact};
   return read_transfer(table, fd, &request,
                        reader->ifs.length ? reader->ifs.data : "",
                        reader->ifs.length, &targets, out);
