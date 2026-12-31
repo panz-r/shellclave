@@ -34941,6 +34941,23 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
           variables->positionals->count, false, decimal, &selected_length);
       identity = (uintptr_t)variables->positionals;
     } else if (parameter.kind == SHELL_WORD_FRAGMENT_PARAMETER &&
+               shell_word_positional_length_reference(
+                   word->start + parameter.start,
+                   parameter.after - parameter.start, &positional)) {
+      const dep_sair_positional_frame_t *frame = variables->positionals;
+      if (!frame || !positional)
+        return SHELL_DEP_EUNMODELED;
+      const shell_dep_word_value_t *field =
+          positional <= frame->count ? &frame->fields[positional - 1u] : NULL;
+      selected = field ? field->first : "";
+      selected_length = field ? field->first_length : 0u;
+      identity = field ? (uintptr_t)field : (uintptr_t)frame;
+      dep_loop_parameter_t measure = {.op = 'L'};
+      if (!dep_for_resolve_parameter_mode(&measure, &selected, &selected_length,
+                                          decimal, mode,
+                                          variables->character_bounds))
+        return dep_composition_status(SHELL_DEP_EUNMODELED);
+    } else if (parameter.kind == SHELL_WORD_FRAGMENT_PARAMETER &&
                shell_word_bare_positional_reference(
                    word->start + parameter.start,
                    parameter.after - parameter.start, &positional)) {
@@ -47532,6 +47549,9 @@ static SHELL_NONNULL(1, 2, 3) bool dep_sair_fragment_read(
     if (shell_word_special_reference(word->start + fragment->start,
                                      fragment->after - fragment->start, "#",
                                      false) ||
+        shell_word_positional_length_reference(
+            word->start + fragment->start, fragment->after - fragment->start,
+            &positional) ||
         shell_word_bare_positional_reference(word->start + fragment->start,
                                              fragment->after - fragment->start,
                                              &positional))
