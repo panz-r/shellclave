@@ -16209,6 +16209,25 @@ static void test_command_policy_uses_same_actual_positional_vector(void) {
       CHECK(command->verdict != SG_VERDICT_DENY);
     free(buffer);
   }
+  const char *absent[] = {"set --; logtool discard \"$1\"",
+                          "set -- x; logtool discard \"${2}\"",
+                          "set -- x; shift && logtool discard \"$1\""};
+  for (unsigned j = 0; j < sizeof absent / sizeof *absent; ++j) {
+    size_t length = strlen(absent[j]);
+    size_t capacity = sg_gate_evaluate_size_hint(length);
+    char *buffer = malloc(capacity);
+    CHECK(buffer);
+    CHECK(sg_gate_evaluate(gate, absent[j], length, buffer, capacity,
+                           &result) == SG_OK);
+    const sg_subcommand_result_t *last =
+        &result.subcommands[result.subcommand_count - 1u];
+    const char empty[] = "7:logtool,7:discard,0:,";
+    CHECK(last->verdict == SG_VERDICT_DENY &&
+          !(last->unresolved_expansion_flags & SG_EXPANSION_UNRESOLVED_ARGV) &&
+          last->netargv_length == sizeof empty - 1u &&
+          !memcmp(last->netargv, empty, sizeof empty - 1u));
+    free(buffer);
+  }
   sg_gate_free(gate);
   st_policy_free(shape);
 }

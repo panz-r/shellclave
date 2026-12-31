@@ -3847,6 +3847,16 @@ bool shell_reached_positional_prepare(
                                        remaining, &limited);
         if (!exact && !limited && positional && index &&
             index != SHELL_WORD_POSITIONAL_JOINED_REQUEST &&
+            shell_flow_positional_maximum(frame) != UINT8_MAX &&
+            index > shell_flow_positional_maximum(frame)) {
+          /* This is an actual launch argv, not attempted expansion. Its
+           * single quoted field is empty if the absent read completed. */
+          actual = "";
+          written = 0u;
+          exact = true;
+        }
+        if (!exact && !limited && positional && index &&
+            index != SHELL_WORD_POSITIONAL_JOINED_REQUEST &&
             frame.owner == SHELL_FLOW_NO_OWNER) {
           if (!commands_ready) {
             shell_flow_command_index_build(&flow, &reached, &commands);
