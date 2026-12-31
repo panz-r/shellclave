@@ -2778,14 +2778,23 @@ bool shell_reached_positional_frames_bound_limited(
               .count = (uint8_t)fixed};
         } else if (vectors == 1u && !fixed) {
           /* Exactly set -- "$@" is the identity on the actual frame. */
-        } else if (frame.count == UINT8_MAX ||
-                   fixed + vectors * frame.count > SHELL_DEP_MAX_TOKENS)
-          frame = unknown;
-        else
+        } else {
+          /* Independent copies of the actual list have affine cardinality,
+           * even when a guard established just a lower or upper bound. */
+          unsigned lower =
+              fixed + vectors * shell_flow_positional_minimum(frame);
+          unsigned upper = shell_flow_positional_maximum(frame);
+          upper = upper == UINT8_MAX ? UINT8_MAX : fixed + vectors * upper;
+          if (lower > SHELL_DEP_MAX_TOKENS)
+            lower = SHELL_DEP_MAX_TOKENS;
+          if (upper > SHELL_DEP_MAX_TOKENS)
+            upper = UINT8_MAX;
           frame = (shell_flow_positional_frame_t){
               .owner = SHELL_FLOW_NO_OWNER,
-              .skipped = 0u,
-              .count = (uint8_t)(fixed + vectors * frame.count)};
+              .minimum = (uint8_t)lower,
+              .maximum = (uint8_t)upper,
+              .count = lower == upper ? (uint8_t)lower : UINT8_MAX};
+        }
         if (frame.count != UINT8_MAX &&
             !(vectors == 1u && !fixed && !setter_slices[owner])) {
           frame.identity = at + 1u;
