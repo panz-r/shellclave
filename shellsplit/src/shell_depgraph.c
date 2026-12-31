@@ -31925,6 +31925,8 @@ typedef struct {
   size_t refined_count;
   dep_scalar_bounds_cache_t *character_bounds;
   const dep_sair_positional_frame_t *positionals;
+  uint16_t
+      observed_status; /* one plus a proved immediately preceding call byte */
 } dep_loop_variable_view_t;
 
 static int dep_compare_loop_variable_names(const void *context, uint32_t index,
@@ -34991,9 +34993,19 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     unsigned positional;
     dep_loop_parameter_t positional_selection;
     if (parameter.kind == SHELL_WORD_FRAGMENT_PARAMETER &&
-        dep_sair_positional_selection(word->start + parameter.start,
-                                      parameter.after - parameter.start,
-                                      &positional, &positional_selection)) {
+        shell_word_special_reference(word->start + parameter.start,
+                                     parameter.after - parameter.start, "?",
+                                     false)) {
+      if (!variables->observed_status)
+        return SHELL_DEP_EUNMODELED;
+      selected = dep_for_format_decimal_integer(
+          variables->observed_status - 1u, false, decimal, &selected_length);
+      identity = (uintptr_t)variables->observed_status;
+    } else if (parameter.kind == SHELL_WORD_FRAGMENT_PARAMETER &&
+               dep_sair_positional_selection(word->start + parameter.start,
+                                             parameter.after - parameter.start,
+                                             &positional,
+                                             &positional_selection)) {
       const dep_sair_positional_frame_t *frame = variables->positionals;
       if (!frame || (!quote && !case_word))
         return SHELL_DEP_EUNMODELED;
@@ -42876,8 +42888,8 @@ shell_dep_error_t shell_dep_for_prepare_arguments(
                                   &plan->bindings[iteration],
                                   SHELL_DEP_SCALAR_EXACT, NULL};
   const shell_avl_node_t link = {.height = 1};
-  const dep_loop_variable_view_t variables = {&variable, &link, 1,   NULL,
-                                              0,         NULL,  NULL};
+  const dep_loop_variable_view_t variables = {&variable, &link, 1,    NULL,
+                                              0,         NULL,  NULL, 0u};
   return dep_loop_resolve_segment_arguments(
       source, plan, &variables, default_ifs, false, DEP_LOOP_TRANSFER_NONE,
       NULL, NULL, false, arguments);
@@ -47675,6 +47687,7 @@ typedef struct {
   bool guard, positional_set, positional_shift;
   uint16_t raw_status; /* one plus exact raw byte, independent of ! */
   const dep_sair_positional_frame_t *positionals;
+  uint16_t observed_status;
   shell_analysis_argument_view_t operands;
 } dep_loop_segment_span_t;
 
@@ -47740,6 +47753,7 @@ typedef struct {
   uint32_t segment_plan_root, segment_plan_recent;
   dep_loop_variable_t variables[SHELL_MAX_GROUPS];
   const dep_sair_positional_frame_t *positionals;
+  uint16_t observed_status;
   bool readonly[SHELL_MAX_GROUPS];
   shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
   uint32_t variable_root, variable_count;
@@ -47813,7 +47827,7 @@ static SHELL_NONNULL(1, 2, 3) bool dep_sair_fragment_read(
                                       fragment->after - fragment->start,
                                       &positional, &selection) ||
         shell_word_special_reference(word->start + fragment->start,
-                                     fragment->after - fragment->start, "#*@",
+                                     fragment->after - fragment->start, "#*@?",
                                      false) ||
         shell_word_positional_length_reference(
             word->start + fragment->start, fragment->after - fragment->start,
@@ -47943,7 +47957,8 @@ static SHELL_NONNULL(1) dep_loop_variable_view_t
                                     NULL,
                                     0,
                                     &script->character_bounds,
-                                    script->positionals};
+                                    script->positionals,
+                                    script->observed_status};
 }
 
 static SHELL_NONNULL(1) shell_dep_error_t
@@ -48181,7 +48196,9 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
                                 .length = end - start,
                                 .plan = cached ? plan : NULL,
                                 .transfer = transfer,
-                                .positionals = script->positionals};
+                                .positionals = script->positionals,
+                                .observed_status = script->observed_status};
+  script->observed_status = 0; /* an ordinary reached command replaces it */
   if (transfer != DEP_LOOP_TRANSFER_NONE) {
     const shell_range_t *last = &plan->body.cmds[plan->body.count - 1];
     dep_token_list_t tokens;
@@ -48278,6 +48295,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
   binding->kind = SHELL_DEP_SCALAR_EXACT;
   binding->exclusion = NULL;
   size_t assignment = script->assignment_count++;
+  script->observed_status = 0u;
   script->assignments[assignment] = (shell_dep_scalar_assignment_t){
       .name = binding->name,
       .name_len = (uint32_t)binding->name_length,
@@ -48403,6 +48421,22 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   if (status == SHELL_DEP_OK)
     script->readonly[variable] = readonly;
   return status;
+}
+
+static bool dep_sair_status_reference(const dep_token_list_t *tokens) {
+  for (unsigned j = 0; j < tokens->count; ++j) {
+    const dep_token_t *word = &tokens->tokens[j];
+    shell_word_fragment_scan_t scan = {0};
+    shell_word_fragment_view_t fragment;
+    while (shell_source_next_word_fragment(word->start, word->len, &scan,
+                                           &fragment))
+      if (fragment.kind == SHELL_WORD_FRAGMENT_PARAMETER &&
+          shell_word_special_reference(word->start + fragment.start,
+                                       fragment.after - fragment.start, "?",
+                                       false))
+        return true;
+  }
+  return false;
 }
 
 static size_t dep_sair_function_target(const char *source,
@@ -48766,6 +48800,7 @@ dep_loop_activate_function(dep_loop_lowering_t *script, size_t function,
   if (status != SHELL_DEP_OK)
     return status;
   uint32_t parent_function = script->active_function;
+  script->observed_status = 0;
   script->active_function = (uint32_t)function + 1u;
   script->active_function_mask |= UINT64_C(1) << function;
   ++script->active_function_depth;
@@ -48793,6 +48828,7 @@ dep_loop_activate_function(dep_loop_lowering_t *script, size_t function,
                             SHELL_SAIR_VALUE_NONE, NULL, 0);
   if (status != SHELL_DEP_OK)
     return status;
+  script->observed_status = guard ? 0u : tail.raw;
   *raw = tail.raw;
   return SHELL_DEP_OK;
 }
@@ -48848,6 +48884,39 @@ static SHELL_NONNULL(1) shell_dep_error_t
         continue;
       }
     }
+    dep_token_list_t status_argv;
+    bool possible_status = memchr(source + offset, '?', r->len) != NULL;
+    if (possible_status &&
+        (scan_tokens(source, offset, r->len, r->kind, &status_argv) ||
+         status_argv.malformed))
+      return SHELL_DEP_EUNMODELED;
+    if (possible_status && dep_sair_status_reference(&status_argv)) {
+      if (!script->observed_status || r->modifiers ||
+          (r->type != SHELL_TYPE_SIMPLE && r->type != SHELL_TYPE_SEMICOLON) ||
+          (j + 1u < plan->body.count &&
+           plan->body.cmds[j + 1u].type != SHELL_TYPE_SIMPLE &&
+           plan->body.cmds[j + 1u].type != SHELL_TYPE_SEMICOLON))
+        return SHELL_DEP_EUNMODELED;
+      if (!dep_loop_assignment(&status_argv.tokens[0], &eq, false) &&
+          !dep_sair_set_argv_shape(&status_argv)) {
+        unsigned shift;
+        if (!dep_sair_shift_shape(&status_argv, &shift)) {
+          status = dep_loop_record_reached_segment(script, cursor, offset,
+                                                   DEP_LOOP_TRANSFER_NONE);
+          if (status != SHELL_DEP_OK)
+            return status;
+          status = dep_loop_record_reached_segment(
+              script, offset, offset + r->len, DEP_LOOP_TRANSFER_NONE);
+          if (status != SHELL_DEP_OK)
+            return status;
+          cursor = shell_source_skip_inline_continuations(source, end,
+                                                          offset + r->len);
+          if (cursor < end && source[cursor] == ';')
+            ++cursor;
+          continue;
+        }
+      }
+    }
     size_t head_end;
     if (shell_source_skip_shell_word(source, offset + r->len, offset,
                                      &head_end) &&
@@ -48890,8 +48959,9 @@ static SHELL_NONNULL(1) shell_dep_error_t
         script->segments[script->segment_count - 1u].positional_set = setting;
         script->segments[script->segment_count - 1u].positional_shift =
             shifting;
-        const dep_loop_variable_view_t incoming =
-            dep_loop_variable_view(script);
+        dep_loop_variable_view_t incoming = dep_loop_variable_view(script);
+        incoming.observed_status =
+            script->segments[script->segment_count - 1u].observed_status;
         status = setting ? dep_sair_set_frame(&tokens, &incoming, false,
                                               &script->positionals)
                          : dep_sair_shift_frame(script->positionals, shift,
@@ -52926,6 +52996,7 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
       const shell_loop_span_t *span = &script->spans[owner];
       switch (top->state) {
       case DEP_LOOP_LOWER_COMPOUND_START:
+        script->observed_status = 0u;
         top->transfer = DEP_LOOP_TRANSFER_NONE;
         if (span->kind == SHELL_LOOP_FUNCTION) {
           if (!dep_sair_register_function(script->source, script->spans, owner,
@@ -53334,6 +53405,8 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
     }
     if (!complete)
       continue;
+    if (top->kind == DEP_LOOP_LOWER_COMPOUND)
+      script->observed_status = 0u;
     dep_loop_lower_frame_t *parent = top->parent;
     dep_loop_transfer_t completed_transfer = top->transfer;
     shell_source_stack_mark_t completed_mark = top->mark;
@@ -53487,6 +53560,7 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   shell_dep_for_arguments_t arguments;
   dep_loop_variable_view_t variables = dep_loop_variable_view(script);
   variables.positionals = span->positionals;
+  variables.observed_status = span->observed_status;
   bool conditional = span->guard && plan->body.count == 1 &&
                      plan->body.cmds[0].kind == SHELL_COMMAND_CONDITIONAL;
   bool arithmetic = span->guard && plan->body.count == 1 &&
@@ -60955,7 +61029,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
   shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
   dep_scalar_bounds_cache_t character_bounds = {0};
   dep_loop_variable_view_t variable_view = {
-      variables, variable_links, 0, NULL, 0, &character_bounds, NULL};
+      variables, variable_links, 0, NULL, 0, &character_bounds, NULL, 0u};
   shell_dep_for_binding_t bindings[SHELL_MAX_GROUPS] = {0};
   for (uint32_t i = 0; i < g->entry_scalar_count; ++i) {
     const shell_dep_entry_scalar_t *fact = &g->entry_scalars[i];
@@ -60987,6 +61061,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
     while (journal_cursor < g->sair_operation_count && r->valid) {
       const shell_sair_operation_t *op = &g->sair_operations[journal_cursor++];
       if (op->kind == SHELL_SAIR_SCALAR_ASSIGNMENT) {
+        variable_view.observed_status = 0u;
         if (op->index != next_assignment ||
             next_assignment >= g->scalar_assignment_count) {
           dep_validation_error(r, "inconsistent argument assignment order");
@@ -61044,12 +61119,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
           dep_validation_error(r, "invalid actual call frame");
         if (ok)
           ++activation_depth;
+        variable_view.observed_status = 0u;
       } else if (op->kind == SHELL_SAIR_FUNCTION_RETURN) {
         if (!activation_depth) {
           dep_validation_error(r, "orphan argument activation return");
           break;
         }
         variable_view.positionals = caller_positionals[--activation_depth];
+        variable_view.observed_status = (uint16_t)op->detail;
+      } else if (op->kind == SHELL_SAIR_FUNCTION_PREDICATE ||
+                 op->kind == SHELL_SAIR_FUNCTION_DEFINITION ||
+                 op->kind == SHELL_SAIR_POSITIONAL_LIST ||
+                 op->kind == SHELL_SAIR_BRANCH_SELECTION) {
+        variable_view.observed_status = 0u;
       }
     }
     _Static_assert(SHELL_DEP_MAX_TOKENS <= 64, "argument presence mask");
@@ -61234,6 +61316,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
                                i);
       }
     }
+    variable_view.observed_status = 0u;
   }
   shell_source_stack_rewind(mark);
   shell_source_operation_restore(&previous);
@@ -61701,6 +61784,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
     return false;
   bool chain = guard && dep_guard_chain(source + start, &parsed);
   const shell_sair_operation_t *last = NULL;
+  bool status_available = false;
   for (uint32_t j = 0; j < parsed.count; ++j) {
     const shell_range_t *range = &parsed.cmds[j];
     dep_token_list_t tokens;
@@ -61742,6 +61826,11 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
                     &tokens) ||
         tokens.malformed || !tokens.count)
       return false;
+    bool status_read = memchr(source + start + range->start, '?', range->len) &&
+                       dep_sair_status_reference(&tokens);
+    if (status_read && (!status_available || guard))
+      return false;
+    status_available = false;
     size_t function = dep_sair_function_target(
         source, r->spans, r->function_definitions, &tokens);
     if (function != SIZE_MAX) {
@@ -61800,6 +61889,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       if (!returned || returned->index != def->start ||
           returned->detail != tail.raw)
         return false;
+      status_available = !guard && returned->detail != 0u;
       if (guard) {
         if (!returned->detail)
           return false;
@@ -61982,6 +62072,9 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
     if (positional_edit && !guard) {
       if (last->detail != 1u)
         return false;
+      ++r->ordinal;
+      last = NULL;
+    } else if (status_read && !guard) {
       ++r->ordinal;
       last = NULL;
     }
@@ -62632,7 +62725,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
   shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
   dep_scalar_bounds_cache_t character_bounds = {0};
   dep_loop_variable_view_t variable_view = {
-      variables, variable_links, 0, NULL, 0, &character_bounds, NULL};
+      variables, variable_links, 0, NULL, 0, &character_bounds, NULL, 0u};
   shell_dep_for_binding_t bindings[SHELL_MAX_GROUPS] = {0};
   for (uint32_t i = 0; i < graph->entry_scalar_count; ++i) {
     const shell_dep_entry_scalar_t *fact = &graph->entry_scalars[i];
@@ -62801,6 +62894,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
             op->detail <= SHELL_SAIR_READ_COPY_IF_OUTPUT;
       break;
     case SHELL_SAIR_FUNCTION_DEFINITION: {
+      variable_view.observed_status = 0u;
       bool definition = false;
       for (size_t j = 0; j < span_count; ++j)
         if (spans[j].kind == SHELL_LOOP_FUNCTION &&
@@ -62845,6 +62939,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         if (ok) {
           active_functions |= UINT64_C(1) << owner;
           ++activation_depth;
+          variable_view.observed_status = 0u;
         }
       }
       break;
@@ -62903,9 +62998,11 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       variable_view.positionals = activations[depth].caller;
       active_functions &= ~(UINT64_C(1) << activations[depth].owner);
       --activation_depth;
+      variable_view.observed_status = (uint16_t)op->detail;
       break;
     }
     case SHELL_SAIR_FUNCTION_PREDICATE: {
+      variable_view.observed_status = 0u;
       if (!i || i + 1u >= graph->sair_operation_count) {
         ok = false;
         break;
@@ -62941,6 +63038,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       break;
     }
     case SHELL_SAIR_POSITIONAL_LIST: {
+      variable_view.observed_status = 0u;
       const dep_sair_positional_frame_t *frame = variable_view.positionals;
       ok &= frame && op->value_kind == SHELL_SAIR_VALUE_NONE && !op->detail &&
             op->index <= DEP_FOR_ITERATION_LIMIT &&
@@ -63015,6 +63113,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       break;
     }
     case SHELL_SAIR_SCALAR_ASSIGNMENT: {
+      variable_view.observed_status = 0u;
       if (assignment >= graph->scalar_assignment_count ||
           op->index != assignment || op->detail) {
         ok = false;
@@ -63277,6 +63376,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           ok &= op->detail == 1u;
       } else
         unclaimed_return[node] = (uint16_t)op->detail;
+      variable_view.observed_status = 0u;
       ++commands;
       last = node++;
       last_command_op = i;
@@ -63451,6 +63551,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       break;
     }
     case SHELL_SAIR_BRANCH_SELECTION:
+      variable_view.observed_status = 0u;
       ok &=
           !op->detail && i &&
           (graph->sair_operations[i - 1].kind ==

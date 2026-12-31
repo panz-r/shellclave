@@ -25818,6 +25818,34 @@ TEST(lowered_function_guard_uses_actual_return_and_negation) {
   pass_count++;
 }
 
+TEST(lowered_function_result_consumed_by_actual_status_expansion) {
+  shell_dep_graph_t graph;
+  const char *source = "work() { return 7; }; work; echo \"$?\"; echo later";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned observed = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION) {
+      ASSERT(op->value_len == 1 && op->value[0] == '7');
+      ++observed;
+    }
+  }
+  ASSERT(observed == 1);
+  source = "work() { return 7; }; work; v=$?; echo \"$v\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  source = "work() { logtool unknown; }; work; echo \"$?\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  source = "work() { return 7; }; work; for i in; do :; done; echo \"$?\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_loop_redirect_before_transfer) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x y; do >out echo \"$i\"; break; done", &graph) ==
@@ -44887,6 +44915,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);
+  RUN(lowered_function_result_consumed_by_actual_status_expansion);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);
