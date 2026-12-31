@@ -27,9 +27,9 @@ shell_record_status_t sg_record_contract(const shell_record_request_t *request,
   return SHELL_RECORD_OK;
 }
 
-static shell_record_status_t model_request(const shell_record_request_t *r,
-                                           shell_record_contract_t *out,
-                                           void *opaque) {
+static shell_record_status_t resolve_contract(const shell_record_request_t *r,
+                                              shell_record_contract_t *out,
+                                              void *opaque) {
   const sg_record_rule_t *rule = opaque;
   if (!rule->alternative_count)
     return sg_record_contract(r, &rule->form, out);
@@ -69,6 +69,29 @@ static shell_record_status_t model_request(const shell_record_request_t *r,
   *out = c;
   return SHELL_RECORD_OK;
 }
+typedef struct {
+  const sg_record_rule_t *rule;
+  shell_record_bytes_t input;
+  uint64_t changed;
+} observation_t;
+static shell_record_status_t model_request(const shell_record_request_t *r,
+                                           shell_record_contract_t *out,
+                                           void *opaque) {
+  observation_t *obs = opaque;
+  shell_record_status_t st = resolve_contract(r, out, (void *)obs->rule);
+  if (st != SHELL_RECORD_OK)
+    return st;
+  uint64_t bit = UINT64_C(1) << r->ordinal;
+  size_t begin = r->read->begin, end = r->read->end;
+  if (end > begin &&
+      (unsigned char)obs->input.data[end - 1u] == obs->rule->delimiter)
+    --end;
+  if (r->argument.length != end - begin ||
+      (end > begin &&
+       memcmp(r->argument.data, obs->input.data + begin, end - begin)))
+    obs->changed |= bit;
+  return SHELL_RECORD_OK;
+}
 sg_record_result_t sg_record_evaluate(const char *source, size_t length,
                                       const shell_record_inputs_t *inputs,
                                       const sg_record_rule_t *rule) {
@@ -77,11 +100,15 @@ sg_record_result_t sg_record_evaluate(const char *source, size_t length,
   r.analysis = shell_record_prepare(source, length, inputs, &program);
   if (r.analysis != SHELL_RECORD_OK)
     return r;
+  observation_t obs = {.rule = rule, .input = program.input.input};
   r.analysis = shell_record_analyze(&program, rule->delimiter, model_request,
-                                    (void *)rule, &r.coverage);
+                                    &obs, &r.coverage);
   if (r.analysis != SHELL_RECORD_OK)
     return r;
-  r.status = r.coverage.missing || r.coverage.unaligned ? SG_EFFECT_MATCH
-                                                        : SG_EFFECT_NO_MATCH;
+  r.changed = obs.changed;
+  r.status = (rule->require_original && r.changed) ||
+                     r.coverage.missing || r.coverage.unaligned
+                 ? SG_EFFECT_MATCH
+                 : SG_EFFECT_NO_MATCH;
   return r;
 }

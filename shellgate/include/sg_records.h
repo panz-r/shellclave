@@ -36,12 +36,18 @@ typedef struct {
   const sg_record_form_t *alternatives;
   size_t alternative_count;
   unsigned char delimiter;
+  /* Compare the actual quoted operand against original bytes excluding
+   * exactly one physical terminator. IFS trimming, discarded NUL and
+   * escape removal can change a payload without changing visit count. */
+  bool require_original;
 } sg_record_rule_t;
 typedef struct {
   sg_effect_status_t status;
   uint64_t rule_id;
   shell_record_status_t analysis; /* coverage is valid exactly when OK */
   shell_record_coverage_t coverage;
+  /* Bits index reached invocations, not physical record numbers. */
+  uint64_t changed;
 } sg_record_result_t;
 sg_record_result_t sg_record_evaluate(const char *source, size_t length,
                                       const shell_record_inputs_t *inputs,

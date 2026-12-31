@@ -702,6 +702,23 @@ static void overlapping_models_never_guess_a_cursor(void) {
   st_policy_free(any);
 }
 
+static void record_bytes_differ_despite_complete_coverage(void) {
+  shell_record_inputs_t in = queue_inputs();
+  st_policy_t *p = make_shape("worker *");
+  sg_record_rule_t rule = {.id = 1, .form = {.shape = p}, .delimiter = '\n'};
+  shell_record_file_t file = {SPAN("queue"), SPAN(" A \nB\0C\n")};
+  in.files = &file;
+  in.file_count = 1;
+  sg_record_result_t r =
+      sg_record_evaluate(shared_source, strlen(shared_source), &in, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.changed == 3 &&
+        !r.coverage.missing);
+  rule.require_original = true;
+  CHECK(sg_record_evaluate(shared_source, strlen(shared_source), &in, &rule)
+            .status == SG_EFFECT_MATCH);
+  st_policy_free(p);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -733,6 +750,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  record_bytes_differ_despite_complete_coverage();
   overlapping_models_never_guess_a_cursor();
   effect_queue_consumption_and_tail_recovery();
   only_exact_trie_forms_supply_consumption();
