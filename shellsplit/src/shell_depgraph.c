@@ -18233,6 +18233,41 @@ bool shell_dep_sparse_reference(const char *source, size_t length,
   return true;
 }
 
+bool shell_dep_sparse_literal_select_key(
+    const shell_dep_sparse_literal_array_t *array,
+    const shell_dep_sparse_reference_t *reference,
+    shell_arithmetic_lookup_fn lookup, void *context, uint64_t *key,
+    unsigned *entry, bool *present) {
+  if (reference->kind != SHELL_DEP_SPARSE_REFERENCE_ELEMENT ||
+      !reference->name || reference->name_length != array->name_length ||
+      memcmp(reference->name, array->name, array->name_length) ||
+      array->count > SHELL_DEP_MAX_TOKENS)
+    return false;
+  uint64_t selected = reference->literal_index;
+  if (reference->index_name) {
+    int64_t value;
+    if (!lookup(reference->index_name, reference->index_name_length, &value,
+                context) ||
+        value < 0)
+      return false;
+    selected = (uint64_t)value;
+  }
+  if (selected > INT64_MAX)
+    return false;
+  unsigned lo = 0, hi = array->count;
+  while (lo < hi) {
+    unsigned mid = lo + (hi - lo) / 2u;
+    if (array->entries[mid].key < selected)
+      lo = mid + 1u;
+    else
+      hi = mid;
+  }
+  *key = selected;
+  *entry = lo;
+  *present = lo < array->count && array->entries[lo].key == selected;
+  return true;
+}
+
 shell_dep_sparse_value_state_t shell_dep_sparse_literal_scalar_reference(
     const char *array_source, size_t array_length,
     const shell_dep_sparse_literal_array_t *array,
@@ -18261,15 +18296,12 @@ shell_dep_sparse_value_state_t shell_dep_sparse_literal_scalar_reference(
   }
   if (reference->kind != SHELL_DEP_SPARSE_REFERENCE_ELEMENT)
     return SHELL_DEP_SPARSE_VALUE_UNKNOWN;
-  uint64_t key = reference->literal_index;
-  if (reference->index_name) {
-    int64_t selected;
-    if (!lookup(reference->index_name, reference->index_name_length, &selected,
-                context) ||
-        selected < 0)
-      return SHELL_DEP_SPARSE_VALUE_UNKNOWN;
-    key = (uint64_t)selected;
-  }
+  uint64_t key;
+  unsigned entry;
+  bool present;
+  if (!shell_dep_sparse_literal_select_key(array, reference, lookup, context,
+                                           &key, &entry, &present))
+    return SHELL_DEP_SPARSE_VALUE_UNKNOWN;
   return shell_dep_sparse_literal_value(array_source, array_length, array, key,
                                         bytes, capacity, written);
 }
@@ -36618,6 +36650,33 @@ static SHELL_NONNULL(1, 2, 3) bool dep_sair_fragment_can_retain(
 _Static_assert(DEP_LOOP_WORD_FRAGMENT_LIMIT <= 16,
                "retained fragments fit a word's compact mask");
 
+static bool
+dep_sair_sparse_element_view(const dep_loop_variable_view_t *view,
+                             const shell_dep_sparse_reference_t *reference,
+                             const char **bytes, size_t *width) {
+  const shell_dep_sparse_literal_array_t *array = view->array;
+  if (!array || !view->array_values ||
+      reference->kind != SHELL_DEP_SPARSE_REFERENCE_ELEMENT ||
+      reference->name_length != array->name_length ||
+      memcmp(reference->name, array->name, array->name_length))
+    return false;
+  uint64_t key;
+  unsigned lo;
+  bool present;
+  if (!shell_dep_sparse_literal_select_key(array, reference,
+                                           dep_arithmetic_view_lookup,
+                                           (void *)view, &key, &lo, &present))
+    return false;
+  if (!present) {
+    *bytes = "";
+    *width = 0;
+    return true;
+  }
+  *bytes = view->array_values[lo].first;
+  *width = view->array_values[lo].first_length;
+  return true;
+}
+
 static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     dep_for_plan_scalar_composition_mode_impl(
         const dep_token_t *word, const dep_loop_variable_view_t *variables,
@@ -36660,10 +36719,27 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     char *decimal = plan->decimal[plan->count];
     unsigned positional;
     dep_loop_parameter_t positional_selection;
-    if (parameter.kind == SHELL_WORD_FRAGMENT_PARAMETER &&
-        shell_word_special_reference(word->start + parameter.start,
-                                     parameter.after - parameter.start, "?",
-                                     false)) {
+    shell_dep_sparse_reference_t sparse;
+    if (parameter.kind == SHELL_WORD_FRAGMENT_PARAMETER && variables->array &&
+        shell_dep_sparse_reference(word->start + parameter.start,
+                                   parameter.after - parameter.start,
+                                   &sparse)) {
+      if (parameter.quote != '"' ||
+          sparse.name_length != variables->array->name_length ||
+          memcmp(sparse.name, variables->array->name, sparse.name_length))
+        return SHELL_DEP_EUNMODELED;
+      if (sparse.kind == SHELL_DEP_SPARSE_REFERENCE_COUNT)
+        selected = dep_for_format_decimal_integer(
+            variables->array->count, false, decimal, &selected_length);
+      else if (!dep_sair_sparse_element_view(variables, &sparse, &selected,
+                                             &selected_length))
+        return SHELL_DEP_EUNMODELED;
+      identity = 0;
+      plan->uncached_arithmetic = true;
+    } else if (parameter.kind == SHELL_WORD_FRAGMENT_PARAMETER &&
+               shell_word_special_reference(word->start + parameter.start,
+                                            parameter.after - parameter.start,
+                                            "?", false)) {
       if (!variables->observed_status)
         return SHELL_DEP_EUNMODELED;
       selected = dep_for_format_decimal_integer(
@@ -36772,6 +36848,11 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
                                              &selection))
         return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC
                                              : SHELL_DEP_EPARSE;
+      if (variables->array &&
+          selection.name_length == variables->array->name_length &&
+          !memcmp(selection.name, variables->array->name,
+                  selection.name_length))
+        return SHELL_DEP_EUNMODELED;
       if (selection.name_length == 6u && selection.name_logical_length == 6u &&
           !memcmp(selection.name, "OPTIND", 6u)) {
         /* OPTIND is a typed parser index, never an ordinary writable
@@ -50163,6 +50244,19 @@ static SHELL_NONNULL(1, 2, 3) bool dep_sair_fragment_read(
   if (fragment->kind == SHELL_WORD_FRAGMENT_PARAMETER) {
     unsigned positional;
     dep_loop_parameter_t selection;
+    shell_dep_sparse_reference_t sparse;
+    if (shell_dep_sparse_reference(word->start + fragment->start,
+                                   fragment->after - fragment->start,
+                                   &sparse)) {
+      /* The index is an actual scalar read but never the byte origin of an
+       * array element. The separately owned immutable array is not a scalar. */
+      if (sparse.index_name)
+        *parameter = (dep_loop_parameter_t){
+            .name = sparse.index_name,
+            .name_length = sparse.index_name_length,
+            .name_logical_length = sparse.index_name_length};
+      return true;
+    }
     if (dep_sair_positional_selection(word->start + fragment->start,
                                       fragment->after - fragment->start,
                                       &positional, &selection) ||
@@ -50198,6 +50292,10 @@ static SHELL_NONNULL(1, 2, 3) uint32_t
                          const dep_loop_parameter_t *parameter) {
   if (fragment->kind != SHELL_WORD_FRAGMENT_PARAMETER)
     return 0;
+  shell_dep_sparse_reference_t sparse;
+  if (shell_dep_sparse_reference(word->start + fragment->start,
+                                 fragment->after - fragment->start, &sparse))
+    return 0u;
   uint32_t condition = shell_sair_scalar_copy_condition(parameter->op);
   if (!condition && dep_scalar_simple_identity_transform(parameter))
     condition = SHELL_SAIR_READ_COPY_IF_SET;

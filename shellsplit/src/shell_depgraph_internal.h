@@ -163,6 +163,15 @@ bool shell_dep_sparse_array_source_prefix(
     const char *source, size_t length, size_t *start, size_t *end, size_t *next,
     shell_dep_sparse_literal_array_t *array) SHELL_NONNULL(1, 3, 4, 5, 6);
 
+/* Exact selected array key from the actual incoming numeric scalar or
+ * literal subscript. Presence is a property of the inventory, not inferred
+ * from nonempty bytes or cardinality. */
+bool shell_dep_sparse_literal_select_key(
+    const shell_dep_sparse_literal_array_t *array,
+    const shell_dep_sparse_reference_t *reference,
+    shell_arithmetic_lookup_fn lookup, void *context, uint64_t *key,
+    unsigned *entry, bool *present) SHELL_NONNULL(1, 2, 3, 5, 6, 7);
+
 /* Static ordinary -v destination and complete passive data-field grammar.
  * The bound variant borrows exact incoming bytes from the caller and uses
  * the same literal format replay as constant assignment/stdout. */
