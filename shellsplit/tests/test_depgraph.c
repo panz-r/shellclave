@@ -25509,6 +25509,35 @@ TEST(lowered_function_terminal_return_exact_byte) {
   pass_count++;
 }
 
+TEST(lowered_function_return_excludes_unreached_suffix_effects) {
+  shell_dep_graph_t graph;
+  const char *source = "set -- caller; work() { echo \"$1\"; return 3; set -- "
+                       "bad; logtool never; }; work callee; echo \"$1\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(count_type(&graph, SHELL_NODE_CMD) == 3);
+  unsigned returns = 0, observed = 0;
+  static const char *expected[] = {"callee", "caller"};
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_FUNCTION_RETURN) {
+      ASSERT(op->detail == 4u);
+      ++returns;
+    }
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION) {
+      ASSERT(observed < 2 && op->value_len == strlen(expected[observed]) &&
+             !memcmp(op->value, expected[observed], op->value_len));
+      ++observed;
+    }
+  }
+  ASSERT(returns == 1 && observed == 2);
+  source = "work() { return 3 && echo never; :; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_return_of_fixed_builtin) {
   shell_dep_graph_t graph;
   const char *source = "work() { true ignored; }; work";
@@ -44576,6 +44605,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_definition_is_not_body_execution);
   RUN(lowered_function_activation_restores_caller_positionals);
   RUN(lowered_function_terminal_return_exact_byte);
+  RUN(lowered_function_return_excludes_unreached_suffix_effects);
   RUN(lowered_function_implicit_return_of_fixed_builtin);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);

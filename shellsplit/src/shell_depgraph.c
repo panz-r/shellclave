@@ -48502,6 +48502,34 @@ static bool dep_sair_function_tail(const char *source,
                              &plan) != SHELL_DEP_OK ||
       plan.body.group_count || !plan.body.count)
     return false;
+  /* A direct return truncates this straight-line activation at its own
+   * source position. The parser still validates the lexical suffix, but
+   * neither its commands nor its state changes are reached. */
+  for (uint32_t j = 0; j < plan.body.count; ++j) {
+    const shell_range_t *range = &plan.body.cmds[j];
+    dep_token_list_t request;
+    uint16_t raw;
+    size_t start = def->body_start + range->start;
+    if (range->kind != SHELL_COMMAND_SIMPLE ||
+        scan_tokens(source, start, range->len, range->kind, &request) ||
+        request.malformed || !request.count)
+      return false;
+    if (!dep_token_static_equals(&request.tokens[0], "return"))
+      continue;
+    if (range->modifiers ||
+        (range->type != SHELL_TYPE_SIMPLE &&
+         range->type != SHELL_TYPE_SEMICOLON) ||
+        (j + 1u < plan.body.count &&
+         plan.body.cmds[j + 1u].type != SHELL_TYPE_SIMPLE &&
+         plan.body.cmds[j + 1u].type != SHELL_TYPE_SEMICOLON) ||
+        !dep_sair_literal_return_request(&request, &raw))
+      return false;
+    *tail = (dep_sair_function_tail_t){.execution_end = start,
+                                       .request_start = start,
+                                       .request_end = start + range->len,
+                                       .raw = raw};
+    return true;
+  }
   const shell_range_t *last = &plan.body.cmds[plan.body.count - 1u];
   dep_token_list_t argv;
   size_t start = def->body_start + last->start;
@@ -48511,11 +48539,6 @@ static bool dep_sair_function_tail(const char *source,
       argv.malformed || !argv.count)
     return false;
   *tail = (dep_sair_function_tail_t){.execution_end = def->body_end};
-  if (dep_sair_literal_return_request(&argv, &tail->raw)) {
-    tail->execution_end = tail->request_start = start;
-    tail->request_end = start + last->len;
-    return true;
-  }
   bool setup = false;
   for (unsigned j = 1u; j < argv.count; ++j)
     setup |= classify_redirect(&argv.tokens[j]) != DEP_REDIRECT_NONE;
