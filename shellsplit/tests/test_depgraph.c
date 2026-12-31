@@ -25593,6 +25593,42 @@ TEST(lowered_function_actual_arguments_precede_callee_scalar_changes) {
   pass_count++;
 }
 
+TEST(lowered_function_forwards_actual_vector_and_selected_slice) {
+  shell_dep_graph_t graph;
+  const char *source = "set -- '' 'a b' c; work() { shift; echo \"$1\"; :; }; "
+                       "work \"$@\"; echo \"$#\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const char *expected[] = {"a b", "3"};
+  unsigned observed = 0, calls = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_FUNCTION_CALL) {
+      ASSERT(op->detail == 3u);
+      ++calls;
+    }
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION) {
+      ASSERT(observed < 2 && op->value_len == strlen(expected[observed]) &&
+             !memcmp(op->value, expected[observed], op->value_len));
+      ++observed;
+    }
+  }
+  ASSERT(observed == 2 && calls == 1);
+  source = "set -- a b; work() { echo \"$1\"; :; }; work \"${@:2:1}\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  source = "set --; work() { echo \"$#\"; :; }; work \"$@\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  source = "work() { :; }; work \"$@\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_return_of_fixed_builtin) {
   shell_dep_graph_t graph;
   const char *source = "work() { true ignored; }; work";
@@ -44663,6 +44699,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_return_excludes_unreached_suffix_effects);
   RUN(lowered_function_return_value_from_current_callee_frame);
   RUN(lowered_function_actual_arguments_precede_callee_scalar_changes);
+  RUN(lowered_function_forwards_actual_vector_and_selected_slice);
   RUN(lowered_function_implicit_return_of_fixed_builtin);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);

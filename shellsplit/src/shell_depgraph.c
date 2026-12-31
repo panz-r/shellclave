@@ -48438,6 +48438,55 @@ static bool dep_sair_function_call_root(const shell_loop_span_t *spans,
   return true;
 }
 
+static bool dep_sair_call_word_vector(const dep_token_t *arg,
+                                      shell_word_positional_slice_t *slice,
+                                      bool *sliced) {
+  *sliced = shell_word_quoted_positional_slice(arg->start, arg->len, slice) &&
+            !slice->joined;
+  return *sliced ||
+         shell_word_special_reference(arg->start, arg->len, "@", true);
+}
+static bool dep_sair_call_vector(const dep_token_list_t *argv,
+                                 shell_word_positional_slice_t *slice,
+                                 bool *sliced) {
+  return argv->count == 2u &&
+         dep_sair_call_word_vector(&argv->tokens[1], slice, sliced);
+}
+
+static shell_dep_error_t
+dep_sair_build_call_frame(const dep_token_list_t *argv,
+                          const dep_loop_variable_view_t *incoming, bool replay,
+                          const dep_sair_positional_frame_t **out) {
+  shell_word_positional_slice_t slice;
+  bool sliced;
+  if (!dep_sair_call_vector(argv, &slice, &sliced))
+    return dep_sair_build_frame(argv, 1u, incoming, replay, out);
+  const dep_sair_positional_frame_t *frame = incoming->positionals;
+  if (!frame)
+    return SHELL_DEP_EUNMODELED;
+  /* A fresh activation can borrow a complete immutable vector. Its
+   * replacement or consuming shift changes only its own frame pointer. */
+  if (!sliced) {
+    *out = frame;
+    return SHELL_DEP_OK;
+  }
+  size_t first, count;
+  if (!shell_word_positional_exact_slice(slice, frame->count, &first, &count))
+    return SHELL_DEP_EUNMODELED;
+  dep_sair_positional_frame_t *selected =
+      replay
+          ? shell_source_stack_push(sizeof(*selected),
+                                    _Alignof(dep_sair_positional_frame_t))
+          : shell_source_scratch_take_array(
+                1u, sizeof(*selected), _Alignof(dep_sair_positional_frame_t));
+  if (!selected)
+    return SHELL_DEP_EWORKSPACE;
+  *selected = (dep_sair_positional_frame_t){.count = (unsigned)count,
+                                            .fields = frame->fields + first};
+  *out = selected;
+  return SHELL_DEP_OK;
+}
+
 static bool dep_sair_function_argv_shape(const dep_token_list_t *argv) {
   if (!argv->count || argv->malformed)
     return false;
@@ -48616,7 +48665,7 @@ dep_loop_activate_function(dep_loop_lowering_t *script, size_t function,
   const dep_loop_variable_view_t incoming = dep_loop_variable_view(script);
   const dep_sair_positional_frame_t *caller = script->positionals;
   status =
-      dep_sair_build_frame(argv, 1u, &incoming, false, &script->positionals);
+      dep_sair_build_call_frame(argv, &incoming, false, &script->positionals);
   if (status != SHELL_DEP_OK)
     return status;
   status = dep_sair_plan_op(script, SHELL_SAIR_FUNCTION_CALL, offset, length,
@@ -60856,11 +60905,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
             &scope, g->sair_source + op->source_offset, op->source_length,
             scratch, replay_size);
         caller_positionals = variable_view.positionals;
-        bool ok =
-            dep_sair_borrow_function_argv(g, op, &argv) &&
-            argv.count - 1u == op->detail &&
-            dep_sair_build_frame(&argv, 1u, &variable_view, true,
-                                 &variable_view.positionals) == SHELL_DEP_OK;
+        const dep_sair_positional_frame_t *activation = NULL;
+        bool ok = dep_sair_borrow_function_argv(g, op, &argv) &&
+                  dep_sair_build_call_frame(&argv, &variable_view, true,
+                                            &activation) == SHELL_DEP_OK &&
+                  activation && activation->count == op->detail;
+        if (ok)
+          variable_view.positionals = activation;
         shell_source_workspace_end(&scope);
         if (!ok)
           dep_validation_error(r, "invalid actual call frame");
@@ -61580,8 +61631,12 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
              call_end = call_start + range->len;
       const shell_sair_operation_t *call = dep_sair_journal_take(
           r, SHELL_SAIR_FUNCTION_CALL, call_start, call_end, false);
+      shell_word_positional_slice_t slice;
+      bool sliced;
+      bool vector = dep_sair_call_vector(&tokens, &slice, &sliced);
       if (!call || call->index != def->start ||
-          call->detail != tokens.count - 1u)
+          call->detail > SHELL_DEP_MAX_TOKENS ||
+          (!vector && call->detail != tokens.count - 1u))
         return false;
       r->active_function = true;
       bool ok = dep_sair_journal_segment(r, def->body_start, tail.execution_end,
@@ -62605,13 +62660,15 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
             dep_sair_function_call_root(spans, span_count, op->source_offset);
       if (ok) {
         ok &= op->index == spans[owner].start &&
-              op->detail == argv.count - 1u &&
               dep_sair_function_tail(graph->sair_source, &spans[owner],
                                      &active_tail);
         active_request = false;
         caller_positionals = variable_view.positionals;
-        ok &= dep_sair_build_frame(&argv, 1u, &variable_view, true,
-                                   &variable_view.positionals) == SHELL_DEP_OK;
+        ok &= dep_sair_build_call_frame(&argv, &variable_view, true,
+                                        &variable_view.positionals) ==
+              SHELL_DEP_OK;
+        if (ok)
+          ok &= variable_view.positionals->count == op->detail;
         active_call = op;
       }
       break;
