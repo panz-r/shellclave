@@ -18439,11 +18439,12 @@ bool shell_dep_sparse_array_source_prefix(
   return true;
 }
 
-bool shell_dep_arithmetic_for_phase_marker(
+bool shell_dep_sparse_arithmetic_for_phase_marker(
     const char *source, size_t length, size_t owner,
     shell_arithmetic_for_phase_t phase, uint32_t ordinal,
     shell_arithmetic_lookup_fn lookup, void *context,
-    shell_sair_operation_t *op, shell_arithmetic_for_result_t *result) {
+    shell_sair_operation_t *op, shell_arithmetic_for_result_t *result,
+    const shell_dep_sparse_literal_array_t *array) {
   if (!ordinal || owner > UINT32_MAX || phase > SHELL_ARITH_FOR_ADVANCE)
     return false;
   shell_arithmetic_for_source_t header;
@@ -18451,10 +18452,19 @@ bool shell_dep_arithmetic_for_phase_marker(
   if (!shell_tokenizer_arithmetic_for_source(source, length, owner, &header) ||
       header.header_start > UINT32_MAX ||
       header.header_end - header.header_start > UINT32_MAX ||
-      !shell_arithmetic_for_evaluate(source + header.fields.starts[phase],
-                                     header.fields.lengths[phase], phase,
-                                     lookup, context, &actual))
+      phase > SHELL_ARITH_FOR_ADVANCE)
     return false;
+  const char *expression = source + header.fields.starts[phase];
+  size_t width = header.fields.lengths[phase];
+  if (!shell_arithmetic_for_evaluate(expression, width, phase, lookup, context,
+                                     &actual)) {
+    bool truth;
+    if (!array || phase != SHELL_ARITH_FOR_CONDITION ||
+        !shell_dep_sparse_literal_count_condition(expression, width, array,
+                                                  lookup, context, &truth))
+      return false;
+    actual = (shell_arithmetic_for_result_t){.value = truth};
+  }
   *op = (shell_sair_operation_t){
       .kind = SHELL_SAIR_ARITHMETIC_FOR_PHASE,
       .before_ordinal = ordinal,
@@ -18466,6 +18476,15 @@ bool shell_dep_arithmetic_for_phase_marker(
       .value_kind = SHELL_SAIR_VALUE_NONE};
   *result = actual;
   return true;
+}
+
+bool shell_dep_arithmetic_for_phase_marker(
+    const char *source, size_t length, size_t owner,
+    shell_arithmetic_for_phase_t phase, uint32_t ordinal,
+    shell_arithmetic_lookup_fn lookup, void *context,
+    shell_sair_operation_t *op, shell_arithmetic_for_result_t *result) {
+  return shell_dep_sparse_arithmetic_for_phase_marker(
+      source, length, owner, phase, ordinal, lookup, context, op, result, NULL);
 }
 
 bool shell_dep_arithmetic_for_body_marker(
@@ -36361,18 +36380,28 @@ bool shell_dep_sparse_literal_count_reads(
   return true;
 }
 
-bool shell_dep_arithmetic_for_phase_reads(const char *source, size_t length,
-                                          size_t owner,
-                                          shell_arithmetic_for_phase_t phase,
-                                          uint32_t ordinal,
-                                          shell_sair_operation_t *reads,
-                                          unsigned capacity, unsigned *count) {
+static bool dep_sparse_arithmetic_for_phase_reads(
+    const char *source, size_t length, size_t owner,
+    shell_arithmetic_for_phase_t phase, uint32_t ordinal,
+    shell_sair_operation_t *reads, unsigned capacity, unsigned *count,
+    const shell_dep_sparse_literal_array_t *array) {
   *count = 0u;
   if (!ordinal || phase > SHELL_ARITH_FOR_ADVANCE)
     return false;
   shell_arithmetic_for_source_t header;
   if (!shell_tokenizer_arithmetic_for_source(source, length, owner, &header))
     return false;
+  if (array && phase == SHELL_ARITH_FOR_CONDITION) {
+    const char *expr = source + header.fields.starts[phase];
+    size_t width = header.fields.lengths[phase], left;
+    char comparison;
+    bool inclusive;
+    if (dep_sparse_count_condition_parts(expr, width, array, &left, &comparison,
+                                         &inclusive))
+      return shell_dep_sparse_literal_count_reads(
+          source, length, header.fields.starts[phase], width, array, ordinal,
+          reads, capacity, count);
+  }
   const char *text = source + header.fields.starts[phase];
   size_t width = header.fields.lengths[phase], at = 0;
   while (at < width && shell_ascii_space((unsigned char)text[at]))
@@ -36399,22 +36428,33 @@ bool shell_dep_arithmetic_for_phase_reads(const char *source, size_t length,
   return true;
 }
 
-bool shell_dep_arithmetic_for_phase_replay(
+bool shell_dep_arithmetic_for_phase_reads(const char *source, size_t length,
+                                          size_t owner,
+                                          shell_arithmetic_for_phase_t phase,
+                                          uint32_t ordinal,
+                                          shell_sair_operation_t *reads,
+                                          unsigned capacity, unsigned *count) {
+  return dep_sparse_arithmetic_for_phase_reads(
+      source, length, owner, phase, ordinal, reads, capacity, count, NULL);
+}
+
+static bool dep_sparse_arithmetic_for_phase_replay(
     const char *source, size_t length, size_t owner,
     shell_arithmetic_for_phase_t role, uint32_t ordinal,
     shell_arithmetic_lookup_fn lookup, void *context,
     const shell_sair_operation_t *phase, const shell_sair_operation_t *reads,
-    unsigned count, shell_arithmetic_for_result_t *result) {
+    unsigned count, shell_arithmetic_for_result_t *result,
+    const shell_dep_sparse_literal_array_t *array) {
   shell_sair_operation_t expected, inventory[DEP_LOOP_WORD_FRAGMENT_LIMIT];
   shell_arithmetic_for_result_t actual;
   unsigned actual_count;
   if (count > DEP_LOOP_WORD_FRAGMENT_LIMIT || (count && !reads) ||
-      !shell_dep_arithmetic_for_phase_marker(source, length, owner, role,
-                                             ordinal, lookup, context,
-                                             &expected, &actual) ||
-      !shell_dep_arithmetic_for_phase_reads(
+      !shell_dep_sparse_arithmetic_for_phase_marker(
+          source, length, owner, role, ordinal, lookup, context, &expected,
+          &actual, array) ||
+      !dep_sparse_arithmetic_for_phase_reads(
           source, length, owner, role, ordinal, inventory,
-          DEP_LOOP_WORD_FRAGMENT_LIMIT, &actual_count) ||
+          DEP_LOOP_WORD_FRAGMENT_LIMIT, &actual_count, array) ||
       actual_count != count || phase->kind != expected.kind ||
       phase->before_ordinal != ordinal || phase->index != expected.index ||
       phase->detail != expected.detail ||
@@ -36436,6 +36476,17 @@ bool shell_dep_arithmetic_for_phase_replay(
   }
   *result = actual;
   return true;
+}
+
+bool shell_dep_arithmetic_for_phase_replay(
+    const char *source, size_t length, size_t owner,
+    shell_arithmetic_for_phase_t role, uint32_t ordinal,
+    shell_arithmetic_lookup_fn lookup, void *context,
+    const shell_sair_operation_t *phase, const shell_sair_operation_t *reads,
+    unsigned count, shell_arithmetic_for_result_t *result) {
+  return dep_sparse_arithmetic_for_phase_replay(source, length, owner, role,
+                                                ordinal, lookup, context, phase,
+                                                reads, count, result, NULL);
 }
 
 static bool dep_arithmetic_source_projection(const char *source,
@@ -52107,12 +52158,13 @@ dep_loop_plan_arithmetic_for_phase(dep_loop_lowering_t *script,
   shell_sair_operation_t phase, reads[DEP_LOOP_WORD_FRAGMENT_LIMIT];
   shell_arithmetic_for_result_t actual;
   unsigned count;
-  if (!shell_dep_arithmetic_for_phase_marker(
+  if (!shell_dep_sparse_arithmetic_for_phase_marker(
           script->source, span->end, span->start, role, ordinal,
-          dep_arithmetic_view_lookup, (void *)&view, &phase, &actual) ||
-      !shell_dep_arithmetic_for_phase_reads(
+          dep_arithmetic_view_lookup, (void *)&view, &phase, &actual,
+          script->array) ||
+      !dep_sparse_arithmetic_for_phase_reads(
           script->source, span->end, span->start, role, ordinal, reads,
-          DEP_LOOP_WORD_FRAGMENT_LIMIT, &count) ||
+          DEP_LOOP_WORD_FRAGMENT_LIMIT, &count, script->array) ||
       !shell_arithmetic_for_control_expression(control, role, &actual))
     return dep_composition_status(SHELL_DEP_EUNMODELED);
   for (unsigned j = 0; j < count; ++j) {
@@ -69124,12 +69176,12 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       ok &= owner < span_count && role <= SHELL_ARITH_FOR_ADVANCE &&
             !arithmetic_for_store_phase;
       if (ok)
-        ok = shell_dep_arithmetic_for_phase_replay(
+        ok = dep_sparse_arithmetic_for_phase_replay(
                  graph->sair_source, graph->sair_source_len, spans[owner].start,
                  (shell_arithmetic_for_phase_t)role, op->before_ordinal,
                  dep_arithmetic_view_lookup, &variable_view, op,
                  &graph->sair_operations[first], i - first,
-                 &arithmetic_for_value) &&
+                 &arithmetic_for_value, variable_view.array) &&
              dep_sair_claim_observations(claimed, first, i, &claimed_count);
       if (ok) {
         uint64_t bit = UINT64_C(1) << owner;

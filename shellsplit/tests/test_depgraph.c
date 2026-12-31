@@ -29523,6 +29523,31 @@ TEST(sparse_array_count_condition_read_inventory_does_not_invent_array_scalar) {
   pass_count++;
 }
 
+TEST(
+    arithmetic_for_actual_array_count_phase_uses_typed_cardinality_not_dense_index) {
+  const char *literal = "jobs=([2]=a [5]=b)",
+             *source = "for ((i=0;i<${#jobs[@]};i++)); do :; done";
+  shell_dep_sparse_literal_array_t array;
+  ASSERT(
+      shell_dep_sparse_literal_array_parse(literal, strlen(literal), &array));
+  shell_sair_operation_t phase;
+  shell_arithmetic_for_result_t actual;
+  int64_t index = 1;
+  ASSERT(!shell_dep_arithmetic_for_phase_marker(
+      source, strlen(source), 0, SHELL_ARITH_FOR_CONDITION, 1,
+      test_for_header_numeric_lookup, &index, &phase, &actual));
+  ASSERT(shell_dep_sparse_arithmetic_for_phase_marker(
+      source, strlen(source), 0, SHELL_ARITH_FOR_CONDITION, 1,
+      test_for_header_numeric_lookup, &index, &phase, &actual, &array));
+  ASSERT(actual.value == 1 && !actual.store && phase.detail == 9u);
+  index = 2;
+  ASSERT(shell_dep_sparse_arithmetic_for_phase_marker(
+      source, strlen(source), 0, SHELL_ARITH_FOR_CONDITION, 1,
+      test_for_header_numeric_lookup, &index, &phase, &actual, &array));
+  ASSERT(!actual.value && phase.detail == 1u);
+  pass_count++;
+}
+
 TEST(lowered_function_terminal_getopts_returns_actual_parser_byte) {
   shell_dep_graph_t graph;
   const char *source =
@@ -49084,6 +49109,7 @@ int main(int argc, char **argv) {
   RUN(sparse_array_arithmetic_count_comparison_does_not_certify_dense_subscripts);
   RUN(sparse_array_first_source_declaration_requires_actual_standalone_word_boundary);
   RUN(sparse_array_count_condition_read_inventory_does_not_invent_array_scalar);
+  RUN(arithmetic_for_actual_array_count_phase_uses_typed_cardinality_not_dense_index);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);

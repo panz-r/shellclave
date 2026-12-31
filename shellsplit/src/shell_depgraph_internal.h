@@ -172,6 +172,15 @@ bool shell_dep_sparse_literal_count_reads(
     shell_sair_operation_t *reads, unsigned capacity, unsigned *count)
     SHELL_NONNULL(1, 5, 7, 9);
 
+/* The same source-owned phase marker may borrow a separately proved array
+ * cardinality for its selected comparison, not a fabricated scalar. */
+bool shell_dep_sparse_arithmetic_for_phase_marker(
+    const char *source, size_t length, size_t owner,
+    shell_arithmetic_for_phase_t phase, uint32_t ordinal,
+    shell_arithmetic_lookup_fn lookup, void *context,
+    shell_sair_operation_t *op, shell_arithmetic_for_result_t *result,
+    const shell_dep_sparse_literal_array_t *array) SHELL_NONNULL(1, 6, 8, 9);
+
 /* Exact selected array key from the actual incoming numeric scalar or
  * literal subscript. Presence is a property of the inventory, not inferred
  * from nonempty bytes or cardinality. */
