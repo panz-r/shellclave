@@ -27313,6 +27313,21 @@ TEST(lowered_function_guard_chain_completed_pure_term_status) {
   pass_count++;
 }
 
+TEST(lowered_function_guard_chain_completed_shift_status_and_frame) {
+  shell_dep_graph_t graph;
+  const char *source = "work() { true; if shift 3 || test \"$?\" = 1; then "
+                       "logtool \"$#\"; else return 7; fi; :; }; work a b";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  source = "work() { false; if shift && test \"$?\" = 0; then logtool \"$#\"; "
+           "else return 7; fi; :; }; work a b";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -46614,6 +46629,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_mixed_composed_positional_for_snapshot_fields);
   RUN(lowered_function_guard_chain_completed_fixed_term_status);
   RUN(lowered_function_guard_chain_completed_pure_term_status);
+  RUN(lowered_function_guard_chain_completed_shift_status_and_frame);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

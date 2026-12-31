@@ -51869,7 +51869,10 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
           return status;
       }
       *success = shifted ^ ((range->pipeline_negation_count & 1u) != 0);
-      script->observed_status = 0u;
+      script->observed_status =
+          (script->active_function || script->observe_root_status)
+              ? (*success ? 1u : 2u)
+              : 0u;
       continue;
     }
     dep_partial_test_t partial = {0};
@@ -62871,7 +62874,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
      * only an independently admitted literal replacement, after verifying
      * arguments against the old activation. The operation journal separately
      * proves that each occurrence was actually reached. */
-    bool frame_transition = false;
+    uint16_t frame_transition = 0u;
     if (r->valid && cmd->token_count) {
       dep_token_t name = {cmd->tokens[0], cmd->token_lens[0]};
       if (dep_token_static_equals(&name, "set")) {
@@ -62901,7 +62904,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
             dep_validation_error(
                 r, "CMD node %u: inconsistent positional replacement", i);
           else
-            frame_transition = true;
+            frame_transition = 1u;
         }
       } else if (dep_token_static_equals(&name, "shift")) {
         dep_token_list_t argv;
@@ -62923,21 +62926,26 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
         shell_dep_error_t status =
             dep_sair_shift_argv(&argv, &variable_view, &count);
         shell_source_workspace_end(&scope);
+        bool shifted = status == SHELL_DEP_OK &&
+                       (!count || (variable_view.positionals &&
+                                   count <= variable_view.positionals->count));
         if (status != SHELL_DEP_OK || (count && !variable_view.positionals) ||
-            ((!count || count <= variable_view.positionals->count) &&
-             dep_sair_shift_frame(variable_view.positionals, count, true,
-                                  &variable_view.positionals) != SHELL_DEP_OK))
+            (shifted && dep_sair_shift_frame(
+                            variable_view.positionals, count, true,
+                            &variable_view.positionals) != SHELL_DEP_OK) ||
+            command_raw != (shifted ? 1u : 2u))
           dep_validation_error(r, "CMD node %u: inconsistent positional shift",
                                i);
         else
-          frame_transition = command_raw == 1u;
+          frame_transition = shifted ? 1u : 2u;
       }
     }
     uint16_t fixed = dep_sair_fixed_simple_raw(cmd);
     if (!fixed)
       fixed = dep_sair_pure_guard_raw(cmd);
     variable_view.observed_status =
-        (fixed == command_raw || (frame_transition && command_raw == 1u))
+        (fixed == command_raw ||
+         (frame_transition && frame_transition == command_raw))
             ? command_raw
             : 0u;
     if (variable_view.observed_status && (cmd->pipeline_negation_count & 1u))
@@ -63960,6 +63968,9 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
                         parsed.cmds[j + 1u].type != SHELL_TYPE_PIPELINE) &&
                        dep_sair_fixed_simple_raw(cmd) &&
                        last->detail == dep_sair_fixed_simple_raw(cmd);
+    if (guard && chain && positional_shift &&
+        r->truth[last->index] != SHELL_CONDITIONAL_UNKNOWN)
+      status_available = true;
     if (status_available) {
       r->last_status = (uint16_t)last->detail;
       if (range->pipeline_negation_count & 1u)
@@ -65821,8 +65832,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           !index->pipe_predecessor_node[node] &&
                   !index->pipe_successor_node[node] &&
                   (dep_sair_fixed_simple_raw(command) == op->detail ||
-                   (dep_sair_pure_guard_raw(command) &&
-                    frame_return[node] == op->detail) ||
+                   (frame_return[node] && frame_return[node] == op->detail) ||
                    (positional_set && op->detail == 1u))
               ? (uint16_t)op->detail
               : 0u;
