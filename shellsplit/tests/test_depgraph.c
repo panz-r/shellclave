@@ -25889,6 +25889,30 @@ TEST(lowered_function_frame_transition_status_observation) {
   pass_count++;
 }
 
+TEST(lowered_function_post_negation_status_observation) {
+  shell_dep_graph_t graph;
+  const char *source = "work() { ! false; echo \"$?\"; ! ! false; echo \"$?\"; "
+                       "! true; return; }; work; echo \"$?\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const char expected[] = "011";
+  unsigned count = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION) {
+      ASSERT(count < 3 && op->value_len == 1 &&
+             op->value[0] == expected[count]);
+      ++count;
+    }
+  }
+  ASSERT(count == 3);
+  source = "work() { ! false | true; return; }; work; echo \"$?\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -45134,6 +45158,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_argumentless_return_observes_completed_activation);
   RUN(lowered_function_direct_builtin_status_observation);
   RUN(lowered_function_frame_transition_status_observation);
+  RUN(lowered_function_post_negation_status_observation);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

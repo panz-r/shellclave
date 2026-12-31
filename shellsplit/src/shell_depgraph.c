@@ -48207,7 +48207,8 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
       terminal->kind == SHELL_COMMAND_SIMPLE &&
       (terminal->type == SHELL_TYPE_SIMPLE ||
        terminal->type == SHELL_TYPE_SEMICOLON) &&
-      !terminal->modifiers && !(terminal->features & SHELL_FEAT_BACKGROUND)) {
+      !(terminal->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) &&
+      !(terminal->features & SHELL_FEAT_BACKGROUND)) {
     dep_token_list_t argv;
     if (!scan_tokens(script->source + start, terminal->start, terminal->len,
                      terminal->kind, &argv) &&
@@ -48221,6 +48222,8 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
           script->observed_status = 1u;
         else if (dep_token_static_equals(&argv.tokens[0], "false"))
           script->observed_status = 2u;
+        if (script->observed_status && (terminal->pipeline_negation_count & 1u))
+          script->observed_status = script->observed_status == 1u ? 2u : 1u;
       }
     }
   }
@@ -61483,11 +61486,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
     }
     uint16_t fixed = dep_sair_fixed_simple_raw(cmd);
     variable_view.observed_status =
-        !cmd->pipeline_negation_count &&
-                (fixed == command_raw ||
-                 (frame_transition && command_raw == 1u))
+        (fixed == command_raw || (frame_transition && command_raw == 1u))
             ? command_raw
             : 0u;
+    if (variable_view.observed_status && (cmd->pipeline_negation_count & 1u))
+      variable_view.observed_status =
+          variable_view.observed_status == 1u ? 2u : 1u;
   }
   shell_source_stack_rewind(mark);
   shell_source_operation_restore(&previous);
@@ -62258,7 +62262,8 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
                                  false);
     if (!last)
       return false;
-    status_available = !guard && !range->modifiers &&
+    status_available = !guard &&
+                       !(range->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) &&
                        range->type != SHELL_TYPE_PIPELINE &&
                        (j + 1u == parsed.count ||
                         parsed.cmds[j + 1u].type != SHELL_TYPE_PIPELINE) &&
@@ -63735,13 +63740,16 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       } else
         unclaimed_return[node] = (uint16_t)op->detail;
       variable_view.observed_status =
-          !command->pipeline_negation_count &&
-                  !index->pipe_predecessor_node[node] &&
+          !index->pipe_predecessor_node[node] &&
                   !index->pipe_successor_node[node] &&
                   (dep_sair_fixed_simple_raw(command) == op->detail ||
                    (positional_set && op->detail == 1u))
               ? (uint16_t)op->detail
               : 0u;
+      if (variable_view.observed_status &&
+          (command->pipeline_negation_count & 1u))
+        variable_view.observed_status =
+            variable_view.observed_status == 1u ? 2u : 1u;
       ++commands;
       last = node++;
       last_command_op = i;
