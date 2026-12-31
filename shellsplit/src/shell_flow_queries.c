@@ -3481,8 +3481,27 @@ bool shell_reached_positional_slice_frame(shell_flow_positional_frame_t *frame,
         .owner = SHELL_FLOW_NO_OWNER, .skipped = 0u, .count = 0u};
     return true;
   }
-  if (frame->count == UINT8_MAX)
-    return false;
+  if (frame->count == UINT8_MAX) {
+    if (slice.negative)
+      return false;
+    unsigned lo = shell_flow_positional_minimum(*frame);
+    unsigned hi = shell_flow_positional_maximum(*frame);
+    size_t lower = flow_positive_slice_count(lo, slice);
+    size_t upper = hi != UINT8_MAX ? flow_positive_slice_count(hi, slice)
+                   : slice.bounded ? slice.limit
+                                   : UINT8_MAX;
+    if (lower != upper || upper > SHELL_DEP_MAX_TOKENS)
+      return false;
+    /* A finite invariant contribution is an exact selected span even
+     * though its parent frame is not exact. An empty span reads no input. */
+    if (lower &&
+        (slice.offset - 1u > (size_t)SHELL_DEP_MAX_TOKENS - frame->skipped))
+      return false;
+    if (lower)
+      frame->skipped += (uint8_t)(slice.offset - 1u);
+    frame->count = (uint8_t)lower;
+    return true;
+  }
   size_t count = frame->count;
   size_t start;
   if (slice.negative) {
@@ -4918,7 +4937,10 @@ static bool flow_positional_field_impl(
                 shell_flow_positional_frame_t span = {
                     .owner = SHELL_FLOW_NO_OWNER,
                     .skipped = 0u,
-                    .count = (uint8_t)prior_count};
+                    .count = (uint8_t)prior_count,
+                    .minimum = frames ? frames[point->owner].minimum : 0u,
+                    .maximum =
+                        frames ? frames[point->owner].maximum : UINT8_MAX};
                 if (sliced &&
                     !shell_reached_positional_slice_frame(&span, request)) {
                   /* An admitted positive slice has stable source ordinals.
@@ -5130,7 +5152,9 @@ static bool flow_positional_field_impl(
               shell_flow_positional_frame_t span = {
                   .owner = SHELL_FLOW_NO_OWNER,
                   .skipped = 0u,
-                  .count = frames[point->owner].count};
+                  .count = frames[point->owner].count,
+                  .minimum = frames[point->owner].minimum,
+                  .maximum = frames[point->owner].maximum};
               if (slice_join &&
                   !shell_reached_positional_slice_frame(&span, joined_slice))
                 return true;
@@ -5320,7 +5344,9 @@ static bool flow_pair_forwarded_coordinate(const shell_dep_cmd_t *cmd,
       return false;
     if (whole || sliced) {
       shell_flow_positional_frame_t span = {.owner = SHELL_FLOW_NO_OWNER,
-                                            .count = frame.count};
+                                            .count = frame.count,
+                                            .minimum = frame.minimum,
+                                            .maximum = frame.maximum};
       if (sliced && !shell_reached_positional_slice_frame(&span, request))
         return false;
       if (span.count == UINT8_MAX) {
@@ -8178,10 +8204,11 @@ static bool flow_getopts_data_word(const shell_dep_cmd_t *cmd, unsigned token,
   size_t width = cmd->token_lens[token];
   if (shell_word_bare_split_reference(word, width))
     return false; /* lexical count is not actual split count */
-  *out = (flow_getopts_data_word_t){
-      .kind = FLOW_GETOPTS_SCALAR,
-      .fields = 1u,
-      .span = {.owner = SHELL_FLOW_NO_OWNER, .count = (uint8_t)count}};
+  *out = (flow_getopts_data_word_t){.kind = FLOW_GETOPTS_SCALAR,
+                                    .fields = 1u,
+                                    .span = {.owner = SHELL_FLOW_NO_OWNER,
+                                             .count = (uint8_t)count,
+                                             .maximum = UINT8_MAX}};
   shell_word_positional_slice_t slice;
   shell_positional_word_t positional =
       shell_expand_positional_word(word, width);

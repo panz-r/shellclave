@@ -13184,7 +13184,9 @@ static SHELL_NONNULL(1, 3) bool bound_positional_slice_extent(
   if (!frame)
     return false;
   shell_flow_positional_frame_t span = {.owner = SHELL_FLOW_NO_OWNER,
-                                        .count = frame->count};
+                                        .count = frame->count,
+                                        .minimum = frame->minimum,
+                                        .maximum = frame->maximum};
   return shell_reached_positional_slice_frame(&span, slice) &&
          bound_positional_join_extent(query, span, width);
 }
@@ -13753,7 +13755,9 @@ static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
         if (!frame)
           return false;
         shell_flow_positional_frame_t span = {.owner = SHELL_FLOW_NO_OWNER,
-                                              .count = frame->count};
+                                              .count = frame->count,
+                                              .minimum = frame->minimum,
+                                              .maximum = frame->maximum};
         if ((sliced && !shell_reached_positional_slice_frame(&span, slice)) ||
             !append_partial_positional_span(
                 &query, shape, &cursor, &used, &opaque_encoded, &opaque_fields,
