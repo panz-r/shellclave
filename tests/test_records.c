@@ -1015,6 +1015,26 @@ static void marker_does_not_inherit_the_unmarked_policy(void) {
   st_policy_free(other);
 }
 
+static void empty_other_input_cannot_discharge_a_named_queue(void) {
+  shell_record_inputs_t in = queue_inputs();
+  st_policy_t *p = make_shape("worker *");
+  sg_record_rule_t rule = {
+      .form = {.shape = p}, .delimiter = '\n', .required_input = SPAN("queue")};
+  const char *s =
+      "while read -u 3 job; do worker \"$job\"; done <queue 3<&0 </dev/null";
+  sg_record_result_t r = sg_record_evaluate(s, strlen(s), &in, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.coverage.records == 2);
+  s = "while read -u 3 job; do worker \"$job\"; done </dev/null 3<&0 <queue";
+  r = sg_record_evaluate(s, strlen(s), &in, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.wrong_input && !r.coverage.records);
+  char buffer[8];
+  in.inline_storage = buffer;
+  in.inline_capacity = sizeof buffer;
+  s = "while read job; do worker \"$job\"; done <<< 'A'";
+  CHECK(sg_record_evaluate(s, strlen(s), &in, &rule).wrong_input);
+  st_policy_free(p);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -1046,6 +1066,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  empty_other_input_cannot_discharge_a_named_queue();
   marker_does_not_inherit_the_unmarked_policy();
   utf8_request_and_cumulative_byte_caps();
   here_string_is_not_a_file_or_an_unterminated_stream();

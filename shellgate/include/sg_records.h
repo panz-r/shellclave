@@ -36,6 +36,10 @@ typedef struct {
   const sg_record_form_t *alternatives;
   size_t alternative_count;
   unsigned char delimiter;
+  /* If nonempty, require the guard's actual open to use this exact
+   * lexical path. The path of another descriptor does not suffice.
+   * This is not a filesystem or symlink identity check. */
+  shell_record_bytes_t required_input;
   /* Compare the actual quoted operand against original bytes excluding
    * exactly one physical terminator. IFS trimming, discarded NUL and
    * escape removal can change a payload without changing visit count. */
@@ -64,7 +68,7 @@ typedef struct {
   size_t total_bytes, largest_field;
   uint64_t over_field, over_total;
   uint64_t unexpected;
-  bool remaining;
+  bool remaining, wrong_input;
 } sg_record_result_t;
 sg_record_result_t sg_record_evaluate(const char *source, size_t length,
                                       const shell_record_inputs_t *inputs,

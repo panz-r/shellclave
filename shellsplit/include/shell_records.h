@@ -42,6 +42,7 @@ enum { SHELL_RECORD_DESCRIPTORS = 10, SHELL_RECORD_OPENS = 16 };
 typedef struct {
   shell_record_bytes_t input;
   size_t offset;
+  shell_record_bytes_t path; /* Empty for inline or anonymous inputs. */
 } shell_record_open_t;
 typedef struct {
   shell_record_open_t opens[SHELL_RECORD_OPENS];
@@ -119,7 +120,7 @@ typedef enum {
 typedef struct {
   shell_record_redirect_kind_t kind;
   unsigned dst, src;
-  shell_record_bytes_t input;
+  shell_record_bytes_t input, path;
 } shell_record_redirect_t;
 typedef struct {
   unsigned identity;

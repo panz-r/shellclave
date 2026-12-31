@@ -155,11 +155,18 @@ sg_record_result_t sg_record_evaluate(const char *source, size_t length,
                                     &obs, &r.coverage);
   if (r.analysis != SHELL_RECORD_OK)
     return r;
+  if (rule->required_input.length) {
+    shell_record_bytes_t actual =
+        program.initial.opens[program.guard_open - 1u].path;
+    r.wrong_input =
+        actual.length != rule->required_input.length ||
+        memcmp(actual.data, rule->required_input.data, actual.length) != 0;
+  }
   r.failed = obs.failed;
   r.unresolved_status = obs.unresolved_status;
   r.changed = obs.changed;
   r.empty = obs.empty;
-  r.status = (rule->require_nonempty && r.empty) ||
+  r.status = r.wrong_input || (rule->require_nonempty && r.empty) ||
                      (rule->require_original && r.changed) ||
                      r.coverage.missing || r.coverage.unaligned
                  ? SG_EFFECT_MATCH

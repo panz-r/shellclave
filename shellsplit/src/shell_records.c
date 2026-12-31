@@ -488,8 +488,10 @@ shell_record_status_t shell_record_bind_file(shell_record_bytes_t tail,
     return SHELL_RECORD_UNKNOWN;
   if (found->input.length > SHELL_RECORD_INPUT_LIMIT)
     return SHELL_RECORD_LIMITED;
-  *out = (shell_record_redirect_t){
-      .kind = SHELL_RECORD_FRESH, .dst = fd, .input = found->input};
+  *out = (shell_record_redirect_t){.kind = SHELL_RECORD_FRESH,
+                                   .dst = fd,
+                                   .input = found->input,
+                                   .path = path};
   return SHELL_RECORD_OK;
 }
 
@@ -810,6 +812,8 @@ compound_inputs(shell_record_bytes_t tail, const shell_record_inputs_t *inputs,
     switch (a->kind) {
     case SHELL_RECORD_FRESH:
       st = shell_record_open(table, a->dst, a->input);
+      if (st == SHELL_RECORD_OK)
+        table->opens[table->count - 1u].path = a->path;
       break;
     case SHELL_RECORD_CLOSE:
       st = shell_record_close(table, a->dst);
