@@ -16326,6 +16326,9 @@ static void test_command_policy_uses_same_actual_positional_vector(void) {
       "IFS='' && set -- dit && set -- au \"$@\" && logtool discard \"$*\"",
 
       "IFS=' ' && v=' discard  audit ' && logtool $v",
+      "IFS=' ' && set -- 'discard audit' && set -- $1 && logtool \"$@\"",
+      "set -- x; set -- $2 discard audit && logtool \"$@\"",
+      "IFS=: && set -- 'discard:audit' && set -- $1 && logtool \"$@\"",
       "IFS=' ' && v='discard audit' && set -- $v && logtool \"$@\"",
       "IFS=' ' && v='audit extra' && set -- $v && logtool discard \"$1\"",
       "v='' && set -- $v discard audit && logtool \"$@\"",

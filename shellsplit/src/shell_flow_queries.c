@@ -2576,6 +2576,14 @@ flow_positional_guard_frame(const shell_dep_cmd_t *cmd,
   return frame;
 }
 
+static const shell_dep_word_value_t *flow_split_positional_input(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner, unsigned index,
+    unsigned depth, shell_flow_positional_frame_t frame,
+    shell_reached_positional_named_lookup_fn lookup, void *context,
+    shell_reached_vector_cache_t *cache, uint32_t *remaining, bool *limited);
+
 bool shell_reached_positional_frames_bound_limited(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_schedule_t *schedule,
@@ -2676,17 +2684,24 @@ bool shell_reached_positional_frames_bound_limited(
                                                 cmd->token_lens[token])) {
               const char *name;
               size_t width;
-              if (!lookup || !shell_word_bare_plain_scalar_parameter(
-                                 cmd->tokens[token], cmd->token_lens[token],
-                                 &name, &width)) {
+              unsigned source;
+              if (!lookup) {
                 exact = false;
                 break;
               }
               shell_reached_vector_cache_t cache = {0};
-              const shell_dep_word_value_t *value =
-                  shell_reached_split_named_materialize(
-                      owner, name, width, dep->entry_character_mode, lookup,
-                      context, &cache, remaining, &limited);
+              const shell_dep_word_value_t *value = NULL;
+              if (shell_word_bare_plain_scalar_parameter(cmd->tokens[token],
+                                                         cmd->token_lens[token],
+                                                         &name, &width))
+                value = shell_reached_split_named_materialize(
+                    owner, name, width, dep->entry_character_mode, lookup,
+                    context, &cache, remaining, &limited);
+              else if (shell_word_bare_positional_reference(
+                           cmd->tokens[token], cmd->token_lens[token], &source))
+                value = flow_split_positional_input(
+                    dep, flow, schedule, frames, owner, source, 0u, frame,
+                    lookup, context, &cache, remaining, &limited);
               if (value)
                 count += (unsigned)value->count;
               else
