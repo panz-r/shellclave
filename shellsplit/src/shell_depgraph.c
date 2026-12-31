@@ -51888,6 +51888,38 @@ static SHELL_NONNULL(1, 3) bool dep_loop_subject_gap(
   return true;
 }
 
+bool shell_dep_literal_stream_source(const char *source, size_t length,
+                                     size_t compound_end,
+                                     shell_dep_literal_stream_source_t *out) {
+  if (compound_end > length)
+    return false;
+  size_t operator_start =
+      shell_source_skip_inline_continuations(source, length, compound_end);
+  shell_lex_redirect_t redirect;
+  if (!shell_source_redirect_at(source, operator_start, length, &redirect) ||
+      redirect.type != SHELL_TOKEN_HERESTRING || redirect.numeric ||
+      redirect.named || redirect.duplicate)
+    return false;
+  size_t operand = shell_source_skip_inline_continuations(
+             source, length, redirect.operator_end),
+         end;
+  if (operand == length ||
+      !shell_source_skip_shell_word(source, length, operand, &end) ||
+      operand == end || end - operand > UINT32_MAX ||
+      !dep_inline_input_literal(SHELL_DOC_HERESTRING, 0, source + operand,
+                                (uint32_t)(end - operand)))
+    return false;
+  shell_source_compound_tail_t tail =
+      shell_source_parse_compound_tail(source, length, compound_end);
+  size_t after = shell_source_skip_inline_continuations(source, length, end);
+  if (tail.redirect_end != end || tail.has_pipeline ||
+      (after != length && source[after] != ';' && source[after] != '\n') ||
+      shell_source_resource_error() != SHELL_OK)
+    return false;
+  *out = (shell_dep_literal_stream_source_t){operator_start, operand, end};
+  return true;
+}
+
 bool shell_dep_literal_read_guard_request(
     const char *source, size_t length, uint8_t character_mode,
     shell_dep_literal_read_guard_request_t *out) {

@@ -20819,6 +20819,22 @@ TEST(literal_stream_materialization_keeps_document_delivery_boundaries) {
   pass_count++;
 }
 
+TEST(literal_stream_scope_source_owns_one_trailing_here_string) {
+  shell_dep_literal_stream_source_t stream;
+  const char *source = "done <<< 'a b'; echo after";
+  ASSERT(shell_dep_literal_stream_source(source, strlen(source), 4, &stream));
+  ASSERT(stream.operator_start == 5u && stream.operand_start == 9u &&
+         stream.operand_end == 14u);
+  const char *invalid[] = {
+      "done <<< \"$x\"",    "done 0<<< a",  "done <<< a <other",
+      "done <<< a | other", "done <<< a &", "done <<< a && after",
+      "done\n<<< a",        "done <<<",     "done <<< a extra"};
+  for (unsigned j = 0; j < sizeof invalid / sizeof invalid[0]; ++j)
+    ASSERT(!shell_dep_literal_stream_source(invalid[j], strlen(invalid[j]), 4,
+                                            &stream));
+  pass_count++;
+}
+
 TEST(nonraw_read_record_stream_matches_escape_and_count_semantics) {
   static const struct {
     const char *source;
@@ -47653,6 +47669,7 @@ int main(int argc, char **argv) {
   RUN(literal_read_stream_option_request_uses_existing_read_grammar);
   RUN(literal_read_guard_request_binds_one_actual_ordinary_target);
   RUN(literal_stream_materialization_keeps_document_delivery_boundaries);
+  RUN(literal_stream_scope_source_owns_one_trailing_here_string);
   RUN(nonraw_read_record_stream_matches_escape_and_count_semantics);
   RUN(literal_process_read_value_uses_the_same_record_stream);
   RUN(counted_scalar_equality_supplies_literal_on_one_raw_lane);

@@ -95,6 +95,18 @@ bool shell_dep_literal_stream_materialize(const shell_dep_doc_t *doc,
                                           size_t *written)
     SHELL_NONNULL(1, 2, 4);
 
+/* Exact trailing compound here-string extent for the default-input
+ * finite-stream lane. This lexical witness owns only the operand, and
+ * refuses additional redirects, pipelines, background and list connectors
+ * that would change the scope. It does not admit a compound yet. */
+typedef struct {
+  size_t operator_start, operand_start, operand_end;
+} shell_dep_literal_stream_source_t;
+bool shell_dep_literal_stream_source(const char *source, size_t length,
+                                     size_t compound_end,
+                                     shell_dep_literal_stream_source_t *out)
+    SHELL_NONNULL(1, 4);
+
 /* Source-owned direct read request for the finite-stream lowering lane.
  * The initial lane requires an explicit empty temporary IFS and one
  * ordinary literal target or implicit REPLY. No redirect, wrapper, option
