@@ -195,6 +195,10 @@ typedef const shell_dep_word_value_t *(*shell_dep_expand_fn)(
 typedef struct {
   shell_dep_expand_fn expand;
   void *context;
+  /* Only a certified reached source lowering supplies this exact integer.
+   * Ordinary unresolved arithmetic retains its original refusal. */
+  bool (*arithmetic)(const char *source, size_t length, int64_t *value,
+                     void *context);
 } shell_dep_word_resolver_t;
 
 typedef struct {

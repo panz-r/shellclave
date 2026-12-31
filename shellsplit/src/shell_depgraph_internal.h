@@ -339,6 +339,9 @@ typedef struct {
   const char *printf_target;
   size_t printf_target_length;
   const char *source_end;
+  const void *arithmetic_view;
+  const char *arithmetic_source;
+  size_t arithmetic_source_length;
 } shell_dep_for_arguments_t;
 
 /* Use a word's original source pointer to find its occurrence-local value.

@@ -27581,6 +27581,34 @@ TEST(lowered_function_actual_multi_name_arithmetic_values) {
   pass_count++;
 }
 
+TEST(lowered_function_reached_bound_arithmetic_command_truth) {
+  shell_dep_graph_t graph;
+  const char *source = "work() { a=2; b=5; if ((a+b == 7)); then logtool yes; "
+                       "else logtool no; fi; :; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  bool found = false;
+  unsigned reads = 0;
+  for (uint32_t j = 0; j < graph.node_count; ++j) {
+    const shell_dep_node_t *node = &graph.nodes[j];
+    if (node->type == SHELL_NODE_CMD &&
+        node->cmd.kind == SHELL_COMMAND_ARITHMETIC) {
+      ASSERT(node->cmd.arithmetic_truth == SHELL_ARITHMETIC_NONZERO);
+      for (uint32_t e = 0; e < graph.edge_count; ++e)
+        if (graph.edges[e].to == j && graph.edges[e].type == SHELL_EDGE_ENV &&
+            graph.edges[e].flags == SHELL_DEP_EDGE_FLAG_ENV_READ)
+          ++reads;
+      found = true;
+    }
+  }
+  ASSERT(found && reads == 2u);
+  source = "work() { a='b=7'; if ((a)); then :; fi; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -46893,6 +46921,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_shift_actual_vector_operand_fields);
   RUN(lowered_function_shift_valid_excessive_count_preserves_frame);
   RUN(lowered_function_actual_multi_name_arithmetic_values);
+  RUN(lowered_function_reached_bound_arithmetic_command_truth);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

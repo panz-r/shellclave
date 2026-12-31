@@ -30475,6 +30475,18 @@ static bool dep_sair_certified_arithmetic_fragment(const char *fragment,
                                                    size_t length,
                                                    void *context) {
   const shell_dep_for_arguments_t *arguments = context;
+  if (arguments && arguments->resolver.arithmetic &&
+      fragment == arguments->arithmetic_source &&
+      length == arguments->arithmetic_source_length) {
+    size_t content, finish, after;
+    int64_t value;
+    return shell_source_arithmetic_command(fragment, length, 0, &content,
+                                           &finish, &after) ==
+               SHELL_ARITHMETIC_FRAME_COMPLETE &&
+           after == length &&
+           arguments->resolver.arithmetic(fragment + content, finish - content,
+                                          &value, (void *)arguments);
+  }
   if (!arguments || !arguments->source_end ||
       (uintptr_t)fragment >= (uintptr_t)arguments->source_end)
     return false;
@@ -35046,6 +35058,44 @@ static bool dep_arithmetic_view_lookup(const char *name, size_t length,
     if (variable == &view->refined[j])
       return false;
   return dep_arithmetic_lookup(name, length, out, (void *)variable);
+}
+
+/* This first command lane admits only completely evaluated, side-effect-free
+ * arithmetic. Short-circuit and conditional expressions require a separate
+ * selected-read census before their command form may use this proof. */
+static bool dep_arithmetic_reached_names(const char *source, size_t length,
+                                         dep_arithmetic_names_t *names) {
+  for (size_t j = 0; j < length; ++j)
+    if (source[j] == '?' ||
+        (j + 1u < length && ((source[j] == '&' && source[j + 1u] == '&') ||
+                             (source[j] == '|' && source[j + 1u] == '|'))))
+      return false;
+  return dep_arithmetic_names(source, length, names);
+}
+
+static shell_arithmetic_result_t
+dep_arithmetic_reached_result(const char *source, size_t length,
+                              const dep_loop_variable_view_t *view) {
+  shell_arithmetic_result_t result = shell_arithmetic_analyze(source, length);
+  if (result.supported)
+    return result;
+  dep_arithmetic_names_t names;
+  if (!view || !dep_arithmetic_reached_names(source, length, &names) ||
+      !names.count)
+    return (shell_arithmetic_result_t){0};
+  return shell_arithmetic_resolve_scalar(
+      source, length, dep_arithmetic_view_lookup, (void *)view);
+}
+
+static bool dep_for_resolved_arithmetic(const char *source, size_t length,
+                                        int64_t *value, void *context) {
+  const shell_dep_for_arguments_t *arguments = context;
+  shell_arithmetic_result_t result =
+      dep_arithmetic_reached_result(source, length, arguments->arithmetic_view);
+  if (!result.supported || !result.known)
+    return false;
+  *value = result.value;
+  return true;
 }
 
 /* No literal bytes or other expansions can contribute to these placements.
@@ -43572,7 +43622,8 @@ static SHELL_NONNULL(1, 2, 3, 10) shell_dep_error_t
     goto failed;
   *arguments = (shell_dep_for_arguments_t){
       .view = {entries, count},
-      .resolver = {dep_for_lookup_resolved_argument, arguments},
+      .resolver = {.expand = dep_for_lookup_resolved_argument,
+                   .context = arguments},
       .preserve_test_grammar = partial && partial->preserve_test_grammar,
       .printf_target = printf_target,
       .printf_target_length = printf_target_length,
@@ -45143,12 +45194,23 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     }
     size_t arithmetic_content = 0, arithmetic_end = 0, arithmetic_after = 0;
     shell_arithmetic_result_t arithmetic = {0};
+    bool arithmetic_reached = false;
     if (arithmetic_command) {
       (void)shell_source_arithmetic_command(cmd, cmd_len, range->start,
                                             &arithmetic_content,
                                             &arithmetic_end, &arithmetic_after);
       arithmetic = shell_arithmetic_analyze_command(
           cmd + arithmetic_content, arithmetic_end - arithmetic_content);
+      if (!arithmetic.known && resolver && resolver->arithmetic) {
+        int64_t actual;
+        if (resolver->arithmetic(cmd + arithmetic_content,
+                                 arithmetic_end - arithmetic_content, &actual,
+                                 resolver->context)) {
+          arithmetic = (shell_arithmetic_result_t){
+              .supported = true, .known = true, .value = actual};
+          arithmetic_reached = true;
+        }
+      }
       /* Without traversal storage the walker stops without a verdict. */
       if (shell_source_allocation_failed())
         return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
@@ -45610,6 +45672,19 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
               node->cmd.arithmetic_expression_length, &length_test)) {
         dep_parameter_reads_t reads = {out, cmd_node_idx, max_nodes, max_edges};
         dep_parameter_read(length_test.name, length_test.name_length, &reads);
+        if (out->status & SHELL_DEP_STATUS_TRUNCATED)
+          return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
+      }
+      if (arithmetic_reached) {
+        dep_arithmetic_names_t names;
+        if (!dep_arithmetic_reached_names(
+                node->cmd.arithmetic_expression,
+                node->cmd.arithmetic_expression_length, &names))
+          return dep_stop_graph_construction(out, SHELL_DEP_EUNMODELED);
+        dep_parameter_reads_t reads = {out, cmd_node_idx, max_nodes, max_edges};
+        for (unsigned j = 0; j < names.count; ++j)
+          dep_parameter_read(names.names[j].name, names.names[j].length,
+                             &reads);
         if (out->status & SHELL_DEP_STATUS_TRUNCATED)
           return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
       }
@@ -52017,6 +52092,7 @@ static bool dep_sair_guard_has_function(const char *source, size_t start,
  * Admit only the pure, defined and exact constant-expression lane. An
  * unsupported expression, variable read or arithmetic fault is not false. */
 static bool dep_guard_arithmetic_truth(const char *source, size_t length,
+                                       const dep_loop_variable_view_t *view,
                                        bool *success) {
   size_t content, end, after;
   if (shell_source_arithmetic_command(source, length, 0, &content, &end,
@@ -52025,7 +52101,7 @@ static bool dep_guard_arithmetic_truth(const char *source, size_t length,
       after != length)
     return false;
   shell_arithmetic_result_t result =
-      shell_arithmetic_analyze(source + content, end - content);
+      dep_arithmetic_reached_result(source + content, end - content, view);
   if (!result.supported || !result.known)
     return false;
   *success = result.value != 0;
@@ -52084,8 +52160,10 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
     size_t start = plan->body_start + range->start;
     *terminal_function = UINT32_MAX;
     if (range->kind == SHELL_COMMAND_ARITHMETIC) {
+      const dep_loop_variable_view_t arithmetic_view =
+          dep_loop_variable_view(script);
       if (!dep_guard_arithmetic_truth(script->source + start, range->len,
-                                      success))
+                                      &arithmetic_view, success))
         return dep_composition_status(SHELL_DEP_EUNMODELED);
       uint16_t raw_status = *success ? 1u : 2u;
       *success ^= (range->pipeline_negation_count & 1u) != 0;
@@ -55389,7 +55467,14 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   if (local_predicate)
     arguments = (shell_dep_for_arguments_t){
         .view = span->operands,
-        .resolver = {dep_for_lookup_resolved_argument, &arguments}};
+        .resolver = {.expand = dep_for_lookup_resolved_argument,
+                     .context = &arguments,
+                     .arithmetic =
+                         arithmetic ? dep_for_resolved_arithmetic : NULL},
+        .arithmetic_view = arithmetic ? &variables : NULL,
+        .arithmetic_source =
+            arithmetic ? segment_source + plan->body.cmds[0].start : NULL,
+        .arithmetic_source_length = arithmetic ? plan->body.cmds[0].len : 0u};
   else
     status = dep_loop_resolve_segment_arguments(
         source, plan, &variables, true, !span->guard, span->transfer,
@@ -58057,7 +58142,8 @@ shell_dep_error_t shell_dep_graph_parse_resolved(
   shell_dep_limits_t graph_limits = *limits;
   graph_limits.workspace = graph_workspace;
   graph_limits.workspace_size = graph_workspace_size;
-  shell_dep_word_resolver_t resolver = {shell_expand_resolve, &cache};
+  shell_dep_word_resolver_t resolver = {.expand = shell_expand_resolve,
+                                        .context = &cache};
   shell_dep_error_t status = dep_graph_parse_root(
       cmd, cmd_len, initial_cwd, &graph_limits, NULL, cmd_len, out, &resolver,
       unresolved_paths, NULL, false, NULL, 0, false, false, NULL);
@@ -66167,12 +66253,36 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       } else if (arithmetic) {
         bool success;
         ok &=
-            dep_guard_arithmetic_truth(source, op->source_length, &success) &&
+            dep_guard_arithmetic_truth(source, op->source_length,
+                                       &variable_view, &success) &&
             command->arithmetic_truth ==
                 (success ? SHELL_ARITHMETIC_NONZERO : SHELL_ARITHMETIC_ZERO) &&
             dep_validation_span_contains(source, op->source_length,
                                          command->arithmetic_expression,
                                          command->arithmetic_expression_length);
+        dep_arithmetic_names_t names;
+        if (ok &&
+            dep_arithmetic_reached_names(command->arithmetic_expression,
+                                         command->arithmetic_expression_length,
+                                         &names) &&
+            names.count) {
+          unsigned seen = 0;
+          for (uint32_t link = index->read_head[node]; ok && link;
+               link = index->read_next[link - 1u]) {
+            const shell_dep_edge_t *edge = &graph->edges[link - 1u];
+            const shell_dep_doc_t *doc = &graph->nodes[edge->from].doc;
+            unsigned n = 0;
+            for (; n < names.count; ++n)
+              if (doc->name_len == names.names[n].length &&
+                  !memcmp(doc->name, names.names[n].name, doc->name_len))
+                break;
+            if (n == names.count || (seen & (1u << n)))
+              ok = false;
+            else
+              seen |= 1u << n;
+          }
+          ok &= seen == ((1u << names.count) - 1u);
+        }
       } else {
         uint32_t last_token = command->token_count - 1;
         ok &= source == command->tokens[0] &&
@@ -67191,12 +67301,21 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       if (n->cmd.kind == SHELL_COMMAND_ARITHMETIC) {
         shell_arithmetic_result_t arithmetic = shell_arithmetic_analyze_command(
             n->cmd.arithmetic_expression, n->cmd.arithmetic_expression_length);
-        if (!arithmetic.supported ||
-            n->cmd.arithmetic_truth !=
-                (arithmetic.nonzero_without_value || arithmetic.value
-                     ? SHELL_ARITHMETIC_NONZERO
-                 : arithmetic.known ? SHELL_ARITHMETIC_ZERO
-                                    : SHELL_ARITHMETIC_UNKNOWN))
+        dep_arithmetic_names_t reached_names;
+        bool reached_arithmetic =
+            g->sair_source && n->execution_ordinal &&
+            dep_arithmetic_reached_names(n->cmd.arithmetic_expression,
+                                         n->cmd.arithmetic_expression_length,
+                                         &reached_names) &&
+            reached_names.count &&
+            n->cmd.arithmetic_truth != SHELL_ARITHMETIC_UNKNOWN;
+        if (!reached_arithmetic &&
+            (!arithmetic.supported ||
+             n->cmd.arithmetic_truth !=
+                 (arithmetic.nonzero_without_value || arithmetic.value
+                      ? SHELL_ARITHMETIC_NONZERO
+                  : arithmetic.known ? SHELL_ARITHMETIC_ZERO
+                                     : SHELL_ARITHMETIC_UNKNOWN)))
           dep_validation_error(&r, "CMD node %u: inconsistent arithmetic truth",
                                i);
       }
@@ -69493,6 +69612,18 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             shell_dep_scalar_length_test(&g->nodes[e->to].cmd, &test) &&
             doc->name_len == test.name_length &&
             !memcmp(doc->name, test.name, test.name_length);
+        if (!arithmetic_length_read && g->sair_source &&
+            g->nodes[e->to].execution_ordinal && dep_doc_env_read_valid(doc)) {
+          const shell_dep_cmd_t *command = &g->nodes[e->to].cmd;
+          dep_arithmetic_names_t names;
+          if (dep_arithmetic_reached_names(
+                  command->arithmetic_expression,
+                  command->arithmetic_expression_length, &names))
+            for (unsigned j = 0; j < names.count; ++j)
+              if (doc->name_len == names.names[j].length &&
+                  !memcmp(doc->name, names.names[j].name, doc->name_len))
+                arithmetic_length_read = true;
+        }
       }
       ok =
           ft == SHELL_NODE_DOC && tt == SHELL_NODE_CMD &&

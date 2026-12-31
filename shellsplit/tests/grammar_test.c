@@ -16010,7 +16010,8 @@ static void boundary_recovery_resolution(shell_dep_limits_t *limits,
         boundary_recovery_resolve, &fixture, source, strlen(source), false,
         limits->workspace, limits->workspace_size, &cache,
         &graph_limits.workspace, &graph_limits.workspace_size));
-    shell_dep_word_resolver_t resolver = {shell_expand_resolve, &cache};
+    shell_dep_word_resolver_t resolver = {.expand = shell_expand_resolve,
+                                          .context = &cache};
     CHECK(shell_dep_graph_parse_with_fast_resolver(
               source, strlen(source), "/", &graph_limits, &fast, other,
               &resolver, unresolved, NULL) == SHELL_DEP_OK);
@@ -16098,7 +16099,8 @@ static void boundary_diagnostic_resolution(shell_dep_limits_t *limits,
         boundary_diagnostic_resolve, &fixture, source, strlen(source), false,
         limits->workspace, limits->workspace_size, &cache,
         &graph_limits.workspace, &graph_limits.workspace_size));
-    shell_dep_word_resolver_t resolver = {shell_expand_resolve, &cache};
+    shell_dep_word_resolver_t resolver = {.expand = shell_expand_resolve,
+                                          .context = &cache};
     CHECK(shell_dep_graph_parse_with_fast_resolver(
               source, strlen(source), "/", &graph_limits, &fast, other,
               &resolver, unresolved, NULL) == SHELL_DEP_OK);
@@ -17177,7 +17179,8 @@ static void boundary_file_diagnostics(shell_dep_limits_t *limits,
         boundary_file_diagnostic_resolve, &fixture, source, strlen(source),
         false, limits->workspace, limits->workspace_size, &cache,
         &resolved.workspace, &resolved.workspace_size));
-    shell_dep_word_resolver_t resolver = {shell_expand_resolve, &cache};
+    shell_dep_word_resolver_t resolver = {.expand = shell_expand_resolve,
+                                          .context = &cache};
     uint8_t unresolved[SHELL_DEP_MAX_NODES];
     CHECK(shell_dep_graph_parse_with_fast_resolver(
               source, strlen(source), "/", &resolved, &fast, other, &resolver,
