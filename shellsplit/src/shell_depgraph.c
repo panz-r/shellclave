@@ -58365,6 +58365,21 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
           continue;
         }
         if (!predicate) {
+          shell_dep_sparse_reference_t ref;
+          if (!target && variables.array &&
+              dep_sparse_whole_element_word(word.start, word.len, &ref)) {
+            shell_sair_operation_t element;
+            size_t offset = (size_t)(word.start - source);
+            if (!shell_dep_sparse_element_marker(
+                    source, offset + word.len, offset, word.len,
+                    segment_ordinal, variables.array,
+                    dep_arithmetic_view_lookup, &variables, &element))
+              return SHELL_DEP_EUNMODELED;
+            status = dep_sair_push(build->operations, &build->operation_count,
+                                   element);
+            if (status != SHELL_DEP_OK)
+              return status;
+          }
           status =
               dep_sair_word_reads(source, &word, segment_ordinal,
                                   build->operations, &build->operation_count);
@@ -66493,6 +66508,21 @@ static SHELL_NONNULL(1, 5, 6, 7, 8) bool dep_sair_validate_command_ops(
                                                   cmd->token_lens[t]))
       continue;
     *dynamic_tokens |= UINT64_C(1) << t;
+    if (!predicate) {
+      shell_dep_sparse_reference_t ref;
+      if (dep_sparse_whole_element_word(cmd->tokens[t], cmd->token_lens[t],
+                                        &ref)) {
+        if (cursor == i)
+          return false;
+        const shell_sair_operation_t *element = &g->sair_operations[cursor++];
+        if (element->kind != SHELL_SAIR_SPARSE_ARRAY_ELEMENT_READ ||
+            element->before_ordinal != command->before_ordinal ||
+            element->source_offset !=
+                (size_t)(cmd->tokens[t] - g->sair_source) ||
+            element->source_length != cmd->token_lens[t])
+          return false;
+      }
+    }
     uint32_t start = cursor;
     if (!predicate)
       while (cursor < i &&
@@ -66708,7 +66738,8 @@ static SHELL_NONNULL(1) const shell_sair_operation_t *dep_sair_journal_take(
     if (op->kind != SHELL_SAIR_SCALAR_READ &&
         ((op->kind != SHELL_SAIR_VALUE_COMPOSITION ||
           kind == SHELL_SAIR_VALUE_COMPOSITION) &&
-         op->kind != SHELL_SAIR_ARGUMENT_VECTOR))
+         op->kind != SHELL_SAIR_ARGUMENT_VECTOR) &&
+        op->kind != SHELL_SAIR_SPARSE_ARRAY_ELEMENT_READ)
       break;
     if (op->before_ordinal != r->ordinal)
       return NULL;
@@ -67363,7 +67394,8 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       const shell_sair_operation_t *op = &r->graph->sair_operations[k];
       if (op->kind != SHELL_SAIR_SCALAR_READ &&
           op->kind != SHELL_SAIR_VALUE_COMPOSITION &&
-          op->kind != SHELL_SAIR_ARGUMENT_VECTOR)
+          op->kind != SHELL_SAIR_ARGUMENT_VECTOR &&
+          op->kind != SHELL_SAIR_SPARSE_ARRAY_ELEMENT_READ)
         break;
       if (k == r->cursor)
         prefix_ordinal = op->before_ordinal;
@@ -68340,11 +68372,12 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     if (case_graph && op->kind == SHELL_SAIR_CASE_SELECTION)
       ++case_capacity;
     observation_count += op->kind == SHELL_SAIR_SCALAR_READ ||
+                         op->kind == SHELL_SAIR_SPARSE_ARRAY_ELEMENT_READ ||
                          op->kind == SHELL_SAIR_VALUE_COMPOSITION ||
                          op->kind == SHELL_SAIR_ARGUMENT_VECTOR;
     if (op->kind < SHELL_SAIR_SCALAR_READ ||
-        op->kind > SHELL_SAIR_SPARSE_ARRAY_KEYS || !op->before_ordinal ||
-        op->before_ordinal > final_ordinal + 1 ||
+        op->kind > SHELL_SAIR_SPARSE_ARRAY_ELEMENT_READ ||
+        !op->before_ordinal || op->before_ordinal > final_ordinal + 1 ||
         (i &&
          op->before_ordinal < graph->sair_operations[i - 1].before_ordinal) ||
         !op->source_length || op->source_offset >= graph->sair_source_len ||
@@ -69135,6 +69168,32 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       }
       ok &= fields == op->index;
       variable_view.observed_status = 0u;
+      break;
+    }
+    case SHELL_SAIR_SPARSE_ARRAY_ELEMENT_READ: {
+      shell_sair_operation_t expected;
+      ok &= variable_view.array &&
+            shell_dep_sparse_element_marker(
+                graph->sair_source, graph->sair_source_len, op->source_offset,
+                op->source_length, op->before_ordinal, variable_view.array,
+                dep_arithmetic_view_lookup, &variable_view, &expected);
+      if (ok)
+        ok = op->index == expected.index && op->detail == expected.detail &&
+             op->value_kind == SHELL_SAIR_VALUE_NONE && !op->value &&
+             !op->value_len;
+      uint32_t next = i + 1u;
+      while (next < graph->sair_operation_count &&
+             graph->sair_operations[next].kind == SHELL_SAIR_SCALAR_READ)
+        ++next;
+      if (next == graph->sair_operation_count) {
+        ok = false;
+        break;
+      }
+      const shell_sair_operation_t *value = &graph->sair_operations[next];
+      ok &= value->kind == SHELL_SAIR_VALUE_COMPOSITION &&
+            value->before_ordinal == op->before_ordinal &&
+            value->source_offset == op->source_offset &&
+            value->source_length == op->source_length;
       break;
     }
     case SHELL_SAIR_SPARSE_ARRAY_KEYS: {
@@ -70310,6 +70369,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
        ++j) {
     shell_sair_operation_kind_t kind = graph->sair_operations[j].kind;
     if ((kind == SHELL_SAIR_SCALAR_READ ||
+         kind == SHELL_SAIR_SPARSE_ARRAY_ELEMENT_READ ||
          kind == SHELL_SAIR_VALUE_COMPOSITION ||
          kind == SHELL_SAIR_ARGUMENT_VECTOR) &&
         !(claimed[j >> 6] & (UINT64_C(1) << (j & 63u))))

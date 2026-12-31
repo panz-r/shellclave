@@ -616,7 +616,9 @@ static SHELL_NONNULL(1, 2) sg_error_t
                        graph->sair_operations[first - 1u].kind ==
                            SHELL_SAIR_VALUE_COMPOSITION ||
                        graph->sair_operations[first - 1u].kind ==
-                           SHELL_SAIR_ARGUMENT_VECTOR))
+                           SHELL_SAIR_ARGUMENT_VECTOR ||
+                       graph->sair_operations[first - 1u].kind ==
+                           SHELL_SAIR_SPARSE_ARRAY_ELEMENT_READ))
         --first;
       for (uint32_t j = first; j < i; ++j) {
         const shell_sair_operation_t *value = &graph->sair_operations[j];

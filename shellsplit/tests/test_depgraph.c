@@ -29664,6 +29664,37 @@ TEST(
   pass_count++;
 }
 
+TEST(
+    lowered_sparse_array_element_key_markers_are_owned_by_actual_command_fields) {
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  limits.entry_plain_indexed_array_target = true;
+  const char *source = "jobs=([2]=a [5]=b); for i in \"${!jobs[@]}\"; do "
+                       "dispatch note \"${jobs[i]}\"; done";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned at = 0;
+  uint32_t marker = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+    if (graph.sair_operations[j].kind == SHELL_SAIR_SPARSE_ARRAY_ELEMENT_READ) {
+      const shell_sair_operation_t *op = &graph.sair_operations[j];
+      ASSERT(at < 2u && op->index == (at ? 5u : 2u) &&
+             op->detail == 0x80000000u);
+      marker = j;
+      ++at;
+    }
+  ASSERT(at == 2u);
+  static shell_sair_operation_t operations[SHELL_SAIR_MAX_OPERATIONS];
+  memcpy(operations, graph.sair_operations,
+         graph.sair_operation_count * sizeof(*operations));
+  graph.sair_operations = operations;
+  operations[marker].index = 2u;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(lowered_function_terminal_getopts_returns_actual_parser_byte) {
   shell_dep_graph_t graph;
   const char *source =
@@ -49229,6 +49260,7 @@ int main(int argc, char **argv) {
   RUN(lowered_sparse_indexed_array_dispatches_defined_keys_and_distinguishes_dense_holes);
   RUN(lowered_source_request_trace_preserves_actual_order_and_raw_bytes);
   RUN(sparse_array_element_marker_owns_actual_key_even_when_value_empty_or_absent);
+  RUN(lowered_sparse_array_element_key_markers_are_owned_by_actual_command_fields);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);

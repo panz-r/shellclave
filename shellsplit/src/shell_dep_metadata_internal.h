@@ -101,7 +101,9 @@ static inline SHELL_NONNULL(1) uint32_t
     shell_sair_observation_begin(const shell_dep_graph_t *g, uint32_t i) {
   while (i && (g->sair_operations[i - 1].kind == SHELL_SAIR_SCALAR_READ ||
                g->sair_operations[i - 1].kind == SHELL_SAIR_VALUE_COMPOSITION ||
-               g->sair_operations[i - 1].kind == SHELL_SAIR_ARGUMENT_VECTOR))
+               g->sair_operations[i - 1].kind == SHELL_SAIR_ARGUMENT_VECTOR ||
+               g->sair_operations[i - 1].kind ==
+                   SHELL_SAIR_SPARSE_ARRAY_ELEMENT_READ))
     --i;
   return i;
 }
