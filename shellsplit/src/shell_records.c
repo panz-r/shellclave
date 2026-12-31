@@ -607,3 +607,25 @@ shell_record_status_t shell_record_guard_plan(shell_record_bytes_t guard,
   *out = plan;
   return SHELL_RECORD_OK;
 }
+
+shell_record_status_t
+shell_record_command(shell_record_bytes_t body,
+                     const shell_record_guard_plan_t *plan,
+                     shell_record_command_t *out) {
+  if (body.length > SHELL_RECORD_INPUT_LIMIT)
+    return SHELL_RECORD_LIMITED;
+  shell_record_command_t cmd = {0};
+  if (!take_word(&body, &cmd.command) || !literal_path(cmd.command) ||
+      !take_word(&body, &cmd.operand) ||
+      !scalar_word(cmd.operand, plan->target, true))
+    return SHELL_RECORD_UNKNOWN;
+  /* The tail must be validated separately before admission. Reject ordinary
+   * extra arguments here, not just unrecognized operators. */
+  if (body.length && body.data[0] != '<' &&
+      !(body.length >= 2u && shell_ascii_digit((unsigned char)body.data[0]) &&
+        body.data[1] == '<'))
+    return SHELL_RECORD_UNKNOWN;
+  cmd.redirects = body;
+  *out = cmd;
+  return SHELL_RECORD_OK;
+}

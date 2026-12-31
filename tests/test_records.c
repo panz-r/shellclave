@@ -463,6 +463,25 @@ static void recovery_requires_the_written_scalar(void) {
                                 &p) == SHELL_RECORD_UNKNOWN);
 }
 
+static void command_field_must_be_whole_and_quoted(void) {
+  shell_record_guard_plan_t p = {.target = SPAN("item")};
+  shell_record_command_t c;
+  CHECK(shell_record_command(SPAN("worker \"$item\" <&0"), &p, &c) ==
+            SHELL_RECORD_OK &&
+        c.command.length == 6 && c.redirects.length == 3);
+  CHECK(shell_record_command(SPAN("/bin/worker \"${item}\""), &p, &c) ==
+            SHELL_RECORD_OK &&
+        !c.redirects.length);
+  CHECK(shell_record_command(SPAN("worker $item"), &p, &c) ==
+        SHELL_RECORD_UNKNOWN);
+  CHECK(shell_record_command(SPAN("worker \"$other\""), &p, &c) ==
+        SHELL_RECORD_UNKNOWN);
+  CHECK(shell_record_command(SPAN("worker \"$item\" extra"), &p, &c) ==
+        SHELL_RECORD_UNKNOWN);
+  CHECK(shell_record_command(SPAN("$worker \"$item\""), &p, &c) ==
+        SHELL_RECORD_UNKNOWN);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -494,6 +513,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  command_field_must_be_whole_and_quoted();
   recovery_requires_the_written_scalar();
   temporary_ifs_restores_external_context();
   guard_binds_real_destination_and_entry_ifs();

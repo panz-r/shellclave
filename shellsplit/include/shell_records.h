@@ -302,6 +302,17 @@ shell_record_status_t shell_record_guard_plan(shell_record_bytes_t guard,
                                               const shell_record_entry_t *entry,
                                               shell_record_guard_plan_t *out)
     SHELL_NONNULL(2, 3);
+
+/* The head is a request spelling, not a resolution or effect. A single
+ * quoted scalar parameter must designate the exact read destination.
+ * A later policy must independently identify the invocation. */
+typedef struct {
+  shell_record_bytes_t command, operand, redirects;
+} shell_record_command_t;
+shell_record_status_t
+shell_record_command(shell_record_bytes_t body,
+                     const shell_record_guard_plan_t *plan,
+                     shell_record_command_t *out) SHELL_NONNULL(2, 3);
 #ifdef __cplusplus
 }
 #endif
