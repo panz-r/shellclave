@@ -27352,6 +27352,25 @@ TEST(lowered_function_only_guard_chain_preserves_reached_status) {
   pass_count++;
 }
 
+TEST(lowered_function_sequential_guard_chain_uses_completed_final_call) {
+  shell_dep_graph_t graph;
+  const char *source =
+      "a() { logtool first; return 73; }; b() { return \"$?\"; }; work() { if "
+      "a; b; then return 9; else logtool \"$?\"; fi; :; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  bool observed = false;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION && op->value_len == 2u &&
+        !memcmp(op->value, "73", 2u))
+      observed = true;
+  }
+  ASSERT(observed && count_type(&graph, SHELL_NODE_CMD) == 3u);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -46655,6 +46674,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_guard_chain_completed_pure_term_status);
   RUN(lowered_function_guard_chain_completed_shift_status_and_frame);
   RUN(lowered_function_only_guard_chain_preserves_reached_status);
+  RUN(lowered_function_sequential_guard_chain_uses_completed_final_call);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

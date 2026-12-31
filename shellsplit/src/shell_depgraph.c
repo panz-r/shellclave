@@ -51727,8 +51727,7 @@ static bool dep_guard_connector_reached(shell_cmd_type_t type, bool success) {
 static bool dep_sair_function_guard_chain_shape(
     const char *source, size_t start, const shell_parse_result_t *body,
     const shell_loop_span_t *spans, uint64_t definitions) {
-  if (!definitions || body->count < 2u || body->group_count ||
-      !dep_guard_chain(source + start, body))
+  if (!definitions || body->count < 2u || body->group_count)
     return false;
   for (uint32_t j = 0; j < body->count; ++j) {
     const shell_range_t *range = &body->cmds[j];
@@ -63509,10 +63508,11 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
   shell_source_scope_end(scope);
   if (status != SHELL_OK || !parsed.count || parsed.group_count)
     return false;
-  bool chain = guard && dep_guard_chain(source + start, &parsed);
   bool function_chain =
-      chain && dep_sair_function_guard_chain_shape(
+      guard && dep_sair_function_guard_chain_shape(
                    source, start, &parsed, r->spans, r->function_definitions);
+  bool chain =
+      guard && (function_chain || dep_guard_chain(source + start, &parsed));
   const shell_sair_operation_t *last = NULL;
   bool status_available = entry_status_available;
   r->boundary_status_available = false;
