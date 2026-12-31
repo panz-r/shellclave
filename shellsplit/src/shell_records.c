@@ -724,3 +724,48 @@ shell_record_status_t shell_record_prepare(const char *source, size_t length,
   *out = p;
   return SHELL_RECORD_OK;
 }
+
+typedef struct {
+  const shell_record_program_t *program;
+  shell_record_model_fn model;
+  void *context;
+} program_ctx_t;
+static shell_record_status_t
+reached_request(unsigned n, const shell_record_read_t *read,
+                const shell_record_branch_t *branch,
+                shell_record_effect_t *effect, void *opaque) {
+  program_ctx_t *ctx = opaque;
+  const shell_record_program_t *p = ctx->program;
+  const shell_dep_read_literal_field_t *field = &read->assigned.fields[0];
+  shell_record_request_t req = {
+      .ordinal = n,
+      .command = p->command.command,
+      .argument = {read->assigned.bytes + field->offset, field->length},
+      .read = read,
+      .branch = branch};
+  shell_record_contract_t contract = {0};
+  shell_record_status_t st = ctx->model(&req, &contract, ctx->context);
+  if (st != SHELL_RECORD_OK)
+    return st;
+  *effect = (shell_record_effect_t){.mode = contract.mode,
+                                    .demand = contract.demand,
+                                    .delimiter = contract.delimiter,
+                                    .result = contract.result,
+                                    .actions = p->redirects.actions,
+                                    .action_count = p->redirects.count};
+  return SHELL_RECORD_OK;
+}
+shell_record_status_t shell_record_analyze(const shell_record_program_t *p,
+                                           unsigned char delimiter,
+                                           shell_record_model_fn model,
+                                           void *context,
+                                           shell_record_coverage_t *out) {
+  shell_record_table_t table = {0};
+  program_ctx_t ctx = {p, model, context};
+  shell_record_status_t st =
+      shell_record_open(&table, p->input.dst, p->input.input);
+  if (st != SHELL_RECORD_OK)
+    return st;
+  return shell_record_cover(&table, &p->guard.loop, delimiter, reached_request,
+                            &ctx, out);
+}

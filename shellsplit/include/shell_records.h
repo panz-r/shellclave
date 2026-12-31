@@ -349,6 +349,33 @@ shell_record_status_t shell_record_prepare(const char *source, size_t length,
                                            const shell_record_inputs_t *inputs,
                                            shell_record_program_t *out)
     SHELL_NONNULL(1, 3, 4);
+
+/* One reached external request. The observer supplies only its declared
+ * input consumption and optional raw outcome, never source control flow,
+ * target selection, or descriptor topology. Return UNKNOWN for unmodeled
+ * invocation forms. Observations are borrowed, provisional and read-only. */
+typedef struct {
+  unsigned ordinal;
+  shell_record_bytes_t command, argument;
+  const shell_record_read_t *read;
+  const shell_record_branch_t *branch;
+} shell_record_request_t;
+typedef struct {
+  shell_record_demand_t mode;
+  unsigned demand;
+  unsigned char delimiter;
+  shell_record_result_t result;
+} shell_record_contract_t;
+typedef shell_record_status_t (*shell_record_model_fn)(
+    const shell_record_request_t *request, shell_record_contract_t *contract,
+    void *context);
+/* Analyze a prepared program from a fresh open. Physical coverage uses
+ * the requested delimiter, independent of the guard's selected framing. */
+shell_record_status_t
+shell_record_analyze(const shell_record_program_t *program,
+                     unsigned char delimiter, shell_record_model_fn model,
+                     void *context, shell_record_coverage_t *out)
+    SHELL_NONNULL(1, 3, 5);
 #ifdef __cplusplus
 }
 #endif

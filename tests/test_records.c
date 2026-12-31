@@ -548,6 +548,48 @@ static void only_complete_bound_programs_are_prepared(void) {
           SHELL_RECORD_OK);
 }
 
+static shell_record_status_t record_model(const shell_record_request_t *r,
+                                          shell_record_contract_t *c,
+                                          void *context) {
+  CHECK(r->argument.length == 1 &&
+        r->argument.data[0] == 'A' + (int)r->ordinal);
+  *c = *(shell_record_contract_t *)context;
+  if (r->read->status)
+    CHECK(r->branch->tested && r->branch->enter);
+  return SHELL_RECORD_OK;
+}
+static void real_requests_advance_the_loop_input(void) {
+  shell_record_inputs_t in = queue_inputs();
+  shell_record_program_t p;
+  shell_record_coverage_t c;
+  shell_record_contract_t m = {
+      .mode = SHELL_RECORD_TAKE_RECORDS, .demand = 1, .delimiter = '\n'};
+  CHECK(shell_record_prepare(queue_source, strlen(queue_source), &in, &p) ==
+        SHELL_RECORD_OK);
+  CHECK(shell_record_analyze(&p, '\n', record_model, &m, &c) ==
+            SHELL_RECORD_OK &&
+        c.summary.iterations == 2 && !c.missing && !c.summary.result.known &&
+        c.summary.short_reads == 2);
+  CHECK(shell_record_prepare(shared_source, strlen(shared_source), &in, &p) ==
+        SHELL_RECORD_OK);
+  CHECK(shell_record_analyze(&p, '\n', record_model, &m, &c) ==
+            SHELL_RECORD_OK &&
+        c.summary.iterations == 1 && c.missing == 2 &&
+        c.summary.shared_bytes == 2);
+  in.external = SPAN("ingest");
+  m = (shell_record_contract_t){.result = {true, 23}};
+  CHECK(shell_record_prepare(tail_source, strlen(tail_source), &in, &p) ==
+        SHELL_RECORD_OK);
+  CHECK(shell_record_analyze(&p, '\n', record_model, &m, &c) ==
+            SHELL_RECORD_OK &&
+        !c.missing && c.summary.result.byte == 23 && c.summary.guards == 3);
+  CHECK(shell_record_prepare(lost_source, strlen(lost_source), &in, &p) ==
+        SHELL_RECORD_OK);
+  CHECK(shell_record_analyze(&p, '\n', record_model, &m, &c) ==
+            SHELL_RECORD_OK &&
+        c.missing == 2 && c.summary.last.assigned.bytes[0] == 'B');
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -579,6 +621,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  real_requests_advance_the_loop_input();
   only_complete_bound_programs_are_prepared();
   redirect_list_rejects_partial_or_dynamic_roles();
   command_field_must_be_whole_and_quoted();
