@@ -248,3 +248,37 @@ bool shell_record_identify(const shell_record_domain_t *d, size_t begin,
   *index = lo;
   return true;
 }
+
+shell_record_status_t shell_record_walk(shell_record_table_t *table,
+                                        const shell_record_loop_t *loop,
+                                        shell_record_body_fn body,
+                                        void *context,
+                                        shell_record_summary_t *out) {
+  shell_record_table_t state = *table;
+  shell_record_summary_t s = {.result = {.known = true}};
+  for (;;) {
+    shell_record_status_t st =
+        shell_record_assign(&state, loop->fd, &loop->reader, &s.last);
+    if (st != SHELL_RECORD_OK)
+      return st;
+    ++s.guards;
+    st = shell_record_branch(&s.last, loop->guard, &s.branch);
+    if (st != SHELL_RECORD_OK)
+      return st;
+    if (!s.branch.enter)
+      break;
+    if (s.iterations == SHELL_RECORD_LIMIT)
+      return SHELL_RECORD_LIMITED;
+    shell_record_effect_t effect = {0};
+    st = body(s.iterations, &s.last, &s.branch, &effect, context);
+    if (st != SHELL_RECORD_OK)
+      return st;
+    s.result = effect.result;
+    ++s.iterations;
+    if (s.last.begin == s.last.end)
+      return SHELL_RECORD_UNKNOWN;
+  }
+  *table = state;
+  *out = s;
+  return SHELL_RECORD_OK;
+}

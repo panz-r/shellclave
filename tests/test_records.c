@@ -221,6 +221,40 @@ static void suffix_is_not_a_complete_record(void) {
         !shell_record_identify(&d, 7, 7, &key));
 }
 
+static shell_record_status_t observe_body(unsigned n,
+                                          const shell_record_read_t *r,
+                                          const shell_record_branch_t *b,
+                                          shell_record_effect_t *effect,
+                                          void *context) {
+  unsigned *seen = context;
+  CHECK(n == *seen && b->enter && (!r->status || b->tested));
+  ++*seen;
+  if (n == 1)
+    effect->result = (shell_record_result_t){true, 17};
+  return SHELL_RECORD_OK;
+}
+static void loop_status_is_not_the_final_failed_guard(void) {
+  shell_record_table_t t = {0};
+  shell_record_loop_t l = {.reader = {.delimiter = '\n', .raw = true}};
+  shell_record_summary_t s;
+  unsigned n = 0;
+  CHECK(shell_record_open(&t, 0, (shell_record_bytes_t){"a\nb", 3}) ==
+        SHELL_RECORD_OK);
+  CHECK(shell_record_walk(&t, &l, observe_body, &n, &s) == SHELL_RECORD_OK &&
+        n == 1 && s.guards == 2 && !s.result.known &&
+        s.last.assigned.bytes[0] == 'b');
+  n = 0;
+  l.guard.recover = true;
+  CHECK(shell_record_open(&t, 0, (shell_record_bytes_t){"a\nb", 3}) ==
+        SHELL_RECORD_OK);
+  CHECK(shell_record_walk(&t, &l, observe_body, &n, &s) == SHELL_RECORD_OK &&
+        n == 2 && s.guards == 3 && s.result.known && s.result.byte == 17 &&
+        s.last.status && s.last.begin == s.last.end);
+  n = 0;
+  CHECK(shell_record_walk(&t, &l, observe_body, &n, &s) == SHELL_RECORD_OK &&
+        !n && s.result.known && !s.result.byte);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -252,6 +286,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  loop_status_is_not_the_final_failed_guard();
   suffix_is_not_a_complete_record();
   external_read_shares_only_the_original_open();
   snapshot_route_before_rebinding();

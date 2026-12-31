@@ -159,6 +159,41 @@ shell_record_consume_bytes(shell_record_table_t *table, unsigned fd,
  * continuation spanning records, or empty terminal EOF is not one. */
 bool shell_record_identify(const shell_record_domain_t *domain, size_t begin,
                            size_t end, unsigned *index) SHELL_NONNULL(1, 4);
+
+/* One modeled body request per taken guard. The callback sees only reached
+ * iterations. It supplies explicit raw status evidence, or leaves known
+ * false: a later guard failure does not supply a missing body result.
+ * Analysis assumes normal continuation (no implicit errexit or traps).
+ * Callback data expires on return. Observations before a later failure
+ * are provisional. Callbacks perform static analysis, never execution. */
+typedef struct {
+  bool known;
+  unsigned char byte;
+} shell_record_result_t;
+typedef struct {
+  shell_record_result_t result;
+} shell_record_effect_t;
+typedef shell_record_status_t (*shell_record_body_fn)(
+    unsigned ordinal, const shell_record_read_t *read,
+    const shell_record_branch_t *branch, shell_record_effect_t *effect,
+    void *context);
+typedef struct {
+  shell_record_reader_t reader;
+  shell_record_guard_t guard;
+  unsigned fd;
+} shell_record_loop_t;
+typedef struct {
+  unsigned iterations, guards;
+  shell_record_read_t last;
+  shell_record_branch_t branch;
+  shell_record_result_t result;
+} shell_record_summary_t;
+/* On success commit all cursor changes, including the terminal read. On
+ * refusal do not modify either caller object. Ordinals start at zero. */
+shell_record_status_t
+shell_record_walk(shell_record_table_t *table, const shell_record_loop_t *loop,
+                  shell_record_body_fn body, void *context,
+                  shell_record_summary_t *out) SHELL_NONNULL(1, 2, 3, 5);
 #ifdef __cplusplus
 }
 #endif
