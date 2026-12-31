@@ -28378,6 +28378,35 @@ TEST(getopts_activation_assignment_projection_preserves_empty_and_unset) {
   pass_count++;
 }
 
+TEST(getopts_actual_vector_uses_one_selected_field_without_fabrication) {
+  shell_dep_word_value_t fields[] = {
+      {.first = "-a", .first_length = 2u, .count = 1u, .resolved = true},
+      {.first = "-o", .first_length = 2u, .count = 1u, .resolved = true},
+      {.count = 1u, .resolved = false},
+  };
+  shell_dep_getopts_activation_cursor_t cursor;
+  shell_dep_getopts_fresh_result_t result;
+  shell_dep_getopts_assignment_projection_t assigned;
+  shell_dep_getopts_activation_reset(&cursor);
+  const char *source = "getopts :ao: opt";
+  ASSERT(shell_dep_getopts_actual_vector_step(
+      &cursor, fields, source, strlen(source), fields, 3, &result));
+  ASSERT(result.option == 'a' && !result.optarg_present);
+  ASSERT(shell_dep_getopts_actual_vector_step(
+      &cursor, fields, source, strlen(source), fields, 3, &result));
+  ASSERT(result.option == 'o' && result.optarg_present &&
+         !result.optarg_bytes_known && cursor.next.argument == 3u);
+  ASSERT(!shell_dep_getopts_assignment_projection(&cursor, &result, &assigned));
+  ASSERT(shell_dep_getopts_actual_vector_step(
+      &cursor, fields, source, strlen(source), fields, 3, &result));
+  ASSERT(result.raw_return == SHELL_DEP_RETURN_FAILURE && result.option == '?');
+  shell_dep_getopts_activation_reset(&cursor);
+  ASSERT(shell_dep_getopts_actual_vector_step(
+      &cursor, &cursor, source, strlen(source), NULL, 0, &result));
+  ASSERT(result.raw_return == SHELL_DEP_RETURN_FAILURE);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -47713,6 +47742,7 @@ int main(int argc, char **argv) {
   RUN(getopts_activation_local_cursor_restores_hidden_cluster_offset);
   RUN(getopts_activation_source_request_binds_actual_positional_parser);
   RUN(getopts_activation_assignment_projection_preserves_empty_and_unset);
+  RUN(getopts_actual_vector_uses_one_selected_field_without_fabrication);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

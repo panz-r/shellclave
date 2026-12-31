@@ -17892,6 +17892,51 @@ bool shell_dep_getopts_assignment_projection(
   return true;
 }
 
+typedef struct {
+  const shell_dep_word_value_t *fields;
+  unsigned count;
+} dep_getopts_vector_view_t;
+static bool dep_getopts_vector_field(const shell_dep_word_value_t *field,
+                                     char *bytes, size_t capacity,
+                                     size_t *written) {
+  if (!field->resolved || field->count != 1u || !field->first ||
+      field->first_length > capacity ||
+      !shell_source_work_charge(field->first_length))
+    return false;
+  memcpy(bytes, field->first, field->first_length);
+  *written = field->first_length;
+  return true;
+}
+static bool dep_getopts_vector_read(unsigned index, char *bytes,
+                                    size_t capacity, size_t *written,
+                                    void *context) {
+  const dep_getopts_vector_view_t *view = context;
+  return index < view->count &&
+         dep_getopts_vector_field(&view->fields[index], bytes, capacity,
+                                  written);
+}
+static bool dep_getopts_vector_static_only(unsigned index, char *bytes,
+                                           size_t capacity, size_t *written,
+                                           void *context) {
+  (void)index;
+  (void)bytes;
+  (void)capacity;
+  (void)written;
+  (void)context;
+  return false;
+}
+bool shell_dep_getopts_actual_vector_step(
+    shell_dep_getopts_activation_cursor_t *cursor, const void *identity,
+    const char *source, size_t length, const shell_dep_word_value_t *fields,
+    unsigned count, shell_dep_getopts_fresh_result_t *out) {
+  if ((count && !fields) || count > SHELL_DEP_MAX_TOKENS)
+    return false;
+  dep_getopts_vector_view_t view = {fields, count};
+  return shell_dep_getopts_activation_source_step(
+      cursor, identity, source, length, count, dep_getopts_vector_read,
+      dep_getopts_vector_static_only, &view, out);
+}
+
 static SHELL_NONNULL(1, 3, 4) bool dep_getopts_literal_field(
     const shell_dep_cmd_t *cmd, unsigned token, uint32_t *remaining,
     bool *limited) {

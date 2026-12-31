@@ -332,6 +332,16 @@ bool shell_dep_getopts_assignment_projection(
     const shell_dep_getopts_fresh_result_t *result,
     shell_dep_getopts_assignment_projection_t *out) SHELL_NONNULL(1, 2, 3);
 
+/* Borrow one actual immutable positional frame without materializing
+ * another argv. Exact selected fields are copied only on demand; an
+ * opaque field retains its cardinality but supplies no invented bytes.
+ * The caller owns the source request, cursor scope and frame identity. */
+bool shell_dep_getopts_actual_vector_step(
+    shell_dep_getopts_activation_cursor_t *cursor, const void *identity,
+    const char *source, size_t length, const shell_dep_word_value_t *fields,
+    unsigned count, shell_dep_getopts_fresh_result_t *out)
+    SHELL_NONNULL(1, 2, 3, 7);
+
 /* A bounded actual literal option-parser batch view. It borrows the
  * optstring and actual data fields, independently of destination spelling,
  * parser cursor, and raw return. NULL data means no published view. */
