@@ -28460,6 +28460,34 @@ TEST(getopts_source_scope_restores_only_the_actual_owner_and_first_reset) {
   pass_count++;
 }
 
+TEST(getopts_scope_marker_replay_requires_actual_activation_and_ordinal) {
+  const char *source = "work() { local OPTIND=1; }";
+  size_t offset = (size_t)(strstr(source, "local") - source);
+  shell_dep_getopts_activation_cursor_t cursor = {.next = {0u, 2u},
+                                                  .known = true},
+                                        replay = cursor;
+  shell_dep_getopts_source_scope_t scope = {0}, replay_scope = {0};
+  shell_sair_operation_t reset, restore;
+  ASSERT(shell_dep_getopts_scope_marker(&cursor, &scope, source, strlen(source),
+                                        SHELL_SAIR_GETOPTS_LOCAL_RESET, 1u, 0u,
+                                        offset, 14u, &reset));
+  ASSERT(!shell_dep_getopts_scope_marker_replay(
+      &replay, &replay_scope, source, strlen(source), 2u, 0u, &reset));
+  ASSERT(replay.next.offset == 2u && !replay_scope.scope.active);
+  ASSERT(shell_dep_getopts_scope_marker_replay(&replay, &replay_scope, source,
+                                               strlen(source), 1u, 0u, &reset));
+  ASSERT(replay.next.offset == 1u && replay_scope.scope.active);
+  ASSERT(shell_dep_getopts_scope_marker(&cursor, &scope, source, strlen(source),
+                                        SHELL_SAIR_GETOPTS_LOCAL_RESTORE, 2u,
+                                        0u, offset, 14u, &restore));
+  ASSERT(!shell_dep_getopts_scope_marker_replay(
+      &replay, &replay_scope, source, strlen(source), 2u, 1u, &restore));
+  ASSERT(shell_dep_getopts_scope_marker_replay(
+      &replay, &replay_scope, source, strlen(source), 2u, 0u, &restore));
+  ASSERT(replay.next.offset == 2u && !replay_scope.scope.active);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -47798,6 +47826,7 @@ int main(int argc, char **argv) {
   RUN(getopts_actual_vector_uses_one_selected_field_without_fabrication);
   RUN(getopts_actual_vector_uses_the_independently_selected_optstring);
   RUN(getopts_source_scope_restores_only_the_actual_owner_and_first_reset);
+  RUN(getopts_scope_marker_replay_requires_actual_activation_and_ordinal);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

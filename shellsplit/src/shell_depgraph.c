@@ -17980,6 +17980,56 @@ bool shell_dep_getopts_source_local_restore(
   return shell_dep_getopts_activation_local_restore(cursor, &scope->scope);
 }
 
+bool shell_dep_getopts_scope_marker(
+    shell_dep_getopts_activation_cursor_t *cursor,
+    shell_dep_getopts_source_scope_t *scope, const char *source,
+    size_t source_length, shell_sair_operation_kind_t kind, uint32_t ordinal,
+    size_t owner, size_t offset, size_t length, shell_sair_operation_t *out) {
+  if (!ordinal || owner > UINT32_MAX || offset > UINT32_MAX ||
+      length > UINT32_MAX || offset > source_length || !length ||
+      length > source_length - offset)
+    return false;
+  shell_dep_getopts_activation_cursor_t next = *cursor;
+  shell_dep_getopts_source_scope_t saved = *scope;
+  if (kind == SHELL_SAIR_GETOPTS_LOCAL_RESET) {
+    if (!shell_dep_getopts_source_local_reset(
+            &next, &saved, source, source_length, owner, offset, length))
+      return false;
+  } else if (kind == SHELL_SAIR_GETOPTS_LOCAL_RESTORE) {
+    if (!shell_dep_getopts_source_local_restore(&next, &saved, owner, offset,
+                                                length))
+      return false;
+  } else
+    return false;
+  *cursor = next;
+  *scope = saved;
+  *out = (shell_sair_operation_t){
+      .kind = kind,
+      .before_ordinal = ordinal,
+      .source_offset = (uint32_t)offset,
+      .source_length = (uint32_t)length,
+      .index = (uint32_t)owner,
+      .detail = kind == SHELL_SAIR_GETOPTS_LOCAL_RESET ? 1u : 0u,
+      .value_kind = SHELL_SAIR_VALUE_NONE};
+  return true;
+}
+bool shell_dep_getopts_scope_marker_replay(
+    shell_dep_getopts_activation_cursor_t *cursor,
+    shell_dep_getopts_source_scope_t *scope, const char *source,
+    size_t source_length, uint32_t ordinal, size_t owner,
+    const shell_sair_operation_t *op) {
+  if (op->before_ordinal != ordinal || op->index != owner ||
+      op->value_kind != SHELL_SAIR_VALUE_NONE || op->value || op->value_len ||
+      (op->kind != SHELL_SAIR_GETOPTS_LOCAL_RESET &&
+       op->kind != SHELL_SAIR_GETOPTS_LOCAL_RESTORE) ||
+      op->detail != (op->kind == SHELL_SAIR_GETOPTS_LOCAL_RESET ? 1u : 0u))
+    return false;
+  shell_sair_operation_t replay;
+  return shell_dep_getopts_scope_marker(
+      cursor, scope, source, source_length, op->kind, ordinal, owner,
+      op->source_offset, op->source_length, &replay);
+}
+
 static SHELL_NONNULL(1, 3, 4) bool dep_getopts_literal_field(
     const shell_dep_cmd_t *cmd, unsigned token, uint32_t *remaining,
     bool *limited) {

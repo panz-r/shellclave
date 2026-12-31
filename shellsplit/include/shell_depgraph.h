@@ -1906,6 +1906,11 @@ typedef enum {
    * after the actual command. index is its scalar assignment; detail is
    * the encoded raw command result, not the written scalar's truth. */
   SHELL_SAIR_ARITHMETIC_STORE,
+  /* Source-owned local parser-cursor reset and matching activation unwind.
+   * Neither represents a child command. Reset publishes raw success;
+   * restoring the hidden cursor does not publish a command status. */
+  SHELL_SAIR_GETOPTS_LOCAL_RESET,
+  SHELL_SAIR_GETOPTS_LOCAL_RESTORE,
 } shell_sair_operation_kind_t;
 
 typedef enum {

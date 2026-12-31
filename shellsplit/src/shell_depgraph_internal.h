@@ -372,6 +372,22 @@ bool shell_dep_getopts_source_local_restore(
     shell_dep_getopts_source_scope_t *scope, size_t owner, size_t offset,
     size_t length) SHELL_NONNULL(1, 2);
 
+/* Build and independently replay the exact source-owned local parser
+ * state marker. Owner is the actual activation's definition coordinate;
+ * the owning ordinal is supplied by its caller. No graph admission is
+ * implied by a successful marker check. */
+bool shell_dep_getopts_scope_marker(
+    shell_dep_getopts_activation_cursor_t *cursor,
+    shell_dep_getopts_source_scope_t *scope, const char *source,
+    size_t source_length, shell_sair_operation_kind_t kind, uint32_t ordinal,
+    size_t owner, size_t offset, size_t length, shell_sair_operation_t *out)
+    SHELL_NONNULL(1, 2, 3, 10);
+bool shell_dep_getopts_scope_marker_replay(
+    shell_dep_getopts_activation_cursor_t *cursor,
+    shell_dep_getopts_source_scope_t *scope, const char *source,
+    size_t source_length, uint32_t ordinal, size_t owner,
+    const shell_sair_operation_t *op) SHELL_NONNULL(1, 2, 3, 7);
+
 /* A bounded actual literal option-parser batch view. It borrows the
  * optstring and actual data fields, independently of destination spelling,
  * parser cursor, and raw return. NULL data means no published view. */
