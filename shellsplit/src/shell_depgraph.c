@@ -35251,9 +35251,40 @@ dep_arithmetic_reached_result(const char *source, size_t length,
       source, length, dep_arithmetic_view_lookup, (void *)view);
 }
 
+static bool
+dep_arithmetic_update_result(const char *source, size_t length,
+                             const dep_loop_variable_view_t *view,
+                             shell_arithmetic_scalar_update_t *update,
+                             int64_t *written, int64_t *result) {
+  int64_t previous;
+  return view && shell_arithmetic_scalar_update(source, length, update) &&
+         dep_loop_scalar_name_allowed(update->name, update->name_length) &&
+         dep_arithmetic_view_lookup(update->name, update->name_length,
+                                    &previous, (void *)view) &&
+         shell_arithmetic_apply_scalar_update(update, previous, written,
+                                              result);
+}
+
+static bool dep_arithmetic_command_names(const char *source, size_t length,
+                                         dep_arithmetic_names_t *names) {
+  shell_arithmetic_scalar_update_t update;
+  if (shell_arithmetic_scalar_update(source, length, &update)) {
+    *names = (dep_arithmetic_names_t){0};
+    dep_arithmetic_name_read(update.name, update.name_length, names);
+    return true;
+  }
+  return dep_arithmetic_reached_names(source, length, names);
+}
+
 static bool dep_for_resolved_arithmetic(const char *source, size_t length,
                                         int64_t *value, void *context) {
   const shell_dep_for_arguments_t *arguments = context;
+  if (arguments->arithmetic_store) {
+    shell_arithmetic_scalar_update_t update;
+    int64_t written;
+    return dep_arithmetic_update_result(
+        source, length, arguments->arithmetic_view, &update, &written, value);
+  }
   shell_arithmetic_result_t result =
       dep_arithmetic_reached_result(source, length, arguments->arithmetic_view);
   if (!result.supported || !result.known)
@@ -45843,7 +45874,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                                     node->cmd.arithmetic_expression,
                                     node->cmd.arithmetic_expression_length)) {
         dep_arithmetic_names_t names;
-        if (!dep_arithmetic_reached_names(
+        if (!dep_arithmetic_command_names(
                 node->cmd.arithmetic_expression,
                 node->cmd.arithmetic_expression_length, &names))
           return dep_stop_graph_construction(out, SHELL_DEP_EUNMODELED);
@@ -48650,7 +48681,8 @@ typedef struct {
   const shell_dep_for_plan_t *plan;
   dep_loop_transfer_t transfer;
   dep_partial_test_t partial;
-  bool guard, positional_set, positional_shift, printf_copy, arithmetic_command;
+  bool guard, positional_set, positional_shift, printf_copy, arithmetic_command,
+      arithmetic_store;
   uint16_t raw_status; /* one plus exact raw byte, independent of ! */
   const dep_sair_positional_frame_t *positionals;
   uint16_t observed_status;
@@ -50403,6 +50435,36 @@ static bool dep_guard_stage_start(const char *source,
                                   const shell_dep_for_plan_t *plan,
                                   uint32_t stage, size_t *start);
 
+static shell_dep_error_t dep_loop_commit_arithmetic_store(
+    dep_loop_lowering_t *script, const shell_arithmetic_scalar_update_t *update,
+    int64_t written, size_t start, size_t length, uint16_t raw) {
+  uint32_t variable;
+  shell_dep_error_t status = dep_loop_register_variable(
+      script, update->name, update->name_length, &variable);
+  if (status != SHELL_DEP_OK)
+    return status;
+  if (script->readonly[variable])
+    return SHELL_DEP_EUNMODELED;
+  shell_dep_for_binding_t *binding = shell_source_scratch_take_array(
+      1, sizeof(*binding), _Alignof(shell_dep_for_binding_t));
+  if (!binding)
+    return SHELL_DEP_EWORKSPACE;
+  char decimal[3 * sizeof(uint64_t) + 2], *bytes;
+  size_t width;
+  uint64_t magnitude = (uint64_t)written;
+  const char *text = dep_for_format_decimal_integer(
+      written < 0 ? 0u - magnitude : magnitude, written < 0, decimal, &width);
+  status = dep_for_allocate_word_record(width, &binding->word, &bytes);
+  if (status != SHELL_DEP_OK)
+    return status;
+  memcpy(bytes, text, width);
+  binding->word.loop_plain = dep_for_measure_display(&binding->word);
+  binding->source_start = start;
+  binding->source_end = start + length;
+  return dep_loop_bind_owned(script, variable, binding, start, length,
+                             SHELL_SAIR_ARITHMETIC_STORE, raw);
+}
+
 /* Flush a run of commands before a binding changes. The next run sees
  * all assignments up to its ordinal, including earlier words on this line. */
 static SHELL_NONNULL(1) shell_dep_error_t
@@ -50441,8 +50503,23 @@ static SHELL_NONNULL(1) shell_dep_error_t
         return status;
       const dep_loop_variable_view_t view = dep_loop_variable_view(script);
       bool success;
-      if (!dep_guard_arithmetic_truth(source + offset, r->len, &view, &success))
-        return dep_composition_status(SHELL_DEP_EUNMODELED);
+      bool store = false;
+      shell_arithmetic_scalar_update_t update;
+      int64_t written, result;
+      if (!dep_guard_arithmetic_truth(source + offset, r->len, &view,
+                                      &success)) {
+        size_t content, finish, after;
+        if (shell_source_arithmetic_command(source + offset, r->len, 0,
+                                            &content, &finish, &after) !=
+                SHELL_ARITHMETIC_FRAME_COMPLETE ||
+            after != r->len ||
+            !dep_arithmetic_update_result(source + offset + content,
+                                          finish - content, &view, &update,
+                                          &written, &result))
+          return dep_composition_status(SHELL_DEP_EUNMODELED);
+        store = true;
+        success = result != 0;
+      }
       uint16_t raw = success ? 1u : 2u;
       status = dep_loop_record_reached_segment(
           script, reached_start, offset + r->len, DEP_LOOP_TRANSFER_NONE);
@@ -50451,7 +50528,14 @@ static SHELL_NONNULL(1) shell_dep_error_t
       dep_loop_segment_span_t *segment =
           &script->segments[script->segment_count - 1u];
       segment->arithmetic_command = true;
+      segment->arithmetic_store = store;
       segment->raw_status = raw;
+      if (store) {
+        status = dep_loop_commit_arithmetic_store(script, &update, written,
+                                                  offset, r->len, raw);
+        if (status != SHELL_DEP_OK)
+          return status;
+      }
       script->observed_status =
           dep_sair_invert_status(raw, r->pipeline_negation_count);
       cursor =
@@ -55715,6 +55799,7 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
                      .arithmetic =
                          arithmetic ? dep_for_resolved_arithmetic : NULL},
         .arithmetic_view = arithmetic ? &variables : NULL,
+        .arithmetic_store = span->arithmetic_store,
         .arithmetic_source =
             arithmetic ? segment_source + plan->body.cmds[0].start : NULL,
         .arithmetic_source_length = arithmetic ? plan->body.cmds[0].len : 0u};
@@ -56029,7 +56114,8 @@ static SHELL_NONNULL(1) shell_dep_error_t
       if (op->kind == SHELL_SAIR_SCALAR_ASSIGNMENT ||
           op->kind == SHELL_SAIR_LOCAL_RESTORE ||
           op->kind == SHELL_SAIR_LOCAL_BINDING ||
-          op->kind == SHELL_SAIR_PRINTF_STORE) {
+          op->kind == SHELL_SAIR_PRINTF_STORE ||
+          op->kind == SHELL_SAIR_ARITHMETIC_STORE) {
         uint32_t variable = script->assignments[op->index].variable_index;
         script->variables[variable].value =
             script->assignment_values[op->index];
@@ -63293,9 +63379,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
       if (op->kind == SHELL_SAIR_SCALAR_ASSIGNMENT ||
           op->kind == SHELL_SAIR_LOCAL_RESTORE ||
           op->kind == SHELL_SAIR_LOCAL_BINDING ||
-          op->kind == SHELL_SAIR_PRINTF_STORE) {
+          op->kind == SHELL_SAIR_PRINTF_STORE ||
+          op->kind == SHELL_SAIR_ARITHMETIC_STORE) {
         if (op->kind == SHELL_SAIR_LOCAL_RESTORE) {
           /* A scope restoration is not a new shell command status. */
+        } else if (op->kind == SHELL_SAIR_ARITHMETIC_STORE) {
+          const shell_sair_operation_t *command =
+              journal_cursor >= 2u ? &g->sair_operations[journal_cursor - 2u]
+                                   : NULL;
+          variable_view.observed_status =
+              command && command->kind == SHELL_SAIR_COMMAND_OCCURRENCE
+                  ? dep_sair_invert_status(
+                        (uint16_t)op->detail,
+                        g->nodes[command->index].cmd.pipeline_negation_count)
+                  : 0u;
         } else if (op->kind == SHELL_SAIR_PRINTF_STORE ||
                    op->detail == SHELL_SAIR_ASSIGNMENT_COMMAND_END)
           variable_view.observed_status = 1u;
@@ -64221,6 +64318,19 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
         return false;
       status_available = true;
       ++r->ordinal;
+      const shell_dep_cmd_t *arithmetic_cmd =
+          &r->graph->nodes[arithmetic->index].cmd;
+      shell_arithmetic_scalar_update_t update;
+      if (shell_arithmetic_scalar_update(
+              arithmetic_cmd->arithmetic_expression,
+              arithmetic_cmd->arithmetic_expression_length, &update)) {
+        const shell_sair_operation_t *store = dep_sair_journal_take(
+            r, SHELL_SAIR_ARITHMETIC_STORE, arithmetic->source_offset,
+            arithmetic->source_offset + arithmetic->source_length, false);
+        if (!store || store->detail != arithmetic->detail ||
+            store->index >= r->graph->scalar_assignment_count)
+          return false;
+      }
       continue;
     }
     if (guard && (chain || parsed.count == 1) &&
@@ -65460,7 +65570,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
                          op->kind == SHELL_SAIR_VALUE_COMPOSITION ||
                          op->kind == SHELL_SAIR_ARGUMENT_VECTOR;
     if (op->kind < SHELL_SAIR_SCALAR_READ ||
-        op->kind > SHELL_SAIR_ARGUMENT_VECTOR || !op->before_ordinal ||
+        op->kind > SHELL_SAIR_ARITHMETIC_STORE || !op->before_ordinal ||
         op->before_ordinal > final_ordinal + 1 ||
         (i &&
          op->before_ordinal < graph->sair_operations[i - 1].before_ordinal) ||
@@ -65746,6 +65856,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         op->kind != SHELL_SAIR_LOCAL_RESTORE &&
         op->kind != SHELL_SAIR_LOCAL_BINDING &&
         op->kind != SHELL_SAIR_PRINTF_STORE &&
+        op->kind != SHELL_SAIR_ARITHMETIC_STORE &&
         op->kind != SHELL_SAIR_ARGUMENT_VECTOR &&
         op->value_kind != SHELL_SAIR_VALUE_NONE)
       ok = false;
@@ -66226,6 +66337,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
                                      observes_reads));
       break;
     }
+    case SHELL_SAIR_ARITHMETIC_STORE:
     case SHELL_SAIR_PRINTF_STORE:
     case SHELL_SAIR_LOCAL_BINDING:
     case SHELL_SAIR_LOCAL_RESTORE:
@@ -66233,9 +66345,11 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       bool restoring = op->kind == SHELL_SAIR_LOCAL_RESTORE;
       bool preserving = op->kind == SHELL_SAIR_LOCAL_BINDING;
       bool printf_store = op->kind == SHELL_SAIR_PRINTF_STORE;
+      bool arithmetic_store = op->kind == SHELL_SAIR_ARITHMETIC_STORE;
       if (assignment >= graph->scalar_assignment_count ||
           op->index != assignment ||
-          (!restoring && op->detail > SHELL_SAIR_ASSIGNMENT_COMMAND_END)) {
+          (!restoring && !arithmetic_store &&
+           op->detail > SHELL_SAIR_ASSIGNMENT_COMMAND_END)) {
         ok = false;
         break;
       }
@@ -66268,6 +66382,40 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
             (save->bytes == event->value ||
              (save->bytes && event->value &&
               shell_test_span_equal(save->bytes, event->value, save->length)));
+      } else if (arithmetic_store) {
+        const shell_sair_operation_t *command =
+            i ? &graph->sair_operations[i - 1u] : NULL;
+        const shell_dep_cmd_t *cmd =
+            command && command->index < graph->node_count
+                ? &graph->nodes[command->index].cmd
+                : NULL;
+        shell_arithmetic_scalar_update_t update;
+        int64_t written, result;
+        ok &= cmd && cmd->kind == SHELL_COMMAND_ARITHMETIC &&
+              command->kind == SHELL_SAIR_COMMAND_OCCURRENCE &&
+              command->source_offset == op->source_offset &&
+              command->source_length == op->source_length &&
+              command->before_ordinal + 1u == op->before_ordinal &&
+              dep_arithmetic_update_result(
+                  cmd->arithmetic_expression, cmd->arithmetic_expression_length,
+                  &variable_view, &update, &written, &result);
+        if (ok) {
+          char decimal[3 * sizeof(uint64_t) + 2];
+          size_t length;
+          uint64_t magnitude = (uint64_t)written;
+          const char *text = dep_for_format_decimal_integer(
+              written < 0 ? 0u - magnitude : magnitude, written < 0, decimal,
+              &length);
+          ok &= event->value && event->value_len == length &&
+                shell_test_span_equal(event->value, text, length) &&
+                event->name_len == update.name_length &&
+                shell_test_span_equal(event->name, update.name,
+                                      update.name_length) &&
+                op->detail == (result ? 1u : 2u) &&
+                command->detail == op->detail;
+          variable_view.observed_status = dep_sair_invert_status(
+              (uint16_t)op->detail, cmd->pipeline_negation_count);
+        }
       } else if (printf_store) {
         const shell_sair_operation_t *command =
             i ? &graph->sair_operations[i - 1u] : NULL;
@@ -66552,9 +66700,22 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         }
       } else if (arithmetic) {
         bool success;
+        bool pure = dep_guard_arithmetic_truth(source, op->source_length,
+                                               &variable_view, &success);
+        if (!pure) {
+          shell_arithmetic_scalar_update_t update;
+          int64_t written, result;
+          pure = dep_arithmetic_update_result(
+                     command->arithmetic_expression,
+                     command->arithmetic_expression_length, &variable_view,
+                     &update, &written, &result) &&
+                 i + 1u < graph->sair_operation_count &&
+                 graph->sair_operations[i + 1u].kind ==
+                     SHELL_SAIR_ARITHMETIC_STORE;
+          success = pure && result != 0;
+        }
         ok &=
-            dep_guard_arithmetic_truth(source, op->source_length,
-                                       &variable_view, &success) &&
+            pure &&
             command->arithmetic_truth ==
                 (success ? SHELL_ARITHMETIC_NONZERO : SHELL_ARITHMETIC_ZERO) &&
             dep_validation_span_contains(source, op->source_length,
@@ -66562,7 +66723,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
                                          command->arithmetic_expression_length);
         dep_arithmetic_names_t names;
         if (ok &&
-            dep_arithmetic_reached_names(command->arithmetic_expression,
+            dep_arithmetic_command_names(command->arithmetic_expression,
                                          command->arithmetic_expression_length,
                                          &names) &&
             names.count) {
@@ -67618,7 +67779,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         dep_arithmetic_names_t reached_names;
         bool reached_arithmetic =
             g->sair_source && n->execution_ordinal &&
-            ((dep_arithmetic_reached_names(n->cmd.arithmetic_expression,
+            ((dep_arithmetic_command_names(n->cmd.arithmetic_expression,
                                            n->cmd.arithmetic_expression_length,
                                            &reached_names) &&
               reached_names.count) ||
@@ -69933,7 +70094,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             g->nodes[e->to].execution_ordinal && dep_doc_env_read_valid(doc)) {
           const shell_dep_cmd_t *command = &g->nodes[e->to].cmd;
           dep_arithmetic_names_t names;
-          if (dep_arithmetic_reached_names(
+          if (dep_arithmetic_command_names(
                   command->arithmetic_expression,
                   command->arithmetic_expression_length, &names))
             for (unsigned j = 0; j < names.count; ++j)

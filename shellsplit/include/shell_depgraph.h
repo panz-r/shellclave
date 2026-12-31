@@ -1902,6 +1902,10 @@ typedef enum {
    * is field count (zero permitted), value is canonical netargv bytes.
    * Unlike scalar composition this never invents a one-field join. */
   SHELL_SAIR_ARGUMENT_VECTOR,
+  /* One independently resolved ordinary arithmetic write, immediately
+   * after the actual command. index is its scalar assignment; detail is
+   * the encoded raw command result, not the written scalar's truth. */
+  SHELL_SAIR_ARITHMETIC_STORE,
 } shell_sair_operation_kind_t;
 
 typedef enum {

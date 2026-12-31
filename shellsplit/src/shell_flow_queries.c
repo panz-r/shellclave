@@ -983,7 +983,8 @@ bool shell_flow_sair_binding_scope(const shell_dep_graph_t *dep,
     } else if (op->kind == SHELL_SAIR_SCALAR_ASSIGNMENT ||
                op->kind == SHELL_SAIR_LOCAL_RESTORE ||
                op->kind == SHELL_SAIR_LOCAL_BINDING ||
-               op->kind == SHELL_SAIR_PRINTF_STORE) {
+               op->kind == SHELL_SAIR_PRINTF_STORE ||
+               op->kind == SHELL_SAIR_ARITHMETIC_STORE) {
       if (op->index >= dep->scalar_assignment_count)
         return false;
       if (dep->scalar_assignments[op->index].variable_index != variable)
@@ -17597,7 +17598,8 @@ void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
     if (op->kind != SHELL_SAIR_SCALAR_ASSIGNMENT &&
         op->kind != SHELL_SAIR_LOCAL_RESTORE &&
         op->kind != SHELL_SAIR_LOCAL_BINDING &&
-        op->kind != SHELL_SAIR_PRINTF_STORE)
+        op->kind != SHELL_SAIR_PRINTF_STORE &&
+        op->kind != SHELL_SAIR_ARITHMETIC_STORE)
       continue;
     const shell_dep_scalar_assignment_t *event =
         &dep->scalar_assignments[op->index];

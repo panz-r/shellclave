@@ -340,6 +340,7 @@ typedef struct {
   size_t printf_target_length;
   const char *source_end;
   const void *arithmetic_view;
+  bool arithmetic_store;
   const char *arithmetic_source;
   size_t arithmetic_source_length;
 } shell_dep_for_arguments_t;
