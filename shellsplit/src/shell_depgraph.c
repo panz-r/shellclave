@@ -65034,9 +65034,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
           op->kind == SHELL_SAIR_LOCAL_BINDING ||
           op->kind == SHELL_SAIR_PRINTF_STORE ||
           op->kind == SHELL_SAIR_ARITHMETIC_STORE ||
+          op->kind == SHELL_SAIR_ARITHMETIC_FOR_STORE ||
           op->kind == SHELL_SAIR_GETOPTS_STORE) {
         if (op->kind == SHELL_SAIR_LOCAL_RESTORE) {
           /* A scope restoration is not a new shell command status. */
+        } else if (op->kind == SHELL_SAIR_ARITHMETIC_FOR_STORE) {
+          /* Header writes do not publish command completion. */
         } else if (op->kind == SHELL_SAIR_GETOPTS_STORE) {
           /* The step marker already published the completed command. */
         } else if (op->kind == SHELL_SAIR_ARITHMETIC_STORE) {
@@ -67583,6 +67586,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
   shell_dep_getopts_fresh_result_t getopts_result;
   shell_dep_getopts_assignment_projection_t getopts_assigned;
   const shell_sair_operation_t *getopts_step = NULL;
+  const shell_sair_operation_t *arithmetic_for_store_phase = NULL;
+  shell_arithmetic_for_result_t arithmetic_for_value;
   shell_dep_getopts_store_role_t getopts_role = SHELL_GETOPTS_STORE_OPTION;
   struct dep_local_replay_save {
     const shell_sair_operation_t *declaration;
@@ -67602,7 +67607,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     size_t operation_mark = shell_source_scratch_mark();
     const shell_sair_operation_t *op = &graph->sair_operations[i];
     const char *source = graph->sair_source + op->source_offset;
-    bool ok = !getopts_step || op->kind == SHELL_SAIR_GETOPTS_STORE;
+    bool ok = (!getopts_step || op->kind == SHELL_SAIR_GETOPTS_STORE) &&
+              (!arithmetic_for_store_phase ||
+               op->kind == SHELL_SAIR_ARITHMETIC_FOR_STORE);
     for (uint64_t pending = stateful_spans; pending; pending &= pending - 1) {
       size_t j = (size_t)shell_ctz64(pending);
       const shell_loop_span_t *owner = &spans[j];
@@ -67708,6 +67715,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         op->kind != SHELL_SAIR_LOCAL_BINDING &&
         op->kind != SHELL_SAIR_PRINTF_STORE &&
         op->kind != SHELL_SAIR_ARITHMETIC_STORE &&
+        op->kind != SHELL_SAIR_ARITHMETIC_FOR_STORE &&
         op->kind != SHELL_SAIR_GETOPTS_STORE &&
         op->kind != SHELL_SAIR_GETOPTS_STEP &&
         op->kind != SHELL_SAIR_ARGUMENT_VECTOR &&
@@ -68237,6 +68245,33 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
                                      observes_reads));
       break;
     }
+    case SHELL_SAIR_ARITHMETIC_FOR_PHASE: {
+      size_t owner = span_count;
+      for (size_t j = 0; j < span_count; ++j)
+        if (spans[j].kind == SHELL_LOOP_FOR_ARITHMETIC &&
+            spans[j].start == op->index) {
+          owner = j;
+          break;
+        }
+      uint32_t first = i;
+      while (first &&
+             graph->sair_operations[first - 1u].kind == SHELL_SAIR_SCALAR_READ)
+        --first;
+      unsigned role = op->detail & 3u;
+      ok &= owner < span_count && role <= SHELL_ARITH_FOR_ADVANCE &&
+            !arithmetic_for_store_phase;
+      if (ok)
+        ok = shell_dep_arithmetic_for_phase_replay(
+                 graph->sair_source, graph->sair_source_len, spans[owner].start,
+                 (shell_arithmetic_for_phase_t)role, op->before_ordinal,
+                 dep_arithmetic_view_lookup, &variable_view, op,
+                 &graph->sair_operations[first], i - first,
+                 &arithmetic_for_value) &&
+             dep_sair_claim_observations(claimed, first, i, &claimed_count);
+      if (ok && arithmetic_for_value.store)
+        arithmetic_for_store_phase = op;
+      break;
+    }
     case SHELL_SAIR_GETOPTS_STEP: {
       if (last == UINT32_MAX || last_command_op + 1u != i ||
           !activation_depth || !getopts_cursor.known ||
@@ -68283,6 +68318,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       }
       break;
     }
+    case SHELL_SAIR_ARITHMETIC_FOR_STORE:
     case SHELL_SAIR_GETOPTS_STORE:
     case SHELL_SAIR_ARITHMETIC_STORE:
     case SHELL_SAIR_PRINTF_STORE:
@@ -68294,9 +68330,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       bool printf_store = op->kind == SHELL_SAIR_PRINTF_STORE;
       bool arithmetic_store = op->kind == SHELL_SAIR_ARITHMETIC_STORE;
       bool getopts_store = op->kind == SHELL_SAIR_GETOPTS_STORE;
+      bool header_store = op->kind == SHELL_SAIR_ARITHMETIC_FOR_STORE;
       if (assignment >= graph->scalar_assignment_count ||
           op->index != assignment ||
-          (!restoring && !arithmetic_store && !getopts_store &&
+          (!restoring && !arithmetic_store && !getopts_store && !header_store &&
            op->detail > SHELL_SAIR_ASSIGNMENT_COMMAND_END)) {
         ok = false;
         break;
@@ -68332,6 +68369,19 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
             (save->bytes == event->value ||
              (save->bytes && event->value &&
               shell_test_span_equal(save->bytes, event->value, save->length)));
+      } else if (header_store) {
+        shell_sair_operation_t expected;
+        ok &= arithmetic_for_store_phase &&
+              shell_dep_arithmetic_for_store_marker(
+                  graph->sair_source, graph->sair_source_len,
+                  arithmetic_for_store_phase, &arithmetic_for_value, op->index,
+                  event, &expected);
+        if (ok)
+          ok = op->source_offset == expected.source_offset &&
+               op->source_length == expected.source_length &&
+               op->detail == expected.detail &&
+               op->before_ordinal == expected.before_ordinal;
+        arithmetic_for_store_phase = NULL;
       } else if (getopts_store) {
         ok &= getopts_step && shell_dep_getopts_store_marker_matches(
                                   getopts_step, &getopts_assigned, getopts_role,
@@ -69168,6 +69218,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         !dep_sair_loop_complete(graph->sair_source, &spans[j], &loop_state[j]))
       dep_validation_error(result, "incomplete SAIR loop assignment history");
   }
+  if (arithmetic_for_store_phase)
+    dep_validation_error(result, "missing arithmetic for header store");
   for (uint32_t j = 0; claimed_count != observation_count &&
                        j < graph->sair_operation_count && result->valid;
        ++j) {
