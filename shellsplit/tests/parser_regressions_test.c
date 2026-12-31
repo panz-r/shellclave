@@ -10105,6 +10105,15 @@ static bool arithmetic_unit_store_checked_values(void) {
   CHECK(shell_arithmetic_scalar_update("i%=-1", 5, &overflow));
   CHECK(!shell_arithmetic_apply_scalar_update(&overflow, INT64_MIN, &written,
                                               &result));
+  CHECK(shell_arithmetic_scalar_update("i&=7", 4, &overflow));
+  CHECK(shell_arithmetic_apply_scalar_update(&overflow, -1, &written, &result));
+  CHECK(written == 7 && result == written);
+  CHECK(shell_arithmetic_scalar_update("i^=3", 4, &overflow));
+  CHECK(shell_arithmetic_apply_scalar_update(&overflow, 6, &written, &result));
+  CHECK(written == 5 && result == written);
+  CHECK(shell_arithmetic_scalar_update("i|=-1", 5, &overflow));
+  CHECK(shell_arithmetic_apply_scalar_update(&overflow, 0, &written, &result));
+  CHECK(written == -1 && result == written);
   static const char *invalid[] = {"a[0]++", "i++ + 1", "++$i", "i++++", "++"};
   for (unsigned j = 0; j < sizeof(invalid) / sizeof(invalid[0]); ++j) {
     shell_arithmetic_scalar_update_t store;

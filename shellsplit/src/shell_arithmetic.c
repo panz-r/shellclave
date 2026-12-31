@@ -2203,6 +2203,15 @@ bool shell_arithmetic_scalar_update(const char *source, size_t length,
     case '%':
       operation = SHELL_ARITH_UPDATE_REMAINDER;
       break;
+    case '&':
+      operation = SHELL_ARITH_UPDATE_BIT_AND;
+      break;
+    case '^':
+      operation = SHELL_ARITH_UPDATE_BIT_XOR;
+      break;
+    case '|':
+      operation = SHELL_ARITH_UPDATE_BIT_OR;
+      break;
     default:
       return false;
     }
@@ -2239,6 +2248,12 @@ bool shell_arithmetic_scalar_update(const char *source, size_t length,
   return true;
 }
 
+static int64_t arithmetic_signed_bits(uint64_t bits) {
+  return bits <= (uint64_t)INT64_MAX
+             ? (int64_t)bits
+             : INT64_MIN + (int64_t)(bits - ((uint64_t)INT64_MAX + 1u));
+}
+
 bool shell_arithmetic_apply_scalar_update(
     const shell_arithmetic_scalar_update_t *update, int64_t previous,
     int64_t *written, int64_t *result) {
@@ -2265,6 +2280,20 @@ bool shell_arithmetic_apply_scalar_update(
     int64_t updated = update->operation == SHELL_ARITH_UPDATE_DIVIDE
                           ? previous / operand
                           : previous % operand;
+    *written = updated;
+    *result = updated;
+    return true;
+  }
+  if (update->operation == SHELL_ARITH_UPDATE_BIT_AND ||
+      update->operation == SHELL_ARITH_UPDATE_BIT_XOR ||
+      update->operation == SHELL_ARITH_UPDATE_BIT_OR) {
+    uint64_t a = (uint64_t)previous, b = (uint64_t)operand;
+    uint64_t bits = update->operation == SHELL_ARITH_UPDATE_BIT_AND   ? a & b
+                    : update->operation == SHELL_ARITH_UPDATE_BIT_XOR ? a ^ b
+                                                                      : a | b;
+    /* Interpret the signed Bash arithmetic bit pattern without relying
+     * on an implementation-defined unsigned-to-signed conversion. */
+    int64_t updated = arithmetic_signed_bits(bits);
     *written = updated;
     *result = updated;
     return true;
