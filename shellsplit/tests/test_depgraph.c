@@ -27788,6 +27788,28 @@ TEST(lowered_function_terminal_arithmetic_store_status_distinct_from_value) {
   pass_count++;
 }
 
+TEST(lowered_function_fixed_errexit_arithmetic_statement_contract) {
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  limits.entry_fixed_errexit = true;
+  const char *source = "work() { i=1; ((i++)); ! ((0)); :; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  source = "work() { i=0; ((i++)); :; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  source = "work() { i=0; ! ((i++)); :; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  source = "work() { i=0; ! ! ((i++)); :; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -47111,6 +47133,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_implicit_terminal_arithmetic_status);
   RUN(lowered_function_actual_arithmetic_store_value_and_result);
   RUN(lowered_function_terminal_arithmetic_store_status_distinct_from_value);
+  RUN(lowered_function_fixed_errexit_arithmetic_statement_contract);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

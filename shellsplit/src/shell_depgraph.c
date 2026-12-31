@@ -49216,6 +49216,10 @@ static SHELL_NONNULL(1, 4, 5) shell_dep_error_t
   return SHELL_DEP_OK;
 }
 
+static bool dep_guard_arithmetic_truth(const char *source, size_t length,
+                                       const dep_loop_variable_view_t *view,
+                                       bool *success);
+
 static SHELL_NONNULL(1, 2) shell_dep_error_t
     dep_loop_record_plan(dep_loop_lowering_t *script,
                          const shell_dep_for_plan_t *plan, bool cached,
@@ -49232,6 +49236,39 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
       const shell_range_t *range = &plan->body.cmds[j];
       dep_token_list_t argv;
       unsigned shift;
+      if (range->kind == SHELL_COMMAND_ARITHMETIC) {
+        if ((range->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
+            range->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+            (range->type != SHELL_TYPE_SIMPLE &&
+             range->type != SHELL_TYPE_SEMICOLON) ||
+            (j + 1u < plan->body.count &&
+             plan->body.cmds[j + 1u].type != SHELL_TYPE_SIMPLE &&
+             plan->body.cmds[j + 1u].type != SHELL_TYPE_SEMICOLON))
+          return SHELL_DEP_EUNMODELED;
+        const dep_loop_variable_view_t view = dep_loop_variable_view(script);
+        const char *expression = script->source + start + range->start;
+        bool success;
+        if (!dep_guard_arithmetic_truth(expression, range->len, &view,
+                                        &success)) {
+          size_t content, finish, after;
+          shell_arithmetic_scalar_update_t update;
+          int64_t written, result;
+          if (shell_source_arithmetic_command(expression, range->len, 0,
+                                              &content, &finish, &after) !=
+                  SHELL_ARITHMETIC_FRAME_COMPLETE ||
+              after != range->len ||
+              !dep_arithmetic_update_result(expression + content,
+                                            finish - content, &view, &update,
+                                            &written, &result))
+            return dep_composition_status(SHELL_DEP_EUNMODELED);
+          success = result != 0;
+        }
+        /* An ordinary failed untested arithmetic command terminates this
+         * profile. An odd inversion is a tested context for the statement. */
+        if (!success && !(range->pipeline_negation_count & 1u))
+          return SHELL_DEP_EUNMODELED;
+        continue;
+      }
       if (range->kind != SHELL_COMMAND_SIMPLE || range->modifiers ||
           (range->features & SHELL_FEAT_BACKGROUND) ||
           (range->type != SHELL_TYPE_SIMPLE &&
@@ -64314,7 +64351,9 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
         return false;
       r->last_status = dep_sair_invert_status((uint16_t)arithmetic->detail,
                                               range->pipeline_negation_count);
-      if (!r->last_status)
+      if (!r->last_status ||
+          (r->fixed_function_errexit && !r->tested_depth &&
+           arithmetic->detail != 1u && !(range->pipeline_negation_count & 1u)))
         return false;
       status_available = true;
       ++r->ordinal;
