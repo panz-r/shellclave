@@ -44190,6 +44190,12 @@ static SHELL_NONNULL(1, 2, 3, 10) shell_dep_error_t
               (set_vector = dep_sair_set_argv_shape(&tokens))))
           goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
+                                         "getopts")) {
+        shell_dep_cmd_t request;
+        if (!positional_edit || plan->body.count != 1u || command_word ||
+            !dep_getopts_borrow_source_request(&tokens, &request))
+          goto failed;
+      } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "shift")) {
         unsigned count;
         if (!positional_edit || plan->body.count != 1u || command_word ||
@@ -49239,7 +49245,7 @@ typedef struct {
   dep_loop_transfer_t transfer;
   dep_partial_test_t partial;
   bool guard, positional_set, positional_shift, printf_copy, arithmetic_command,
-      arithmetic_store;
+      arithmetic_store, getopts_step;
   uint16_t raw_status; /* one plus exact raw byte, independent of ! */
   const dep_sair_positional_frame_t *positionals;
   uint16_t observed_status;
@@ -49302,6 +49308,9 @@ typedef struct {
   uint64_t active_function_mask;
   unsigned active_function_depth;
   dep_sair_local_save_t *locals;
+  shell_dep_getopts_activation_cursor_t getopts_cursor;
+  shell_dep_getopts_source_scope_t *getopts_scope;
+  bool getopts_touched;
   bool return_pending;
   uint16_t return_raw;
   bool fixed_function_errexit, observe_root_status;
@@ -49777,6 +49786,21 @@ static bool dep_guard_arithmetic_truth(const char *source, size_t length,
                                        const dep_loop_variable_view_t *view,
                                        bool *success);
 
+static bool dep_getopts_post_state_command(const dep_token_t *word) {
+  return dep_token_static_equals(word, ":") ||
+         dep_token_static_equals(word, "true") ||
+         dep_token_static_equals(word, "false") ||
+         dep_token_static_equals(word, "test") ||
+         dep_token_static_equals(word, "[") ||
+         dep_token_static_equals(word, "printf") ||
+         dep_token_static_equals(word, "echo") ||
+         dep_token_static_equals(word, "getopts") ||
+         dep_token_static_equals(word, "set") ||
+         dep_token_static_equals(word, "shift") ||
+         dep_token_static_equals(word, "break") ||
+         dep_token_static_equals(word, "continue");
+}
+
 static SHELL_NONNULL(1, 2) shell_dep_error_t
     dep_loop_record_plan(dep_loop_lowering_t *script,
                          const shell_dep_for_plan_t *plan, bool cached,
@@ -49785,6 +49809,19 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   shell_dep_error_t status;
   if (!plan->event_count)
     return SHELL_DEP_EUNMODELED;
+  if (script->getopts_touched) {
+    for (unsigned j = 0; j < plan->body.count; ++j) {
+      const shell_range_t *range = &plan->body.cmds[j];
+      if (range->kind != SHELL_COMMAND_SIMPLE)
+        continue;
+      dep_token_list_t argv;
+      if (scan_tokens(script->source + start, range->start, range->len,
+                      range->kind, &argv) ||
+          argv.malformed || !argv.count ||
+          !dep_getopts_post_state_command(&argv.tokens[0]))
+        return SHELL_DEP_EUNMODELED;
+    }
+  }
   if (script->fixed_function_errexit && !script->tested_depth) {
     /* Until the terminating parent lane is modeled, only a fully
      * proven successful direct statement may remain outside a tested
@@ -50939,6 +50976,10 @@ dep_loop_activate_function(dep_loop_lowering_t *script, size_t function,
   ++script->active_function_depth;
   dep_sair_local_save_t *caller_locals = script->locals;
   script->locals = NULL;
+  shell_dep_getopts_source_scope_t getopts_scope = {0};
+  shell_dep_getopts_source_scope_t *caller_getopts_scope =
+      script->getopts_scope;
+  script->getopts_scope = &getopts_scope;
   bool caller_pending = script->return_pending;
   uint16_t caller_raw = script->return_raw;
   uint32_t caller_transfer = script->transfer_target;
@@ -51002,6 +51043,20 @@ dep_loop_activate_function(dep_loop_lowering_t *script, size_t function,
         save->source_length, SHELL_SAIR_LOCAL_RESTORE, save->assignment + 1u);
     script->locals = save->previous;
   }
+  if (status == SHELL_DEP_OK && getopts_scope.scope.active) {
+    shell_sair_operation_t marker;
+    if (!shell_dep_getopts_scope_marker(
+            &script->getopts_cursor, &getopts_scope, source,
+            script->spans[function].end, SHELL_SAIR_GETOPTS_LOCAL_RESTORE,
+            (uint32_t)script->segment_count + 1u, def->start,
+            getopts_scope.reset_offset, getopts_scope.reset_length, &marker))
+      status = SHELL_DEP_EUNMODELED;
+    else
+      status = dep_sair_plan_op(script, marker.kind, marker.source_offset,
+                                marker.source_length, marker.index,
+                                marker.detail, SHELL_SAIR_VALUE_NONE, NULL, 0);
+  }
+  script->getopts_scope = caller_getopts_scope;
   script->locals = caller_locals;
   script->active_function = parent_function;
   script->active_function_mask &= ~(UINT64_C(1) << function);
@@ -51057,6 +51112,99 @@ static shell_dep_error_t dep_loop_commit_arithmetic_store(
   binding->source_end = start + length;
   return dep_loop_bind_owned(script, variable, binding, start, length,
                              SHELL_SAIR_ARITHMETIC_STORE, raw);
+}
+
+static shell_dep_error_t
+dep_loop_getopts_binding(dep_loop_lowering_t *script, const char *name,
+                         size_t width, const char *bytes, size_t length,
+                         size_t start, size_t end, uint32_t *variable,
+                         shell_dep_for_binding_t **out) {
+  shell_dep_error_t status =
+      dep_loop_register_variable(script, name, width, variable);
+  if (status != SHELL_DEP_OK)
+    return status;
+  if (script->readonly[*variable])
+    return SHELL_DEP_EUNMODELED;
+  shell_dep_for_binding_t *binding = shell_source_scratch_take_array(
+      1, sizeof(*binding), _Alignof(shell_dep_for_binding_t));
+  if (!binding)
+    return SHELL_DEP_EWORKSPACE;
+  *binding = (shell_dep_for_binding_t){0};
+  if (bytes) {
+    char *write;
+    status = dep_for_allocate_word_record(length, &binding->word, &write);
+    if (status != SHELL_DEP_OK)
+      return status;
+    memcpy(write, bytes, length);
+    binding->word.loop_plain = dep_for_measure_display(&binding->word);
+  }
+  binding->source_start = start;
+  binding->source_end = end;
+  *out = binding;
+  return SHELL_DEP_OK;
+}
+
+static shell_dep_error_t
+dep_loop_record_getopts_step(dep_loop_lowering_t *script, size_t start,
+                             size_t length, size_t reached_start,
+                             unsigned inversion, bool guard, uint16_t *raw) {
+  if (!script->getopts_scope || !script->getopts_scope->scope.active ||
+      !script->positionals)
+    return SHELL_DEP_EUNMODELED;
+  const dep_sair_positional_frame_t *frame = script->positionals;
+  shell_sair_operation_t marker;
+  shell_dep_getopts_fresh_result_t result;
+  shell_dep_getopts_assignment_projection_t assigned;
+  if (!shell_dep_getopts_step_marker(
+          &script->getopts_cursor, frame, script->source, start + length, start,
+          length, frame->fields, frame->count,
+          (uint32_t)script->segment_count + 1u, &marker, &result) ||
+      !shell_dep_getopts_assignment_projection(&script->getopts_cursor, &result,
+                                               &assigned))
+    return dep_composition_status(SHELL_DEP_EUNMODELED);
+  if (script->fixed_function_errexit && !script->tested_depth && !guard &&
+      assigned.raw_status != 1u && !(inversion & 1u))
+    return SHELL_DEP_EUNMODELED;
+  uint32_t option_variable, arg_variable;
+  shell_dep_for_binding_t *option, *arg;
+  char option_byte = (char)assigned.option;
+  shell_dep_error_t status = dep_loop_getopts_binding(
+      script, assigned.target, assigned.target_length, &option_byte, 1u, start,
+      start + length, &option_variable, &option);
+  if (status != SHELL_DEP_OK)
+    return status;
+  status = dep_loop_getopts_binding(script, "OPTARG", 6u, assigned.optarg,
+                                    assigned.optarg_length, start,
+                                    start + length, &arg_variable, &arg);
+  if (status != SHELL_DEP_OK)
+    return status;
+  status = dep_loop_record_reached_segment(
+      script, reached_start, start + length, DEP_LOOP_TRANSFER_NONE);
+  if (status != SHELL_DEP_OK)
+    return status;
+  dep_loop_segment_span_t *segment =
+      &script->segments[script->segment_count - 1u];
+  segment->getopts_step = true;
+  segment->guard = guard;
+  segment->raw_status = assigned.raw_status;
+  status = dep_sair_plan_op(script, marker.kind, start, length, marker.index,
+                            marker.detail, marker.value_kind, arg->word.first,
+                            arg->word.first_length);
+  if (status == SHELL_DEP_OK)
+    status = dep_loop_bind_owned(script, option_variable, option, start, length,
+                                 SHELL_SAIR_GETOPTS_STORE,
+                                 SHELL_GETOPTS_STORE_OPTION);
+  if (status == SHELL_DEP_OK)
+    status = dep_loop_bind_owned(script, arg_variable, arg, start, length,
+                                 SHELL_SAIR_GETOPTS_STORE,
+                                 SHELL_GETOPTS_STORE_OPTARG);
+  if (status != SHELL_DEP_OK)
+    return status;
+  script->observed_status =
+      dep_sair_invert_status(assigned.raw_status, inversion);
+  script->getopts_touched = true;
+  *raw = assigned.raw_status;
+  return SHELL_DEP_OK;
 }
 
 /* Flush a run of commands before a binding changes. The next run sees
@@ -51187,6 +51335,70 @@ static SHELL_NONNULL(1) shell_dep_error_t
         if (status != SHELL_DEP_OK)
           return status;
         script->observed_status = 1u;
+        cursor = shell_source_skip_inline_continuations(source, end,
+                                                        offset + r->len);
+        if (cursor < end && source[cursor] == ';')
+          ++cursor;
+        continue;
+      }
+      if (script->active_function &&
+          dep_getopts_local_reset_request(source + offset, r->len)) {
+        if (plan->body.group_count || r->modifiers ||
+            (r->features & SHELL_FEAT_BACKGROUND) ||
+            (r->type != SHELL_TYPE_SIMPLE && r->type != SHELL_TYPE_SEMICOLON) ||
+            (j + 1u < plan->body.count &&
+             plan->body.cmds[j + 1u].type != SHELL_TYPE_SIMPLE &&
+             plan->body.cmds[j + 1u].type != SHELL_TYPE_SEMICOLON) ||
+            !script->getopts_scope)
+          return SHELL_DEP_EUNMODELED;
+        status = dep_loop_record_reached_segment(script, cursor, offset,
+                                                 DEP_LOOP_TRANSFER_NONE);
+        if (status != SHELL_DEP_OK)
+          return status;
+        shell_sair_operation_t marker;
+        size_t owner = script->spans[script->active_function - 1u].start;
+        if (!shell_dep_getopts_scope_marker(
+                &script->getopts_cursor, script->getopts_scope, source,
+                offset + r->len, SHELL_SAIR_GETOPTS_LOCAL_RESET,
+                (uint32_t)script->segment_count + 1u, owner, offset, r->len,
+                &marker))
+          return SHELL_DEP_EUNMODELED;
+        status =
+            dep_sair_plan_op(script, marker.kind, offset, r->len, marker.index,
+                             marker.detail, SHELL_SAIR_VALUE_NONE, NULL, 0);
+        if (status != SHELL_DEP_OK)
+          return status;
+        script->getopts_touched = true;
+        script->observed_status = 1u;
+        cursor = shell_source_skip_inline_continuations(source, end,
+                                                        offset + r->len);
+        if (cursor < end && source[cursor] == ';')
+          ++cursor;
+        continue;
+      }
+      if (script->active_function && argv.count &&
+          dep_token_static_equals(&argv.tokens[0], "getopts")) {
+        if (plan->body.group_count ||
+            (r->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
+            r->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+            (r->type != SHELL_TYPE_SIMPLE && r->type != SHELL_TYPE_SEMICOLON) ||
+            (j + 1u < plan->body.count &&
+             plan->body.cmds[j + 1u].type != SHELL_TYPE_SIMPLE &&
+             plan->body.cmds[j + 1u].type != SHELL_TYPE_SEMICOLON))
+          return SHELL_DEP_EUNMODELED;
+        size_t reached_start;
+        if (!dep_guard_stage_start(source, plan, j, &reached_start))
+          return SHELL_DEP_EUNMODELED;
+        status = dep_loop_record_reached_segment(script, cursor, reached_start,
+                                                 DEP_LOOP_TRANSFER_NONE);
+        if (status != SHELL_DEP_OK)
+          return status;
+        uint16_t raw;
+        status = dep_loop_record_getopts_step(
+            script, offset, r->len, reached_start, r->pipeline_negation_count,
+            false, &raw);
+        if (status != SHELL_DEP_OK)
+          return status;
         cursor = shell_source_skip_inline_continuations(source, end,
                                                         offset + r->len);
         if (cursor < end && source[cursor] == ';')
@@ -56504,7 +56716,8 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
         &workspace->loop_words,
         span->partial.truth != SHELL_CONDITIONAL_UNKNOWN ? &span->partial
                                                          : NULL,
-        span->positional_set || span->positional_shift || span->printf_copy,
+        span->positional_set || span->positional_shift || span->printf_copy ||
+            span->getopts_step,
         &arguments);
   if (status != SHELL_DEP_OK)
     return status;
@@ -63861,6 +64074,14 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
              cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
              dep_sair_set_argv_shape(&argv)));
   }
+  if (dep_token_static_equals(&target, "getopts")) {
+    dep_token_list_t argv;
+    shell_dep_cmd_t request;
+    return !cmd->has_redirections && !cmd->status_pipeline &&
+           cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
+           dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
+           dep_getopts_borrow_source_request(&argv, &request);
+  }
   if (dep_token_static_equals(&target, "shift")) {
     dep_token_list_t argv;
     unsigned count;
@@ -64901,6 +65122,7 @@ typedef struct {
       *local_saves[SHELL_MAX_GROUPS * DEP_SAIR_CALL_DEPTH];
   unsigned local_count, local_base;
   const shell_sair_operation_t *getopts_local;
+  bool getopts_touched;
   bool return_pending;
   uint16_t return_raw;
   bool fixed_function_errexit, observe_root_status;
@@ -65132,6 +65354,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
         return false;
       if (!r->getopts_local)
         r->getopts_local = reset;
+      r->getopts_touched = true;
       status_available = true;
       r->last_status = 1u;
       continue;
@@ -65641,6 +65864,9 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
                                  (size_t)(tail->start - source) + tail->len,
                                  false);
     if (!last)
+      return false;
+    if (r->getopts_touched &&
+        !dep_getopts_post_state_command(&tokens.tokens[0]))
       return false;
     if (shell_dep_getopts_form(cmd) != SHELL_DEP_GETOPTS_NOT_PARENT) {
       if (!r->getopts_local ||
@@ -69063,6 +69289,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                 dep_token_static_equals(&word, "shopt") ||
                 dep_token_static_equals(&word, "set") ||
                 dep_token_static_equals(&word, "shift") ||
+                dep_token_static_equals(&word, "getopts") ||
                 dep_token_static_equals(&word, "help") ||
                 dep_token_static_equals(&word, "umask");
           }

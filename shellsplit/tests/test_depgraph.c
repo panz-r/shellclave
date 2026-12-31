@@ -28590,7 +28590,7 @@ TEST(getopts_scope_marker_is_not_an_ordinary_local_or_syntax_admission) {
     }
   }
   ASSERT(found && !shell_dep_graph_validate(&graph).valid);
-  source = "work() { local OPTIND=1; :; }; work";
+  source = "work() { local OPTIND=1; logtool bad; :; }; work";
   ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
                               &graph) != SHELL_DEP_OK);
   pass_count++;
@@ -28621,6 +28621,34 @@ TEST(getopts_step_marker_cannot_replace_an_unrelated_command_or_scope) {
     }
   }
   ASSERT(found && !shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(lowered_function_getopts_actual_local_cursor_and_scalar_outputs) {
+  shell_dep_graph_t graph;
+  const char *source =
+      "work() { local OPTIND=1; getopts :o:a option; printf '%s' \"$option\" "
+      "\"$OPTARG\"; getopts :o:a option; :; }; work -oval -a";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned step = 0, store = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_GETOPTS_STEP) {
+      if (!step)
+        ASSERT(op->value_len == 3u && !memcmp(op->value, "val", 3));
+      else
+        ASSERT(!op->value && !op->value_len);
+      ++step;
+    }
+    if (op->kind == SHELL_SAIR_GETOPTS_STORE)
+      ++store;
+  }
+  ASSERT(step == 2u && store == 4u);
+  source = "work() { getopts a x; :; }; work -a";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
   pass_count++;
 }
 
@@ -47967,6 +47995,7 @@ int main(int argc, char **argv) {
   RUN(getopts_store_marker_keeps_actual_target_and_unset_binding_separate);
   RUN(getopts_scope_marker_is_not_an_ordinary_local_or_syntax_admission);
   RUN(getopts_step_marker_cannot_replace_an_unrelated_command_or_scope);
+  RUN(lowered_function_getopts_actual_local_cursor_and_scalar_outputs);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);
