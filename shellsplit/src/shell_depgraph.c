@@ -18066,11 +18066,13 @@ bool shell_dep_getopts_scope_marker_replay(
       op->source_offset, op->source_length, &replay);
 }
 
-bool shell_dep_getopts_step_marker(
+bool shell_dep_getopts_bound_step_marker(
     shell_dep_getopts_activation_cursor_t *cursor, const void *identity,
     const char *source, size_t source_length, size_t offset, size_t length,
-    const shell_dep_word_value_t *fields, unsigned count, uint32_t ordinal,
-    shell_sair_operation_t *out, shell_dep_getopts_fresh_result_t *result) {
+    const shell_dep_word_value_t *fields, unsigned count,
+    unsigned optstring_token, const shell_dep_word_value_t *optstring,
+    uint32_t ordinal, shell_sair_operation_t *out,
+    shell_dep_getopts_fresh_result_t *result) {
   if (!ordinal || ordinal == UINT32_MAX || offset > UINT32_MAX ||
       length > UINT32_MAX || offset > source_length || !length ||
       length > source_length - offset)
@@ -18078,8 +18080,11 @@ bool shell_dep_getopts_step_marker(
   shell_dep_getopts_activation_cursor_t next = *cursor;
   shell_dep_getopts_fresh_result_t reached;
   shell_dep_getopts_assignment_projection_t assigned;
-  if (!shell_dep_getopts_actual_vector_step(&next, identity, source + offset,
-                                            length, fields, count, &reached)) {
+  if (!shell_dep_getopts_actual_vector_bound_step(
+          &next, identity, source + offset, length, fields, count,
+          optstring_token, optstring, &reached)) {
+    if (optstring)
+      return false;
     next = *cursor;
     if (!shell_dep_getopts_explicit_literal_step(&next, source + offset, length,
                                                  &reached))
@@ -18102,19 +18107,30 @@ bool shell_dep_getopts_step_marker(
       .value_len = (uint32_t)assigned.optarg_length};
   return true;
 }
-bool shell_dep_getopts_step_marker_replay(
+bool shell_dep_getopts_step_marker(
+    shell_dep_getopts_activation_cursor_t *cursor, const void *identity,
+    const char *source, size_t source_length, size_t offset, size_t length,
+    const shell_dep_word_value_t *fields, unsigned count, uint32_t ordinal,
+    shell_sair_operation_t *out, shell_dep_getopts_fresh_result_t *result) {
+  return shell_dep_getopts_bound_step_marker(
+      cursor, identity, source, source_length, offset, length, fields, count,
+      UINT_MAX, NULL, ordinal, out, result);
+}
+bool shell_dep_getopts_bound_step_marker_replay(
     shell_dep_getopts_activation_cursor_t *cursor, const void *identity,
     const char *source, size_t source_length,
-    const shell_dep_word_value_t *fields, unsigned count, uint32_t ordinal,
-    uint16_t raw_status, const shell_sair_operation_t *op,
+    const shell_dep_word_value_t *fields, unsigned count,
+    unsigned optstring_token, const shell_dep_word_value_t *optstring,
+    uint32_t ordinal, uint16_t raw_status, const shell_sair_operation_t *op,
     shell_dep_getopts_fresh_result_t *result) {
   shell_dep_getopts_activation_cursor_t next = *cursor;
   shell_dep_getopts_fresh_result_t reached;
   shell_sair_operation_t expected;
   if (op->kind != SHELL_SAIR_GETOPTS_STEP ||
-      !shell_dep_getopts_step_marker(
+      !shell_dep_getopts_bound_step_marker(
           &next, identity, source, source_length, op->source_offset,
-          op->source_length, fields, count, ordinal, &expected, &reached) ||
+          op->source_length, fields, count, optstring_token, optstring, ordinal,
+          &expected, &reached) ||
       op->before_ordinal != expected.before_ordinal ||
       op->index != expected.index || op->detail != expected.detail ||
       op->value_kind != expected.value_kind ||
@@ -18126,6 +18142,17 @@ bool shell_dep_getopts_step_marker_replay(
   *cursor = next;
   *result = reached;
   return true;
+}
+
+bool shell_dep_getopts_step_marker_replay(
+    shell_dep_getopts_activation_cursor_t *cursor, const void *identity,
+    const char *source, size_t source_length,
+    const shell_dep_word_value_t *fields, unsigned count, uint32_t ordinal,
+    uint16_t raw_status, const shell_sair_operation_t *op,
+    shell_dep_getopts_fresh_result_t *result) {
+  return shell_dep_getopts_bound_step_marker_replay(
+      cursor, identity, source, source_length, fields, count, UINT_MAX, NULL,
+      ordinal, raw_status, op, result);
 }
 
 bool shell_dep_getopts_store_marker(

@@ -28854,6 +28854,36 @@ TEST(
   pass_count++;
 }
 
+TEST(getopts_bound_optstring_step_marker_checks_actual_role_and_replay) {
+  static const char source[] = "getopts -- \"$spec\" opt";
+  shell_dep_getopts_activation_cursor_t cursor, replay;
+  shell_dep_getopts_activation_reset(&cursor);
+  replay = cursor;
+  const shell_dep_word_value_t data = {
+      .resolved = true, .count = 1, .first = "-q", .first_length = 2};
+  const shell_dep_word_value_t optstring = {
+      .resolved = true, .count = 1, .first = "q", .first_length = 1};
+  shell_sair_operation_t marker;
+  shell_dep_getopts_fresh_result_t result, checked;
+  ASSERT(!shell_dep_getopts_bound_step_marker(
+      &cursor, &data, source, strlen(source), 0, strlen(source), &data, 1, 3,
+      &optstring, 1, &marker, &result));
+  ASSERT(!cursor.data_identity);
+  ASSERT(shell_dep_getopts_bound_step_marker(
+      &cursor, &data, source, strlen(source), 0, strlen(source), &data, 1, 2,
+      &optstring, 1, &marker, &result));
+  ASSERT(result.option == 'q' && marker.detail == 0x10001u);
+  ASSERT(!shell_dep_getopts_bound_step_marker_replay(
+      &replay, &data, source, strlen(source), &data, 1, 3, &optstring, 1, 1,
+      &marker, &checked));
+  ASSERT(!replay.data_identity);
+  ASSERT(shell_dep_getopts_bound_step_marker_replay(
+      &replay, &data, source, strlen(source), &data, 1, 2, &optstring, 1, 1,
+      &marker, &checked));
+  ASSERT(checked.option == 'q' && replay.next.argument == 1u);
+  pass_count++;
+}
+
 TEST(lowered_getopts_shorter_actual_replacement_corrects_out_of_range_cursor) {
   shell_dep_graph_t graph;
   shell_dep_limits_t limits;
@@ -48415,6 +48445,7 @@ int main(int argc, char **argv) {
   RUN(lowered_getopts_entry_fresh_cursor_carries_across_repeated_calls);
   RUN(lowered_getopts_reset_and_ordinary_local_share_one_source_declaration);
   RUN(lowered_getopts_scope_index_reports_incoming_cursor_and_distinct_call_ids);
+  RUN(getopts_bound_optstring_step_marker_checks_actual_role_and_replay);
   RUN(lowered_getopts_shorter_actual_replacement_corrects_out_of_range_cursor);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);

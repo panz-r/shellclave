@@ -399,6 +399,22 @@ bool shell_dep_getopts_scope_marker_replay(
  * and independently publishes the option and raw status. Replay checks
  * the actual frame, cursor advance, complete OPTARG and raw command byte
  * before changing the cursor. */
+/* An independently resolved optstring may supply the already selected
+ * source role, never new options, target or parser data. */
+bool shell_dep_getopts_bound_step_marker(
+    shell_dep_getopts_activation_cursor_t *cursor, const void *identity,
+    const char *source, size_t source_length, size_t offset, size_t length,
+    const shell_dep_word_value_t *fields, unsigned count,
+    unsigned optstring_token, const shell_dep_word_value_t *optstring,
+    uint32_t ordinal, shell_sair_operation_t *out,
+    shell_dep_getopts_fresh_result_t *result) SHELL_NONNULL(1, 2, 3, 12, 13);
+bool shell_dep_getopts_bound_step_marker_replay(
+    shell_dep_getopts_activation_cursor_t *cursor, const void *identity,
+    const char *source, size_t source_length,
+    const shell_dep_word_value_t *fields, unsigned count,
+    unsigned optstring_token, const shell_dep_word_value_t *optstring,
+    uint32_t ordinal, uint16_t raw_status, const shell_sair_operation_t *op,
+    shell_dep_getopts_fresh_result_t *result) SHELL_NONNULL(1, 2, 3, 11, 12);
 bool shell_dep_getopts_step_marker(
     shell_dep_getopts_activation_cursor_t *cursor, const void *identity,
     const char *source, size_t source_length, size_t offset, size_t length,
