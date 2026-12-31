@@ -23,6 +23,7 @@ set(expected_headers
   env_screener.h
   relative_permutation_entropy.h
   sg_anomaly.h
+  sg_records.h
   shell_abstract.h
   shell_contract.h
   shell_depgraph.h

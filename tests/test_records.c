@@ -1,3 +1,4 @@
+#include "sg_records.h"
 #include "shell_records.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -606,6 +607,37 @@ static void canonical_argv_preserves_empty_and_punctuation(void) {
         n == 10 && !memcmp(b, "4:tool,0:,", 10));
 }
 
+static st_policy_t *make_shape(const char *text) {
+  st_policy_ctx_t *context = st_policy_ctx_new();
+  CHECK(context);
+  st_policy_t *policy = st_policy_new(context);
+  st_policy_ctx_release(context);
+  CHECK(policy);
+  st_netpattern_t pattern = {0};
+  CHECK(st_netpattern_from_cpl_owned(text, &pattern) == ST_OK);
+  CHECK(st_policy_add_netpattern_view(
+            policy, (st_netpattern_view_t){pattern.data, pattern.length}) ==
+        ST_OK);
+  st_netpattern_free(&pattern);
+  return policy;
+}
+static void only_exact_trie_forms_supply_consumption(void) {
+  st_policy_t *p = make_shape("worker A");
+  sg_record_form_t f = {
+      .shape = p, .contract = {.mode = SHELL_RECORD_TAKE_RECORDS, .demand = 1}};
+  shell_record_request_t r = {.command = SPAN("worker"), .argument = SPAN("A")};
+  shell_record_contract_t c;
+  CHECK(sg_record_contract(&r, &f, &c) == SHELL_RECORD_OK && c.demand == 1);
+  r.argument = SPAN("B");
+  CHECK(sg_record_contract(&r, &f, &c) == SHELL_RECORD_UNKNOWN);
+  r.argument = SPAN("A B");
+  CHECK(sg_record_contract(&r, &f, &c) == SHELL_RECORD_UNKNOWN);
+  r.command = SPAN("other");
+  r.argument = SPAN("A");
+  CHECK(sg_record_contract(&r, &f, &c) == SHELL_RECORD_UNKNOWN);
+  st_policy_free(p);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -637,6 +669,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  only_exact_trie_forms_supply_consumption();
   canonical_argv_preserves_empty_and_punctuation();
   real_requests_advance_the_loop_input();
   only_complete_bound_programs_are_prepared();
