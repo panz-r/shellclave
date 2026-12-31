@@ -50419,7 +50419,7 @@ typedef struct {
   size_t last_start, last_end;
   uint16_t raw;
   bool assignment_terminal, negated_terminal, compound_body, compound_terminal;
-  bool arithmetic_terminal;
+  bool arithmetic_terminal, getopts_terminal;
 } dep_sair_function_tail_t;
 
 /* A direct literal return is a control transfer, not an external launch.
@@ -50854,6 +50854,13 @@ static bool dep_sair_function_tail(const char *source,
       .last_start = start,
       .last_end = start + last->len,
       .negated_terminal = (last->pipeline_negation_count & 1u) != 0};
+  shell_dep_cmd_t getopts_request;
+  if (dep_getopts_borrow_source_request(&argv, &getopts_request)) {
+    if (last->pipeline_time_mode != SHELL_PIPE_TIME_NONE)
+      return false;
+    tail->getopts_terminal = true;
+    return true;
+  }
   /* A fully admitted scalar assignment, explicit positional replacement,
    * or successful untested shift has a known result independently of a
    * preceding external command's status. */
@@ -51005,14 +51012,17 @@ dep_loop_activate_function(dep_loop_lowering_t *script, size_t function,
     tail.request_end = 0; /* actual earlier request is already in journal */
     tail.compound_terminal = false;
     tail.arithmetic_terminal = false;
+    tail.getopts_terminal = false;
   }
   script->return_pending = caller_pending;
   script->return_raw = caller_raw;
   script->transfer_target = caller_transfer;
   if (status == SHELL_DEP_OK &&
-      (tail.compound_terminal || tail.arithmetic_terminal))
+      (tail.compound_terminal || tail.arithmetic_terminal ||
+       tail.getopts_terminal))
     tail.raw = script->observed_status;
-  if (status == SHELL_DEP_OK && tail.arithmetic_terminal && !tail.raw)
+  if (status == SHELL_DEP_OK &&
+      (tail.arithmetic_terminal || tail.getopts_terminal) && !tail.raw)
     status = SHELL_DEP_EUNMODELED;
   if (status == SHELL_DEP_OK && tail.request_end) {
     const dep_loop_variable_view_t returning = dep_loop_variable_view(script);
@@ -65577,10 +65587,27 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
         tail.request_end = 0;
         tail.compound_terminal = false;
         tail.arithmetic_terminal = false;
+        tail.getopts_terminal = false;
       }
       r->return_pending = caller_pending;
       r->return_raw = caller_raw;
       r->transfer_target = caller_transfer;
+      if (ok && tail.getopts_terminal) {
+        const shell_sair_operation_t *terminal =
+            r->cursor >= 4u ? &r->graph->sair_operations[r->cursor - 4u] : NULL;
+        ok = terminal && terminal->kind == SHELL_SAIR_COMMAND_OCCURRENCE &&
+             terminal[1].kind == SHELL_SAIR_GETOPTS_STEP &&
+             terminal[2].kind == SHELL_SAIR_GETOPTS_STORE &&
+             terminal[3].kind == SHELL_SAIR_GETOPTS_STORE &&
+             terminal->source_offset == tail.last_start &&
+             terminal->source_offset + terminal->source_length ==
+                 tail.last_end &&
+             shell_dep_getopts_form(&r->graph->nodes[terminal->index].cmd) ==
+                 SHELL_DEP_GETOPTS_POSITIONAL &&
+             r->last_status != 0u;
+        if (ok)
+          tail.raw = r->last_status;
+      }
       if (ok && tail.arithmetic_terminal) {
         const shell_sair_operation_t *terminal =
             r->cursor ? &r->graph->sair_operations[r->cursor - 1u] : NULL;
@@ -67158,6 +67185,23 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           preceding->source_offset + preceding->source_length == tail->last_end;
       if (terminal_call || terminal_compound)
         tail->raw = (uint16_t)preceding->detail;
+      if (!activations[depth].request && tail->getopts_terminal) {
+        const shell_sair_operation_t *command =
+            terminal >= 4u ? &graph->sair_operations[terminal - 4u] : NULL;
+        ok &=
+            command && command->kind == SHELL_SAIR_COMMAND_OCCURRENCE &&
+            command[1].kind == SHELL_SAIR_GETOPTS_STEP &&
+            command[2].kind == SHELL_SAIR_GETOPTS_STORE &&
+            command[3].kind == SHELL_SAIR_GETOPTS_STORE &&
+            command->source_offset == tail->last_start &&
+            command->source_offset + command->source_length == tail->last_end &&
+            shell_dep_getopts_form(&graph->nodes[command->index].cmd) ==
+                SHELL_DEP_GETOPTS_POSITIONAL &&
+            command->detail != 0u;
+        if (ok)
+          tail->raw = dep_sair_invert_status((uint16_t)command->detail,
+                                             tail->negated_terminal ? 1u : 0u);
+      }
       if (!activations[depth].request && tail->arithmetic_terminal) {
         const shell_sair_operation_t *command = preceding;
         if (command && command->kind == SHELL_SAIR_ARITHMETIC_STORE)

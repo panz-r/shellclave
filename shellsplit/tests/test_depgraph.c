@@ -28682,6 +28682,30 @@ TEST(lowered_function_getopts_while_cursor_guard_and_final_failed_assignment) {
   pass_count++;
 }
 
+TEST(lowered_function_terminal_getopts_returns_actual_parser_byte) {
+  shell_dep_graph_t graph;
+  const char *source =
+      "work() { local OPTIND=1; getopts a x; }; work -a; work --";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const unsigned expected[] = {1u, 2u};
+  unsigned at = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_FUNCTION_RETURN) {
+      ASSERT(at < 2u && op->detail == expected[at]);
+      ++at;
+    }
+  }
+  ASSERT(at == 2u);
+  source = "work() { local OPTIND=1; ! getopts a x; }; work --";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -48027,6 +48051,7 @@ int main(int argc, char **argv) {
   RUN(getopts_step_marker_cannot_replace_an_unrelated_command_or_scope);
   RUN(lowered_function_getopts_actual_local_cursor_and_scalar_outputs);
   RUN(lowered_function_getopts_while_cursor_guard_and_final_failed_assignment);
+  RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);
