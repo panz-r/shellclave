@@ -300,13 +300,15 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
    * value. The coverage barrier starts after those visible effects. */
   shell_dep_cmd_t *owner = &ctx->graph->nodes[ctx->owner].cmd;
   shell_dep_scalar_length_test_t length_test;
-  unsigned positional_index;
+  unsigned positional_index, positional_indices[2];
   uint8_t exact_status;
   bool equal_on_success;
   if (operation->arithmetic_unresolved &&
       !shell_dep_scalar_length_test(owner, &length_test) &&
       !shell_dep_positional_length_test(owner, &length_test,
                                         &positional_index) &&
+      !shell_dep_positional_length_pair(owner, &length_test,
+                                        positional_indices) &&
       !shell_dep_exact_status_guard(owner, &exact_status, &equal_on_success)) {
     owner->conditional_arithmetic_unresolved = true;
     dep_record_arithmetic_status(ctx->graph);

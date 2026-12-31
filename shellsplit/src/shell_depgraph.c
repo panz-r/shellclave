@@ -32467,14 +32467,31 @@ bool shell_dep_positional_string_test(const shell_dep_cmd_t *cmd,
 bool shell_dep_positional_length_pair(const shell_dep_cmd_t *cmd,
                                       shell_dep_scalar_length_test_t *out,
                                       unsigned indices[2]) {
-  if (cmd->kind != SHELL_COMMAND_SIMPLE)
+  if (cmd->kind == SHELL_COMMAND_SIMPLE) {
+    shell_test_value_t words[5];
+    unsigned count, operands[2];
+    bool bracket;
+    return dep_retained_scalar_test_words(cmd, words, &count, &bracket) &&
+           shell_test_positional_length_pair(words, count, bracket, out,
+                                             operands, indices);
+  }
+  /* Both numeric operands are bounded length expansions, not arbitrary
+   * arithmetic source interpolated from mutable scalar contents. */
+  if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
+      cmd->conditional_operand_count != 2u ||
+      !shell_conditional_numeric(cmd->conditional_predicate) ||
+      cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN)
     return false;
-  shell_test_value_t words[5];
-  unsigned count, operands[2];
-  bool bracket;
-  return dep_retained_scalar_test_words(cmd, words, &count, &bracket) &&
-         shell_test_positional_length_pair(words, count, bracket, out, operands,
-                                           indices);
+  for (unsigned side = 0; side < 2u; ++side)
+    if (!shell_word_positional_length_reference(
+            cmd->conditional_operands[side],
+            cmd->conditional_operand_lengths[side], &indices[side]))
+      return false;
+  *out =
+      (shell_dep_scalar_length_test_t){.predicate = cmd->conditional_predicate,
+                                       .length_on_left = true,
+                                       .negated = cmd->conditional_negated};
+  return true;
 }
 
 bool shell_dep_positional_length_test(const shell_dep_cmd_t *cmd,
