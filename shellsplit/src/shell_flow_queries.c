@@ -830,6 +830,55 @@ bool shell_flow_raw_status_byte(const shell_dep_graph_t *dep,
   return false;
 }
 
+bool shell_flow_sair_raw_status_byte(const shell_dep_graph_t *dep,
+                                     uint8_t owner, uint8_t *byte) {
+  if (!dep->sair_source || owner >= dep->node_count ||
+      dep->nodes[owner].type != SHELL_NODE_CMD ||
+      !dep->nodes[owner].execution_ordinal ||
+      dep->sair_operation_count > SHELL_SAIR_MAX_OPERATIONS ||
+      !dep->sair_operations)
+    return false;
+  const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+  if (cmd->kind == SHELL_COMMAND_CONDITIONAL &&
+      cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN &&
+      !cmd->conditional_unresolved && !cmd->conditional_arithmetic_unresolved) {
+    *byte = cmd->conditional_truth == SHELL_CONDITIONAL_TRUE ? 0u : 1u;
+    return true;
+  }
+  if (cmd->kind == SHELL_COMMAND_ARITHMETIC &&
+      cmd->arithmetic_truth != SHELL_ARITHMETIC_UNKNOWN) {
+    *byte = cmd->arithmetic_truth == SHELL_ARITHMETIC_NONZERO ? 0u : 1u;
+    return true;
+  }
+  if (cmd->abstract_predicate_truth != SHELL_CONDITIONAL_UNKNOWN) {
+    *byte = cmd->abstract_predicate_truth == SHELL_CONDITIONAL_TRUE ? 0u : 1u;
+    return true;
+  }
+  for (uint32_t j = 0; j < dep->sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &dep->sair_operations[j];
+    if (op->kind != SHELL_SAIR_COMMAND_OCCURRENCE || op->index != owner)
+      continue;
+    if (op->detail && op->detail <= 256u) {
+      *byte = (uint8_t)(op->detail - 1u);
+      return true;
+    }
+    if (j + 1u < dep->sair_operation_count) {
+      const shell_sair_operation_t *predicate = &dep->sair_operations[j + 1u];
+      if (predicate->kind == SHELL_SAIR_PREDICATE_EVALUATION &&
+          predicate->index == dep->nodes[owner].execution_ordinal &&
+          (predicate->detail == SHELL_CONDITIONAL_TRUE ||
+           predicate->detail == SHELL_CONDITIONAL_FALSE)) {
+        bool raw = (predicate->detail == SHELL_CONDITIONAL_TRUE) ^
+                   !!(cmd->pipeline_negation_count & 1u);
+        *byte = raw ? 0u : 1u;
+        return true;
+      }
+    }
+    break;
+  }
+  return false;
+}
+
 void shell_flow_status_guard_index_build(const shell_dep_graph_t *dep,
                                          const shell_flow_graph_t *flow,
                                          const shell_flow_reverse_t *reverse,

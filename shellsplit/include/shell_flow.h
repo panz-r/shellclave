@@ -492,6 +492,13 @@ bool shell_flow_raw_status_byte(const shell_dep_graph_t *dep,
                                 const shell_flow_graph_t *flow, uint16_t at,
                                 uint8_t *byte) SHELL_NONNULL(1, 2, 4);
 
+/* Exact raw byte for an occurrence of a validated, bounded SAIR graph.
+ * No setup outcome, pipeline inversion or compound aggregate is returned.
+ * An ordinary external invocation may have no exact result. */
+bool shell_flow_sair_raw_status_byte(const shell_dep_graph_t *dep,
+                                     uint8_t owner, uint8_t *byte)
+    SHELL_NONNULL(1, 3);
+
 /* Sparse status-case observations by byte. Heads and next links are biased
  * by one; zero ends the list. Only a certified producer appears. Entries
  * are in increasing control-point order within each byte's list. */

@@ -24988,6 +24988,33 @@ TEST(lowered_inert_unquoted_positional_field) {
   pass_count++;
 }
 
+TEST(lowered_raw_status_query_keeps_phase_separate) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("set -- a; while probe; ! false; do break; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  uint8_t byte = 99;
+  int setter = find_nth_cmd(&graph, 0), unknown = find_nth_cmd(&graph, 1),
+      guard = find_nth_cmd(&graph, 2);
+  ASSERT(setter >= 0 && unknown >= 0 && guard >= 0);
+  ASSERT(shell_flow_sair_raw_status_byte(&graph, (uint8_t)setter, &byte) &&
+         byte == 0);
+  ASSERT(!shell_flow_sair_raw_status_byte(&graph, (uint8_t)unknown, &byte));
+  ASSERT(shell_flow_sair_raw_status_byte(&graph, (uint8_t)guard, &byte) &&
+         byte == 1);
+  ASSERT(parse("while ! ((0)); do break; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(shell_flow_sair_raw_status_byte(
+             &graph, (uint8_t)find_nth_cmd(&graph, 0), &byte) &&
+         byte == 1);
+  ASSERT(parse("while ! [[ -z x ]]; do break; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(shell_flow_sair_raw_status_byte(
+             &graph, (uint8_t)find_nth_cmd(&graph, 0), &byte) &&
+         byte == 1);
+  pass_count++;
+}
+
 TEST(lowered_loop_redirect_before_transfer) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x y; do >out echo \"$i\"; break; done", &graph) ==
@@ -44027,6 +44054,7 @@ int main(int argc, char **argv) {
   RUN(lowered_actual_positional_count_values);
   RUN(lowered_positional_character_count_values);
   RUN(lowered_inert_unquoted_positional_field);
+  RUN(lowered_raw_status_query_keeps_phase_separate);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);
