@@ -178,6 +178,43 @@ bool shell_arithmetic_for_evaluate(const char *source, size_t length,
                                    shell_arithmetic_for_result_t *out)
     SHELL_NONNULL(1, 4, 6);
 
+/* Control transfer of a bounded ordinary arithmetic-for activation.
+ * Status bytes use the SAIR compact convention: zero unknown, otherwise
+ * one plus the actual byte. Header phases never publish a command status.
+ * The body supplies its independently completed status, including a
+ * successful direct break or continue. A return abandons this activation. */
+typedef enum {
+  SHELL_ARITH_FOR_CONTROL_INITIALIZE,
+  SHELL_ARITH_FOR_CONTROL_CONDITION,
+  SHELL_ARITH_FOR_CONTROL_BODY,
+  SHELL_ARITH_FOR_CONTROL_ADVANCE,
+  SHELL_ARITH_FOR_CONTROL_DONE,
+  SHELL_ARITH_FOR_CONTROL_RETURNED
+} shell_arithmetic_for_control_phase_t;
+typedef enum {
+  SHELL_ARITH_FOR_BODY_NORMAL,
+  SHELL_ARITH_FOR_BODY_CONTINUE,
+  SHELL_ARITH_FOR_BODY_BREAK,
+  SHELL_ARITH_FOR_BODY_RETURN
+} shell_arithmetic_for_body_transfer_t;
+typedef struct {
+  shell_arithmetic_for_control_phase_t phase;
+  uint16_t observed_status, last_body_status;
+} shell_arithmetic_for_control_t;
+bool shell_arithmetic_for_control_begin(uint16_t incoming,
+                                        shell_arithmetic_for_control_t *out)
+    SHELL_NONNULL(2);
+bool shell_arithmetic_for_control_expression(
+    shell_arithmetic_for_control_t *control, shell_arithmetic_for_phase_t phase,
+    const shell_arithmetic_for_result_t *result) SHELL_NONNULL(1, 3);
+bool shell_arithmetic_for_control_body(
+    shell_arithmetic_for_control_t *control,
+    shell_arithmetic_for_body_transfer_t transfer, uint16_t raw)
+    SHELL_NONNULL(1);
+bool shell_arithmetic_for_control_result(
+    const shell_arithmetic_for_control_t *control, uint16_t *raw)
+    SHELL_NONNULL(1, 2);
+
 bool shell_arithmetic_apply_scalar_update(
     const shell_arithmetic_scalar_update_t *update, int64_t previous,
     int64_t *written, int64_t *result) SHELL_NONNULL(1, 3, 4);

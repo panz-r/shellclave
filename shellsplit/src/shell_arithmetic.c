@@ -2311,6 +2311,64 @@ bool shell_arithmetic_for_evaluate(const char *source, size_t length,
   return true;
 }
 
+bool shell_arithmetic_for_control_begin(uint16_t incoming,
+                                        shell_arithmetic_for_control_t *out) {
+  if (incoming > 256u)
+    return false;
+  *out = (shell_arithmetic_for_control_t){
+      .phase = SHELL_ARITH_FOR_CONTROL_INITIALIZE,
+      .observed_status = incoming,
+      .last_body_status = 1u};
+  return true;
+}
+bool shell_arithmetic_for_control_expression(
+    shell_arithmetic_for_control_t *control, shell_arithmetic_for_phase_t phase,
+    const shell_arithmetic_for_result_t *result) {
+  if (result->empty &&
+      (result->store || result->value != (phase == SHELL_ARITH_FOR_CONDITION)))
+    return false;
+  if (phase == SHELL_ARITH_FOR_INITIALIZE &&
+      control->phase == SHELL_ARITH_FOR_CONTROL_INITIALIZE)
+    control->phase = SHELL_ARITH_FOR_CONTROL_CONDITION;
+  else if (phase == SHELL_ARITH_FOR_CONDITION &&
+           control->phase == SHELL_ARITH_FOR_CONTROL_CONDITION)
+    control->phase = result->value ? SHELL_ARITH_FOR_CONTROL_BODY
+                                   : SHELL_ARITH_FOR_CONTROL_DONE;
+  else if (phase == SHELL_ARITH_FOR_ADVANCE &&
+           control->phase == SHELL_ARITH_FOR_CONTROL_ADVANCE)
+    control->phase = SHELL_ARITH_FOR_CONTROL_CONDITION;
+  else
+    return false;
+  if (control->phase == SHELL_ARITH_FOR_CONTROL_DONE)
+    control->observed_status = control->last_body_status;
+  return true;
+}
+bool shell_arithmetic_for_control_body(
+    shell_arithmetic_for_control_t *control,
+    shell_arithmetic_for_body_transfer_t transfer, uint16_t raw) {
+  if (control->phase != SHELL_ARITH_FOR_CONTROL_BODY || raw > 256u ||
+      transfer > SHELL_ARITH_FOR_BODY_RETURN ||
+      ((transfer == SHELL_ARITH_FOR_BODY_BREAK ||
+        transfer == SHELL_ARITH_FOR_BODY_CONTINUE) &&
+       raw != 1u))
+    return false;
+  control->observed_status = raw;
+  control->last_body_status = raw;
+  control->phase = transfer == SHELL_ARITH_FOR_BODY_RETURN
+                       ? SHELL_ARITH_FOR_CONTROL_RETURNED
+                   : transfer == SHELL_ARITH_FOR_BODY_BREAK
+                       ? SHELL_ARITH_FOR_CONTROL_DONE
+                       : SHELL_ARITH_FOR_CONTROL_ADVANCE;
+  return true;
+}
+bool shell_arithmetic_for_control_result(
+    const shell_arithmetic_for_control_t *control, uint16_t *raw) {
+  if (control->phase != SHELL_ARITH_FOR_CONTROL_DONE)
+    return false;
+  *raw = control->last_body_status;
+  return true;
+}
+
 static int64_t arithmetic_signed_bits(uint64_t bits) {
   return bits <= (uint64_t)INT64_MAX
              ? (int64_t)bits

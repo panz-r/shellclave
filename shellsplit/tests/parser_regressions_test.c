@@ -10222,6 +10222,52 @@ static bool arithmetic_for_phase_value_and_store_are_separate(void) {
   return true;
 }
 
+static bool arithmetic_for_control_preserves_completed_body_status(void) {
+  shell_arithmetic_for_control_t control;
+  shell_arithmetic_for_result_t zero = {.value = 0}, one = {.value = 1};
+  uint16_t raw = 19;
+  CHECK(shell_arithmetic_for_control_begin(74u, &control));
+  CHECK(shell_arithmetic_for_control_expression(
+      &control, SHELL_ARITH_FOR_INITIALIZE, &zero));
+  CHECK(control.observed_status == 74u);
+  CHECK(shell_arithmetic_for_control_expression(
+      &control, SHELL_ARITH_FOR_CONDITION, &one));
+  CHECK(control.observed_status == 74u);
+  CHECK(shell_arithmetic_for_control_body(&control, SHELL_ARITH_FOR_BODY_NORMAL,
+                                          18u));
+  CHECK(shell_arithmetic_for_control_expression(
+      &control, SHELL_ARITH_FOR_ADVANCE, &zero));
+  CHECK(shell_arithmetic_for_control_expression(
+      &control, SHELL_ARITH_FOR_CONDITION, &one));
+  CHECK(control.observed_status == 18u);
+  CHECK(shell_arithmetic_for_control_body(&control,
+                                          SHELL_ARITH_FOR_BODY_CONTINUE, 1u));
+  CHECK(shell_arithmetic_for_control_expression(&control,
+                                                SHELL_ARITH_FOR_ADVANCE, &one));
+  CHECK(shell_arithmetic_for_control_expression(
+      &control, SHELL_ARITH_FOR_CONDITION, &zero));
+  CHECK(shell_arithmetic_for_control_result(&control, &raw) && raw == 1u);
+  CHECK(!shell_arithmetic_for_control_expression(
+      &control, SHELL_ARITH_FOR_ADVANCE, &one));
+  CHECK(shell_arithmetic_for_control_begin(74u, &control));
+  CHECK(shell_arithmetic_for_control_expression(
+      &control, SHELL_ARITH_FOR_INITIALIZE, &zero));
+  CHECK(shell_arithmetic_for_control_expression(
+      &control, SHELL_ARITH_FOR_CONDITION, &zero));
+  CHECK(shell_arithmetic_for_control_result(&control, &raw) && raw == 1u);
+  CHECK(shell_arithmetic_for_control_begin(74u, &control));
+  CHECK(shell_arithmetic_for_control_expression(
+      &control, SHELL_ARITH_FOR_INITIALIZE, &zero));
+  CHECK(shell_arithmetic_for_control_expression(
+      &control, SHELL_ARITH_FOR_CONDITION, &one));
+  CHECK(shell_arithmetic_for_control_body(&control, SHELL_ARITH_FOR_BODY_RETURN,
+                                          74u));
+  CHECK(!shell_arithmetic_for_control_result(&control, &raw));
+  CHECK(!shell_arithmetic_for_control_expression(
+      &control, SHELL_ARITH_FOR_ADVANCE, &one));
+  return true;
+}
+
 static bool audit_arithmetic_blank_work(void) {
   char source[1001];
   memset(source, ' ', sizeof(source) - 1);
@@ -18804,6 +18850,8 @@ int main(void) {
        arithmetic_update_resolves_against_incoming_bindings},
       {"arithmetic for phase value and writes",
        arithmetic_for_phase_value_and_store_are_separate},
+      {"arithmetic for phase control and status",
+       arithmetic_for_control_preserves_completed_body_status},
       {"audit arithmetic blank work", audit_arithmetic_blank_work},
       {"audit arithmetic identifier work", audit_arithmetic_identifier_work},
       {"audit arithmetic unary replay work",

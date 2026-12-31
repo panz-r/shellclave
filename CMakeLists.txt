@@ -933,6 +933,11 @@ if(BUILD_TESTING)
   set_property(TEST shellgate_policy_sharing_test APPEND PROPERTY LABELS shellgate)
   target_include_directories(shellgate_corpus_test PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/tests")
+  if(SHELLCLAVE_ENABLE_COVERAGE AND SHELLCLAVE_COVERAGE_VARIANT STREQUAL "tests")
+    shellclave_add_standalone_test(shellsplit_parser_regressions_coverage_test
+      shellsplit/tests/parser_regressions_test.c shellsplit_test)
+    set_property(TEST shellsplit_parser_regressions_coverage_test APPEND PROPERTY LABELS shellsplit)
+  endif()
   shellclave_add_production_test(shellgate_corpus_production_test shellgate/tests/test_corpus.c shellgate)
   target_include_directories(shellgate_corpus_production_test PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/tests")
