@@ -17192,6 +17192,14 @@ static fact_truth_t traversal_target_origin(const shell_dep_word_value_t *value,
                                             size_t offset, size_t count,
                                             bool matches_only);
 
+/* Null scalar splitting and a quoted empty vector have proved zero
+ * actual fields, but neither proves a pathname expansion attempt. */
+static bool source_word_nonpath_erasure(const shell_dep_word_value_t *value) {
+  return value && value->resolved && !value->count &&
+         (value->pathname_quote_protected ||
+          value->pathname_evidence == SHELL_WORD_PATHNAME_LITERAL_FIELDS);
+}
+
 /* Check every exact field, not just singleton expansions: a split or
  * composed source word can contribute a mix of ordinary names and a retained
  * fallback. Without provenance, byte equality is not a proved miss. */
@@ -17207,11 +17215,12 @@ static SHELL_NONNULL(1, 4, 6) fact_truth_t
        value->pathname_evidence == SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS))
     return FACT_NO;
   size_t count = shell_command_certified_field_count(value);
-  if (!count)
-    return !clause->source_require_pathname_erasure ||
-                   value->pathname_evidence == SHELL_WORD_PATHNAME_ERASED
-               ? FACT_YES
-               : FACT_UNKNOWN;
+  if (!count) {
+    if (!clause->source_require_pathname_erasure ||
+        value->pathname_evidence == SHELL_WORD_PATHNAME_ERASED)
+      return FACT_YES;
+    return source_word_nonpath_erasure(value) ? FACT_NO : FACT_UNKNOWN;
+  }
   if (clause->source_require_pathname_matches)
     return traversal_target_origin(value, 0, count, true);
   if (value && value->pathname_evidence == SHELL_WORD_PATHNAME_MATCHED)

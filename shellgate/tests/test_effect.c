@@ -75112,6 +75112,45 @@ static void test_exact_glob_fallbacks_with_literal_siblings(void) {
   st_policy_free(shape);
 }
 
+static void test_actual_split_null_is_not_a_pathname_erasure(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *shape = command_policy("collect_fixture --");
+  add_command_pattern(shape, "collect_fixture -- * *");
+  sg_effect_operand_model_t model = {.shape_policy = shape,
+                                     .command = OPERAND_TEXT("collect_fixture"),
+                                     .argument = 2u,
+                                     .source_spelling = OPERAND_TEXT("2:$v,")};
+  sg_effect_rule_t rule = {
+      .id = 62788u,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK,
+                .owner_policy = shape,
+                .operand_model = &model,
+                .source_require_occurrence = true,
+                .source_require_pathname_evidence = true,
+                .source_require_pathname_erasure = true}};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "v='' && collect_fixture -- $v", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "IFS=' ' && v='   ' && collect_fixture -- $v", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS=' ' && v='a b' && collect_fixture -- $v", SG_EFFECT_NO_MATCH,
+        0, 0);
+  rule.first.source_require_pathname_erasure = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "v='' && collect_fixture -- $v", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.source_require_pathname_erasure = true;
+  model.source_spelling = (sg_effect_operand_bytes_t)OPERAND_TEXT("4:\"$@\",");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "set --; collect_fixture -- \"$@\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+}
+
 static void test_certified_literal_dynamic_pathname_contribution(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -81740,6 +81779,7 @@ int main(void) {
   test_pathname_counts_distinguish_static_source_words();
   test_pathname_matches_with_literal_siblings();
   test_exact_glob_fallbacks_with_literal_siblings();
+  test_actual_split_null_is_not_a_pathname_erasure();
   test_certified_literal_dynamic_pathname_contribution();
   test_code_origin_from_whole_computed_arguments();
   test_code_origin_from_certified_pathname_fields();
