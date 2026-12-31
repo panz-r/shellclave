@@ -53574,7 +53574,10 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
     if (!complete)
       continue;
     if (top->kind == DEP_LOOP_LOWER_COMPOUND)
-      script->observed_status = 0u;
+      script->observed_status =
+          script->spans[top->as.compound.owner].kind == SHELL_LOOP_FUNCTION
+              ? 1u
+              : 0u;
     dep_loop_lower_frame_t *parent = top->parent;
     dep_loop_transfer_t completed_transfer = top->transfer;
     shell_source_stack_mark_t completed_mark = top->mark;
@@ -61321,8 +61324,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
         }
         variable_view.positionals = caller_positionals[--activation_depth];
         variable_view.observed_status = (uint16_t)op->detail;
+      } else if (op->kind == SHELL_SAIR_FUNCTION_DEFINITION) {
+        variable_view.observed_status = 1u;
       } else if (op->kind == SHELL_SAIR_FUNCTION_PREDICATE ||
-                 op->kind == SHELL_SAIR_FUNCTION_DEFINITION ||
                  op->kind == SHELL_SAIR_POSITIONAL_LIST ||
                  op->kind == SHELL_SAIR_BRANCH_SELECTION) {
         variable_view.observed_status = 0u;
@@ -61928,6 +61932,7 @@ typedef struct {
   unsigned active_function_depth;
   uint32_t function_guard_source;
   uint8_t function_guard_truth;
+  bool definition_status_available;
   uint32_t cursor, ordinal, transfer_target;
   const dep_loop_documents_t *documents;
   uint32_t last_heredoc; /* marked span index plus one */
@@ -61992,6 +61997,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
   bool chain = guard && dep_guard_chain(source + start, &parsed);
   const shell_sair_operation_t *last = NULL;
   bool status_available = entry_status_available;
+  r->definition_status_available = false;
   for (uint32_t j = 0; j < parsed.count; ++j) {
     const shell_range_t *range = &parsed.cmds[j];
     dep_token_list_t tokens;
@@ -62457,7 +62463,8 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
             child->end > top->as.list.reached ||
             !dep_sair_journal_segment(r, top->as.list.cursor, child->start,
                                       false, DEP_LOOP_TRANSFER_NONE,
-                                      top->loop_target, false))
+                                      top->loop_target,
+                                      r->definition_status_available))
           goto fail;
         top->as.list.child_end = child->end;
         top->state = DEP_SAIR_JOURNAL_LIST_AFTER_COMPOUND;
@@ -62470,7 +62477,8 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
         top->transfer = top->as.list.tail_transfer;
         if (!dep_sair_journal_segment(r, top->as.list.cursor,
                                       top->as.list.reached, false,
-                                      top->transfer, top->loop_target, false))
+                                      top->transfer, top->loop_target,
+                                      r->definition_status_available))
           goto fail;
         dep_sair_journal_skip(r, top->as.list.end);
         complete = true;
@@ -62480,6 +62488,7 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
       const shell_loop_span_t *span = &r->spans[owner];
       switch (top->state) {
       case DEP_SAIR_JOURNAL_COMPOUND_START:
+        r->definition_status_available = false;
         top->transfer = DEP_LOOP_TRANSFER_NONE;
         if (span->kind == SHELL_LOOP_FUNCTION) {
           if (!dep_sair_register_function(r->graph->sair_source, r->spans,
@@ -62488,6 +62497,7 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
                                      span->start, span->end, false))
             goto fail;
           dep_sair_journal_skip(r, span->end);
+          r->definition_status_available = true;
           complete = true;
           break;
         }
@@ -62706,7 +62716,8 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
         if ((loop && ++r->guard_visits[owner] > DEP_SCRIPT_UNROLL_LIMIT) ||
             !dep_sair_journal_segment(r, span->guard_start, span->guard_end,
                                       true, DEP_LOOP_TRANSFER_NONE,
-                                      top->loop_target, false))
+                                      top->loop_target,
+                                      r->definition_status_available))
           goto fail;
         bool function = r->function_guard_truth != 0;
         const shell_sair_operation_t *predicate =
@@ -63176,7 +63187,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
             op->detail <= SHELL_SAIR_READ_COPY_IF_OUTPUT;
       break;
     case SHELL_SAIR_FUNCTION_DEFINITION: {
-      variable_view.observed_status = 0u;
+      variable_view.observed_status = 1u;
       bool definition = false;
       for (size_t j = 0; j < span_count; ++j)
         if (spans[j].kind == SHELL_LOOP_FUNCTION &&
