@@ -25474,6 +25474,39 @@ TEST(lowered_function_activation_restores_caller_positionals) {
   pass_count++;
 }
 
+TEST(lowered_function_terminal_return_exact_byte) {
+  shell_dep_graph_t graph;
+  static const struct {
+    const char *source;
+    unsigned byte;
+  } cases[] = {{"work() { return 7; }; work", 7},
+               {"work() { :; return -1; }; work", 255},
+               {"work() { return 256; }; work", 0}};
+  for (unsigned k = 0; k < sizeof cases / sizeof cases[0]; ++k) {
+    const char *source = cases[k].source;
+    ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                                &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    unsigned returns = 0, requests = 0;
+    for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+      const shell_sair_operation_t *op = &graph.sair_operations[j];
+      if (op->kind == SHELL_SAIR_FUNCTION_RETURN) {
+        ASSERT(op->detail == cases[k].byte + 1u);
+        ++returns;
+      }
+      if (op->kind == SHELL_SAIR_FUNCTION_RETURN_REQUEST) {
+        ASSERT(op->detail == cases[k].byte + 1u);
+        ++requests;
+      }
+    }
+    ASSERT(returns == 1 && requests == 1u);
+  }
+  const char *bad = "work() { return no; }; work";
+  ASSERT(parse_function_entry(bad, strlen(bad), ".", NULL, NULL, 0, &graph) !=
+         SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_loop_redirect_before_transfer) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x y; do >out echo \"$i\"; break; done", &graph) ==
@@ -44531,6 +44564,7 @@ int main(int argc, char **argv) {
   RUN(lowered_raw_status_of_pure_body_builtins);
   RUN(lowered_function_definition_is_not_body_execution);
   RUN(lowered_function_activation_restores_caller_positionals);
+  RUN(lowered_function_terminal_return_exact_byte);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);

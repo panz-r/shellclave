@@ -1850,6 +1850,9 @@ typedef enum {
    */
   SHELL_SAIR_FUNCTION_CALL,
   SHELL_SAIR_FUNCTION_RETURN,
+  /* Explicit reached return builtin at its own source coordinates; index
+   * names the activation's declaration and detail is one plus raw byte. */
+  SHELL_SAIR_FUNCTION_RETURN_REQUEST,
 } shell_sair_operation_kind_t;
 
 typedef enum {
