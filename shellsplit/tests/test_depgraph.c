@@ -25376,6 +25376,35 @@ TEST(lowered_positional_vector_slice_exact_interval) {
   pass_count++;
 }
 
+TEST(lowered_raw_status_of_pure_body_builtins) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("for i in x; do true; ! false; :; logtool ok; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const uint8_t expected[] = {0, 1, 0};
+  for (unsigned j = 0; j < 3; ++j) {
+    int owner = find_nth_cmd(&graph, j);
+    uint8_t byte = 99;
+    ASSERT(owner >= 0 &&
+           shell_flow_sair_raw_status_byte(&graph, (uint8_t)owner, &byte) &&
+           byte == expected[j]);
+  }
+  int owner = find_nth_cmd(&graph, 3);
+  uint8_t byte = 99;
+  ASSERT(owner >= 0 &&
+         !shell_flow_sair_raw_status_byte(&graph, (uint8_t)owner, &byte));
+  ASSERT(parse("for i in x; do true >out; false | cat; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  owner = find_nth_cmd(&graph, 0);
+  ASSERT(owner >= 0 &&
+         !shell_flow_sair_raw_status_byte(&graph, (uint8_t)owner, &byte));
+  owner = find_nth_cmd(&graph, 1);
+  ASSERT(owner >= 0 &&
+         !shell_flow_sair_raw_status_byte(&graph, (uint8_t)owner, &byte));
+  pass_count++;
+}
+
 TEST(lowered_loop_redirect_before_transfer) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x y; do >out echo \"$i\"; break; done", &graph) ==
@@ -44430,6 +44459,7 @@ int main(int argc, char **argv) {
   RUN(lowered_positional_vector_for_snapshot_survives_replacement);
   RUN(lowered_implicit_for_uses_captured_positional_frame);
   RUN(lowered_positional_vector_slice_exact_interval);
+  RUN(lowered_raw_status_of_pure_body_builtins);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);

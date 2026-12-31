@@ -52960,6 +52960,23 @@ static SHELL_NONNULL(1) bool dep_lowered_edge_allowed(
           e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ);
 }
 
+/* Pure fixed-result builtins do not borrow a later guard's truth.
+ * Setup failures and pipeline scheduling are separate lanes; only a
+ * reached direct command without either is certified here. */
+static uint16_t dep_sair_fixed_simple_raw(const shell_dep_cmd_t *cmd) {
+  if (cmd->kind != SHELL_COMMAND_SIMPLE || !cmd->token_count ||
+      cmd->has_redirections ||
+      cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
+      cmd->effective_command_token != 0 || !cmd->effective_command_known ||
+      cmd->pipeline_time_mode != SHELL_PIPE_TIME_NONE)
+    return 0u;
+  dep_token_t name = {cmd->tokens[0], cmd->token_lens[0]};
+  if (dep_token_static_equals(&name, "true") ||
+      dep_token_static_equals(&name, ":"))
+    return 1u;
+  return dep_token_static_equals(&name, "false") ? 2u : 0u;
+}
+
 /* A standard file prefix belongs to the range but not to command argv.
  * Its first argument still lies within that exact lexical owner range. */
 static SHELL_NONNULL(1, 2, 4) bool dep_loop_event_contains_command(
@@ -53043,6 +53060,7 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
    * order without rescanning the entire graph for each predicate. Links
    * are one-based edge indices; zero denotes an empty list. */
   dep_loop_redirects_t targets[SHELL_DEP_MAX_NODES] = {0};
+  bool pipeline_stage[SHELL_DEP_MAX_NODES] = {0};
   _Static_assert(SHELL_DEP_MAX_EDGES <= UINT16_MAX, "scalar read index");
   uint16_t read_head[SHELL_DEP_MAX_NODES];
   uint16_t read_next[SHELL_DEP_MAX_EDGES];
@@ -53052,6 +53070,10 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
     const shell_dep_edge_t *edge = &segment_result->graph.edges[e - 1];
     if (!dep_lowered_edge_allowed(edge))
       return SHELL_DEP_EUNMODELED;
+    if (edge->type == SHELL_EDGE_PIPE) {
+      pipeline_stage[edge->from] = true;
+      pipeline_stage[edge->to] = true;
+    }
     if (edge->type == SHELL_EDGE_READ &&
         segment_result->graph.nodes[edge->from].type == SHELL_NODE_DOC &&
         !dep_loop_add_redirect(&targets[edge->to], edge,
@@ -53259,19 +53281,20 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
         if (status != SHELL_DEP_OK)
           return status;
       }
-    status =
-        dep_sair_push(build->operations, &build->operation_count,
-                      (shell_sair_operation_t){
-                          .kind = SHELL_SAIR_COMMAND_OCCURRENCE,
-                          .before_ordinal = segment_ordinal,
-                          .source_offset = (uint32_t)(begin - source),
-                          .source_length = length,
-                          .index = node_offset + n,
-                          .detail = (span->positional_set ||
-                                     (span->positional_shift && !span->guard))
-                                        ? 1u
-                                    : n == last_command_node ? span->raw_status
-                                                             : 0u});
+    uint16_t raw =
+        (span->positional_set || (span->positional_shift && !span->guard)) ? 1u
+        : n == last_command_node ? span->raw_status
+                                 : 0u;
+    if (!raw && !pipeline_stage[n])
+      raw = dep_sair_fixed_simple_raw(cmd);
+    status = dep_sair_push(
+        build->operations, &build->operation_count,
+        (shell_sair_operation_t){.kind = SHELL_SAIR_COMMAND_OCCURRENCE,
+                                 .before_ordinal = segment_ordinal,
+                                 .source_offset = (uint32_t)(begin - source),
+                                 .source_length = length,
+                                 .index = node_offset + n,
+                                 .detail = raw});
     if (status != SHELL_DEP_OK)
       return status;
   }
@@ -62450,6 +62473,15 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
             ok &= dep_sair_shift_frame(variable_view.positionals, shift, true,
                                        &variable_view.positionals) ==
                   SHELL_DEP_OK;
+        }
+      }
+      if (!positional_set && !index->pipe_predecessor_node[node] &&
+          !index->pipe_successor_node[node]) {
+        uint16_t raw = dep_sair_fixed_simple_raw(command);
+        if (raw) {
+          frame_return[node] = raw;
+          ok &= op->detail == raw;
+          positional_set = true; /* already independently claimed */
         }
       }
       if (positional_set) {
