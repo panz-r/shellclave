@@ -49542,10 +49542,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) shell_dep_error_t
   return SHELL_DEP_OK;
 }
 
+/* A retained conditional must be interpreted at its own reached stage,
+ * even when a surrounding sequential list happens to contain no AND/OR. */
 static SHELL_NONNULL(1) bool dep_guard_chain(const shell_parse_result_t *body) {
-  for (uint32_t j = 1; j < body->count; j++)
-    if (body->cmds[j].type == SHELL_TYPE_AND ||
-        body->cmds[j].type == SHELL_TYPE_OR)
+  for (uint32_t j = 0; j < body->count; j++)
+    if (body->cmds[j].kind == SHELL_COMMAND_CONDITIONAL ||
+        (j && (body->cmds[j].type == SHELL_TYPE_AND ||
+               body->cmds[j].type == SHELL_TYPE_OR)))
       return true;
   return false;
 }
@@ -49676,9 +49679,7 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   if (status != SHELL_DEP_OK)
     return status;
   size_t first_segment = script->segment_count;
-  if (dep_guard_chain(&plan->body) ||
-      (plan->body.count == 1 &&
-       plan->body.cmds[0].kind == SHELL_COMMAND_CONDITIONAL)) {
+  if (dep_guard_chain(&plan->body)) {
     status = dep_loop_guard_chain(script, span, plan, success);
     if (status != SHELL_DEP_OK)
       return status;

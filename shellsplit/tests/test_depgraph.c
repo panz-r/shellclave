@@ -24807,6 +24807,27 @@ TEST(lowered_guard_negated_conditional_stages) {
   pass_count++;
 }
 
+TEST(lowered_sequential_conditional_guards) {
+  shell_dep_graph_t graph;
+  static const struct {
+    const char *source;
+    uint32_t commands;
+  } cases[] = {
+      {"while false; [[ -n x ]]; do break; done", 3},
+      {"while [[ -n x ]]; false; do echo never; done", 2},
+      {"while [[ -z x ]]; ! [[ -z x ]]; do break; done", 3},
+      {"until true; [[ -z x ]]; do break; done", 3},
+  };
+  for (size_t j = 0; j < sizeof cases / sizeof cases[0]; ++j) {
+    ASSERT(parse(cases[j].source, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(count_type(&graph, SHELL_NODE_CMD) == cases[j].commands);
+  }
+  ASSERT(parse("while probe; [[ -n x ]]; do break; done", &graph) ==
+         SHELL_DEP_EUNMODELED);
+  pass_count++;
+}
+
 TEST(lowered_loop_redirect_before_transfer) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x y; do >out echo \"$i\"; break; done", &graph) ==
@@ -43839,6 +43860,7 @@ int main(int argc, char **argv) {
   RUN(lowered_guard_sequence_after_short_circuit);
   RUN(lowered_guard_negated_list_stages);
   RUN(lowered_guard_negated_conditional_stages);
+  RUN(lowered_sequential_conditional_guards);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);
