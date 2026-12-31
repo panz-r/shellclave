@@ -33153,7 +33153,41 @@ typedef struct {
       observed_status; /* one plus a proved immediately preceding call byte */
   uint16_t observed_optind; /* zero unknown; actual positive displayed index */
   const shell_dep_sparse_literal_array_t *array;
+  const shell_dep_word_value_t *array_values;
 } dep_loop_variable_view_t;
+
+/* Each defined source literal is decoded once into immutable reached
+ * field storage. Keys and source offsets remain in the one borrowed map;
+ * neither a dense array nor a second value history is allocated. */
+static bool
+dep_sair_sparse_array_values(const shell_dep_sparse_literal_array_t *array,
+                             shell_dep_word_value_t *values, bool replay) {
+  for (unsigned j = 0; j < array->count; ++j) {
+    const shell_dep_sparse_literal_entry_t *entry = &array->entries[j];
+    const char *source = array->name + entry->value_offset;
+    size_t width = 0;
+    if (entry->value_length &&
+        !shell_word_visit_static_argument(source, entry->value_length, NULL,
+                                          NULL, &width))
+      return false;
+    char *bytes = NULL;
+    if (width) {
+      bytes = replay ? shell_source_stack_push(width, 1u)
+                     : shell_source_scratch_take_array(width, 1u, 1u);
+      size_t written;
+      if (!bytes ||
+          !shell_word_write_static_argument(source, entry->value_length, bytes,
+                                            width, &written) ||
+          written != width)
+        return false;
+    }
+    values[j] = (shell_dep_word_value_t){.resolved = true,
+                                         .count = 1u,
+                                         .first = bytes ? bytes : "",
+                                         .first_length = width};
+  }
+  return true;
+}
 
 static int dep_compare_loop_variable_names(const void *context, uint32_t index,
                                            const void *pending) {
@@ -45134,8 +45168,8 @@ shell_dep_error_t shell_dep_for_prepare_arguments(
                                   &plan->bindings[iteration],
                                   SHELL_DEP_SCALAR_EXACT, NULL};
   const shell_avl_node_t link = {.height = 1};
-  const dep_loop_variable_view_t variables = {&variable, &link, 1,  NULL, 0,
-                                              NULL,      NULL,  0u, 0u,   NULL};
+  const dep_loop_variable_view_t variables = {
+      &variable, &link, 1, NULL, 0, NULL, NULL, 0u, 0u, NULL, NULL};
   return dep_loop_resolve_segment_arguments(
       source, plan, &variables, default_ifs, false, DEP_LOOP_TRANSFER_NONE,
       NULL, NULL, false, arguments);
@@ -50037,6 +50071,7 @@ typedef struct {
   unsigned active_function_depth;
   dep_sair_local_save_t *locals;
   const shell_dep_sparse_literal_array_t *array;
+  const shell_dep_word_value_t *array_values;
   shell_dep_getopts_activation_cursor_t getopts_cursor;
   shell_dep_getopts_source_scope_t *getopts_scope;
   bool getopts_touched, getopts_env_opaque;
@@ -50301,7 +50336,8 @@ static SHELL_NONNULL(1) dep_loop_variable_view_t
                                     script->positionals,
                                     script->observed_status,
                                     (uint16_t)optind,
-                                    script->array};
+                                    script->array,
+                                    script->array_values};
 }
 
 static SHELL_NONNULL(1) shell_dep_error_t
@@ -65361,10 +65397,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
   shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
   dep_scalar_bounds_cache_t character_bounds = {0};
   dep_loop_variable_view_t variable_view = {
-      variables,         variable_links, 0,  NULL, 0,
-      &character_bounds, NULL,           0u, 0u,   NULL};
+      variables, variable_links, 0,   NULL, 0, &character_bounds, NULL, 0u,
+      0u,        NULL,           NULL};
   variable_view.observed_optind = g->entry_fresh_getopts_cursor ? 1u : 0u;
   shell_dep_sparse_literal_array_t array;
+  shell_dep_word_value_t array_values[SHELL_DEP_MAX_TOKENS];
   shell_dep_for_binding_t bindings[SHELL_MAX_GROUPS] = {0};
   for (uint32_t i = 0; i < g->entry_scalar_count; ++i) {
     const shell_dep_entry_scalar_t *fact = &g->entry_scalars[i];
@@ -65414,7 +65451,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
                                "invalid array declaration in argument replay");
           break;
         }
+        if (!dep_sair_sparse_array_values(&array, array_values, true)) {
+          dep_validation_error(r, "array literal decode failed");
+          break;
+        }
         variable_view.array = &array;
+        variable_view.array_values = array_values;
         variable_view.observed_status = 1u;
       } else if (op->kind == SHELL_SAIR_SCALAR_ASSIGNMENT ||
                  op->kind == SHELL_SAIR_LOCAL_RESTORE ||
@@ -68041,10 +68083,11 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
   shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
   dep_scalar_bounds_cache_t character_bounds = {0};
   dep_loop_variable_view_t variable_view = {
-      variables,         variable_links, 0,  NULL, 0,
-      &character_bounds, NULL,           0u, 0u,   NULL};
+      variables, variable_links, 0,   NULL, 0, &character_bounds, NULL, 0u,
+      0u,        NULL,           NULL};
   variable_view.observed_optind = graph->entry_fresh_getopts_cursor ? 1u : 0u;
   shell_dep_sparse_literal_array_t array;
+  shell_dep_word_value_t array_values[SHELL_DEP_MAX_TOKENS];
   shell_dep_for_binding_t bindings[SHELL_MAX_GROUPS] = {0};
   for (uint32_t i = 0; i < graph->entry_scalar_count; ++i) {
     const shell_dep_entry_scalar_t *fact = &graph->entry_scalars[i];
@@ -68284,7 +68327,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
               !memcmp(graph->entry_scalars[j].name, array.name,
                       array.name_length))
             ok = false;
+        ok &= dep_sair_sparse_array_values(&array, array_values, true);
         variable_view.array = &array;
+        variable_view.array_values = array_values;
         variable_view.observed_status = 1u;
       }
       break;
