@@ -45645,7 +45645,7 @@ typedef struct {
 /* For a complete source-lowered sequence, invocation count is invariant
  * only when every selected source request is actually covered. This is a
  * narrower proof than the legacy CFG on non-lowered scripts. */
-static sg_error_t eval_sair_invariant_count(
+static sg_error_t eval_sair_invariant_requests(
     const sg_effect_step_t *step, const shell_dep_graph_t *graph,
     sair_request_memo_t *memo, command_subject_index_t *subjects,
     uint32_t *visits, sg_effect_result_t *best, int *rank) {
@@ -45667,8 +45667,27 @@ static sg_error_t eval_sair_invariant_count(
       if (node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
         continue;
       sg_error_t error = SG_OK;
-      fact_truth_t selected = memoized_command_test(
-          subjects, node, step->rule.first.owner_policy, &error);
+      bool trace =
+          step->rule.action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_TRACE;
+      fact_truth_t selected;
+      if (trace) {
+        uint16_t raw = memo->trace.raw_by_owner[owner];
+        bool raw_phase =
+            step->rule.observation_phase == SG_EFFECT_PROTOCOL_RAW_SUCCESS ||
+            step->rule.observation_phase == SG_EFFECT_PROTOCOL_RAW_FAILURE;
+        if (raw_phase && raw &&
+            ((raw == 1u) !=
+             (step->rule.observation_phase == SG_EFFECT_PROTOCOL_RAW_SUCCESS)))
+          continue;
+        operand_storage_t scratch;
+        sg_effect_operand_bytes_t key;
+        selected = selected_command_key(node, &step->rule.first, &scratch, &key,
+                                        &error, subjects, NULL);
+        if (raw_phase && !raw && selected == FACT_YES)
+          selected = FACT_UNKNOWN;
+      } else
+        selected = memoized_command_test(subjects, node,
+                                         step->rule.first.owner_policy, &error);
       if (error != SG_OK)
         return error;
       if (selected == FACT_NO)
@@ -51109,6 +51128,15 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
       continue;
     }
     if (step->rule.action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_TRACE) {
+      if (graph->sair_source &&
+          (!step->rule.budget_exits ||
+           step->rule.budget_exits == SG_EFFECT_CLEANUP_EXIT_ALL)) {
+        error = eval_sair_invariant_requests(step, graph, &source_requests,
+                                             &subjects, &visits, &best, &rank);
+        if (error != SG_OK)
+          return error;
+        continue;
+      }
       if (modeled &&
           select_cleanup_exits(&cleanup_index, step->rule.budget_exits)) {
         cleanup_memo.create = NULL;
@@ -51124,8 +51152,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
     }
     if (step->rule.action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_COUNT) {
       if (graph->sair_source) {
-        error = eval_sair_invariant_count(step, graph, &source_requests,
-                                          &subjects, &visits, &best, &rank);
+        error = eval_sair_invariant_requests(step, graph, &source_requests,
+                                             &subjects, &visits, &best, &rank);
         if (error != SG_OK)
           return error;
         continue;
