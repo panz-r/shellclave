@@ -24003,7 +24003,7 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   size_t field = 1u, end = first + fields;
   size_t footer_end = end + literal_footer;
   fact_truth_t result = FACT_YES;
-  bool saw_erasure = false;
+  bool saw_erasure = false, possible_erasure = false, nonpath_zero = false;
   source_field_count_t matched = {0, 0}, words = {0, 0}, capped = {0, 0};
   for (uint32_t token = 1u;
        token < node->cmd.token_count &&
@@ -24020,6 +24020,16 @@ static SHELL_NONNULL(1, 2) fact_truth_t
         return FACT_NO;
       bool certified =
           value && value->pathname_evidence == SHELL_WORD_PATHNAME_ERASED;
+      if (source_word_nonpath_erasure(value)) {
+        /* A null scalar/vector occurrence is neither an actual nor a
+         * possible pathname attempt; it cannot consume a pathname budget
+         * or satisfy an authored erasure spelling. */
+        nonpath_zero = true;
+        if (all_erasures)
+          return FACT_NO;
+        continue;
+      }
+      possible_erasure = true;
       if (count_erasures) {
         ++erased->upper; /* An uncertified erasure may have another cause. */
         erased->lower += certified;
@@ -24239,6 +24249,9 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   if (matched.lower < minimum_matches || words.lower < minimum_words ||
       (cap_kind && capped.upper > maximum))
     return FACT_UNKNOWN;
+  if (!fields && !saw_erasure && !possible_erasure && nonpath_zero &&
+      clause->path_tail_empty_requires_glob_erasure)
+    return FACT_NO;
   return fields || saw_erasure ||
                  clause->path_tail_empty_requires_no_source_words
              ? result
