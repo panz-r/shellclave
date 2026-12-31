@@ -70,6 +70,21 @@ shell_record_status_t shell_record_read(shell_record_table_t *table,
                                         unsigned fd, unsigned char delimiter,
                                         shell_record_read_t *out)
     SHELL_NONNULL(1, 4);
+
+/* Positional target numbers are zero-based; zero targets means implicit
+ * REPLY. The separator alphabet is explicit (empty is not default IFS).
+ * Quote removal and field splitting share the record decoder. */
+typedef struct {
+  unsigned target_count;
+  shell_record_bytes_t ifs;
+  unsigned char delimiter, character_mode;
+  bool raw;
+} shell_record_reader_t;
+shell_record_status_t shell_record_assign(shell_record_table_t *table,
+                                          unsigned fd,
+                                          const shell_record_reader_t *reader,
+                                          shell_record_read_t *out)
+    SHELL_NONNULL(1, 3, 4);
 #ifdef __cplusplus
 }
 #endif

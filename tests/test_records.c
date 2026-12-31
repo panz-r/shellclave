@@ -67,7 +67,63 @@ static void failed_read_commits_assignment(void) {
         !t.opens[2].offset && r.identity == 2);
 }
 
+static void escaped_ifs_and_partial_remainder(void) {
+  const char input[] = "a\\:b:c:d\nx:y";
+  shell_record_table_t t = {0};
+  shell_record_read_t r;
+  shell_record_reader_t reader = {
+      .delimiter = '\n', .target_count = 2, .ifs = {":", 1}};
+  CHECK(shell_record_open(&t, 0,
+                          (shell_record_bytes_t){input, sizeof input - 1}) ==
+        SHELL_RECORD_OK);
+  CHECK(shell_record_assign(&t, 0, &reader, &r) == SHELL_RECORD_OK &&
+        !r.status && r.assigned.count == 2);
+  CHECK(r.assigned.fields[0].length == 3 &&
+        !memcmp(r.assigned.bytes, "a:b", 3));
+  CHECK(r.assigned.fields[1].length == 3 &&
+        !memcmp(r.assigned.bytes + r.assigned.fields[1].offset, "c:d", 3));
+  CHECK(shell_record_assign(&t, 0, &reader, &r) == SHELL_RECORD_OK &&
+        r.status == 1 && r.assigned.fields[1].length == 1);
+  CHECK(shell_record_open(&t, 0, (shell_record_bytes_t){" a b \n", 6}) ==
+        SHELL_RECORD_OK);
+  reader = (shell_record_reader_t){
+      .raw = true, .ifs = {" \t\n", 3}, .target_count = 1, .delimiter = '\n'};
+  CHECK(shell_record_assign(&t, 0, &reader, &r) == SHELL_RECORD_OK &&
+        r.assigned.fields[0].length == 3 && r.assigned.fields[0].offset == 1);
+}
+
+static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
+  static const struct {
+    const char *bytes, *expected, *ifs;
+    unsigned targets;
+    unsigned status;
+  } cases[] = {
+      {"a\\ \n", "a ", " ", 1, 0},       {"a \\ \n", "a", " ", 1, 0},
+      {"a b\\ ", "a b", " ", 1, 1},      {"a b\\ \n", "b ", " ", 2, 0},
+      {"a b c\\ \n", "b c", " ", 2, 0},  {"a:b:\\ ", "b:", ": ", 2, 1},
+      {"a b\\\t\n", "a b\t", " ", 1, 0}, {"a b\\ \n", "a b ", "", 1, 0}};
+  for (unsigned j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    shell_record_table_t t = {0};
+    shell_record_read_t r;
+    shell_record_reader_t q = {.target_count = cases[j].targets,
+                               .delimiter = '\n',
+                               .ifs = {cases[j].ifs, strlen(cases[j].ifs)}};
+    CHECK(shell_record_open(
+              &t, 0,
+              (shell_record_bytes_t){cases[j].bytes, strlen(cases[j].bytes)}) ==
+          SHELL_RECORD_OK);
+    CHECK(shell_record_assign(&t, 0, &q, &r) == SHELL_RECORD_OK &&
+          r.status == cases[j].status);
+    const shell_dep_read_literal_field_t *f =
+        &r.assigned.fields[cases[j].targets - 1u];
+    CHECK(f->length == strlen(cases[j].expected) &&
+          !memcmp(r.assigned.bytes + f->offset, cases[j].expected, f->length));
+  }
+}
+
 int main(void) {
+  dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  escaped_ifs_and_partial_remainder();
   failed_read_commits_assignment();
   stable_open_aliases();
   physical_extent_inventory();

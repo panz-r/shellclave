@@ -83,3 +83,24 @@ shell_record_status_t shell_record_read(shell_record_table_t *table,
   const shell_dep_read_target_index_t target = {.implicit = true};
   return read_transfer(table, fd, &request, "", 0, &target, out);
 }
+
+shell_record_status_t shell_record_assign(shell_record_table_t *table,
+                                          unsigned fd,
+                                          const shell_record_reader_t *reader,
+                                          shell_record_read_t *out) {
+  if (reader->target_count > SHELL_DEP_MAX_TOKENS ||
+      reader->ifs.length > SHELL_RECORD_INPUT_LIMIT)
+    return SHELL_RECORD_LIMITED;
+  shell_dep_read_target_index_t targets = {.implicit = !reader->target_count,
+                                           .count =
+                                               (uint16_t)reader->target_count};
+  for (unsigned i = 0; i < reader->target_count; ++i)
+    targets.tokens[i] = (uint8_t)i;
+  const shell_dep_literal_read_request_t request = {
+      .delimiter = reader->delimiter,
+      .raw = reader->raw,
+      .character_mode = reader->character_mode};
+  return read_transfer(table, fd, &request,
+                       reader->ifs.length ? reader->ifs.data : "",
+                       reader->ifs.length, &targets, out);
+}
