@@ -1836,6 +1836,10 @@ typedef enum {
   SHELL_SAIR_CASE_SELECTION,
   SHELL_SAIR_BRANCH_SELECTION,
   SHELL_SAIR_LOOP_TRANSFER,
+  /* A complete actual positional-vector expansion at a for-list header.
+   * index is field cardinality, including zero; subsequent exact field
+   * observations retain original source coordinates and order. */
+  SHELL_SAIR_POSITIONAL_LIST,
 } shell_sair_operation_kind_t;
 
 typedef enum {
@@ -1877,6 +1881,8 @@ typedef struct {
    * keyword offset (detail is shell_sair_transfer_kind_t). Case and branch
    * use SHELL_SAIR_NO_SELECTION for no selected list. Otherwise index/detail
    * are zero except for the following word observations.
+   * POSITIONAL_LIST index is its complete proved field count; no value
+   * bytes are attached to the marker itself.
    * SCALAR_READ detail is shell_sair_read_detail_t or zero. A nonzero
    * index is the one-based fragment number for an eligible scalar transform
    * (counting all dynamic fragments, including non-read fragments). It

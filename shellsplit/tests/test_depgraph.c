@@ -25295,6 +25295,46 @@ TEST(lowered_shift_from_actual_scalar_and_positional_count) {
   pass_count++;
 }
 
+TEST(lowered_positional_vector_for_snapshot_survives_replacement) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("set -- '' 'a b' c; for i in \"$@\"; do echo \"$i\"; set -- "
+               "changed; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const char *expected[] = {"", "a b", "c"};
+  unsigned markers = 0, fields = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_POSITIONAL_LIST) {
+      ASSERT(op->index == 3);
+      ++markers;
+      for (unsigned k = 0; k < 3; ++k) {
+        const shell_sair_operation_t *field = &graph.sair_operations[j + k + 1];
+        ASSERT(field->kind == SHELL_SAIR_VALUE_COMPOSITION &&
+               field->value_len == strlen(expected[k]) &&
+               !memcmp(field->value, expected[k], field->value_len));
+        ++fields;
+      }
+    }
+  }
+  ASSERT(markers == 1 && fields == 3);
+  ASSERT(parse("set --; for i in \"$@\"; do echo wrong; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         count_type(&graph, SHELL_NODE_CMD) == 1);
+  shell_sair_operation_t *ops = (shell_sair_operation_t *)graph.sair_operations;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+    if (ops[j].kind == SHELL_SAIR_POSITIONAL_LIST) {
+      ASSERT(!ops[j].index);
+      ops[j].index = 1;
+      break;
+    }
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("for i in \"$@\"; do echo \"$i\"; done", &graph) !=
+         SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_loop_redirect_before_transfer) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x y; do >out echo \"$i\"; break; done", &graph) ==
@@ -44346,6 +44386,7 @@ int main(int argc, char **argv) {
   RUN(lowered_positional_substrings_preserve_selected_slot_bytes);
   RUN(lowered_positional_trims_follow_actual_slot_and_pattern_mode);
   RUN(lowered_shift_from_actual_scalar_and_positional_count);
+  RUN(lowered_positional_vector_for_snapshot_survives_replacement);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);

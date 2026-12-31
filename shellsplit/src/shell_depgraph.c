@@ -47809,7 +47809,7 @@ static SHELL_NONNULL(1, 2, 3) bool dep_sair_fragment_read(
                                       fragment->after - fragment->start,
                                       &positional, &selection) ||
         shell_word_special_reference(word->start + fragment->start,
-                                     fragment->after - fragment->start, "#*",
+                                     fragment->after - fragment->start, "#*@",
                                      false) ||
         shell_word_positional_length_reference(
             word->start + fragment->start, fragment->after - fragment->start,
@@ -50284,10 +50284,26 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
       SHELL_SAIR_VALUE_NONE, NULL, 0);
 }
 
-/* An explicit nonliteral list is admitted only when each source word is
- * proved to yield exactly one field. Resolve every word against the same
- * pre-loop scalar state: assigning the target cannot change later list words.
- * Retain a fresh binding per word and visit, even for the same source span. */
+/* A whole quoted vector has actual cardinality, not a joined scalar.
+ * Initially qualify the single lexical word; later list grammar can add
+ * other contributions without changing this marker's meaning. */
+static bool dep_sair_whole_for_vector(const char *source,
+                                      const shell_loop_span_t *span,
+                                      size_t *start, size_t *end) {
+  size_t next, finish;
+  return span->words_start &&
+         shell_tokenizer_for_list_word(source, span->words_end,
+                                       span->words_start, start, end) &&
+         *start != *end &&
+         shell_word_special_reference(source + *start, *end - *start, "@",
+                                      true) &&
+         shell_tokenizer_for_list_word(source, span->words_end, *end, &next,
+                                       &finish) &&
+         next == finish;
+}
+
+/* Resolve the list before assigning the loop variable so later words
+ * see the incoming bindings. Keep fresh bindings for each visit. */
 static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
     dep_loop_resolve_iteration_values(dep_loop_lowering_t *script,
                                       const shell_loop_span_t *span,
@@ -50309,6 +50325,26 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
       return SHELL_DEP_EPARSE;
     list->name = name;
     list->name_length = length;
+  }
+  size_t vector_start, vector_end;
+  if (dep_sair_whole_for_vector(source, span, &vector_start, &vector_end)) {
+    const dep_sair_positional_frame_t *frame = script->positionals;
+    if (!frame || frame->count > DEP_FOR_ITERATION_LIMIT)
+      return SHELL_DEP_EUNMODELED;
+    *count = frame->count;
+    shell_dep_for_binding_t *bindings = shell_source_scratch_take_array(
+        *count, sizeof(*bindings), _Alignof(shell_dep_for_binding_t));
+    if (!bindings && *count)
+      return SHELL_DEP_EWORKSPACE;
+    for (unsigned j = 0; j < frame->count; ++j) {
+      if (!shell_source_work_charge(1))
+        return SHELL_DEP_ETRUNC;
+      bindings[j] = (shell_dep_for_binding_t){.source_start = vector_start,
+                                              .source_end = vector_end,
+                                              .word = frame->fields[j]};
+    }
+    list->values = bindings;
+    return SHELL_DEP_OK;
   }
   /* A lexical list's word boundaries and dynamic classification do not
    * depend on the occurrence's incoming scalar environment. */
@@ -52567,6 +52603,17 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
           } else {
             status =
                 dep_loop_resolve_iteration_values(script, span, list, &count);
+            if (status != SHELL_DEP_OK)
+              goto fail;
+          }
+          size_t vector_start, vector_end;
+          if (!span->literal &&
+              dep_sair_whole_for_vector(script->source, span, &vector_start,
+                                        &vector_end)) {
+            status = dep_sair_plan_op(script, SHELL_SAIR_POSITIONAL_LIST,
+                                      vector_start, vector_end - vector_start,
+                                      (uint32_t)count, 0, SHELL_SAIR_VALUE_NONE,
+                                      NULL, 0);
             if (status != SHELL_DEP_OK)
               goto fail;
           }
@@ -61444,7 +61491,20 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
           if (span->literal && dep_for_validate_literal_iteration_list(
                                    r->graph->sair_source, span) != SHELL_DEP_OK)
             goto fail;
-          if (!span->literal) {
+          size_t vector_start, vector_end;
+          if (!span->literal &&
+              dep_sair_whole_for_vector(r->graph->sair_source, span,
+                                        &vector_start, &vector_end)) {
+            const shell_sair_operation_t *marker = dep_sair_journal_take(
+                r, SHELL_SAIR_POSITIONAL_LIST, vector_start, vector_end, false);
+            if (!marker || marker->index > DEP_FOR_ITERATION_LIMIT)
+              goto fail;
+            count = marker->index;
+            for (size_t j = 0; j < count; ++j)
+              if (!dep_sair_journal_take(r, SHELL_SAIR_VALUE_COMPOSITION,
+                                         vector_start, vector_end, false))
+                goto fail;
+          } else if (!span->literal) {
             size_t cursor = span->words_start;
             count = 0;
             for (;;) {
@@ -61788,7 +61848,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     observation_count += op->kind == SHELL_SAIR_SCALAR_READ ||
                          op->kind == SHELL_SAIR_VALUE_COMPOSITION;
     if (op->kind < SHELL_SAIR_SCALAR_READ ||
-        op->kind > SHELL_SAIR_LOOP_TRANSFER || !op->before_ordinal ||
+        op->kind > SHELL_SAIR_POSITIONAL_LIST || !op->before_ordinal ||
         op->before_ordinal > final_ordinal + 1 ||
         (i &&
          op->before_ordinal < graph->sair_operations[i - 1].before_ordinal) ||
@@ -61933,6 +61993,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
   uint32_t assignment_offset = 0, assignment_length = 0;
   size_t assignment_owner = span_count;
   uint32_t linked_values = 0, linked_bindings = 0;
+  uint32_t vector_field_end = 0;
   dep_sair_loop_state_t loop_state[SHELL_MAX_GROUPS] = {0};
   dep_sair_guard_state_t guard_state[SHELL_MAX_GROUPS] = {0};
   uint64_t claimed[(SHELL_SAIR_MAX_OPERATIONS + 63u) / 64u] = {0};
@@ -62036,6 +62097,37 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       ok &= op->index <= DEP_LOOP_WORD_FRAGMENT_LIMIT &&
             op->detail <= SHELL_SAIR_READ_COPY_IF_OUTPUT;
       break;
+    case SHELL_SAIR_POSITIONAL_LIST: {
+      const dep_sair_positional_frame_t *frame = variable_view.positionals;
+      ok &= frame && op->value_kind == SHELL_SAIR_VALUE_NONE && !op->detail &&
+            op->index <= DEP_FOR_ITERATION_LIMIT &&
+            op->index <= graph->sair_operation_count - i - 1u &&
+            frame->count == op->index && i >= vector_field_end;
+      bool owned = false;
+      for (uint64_t pending = for_spans; pending; pending &= pending - 1u) {
+        size_t j = (size_t)shell_ctz64(pending), start, end;
+        if (dep_sair_whole_for_vector(graph->sair_source, &spans[j], &start,
+                                      &end) &&
+            op->source_offset == start && op->source_length == end - start)
+          owned = true;
+      }
+      ok &= owned;
+      for (unsigned j = 0; ok && j < op->index; ++j) {
+        const shell_sair_operation_t *value =
+            &graph->sair_operations[i + j + 1u];
+        const shell_dep_word_value_t *field = &frame->fields[j];
+        ok &= value->kind == SHELL_SAIR_VALUE_COMPOSITION &&
+              value->before_ordinal == op->before_ordinal &&
+              value->source_offset == op->source_offset &&
+              value->source_length == op->source_length && !value->index &&
+              value->value_kind == SHELL_SAIR_VALUE_EXACT &&
+              value->value_len == field->first_length &&
+              shell_test_span_equal(value->value, field->first,
+                                    field->first_length);
+      }
+      vector_field_end = i + 1u + op->index;
+      break;
+    }
     case SHELL_SAIR_VALUE_COMPOSITION: {
       dep_sair_selector_t selector;
       shell_source_word_context_t context =
@@ -62064,7 +62156,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       ok &= (!op->detail || (context == SHELL_SOURCE_WORD_FOR_LIST &&
                              op->detail <= graph->scalar_assignment_count)) &&
             op->value_kind != SHELL_SAIR_VALUE_NONE &&
-            (context == SHELL_SOURCE_WORD_CASE ||
+            ((i < vector_field_end && context == SHELL_SOURCE_WORD_FOR_LIST) ||
+             context == SHELL_SOURCE_WORD_CASE ||
              dep_sair_validate_value(graph->sair_source, op, &variable_view,
                                      context, &selector, value_cache,
                                      observes_reads));
@@ -62141,7 +62234,19 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           state->snapshot_end = i;
           ok &= loop->literal ? first == i : first != i;
           size_t word_cursor = loop->words_start;
-          for (uint32_t cursor = first; ok && cursor < i; ++cursor) {
+          size_t vector_start, vector_end;
+          bool vector = dep_sair_whole_for_vector(graph->sair_source, loop,
+                                                  &vector_start, &vector_end);
+          if (vector) {
+            const shell_sair_operation_t *marker =
+                first ? &graph->sair_operations[first - 1u] : NULL;
+            ok &= marker && marker->kind == SHELL_SAIR_POSITIONAL_LIST &&
+                  marker->index == i - first &&
+                  marker->source_offset == vector_start &&
+                  marker->source_length == vector_end - vector_start;
+            word_cursor = vector_end;
+          }
+          for (uint32_t cursor = first; ok && !vector && cursor < i; ++cursor) {
             uint32_t read_start = cursor;
             while (cursor < i && graph->sair_operations[cursor].kind ==
                                      SHELL_SAIR_SCALAR_READ)
