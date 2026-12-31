@@ -175,7 +175,7 @@ bool shell_word_write_assignment_literal(const char *value, size_t length,
                                          char *destination, size_t capacity,
                                          size_t *written) SHELL_NONNULL(3, 5);
 
-/* Visit actual unquoted scalar fields under a certified whitespace-only
+/* Visit actual unquoted scalar fields under a certified ASCII
  * IFS alphabet. No pathname expansion is manufactured: a field that could
  * contain an active pattern leaves the entire projection unknown. */
 typedef bool (*shell_word_split_field_fn)(const char *bytes, size_t length,

@@ -457,20 +457,23 @@ bool shell_word_split_scalar_fields(const char *bytes, size_t length,
                                     const char *ifs, size_t ifs_length,
                                     shell_word_split_field_fn visit,
                                     void *context) {
+  enum { SEP_WHITE = 1u, SEP_OTHER = 2u };
   unsigned char alphabet[256] = {0};
   for (size_t j = 0; j < ifs_length; ++j) {
     unsigned char byte = (unsigned char)ifs[j];
-    if (byte != ' ' && byte != '\t' && byte != '\n')
+    if (!byte || byte >= 128u)
       return false;
-    alphabet[byte] = 1u;
+    alphabet[byte] =
+        byte == ' ' || byte == '\t' || byte == '\n' ? SEP_WHITE : SEP_OTHER;
   }
-  /* Expansion of a bare empty value contributes no field even with IFS=''.
-   * Source quoting, tilde and brace expansion do not happen again on data. */
+  /* Unlike whitespace, a nonwhitespace IFS delimiter preserves the empty
+   * field before it. Its adjacent IFS whitespace forms one separator;
+   * one delimiter at the end does not invent an extra final field. */
   size_t at = 0u;
   unsigned fields = 0u;
+  while (at < length && alphabet[(unsigned char)bytes[at]] == SEP_WHITE)
+    ++at;
   while (at < length) {
-    while (at < length && alphabet[(unsigned char)bytes[at]])
-      ++at;
     size_t start = at;
     while (at < length && !alphabet[(unsigned char)bytes[at]]) {
       unsigned char byte = (unsigned char)bytes[at];
@@ -478,9 +481,15 @@ bool shell_word_split_scalar_fields(const char *bytes, size_t length,
         return false;
       ++at;
     }
-    if (start != at && (++fields > SHELL_DEP_MAX_TOKENS ||
-                        !visit(bytes + start, at - start, context)))
+    if (++fields > SHELL_DEP_MAX_TOKENS ||
+        !visit(bytes + start, at - start, context))
       return false;
+    while (at < length && alphabet[(unsigned char)bytes[at]] == SEP_WHITE)
+      ++at;
+    if (at < length && alphabet[(unsigned char)bytes[at]] == SEP_OTHER)
+      ++at;
+    while (at < length && alphabet[(unsigned char)bytes[at]] == SEP_WHITE)
+      ++at;
   }
   return true;
 }

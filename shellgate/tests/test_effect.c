@@ -16269,6 +16269,32 @@ static void test_command_policy_uses_same_actual_positional_vector(void) {
       CHECK(command->verdict != SG_VERDICT_DENY);
     free(buffer);
   }
+  const struct {
+    const char *source, *argv;
+  } split[] = {
+      {"IFS=: && v=':a::b:' && logtool discard $v",
+       "7:logtool,7:discard,0:,1:a,0:,1:b,"},
+      {"IFS=: && v='::' && logtool discard $v", "7:logtool,7:discard,0:,0:,"},
+      {"IFS=' :' && v='  : a  : : b :  ' && logtool discard $v",
+       "7:logtool,7:discard,0:,1:a,0:,1:b,"},
+      {"IFS=: && v=audit && logtool discard $v",
+       "7:logtool,7:discard,5:audit,"},
+      {"IFS=: && v='' && logtool discard $v audit",
+       "7:logtool,7:discard,5:audit,"}};
+  for (unsigned j = 0; j < sizeof split / sizeof *split; ++j) {
+    size_t length = strlen(split[j].source);
+    size_t capacity = sg_gate_evaluate_size_hint(length);
+    char *buffer = malloc(capacity);
+    CHECK(buffer);
+    CHECK(sg_gate_evaluate(gate, split[j].source, length, buffer, capacity,
+                           &result) == SG_OK);
+    const sg_subcommand_result_t *last =
+        &result.subcommands[result.subcommand_count - 1u];
+    CHECK(!(last->unresolved_expansion_flags & SG_EXPANSION_UNRESOLVED_ARGV) &&
+          last->netargv_length == strlen(split[j].argv) &&
+          !memcmp(last->netargv, split[j].argv, last->netargv_length));
+    free(buffer);
+  }
   const char *absent[] = {"set --; logtool discard \"$1\"",
                           "set -- x; logtool discard \"${2}\"",
                           "set -- x; shift && logtool discard \"$1\""};
