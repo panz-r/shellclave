@@ -16027,6 +16027,23 @@ static void test_literal_getopts_continuation_observes_selected_option(void) {
         "\"$item\" && logtool discard \"$OPTARG\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate,
+        "IFS=' ' && args='-a off' && OPTIND=1 && getopts a: choice $args && "
+        "logtool discard \"$OPTARG\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "IFS=' ' && args='-a on' && OPTIND=1 && getopts a: choice $args && "
+        "logtool discard \"$OPTARG\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "IFS=' ' && args='' && OPTIND=1 && set -- -a off && getopts a: choice "
+        "$args && "
+        "logtool discard \"$OPTARG\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "IFS=' ' && args='*' && OPTIND=1 && getopts a: choice $args && "
+        "logtool discard \"$OPTARG\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
         "item=on && OPTIND=1 && set -- -a && getopts a: choice \"$@\" "
         "\"$item\" && logtool discard \"$OPTARG\"",
         SG_EFFECT_NO_MATCH, 0, 0);
@@ -18847,6 +18864,11 @@ static void test_positional_option_batch_needs_its_own_cursor_restart(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "OPTIND=1 && getopts q choice $operand", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "IFS=' ' && operand='-q' && OPTIND=1 && getopts q choice $operand",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "IFS=' ' && operand='*' && OPTIND=1 && getopts q choice $operand",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "OPTIND=1 && getopts q choice \"pre$operand\"",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "OPTIND=1 && getopts q choice \"$a\"-\"$b\"", SG_EFFECT_NO_MATCH,

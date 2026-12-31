@@ -14760,6 +14760,13 @@ static bool dep_getopts_passive_scalar_field(const char *text, size_t width) {
   return true;
 }
 
+static bool dep_getopts_split_data_field(const char *text, size_t width) {
+  const char *name;
+  size_t length;
+  return shell_word_bare_named_parameter(text, width, &name, &length) &&
+         shell_builtin_plain_scalar_name(name, length);
+}
+
 /* A protected positional scalar composition is one data argument, not
  * an option role, and its actual bytes belong to the reaching frame. */
 static bool dep_getopts_positional_scalar_field(const char *text,
@@ -14809,6 +14816,13 @@ static shell_dep_getopts_form_t dep_getopts_form(dep_builtin_argv_t argv,
       if ((role & SHELL_BUILTIN_ROLE_UNSUPPORTED) ||
           roles.phases != SHELL_GETOPTS_TARGET)
         return SHELL_DEP_GETOPTS_UNPROVED;
+      ++operand;
+      continue;
+    }
+    if (!rejected && operand >= 2u &&
+        dep_getopts_split_data_field(word, width)) {
+      /* The destination role is already resolved. This source word may
+       * contribute zero or several actual data fields, never a new target. */
       ++operand;
       continue;
     }
@@ -17172,6 +17186,8 @@ bool shell_dep_getopts_explicit_vector_data(const shell_dep_cmd_t *cmd,
                (shell_word_quoted_positional_slice(word, width, &slice) &&
                 !slice.joined)) {
       frame_needed = true; /* Variable-size selected subset, not a scalar. */
+    } else if (dep_getopts_split_data_field(word, width)) {
+      frame_needed = true; /* actual split count, not one source token */
     } else if (dep_getopts_positional_scalar_field(word, width)) {
       frame_needed =
           true; /* An actual frame is needed even for a fixed field. */
@@ -17256,6 +17272,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_getopts_fresh_fields(
     return dep_getopts_actual_word(actual, cursor.argument, first);
   }
   unsigned first_data = at + 2u;
+  /* A bare split data word cannot inherit the lexical cardinality or
+   * cursor advancement of a quoted scalar, even after a literal flag. */
+  if (!setter)
+    for (unsigned j = first_data; j < cmd->token_count; ++j)
+      if (dep_getopts_split_data_field(cmd->tokens[j], cmd->token_lens[j]))
+        return false;
   const shell_dep_cmd_t *data = cmd;
   if (setter) {
     if (!shell_dep_literal_positional_set(setter, &first_data) ||

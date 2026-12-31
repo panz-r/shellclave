@@ -7482,6 +7482,13 @@ static SHELL_NONNULL(1, 2) void flow_catalog_add_printf_contributors(
 
 typedef struct {
   uint8_t token[SHELL_DEP_MAX_TOKENS], offset[SHELL_DEP_MAX_TOKENS], count;
+  /* Only actually selected split data consumes this bounded query-owned
+   * byte arena. Source tokens of ordinary vectors retain their coordinates. */
+  uint64_t split_fields;
+  uint16_t split_begin[SHELL_DEP_MAX_TOKENS],
+      split_length[SHELL_DEP_MAX_TOKENS];
+  uint16_t split_used;
+  char split_bytes[SHELL_REACHED_VECTOR_CAPACITY];
   bool ready, valid;
 } flow_getopts_data_plan_t;
 
@@ -7503,7 +7510,8 @@ typedef enum {
   FLOW_GETOPTS_VECTOR,
   FLOW_GETOPTS_JOIN,
   FLOW_GETOPTS_AFFIX,
-  FLOW_GETOPTS_REPEAT
+  FLOW_GETOPTS_REPEAT,
+  FLOW_GETOPTS_SPLIT
 } flow_getopts_data_kind_t;
 typedef struct {
   flow_getopts_data_kind_t kind;
@@ -7517,6 +7525,11 @@ static bool flow_getopts_data_word(const shell_dep_cmd_t *cmd, unsigned token,
                                    flow_getopts_data_word_t *out) {
   const char *word = cmd->tokens[token];
   size_t width = cmd->token_lens[token];
+  const char *name;
+  size_t name_length;
+  if (shell_word_bare_named_parameter(word, width, &name, &name_length) &&
+      shell_builtin_plain_scalar_name(name, name_length))
+    return false; /* lexical count is not actual split count */
   *out = (flow_getopts_data_word_t){
       .kind = FLOW_GETOPTS_SCALAR,
       .fields = 1u,
@@ -7593,6 +7606,34 @@ static bool flow_getopts_position_read(flow_getopts_actual_data_t *actual,
   return known;
 }
 
+static bool flow_getopts_plan_split(flow_getopts_actual_data_t *actual,
+                                    unsigned token,
+                                    const shell_dep_word_value_t *value) {
+  flow_getopts_data_plan_t *plan = &actual->plan;
+  if (!value || value->count > (size_t)SHELL_DEP_MAX_TOKENS - plan->count)
+    return false;
+  shell_netstring_iter_t iter;
+  shell_netstring_view_t field;
+  if (shell_netstring_iter_init(&iter, value->netargv, value->length) !=
+      SHELL_NETSTRING_OK)
+    return false;
+  unsigned seen = 0u;
+  while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK) {
+    if (field.payload_length > sizeof plan->split_bytes - plan->split_used)
+      return false;
+    unsigned at = plan->count++;
+    plan->token[at] = (uint8_t)token;
+    plan->offset[at] = (uint8_t)seen++;
+    plan->split_fields |= UINT64_C(1) << at;
+    plan->split_begin[at] = plan->split_used;
+    plan->split_length[at] = (uint16_t)field.payload_length;
+    memcpy(plan->split_bytes + plan->split_used, field.payload,
+           field.payload_length);
+    plan->split_used += (uint16_t)field.payload_length;
+  }
+  return seen == value->count;
+}
+
 /* One bounded logical-coordinate map per actually queried parser batch.
  * Traversed-prefix checks and later OPTARG reads reuse the same plan.
  * Neither per-source graph storage nor a value table is allocated. */
@@ -7614,6 +7655,25 @@ static bool flow_getopts_actual_plan(flow_getopts_actual_data_t *actual) {
         return false;
       }
       *actual->remaining -= (uint32_t)cost;
+      const char *name;
+      size_t width;
+      if (shell_word_bare_named_parameter(
+              cmd->tokens[token], cmd->token_lens[token], &name, &width) &&
+          shell_builtin_plain_scalar_name(name, width)) {
+        if (!actual->lookup)
+          return false;
+        shell_reached_vector_cache_t cache = {0};
+        const shell_dep_word_value_t *value =
+            shell_reached_split_named_materialize(
+                actual->owner, name, width, actual->dep->entry_character_mode,
+                actual->lookup, actual->lookup_context, &cache,
+                actual->remaining, &actual->limited);
+        bool admitted = flow_getopts_plan_split(actual, token, value);
+        shell_reached_vector_destroy(&cache);
+        if (!admitted)
+          return false;
+        continue;
+      }
       flow_getopts_data_word_t word;
       if (!flow_getopts_data_word(cmd, token, count, &word) ||
           word.fields > (unsigned)SHELL_DEP_MAX_TOKENS - plan->count)
@@ -7646,6 +7706,10 @@ static bool flow_getopts_selected_word(flow_getopts_actual_data_t *actual,
     return false;
   *token = actual->plan.token[selected];
   *index = actual->plan.offset[selected];
+  if (actual->plan.split_fields & (UINT64_C(1) << selected)) {
+    *word = (flow_getopts_data_word_t){.kind = FLOW_GETOPTS_SPLIT};
+    return true;
+  }
   if (*token == SHELL_FLOW_NO_OWNER)
     return true;
   const shell_dep_cmd_t *cmd = &actual->dep->nodes[actual->owner].cmd;
@@ -7674,6 +7738,8 @@ static bool flow_getopts_forwarded_position(flow_getopts_actual_data_t *actual,
   }
   const shell_dep_cmd_t *cmd = &actual->dep->nodes[actual->owner].cmd;
   switch (word.kind) {
+  case FLOW_GETOPTS_SPLIT:
+    return false; /* no identity for a split field merely by source spelling */
   case FLOW_GETOPTS_VECTOR:
     *index = word.span.skipped + at + 1u;
     return true;
@@ -7716,6 +7782,13 @@ static bool flow_getopts_actual_data_read(unsigned selected, char *bytes,
     return flow_getopts_position_read(actual, index + 1u, bytes, capacity,
                                       written);
   switch (word.kind) {
+  case FLOW_GETOPTS_SPLIT:
+    *written = actual->plan.split_length[selected];
+    if (*written > capacity)
+      return false;
+    memcpy(bytes, actual->plan.split_bytes + actual->plan.split_begin[selected],
+           *written);
+    return true;
   case FLOW_GETOPTS_VECTOR:
     return flow_getopts_position_read(actual, word.span.skipped + index + 1u,
                                       bytes, capacity, written);
@@ -10741,9 +10814,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
             return false;
           positional_ready = true;
         }
-        unsigned count =
-            flow_getopts_actual_count(cmd, positional[point->owner]);
-        if (count != UINT8_MAX) {
+        {
           flow_getopts_actual_data_t actual = {
               dep,       flow,
               &schedule, positional,
@@ -10751,10 +10822,12 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
               false,     flow_catalog_replacement_binding,
               &query,    {.count = 0u}};
           shell_dep_getopts_fresh_result_t selected;
-          bool exact = shell_dep_getopts_reached_result_at(
-              cmd, count, flow_getopts_actual_data_read,
-              flow_getopts_actual_optstring_read, &actual,
-              (shell_dep_getopts_cursor_t){0u, 1u}, &selected);
+          bool exact =
+              flow_getopts_actual_plan(&actual) &&
+              shell_dep_getopts_reached_result_at(
+                  cmd, actual.plan.count, flow_getopts_actual_data_read,
+                  flow_getopts_actual_optstring_read, &actual,
+                  (shell_dep_getopts_cursor_t){0u, 1u}, &selected);
           if (exact) {
             result = selected;
             resolved = true;

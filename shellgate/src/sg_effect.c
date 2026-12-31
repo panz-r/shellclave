@@ -33057,6 +33057,41 @@ typedef struct {
   shell_flow_getopts_index_t index;
 } getopts_cursor_memo_t;
 
+/* A reset does not settle whether a bare expansion contributes an
+ * explicit data batch or disappears and selects the current positionals.
+ * Require resolved actual count for each such source, not a quoted shape. */
+static SHELL_NONNULL(1, 2, 3) bool fresh_getopts_split_fields_known(
+    const shell_dep_node_t *node, command_subject_index_t *subjects,
+    sg_error_t *error) {
+  unsigned first, fixed, vectors;
+  if (!shell_dep_getopts_explicit_vector_data(&node->cmd, &first, &fixed,
+                                              &vectors))
+    return true;
+  for (unsigned token = first; token < node->cmd.token_count; ++token) {
+    const char *name;
+    size_t width;
+    unsigned position;
+    if (!shell_word_bare_plain_scalar_parameter(node->cmd.tokens[token],
+                                                node->cmd.token_lens[token],
+                                                &name, &width) &&
+        !shell_word_bare_positional_reference(
+            node->cmd.tokens[token], node->cmd.token_lens[token], &position) &&
+        !shell_word_special_reference(node->cmd.tokens[token],
+                                      node->cmd.token_lens[token], "@*", false))
+      continue;
+    const shell_dep_word_value_t *value =
+        shell_command_argument_value(node, subjects->arguments, token);
+    if ((!value || !value->resolved) && subjects->entry_scalar) {
+      effect_bound_scalar_lookup_t query = {
+          subjects, (uint8_t)(node - subjects->graph->nodes), error};
+      value = prepare_bound_positional_vector(&node->cmd, &query, token);
+    }
+    if (*error != SG_OK || !value || !value->resolved)
+      return false;
+  }
+  return true;
+}
+
 static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_fresh_getopts_batch(
     const sg_effect_step_t *step, const shell_dep_graph_t *dep,
     const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
@@ -33098,9 +33133,12 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_fresh_getopts_batch(
         shell_flow_getopts_index_build(dep, flow, reached, &memo->index);
         memo->ready = true;
       }
-      if (shell_flow_owner_contains(&memo->index.fresh_batches, owner) ||
-          shell_flow_owner_contains(&memo->index.rejected_before_scan, owner))
+      if (shell_flow_owner_contains(&memo->index.rejected_before_scan, owner) ||
+          (shell_flow_owner_contains(&memo->index.fresh_batches, owner) &&
+           fresh_getopts_split_fields_known(node, subjects, &error)))
         continue;
+      if (error != SG_OK)
+        return error;
     }
     consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, owner,
              UINT32_MAX);
