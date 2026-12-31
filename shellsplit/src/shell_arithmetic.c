@@ -2212,6 +2212,16 @@ bool shell_arithmetic_scalar_update(const char *source, size_t length,
     case '|':
       operation = SHELL_ARITH_UPDATE_BIT_OR;
       break;
+    case '<':
+    case '>':
+      if (length - at < 3u || source[at + 1u] != source[at] ||
+          source[at + 2u] != '=')
+        return false;
+      operation = source[at] == '<' ? SHELL_ARITH_UPDATE_SHIFT_LEFT
+                                    : SHELL_ARITH_UPDATE_SHIFT_RIGHT;
+      ++at; /* existing compound-assignment delimiter check consumes the second
+               byte */
+      break;
     default:
       return false;
     }
@@ -2294,6 +2304,28 @@ bool shell_arithmetic_apply_scalar_update(
     /* Interpret the signed Bash arithmetic bit pattern without relying
      * on an implementation-defined unsigned-to-signed conversion. */
     int64_t updated = arithmetic_signed_bits(bits);
+    *written = updated;
+    *result = updated;
+    return true;
+  }
+  if (update->operation == SHELL_ARITH_UPDATE_SHIFT_LEFT ||
+      update->operation == SHELL_ARITH_UPDATE_SHIFT_RIGHT) {
+    if (operand < 0 || operand >= 64)
+      return false;
+    unsigned count = (unsigned)operand;
+    int64_t updated;
+    if (update->operation == SHELL_ARITH_UPDATE_SHIFT_LEFT) {
+      /* Only a checked nonnegative left shift is a portable exact byte
+       * proof. Overflow or implementation-dependent behavior stays open. */
+      if (previous < 0 || (uint64_t)previous > ((uint64_t)INT64_MAX >> count))
+        return false;
+      updated = (int64_t)((uint64_t)previous << count);
+    } else {
+      uint64_t bits = (uint64_t)previous >> count;
+      if (count && previous < 0)
+        bits |= UINT64_MAX << (64u - count);
+      updated = arithmetic_signed_bits(bits);
+    }
     *written = updated;
     *result = updated;
     return true;

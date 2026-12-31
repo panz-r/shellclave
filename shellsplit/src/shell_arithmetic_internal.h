@@ -127,6 +127,8 @@ typedef enum {
   SHELL_ARITH_UPDATE_BIT_AND,
   SHELL_ARITH_UPDATE_BIT_XOR,
   SHELL_ARITH_UPDATE_BIT_OR,
+  SHELL_ARITH_UPDATE_SHIFT_LEFT,
+  SHELL_ARITH_UPDATE_SHIFT_RIGHT,
 } shell_arithmetic_update_operator_t;
 
 /* One direct update to an ordinary scalar, without recursive arithmetic

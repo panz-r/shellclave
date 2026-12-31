@@ -10100,6 +10100,16 @@ static bool arithmetic_unit_store_checked_values(void) {
   CHECK(shell_arithmetic_scalar_update("i%=3", 4, &overflow));
   CHECK(shell_arithmetic_apply_scalar_update(&overflow, -7, &written, &result));
   CHECK(written == -1 && result == written);
+  CHECK(shell_arithmetic_scalar_update("i<<=2", 5, &overflow));
+  CHECK(shell_arithmetic_apply_scalar_update(&overflow, 3, &written, &result));
+  CHECK(written == 12 && result == written);
+  CHECK(!shell_arithmetic_apply_scalar_update(&overflow, INT64_MAX, &written,
+                                              &result));
+  CHECK(shell_arithmetic_scalar_update("i>>=2", 5, &overflow));
+  CHECK(shell_arithmetic_apply_scalar_update(&overflow, -7, &written, &result));
+  CHECK(written == -2 && result == written);
+  CHECK(shell_arithmetic_scalar_update("i<<=64", 6, &overflow));
+  CHECK(!shell_arithmetic_apply_scalar_update(&overflow, 1, &written, &result));
   CHECK(shell_arithmetic_scalar_update("i/=0", 4, &overflow));
   CHECK(!shell_arithmetic_apply_scalar_update(&overflow, 7, &written, &result));
   CHECK(shell_arithmetic_scalar_update("i%=-1", 5, &overflow));
