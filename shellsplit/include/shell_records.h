@@ -294,6 +294,7 @@ typedef struct {
 typedef struct {
   shell_record_loop_t loop;
   shell_record_bytes_t target;
+  bool temporary_ifs;
 } shell_record_guard_plan_t;
 /* Complete direct guard word list. Target and separator spans borrow
  * the caller's source/entry. No caller-supplied success is assumed. */

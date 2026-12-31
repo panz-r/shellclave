@@ -522,8 +522,24 @@ shell_record_status_t shell_record_guard_plan(shell_record_bytes_t guard,
   if (guard.length > SHELL_RECORD_INPUT_LIMIT)
     return SHELL_RECORD_LIMITED;
   shell_record_bytes_t word;
-  if (!entry->ordinary_targets || !entry->known_ifs ||
-      !take_word(&guard, &word) || !is_word(word, "read"))
+  if (!entry->ordinary_targets || !take_word(&guard, &word))
+    return SHELL_RECORD_UNKNOWN;
+  shell_record_bytes_t ifs = entry->ifs;
+  bool temporary = word.length >= 4u && !memcmp(word.data, "IFS=", 4u);
+  if (temporary) {
+    ifs = (shell_record_bytes_t){word.data + 4u, word.length - 4u};
+    if (is_word(ifs, "''") || is_word(ifs, "\"\""))
+      ifs.length = 0;
+    /* Restrict assignment RHS to literal separator bytes. Do not treat
+     * a decoded spelling such as quoted 'IFS=' as an assignment role. */
+    for (size_t j = 0; j < ifs.length; ++j)
+      if (!shell_ascii_in(":,._-", ifs.data[j]))
+        return SHELL_RECORD_UNKNOWN;
+    if (!take_word(&guard, &word))
+      return SHELL_RECORD_UNKNOWN;
+  } else if (!entry->known_ifs)
+    return SHELL_RECORD_UNKNOWN;
+  if (!is_word(word, "read"))
     return SHELL_RECORD_UNKNOWN;
   shell_record_bytes_t options[SHELL_DEP_MAX_TOKENS];
   unsigned n = 0;
@@ -548,10 +564,11 @@ shell_record_status_t shell_record_guard_plan(shell_record_bytes_t guard,
                                              entry->character_mode, &q))
     return SHELL_RECORD_UNKNOWN;
   plan.loop.reader = (shell_record_reader_t){.target_count = 1,
-                                             .ifs = entry->ifs,
+                                             .ifs = ifs,
                                              .raw = q.raw,
                                              .character_mode = q.character_mode,
                                              .delimiter = q.delimiter};
+  plan.temporary_ifs = temporary;
   *out = plan;
   return SHELL_RECORD_OK;
 }

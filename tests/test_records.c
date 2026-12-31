@@ -427,6 +427,26 @@ static void guard_binds_real_destination_and_entry_ifs(void) {
         SHELL_RECORD_UNKNOWN);
 }
 
+static void temporary_ifs_restores_external_context(void) {
+  shell_record_entry_t e = {.ordinary_targets = true, .ifs = SPAN(" ")};
+  shell_record_guard_plan_t p;
+  CHECK(shell_record_guard_plan(SPAN("IFS= read -r item"), &e, &p) ==
+            SHELL_RECORD_OK &&
+        p.temporary_ifs && !p.loop.reader.ifs.length);
+  CHECK(shell_record_guard_plan(SPAN("IFS=: read item"), &e, &p) ==
+            SHELL_RECORD_OK &&
+        p.loop.reader.ifs.length == 1 && p.loop.reader.ifs.data[0] == ':');
+  CHECK(shell_record_guard_plan(SPAN("IFS=$x read item"), &e, &p) ==
+        SHELL_RECORD_UNKNOWN);
+  CHECK(shell_record_guard_plan(SPAN("'IFS=' read item"), &e, &p) ==
+        SHELL_RECORD_UNKNOWN);
+  CHECK(shell_record_guard_plan(SPAN("read item"), &e, &p) ==
+        SHELL_RECORD_UNKNOWN);
+  e.known_ifs = true;
+  CHECK(shell_record_guard_plan(SPAN("read item"), &e, &p) == SHELL_RECORD_OK &&
+        !p.temporary_ifs && p.loop.reader.ifs.data[0] == ' ');
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -458,6 +478,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  temporary_ifs_restores_external_context();
   guard_binds_real_destination_and_entry_ifs();
   only_uniquely_certified_spellings_bind();
   one_while_owner_not_a_script_prefix();
