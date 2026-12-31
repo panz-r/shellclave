@@ -202,6 +202,8 @@ static SHELL_NONNULL(1, 2) bool control_scalar_guard_stage(
                                              &set_on_success) ||
           shell_dep_positional_string_test(&dep->nodes[next - 1u].cmd,
                                            &positional_string) ||
+          shell_dep_mixed_scalar_numeric_pair(&dep->nodes[next - 1u].cmd,
+                                              &numeric, &index) ||
           shell_dep_mixed_scalar_string_pair(&dep->nodes[next - 1u].cmd,
                                              &mixed) ||
           shell_dep_positional_string_pair(&dep->nodes[next - 1u].cmd,
@@ -1162,6 +1164,12 @@ bool shell_flow_program_from_depgraph(
                                         mixed.name_length))
         continue;
       shell_dep_scalar_numeric_test_t numeric;
+      unsigned positional_index;
+      if (shell_dep_mixed_scalar_numeric_pair(&to->cmd, &numeric,
+                                              &positional_index) &&
+          shell_dep_doc_env_name_equals(&from->doc, numeric.name,
+                                        numeric.name_length))
+        continue;
       if (shell_dep_scalar_numeric_test(&to->cmd, &numeric) &&
           (shell_dep_doc_env_name_equals(&from->doc, numeric.name,
                                          numeric.name_length) ||
@@ -1839,6 +1847,28 @@ static bool control_positional_numeric_path(const char *bytes, size_t length,
 }
 
 typedef struct {
+  const shell_dep_scalar_numeric_test_t *test;
+  const char *named;
+  size_t length;
+} control_positional_mixed_numeric_t;
+
+static bool control_positional_mixed_numeric_path(const char *bytes,
+                                                  size_t length, size_t *value,
+                                                  void *context) {
+  const control_positional_mixed_numeric_t *query = context;
+  uint8_t selected =
+      query->test->scalar_on_left
+          ? shell_dep_bound_positional_numeric_pair_return(
+                query->test, bytes, length, query->named, query->length)
+          : shell_dep_bound_positional_numeric_pair_return(
+                query->test, query->named, query->length, bytes, length);
+  if (selected != SHELL_STATUS_SUCCESS && selected != SHELL_STATUS_FAILURE)
+    return false;
+  *value = selected;
+  return true;
+}
+
+typedef struct {
   const shell_dep_graph_t *dep;
   const shell_flow_graph_t *flow;
   const shell_flow_schedule_t *schedule;
@@ -1902,6 +1932,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) unsigned control_refine_positional_returns(
                                             &set_on_success) ||
          shell_dep_positional_string_test(&dep->nodes[owner].cmd, &string) ||
          shell_dep_mixed_scalar_string_pair(&dep->nodes[owner].cmd, &mixed) ||
+         shell_dep_mixed_scalar_numeric_pair(&dep->nodes[owner].cmd, &numeric,
+                                             &index) ||
          shell_dep_positional_string_pair(
              &dep->nodes[owner].cmd, positional_indices, &set_on_success) ||
          shell_dep_positional_numeric_test(&dep->nodes[owner].cmd, &numeric,
@@ -1976,6 +2008,40 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) unsigned control_refine_positional_returns(
               &known, &remaining, control_positional_string_path,
               &(control_positional_string_projection_t){snapshot, length,
                                                         mixed.equal_on_success},
+              control_positional_named_lookup, &bindings) ||
+          !known) {
+        result |= CONTROL_GUARDS_UNRESOLVED;
+        continue;
+      }
+      control_stage_t *stage = &shape->stages[owner];
+      stage->flags = (uint8_t)(stage->flags & ~(CONTROL_RETURNS_SUCCESS |
+                                                CONTROL_RETURNS_FAILURE)) |
+                     shell_flow_returning_flags((uint8_t)verdict);
+      result |= CONTROL_GUARDS_CHANGED;
+      continue;
+    }
+    shell_dep_scalar_numeric_test_t mixed_numeric;
+    if (shell_dep_mixed_scalar_numeric_pair(&dep->nodes[owner].cmd,
+                                            &mixed_numeric, &index)) {
+      const char *named;
+      size_t length, verdict;
+      bool limited = false, known;
+      char snapshot[8192];
+      if (control_positional_named_lookup(owner, mixed_numeric.name,
+                                          mixed_numeric.name_length, &named,
+                                          &length, &remaining, &limited,
+                                          &bindings) != SHELL_WORD_SCALAR_SET ||
+          limited || length > sizeof snapshot) {
+        result |= CONTROL_GUARDS_UNRESOLVED;
+        continue;
+      }
+      if (length)
+        memcpy(snapshot, named, length);
+      if (!shell_reached_positional_field_project_limited(
+              dep, flow, &schedule, frames, owner, index, &verdict, &known,
+              &remaining, control_positional_mixed_numeric_path,
+              &(control_positional_mixed_numeric_t){&mixed_numeric, snapshot,
+                                                    length},
               control_positional_named_lookup, &bindings) ||
           !known) {
         result |= CONTROL_GUARDS_UNRESOLVED;

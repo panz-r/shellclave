@@ -3715,6 +3715,33 @@ bool shell_test_scalar_numeric(const shell_test_value_t *words, size_t count,
   return false;
 }
 
+bool shell_test_mixed_scalar_numeric(const shell_test_value_t *words,
+                                     size_t count, bool bracket,
+                                     shell_dep_scalar_numeric_test_t *out,
+                                     unsigned operands[2], unsigned *index) {
+  unsigned first;
+  shell_numeric_comparison_t comparison;
+  if (!test_scalar_numeric_shape(words, count, bracket, &first, &comparison))
+    return false;
+  operands[0] = first;
+  operands[1] = first + 2u;
+  const char *name;
+  size_t width;
+  bool positional_left;
+  if (!shell_test_mixed_scalar_references(words, operands, index, &name, &width,
+                                          &positional_left))
+    return false;
+  *out = (shell_dep_scalar_numeric_test_t){
+      .name = name,
+      .name_length = width,
+      .predicate =
+          (shell_conditional_predicate_t)(SHELL_CONDITIONAL_NUMERIC_EQUAL +
+                                          comparison - SHELL_NUMERIC_EQUAL),
+      .scalar_on_left = positional_left,
+      .negated = first != 0u};
+  return true;
+}
+
 bool shell_test_positional_numeric_pair(const shell_test_value_t *words,
                                         size_t count, bool bracket,
                                         shell_dep_scalar_numeric_test_t *out,
@@ -3939,6 +3966,13 @@ unsigned shell_test_literal_return(const shell_test_program_t *program,
        (numeric.peer && !program->words[operand + 2u].known)))
     return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
   unsigned positional_indices[2];
+  if (program->word_count && !program->admission_error &&
+      shell_test_mixed_scalar_numeric(program->words, program->word_count,
+                                      program->bracket, &numeric, operands,
+                                      &positional) &&
+      (!program->words[operands[0]].known ||
+       !program->words[operands[1]].known))
+    return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
   if (program->word_count && !program->admission_error &&
       shell_test_positional_numeric_pair(program->words, program->word_count,
                                          program->bracket, &numeric, operands,

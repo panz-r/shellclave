@@ -31025,6 +31025,8 @@ bool shell_dep_flow_passive_scalar_predicate(const shell_dep_cmd_t *cmd) {
   shell_dep_positional_string_test_t positional_string;
   shell_dep_mixed_scalar_pair_t mixed;
   return shell_dep_mixed_scalar_string_pair(cmd, &mixed) ||
+         shell_dep_mixed_scalar_numeric_pair(cmd, &numeric,
+                                             &positional_index) ||
          shell_dep_positional_string_pair(cmd, positional_indices, &success) ||
          shell_dep_positional_numeric_pair(cmd, &numeric, positional_indices) ||
          shell_dep_positional_numeric_test(cmd, &numeric, &positional_index) ||
@@ -32259,6 +32261,19 @@ bool shell_dep_positional_presence_test(const shell_dep_cmd_t *cmd,
     return false;
   *index = number.value;
   return true;
+}
+
+bool shell_dep_mixed_scalar_numeric_pair(const shell_dep_cmd_t *cmd,
+                                         shell_dep_scalar_numeric_test_t *out,
+                                         unsigned *index) {
+  if (cmd->kind != SHELL_COMMAND_SIMPLE)
+    return false;
+  shell_test_value_t words[5];
+  unsigned count, operands[2];
+  bool bracket;
+  return dep_retained_scalar_test_words(cmd, words, &count, &bracket) &&
+         shell_test_mixed_scalar_numeric(words, count, bracket, out, operands,
+                                         index);
 }
 
 bool shell_dep_positional_numeric_pair(const shell_dep_cmd_t *cmd,

@@ -96,6 +96,10 @@ bool shell_dep_mixed_scalar_string_pair(const shell_dep_cmd_t *cmd,
                                         shell_dep_mixed_scalar_pair_t *out)
     SHELL_NONNULL(1, 2);
 /* Only empty/nonempty and literal comparison, never pattern matching. */
+bool shell_dep_mixed_scalar_numeric_pair(const shell_dep_cmd_t *cmd,
+                                         shell_dep_scalar_numeric_test_t *out,
+                                         unsigned *index)
+    SHELL_NONNULL(1, 2, 3);
 bool shell_dep_positional_numeric_pair(const shell_dep_cmd_t *cmd,
                                        shell_dep_scalar_numeric_test_t *out,
                                        unsigned indices[2])
