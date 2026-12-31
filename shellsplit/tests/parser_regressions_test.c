@@ -10268,6 +10268,27 @@ static bool arithmetic_for_control_preserves_completed_body_status(void) {
   return true;
 }
 
+static bool arithmetic_for_absolute_source_coordinates(void) {
+  const char *source = ":; for (( i=0 ; i<3 ; ++i )); do :; done";
+  shell_arithmetic_for_source_t header;
+  CHECK(shell_tokenizer_arithmetic_for_source(source, strlen(source), 3u,
+                                              &header));
+  CHECK(header.header_start == 7u && header.header_end == 28u);
+  CHECK(header.fields.lengths[0] == 5u &&
+        !memcmp(source + header.fields.starts[0], " i=0 ", 5));
+  CHECK(header.fields.lengths[1] == 5u &&
+        !memcmp(source + header.fields.starts[1], " i<3 ", 5));
+  CHECK(header.fields.lengths[2] == 5u &&
+        !memcmp(source + header.fields.starts[2], " ++i ", 5));
+  CHECK(!shell_tokenizer_arithmetic_for_source(source, strlen(source), 0u,
+                                               &header));
+  CHECK(
+      !shell_tokenizer_arithmetic_for_source("for ((i;2))", 11u, 0u, &header));
+  CHECK(
+      !shell_tokenizer_arithmetic_for_source("for ((i;2;3)", 12u, 0u, &header));
+  return true;
+}
+
 static bool audit_arithmetic_blank_work(void) {
   char source[1001];
   memset(source, ' ', sizeof(source) - 1);
@@ -18852,6 +18873,8 @@ int main(void) {
        arithmetic_for_phase_value_and_store_are_separate},
       {"arithmetic for phase control and status",
        arithmetic_for_control_preserves_completed_body_status},
+      {"arithmetic for absolute source coordinates",
+       arithmetic_for_absolute_source_coordinates},
       {"audit arithmetic blank work", audit_arithmetic_blank_work},
       {"audit arithmetic identifier work", audit_arithmetic_identifier_work},
       {"audit arithmetic unary replay work",

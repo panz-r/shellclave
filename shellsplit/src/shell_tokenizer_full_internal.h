@@ -242,6 +242,19 @@ bool shell_tokenizer_arithmetic_for_fields(const char *input, size_t length,
                                            shell_arithmetic_for_fields_t *out)
     SHELL_NONNULL(1, 3);
 
+/* Immutable absolute source coordinates of a received arithmetic-for
+ * header. The complete word/parenthesis frame and exactly two field
+ * separators are required; this inventory does not admit its body or
+ * certify an arithmetic expression. */
+typedef struct {
+  size_t header_start, header_end;
+  shell_arithmetic_for_fields_t fields;
+} shell_arithmetic_for_source_t;
+bool shell_tokenizer_arithmetic_for_source(const char *source, size_t length,
+                                           size_t for_start,
+                                           shell_arithmetic_for_source_t *out)
+    SHELL_NONNULL(1, 4);
+
 typedef enum {
   SHELL_LOOP_FOR_LIST,
   SHELL_LOOP_WHILE,

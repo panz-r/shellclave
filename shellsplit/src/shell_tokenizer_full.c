@@ -4095,6 +4095,33 @@ bool shell_tokenizer_arithmetic_for_fields(const char *input, size_t length,
   return true;
 }
 
+bool shell_tokenizer_arithmetic_for_source(const char *source, size_t length,
+                                           size_t for_start,
+                                           shell_arithmetic_for_source_t *out) {
+  if (for_start >= length)
+    return false;
+  size_t after = for_start;
+  const shell_keyword_t *keyword =
+      shell_source_keyword(source, length, for_start, &after);
+  if (!keyword || keyword->kind != SHELL_KEYWORD_FOR)
+    return false;
+  size_t start = shell_source_skip_inline_continuations(source, length, after);
+  size_t content, end, finish;
+  if (shell_source_arithmetic_command(source, length, start, &content, &end,
+                                      &finish) !=
+      SHELL_ARITHMETIC_FRAME_COMPLETE)
+    return false;
+  shell_arithmetic_for_source_t result = {.header_start = start,
+                                          .header_end = finish};
+  if (!shell_tokenizer_arithmetic_for_fields(source + content, end - content,
+                                             &result.fields))
+    return false;
+  for (unsigned j = 0; j < 3u; ++j)
+    result.fields.starts[j] += content;
+  *out = result;
+  return true;
+}
+
 static SHELL_NONNULL(1) bool list_arithmetic_for_separators(
     const shell_token_t *token) {
   const char *input;
