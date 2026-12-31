@@ -18043,8 +18043,13 @@ bool shell_dep_getopts_step_marker(
   shell_dep_getopts_fresh_result_t reached;
   shell_dep_getopts_assignment_projection_t assigned;
   if (!shell_dep_getopts_actual_vector_step(&next, identity, source + offset,
-                                            length, fields, count, &reached) ||
-      !shell_dep_getopts_assignment_projection(&next, &reached, &assigned))
+                                            length, fields, count, &reached)) {
+    next = *cursor;
+    if (!shell_dep_getopts_explicit_literal_step(&next, source + offset, length,
+                                                 &reached))
+      return false;
+  }
+  if (!shell_dep_getopts_assignment_projection(&next, &reached, &assigned))
     return false;
   *cursor = next;
   *result = reached;
@@ -18156,26 +18161,42 @@ static bool dep_getopts_literal_source_read(unsigned index, char *bytes,
                                           view->request->token_lens[at], bytes,
                                           capacity, written);
 }
+static bool dep_getopts_explicit_literal_request(const dep_token_list_t *tokens,
+                                                 shell_dep_cmd_t *request,
+                                                 unsigned *first) {
+  if (!dep_getopts_borrow_source_request_form(
+          tokens, SHELL_DEP_GETOPTS_EXPLICIT, request))
+    return false;
+  unsigned data = dep_token_static_equals(&tokens->tokens[1], "--") ? 4u : 3u;
+  if (data >= tokens->count)
+    return false;
+  for (unsigned j = 1u; j < tokens->count; ++j) {
+    size_t decoded;
+    if (shell_source_argument_has_dynamic_syntax(tokens->tokens[j].start,
+                                                 tokens->tokens[j].len) ||
+        !shell_word_visit_static_argument(tokens->tokens[j].start,
+                                          tokens->tokens[j].len, NULL, NULL,
+                                          &decoded))
+      return false;
+  }
+  *first = data;
+  return true;
+}
+static bool dep_getopts_admitted_source_request(const dep_token_list_t *tokens,
+                                                shell_dep_cmd_t *request) {
+  unsigned first;
+  return dep_getopts_borrow_source_request(tokens, request) ||
+         dep_getopts_explicit_literal_request(tokens, request, &first);
+}
 bool shell_dep_getopts_explicit_literal_step(
     shell_dep_getopts_activation_cursor_t *cursor, const char *source,
     size_t length, shell_dep_getopts_fresh_result_t *out) {
   dep_token_list_t tokens;
   shell_dep_cmd_t request;
+  unsigned first;
   if (scan_tokens(source, 0, length, SHELL_COMMAND_SIMPLE, &tokens) ||
-      !dep_getopts_borrow_source_request_form(
-          &tokens, SHELL_DEP_GETOPTS_EXPLICIT, &request))
+      !dep_getopts_explicit_literal_request(&tokens, &request, &first))
     return false;
-  unsigned first = dep_token_static_equals(&tokens.tokens[1], "--") ? 4u : 3u;
-  if (first >= tokens.count)
-    return false;
-  for (unsigned j = 1u; j < tokens.count; ++j) {
-    size_t decoded;
-    if (shell_source_argument_has_dynamic_syntax(tokens.tokens[j].start,
-                                                 tokens.tokens[j].len) ||
-        !shell_word_visit_static_argument(
-            tokens.tokens[j].start, tokens.tokens[j].len, NULL, NULL, &decoded))
-      return false;
-  }
   dep_getopts_literal_source_view_t view = {.request = &request,
                                             .first = first};
   return shell_dep_getopts_activation_step(
@@ -44263,7 +44284,7 @@ static SHELL_NONNULL(1, 2, 3, 10) shell_dep_error_t
                                          "getopts")) {
         shell_dep_cmd_t request;
         if (!positional_edit || plan->body.count != 1u || command_word ||
-            !dep_getopts_borrow_source_request(&tokens, &request))
+            !dep_getopts_admitted_source_request(&tokens, &request))
           goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "shift")) {
@@ -50931,7 +50952,7 @@ static bool dep_sair_function_tail(const char *source,
       .last_end = start + last->len,
       .negated_terminal = (last->pipeline_negation_count & 1u) != 0};
   shell_dep_cmd_t getopts_request;
-  if (dep_getopts_borrow_source_request(&argv, &getopts_request)) {
+  if (dep_getopts_admitted_source_request(&argv, &getopts_request)) {
     if (last->pipeline_time_mode != SHELL_PIPE_TIME_NONE)
       return false;
     tail->getopts_terminal = true;
@@ -64193,7 +64214,7 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
     return !cmd->has_redirections && !cmd->status_pipeline &&
            cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
            dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
-           dep_getopts_borrow_source_request(&argv, &request);
+           dep_getopts_admitted_source_request(&argv, &request);
   }
   if (dep_token_static_equals(&target, "shift")) {
     dep_token_list_t argv;
@@ -65702,8 +65723,8 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
              terminal->source_offset == tail.last_start &&
              terminal->source_offset + terminal->source_length ==
                  tail.last_end &&
-             shell_dep_getopts_form(&r->graph->nodes[terminal->index].cmd) ==
-                 SHELL_DEP_GETOPTS_POSITIONAL &&
+             shell_dep_getopts_form(&r->graph->nodes[terminal->index].cmd) !=
+                 SHELL_DEP_GETOPTS_NOT_PARENT &&
              r->last_status != 0u;
         if (ok)
           tail.raw = r->last_status;
@@ -66020,7 +66041,8 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       return false;
     if (shell_dep_getopts_form(cmd) != SHELL_DEP_GETOPTS_NOT_PARENT) {
       if (!r->getopts_local ||
-          shell_dep_getopts_form(cmd) != SHELL_DEP_GETOPTS_POSITIONAL ||
+          (shell_dep_getopts_form(cmd) != SHELL_DEP_GETOPTS_POSITIONAL &&
+           shell_dep_getopts_form(cmd) != SHELL_DEP_GETOPTS_EXPLICIT) ||
           range->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
           (range->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
           (guard && parsed.count != 1u) ||
@@ -67304,8 +67326,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
             command[3].kind == SHELL_SAIR_GETOPTS_STORE &&
             command->source_offset == tail->last_start &&
             command->source_offset + command->source_length == tail->last_end &&
-            shell_dep_getopts_form(&graph->nodes[command->index].cmd) ==
-                SHELL_DEP_GETOPTS_POSITIONAL &&
+            shell_dep_getopts_form(&graph->nodes[command->index].cmd) !=
+                SHELL_DEP_GETOPTS_NOT_PARENT &&
             command->detail != 0u;
         if (ok)
           tail->raw = dep_sair_invert_status((uint16_t)command->detail,
@@ -67593,7 +67615,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           &graph->sair_operations[last_command_op];
       const shell_dep_cmd_t *cmd = &graph->nodes[last].cmd;
       const dep_sair_positional_frame_t *frame = variable_view.positionals;
-      ok &= shell_dep_getopts_form(cmd) == SHELL_DEP_GETOPTS_POSITIONAL &&
+      ok &= (shell_dep_getopts_form(cmd) == SHELL_DEP_GETOPTS_POSITIONAL ||
+             shell_dep_getopts_form(cmd) == SHELL_DEP_GETOPTS_EXPLICIT) &&
             !index->pipe_predecessor_node[last] &&
             !index->pipe_successor_node[last] && !cmd->has_redirections &&
             cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&

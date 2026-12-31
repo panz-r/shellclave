@@ -28846,6 +28846,30 @@ TEST(getopts_explicit_literal_cursor_reuses_only_actual_source_data) {
   pass_count++;
 }
 
+TEST(lowered_getopts_explicit_literal_guard_keeps_its_own_actual_data_vector) {
+  shell_dep_graph_t graph;
+  const char *source = "work() { local OPTIND=1; while getopts :ao: opt -ao "
+                       "val; do :; done; :; }; work -x";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const char *values[] = {"a", "o", "?"};
+  unsigned at = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_GETOPTS_STORE &&
+        op->detail == SHELL_GETOPTS_STORE_OPTION) {
+      ASSERT(at < 3u && op->value_len == 1u && op->value[0] == values[at][0]);
+      ++at;
+    }
+  }
+  ASSERT(at == 3u);
+  source = "work() { local OPTIND=1; getopts a x \"$1\"; :; }; work -a";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -48197,6 +48221,7 @@ int main(int argc, char **argv) {
   RUN(lowered_getopts_actual_optind_arithmetic_drives_positional_shift);
   RUN(lowered_getopts_plain_optind_reads_preserve_actual_parser_index);
   RUN(getopts_explicit_literal_cursor_reuses_only_actual_source_data);
+  RUN(lowered_getopts_explicit_literal_guard_keeps_its_own_actual_data_vector);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);
