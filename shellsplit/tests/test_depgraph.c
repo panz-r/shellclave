@@ -28734,6 +28734,57 @@ TEST(
   pass_count++;
 }
 
+TEST(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index) {
+  shell_dep_graph_t graph;
+  const char *source =
+      "work() { local OPTIND=1; getopts ab option; ((OPTIND==1)); getopts ab "
+      "option; ((OPTIND==2)); return; }; work -ab";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned count = 0;
+  for (uint32_t j = 0; j < graph.node_count; ++j) {
+    const shell_dep_node_t *node = &graph.nodes[j];
+    if (node->type == SHELL_NODE_CMD &&
+        node->cmd.kind == SHELL_COMMAND_ARITHMETIC) {
+      ASSERT(node->cmd.arithmetic_truth == SHELL_ARITHMETIC_NONZERO);
+      ++count;
+    }
+  }
+  ASSERT(count == 2u);
+  source = "work() { ((OPTIND==1)); return; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
+TEST(lowered_getopts_actual_optind_arithmetic_drives_positional_shift) {
+  shell_dep_graph_t graph;
+  const char *source =
+      "work() { local OPTIND=1; while getopts a option; do :; done; shift "
+      "\"$((OPTIND-1))\"; printf '%s' \"$1\"; :; }; work -a -a payload";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  bool found_shift = false, found_payload = false;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION && op->value &&
+        op->value_len == 7u && !memcmp(op->value, "payload", 7u))
+      found_payload = true;
+    if (op->kind == SHELL_SAIR_COMMAND_OCCURRENCE) {
+      const shell_dep_cmd_t *cmd = &graph.nodes[op->index].cmd;
+      if (cmd->token_count && cmd->token_lens[0] == 5u &&
+          !memcmp(cmd->tokens[0], "shift", 5u)) {
+        ASSERT(op->detail == 1u);
+        found_shift = true;
+      }
+    }
+  }
+  ASSERT(found_shift && found_payload);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -48081,6 +48132,8 @@ int main(int argc, char **argv) {
   RUN(lowered_function_getopts_while_cursor_guard_and_final_failed_assignment);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
+  RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);
+  RUN(lowered_getopts_actual_optind_arithmetic_drives_positional_shift);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

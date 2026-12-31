@@ -32568,6 +32568,7 @@ typedef struct {
   const dep_sair_positional_frame_t *positionals;
   uint16_t
       observed_status; /* one plus a proved immediately preceding call byte */
+  uint16_t observed_optind; /* zero unknown; actual positive displayed index */
 } dep_loop_variable_view_t;
 
 static int dep_compare_loop_variable_names(const void *context, uint32_t index,
@@ -35601,6 +35602,12 @@ static SHELL_NONNULL(1, 3, 4) bool dep_arithmetic_lookup(const char *name,
 static bool dep_arithmetic_view_lookup(const char *name, size_t length,
                                        int64_t *out, void *context) {
   const dep_loop_variable_view_t *view = context;
+  if (length == 6u && !memcmp(name, "OPTIND", 6u)) {
+    if (!view->observed_optind)
+      return false;
+    *out = view->observed_optind;
+    return true;
+  }
   const dep_loop_variable_t *variable =
       dep_for_find_bound_variable(view, name, length);
   if (!variable || variable->kind != SHELL_DEP_SCALAR_EXACT ||
@@ -36230,7 +36237,9 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
       identity = 0;
       if (!result.supported) {
         dep_loop_parameter_t operand;
-        if (dep_arithmetic_operand(word->start + start, length, &operand)) {
+        if (dep_arithmetic_operand(word->start + start, length, &operand) &&
+            !(operand.name_length == 6u &&
+              !memcmp(operand.name, "OPTIND", 6u))) {
           const dep_loop_variable_t *v = dep_for_find_bound_variable(
               variables, operand.name, operand.name_length);
           if (!v || v->kind != SHELL_DEP_SCALAR_EXACT || !v->value ||
@@ -44406,8 +44415,8 @@ shell_dep_error_t shell_dep_for_prepare_arguments(
                                   &plan->bindings[iteration],
                                   SHELL_DEP_SCALAR_EXACT, NULL};
   const shell_avl_node_t link = {.height = 1};
-  const dep_loop_variable_view_t variables = {&variable, &link, 1,    NULL,
-                                              0,         NULL,  NULL, 0u};
+  const dep_loop_variable_view_t variables = {&variable, &link, 1,  NULL, 0,
+                                              NULL,      NULL,  0u, 0u};
   return dep_loop_resolve_segment_arguments(
       source, plan, &variables, default_ifs, false, DEP_LOOP_TRANSFER_NONE,
       NULL, NULL, false, arguments);
@@ -49248,7 +49257,7 @@ typedef struct {
       arithmetic_store, getopts_step;
   uint16_t raw_status; /* one plus exact raw byte, independent of ! */
   const dep_sair_positional_frame_t *positionals;
-  uint16_t observed_status;
+  uint16_t observed_status, observed_optind;
   shell_analysis_argument_view_t operands;
 } dep_loop_segment_span_t;
 
@@ -49561,6 +49570,8 @@ static shell_dep_error_t dep_sair_plan_value(dep_loop_lowering_t *script,
 
 static SHELL_NONNULL(1) dep_loop_variable_view_t
     dep_loop_variable_view(dep_loop_lowering_t *script) {
+  unsigned optind = 0u;
+  (void)shell_dep_getopts_activation_index(&script->getopts_cursor, &optind);
   return (dep_loop_variable_view_t){script->variables,
                                     script->variable_links,
                                     script->variable_root,
@@ -49568,7 +49579,8 @@ static SHELL_NONNULL(1) dep_loop_variable_view_t
                                     0,
                                     &script->character_bounds,
                                     script->positionals,
-                                    script->observed_status};
+                                    script->observed_status,
+                                    (uint16_t)optind};
 }
 
 static SHELL_NONNULL(1) shell_dep_error_t
@@ -49893,13 +49905,16 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
                             SHELL_SAIR_VALUE_NONE, NULL, 0);
   if (status != SHELL_DEP_OK)
     return status;
+  unsigned optind = 0u;
+  (void)shell_dep_getopts_activation_index(&script->getopts_cursor, &optind);
   script->segments[script->segment_count++] =
       (dep_loop_segment_span_t){.start = start,
                                 .length = end - start,
                                 .plan = cached ? plan : NULL,
                                 .transfer = transfer,
                                 .positionals = script->positionals,
-                                .observed_status = script->observed_status};
+                                .observed_status = script->observed_status,
+                                .observed_optind = (uint16_t)optind};
   script->observed_status = 0; /* an ordinary reached command replaces it */
   /* Only a standalone direct fixed-result builtin can publish its status
    * here. The segment may contain earlier unknown commands; they do not
@@ -56727,6 +56742,7 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   dep_loop_variable_view_t variables = dep_loop_variable_view(script);
   variables.positionals = span->positionals;
   variables.observed_status = span->observed_status;
+  variables.observed_optind = span->observed_optind;
   bool conditional = span->guard && plan->body.count == 1 &&
                      plan->body.cmds[0].kind == SHELL_COMMAND_CONDITIONAL;
   bool arithmetic = (span->guard || span->arithmetic_command) &&
@@ -64295,7 +64311,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
   shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
   dep_scalar_bounds_cache_t character_bounds = {0};
   dep_loop_variable_view_t variable_view = {
-      variables, variable_links, 0, NULL, 0, &character_bounds, NULL, 0u};
+      variables, variable_links, 0, NULL, 0, &character_bounds, NULL, 0u, 0u};
   shell_dep_for_binding_t bindings[SHELL_MAX_GROUPS] = {0};
   for (uint32_t i = 0; i < g->entry_scalar_count; ++i) {
     const shell_dep_entry_scalar_t *fact = &g->entry_scalars[i];
@@ -64317,6 +64333,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
       dep_sair_root_status_demand(g->sair_source, g->sair_source_len);
   unsigned activation_depth = 0;
   const dep_sair_positional_frame_t *caller_positionals[DEP_SAIR_CALL_DEPTH];
+  uint16_t saved_optind[DEP_SAIR_CALL_DEPTH] = {0};
+  bool local_optind[DEP_SAIR_CALL_DEPTH] = {0};
   for (uint32_t i = 0; i < g->node_count && r->valid; ++i) {
     const shell_dep_node_t *node = &g->nodes[i];
     if (node->type != SHELL_NODE_CMD)
@@ -64406,6 +64424,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
             &scope, g->sair_source + op->source_offset, op->source_length,
             scratch, replay_size);
         caller_positionals[activation_depth] = variable_view.positionals;
+        local_optind[activation_depth] = false;
         const dep_sair_positional_frame_t *activation = NULL;
         bool ok = dep_sair_borrow_function_argv(g, op, &argv) &&
                   dep_sair_build_call_frame(&argv, &variable_view, true,
@@ -64429,6 +64448,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
                  op->kind == SHELL_SAIR_FUNCTION_STATUS) {
         variable_view.observed_status = (uint16_t)op->detail;
       } else if (op->kind == SHELL_SAIR_GETOPTS_STEP) {
+        variable_view.observed_optind = (uint16_t)((op->detail >> 16) + 1u);
         const shell_sair_operation_t *command =
             journal_cursor >= 2u ? &g->sair_operations[journal_cursor - 2u]
                                  : NULL;
@@ -64439,9 +64459,24 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
                       g->nodes[command->index].cmd.pipeline_negation_count)
                 : 0u;
       } else if (op->kind == SHELL_SAIR_GETOPTS_LOCAL_RESET) {
+        if (!activation_depth) {
+          dep_validation_error(r, "orphan parser cursor reset");
+          break;
+        }
+        unsigned depth = activation_depth - 1u;
+        if (!local_optind[depth]) {
+          saved_optind[depth] = variable_view.observed_optind;
+          local_optind[depth] = true;
+        }
         variable_view.observed_status = 1u;
+        variable_view.observed_optind = 1u;
       } else if (op->kind == SHELL_SAIR_GETOPTS_LOCAL_RESTORE) {
-        /* Scope unwind is not a completed command. */
+        if (!activation_depth || !local_optind[activation_depth - 1u]) {
+          dep_validation_error(r, "orphan parser cursor restoration");
+          break;
+        }
+        variable_view.observed_optind = saved_optind[activation_depth - 1u];
+        local_optind[activation_depth - 1u] = false;
       } else if (op->kind == SHELL_SAIR_FUNCTION_DEFINITION) {
         variable_view.observed_status = 1u;
       } else if (op->kind == SHELL_SAIR_BRANCH_SELECTION) {
@@ -66760,7 +66795,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
   shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
   dep_scalar_bounds_cache_t character_bounds = {0};
   dep_loop_variable_view_t variable_view = {
-      variables, variable_links, 0, NULL, 0, &character_bounds, NULL, 0u};
+      variables, variable_links, 0, NULL, 0, &character_bounds, NULL, 0u, 0u};
   shell_dep_for_binding_t bindings[SHELL_MAX_GROUPS] = {0};
   for (uint32_t i = 0; i < graph->entry_scalar_count; ++i) {
     const shell_dep_entry_scalar_t *fact = &graph->entry_scalars[i];
@@ -67036,6 +67071,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
               graph->sair_source_len, op->before_ordinal, def->start, op);
       if (op->kind == SHELL_SAIR_GETOPTS_LOCAL_RESET)
         variable_view.observed_status = 1u;
+      unsigned optind = 0;
+      (void)shell_dep_getopts_activation_index(&getopts_cursor, &optind);
+      variable_view.observed_optind = (uint16_t)optind;
       break;
     }
     case SHELL_SAIR_LOCAL_BATCH: {
@@ -67517,6 +67555,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
                                 : SHELL_CONDITIONAL_FALSE;
         getopts_step = op;
         getopts_role = SHELL_GETOPTS_STORE_OPTION;
+        variable_view.observed_optind = (uint16_t)getopts_assigned.optind;
       }
       break;
     }
