@@ -13161,6 +13161,23 @@ compose_positional_binding(unsigned index, const char **value, size_t *length,
   if (bound_positional_index(composition->query, index, composition->value,
                              sizeof composition->value, length))
     return SHELL_WORD_SCALAR_SET;
+  if (*composition->query->error == SG_OK && frame &&
+      index > shell_flow_positional_minimum(*frame)) {
+    entry_scalar_arguments_t *memo = composition->query->subjects->entry_scalar;
+    uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
+    bool known;
+    if (!shell_reached_positional_scalar_with_bindings_limited(
+            composition->query->subjects->graph, memo->flow, memo->schedule,
+            memo->positional, composition->query->owner, index,
+            composition->value, sizeof composition->value, length, &known,
+            &remaining, effect_replacement_named_lookup, composition->query))
+      *composition->query->error = SG_ERR_TRUNC;
+    *memo->visits = SG_EFFECT_MAX_VISITS - remaining;
+    if (*composition->query->error == SG_OK && known && !*length) {
+      *value = "";
+      return SHELL_WORD_SCALAR_EMPTY_OR_UNSET;
+    }
+  }
   if (*composition->query->error == SG_OK &&
       bound_positional_extent(composition->query, index, length)) {
     *value = *length ? NULL : "";

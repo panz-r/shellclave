@@ -3617,6 +3617,19 @@ reached_composed_positional(unsigned index, const char **value, size_t *length,
     *c->limited = true;
   if (exact)
     return SHELL_WORD_SCALAR_SET;
+  if (!*c->limited && index > shell_flow_positional_minimum(c->frame) &&
+      c->frame.owner == SHELL_FLOW_NO_OWNER) {
+    if (!shell_reached_positional_scalar_with_bindings_limited(
+            c->dep, c->flow, c->schedule,
+            c->view->frames_ready ? c->view->frames : NULL, c->owner, index,
+            c->value, sizeof c->value, length, &exact, c->remaining,
+            reached_replacement_named_lookup, c))
+      *c->limited = true;
+    if (!*c->limited && exact && !*length) {
+      *value = "";
+      return SHELL_WORD_SCALAR_EMPTY_OR_UNSET;
+    }
+  }
   if (!*c->limited && index <= shell_flow_positional_minimum(c->frame) &&
       c->frame.owner == SHELL_FLOW_NO_OWNER) {
     if (!shell_reached_positional_field_extent_limited(
@@ -4172,6 +4185,19 @@ selected_replacement_position(unsigned index, const char **value,
       shell_flow_positional_maximum(c->frame) != UINT8_MAX &&
       index > shell_flow_positional_maximum(c->frame))
     return SHELL_WORD_SCALAR_UNSET;
+  if (!c->limited && index && index != SHELL_WORD_POSITIONAL_JOINED_REQUEST &&
+      index > shell_flow_positional_minimum(c->frame)) {
+    bool known;
+    if (!flow_positional_field_impl(
+            c->dep, c->flow, c->schedule, c->frames, c->owner, index, c->value,
+            sizeof c->value, length, &known, c->remaining, c->depth + 1u, false,
+            c->lookup, c->lookup_context, NULL, NULL, true))
+      c->limited = true;
+    else if (known && !*length) {
+      *value = "";
+      return SHELL_WORD_SCALAR_EMPTY_OR_UNSET;
+    }
+  }
   if (index && index != SHELL_WORD_POSITIONAL_JOINED_REQUEST &&
       index <= shell_flow_positional_minimum(c->frame))
     return SHELL_WORD_SCALAR_SET_OPAQUE;

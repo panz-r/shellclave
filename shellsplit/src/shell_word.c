@@ -1351,7 +1351,9 @@ static SHELL_NONNULL(1, 4) void bound_quoted_fragment(const char *source,
           word->positional(index, &value, &count, word->context);
       known = binding == SHELL_WORD_SCALAR_SET ||
               (word->measure && binding == SHELL_WORD_SCALAR_SET_BYTE_COUNT);
-      if (binding == SHELL_WORD_SCALAR_UNSET && word->completed) {
+      if ((binding == SHELL_WORD_SCALAR_UNSET ||
+           binding == SHELL_WORD_SCALAR_EMPTY_OR_UNSET) &&
+          word->completed) {
         /* An absent positional contributes an empty scalar on completed
          * expansion. The caller still owns nounset and setup failure. */
         value = "";
