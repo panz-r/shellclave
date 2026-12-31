@@ -31055,6 +31055,8 @@ bool shell_dep_flow_passive_scalar_predicate(const shell_dep_cmd_t *cmd) {
          shell_dep_positional_numeric_test(cmd, &numeric, &positional_index) ||
          shell_dep_positional_string_test(cmd, &positional_string) ||
          shell_dep_positional_presence_test(cmd, &positional_index, &success) ||
+         shell_dep_positional_length_pair(cmd, &length_test,
+                                          positional_indices) ||
          shell_dep_positional_length_test(cmd, &length_test,
                                           &positional_index) ||
          shell_dep_scalar_presence_test(cmd, &name, &length, &success) ||
@@ -32462,6 +32464,19 @@ bool shell_dep_positional_string_test(const shell_dep_cmd_t *cmd,
   return false;
 }
 
+bool shell_dep_positional_length_pair(const shell_dep_cmd_t *cmd,
+                                      shell_dep_scalar_length_test_t *out,
+                                      unsigned indices[2]) {
+  if (cmd->kind != SHELL_COMMAND_SIMPLE)
+    return false;
+  shell_test_value_t words[5];
+  unsigned count, operands[2];
+  bool bracket;
+  return dep_retained_scalar_test_words(cmd, words, &count, &bracket) &&
+         shell_test_positional_length_pair(words, count, bracket, out, operands,
+                                           indices);
+}
+
 bool shell_dep_positional_length_test(const shell_dep_cmd_t *cmd,
                                       shell_dep_scalar_length_test_t *out,
                                       unsigned *index) {
@@ -32598,6 +32613,27 @@ shell_dep_scalar_length_range_return(const shell_dep_scalar_length_test_t *test,
                                      uint64_t lower, uint64_t upper) {
   return lower <= upper ? dep_scalar_length_interval(test, lower, upper)
                         : SHELL_STATUS_EITHER;
+}
+
+bool shell_dep_positional_length_pair_outcomes(
+    const shell_dep_scalar_length_test_t *test, const char *left, size_t ln,
+    const char *right, size_t rn, shell_dep_scalar_length_outcomes_t *out) {
+  if (!shell_conditional_numeric(test->predicate) || memchr(left, 0, ln) ||
+      memchr(right, 0, rn))
+    return false;
+  shell_scalar_character_bounds_t a, b;
+  if (!shell_scalar_character_bounds(left, ln, &a) ||
+      !shell_scalar_character_bounds(right, rn, &b))
+    return false;
+  shell_dep_scalar_length_test_t comparison = *test;
+  comparison.length_on_left = true;
+  comparison.limit = rn;
+  out->c_posix = dep_scalar_length_outcome(&comparison, ln);
+  comparison.limit = b.lower;
+  out->utf8 = a.utf8_valid && b.utf8_valid
+                  ? dep_scalar_length_outcome(&comparison, a.lower)
+                  : SHELL_STATUS_EITHER;
+  return true;
 }
 
 bool shell_dep_scalar_length_outcomes(

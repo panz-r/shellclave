@@ -268,6 +268,12 @@ bool shell_test_mixed_scalar_numeric(const shell_test_value_t *words,
                                      shell_dep_scalar_numeric_test_t *out,
                                      unsigned operands[2], unsigned *index)
     SHELL_NONNULL(1, 4, 5, 6);
+bool shell_test_positional_length_pair(const shell_test_value_t *words,
+                                       size_t count, bool bracket,
+                                       shell_dep_scalar_length_test_t *out,
+                                       unsigned operands[2],
+                                       unsigned indices[2])
+    SHELL_NONNULL(1, 4, 5, 6);
 bool shell_test_positional_numeric_pair(const shell_test_value_t *words,
                                         size_t count, bool bracket,
                                         shell_dep_scalar_numeric_test_t *out,

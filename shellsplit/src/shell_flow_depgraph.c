@@ -196,6 +196,8 @@ static SHELL_NONNULL(1, 2) bool control_scalar_guard_stage(
               &dep->nodes[next - 1u].cmd)) &&
          (shell_dep_scalar_numeric_test(&dep->nodes[next - 1u].cmd, &numeric) ||
           shell_dep_scalar_length_test(&dep->nodes[next - 1u].cmd, &test) ||
+          shell_dep_positional_length_pair(&dep->nodes[next - 1u].cmd, &test,
+                                           positional_indices) ||
           shell_dep_positional_length_test(&dep->nodes[next - 1u].cmd, &test,
                                            &index) ||
           shell_dep_positional_presence_test(&dep->nodes[next - 1u].cmd, &index,
@@ -1807,6 +1809,21 @@ typedef struct {
   shell_dep_entry_character_mode_t mode;
 } control_positional_length_projection_t;
 
+static bool control_positional_length_pair_path(const char *left, size_t ln,
+                                                const char *right, size_t rn,
+                                                size_t *value, void *context) {
+  const control_positional_length_projection_t *query = context;
+  shell_dep_scalar_length_outcomes_t outcomes;
+  if (!shell_dep_positional_length_pair_outcomes(query->test, left, ln, right,
+                                                 rn, &outcomes))
+    return false;
+  *value = query->mode == SHELL_DEP_ENTRY_CHARACTERS_C_POSIX ? outcomes.c_posix
+           : query->mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8
+               ? outcomes.utf8
+               : outcomes.c_posix | outcomes.utf8;
+  return true;
+}
+
 static bool control_positional_length_path(const char *bytes, size_t length,
                                            size_t *value, void *context) {
   const control_positional_length_projection_t *query = context;
@@ -1958,6 +1975,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) unsigned control_refine_positional_returns(
              &dep->nodes[owner].cmd, positional_indices, &set_on_success) ||
          shell_dep_positional_numeric_test(&dep->nodes[owner].cmd, &numeric,
                                            &index) ||
+         shell_dep_positional_length_pair(&dep->nodes[owner].cmd, &test,
+                                          positional_indices) ||
          shell_dep_positional_numeric_pair(&dep->nodes[owner].cmd, &numeric,
                                            positional_indices)))
       shell_flow_owner_insert(&guards, owner);
@@ -2081,6 +2100,30 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) unsigned control_refine_positional_returns(
       continue;
     }
     unsigned positional_indices[2];
+    if (shell_dep_positional_length_pair(&dep->nodes[owner].cmd, &test,
+                                         positional_indices)) {
+      size_t verdict;
+      bool known;
+      control_positional_length_projection_t projection = {
+          &test, dep->entry_character_mode};
+      if (!shell_reached_positional_pair_project_limited(
+              dep, flow, &schedule, frames, owner, positional_indices[0],
+              positional_indices[1], &verdict, &known, &remaining,
+              control_positional_length_pair_path, &projection,
+              control_positional_named_lookup, &bindings) ||
+          !known ||
+          (verdict != SHELL_STATUS_SUCCESS &&
+           verdict != SHELL_STATUS_FAILURE)) {
+        result |= CONTROL_GUARDS_UNRESOLVED;
+        continue;
+      }
+      control_stage_t *stage = &shape->stages[owner];
+      stage->flags = (uint8_t)(stage->flags & ~(CONTROL_RETURNS_SUCCESS |
+                                                CONTROL_RETURNS_FAILURE)) |
+                     shell_flow_returning_flags((uint8_t)verdict);
+      result |= CONTROL_GUARDS_CHANGED;
+      continue;
+    }
     shell_dep_scalar_numeric_test_t pair_numeric;
     if (shell_dep_positional_numeric_pair(&dep->nodes[owner].cmd, &pair_numeric,
                                           positional_indices)) {

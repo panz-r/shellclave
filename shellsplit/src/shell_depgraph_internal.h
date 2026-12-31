@@ -121,6 +121,14 @@ bool shell_dep_positional_string_test(const shell_dep_cmd_t *cmd,
 bool shell_dep_positional_presence_test(const shell_dep_cmd_t *cmd,
                                         unsigned *index, bool *set_on_success)
     SHELL_NONNULL(1, 2, 3);
+bool shell_dep_positional_length_pair(const shell_dep_cmd_t *cmd,
+                                      shell_dep_scalar_length_test_t *out,
+                                      unsigned indices[2])
+    SHELL_NONNULL(1, 2, 3);
+bool shell_dep_positional_length_pair_outcomes(
+    const shell_dep_scalar_length_test_t *test, const char *left, size_t ln,
+    const char *right, size_t rn, shell_dep_scalar_length_outcomes_t *out)
+    SHELL_NONNULL(1, 2, 4, 6);
 bool shell_dep_positional_length_test(const shell_dep_cmd_t *cmd,
                                       shell_dep_scalar_length_test_t *out,
                                       unsigned *index) SHELL_NONNULL(1, 2, 3);
