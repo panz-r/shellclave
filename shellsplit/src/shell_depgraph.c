@@ -36826,7 +36826,7 @@ dep_sair_printf_copy_values(const dep_token_list_t *argv,
     return SHELL_DEP_EUNMODELED;
   if (!dep_token_static_equals(&argv->tokens[3], "%s"))
     return dep_sair_printf_render_actual(argv, view, replay, value);
-  if (argv->count == 5u)
+  if (argv->count == 5u && !dep_sair_argument_vector_word(&argv->tokens[4]))
     return dep_sair_materialize_frame_field(&argv->tokens[4], view, replay,
                                             value);
   /* Bash reuses the data-only %s format for every additional field.
@@ -36836,7 +36836,21 @@ dep_sair_printf_copy_values(const dep_token_list_t *argv,
   for (unsigned j = 4u; j < argv->count; ++j) {
     const dep_token_t *field = &argv->tokens[j];
     size_t width;
-    if (shell_source_argument_has_dynamic_syntax(field->start, field->len)) {
+    if (dep_sair_argument_vector_word(field)) {
+      dep_sair_vector_layout_t layout;
+      if (!dep_sair_argument_vector_layout(field, view->positionals, &layout))
+        return SHELL_DEP_EUNMODELED;
+      width = 0;
+      for (size_t k = 0; k < layout.count; ++k) {
+        dep_sair_vector_field_t actual;
+        if (!dep_sair_vector_field(&layout, k, &actual) ||
+            actual.length > SIZE_MAX - width ||
+            !shell_source_work_charge(actual.length + 1u))
+          return dep_composition_status(SHELL_DEP_EUNMODELED);
+        width += actual.length;
+      }
+    } else if (shell_source_argument_has_dynamic_syntax(field->start,
+                                                        field->len)) {
       dep_loop_composition_t plan;
       status = dep_for_plan_argument_composition(field, view, true, &plan);
       if (status != SHELL_DEP_OK)
@@ -36868,7 +36882,27 @@ dep_sair_printf_copy_values(const dep_token_list_t *argv,
   char *cursor = bytes;
   for (unsigned j = 4u; j < argv->count; ++j) {
     const dep_token_t *field = &argv->tokens[j];
-    if (shell_source_argument_has_dynamic_syntax(field->start, field->len)) {
+    if (dep_sair_argument_vector_word(field)) {
+      dep_sair_vector_layout_t layout;
+      if (!dep_sair_argument_vector_layout(field, view->positionals, &layout))
+        return SHELL_DEP_EUNMODELED;
+      size_t remaining = widths[j];
+      for (size_t k = 0; k < layout.count; ++k) {
+        dep_sair_vector_field_t actual;
+        if (!dep_sair_vector_field(&layout, k, &actual) ||
+            actual.length > remaining)
+          return SHELL_DEP_EUNMODELED;
+        for (unsigned part = 0; part < 3; ++part)
+          for (unsigned copy = 0; copy < actual.copies[part]; ++copy) {
+            memcpy(cursor, actual.bytes[part], actual.lengths[part]);
+            cursor += actual.lengths[part];
+          }
+        remaining -= actual.length;
+      }
+      if (remaining)
+        return SHELL_DEP_EUNMODELED;
+    } else if (shell_source_argument_has_dynamic_syntax(field->start,
+                                                        field->len)) {
       dep_loop_composition_t plan;
       status = dep_for_plan_argument_composition(field, view, true, &plan);
       if (status != SHELL_DEP_OK || plan.payload != widths[j])
@@ -43295,7 +43329,8 @@ static SHELL_NONNULL(1, 2, 3, 10) shell_dep_error_t
             (require_data ? 1u : 0u) |
             (dep_sair_argument_vector_word(arg) && !require_data &&
                      !dep_loop_is_test_command(&tokens.tokens[command_word]) &&
-                     (!positional_edit || (set_vector && word >= 2u)) &&
+                     (!positional_edit || (set_vector && word >= 2u) ||
+                      (printf_target && word >= 4u)) &&
                      word != preceding_operand
                  ? 2u
                  : 0u);
