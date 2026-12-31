@@ -48442,11 +48442,20 @@ static bool dep_sair_function_call_scope(const shell_loop_span_t *spans,
   for (size_t j = 0; j < count; ++j) {
     if (start < spans[j].start || start >= spans[j].end)
       continue;
-    if (activation == j + 1u && spans[j].kind == SHELL_LOOP_FUNCTION &&
-        start >= spans[j].body_start && start < spans[j].body_end)
+    if (spans[j].kind == SHELL_LOOP_FUNCTION) {
+      if (activation != j + 1u || start < spans[j].body_start ||
+          start >= spans[j].body_end)
+        return false;
       owned = true;
-    else
-      return false;
+    } else {
+      /* A call in a reached body retains that caller control context.
+       * Guard and selector occurrences remain separate admission lanes. */
+      bool body = start >= spans[j].body_start && start < spans[j].body_end;
+      bool alternate = spans[j].else_start && start >= spans[j].else_start &&
+                       start < spans[j].else_end;
+      if (!body && !alternate)
+        return false;
+    }
   }
   return owned;
 }
@@ -62639,26 +62648,27 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     const shell_sair_operation_t *op = &graph->sair_operations[i];
     const char *source = graph->sair_source + op->source_offset;
     bool ok = true;
+    size_t control_offset = activation_depth
+                                ? activations[0].call->source_offset
+                                : op->source_offset;
     for (uint64_t pending = stateful_spans; pending; pending &= pending - 1) {
       size_t j = (size_t)shell_ctz64(pending);
       const shell_loop_span_t *owner = &spans[j];
       if (owner->kind == SHELL_LOOP_FOR_LIST) {
         dep_sair_loop_state_t *state = &loop_state[j];
-        if (op->source_offset < owner->start ||
-            op->source_offset >= owner->end) {
+        if (control_offset < owner->start || control_offset >= owner->end) {
           if (state->active) {
             ok &= dep_sair_loop_complete(graph->sair_source, owner, state);
             state->active = state->broken = false;
           }
-        } else if (op->source_offset >= owner->body_start &&
-                   op->source_offset < owner->body_end) {
+        } else if (control_offset >= owner->body_start &&
+                   control_offset < owner->body_end) {
           ok &= state->active && !state->broken;
         }
       }
       if (owner->kind == SHELL_LOOP_IF || owner->kind == SHELL_LOOP_WHILE ||
           owner->kind == SHELL_LOOP_UNTIL) {
-        if (op->source_offset < owner->start ||
-            op->source_offset >= owner->end) {
+        if (control_offset < owner->start || control_offset >= owner->end) {
           ok &= guard_state[j] != DEP_SAIR_GUARD_PENDING;
           guard_state[j] = DEP_SAIR_GUARD_NONE;
         } else if (op->kind == SHELL_SAIR_BRANCH_SELECTION &&
@@ -62669,22 +62679,21 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
                            : owner->else_start && op->index == owner->else_start
                                ? DEP_SAIR_GUARD_ELSE
                                : DEP_SAIR_GUARD_SKIPPED;
-        } else if (op->source_offset >= owner->guard_start &&
-                   op->source_offset < owner->guard_end) {
+        } else if (control_offset >= owner->guard_start &&
+                   control_offset < owner->guard_end) {
           guard_state[j] = DEP_SAIR_GUARD_PENDING;
-        } else if (op->source_offset >= owner->body_start &&
-                   op->source_offset < owner->body_end) {
+        } else if (control_offset >= owner->body_start &&
+                   control_offset < owner->body_end) {
           ok &= guard_state[j] == DEP_SAIR_GUARD_BODY;
-        } else if (owner->else_start &&
-                   op->source_offset >= owner->else_start &&
-                   op->source_offset < owner->else_end) {
+        } else if (owner->else_start && control_offset >= owner->else_start &&
+                   control_offset < owner->else_end) {
           ok &= guard_state[j] == DEP_SAIR_GUARD_ELSE;
         }
         continue;
       }
       if (owner->kind != SHELL_LOOP_CASE)
         continue;
-      if (op->source_offset < owner->start || op->source_offset >= owner->end) {
+      if (control_offset < owner->start || control_offset >= owner->end) {
         active_case_path[j] = 0;
         continue;
       }
@@ -62692,8 +62701,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           (op->kind == SHELL_SAIR_CASE_SELECTION ||
            op->kind == SHELL_SAIR_BRANCH_SELECTION))
         continue;
-      if (op->source_offset >= owner->words_start &&
-          op->source_offset < owner->words_end) {
+      if (control_offset >= owner->words_start &&
+          control_offset < owner->words_end) {
         active_case_path[j] = 0;
         if (op->kind == SHELL_SAIR_VALUE_COMPOSITION)
           ok &=
@@ -62714,8 +62723,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         size_t arm = (size_t)shell_ctz64(active);
         if (spans[arm].start >= owner->end)
           break;
-        if (op->source_offset >= spans[arm].body_start &&
-            op->source_offset < spans[arm].body_end) {
+        if (control_offset >= spans[arm].body_start &&
+            control_offset < spans[arm].body_end) {
           in_arm = true;
           break;
         }

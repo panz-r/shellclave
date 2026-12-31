@@ -25770,6 +25770,31 @@ TEST(lowered_function_implicit_state_transition_return) {
   pass_count++;
 }
 
+TEST(lowered_function_calls_in_reached_iteration_and_branch_bodies) {
+  shell_dep_graph_t graph;
+  const char *source = "work() { echo \"$1\"; :; }; for i in a b; do work "
+                       "\"$i\"; done; if true; then work c; fi";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const char expected[] = "abc";
+  unsigned observed = 0, calls = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_FUNCTION_CALL)
+      ++calls;
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION) {
+      ASSERT(observed < 3 && op->value_len == 1 &&
+             op->value[0] == expected[observed++]);
+    }
+  }
+  ASSERT(observed == 3 && calls == 3);
+  source = "work() { shift; :; }; set -- a; while true; do work child; done";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_loop_redirect_before_transfer) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x y; do >out echo \"$i\"; break; done", &graph) ==
@@ -44837,6 +44862,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_implicit_return_keeps_unknown_result_distinct);
   RUN(lowered_function_result_query_uses_activation_identity);
   RUN(lowered_function_implicit_state_transition_return);
+  RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);
