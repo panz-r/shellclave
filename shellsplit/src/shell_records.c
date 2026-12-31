@@ -130,6 +130,8 @@ static shell_record_status_t route_map(const shell_record_table_t *table,
                                        const shell_record_redirect_t *actions,
                                        size_t count,
                                        unsigned map[SHELL_RECORD_DESCRIPTORS]) {
+  if (count > SHELL_DEP_MAX_TOKENS)
+    return SHELL_RECORD_LIMITED;
   memcpy(map, table->fd, sizeof table->fd);
   for (size_t i = 0; i < count; ++i) {
     const shell_record_redirect_t *a = actions + i;
@@ -164,8 +166,7 @@ shell_record_status_t shell_record_route(const shell_record_table_t *table,
                                          const shell_record_redirect_t *actions,
                                          size_t count,
                                          shell_record_route_t *out) {
-  if (count > SHELL_DEP_MAX_TOKENS)
-    return SHELL_RECORD_LIMITED;
+
   if (fd >= SHELL_RECORD_DESCRIPTORS)
     return SHELL_RECORD_UNKNOWN;
   unsigned id = table->fd[fd];
@@ -861,8 +862,6 @@ shell_record_status_t shell_record_prepare(const char *source, size_t length,
   st = route_map(&p.initial, p.redirects.actions, p.redirects.count, map);
   if (st != SHELL_RECORD_OK)
     return st;
-  if (!map[0])
-    return SHELL_RECORD_UNKNOWN;
   for (unsigned j = 0; j < SHELL_RECORD_DESCRIPTORS; ++j)
     if (map[j] == p.guard_open)
       p.shared_inputs |= (uint16_t)(1u << j);
@@ -894,12 +893,14 @@ reached_request(unsigned n, const shell_record_read_t *read,
   shell_record_status_t st = ctx->model(&req, &contract, ctx->context);
   if (st != SHELL_RECORD_OK)
     return st;
-  *effect = (shell_record_effect_t){.mode = contract.mode,
-                                    .demand = contract.demand,
-                                    .delimiter = contract.delimiter,
-                                    .result = contract.result,
-                                    .actions = p->redirects.actions,
-                                    .action_count = p->redirects.count};
+  *effect = (shell_record_effect_t){
+      .mode = contract.mode,
+      .fd = contract.mode == SHELL_RECORD_PASSIVE ? 0 : contract.input_fd,
+      .demand = contract.demand,
+      .delimiter = contract.delimiter,
+      .result = contract.result,
+      .actions = p->redirects.actions,
+      .action_count = p->redirects.count};
   return SHELL_RECORD_OK;
 }
 shell_record_status_t shell_record_analyze(const shell_record_program_t *p,

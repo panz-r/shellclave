@@ -1054,6 +1054,36 @@ static void reachable_open_capability_need_not_consume(void) {
   st_policy_free(p);
 }
 
+static void worker_can_select_an_auxiliary_alias(void) {
+  shell_record_inputs_t in = queue_inputs();
+  st_policy_t *p = make_shape("worker *");
+  sg_record_rule_t rule = {
+      .form = {.shape = p,
+               .contract = {.input_fd = 4,
+                            .mode = SHELL_RECORD_TAKE_RECORDS,
+                            .demand = 1,
+                            .delimiter = '\n'}},
+      .delimiter = '\n'};
+  const char *s =
+      "while read -r job; do worker \"$job\" 4<&0 </dev/null; done <queue";
+  sg_record_result_t r = sg_record_evaluate(s, strlen(s), &in, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.coverage.missing == 2 &&
+        r.exposed == 16 && r.coverage.summary.shared_bytes == 2);
+  rule.form.contract.input_fd = 0;
+  CHECK(sg_record_evaluate(s, strlen(s), &in, &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  rule.form.contract.input_fd = 3;
+  CHECK(sg_record_evaluate(s, strlen(s), &in, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  sg_record_form_t alt = rule.form;
+  rule.form.contract.input_fd = 0;
+  rule.alternatives = &alt;
+  rule.alternative_count = 1;
+  CHECK(sg_record_evaluate(s, strlen(s), &in, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -1085,6 +1115,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  worker_can_select_an_auxiliary_alias();
   reachable_open_capability_need_not_consume();
   empty_other_input_cannot_discharge_a_named_queue();
   marker_does_not_inherit_the_unmarked_policy();

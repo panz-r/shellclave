@@ -381,6 +381,7 @@ typedef struct {
 typedef struct {
   shell_record_demand_t mode;
   unsigned demand;
+  unsigned input_fd; /* Selected source of an active request; default stdin. */
   unsigned char delimiter;
   shell_record_result_t result;
 } shell_record_contract_t;

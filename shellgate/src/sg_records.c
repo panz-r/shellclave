@@ -58,6 +58,8 @@ static shell_record_status_t resolve_contract(const shell_record_request_t *r,
       continue;
     }
     if (c.mode != f->contract.mode ||
+        (c.mode != SHELL_RECORD_PASSIVE &&
+         c.input_fd != f->contract.input_fd) ||
         (c.mode != SHELL_RECORD_PASSIVE && c.demand != f->contract.demand) ||
         (c.mode == SHELL_RECORD_TAKE_RECORDS &&
          c.delimiter != f->contract.delimiter))
