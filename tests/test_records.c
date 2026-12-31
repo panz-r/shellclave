@@ -716,6 +716,10 @@ static void record_bytes_differ_despite_complete_coverage(void) {
   rule.require_original = true;
   CHECK(sg_record_evaluate(shared_source, strlen(shared_source), &in, &rule)
             .status == SG_EFFECT_MATCH);
+  file.input = SPAN("A\n\n");
+  rule.require_nonempty = true;
+  r = sg_record_evaluate(shared_source, strlen(shared_source), &in, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.empty == 2 && !r.changed);
   st_policy_free(p);
 }
 

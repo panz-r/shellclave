@@ -72,7 +72,7 @@ static shell_record_status_t resolve_contract(const shell_record_request_t *r,
 typedef struct {
   const sg_record_rule_t *rule;
   shell_record_bytes_t input;
-  uint64_t changed;
+  uint64_t changed, empty;
 } observation_t;
 static shell_record_status_t model_request(const shell_record_request_t *r,
                                            shell_record_contract_t *out,
@@ -82,6 +82,8 @@ static shell_record_status_t model_request(const shell_record_request_t *r,
   if (st != SHELL_RECORD_OK)
     return st;
   uint64_t bit = UINT64_C(1) << r->ordinal;
+  if (!r->argument.length)
+    obs->empty |= bit;
   size_t begin = r->read->begin, end = r->read->end;
   if (end > begin &&
       (unsigned char)obs->input.data[end - 1u] == obs->rule->delimiter)
@@ -106,7 +108,9 @@ sg_record_result_t sg_record_evaluate(const char *source, size_t length,
   if (r.analysis != SHELL_RECORD_OK)
     return r;
   r.changed = obs.changed;
-  r.status = (rule->require_original && r.changed) ||
+  r.empty = obs.empty;
+  r.status = (rule->require_nonempty && r.empty) ||
+                     (rule->require_original && r.changed) ||
                      r.coverage.missing || r.coverage.unaligned
                  ? SG_EFFECT_MATCH
                  : SG_EFFECT_NO_MATCH;
