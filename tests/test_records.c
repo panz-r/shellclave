@@ -447,6 +447,22 @@ static void temporary_ifs_restores_external_context(void) {
         !p.temporary_ifs && p.loop.reader.ifs.data[0] == ' ');
 }
 
+static void recovery_requires_the_written_scalar(void) {
+  shell_record_entry_t e = {.ordinary_targets = true};
+  shell_record_guard_plan_t p;
+  CHECK(shell_record_guard_plan(SPAN("IFS= read -r x || [[ -n $x ]]"), &e,
+                                &p) == SHELL_RECORD_OK &&
+        p.loop.guard.recover);
+  CHECK(shell_record_guard_plan(SPAN("IFS= read x || [[ -n \"${x}\" ]]"), &e,
+                                &p) == SHELL_RECORD_OK);
+  CHECK(shell_record_guard_plan(SPAN("IFS= read x || [[ -n $y ]]"), &e, &p) ==
+        SHELL_RECORD_UNKNOWN);
+  CHECK(shell_record_guard_plan(SPAN("IFS= read x || [[ -n ${x:-b} ]]"), &e,
+                                &p) == SHELL_RECORD_UNKNOWN);
+  CHECK(shell_record_guard_plan(SPAN("IFS= read x || [[ -n $x ]] || :"), &e,
+                                &p) == SHELL_RECORD_UNKNOWN);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -478,6 +494,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  recovery_requires_the_written_scalar();
   temporary_ifs_restores_external_context();
   guard_binds_real_destination_and_entry_ifs();
   only_uniquely_certified_spellings_bind();

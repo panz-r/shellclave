@@ -516,6 +516,25 @@ static bool take_word(shell_record_bytes_t *rest, shell_record_bytes_t *out) {
 static bool is_word(shell_record_bytes_t word, const char *name) {
   return equal_bytes(word, (shell_record_bytes_t){name, strlen(name)});
 }
+/* Whole ordinary scalar reference. No quote concatenation, indirect
+ * evaluation, substring, or default-value operation. */
+static bool scalar_word(shell_record_bytes_t w, shell_record_bytes_t name,
+                        bool require_quotes) {
+  if (w.length >= 2 && w.data[0] == '"' && w.data[w.length - 1] == '"') {
+    ++w.data;
+    w.length -= 2;
+  } else if (require_quotes)
+    return false;
+  if (w.length < 2 || *w.data != '$')
+    return false;
+  ++w.data;
+  --w.length;
+  if (w.length >= 2 && *w.data == '{' && w.data[w.length - 1] == '}') {
+    ++w.data;
+    w.length -= 2;
+  }
+  return equal_bytes(w, name);
+}
 shell_record_status_t shell_record_guard_plan(shell_record_bytes_t guard,
                                               const shell_record_entry_t *entry,
                                               shell_record_guard_plan_t *out) {
@@ -543,7 +562,18 @@ shell_record_status_t shell_record_guard_plan(shell_record_bytes_t guard,
     return SHELL_RECORD_UNKNOWN;
   shell_record_bytes_t options[SHELL_DEP_MAX_TOKENS];
   unsigned n = 0;
+  bool recover = false;
+  shell_record_bytes_t selection = {0};
   while (take_word(&guard, &word)) {
+    if (is_word(word, "||")) {
+      if (!take_word(&guard, &word) || !is_word(word, "[[") ||
+          !take_word(&guard, &word) || !is_word(word, "-n") ||
+          !take_word(&guard, &selection) || !take_word(&guard, &word) ||
+          !is_word(word, "]]") || guard.length)
+        return SHELL_RECORD_UNKNOWN;
+      recover = true;
+      break;
+    }
     if (n == SHELL_DEP_MAX_TOKENS)
       return SHELL_RECORD_LIMITED;
     options[n++] = word;
@@ -568,6 +598,11 @@ shell_record_status_t shell_record_guard_plan(shell_record_bytes_t guard,
                                              .raw = q.raw,
                                              .character_mode = q.character_mode,
                                              .delimiter = q.delimiter};
+  if (recover) {
+    if (!scalar_word(selection, plan.target, false))
+      return SHELL_RECORD_UNKNOWN;
+    plan.loop.guard.recover = true;
+  }
   plan.temporary_ifs = temporary;
   *out = plan;
   return SHELL_RECORD_OK;
