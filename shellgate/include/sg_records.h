@@ -79,6 +79,18 @@ sg_record_result_t sg_record_evaluate(const char *source, size_t length,
                                       const shell_record_inputs_t *inputs,
                                       const sg_record_rule_t *rule)
     SHELL_NONNULL(1, 3, 4);
+
+/* Prepare once and evaluate a nonempty array of borrowed require-proof
+ * rules. Each rule owns its consumption premises: cursor state is never
+ * inherited from the preceding policy. A proved violation wins immediately;
+ * otherwise the first unknown wins over clean results. Ties keep the first
+ * contributor. On all-clean input return the first rule's observations.
+ * Aggregate alternative probes and repeated byte scans are bounded.
+ * Exhaustion is UNKNOWN, not a clean result. */
+sg_record_result_t sg_record_evaluate_set(const char *source, size_t length,
+                                          const shell_record_inputs_t *inputs,
+                                          const sg_record_rule_t *rules,
+                                          size_t count) SHELL_NONNULL(1, 3, 4);
 #ifdef __cplusplus
 }
 #endif

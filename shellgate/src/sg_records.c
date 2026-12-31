@@ -74,6 +74,7 @@ static shell_record_status_t resolve_contract(const shell_record_request_t *r,
 }
 typedef struct {
   const sg_record_rule_t *rule;
+  size_t *probes;
   shell_record_bytes_t input;
   uint64_t changed, empty, failed, unresolved_status;
   size_t total_bytes, largest_field;
@@ -85,6 +86,9 @@ static shell_record_status_t model_request(const shell_record_request_t *r,
                                            shell_record_contract_t *out,
                                            void *opaque) {
   observation_t *obs = opaque;
+  if (obs->rule->alternative_count >= *obs->probes)
+    return SHELL_RECORD_LIMITED;
+  *obs->probes -= obs->rule->alternative_count + 1u;
   shell_record_status_t st = resolve_contract(r, out, (void *)obs->rule);
   if (st != SHELL_RECORD_OK)
     return st;
@@ -127,17 +131,14 @@ static shell_record_status_t model_request(const shell_record_request_t *r,
     obs->changed |= bit;
   return SHELL_RECORD_OK;
 }
-sg_record_result_t sg_record_evaluate(const char *source, size_t length,
-                                      const shell_record_inputs_t *inputs,
-                                      const sg_record_rule_t *rule) {
+static sg_record_result_t
+evaluate_prepared(const shell_record_program_t *program,
+                  const sg_record_rule_t *rule, size_t *probes) {
   sg_record_result_t r = {.status = SG_EFFECT_UNKNOWN, .rule_id = rule->id};
-  shell_record_program_t program;
-  r.analysis = shell_record_prepare(source, length, inputs, &program);
-  if (r.analysis != SHELL_RECORD_OK)
-    return r;
   observation_t obs = {
       .rule = rule,
-      .input = program.initial.opens[program.guard_open - 1u].input};
+      .probes = probes,
+      .input = program->initial.opens[program->guard_open - 1u].input};
   if (rule->check_manifest) {
     size_t count;
     if (rule->manifest.length > SHELL_RECORD_INPUT_LIMIT) {
@@ -153,19 +154,19 @@ sg_record_result_t sg_record_evaluate(const char *source, size_t length,
       return r;
     }
   }
-  r.analysis = shell_record_analyze(&program, rule->delimiter, model_request,
+  r.analysis = shell_record_analyze(program, rule->delimiter, model_request,
                                     &obs, &r.coverage);
   if (r.analysis != SHELL_RECORD_OK)
     return r;
   if (rule->required_input.length) {
     shell_record_bytes_t actual =
-        program.initial.opens[program.guard_open - 1u].path;
+        program->initial.opens[program->guard_open - 1u].path;
     r.wrong_input =
         actual.length != rule->required_input.length ||
         memcmp(actual.data, rule->required_input.data, actual.length) != 0;
   }
   if (r.coverage.summary.iterations)
-    r.exposed = program.shared_inputs;
+    r.exposed = program->shared_inputs;
   r.failed = obs.failed;
   r.unresolved_status = obs.unresolved_status;
   r.changed = obs.changed;
@@ -194,4 +195,45 @@ sg_record_result_t sg_record_evaluate(const char *source, size_t length,
       r.status = SG_EFFECT_UNKNOWN;
   }
   return r;
+}
+
+sg_record_result_t sg_record_evaluate_set(const char *source, size_t length,
+                                          const shell_record_inputs_t *inputs,
+                                          const sg_record_rule_t *rules,
+                                          size_t count) {
+  sg_record_result_t best = {.status = SG_EFFECT_UNKNOWN,
+                             .analysis = SHELL_RECORD_LIMITED,
+                             .rule_id = rules[0].id};
+  if (count > SG_EFFECT_MAX_RULES)
+    return best;
+  shell_record_program_t program;
+  best.analysis = shell_record_prepare(source, length, inputs, &program);
+  if (best.analysis != SHELL_RECORD_OK)
+    return best;
+  size_t probes = UINT32_C(1) << 22, bytes = UINT32_C(1) << 26;
+  const size_t width =
+      program.initial.opens[program.guard_open - 1u].input.length;
+  for (size_t i = 0; i < count; ++i) {
+    size_t manifest = rules[i].check_manifest ? rules[i].manifest.length : 0u;
+    if (width > bytes || manifest > bytes - width) {
+      if (i && best.status == SG_EFFECT_UNKNOWN)
+        return best;
+      return (sg_record_result_t){.status = SG_EFFECT_UNKNOWN,
+                                  .analysis = SHELL_RECORD_LIMITED,
+                                  .rule_id = rules[i].id};
+    }
+    bytes -= width + manifest;
+    sg_record_result_t r = evaluate_prepared(&program, rules + i, &probes);
+    if (r.status == SG_EFFECT_MATCH)
+      return r;
+    if (!i ||
+        (best.status == SG_EFFECT_NO_MATCH && r.status == SG_EFFECT_UNKNOWN))
+      best = r;
+  }
+  return best;
+}
+sg_record_result_t sg_record_evaluate(const char *source, size_t length,
+                                      const shell_record_inputs_t *inputs,
+                                      const sg_record_rule_t *rule) {
+  return sg_record_evaluate_set(source, length, inputs, rule, 1u);
 }

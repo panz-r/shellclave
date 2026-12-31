@@ -1160,7 +1160,36 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   }
 }
 
+static void independent_contracts_keep_one_strongest_witness(void) {
+  shell_record_inputs_t in = queue_inputs();
+  st_policy_t *p = make_shape("worker *");
+  sg_record_rule_t *rules = calloc(5000, sizeof *rules);
+  CHECK(rules);
+  for (unsigned i = 0; i < 5000; ++i)
+    rules[i] = (sg_record_rule_t){
+        .id = 1u + i, .form = {.shape = p}, .delimiter = '\n'};
+  sg_record_result_t r = sg_record_evaluate_set(
+      shared_source, strlen(shared_source), &in, rules, 5000);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.rule_id == 1 &&
+        r.coverage.visited == 3);
+  rules[1].require_success = true;
+  rules[2].require_success = true;
+  r = sg_record_evaluate_set(shared_source, strlen(shared_source), &in, rules,
+                             4);
+  CHECK(r.status == SG_EFFECT_UNKNOWN && r.rule_id == 2);
+  rules[3].form.contract = (shell_record_contract_t){
+      .mode = SHELL_RECORD_TAKE_RECORDS, .demand = 1, .delimiter = '\n'};
+  rules[4].bound_total = true;
+  r = sg_record_evaluate_set(shared_source, strlen(shared_source), &in, rules,
+                             5000);
+  CHECK(r.status == SG_EFFECT_MATCH && r.rule_id == 4 &&
+        r.coverage.missing == 2 && r.coverage.summary.shared_bytes == 2);
+  free(rules);
+  st_policy_free(p);
+}
+
 int main(void) {
+  independent_contracts_keep_one_strongest_witness();
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
   conditional_transfer_needs_actual_outcome();
   request_result_survives_transfer_for_policy();
