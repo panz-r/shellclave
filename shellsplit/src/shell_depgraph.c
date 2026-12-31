@@ -32092,6 +32092,8 @@ typedef struct {
   size_t match_lengths[DEP_LOOP_WORD_MATCH_LIMIT];
   size_t match_count, count, payload;
   uint16_t retained_fragments;
+  uint16_t
+      positional_joins; /* Emit actual frame fields, not fabricated bytes. */
   bool case_word;
 } dep_loop_composition_t;
 
@@ -34922,6 +34924,7 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
   plan->count = 0;
   plan->match_count = 0;
   plan->retained_fragments = 0;
+  plan->positional_joins = 0;
   if (!shell_source_work_charge(word->len))
     return SHELL_DEP_ETRUNC;
   if (!dep_for_word_tilde_is_inert(word))
@@ -34953,8 +34956,28 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     unsigned positional;
     if (parameter.kind == SHELL_WORD_FRAGMENT_PARAMETER &&
         shell_word_special_reference(word->start + parameter.start,
-                                     parameter.after - parameter.start, "#",
+                                     parameter.after - parameter.start, "*",
                                      false)) {
+      const dep_sair_positional_frame_t *frame = variables->positionals;
+      /* In a scalar/quoted context, $* joins actual fields separated by
+       * the first IFS byte. This lowering contract proves default IFS only.
+       * No joining is used to impersonate the field vector of "$@". */
+      if (!frame || !default_ifs || (!quote && !case_word))
+        return SHELL_DEP_EUNMODELED;
+      selected = "";
+      selected_length = frame->count ? frame->count - 1u : 0u;
+      for (unsigned j = 0; j < frame->count; ++j) {
+        if (!shell_source_work_charge(1) ||
+            frame->fields[j].first_length > SIZE_MAX - selected_length)
+          return SHELL_DEP_ETRUNC;
+        selected_length += frame->fields[j].first_length;
+      }
+      identity = (uintptr_t)frame;
+      plan->positional_joins |= (uint16_t)(1u << plan->count);
+    } else if (parameter.kind == SHELL_WORD_FRAGMENT_PARAMETER &&
+               shell_word_special_reference(word->start + parameter.start,
+                                            parameter.after - parameter.start,
+                                            "#", false)) {
       if (!variables->positionals)
         return SHELL_DEP_EUNMODELED;
       selected = dep_for_format_decimal_integer(
@@ -35356,6 +35379,20 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
       dep_loop_ansi_projection_t projection = {
           .emit = dep_composition_emit_bytes, .context = &sink};
       if (!dep_loop_ansi_fragment(word, fragment, &projection) || sink.failed)
+        return dep_composition_status(SHELL_DEP_EPARSE);
+      cursor = fragment->after;
+      continue;
+    }
+    if (plan->positional_joins & (uint16_t)(1u << i)) {
+      const dep_sair_positional_frame_t *frame =
+          (const void *)plan->identities[i];
+      for (unsigned j = 0; j < frame->count; ++j) {
+        if (j)
+          dep_composition_emit_bytes(" ", 1u, &sink);
+        dep_composition_emit_bytes(frame->fields[j].first,
+                                   frame->fields[j].first_length, &sink);
+      }
+      if (sink.failed)
         return dep_composition_status(SHELL_DEP_EPARSE);
       cursor = fragment->after;
       continue;
@@ -47674,7 +47711,7 @@ static SHELL_NONNULL(1, 2, 3) bool dep_sair_fragment_read(
   if (fragment->kind == SHELL_WORD_FRAGMENT_PARAMETER) {
     unsigned positional;
     if (shell_word_special_reference(word->start + fragment->start,
-                                     fragment->after - fragment->start, "#",
+                                     fragment->after - fragment->start, "#*",
                                      false) ||
         shell_word_positional_length_reference(
             word->start + fragment->start, fragment->after - fragment->start,

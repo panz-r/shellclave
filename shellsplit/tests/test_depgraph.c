@@ -25176,6 +25176,32 @@ TEST(lowered_dynamic_positional_replacement_uses_incoming_frame) {
   pass_count++;
 }
 
+TEST(lowered_quoted_positional_join_preserves_empty_fields) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("set -- '' 'a b' ''; for i in x; do echo \"[$*]\"; set --; echo "
+               "\"$*\"; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const char *expected[] = {"[ a b ]", ""};
+  unsigned observed = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION) {
+      ASSERT(observed < 2 && op->value_len == strlen(expected[observed]) &&
+             !memcmp(op->value, expected[observed], op->value_len));
+      ++observed;
+    }
+  }
+  ASSERT(observed == 2);
+  ASSERT(parse("set -- a b; for i in x; do v=$*; echo \"$v\"; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("set -- a b; for i in x; do echo $*; done", &graph) !=
+         SHELL_DEP_OK);
+  ASSERT(parse("for i in x; do echo \"$*\"; done", &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_loop_redirect_before_transfer) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x y; do >out echo \"$i\"; break; done", &graph) ==
@@ -44222,6 +44248,7 @@ int main(int argc, char **argv) {
   RUN(lowered_positionals_drive_bounded_loop_progress);
   RUN(lowered_zero_shift_preserves_unknown_entry_frame);
   RUN(lowered_dynamic_positional_replacement_uses_incoming_frame);
+  RUN(lowered_quoted_positional_join_preserves_empty_fields);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);
