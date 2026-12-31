@@ -48481,16 +48481,45 @@ static bool dep_sair_return_byte(const char *bytes, size_t width,
   return true;
 }
 
+static bool dep_sair_return_request_shape(const dep_token_list_t *argv) {
+  return argv->count == 2u && !argv->malformed &&
+         dep_token_static_equals(&argv->tokens[0], "return") &&
+         classify_redirect(&argv->tokens[1]) == DEP_REDIRECT_NONE;
+}
+
 static bool dep_sair_literal_return_request(const dep_token_list_t *argv,
                                             uint16_t *raw) {
-  if (argv->count != 2 || !dep_token_static_equals(&argv->tokens[0], "return"))
-    return false;
   char bytes[32];
   size_t width;
-  return shell_word_write_static_argument(argv->tokens[1].start,
+  return dep_sair_return_request_shape(argv) &&
+         shell_word_write_static_argument(argv->tokens[1].start,
                                           argv->tokens[1].len, bytes,
                                           sizeof bytes, &width) &&
          dep_sair_return_byte(bytes, width, raw);
+}
+
+static shell_dep_error_t dep_sair_resolve_return_request(
+    const char *source, const dep_sair_function_tail_t *tail,
+    const dep_loop_variable_view_t *view, uint16_t *raw) {
+  dep_token_list_t argv;
+  if (!tail->request_end ||
+      scan_tokens(source, tail->request_start,
+                  tail->request_end - tail->request_start, SHELL_COMMAND_SIMPLE,
+                  &argv) ||
+      !dep_sair_return_request_shape(&argv))
+    return SHELL_DEP_EUNMODELED;
+  const dep_token_t *arg = &argv.tokens[1];
+  if (!shell_source_argument_has_dynamic_syntax(arg->start, arg->len))
+    return dep_sair_literal_return_request(&argv, raw) ? SHELL_DEP_OK
+                                                       : SHELL_DEP_EUNMODELED;
+  const shell_dep_word_value_t *value;
+  shell_dep_error_t status =
+      dep_for_resolve_argument_field_mode(arg, view, true, NULL, false, &value);
+  if (status != SHELL_DEP_OK)
+    return status;
+  return dep_sair_return_byte(value->first, value->first_length, raw)
+             ? SHELL_DEP_OK
+             : dep_composition_status(SHELL_DEP_EUNMODELED);
 }
 
 static bool dep_sair_function_tail(const char *source,
@@ -48508,7 +48537,7 @@ static bool dep_sair_function_tail(const char *source,
   for (uint32_t j = 0; j < plan.body.count; ++j) {
     const shell_range_t *range = &plan.body.cmds[j];
     dep_token_list_t request;
-    uint16_t raw;
+    uint16_t raw = 0u;
     size_t start = def->body_start + range->start;
     if (range->kind != SHELL_COMMAND_SIMPLE ||
         scan_tokens(source, start, range->len, range->kind, &request) ||
@@ -48522,7 +48551,10 @@ static bool dep_sair_function_tail(const char *source,
         (j + 1u < plan.body.count &&
          plan.body.cmds[j + 1u].type != SHELL_TYPE_SIMPLE &&
          plan.body.cmds[j + 1u].type != SHELL_TYPE_SEMICOLON) ||
-        !dep_sair_literal_return_request(&request, &raw))
+        !dep_sair_return_request_shape(&request) ||
+        (!shell_source_argument_has_dynamic_syntax(request.tokens[1].start,
+                                                   request.tokens[1].len) &&
+         !dep_sair_literal_return_request(&request, &raw)))
       return false;
     *tail = (dep_sair_function_tail_t){.execution_end = start,
                                        .request_start = start,
@@ -48576,6 +48608,7 @@ static shell_dep_error_t
 dep_loop_activate_function(dep_loop_lowering_t *script, size_t function,
                            const dep_token_list_t *argv, size_t offset,
                            size_t length, dep_sair_function_tail_t tail) {
+  const char *source = script->source;
   const shell_loop_span_t *def = &script->spans[function];
   shell_dep_error_t status;
   const dep_loop_variable_view_t incoming = dep_loop_variable_view(script);
@@ -48592,6 +48625,11 @@ dep_loop_activate_function(dep_loop_lowering_t *script, size_t function,
   script->active_function = (uint32_t)function + 1u;
   status = dep_loop_record_list(script, def->body_start, tail.execution_end,
                                 DEP_LOOP_TRANSFER_NONE);
+  if (status == SHELL_DEP_OK && tail.request_end) {
+    const dep_loop_variable_view_t returning = dep_loop_variable_view(script);
+    status =
+        dep_sair_resolve_return_request(source, &tail, &returning, &tail.raw);
+  }
   if (status == SHELL_DEP_OK && tail.request_end)
     status = dep_sair_plan_op(
         script, SHELL_SAIR_FUNCTION_RETURN_REQUEST, tail.request_start,
@@ -61546,8 +61584,11 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
         const shell_sair_operation_t *request =
             dep_sair_journal_take(r, SHELL_SAIR_FUNCTION_RETURN_REQUEST,
                                   tail.request_start, tail.request_end, false);
-        ok = request && request->index == def->start &&
-             request->detail == tail.raw;
+        ok = request && request->index == def->start && request->detail > 0u &&
+             request->detail <= 256u &&
+             (!tail.raw || request->detail == tail.raw);
+        if (ok)
+          tail.raw = (uint16_t)request->detail;
       }
       r->active_function = false;
       if (!ok)
@@ -62568,7 +62609,14 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       }
       break;
     }
-    case SHELL_SAIR_FUNCTION_RETURN_REQUEST:
+    case SHELL_SAIR_FUNCTION_RETURN_REQUEST: {
+      uint16_t raw = 0;
+      ok &=
+          active_call && !active_request && active_tail.request_end &&
+          dep_sair_resolve_return_request(graph->sair_source, &active_tail,
+                                          &variable_view, &raw) == SHELL_DEP_OK;
+      if (ok)
+        active_tail.raw = raw;
       ok &= active_call && !active_request && active_tail.request_end &&
             op->index == active_call->index &&
             op->source_offset == active_tail.request_start &&
@@ -62577,6 +62625,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
             op->detail == active_tail.raw;
       active_request = true;
       break;
+    }
     case SHELL_SAIR_FUNCTION_RETURN:
       ok &= active_call && op->index == active_call->index &&
             op->source_offset == active_call->source_offset &&
