@@ -35080,7 +35080,9 @@ static bool dep_arithmetic_reached_status(const char *source, size_t length) {
   return shell_arithmetic_status_comparison(source, length, &expected,
                                             &unequal) ||
          shell_arithmetic_positional_length_comparison(source, length,
-                                                       &positional);
+                                                       &positional) ||
+         shell_arithmetic_positional_length_pair_comparison(source, length,
+                                                            &positional);
 }
 
 static bool dep_arithmetic_actual_length(const dep_loop_variable_view_t *view,
@@ -35136,6 +35138,42 @@ dep_arithmetic_reached_result(const char *source, size_t length,
                                             SHELL_NUMERIC_EQUAL)};
     uint8_t possible =
         shell_dep_scalar_length_range_return(&test, lower, upper);
+    if (possible != SHELL_STATUS_SUCCESS && possible != SHELL_STATUS_FAILURE)
+      return (shell_arithmetic_result_t){0};
+    return (shell_arithmetic_result_t){.supported = true,
+                                       .known = true,
+                                       .value =
+                                           possible == SHELL_STATUS_SUCCESS};
+  }
+  if (shell_arithmetic_positional_length_pair_comparison(source, length,
+                                                         &length_test)) {
+    if (!view || !view->positionals)
+      return (shell_arithmetic_result_t){0};
+    const dep_sair_positional_frame_t *frame = view->positionals;
+    unsigned left = length_test.positional_index,
+             right = length_test.peer_positional_index;
+    const shell_dep_word_value_t *a =
+        left <= frame->count ? &frame->fields[left - 1u] : NULL;
+    const shell_dep_word_value_t *b =
+        right <= frame->count ? &frame->fields[right - 1u] : NULL;
+    const char *av = a ? a->first : "", *bv = b ? b->first : "";
+    size_t an = a ? a->first_length : 0u, bn = b ? b->first_length : 0u;
+    if (!av || !bv)
+      return (shell_arithmetic_result_t){0};
+    shell_dep_scalar_length_test_t test = {
+        .length_on_left = true,
+        .negated = length_test.negated,
+        .predicate =
+            (shell_conditional_predicate_t)(SHELL_CONDITIONAL_NUMERIC_EQUAL +
+                                            length_test.comparison -
+                                            SHELL_NUMERIC_EQUAL)};
+    shell_dep_scalar_length_outcomes_t outcomes;
+    if (!shell_dep_positional_length_pair_outcomes(&test, av, an, bv, bn,
+                                                   &outcomes))
+      return (shell_arithmetic_result_t){0};
+    /* Both lengths use the same selected character mode. Do not mix the
+     * lower bound in one operand with the byte count in the other. */
+    unsigned possible = outcomes.c_posix | outcomes.utf8;
     if (possible != SHELL_STATUS_SUCCESS && possible != SHELL_STATUS_FAILURE)
       return (shell_arithmetic_result_t){0};
     return (shell_arithmetic_result_t){.supported = true,
