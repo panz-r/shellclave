@@ -28596,6 +28596,34 @@ TEST(getopts_scope_marker_is_not_an_ordinary_local_or_syntax_admission) {
   pass_count++;
 }
 
+TEST(getopts_step_marker_cannot_replace_an_unrelated_command_or_scope) {
+  shell_dep_graph_t graph;
+  const char *source = "work() { i=0; ((i++)); return; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static shell_sair_operation_t operations[SHELL_SAIR_MAX_OPERATIONS];
+  memcpy(operations, graph.sair_operations,
+         graph.sair_operation_count * sizeof(*operations));
+  graph.sair_operations = operations;
+  bool found = false;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    shell_sair_operation_t *op = &operations[j];
+    if (op->kind == SHELL_SAIR_ARITHMETIC_STORE) {
+      op->kind = SHELL_SAIR_GETOPTS_STEP;
+      op->index = op->before_ordinal - 1u;
+      op->detail = 1u;
+      op->value_kind = SHELL_SAIR_VALUE_NONE;
+      op->value = NULL;
+      op->value_len = 0u;
+      found = true;
+      break;
+    }
+  }
+  ASSERT(found && !shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -47938,6 +47966,7 @@ int main(int argc, char **argv) {
   RUN(getopts_step_marker_replays_actual_cursor_and_optarg);
   RUN(getopts_store_marker_keeps_actual_target_and_unset_binding_separate);
   RUN(getopts_scope_marker_is_not_an_ordinary_local_or_syntax_admission);
+  RUN(getopts_step_marker_cannot_replace_an_unrelated_command_or_scope);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

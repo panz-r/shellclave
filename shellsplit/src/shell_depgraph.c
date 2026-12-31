@@ -56810,7 +56810,8 @@ static SHELL_NONNULL(1) shell_dep_error_t
           op->kind == SHELL_SAIR_LOCAL_RESTORE ||
           op->kind == SHELL_SAIR_LOCAL_BINDING ||
           op->kind == SHELL_SAIR_PRINTF_STORE ||
-          op->kind == SHELL_SAIR_ARITHMETIC_STORE) {
+          op->kind == SHELL_SAIR_ARITHMETIC_STORE ||
+          op->kind == SHELL_SAIR_GETOPTS_STORE) {
         uint32_t variable = script->assignments[op->index].variable_index;
         script->variables[variable].value =
             script->assignment_values[op->index];
@@ -64075,9 +64076,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
           op->kind == SHELL_SAIR_LOCAL_RESTORE ||
           op->kind == SHELL_SAIR_LOCAL_BINDING ||
           op->kind == SHELL_SAIR_PRINTF_STORE ||
-          op->kind == SHELL_SAIR_ARITHMETIC_STORE) {
+          op->kind == SHELL_SAIR_ARITHMETIC_STORE ||
+          op->kind == SHELL_SAIR_GETOPTS_STORE) {
         if (op->kind == SHELL_SAIR_LOCAL_RESTORE) {
           /* A scope restoration is not a new shell command status. */
+        } else if (op->kind == SHELL_SAIR_GETOPTS_STORE) {
+          /* The step marker already published the completed command. */
         } else if (op->kind == SHELL_SAIR_ARITHMETIC_STORE) {
           const shell_sair_operation_t *command =
               journal_cursor >= 2u ? &g->sair_operations[journal_cursor - 2u]
@@ -64167,6 +64171,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
       } else if (op->kind == SHELL_SAIR_COMPOUND_RESULT ||
                  op->kind == SHELL_SAIR_FUNCTION_STATUS) {
         variable_view.observed_status = (uint16_t)op->detail;
+      } else if (op->kind == SHELL_SAIR_GETOPTS_STEP) {
+        const shell_sair_operation_t *command =
+            journal_cursor >= 2u ? &g->sair_operations[journal_cursor - 2u]
+                                 : NULL;
+        variable_view.observed_status =
+            command && command->kind == SHELL_SAIR_COMMAND_OCCURRENCE
+                ? dep_sair_invert_status(
+                      (uint16_t)command->detail,
+                      g->nodes[command->index].cmd.pipeline_negation_count)
+                : 0u;
       } else if (op->kind == SHELL_SAIR_GETOPTS_LOCAL_RESET) {
         variable_view.observed_status = 1u;
       } else if (op->kind == SHELL_SAIR_GETOPTS_LOCAL_RESTORE) {
@@ -65477,6 +65491,11 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
     if (printf_copy && (!r->active_function || guard))
       return false;
     bool positional_edit = positional_set || positional_shift || printf_copy;
+    bool getopts_edit = dep_token_static_equals(&tokens.tokens[0], "getopts");
+    if (getopts_edit && !guard && last) {
+      ++r->ordinal;
+      last = NULL;
+    }
     if (positional_edit) {
       if ((guard && positional_set) || (!guard && range->modifiers) ||
           range->type == SHELL_TYPE_PIPELINE ||
@@ -65623,6 +65642,37 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
                                  false);
     if (!last)
       return false;
+    if (shell_dep_getopts_form(cmd) != SHELL_DEP_GETOPTS_NOT_PARENT) {
+      if (!r->getopts_local ||
+          shell_dep_getopts_form(cmd) != SHELL_DEP_GETOPTS_POSITIONAL ||
+          range->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+          (range->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
+          (guard && parsed.count != 1u) ||
+          (last->detail != 1u && last->detail != 2u) ||
+          (r->fixed_function_errexit && !r->tested_depth && !guard &&
+           last->detail != 1u && !(range->pipeline_negation_count & 1u)))
+        return false;
+      uint32_t ordinal = r->ordinal++;
+      const shell_sair_operation_t *step = dep_sair_journal_take(
+          r, SHELL_SAIR_GETOPTS_STEP, last->source_offset,
+          last->source_offset + last->source_length, false);
+      if (!step || step->index != ordinal)
+        return false;
+      for (unsigned role = SHELL_GETOPTS_STORE_OPTION;
+           role <= SHELL_GETOPTS_STORE_OPTARG; ++role) {
+        const shell_sair_operation_t *store = dep_sair_journal_take(
+            r, SHELL_SAIR_GETOPTS_STORE, last->source_offset,
+            last->source_offset + last->source_length, false);
+        if (!store || store->detail != role ||
+            store->index >= r->graph->scalar_assignment_count)
+          return false;
+      }
+      r->last_status = dep_sair_invert_status((uint16_t)last->detail,
+                                              range->pipeline_negation_count);
+      status_available = true;
+      last = NULL;
+      continue;
+    }
     if (r->fixed_function_errexit && !r->tested_depth && !guard &&
         (range->modifiers || last->detail != 1u ||
          (!positional_edit && dep_sair_fixed_simple_raw(cmd) != 1u)))
@@ -66328,7 +66378,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
                          op->kind == SHELL_SAIR_VALUE_COMPOSITION ||
                          op->kind == SHELL_SAIR_ARGUMENT_VECTOR;
     if (op->kind < SHELL_SAIR_SCALAR_READ ||
-        op->kind > SHELL_SAIR_GETOPTS_LOCAL_RESTORE || !op->before_ordinal ||
+        op->kind > SHELL_SAIR_GETOPTS_STORE || !op->before_ordinal ||
         op->before_ordinal > final_ordinal + 1 ||
         (i &&
          op->before_ordinal < graph->sair_operations[i - 1].before_ordinal) ||
@@ -66347,7 +66397,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
             ? (op->value
                    ? dep_validate_scalar_span(scalars, op->value, op->value_len)
                    : (op->kind == SHELL_SAIR_LOCAL_RESTORE ||
-                      op->kind == SHELL_SAIR_LOCAL_BINDING) &&
+                      op->kind == SHELL_SAIR_LOCAL_BINDING ||
+                      (op->kind == SHELL_SAIR_GETOPTS_STORE &&
+                       op->detail == SHELL_GETOPTS_STORE_OPTARG)) &&
                          !op->value_len)
             : !op->value && !op->value_len;
     if (!value_ok) {
@@ -66493,6 +66545,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     shell_dep_getopts_source_scope_t getopts;
   } activations[DEP_SAIR_CALL_DEPTH];
   shell_dep_getopts_activation_cursor_t getopts_cursor = {0};
+  shell_dep_getopts_fresh_result_t getopts_result;
+  shell_dep_getopts_assignment_projection_t getopts_assigned;
+  const shell_sair_operation_t *getopts_step = NULL;
+  shell_dep_getopts_store_role_t getopts_role = SHELL_GETOPTS_STORE_OPTION;
   struct dep_local_replay_save {
     const shell_sair_operation_t *declaration;
     const char *bytes;
@@ -66511,7 +66567,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     size_t operation_mark = shell_source_scratch_mark();
     const shell_sair_operation_t *op = &graph->sair_operations[i];
     const char *source = graph->sair_source + op->source_offset;
-    bool ok = true;
+    bool ok = !getopts_step || op->kind == SHELL_SAIR_GETOPTS_STORE;
     for (uint64_t pending = stateful_spans; pending; pending &= pending - 1) {
       size_t j = (size_t)shell_ctz64(pending);
       const shell_loop_span_t *owner = &spans[j];
@@ -66617,6 +66673,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         op->kind != SHELL_SAIR_LOCAL_BINDING &&
         op->kind != SHELL_SAIR_PRINTF_STORE &&
         op->kind != SHELL_SAIR_ARITHMETIC_STORE &&
+        op->kind != SHELL_SAIR_GETOPTS_STORE &&
+        op->kind != SHELL_SAIR_GETOPTS_STEP &&
         op->kind != SHELL_SAIR_ARGUMENT_VECTOR &&
         op->value_kind != SHELL_SAIR_VALUE_NONE)
       ok = false;
@@ -67121,6 +67179,45 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
                                      observes_reads));
       break;
     }
+    case SHELL_SAIR_GETOPTS_STEP: {
+      if (last == UINT32_MAX || last_command_op + 1u != i ||
+          !activation_depth ||
+          !activations[activation_depth - 1u].getopts.scope.active ||
+          !variable_view.positionals) {
+        ok = false;
+        break;
+      }
+      const shell_sair_operation_t *command =
+          &graph->sair_operations[last_command_op];
+      const shell_dep_cmd_t *cmd = &graph->nodes[last].cmd;
+      const dep_sair_positional_frame_t *frame = variable_view.positionals;
+      ok &= shell_dep_getopts_form(cmd) == SHELL_DEP_GETOPTS_POSITIONAL &&
+            !index->pipe_predecessor_node[last] &&
+            !index->pipe_successor_node[last] && !cmd->has_redirections &&
+            cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+            op->source_offset == command->source_offset &&
+            op->source_length == command->source_length &&
+            shell_dep_getopts_step_marker_replay(
+                &getopts_cursor, frame, graph->sair_source,
+                graph->sair_source_len, frame->fields, frame->count,
+                command->before_ordinal, (uint16_t)command->detail, op,
+                &getopts_result) &&
+            shell_dep_getopts_assignment_projection(
+                &getopts_cursor, &getopts_result, &getopts_assigned);
+      if (ok) {
+        frame_return[last] = getopts_assigned.raw_status;
+        unclaimed_return[last] = 0u;
+        variable_view.observed_status = dep_sair_invert_status(
+            getopts_assigned.raw_status, cmd->pipeline_negation_count);
+        guard_truth[last] = variable_view.observed_status == 1u
+                                ? SHELL_CONDITIONAL_TRUE
+                                : SHELL_CONDITIONAL_FALSE;
+        getopts_step = op;
+        getopts_role = SHELL_GETOPTS_STORE_OPTION;
+      }
+      break;
+    }
+    case SHELL_SAIR_GETOPTS_STORE:
     case SHELL_SAIR_ARITHMETIC_STORE:
     case SHELL_SAIR_PRINTF_STORE:
     case SHELL_SAIR_LOCAL_BINDING:
@@ -67130,9 +67227,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       bool preserving = op->kind == SHELL_SAIR_LOCAL_BINDING;
       bool printf_store = op->kind == SHELL_SAIR_PRINTF_STORE;
       bool arithmetic_store = op->kind == SHELL_SAIR_ARITHMETIC_STORE;
+      bool getopts_store = op->kind == SHELL_SAIR_GETOPTS_STORE;
       if (assignment >= graph->scalar_assignment_count ||
           op->index != assignment ||
-          (!restoring && !arithmetic_store &&
+          (!restoring && !arithmetic_store && !getopts_store &&
            op->detail > SHELL_SAIR_ASSIGNMENT_COMMAND_END)) {
         ok = false;
         break;
@@ -67142,11 +67240,13 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       ok &= op->value_kind == SHELL_SAIR_VALUE_EXACT &&
             op->before_ordinal == event->before_ordinal &&
             op->value_len == event->value_len &&
-            (event->value
-                 ? op->value &&
-                       (op->value == event->value ||
-                        !memcmp(op->value, event->value, event->value_len))
-                 : (restoring || preserving) && !op->value && !op->value_len);
+            (event->value ? op->value && (op->value == event->value ||
+                                          !memcmp(op->value, event->value,
+                                                  event->value_len))
+                          : (restoring || preserving ||
+                             (getopts_store &&
+                              op->detail == SHELL_GETOPTS_STORE_OPTARG)) &&
+                                !op->value && !op->value_len);
       dep_token_t word = {source, op->source_length};
       size_t eq;
       if (restoring) {
@@ -67166,6 +67266,16 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
             (save->bytes == event->value ||
              (save->bytes && event->value &&
               shell_test_span_equal(save->bytes, event->value, save->length)));
+      } else if (getopts_store) {
+        ok &= getopts_step && shell_dep_getopts_store_marker_matches(
+                                  getopts_step, &getopts_assigned, getopts_role,
+                                  op->index, event, op);
+        if (ok) {
+          if (getopts_role == SHELL_GETOPTS_STORE_OPTION)
+            getopts_role = SHELL_GETOPTS_STORE_OPTARG;
+          else
+            getopts_step = NULL;
+        }
       } else if (arithmetic_store) {
         const shell_sair_operation_t *command =
             i ? &graph->sair_operations[i - 1u] : NULL;
@@ -67449,6 +67559,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         break;
       }
       const shell_dep_cmd_t *command = &graph->nodes[node].cmd;
+      if (shell_dep_getopts_form(command) != SHELL_DEP_GETOPTS_NOT_PARENT) {
+        ok &= i + 1u < graph->sair_operation_count &&
+              graph->sair_operations[i + 1u].kind == SHELL_SAIR_GETOPTS_STEP;
+      }
       bool conditional = command->kind == SHELL_COMMAND_CONDITIONAL;
       bool arithmetic = command->kind == SHELL_COMMAND_ARITHMETIC;
       if (conditional) {
@@ -67677,7 +67791,11 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           op->before_ordinal == op->index + 1 &&
           (last_command_op + 1u == i ||
            (last_command_op + 2u == i && graph->sair_operations[i - 1u].kind ==
-                                             SHELL_SAIR_ARITHMETIC_STORE)) &&
+                                             SHELL_SAIR_ARITHMETIC_STORE) ||
+           (last_command_op + 4u == i &&
+            graph->sair_operations[i - 3u].kind == SHELL_SAIR_GETOPTS_STEP &&
+            graph->sair_operations[i - 2u].kind == SHELL_SAIR_GETOPTS_STORE &&
+            graph->sair_operations[i - 1u].kind == SHELL_SAIR_GETOPTS_STORE)) &&
           i + 1 < graph->sair_operation_count &&
           graph->sair_operations[i + 1].kind == SHELL_SAIR_BRANCH_SELECTION &&
           (op->detail == SHELL_CONDITIONAL_TRUE ||
@@ -67969,6 +68087,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
   }
   if (activation_depth && result->valid)
     dep_validation_error(result, "missing function activation return");
+  if (getopts_step && result->valid)
+    dep_validation_error(result, "incomplete getopts assignment transfer");
   for (uint32_t j = 0; j < graph->node_count && result->valid; ++j)
     if (unclaimed_return[j])
       dep_validation_error(result, "unowned SAIR raw return on command %u", j);
