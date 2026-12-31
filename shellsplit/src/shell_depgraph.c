@@ -31835,6 +31835,17 @@ typedef struct {
 
 static shell_dep_error_t dep_composition_status(shell_dep_error_t status);
 
+static bool dep_sair_printf_copy_shape(const dep_token_list_t *argv) {
+  return argv->count == 5u && !argv->malformed &&
+         dep_token_static_equals(&argv->tokens[0], "printf") &&
+         dep_token_static_equals(&argv->tokens[1], "-v") &&
+         !shell_source_argument_has_dynamic_syntax(argv->tokens[2].start,
+                                                   argv->tokens[2].len) &&
+         dep_token_static_equals(&argv->tokens[3], "%s") &&
+         classify_redirect(&argv->tokens[2]) == DEP_REDIRECT_NONE &&
+         classify_redirect(&argv->tokens[4]) == DEP_REDIRECT_NONE;
+}
+
 static bool dep_sair_set_argv_shape(const dep_token_list_t *tokens) {
   if (tokens->count < 2u ||
       !dep_token_static_equals(&tokens->tokens[0], "set") ||
@@ -36524,6 +36535,27 @@ dep_sair_set_frame(const dep_token_list_t *tokens,
   return dep_sair_set_argv_shape(tokens)
              ? dep_sair_build_frame(tokens, 2u, variables, replay, out)
              : dep_composition_status(SHELL_DEP_EUNMODELED);
+}
+
+/* A single data-only %s renders precisely its one actual field. Reuse
+ * the ordinary field composer for both the destination and payload; this
+ * does not reinterpret either as format syntax. */
+static shell_dep_error_t
+dep_sair_printf_copy_values(const dep_token_list_t *argv,
+                            const dep_loop_variable_view_t *view, bool replay,
+                            shell_dep_word_value_t *target,
+                            shell_dep_word_value_t *value) {
+  if (!dep_sair_printf_copy_shape(argv))
+    return SHELL_DEP_EUNMODELED;
+  shell_dep_error_t status =
+      dep_sair_materialize_frame_field(&argv->tokens[2], view, replay, target);
+  if (status != SHELL_DEP_OK)
+    return status;
+  if (!dep_logical_env_name_valid(target->first, target->first_length) ||
+      !dep_loop_scalar_name_allowed(target->first, target->first_length))
+    return SHELL_DEP_EUNMODELED;
+  return dep_sair_materialize_frame_field(&argv->tokens[4], view, replay,
+                                          value);
 }
 
 static shell_dep_error_t
@@ -42757,7 +42789,9 @@ static SHELL_NONNULL(1, 2, 3, 10) shell_dep_error_t
         /* A literal data-only printf format cannot change shell state. */
         if (!dep_token_static_equals(&tokens.tokens[command_word], "printf"))
           goto failed;
-        if (!dep_printf_output_format(&tokens, first))
+        if (!dep_printf_output_format(&tokens, first) &&
+            !(positional_edit && !command_word && plan->body.count == 1u &&
+              dep_sair_printf_copy_shape(&tokens)))
           goto failed;
       }
     }
@@ -47685,7 +47719,7 @@ typedef struct {
   const shell_dep_for_plan_t *plan;
   dep_loop_transfer_t transfer;
   dep_partial_test_t partial;
-  bool guard, positional_set, positional_shift;
+  bool guard, positional_set, positional_shift, printf_copy;
   uint16_t raw_status; /* one plus exact raw byte, independent of ! */
   const dep_sair_positional_frame_t *positionals;
   uint16_t observed_status;
@@ -48214,7 +48248,8 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
       if (!dep_token_static_equals(&argv.tokens[0], "true") &&
           !dep_token_static_equals(&argv.tokens[0], ":") &&
           !dep_sair_set_argv_shape(&argv) &&
-          !dep_sair_shift_shape(&argv, &shift))
+          !dep_sair_shift_shape(&argv, &shift) &&
+          !dep_sair_printf_copy_shape(&argv))
         return SHELL_DEP_EUNMODELED;
     }
   }
@@ -49077,6 +49112,13 @@ static bool dep_sair_function_tail(const char *source,
     return true;
   }
   unsigned count;
+  if (dep_sair_printf_copy_shape(&argv)) {
+    if (last->modifiers)
+      return false;
+    tail->assignment_terminal = true;
+    tail->raw = 1u;
+    return true;
+  }
   if (dep_sair_set_argv_shape(&argv) || dep_sair_shift_shape(&argv, &count)) {
     if (last->modifiers)
       return false;
@@ -49280,6 +49322,54 @@ static SHELL_NONNULL(1) shell_dep_error_t
       dep_token_list_t argv;
       if (scan_tokens(source, offset, r->len, r->kind, &argv) || argv.malformed)
         return SHELL_DEP_EUNMODELED;
+      if (script->active_function && dep_sair_printf_copy_shape(&argv)) {
+        if (plan->body.group_count || r->modifiers ||
+            (r->features & SHELL_FEAT_BACKGROUND) ||
+            (r->type != SHELL_TYPE_SIMPLE && r->type != SHELL_TYPE_SEMICOLON) ||
+            (j + 1u < plan->body.count &&
+             plan->body.cmds[j + 1u].type != SHELL_TYPE_SIMPLE &&
+             plan->body.cmds[j + 1u].type != SHELL_TYPE_SEMICOLON))
+          return SHELL_DEP_EUNMODELED;
+        status = dep_loop_record_reached_segment(script, cursor, offset,
+                                                 DEP_LOOP_TRANSFER_NONE);
+        if (status != SHELL_DEP_OK)
+          return status;
+        const dep_loop_variable_view_t incoming =
+            dep_loop_variable_view(script);
+        shell_dep_word_value_t target;
+        shell_dep_for_binding_t *binding = shell_source_scratch_take_array(
+            1, sizeof(*binding), _Alignof(shell_dep_for_binding_t));
+        if (!binding)
+          return SHELL_DEP_EWORKSPACE;
+        status = dep_sair_printf_copy_values(&argv, &incoming, false, &target,
+                                             &binding->word);
+        if (status != SHELL_DEP_OK)
+          return status;
+        binding->source_start = argv.tokens[4].start - source;
+        binding->source_end = binding->source_start + argv.tokens[4].len;
+        uint32_t variable;
+        status = dep_loop_register_variable(script, target.first,
+                                            target.first_length, &variable);
+        if (status != SHELL_DEP_OK)
+          return status;
+        if (script->readonly[variable])
+          return SHELL_DEP_EUNMODELED;
+        status = dep_loop_record_reached_segment(
+            script, offset, offset + r->len, DEP_LOOP_TRANSFER_NONE);
+        if (status != SHELL_DEP_OK)
+          return status;
+        script->segments[script->segment_count - 1u].printf_copy = true;
+        status = dep_loop_bind_owned(script, variable, binding, offset, r->len,
+                                     SHELL_SAIR_PRINTF_STORE, 0u);
+        if (status != SHELL_DEP_OK)
+          return status;
+        script->observed_status = 1u;
+        cursor = shell_source_skip_inline_continuations(source, end,
+                                                        offset + r->len);
+        if (cursor < end && source[cursor] == ';')
+          ++cursor;
+        continue;
+      }
       if (script->active_function && argv.count &&
           dep_token_static_equals(&argv.tokens[0], "local")) {
         if (plan->body.group_count || r->modifiers ||
@@ -54260,7 +54350,8 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
         &workspace->loop_words,
         span->partial.truth != SHELL_CONDITIONAL_UNKNOWN ? &span->partial
                                                          : NULL,
-        span->positional_set || span->positional_shift, &arguments);
+        span->positional_set || span->positional_shift || span->printf_copy,
+        &arguments);
   if (status != SHELL_DEP_OK)
     return status;
   const shell_analysis_segment_t segment = {.source = segment_source,
@@ -54511,7 +54602,9 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
           return status;
       }
     uint16_t raw =
-        (span->positional_set || (span->positional_shift && !span->guard)) ? 1u
+        (span->positional_set || (span->positional_shift && !span->guard) ||
+         span->printf_copy)
+            ? 1u
         : n == last_command_node ? span->raw_status
                                  : 0u;
     if (!raw && !pipeline_stage[n])
@@ -54542,7 +54635,8 @@ static SHELL_NONNULL(1) shell_dep_error_t
     } else {
       if (op->kind == SHELL_SAIR_SCALAR_ASSIGNMENT ||
           op->kind == SHELL_SAIR_LOCAL_RESTORE ||
-          op->kind == SHELL_SAIR_LOCAL_BINDING) {
+          op->kind == SHELL_SAIR_LOCAL_BINDING ||
+          op->kind == SHELL_SAIR_PRINTF_STORE) {
         uint32_t variable = script->assignments[op->index].variable_index;
         script->variables[variable].value =
             script->assignment_values[op->index];
@@ -61638,7 +61732,11 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
   if (dep_token_static_equals(&target, "printf")) {
     dep_token_list_t argv;
     return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
-           dep_printf_output_format(&argv, 1);
+           (dep_printf_output_format(&argv, 1) ||
+            (!cmd->has_redirections && !cmd->status_pipeline &&
+             !cmd->pipeline_negation_count &&
+             cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
+             dep_sair_printf_copy_shape(&argv)));
   }
   if (cmd->pipeline_negation_count ||
       (!dep_token_static_equals(&target, "break") &&
@@ -61777,10 +61875,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
       const shell_sair_operation_t *op = &g->sair_operations[journal_cursor++];
       if (op->kind == SHELL_SAIR_SCALAR_ASSIGNMENT ||
           op->kind == SHELL_SAIR_LOCAL_RESTORE ||
-          op->kind == SHELL_SAIR_LOCAL_BINDING) {
+          op->kind == SHELL_SAIR_LOCAL_BINDING ||
+          op->kind == SHELL_SAIR_PRINTF_STORE) {
         if (op->kind == SHELL_SAIR_LOCAL_RESTORE) {
           /* A scope restoration is not a new shell command status. */
-        } else if (op->detail == SHELL_SAIR_ASSIGNMENT_COMMAND_END)
+        } else if (op->kind == SHELL_SAIR_PRINTF_STORE ||
+                   op->detail == SHELL_SAIR_ASSIGNMENT_COMMAND_END)
           variable_view.observed_status = 1u;
         else {
           size_t eq;
@@ -62920,7 +63020,10 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
     unsigned shift;
     bool positional_set = dep_sair_set_argv_shape(&tokens);
     bool positional_shift = dep_sair_shift_shape(&tokens, &shift);
-    bool positional_edit = positional_set || positional_shift;
+    bool printf_copy = dep_sair_printf_copy_shape(&tokens);
+    if (printf_copy && (!r->active_function || guard))
+      return false;
+    bool positional_edit = positional_set || positional_shift || printf_copy;
     if (positional_edit) {
       if ((guard && positional_set) || (!guard && range->modifiers) ||
           range->type == SHELL_TYPE_PIPELINE ||
@@ -63088,6 +63191,14 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       status_available = true;
       r->last_status = 1u;
       ++r->ordinal;
+      if (printf_copy) {
+        const shell_sair_operation_t *store = dep_sair_journal_take(
+            r, SHELL_SAIR_PRINTF_STORE, last->source_offset,
+            last->source_offset + last->source_length, false);
+        if (!store || store->detail ||
+            store->index >= r->graph->scalar_assignment_count)
+          return false;
+      }
       last = NULL;
     } else if (status_read && !guard) {
       ++r->ordinal;
@@ -63753,7 +63864,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     observation_count += op->kind == SHELL_SAIR_SCALAR_READ ||
                          op->kind == SHELL_SAIR_VALUE_COMPOSITION;
     if (op->kind < SHELL_SAIR_SCALAR_READ ||
-        op->kind > SHELL_SAIR_LOCAL_BINDING || !op->before_ordinal ||
+        op->kind > SHELL_SAIR_PRINTF_STORE || !op->before_ordinal ||
         op->before_ordinal > final_ordinal + 1 ||
         (i &&
          op->before_ordinal < graph->sair_operations[i - 1].before_ordinal) ||
@@ -64038,6 +64149,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         op->kind != SHELL_SAIR_SCALAR_ASSIGNMENT &&
         op->kind != SHELL_SAIR_LOCAL_RESTORE &&
         op->kind != SHELL_SAIR_LOCAL_BINDING &&
+        op->kind != SHELL_SAIR_PRINTF_STORE &&
         op->value_kind != SHELL_SAIR_VALUE_NONE)
       ok = false;
     switch (op->kind) {
@@ -64257,9 +64369,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       else if (tail->assignment_terminal) {
         const shell_sair_operation_t *last = preceding;
         ok &= !activations[depth].request && last &&
-              (last->kind == SHELL_SAIR_SCALAR_ASSIGNMENT ||
-               last->kind == SHELL_SAIR_LOCAL_BINDING) &&
-              last->detail == SHELL_SAIR_ASSIGNMENT_COMMAND_END &&
+              (((last->kind == SHELL_SAIR_SCALAR_ASSIGNMENT ||
+                 last->kind == SHELL_SAIR_LOCAL_BINDING) &&
+                last->detail == SHELL_SAIR_ASSIGNMENT_COMMAND_END) ||
+               last->kind == SHELL_SAIR_PRINTF_STORE) &&
               last->source_offset >= tail->last_start &&
               last->source_offset + last->source_length <= tail->last_end &&
               tail->raw == 1u;
@@ -64506,11 +64619,13 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
                                      observes_reads));
       break;
     }
+    case SHELL_SAIR_PRINTF_STORE:
     case SHELL_SAIR_LOCAL_BINDING:
     case SHELL_SAIR_LOCAL_RESTORE:
     case SHELL_SAIR_SCALAR_ASSIGNMENT: {
       bool restoring = op->kind == SHELL_SAIR_LOCAL_RESTORE;
       bool preserving = op->kind == SHELL_SAIR_LOCAL_BINDING;
+      bool printf_store = op->kind == SHELL_SAIR_PRINTF_STORE;
       if (assignment >= graph->scalar_assignment_count ||
           op->index != assignment ||
           (!restoring && op->detail > SHELL_SAIR_ASSIGNMENT_COMMAND_END)) {
@@ -64546,6 +64661,30 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
             (save->bytes == event->value ||
              (save->bytes && event->value &&
               shell_test_span_equal(save->bytes, event->value, save->length)));
+      } else if (printf_store) {
+        const shell_sair_operation_t *command =
+            i ? &graph->sair_operations[i - 1u] : NULL;
+        dep_token_list_t argv;
+        shell_dep_word_value_t target, value;
+        shell_source_stack_mark_t mark = shell_source_stack_mark();
+        ok &=
+            activation_depth && command &&
+            command->kind == SHELL_SAIR_COMMAND_OCCURRENCE &&
+            command->index < graph->node_count && command->detail == 1u &&
+            command->source_offset == op->source_offset &&
+            command->source_length == op->source_length &&
+            command->before_ordinal + 1u == op->before_ordinal && !op->detail &&
+            dep_validation_borrow_argv(
+                &graph->nodes[command->index].cmd,
+                graph->nodes[command->index].cmd.token_count, &argv) &&
+            dep_sair_printf_copy_values(&argv, &variable_view, true, &target,
+                                        &value) == SHELL_DEP_OK &&
+            target.first_length == event->name_len &&
+            shell_test_span_equal(target.first, event->name, event->name_len) &&
+            value.first_length == event->value_len &&
+            shell_test_span_equal(value.first, event->value, event->value_len);
+        shell_source_stack_rewind(mark);
+        variable_view.observed_status = 1u;
       } else if (preserving) {
         bool assigned;
         const dep_loop_variable_t *prior = &variables[event->variable_index];
@@ -64857,6 +64996,19 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
             ok &= dep_sair_shift_frame(variable_view.positionals, shift, true,
                                        &variable_view.positionals) ==
                   SHELL_DEP_OK;
+        }
+      }
+      if (!conditional && !arithmetic &&
+          dep_token_static_equals(&name, "printf")) {
+        dep_token_list_t argv;
+        if (dep_validation_borrow_argv(command, command->token_count, &argv) &&
+            dep_sair_printf_copy_shape(&argv)) {
+          ok &= activation_depth && !index->pipe_predecessor_node[node] &&
+                !index->pipe_successor_node[node] && op->detail == 1u &&
+                i + 1u < graph->sair_operation_count &&
+                graph->sair_operations[i + 1u].kind == SHELL_SAIR_PRINTF_STORE;
+          frame_return[node] = 1u;
+          positional_set = true;
         }
       }
       if (!positional_set && !index->pipe_predecessor_node[node] &&

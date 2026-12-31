@@ -1890,6 +1890,10 @@ typedef enum {
   /* A declaration without RHS that preserves a proved binding state.
    * It completes the local builtin, not a byte-producing assignment. */
   SHELL_SAIR_LOCAL_BINDING,
+  /* Successful bounded printf -v state transfer. The preceding command
+   * occurrence retains actual argv; index names the resulting assignment.
+   * Source is the real invocation, not an invented shell assignment word. */
+  SHELL_SAIR_PRINTF_STORE,
 } shell_sair_operation_kind_t;
 
 typedef enum {

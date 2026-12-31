@@ -17411,7 +17411,8 @@ void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
     }
     if (op->kind != SHELL_SAIR_SCALAR_ASSIGNMENT &&
         op->kind != SHELL_SAIR_LOCAL_RESTORE &&
-        op->kind != SHELL_SAIR_LOCAL_BINDING)
+        op->kind != SHELL_SAIR_LOCAL_BINDING &&
+        op->kind != SHELL_SAIR_PRINTF_STORE)
       continue;
     const shell_dep_scalar_assignment_t *event =
         &dep->scalar_assignments[op->index];
@@ -17428,6 +17429,22 @@ void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
         scalar_origin_reads_t reads =
             scalar_origin_composition_reads(out, i - 1u);
         direct = scalar_origin_selected_reads(reads, set, nonempty);
+      }
+    }
+    if (op->kind == SHELL_SAIR_PRINTF_STORE && i) {
+      const shell_sair_operation_t *command = &dep->sair_operations[i - 1u];
+      const shell_dep_cmd_t *cmd = &dep->nodes[command->index].cmd;
+      uint32_t offset = (uint32_t)(cmd->tokens[4] - dep->sair_source);
+      for (uint32_t q = shell_sair_observation_begin(dep, i - 1u); q < i - 1u;
+           ++q) {
+        const shell_sair_operation_t *value = &dep->sair_operations[q];
+        if (value->kind == SHELL_SAIR_VALUE_COMPOSITION &&
+            value->source_offset == offset &&
+            value->source_length == cmd->token_lens[4]) {
+          scalar_origin_reads_t reads = scalar_origin_composition_reads(out, q);
+          direct = scalar_origin_selected_reads(reads, set, nonempty);
+          break;
+        }
       }
     }
     uint64_t inherited = op->kind == SHELL_SAIR_LOCAL_RESTORE

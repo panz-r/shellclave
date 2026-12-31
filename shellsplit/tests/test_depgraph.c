@@ -26745,6 +26745,39 @@ TEST(lowered_function_bare_local_proved_preservation_only) {
   pass_count++;
 }
 
+TEST(lowered_function_printf_copy_updates_actual_local_binding) {
+  shell_dep_graph_t graph;
+  const char *source =
+      "x=outer; secret=hidden; work() { local x=public; printf -v x '%s' "
+      "\"$secret\"; echo \"$x\"; }; work; echo \"$x\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned stores = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_PRINTF_STORE) {
+      ASSERT(op->value_len == 6 && !memcmp(op->value, "hidden", 6));
+      ++stores;
+    }
+  }
+  ASSERT(stores == 1 && count_type(&graph, SHELL_NODE_CMD) == 3);
+  shell_flow_scalar_origin_event_t events[8];
+  shell_flow_scalar_origin_index_t origins;
+  ASSERT(graph.scalar_assignment_count <= 8);
+  shell_flow_scalar_origin_build(&graph, events, &origins);
+  uint64_t x = shell_flow_scalar_origin_bit(&origins, "x", 1);
+  uint64_t secret = shell_flow_scalar_origin_bit(&origins, "secret", 6);
+  ASSERT(x && secret &&
+         (shell_flow_scalar_origin_before(&origins, x, 2) & secret) &&
+         !(shell_flow_scalar_origin_before(&origins, x, 3) & secret));
+  source = "x=outer; work() { local x=inner; printf -v x '%s' 7; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -46025,6 +46058,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_multiple_literal_locals_retain_independent_deltas);
   RUN(lowered_function_dynamic_local_batch_expands_before_any_write);
   RUN(lowered_function_bare_local_proved_preservation_only);
+  RUN(lowered_function_printf_copy_updates_actual_local_binding);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);
