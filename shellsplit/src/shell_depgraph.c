@@ -49830,13 +49830,21 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) shell_dep_error_t
 
 /* A retained conditional must be interpreted at its own reached stage,
  * even when a surrounding sequential list happens to contain no AND/OR. */
-static SHELL_NONNULL(1) bool dep_guard_chain(const shell_parse_result_t *body) {
-  for (uint32_t j = 0; j < body->count; j++)
+static SHELL_NONNULL(1,
+                     2) bool dep_guard_chain(const char *source,
+                                             const shell_parse_result_t *body) {
+  for (uint32_t j = 0; j < body->count; j++) {
+    size_t start = body->cmds[j].start, end = start + body->cmds[j].len, head;
+    if (body->cmds[j].kind == SHELL_COMMAND_SIMPLE &&
+        shell_source_skip_shell_word(source, end, start, &head) &&
+        shell_source_word_static_equals(source + start, head - start, "shift"))
+      return true;
     if (body->cmds[j].kind == SHELL_COMMAND_CONDITIONAL ||
         body->cmds[j].kind == SHELL_COMMAND_ARITHMETIC ||
         (j && (body->cmds[j].type == SHELL_TYPE_AND ||
                body->cmds[j].type == SHELL_TYPE_OR)))
       return true;
+  }
   return false;
 }
 
@@ -49965,6 +49973,31 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
       return SHELL_DEP_ETRUNC;
     if (tokens.malformed || !tokens.count)
       return SHELL_DEP_EPARSE;
+    unsigned shift;
+    if (dep_sair_shift_argv(&tokens, &shift)) {
+      if (shift && !script->positionals)
+        return SHELL_DEP_EUNMODELED;
+      bool shifted = !shift || shift <= script->positionals->count;
+      size_t reached_start;
+      if (!dep_guard_stage_start(script->source, plan, j, &reached_start))
+        return SHELL_DEP_EUNMODELED;
+      shell_dep_error_t status = dep_loop_record_reached_segment(
+          script, reached_start, start + range->len, DEP_LOOP_TRANSFER_NONE);
+      if (status != SHELL_DEP_OK)
+        return status;
+      dep_loop_segment_span_t *segment =
+          &script->segments[script->segment_count - 1u];
+      segment->positional_shift = true;
+      segment->raw_status = shifted ? 1u : 2u;
+      if (shifted) {
+        status = dep_sair_shift_frame(script->positionals, shift, false,
+                                      &script->positionals);
+        if (status != SHELL_DEP_OK)
+          return status;
+      }
+      *success = shifted ^ ((range->pipeline_negation_count & 1u) != 0);
+      continue;
+    }
     dep_partial_test_t partial = {0};
     shell_dep_error_t status =
         dep_loop_guard_truth(script, span, &tokens, &partial, success);
@@ -50006,7 +50039,7 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   if (status != SHELL_DEP_OK)
     return status;
   size_t first_segment = script->segment_count;
-  if (dep_guard_chain(&plan->body)) {
+  if (dep_guard_chain(source + plan->body_start, &plan->body)) {
     status = dep_loop_guard_chain(script, span, plan, success);
     if (status != SHELL_DEP_OK)
       return status;
@@ -52953,17 +52986,19 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
         if (status != SHELL_DEP_OK)
           return status;
       }
-    status = dep_sair_push(
-        build->operations, &build->operation_count,
-        (shell_sair_operation_t){
-            .kind = SHELL_SAIR_COMMAND_OCCURRENCE,
-            .before_ordinal = segment_ordinal,
-            .source_offset = (uint32_t)(begin - source),
-            .source_length = length,
-            .index = node_offset + n,
-            .detail = (span->positional_set || span->positional_shift) ? 1u
-                      : n == last_command_node ? span->raw_status
-                                               : 0u});
+    status =
+        dep_sair_push(build->operations, &build->operation_count,
+                      (shell_sair_operation_t){
+                          .kind = SHELL_SAIR_COMMAND_OCCURRENCE,
+                          .before_ordinal = segment_ordinal,
+                          .source_offset = (uint32_t)(begin - source),
+                          .source_length = length,
+                          .index = node_offset + n,
+                          .detail = (span->positional_set ||
+                                     (span->positional_shift && !span->guard))
+                                        ? 1u
+                                    : n == last_command_node ? span->raw_status
+                                                             : 0u});
     if (status != SHELL_DEP_OK)
       return status;
   }
@@ -59979,7 +60014,7 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
     dep_token_list_t argv;
     unsigned count;
     return !cmd->has_redirections && !cmd->status_pipeline &&
-           !cmd->pipeline_negation_count &&
+
            cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
            dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
            dep_sair_shift_argv(&argv, &count);
@@ -60317,8 +60352,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
         unsigned count;
         if (!dep_validation_borrow_argv(cmd, cmd->token_count, &argv) ||
             !dep_sair_shift_argv(&argv, &count) ||
-            dep_sair_shift_frame(variable_view.positionals, count, true,
-                                 &variable_view.positionals) != SHELL_DEP_OK)
+            (count && !variable_view.positionals) ||
+            ((!count || count <= variable_view.positionals->count) &&
+             dep_sair_shift_frame(variable_view.positionals, count, true,
+                                  &variable_view.positionals) != SHELL_DEP_OK))
           dep_validation_error(r, "CMD node %u: inconsistent positional shift",
                                i);
       }
@@ -60782,7 +60819,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
   shell_source_scope_end(scope);
   if (status != SHELL_OK || !parsed.count || parsed.group_count)
     return false;
-  bool chain = guard && dep_guard_chain(&parsed);
+  bool chain = guard && dep_guard_chain(source + start, &parsed);
   const shell_sair_operation_t *last = NULL;
   for (uint32_t j = 0; j < parsed.count; ++j) {
     const shell_range_t *range = &parsed.cmds[j];
@@ -60845,14 +60882,16 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       continue;
     }
     unsigned shift;
-    bool positional_edit = dep_sair_literal_set_argv(&tokens) ||
-                           dep_sair_shift_argv(&tokens, &shift);
+    bool positional_set = dep_sair_literal_set_argv(&tokens);
+    bool positional_shift = dep_sair_shift_argv(&tokens, &shift);
+    bool positional_edit = positional_set || positional_shift;
     if (positional_edit) {
-      if (guard || range->modifiers || range->type == SHELL_TYPE_PIPELINE ||
+      if ((guard && positional_set) || (!guard && range->modifiers) ||
+          range->type == SHELL_TYPE_PIPELINE ||
           (j + 1u < parsed.count &&
            parsed.cmds[j + 1u].type == SHELL_TYPE_PIPELINE))
         return false;
-      if (last) {
+      if (!guard && last) {
         ++r->ordinal;
         last = NULL;
       }
@@ -60991,7 +61030,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
                                  false);
     if (!last)
       return false;
-    if (positional_edit) {
+    if (positional_edit && !guard) {
       if (last->detail != 1u)
         return false;
       ++r->ordinal;
@@ -61640,6 +61679,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
                  "journal guard truth fits a byte");
   uint8_t guard_truth[SHELL_DEP_MAX_NODES] = {0};
   uint16_t unclaimed_return[SHELL_DEP_MAX_NODES] = {0};
+  uint16_t frame_return[SHELL_DEP_MAX_NODES] = {0};
   uint32_t last_command_op = UINT32_MAX;
   uint64_t last_dynamic_tokens = 0;
   bool seen_case = false, seen_abstract_case = false;
@@ -62026,15 +62066,24 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         dep_token_list_t argv;
         unsigned shift;
         positional_set = true;
-        ok &=
-            dep_validation_borrow_argv(command, command->token_count, &argv) &&
-            dep_sair_shift_argv(&argv, &shift) &&
-            dep_sair_shift_frame(variable_view.positionals, shift, true,
-                                 &variable_view.positionals) == SHELL_DEP_OK;
+        if (!dep_validation_borrow_argv(command, command->token_count, &argv) ||
+            !dep_sair_shift_argv(&argv, &shift) ||
+            (shift && !variable_view.positionals)) {
+          ok = false;
+        } else {
+          bool shifted = !shift || shift <= variable_view.positionals->count;
+          frame_return[node] = shifted ? 1u : 2u;
+          ok &= op->detail == frame_return[node];
+          if (shifted)
+            ok &= dep_sair_shift_frame(variable_view.positionals, shift, true,
+                                       &variable_view.positionals) ==
+                  SHELL_DEP_OK;
+        }
       }
-      if (positional_set)
-        ok &= op->detail == 1u;
-      else
+      if (positional_set) {
+        if (!frame_return[node])
+          ok &= op->detail == 1u;
+      } else
         unclaimed_return[node] = (uint16_t)op->detail;
       ++commands;
       last = node++;
@@ -62080,6 +62129,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           else if (command->kind == SHELL_COMMAND_SIMPLE &&
                    dep_token_static_equals(&name, "false"))
             truth = SHELL_CONDITIONAL_FALSE;
+          if (frame_return[stage->index])
+            truth = frame_return[stage->index] == 1u ? SHELL_CONDITIONAL_TRUE
+                                                     : SHELL_CONDITIONAL_FALSE;
           uint32_t first = UINT32_MAX;
           if (truth == SHELL_CONDITIONAL_UNKNOWN &&
               dep_loop_is_test_command(&name)) {
@@ -62119,7 +62171,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
            * an equal post-negation or final aggregate status. */
           uint16_t expected_raw = truth == SHELL_CONDITIONAL_TRUE ? 1u : 2u;
           if (stage->detail != expected_raw ||
-              unclaimed_return[stage->index] != expected_raw) {
+              (frame_return[stage->index]
+                   ? frame_return[stage->index]
+                   : unclaimed_return[stage->index]) != expected_raw) {
             ok = false;
             break;
           }

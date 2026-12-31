@@ -25071,6 +25071,35 @@ TEST(lowered_successful_shift_actual_frame) {
   pass_count++;
 }
 
+TEST(lowered_guarded_shift_failure_preserves_actual_frame) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("set -- a; while shift 2; do echo wrong; done; for i in x; do "
+               "echo \"$1\"; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  int owner = find_nth_cmd(&graph, 1);
+  uint8_t byte = 99;
+  ASSERT(owner >= 0 &&
+         shell_flow_sair_raw_status_byte(&graph, (uint8_t)owner, &byte) &&
+         byte == 1);
+  unsigned observations = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION) {
+      ASSERT(op->value_len == 1 && op->value[0] == 'a');
+      ++observations;
+    }
+  }
+  ASSERT(observations == 1);
+  ASSERT(parse("set -- a b; while shift && test \"$1\" = b; do break; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("set -- a; while ! shift 2; do break; done", &graph) ==
+         SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(lowered_zero_shift_preserves_unknown_entry_frame) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in a; do shift 0; echo ok; done", &graph) ==
@@ -25081,8 +25110,11 @@ TEST(lowered_zero_shift_preserves_unknown_entry_frame) {
   ASSERT(owner >= 0 &&
          shell_flow_sair_raw_status_byte(&graph, (uint8_t)owner, &byte) &&
          byte == 0);
+  ASSERT(parse("while shift 0; do break; done", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
   ASSERT(parse("for i in a; do shift 0; echo \"$#\"; done", &graph) !=
          SHELL_DEP_OK);
+  ASSERT(parse("while shift 1; do break; done", &graph) != SHELL_DEP_OK);
   pass_count++;
 }
 
@@ -44128,6 +44160,7 @@ int main(int argc, char **argv) {
   RUN(lowered_raw_status_query_keeps_phase_separate);
   RUN(lowered_raw_return_per_reached_guard_stage);
   RUN(lowered_successful_shift_actual_frame);
+  RUN(lowered_guarded_shift_failure_preserves_actual_frame);
   RUN(lowered_zero_shift_preserves_unknown_entry_frame);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
