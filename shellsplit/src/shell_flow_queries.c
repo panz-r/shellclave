@@ -3703,6 +3703,29 @@ static const shell_dep_word_value_t *flow_split_frame_depth(
     return reached_netargv_materialize_mode(cache, out.bytes, out.used,
                                             remaining, limited, true);
   }
+  if (dep->entry_character_mode == SHELL_DEP_ENTRY_CHARACTERS_EITHER &&
+      (unsigned char)ifs[0] >= 128u) {
+    /* The join's separator and the subsequent splitting both depend on
+     * character mode. Certify the same complete logical argv in both. */
+    const shell_dep_word_value_t *c = flow_split_frame_join_and_project(
+        dep, flow, schedule, frames, owner, frame, cache, remaining, limited,
+        lookup, context, depth, ifs, ifs_length,
+        SHELL_DEP_ENTRY_CHARACTERS_C_POSIX);
+    if (!c || *limited)
+      return NULL;
+    const shell_dep_word_value_t *utf8 = flow_split_frame_join_and_project(
+        dep, flow, schedule, frames, owner, frame, cache, remaining, limited,
+        lookup, context, depth, ifs, ifs_length,
+        SHELL_DEP_ENTRY_CHARACTERS_UTF8);
+    if (!utf8 || *limited || c->length != utf8->length ||
+        c->length > *remaining) {
+      if (utf8 && c->length > *remaining)
+        *limited = true;
+      return NULL;
+    }
+    *remaining -= (uint32_t)c->length;
+    return !memcmp(c->netargv, utf8->netargv, c->length) ? c : NULL;
+  }
   return flow_split_frame_join_and_project(
       dep, flow, schedule, frames, owner, frame, cache, remaining, limited,
       lookup, context, depth, ifs, ifs_length, dep->entry_character_mode);

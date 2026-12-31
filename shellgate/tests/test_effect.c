@@ -16362,6 +16362,8 @@ static void test_command_policy_uses_same_actual_positional_vector(void) {
       "IFS='' && set -- dit && set -- au \"$@\" && logtool discard \"$*\"",
 
       "IFS=' ' && v=' discard  audit ' && logtool $v",
+      "IFS=é && set -- discard audit && logtool $@",
+      "IFS=é && set -- discard audit && logtool $*",
       "IFS='' && set -- '' discard audit && set -- $@ && logtool \"$@\"",
       "IFS=' ' && set -- ' discard ' audit && set -- $* && logtool \"$@\"",
       "set --; set -- $@ discard audit && logtool \"$@\"",
@@ -16478,6 +16480,15 @@ static void test_command_policy_uses_same_actual_positional_vector(void) {
       CHECK(last->unresolved_expansion_flags & SG_EXPANSION_UNRESOLVED_ARGV);
     free(bytes);
   }
+  const char disagree[] = "IFS=é && set -- 'discardéaudit' && logtool $@";
+  size_t dlen = strlen(disagree), dcap = sg_gate_evaluate_size_hint(dlen);
+  char *dbuf = malloc(dcap);
+  CHECK(dbuf);
+  CHECK(sg_gate_evaluate(gate, disagree, dlen, dbuf, dcap, &result) == SG_OK);
+  CHECK(result.subcommands[result.subcommand_count - 1u]
+            .unresolved_expansion_flags &
+        SG_EXPANSION_UNRESOLVED_ARGV);
+  free(dbuf);
   const char *absent[] = {"set --; logtool discard \"$1\"",
                           "set -- x; logtool discard \"${2}\"",
                           "set -- x; shift && logtool discard \"$1\""};
