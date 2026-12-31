@@ -20738,6 +20738,29 @@ TEST(literal_read_cursor_counted_field_projection_obeys_exact_count_ifs) {
   pass_count++;
 }
 
+TEST(literal_read_stream_option_request_uses_existing_read_grammar) {
+  shell_dep_literal_read_request_t request;
+  const char *words[] = {"-r", "-d", ":", "-n", "2", "--"};
+  uint32_t widths[] = {2, 2, 1, 2, 1, 2};
+  ASSERT(shell_dep_literal_read_request_decode(
+      words, widths, 6, SHELL_DEP_ENTRY_CHARACTERS_EITHER, &request));
+  ASSERT(request.raw && request.delimiter == ':' && request.count_selected &&
+         request.count == 2u && !request.ignore_delimiter);
+  words[1] = "-N";
+  words[2] = "3";
+  ASSERT(shell_dep_literal_read_request_decode(
+      words, widths, 3, SHELL_DEP_ENTRY_CHARACTERS_EITHER, &request));
+  ASSERT(request.raw && request.ignore_delimiter && request.count == 3u);
+  words[1] = "-u";
+  words[2] = "0";
+  ASSERT(!shell_dep_literal_read_request_decode(
+      words, widths, 3, SHELL_DEP_ENTRY_CHARACTERS_EITHER, &request));
+  words[1] = "-d";
+  ASSERT(!shell_dep_literal_read_request_decode(
+      words, widths, 2, SHELL_DEP_ENTRY_CHARACTERS_EITHER, &request));
+  pass_count++;
+}
+
 TEST(nonraw_read_record_stream_matches_escape_and_count_semantics) {
   static const struct {
     const char *source;
@@ -47569,6 +47592,7 @@ int main(int argc, char **argv) {
   RUN(literal_read_cursor_assigns_fields_of_the_same_consumed_record);
   RUN(literal_read_cursor_count_frames_retain_partial_eof);
   RUN(literal_read_cursor_counted_field_projection_obeys_exact_count_ifs);
+  RUN(literal_read_stream_option_request_uses_existing_read_grammar);
   RUN(nonraw_read_record_stream_matches_escape_and_count_semantics);
   RUN(literal_process_read_value_uses_the_same_record_stream);
   RUN(counted_scalar_equality_supplies_literal_on_one_raw_lane);

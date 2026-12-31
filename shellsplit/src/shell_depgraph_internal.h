@@ -77,6 +77,15 @@ bool shell_dep_literal_read_fields_step(
     shell_dep_literal_read_step_t *step, shell_dep_read_literal_fields_t *out)
     SHELL_NONNULL(1, 6, 8, 9, 10);
 
+/* Decode the literal option prefix of a direct read on a separately
+ * established default-input stream. The caller has already selected the
+ * option words and ordinary target list. Explicit descriptor selection
+ * is not a default-stream proof. Reuses the graph read framing grammar. */
+bool shell_dep_literal_read_request_decode(
+    const char *const *words, const uint32_t *lengths, unsigned count,
+    uint8_t character_mode, shell_dep_literal_read_request_t *out)
+    SHELL_NONNULL(1, 2, 5);
+
 /* Field projection of the same selected counted frame. Exact-count
  * read (-N) bypasses IFS rather than pretending its separator is empty
  * globally. More than one explicit target is not admitted on that lane

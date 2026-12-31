@@ -15280,7 +15280,7 @@ typedef struct {
   char utf8[4];
   uint8_t utf8_bytes;
   bool ignore_delimiter, ignore_nul_in_text, count_selected;
-  bool raw, escaped, utf8_escaped;
+  bool raw, escaped, utf8_escaped, explicit_fd;
   uint8_t *quoted; /* Optional bitset of escaped actual payload bytes. */
   char *output;    /* Optional bounded exact payload sink. */
   size_t capacity;
@@ -15467,6 +15467,133 @@ static SHELL_NONNULL(3) bool dep_read_delimiter_byte(unsigned char byte,
   return true;
 }
 
+static bool dep_read_decode_options(const char *const *words,
+                                    const uint32_t *lengths, unsigned count,
+                                    uint8_t character_mode,
+                                    dep_read_record_t *record) {
+  uint8_t *delimiter = &record->delimiter;
+  *delimiter = '\n';
+  record->character_mode = character_mode;
+  bool raw = false, fd_operand = false, delimiter_operand = false;
+  bool count_operand = false, terminal_text_operand = false;
+  for (unsigned at = 0u; at < count; ++at) {
+    const char *word = words[at];
+    uint32_t width = lengths[at];
+    shell_builtin_read_option_t roles;
+    if (!shell_builtin_read_scan_word(word, width, &roles) ||
+        roles.unresolved || roles.attached_dynamic || roles.parameter ||
+        roles.process_path)
+      return false;
+    if (terminal_text_operand) {
+      size_t decoded;
+      if (!shell_word_visit_static_argument(word, width, NULL, NULL, &decoded))
+        return false;
+      terminal_text_operand = false;
+      continue;
+    }
+    if (delimiter_operand) {
+      size_t decoded;
+      *delimiter = 0u; /* read -d '' uses NUL, not the default LF. */
+      if (!shell_word_visit_static_argument(
+              word, width, dep_read_delimiter_byte, delimiter, &decoded) ||
+          (*delimiter > 127u &&
+           record->character_mode == SHELL_DEP_ENTRY_CHARACTERS_EITHER))
+        return false;
+      delimiter_operand = false;
+      continue;
+    }
+    if (count_operand) {
+      unsigned value =
+          shell_builtin_read_number_value(&roles.number, false, true);
+      if (value != SHELL_READ_VALUE_NONZERO && value != SHELL_READ_VALUE_ZERO)
+        return false;
+      record->count_selected = true;
+      record->count = (uint32_t)roles.number.whole;
+      count_operand = false;
+      continue;
+    }
+    if (fd_operand) {
+      if (shell_builtin_read_number_value(&roles.number, false, true) ==
+          SHELL_READ_VALUE_INVALID)
+        return false;
+      fd_operand = false;
+      continue;
+    }
+    if (roles.end) {
+      record->raw = raw;
+      return at + 1u == count &&
+             dep_token_static_equals(&(dep_token_t){word, width}, "--");
+    }
+    if (!roles.option || !roles.valid || roles.readline || roles.position < 2u)
+      return false;
+    raw |= roles.raw;
+    if (roles.delimiter) {
+      if (roles.attached_static) {
+        if (!roles.delimiter_byte ||
+            (roles.delimiter_byte > 127u &&
+             record->character_mode == SHELL_DEP_ENTRY_CHARACTERS_EITHER))
+          return false;
+        *delimiter = roles.delimiter_byte;
+      }
+      delimiter_operand = !roles.attached_static;
+    } else if (roles.terminal_text) {
+      /* Own literal inputs are not terminals. The prompt and initial text
+       * have no role in the read record without Readline. Their words still
+       * must be fully literal, and the scanner excludes -e/-E above. */
+      terminal_text_operand = !roles.attached_static;
+    } else if (roles.operand_kind == SHELL_READ_NUMBER) {
+      record->ignore_delimiter |= roles.exact_count;
+      if (roles.attached_static) {
+        unsigned value =
+            shell_builtin_read_number_value(&roles.payload, false, true);
+        if (value != SHELL_READ_VALUE_NONZERO && value != SHELL_READ_VALUE_ZERO)
+          return false;
+        record->count_selected = true;
+        record->count = (uint32_t)roles.payload.whole;
+      } else {
+        count_operand = true;
+      }
+    } else if (roles.operand) {
+      if (roles.operand_kind != SHELL_READ_FD)
+        return false;
+      record->explicit_fd = true;
+      if (roles.attached_static) {
+        if (shell_builtin_read_number_value(&roles.payload, false, true) ==
+            SHELL_READ_VALUE_INVALID)
+          return false;
+      } else {
+        fd_operand = true;
+      }
+    }
+  }
+  /* The read plan still owns which literal open supplied this invocation;
+   * a numeric option is not itself proof of a descriptor binding. */
+  record->raw = raw;
+  return !fd_operand && !delimiter_operand && !count_operand &&
+         !terminal_text_operand;
+}
+
+bool shell_dep_literal_read_request_decode(
+    const char *const *words, const uint32_t *lengths, unsigned count,
+    uint8_t character_mode, shell_dep_literal_read_request_t *out) {
+  if (character_mode > SHELL_DEP_ENTRY_CHARACTERS_UTF8 ||
+      count > SHELL_DEP_MAX_TOKENS)
+    return false;
+  dep_read_record_t record = {0};
+  if (!dep_read_decode_options(words, lengths, count, character_mode,
+                               &record) ||
+      record.explicit_fd)
+    return false;
+  *out = (shell_dep_literal_read_request_t){
+      .count = record.count,
+      .delimiter = record.delimiter,
+      .character_mode = record.character_mode,
+      .raw = record.raw,
+      .count_selected = record.count_selected,
+      .ignore_delimiter = record.ignore_delimiter};
+  return true;
+}
+
 static SHELL_NONNULL(1, 3) const shell_dep_cmd_t *dep_read_plain_command(
     const shell_dep_graph_t *graph, uint32_t owner, dep_read_record_t *record) {
   const shell_dep_node_t *node = &graph->nodes[owner];
@@ -15491,107 +15618,12 @@ static SHELL_NONNULL(1, 3) const shell_dep_cmd_t *dep_read_plain_command(
     else
       return NULL;
   }
-  uint8_t *delimiter = &record->delimiter;
-  *delimiter = '\n';
-  record->character_mode = graph->entry_character_mode;
-  bool raw = false, fd_operand = false, delimiter_operand = false;
-  bool count_operand = false, terminal_text_operand = false;
-  for (unsigned at = cmd->effective_command_token + 1u; at < target; ++at) {
-    const char *word = cmd->tokens[at];
-    uint32_t width = cmd->token_lens[at];
-    shell_builtin_read_option_t roles;
-    if (!shell_builtin_read_scan_word(word, width, &roles) ||
-        roles.unresolved || roles.attached_dynamic || roles.parameter ||
-        roles.process_path)
-      return NULL;
-    if (terminal_text_operand) {
-      size_t decoded;
-      if (!shell_word_visit_static_argument(word, width, NULL, NULL, &decoded))
-        return NULL;
-      terminal_text_operand = false;
-      continue;
-    }
-    if (delimiter_operand) {
-      size_t decoded;
-      *delimiter = 0u; /* read -d '' uses NUL, not the default LF. */
-      if (!shell_word_visit_static_argument(
-              word, width, dep_read_delimiter_byte, delimiter, &decoded) ||
-          (*delimiter > 127u &&
-           record->character_mode == SHELL_DEP_ENTRY_CHARACTERS_EITHER))
-        return NULL;
-      delimiter_operand = false;
-      continue;
-    }
-    if (count_operand) {
-      unsigned value =
-          shell_builtin_read_number_value(&roles.number, false, true);
-      if (value != SHELL_READ_VALUE_NONZERO && value != SHELL_READ_VALUE_ZERO)
-        return NULL;
-      record->count_selected = true;
-      record->count = (uint32_t)roles.number.whole;
-      count_operand = false;
-      continue;
-    }
-    if (fd_operand) {
-      if (shell_builtin_read_number_value(&roles.number, false, true) ==
-          SHELL_READ_VALUE_INVALID)
-        return NULL;
-      fd_operand = false;
-      continue;
-    }
-    if (roles.end) {
-      record->raw = raw;
-      return at + 1u == target &&
-                     dep_token_static_equals(&(dep_token_t){word, width}, "--")
-                 ? cmd
-                 : NULL;
-    }
-    if (!roles.option || !roles.valid || roles.readline || roles.position < 2u)
-      return NULL;
-    raw |= roles.raw;
-    if (roles.delimiter) {
-      if (roles.attached_static) {
-        if (!roles.delimiter_byte ||
-            (roles.delimiter_byte > 127u &&
-             record->character_mode == SHELL_DEP_ENTRY_CHARACTERS_EITHER))
-          return NULL;
-        *delimiter = roles.delimiter_byte;
-      }
-      delimiter_operand = !roles.attached_static;
-    } else if (roles.terminal_text) {
-      /* Own literal inputs are not terminals. The prompt and initial text
-       * have no role in the read record without Readline. Their words still
-       * must be fully literal, and the scanner excludes -e/-E above. */
-      terminal_text_operand = !roles.attached_static;
-    } else if (roles.operand_kind == SHELL_READ_NUMBER) {
-      record->ignore_delimiter |= roles.exact_count;
-      if (roles.attached_static) {
-        unsigned value =
-            shell_builtin_read_number_value(&roles.payload, false, true);
-        if (value != SHELL_READ_VALUE_NONZERO && value != SHELL_READ_VALUE_ZERO)
-          return NULL;
-        record->count_selected = true;
-        record->count = (uint32_t)roles.payload.whole;
-      } else {
-        count_operand = true;
-      }
-    } else if (roles.operand) {
-      if (roles.operand_kind != SHELL_READ_FD)
-        return NULL;
-      if (roles.attached_static) {
-        if (shell_builtin_read_number_value(&roles.payload, false, true) ==
-            SHELL_READ_VALUE_INVALID)
-          return NULL;
-      } else {
-        fd_operand = true;
-      }
-    }
-  }
-  /* The read plan still owns which literal open supplied this invocation;
-   * a numeric option is not itself proof of a descriptor binding. */
-  record->raw = raw;
-  return !fd_operand && !delimiter_operand && !count_operand &&
-                 !terminal_text_operand
+  unsigned first = cmd->effective_command_token + 1u;
+  if (first > target)
+    return NULL;
+  return dep_read_decode_options(cmd->tokens + first, cmd->token_lens + first,
+                                 target - first, graph->entry_character_mode,
+                                 record)
              ? cmd
              : NULL;
 }
