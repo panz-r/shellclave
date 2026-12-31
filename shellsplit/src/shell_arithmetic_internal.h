@@ -122,6 +122,8 @@ typedef enum {
   SHELL_ARITH_UPDATE_SUBTRACT,
   SHELL_ARITH_UPDATE_ASSIGN,
   SHELL_ARITH_UPDATE_MULTIPLY,
+  SHELL_ARITH_UPDATE_DIVIDE,
+  SHELL_ARITH_UPDATE_REMAINDER,
 } shell_arithmetic_update_operator_t;
 
 /* One direct update to an ordinary scalar, without recursive arithmetic

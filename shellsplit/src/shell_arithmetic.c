@@ -2197,6 +2197,12 @@ bool shell_arithmetic_scalar_update(const char *source, size_t length,
     case '*':
       operation = SHELL_ARITH_UPDATE_MULTIPLY;
       break;
+    case '/':
+      operation = SHELL_ARITH_UPDATE_DIVIDE;
+      break;
+    case '%':
+      operation = SHELL_ARITH_UPDATE_REMAINDER;
+      break;
     default:
       return false;
     }
@@ -2248,6 +2254,17 @@ bool shell_arithmetic_apply_scalar_update(
     int64_t updated;
     if (!multiply(previous, operand, &updated))
       return false;
+    *written = updated;
+    *result = updated;
+    return true;
+  }
+  if (update->operation == SHELL_ARITH_UPDATE_DIVIDE ||
+      update->operation == SHELL_ARITH_UPDATE_REMAINDER) {
+    if (!operand || (previous == INT64_MIN && operand == -1))
+      return false;
+    int64_t updated = update->operation == SHELL_ARITH_UPDATE_DIVIDE
+                          ? previous / operand
+                          : previous % operand;
     *written = updated;
     *result = updated;
     return true;
