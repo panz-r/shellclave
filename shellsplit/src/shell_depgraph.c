@@ -32149,10 +32149,12 @@ typedef struct {
   shell_scalar_replacement_t replacement;
 } dep_loop_parameter_t;
 
-static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
-    const char *text, size_t length, dep_loop_parameter_t *parameter) {
+static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion_kind(
+    const char *text, size_t length, dep_loop_parameter_t *parameter,
+    unsigned *positional) {
   *parameter = (dep_loop_parameter_t){0};
-  if (dep_for_plain_parameter_name(text, length, &parameter->name,
+  if (!positional &&
+      dep_for_plain_parameter_name(text, length, &parameter->name,
                                    &parameter->name_length,
                                    &parameter->name_logical_length))
     return true;
@@ -32163,11 +32165,30 @@ static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
   bool measure = text[start] == '#';
   if (measure)
     start = shell_source_logical_following(text, end, start);
-  if (start == end ||
-      !(shell_ascii_alpha((unsigned char)text[start]) || text[start] == '_'))
-    return false;
-  size_t at = shell_scalar_transform_name_end(text, end, start,
-                                              &parameter->name_logical_length);
+  size_t at;
+  if (positional) {
+    /* Slots deliberately use a different namespace. The scalar operand
+     * parser below is shared; no named lookup or dependency is synthesized. */
+    unsigned index = 0u;
+    at = start;
+    while (at < end && shell_ascii_digit((unsigned char)text[at])) {
+      if (!shell_source_work_charge(1))
+        return false;
+      index = index * 10u + (unsigned)(text[at++] - '0');
+      if (index > SHELL_DEP_MAX_TOKENS)
+        return false;
+    }
+    if (at == start || !index)
+      return false;
+    *positional = index;
+    parameter->name_logical_length = at - start;
+  } else {
+    if (start == end ||
+        !(shell_ascii_alpha((unsigned char)text[start]) || text[start] == '_'))
+      return false;
+    at = shell_scalar_transform_name_end(text, end, start,
+                                         &parameter->name_logical_length);
+  }
   if (at == start)
     return false;
   parameter->name = text + start;
@@ -32265,6 +32286,22 @@ static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
   parameter->operand = operand;
   parameter->operand_length = bytes;
   return true;
+}
+
+static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
+    const char *text, size_t length, dep_loop_parameter_t *parameter) {
+  return dep_for_parse_parameter_expansion_kind(text, length, parameter, NULL);
+}
+
+static bool dep_sair_positional_selection(const char *text, size_t length,
+                                          unsigned *index,
+                                          dep_loop_parameter_t *selection) {
+  return length >= 5u && text[0] == '$' && text[1] == '{' &&
+         shell_ascii_digit((unsigned char)text[2]) &&
+         dep_for_parse_parameter_expansion_kind(text, length, selection,
+                                                index) &&
+         (selection->op == '-' || selection->op == 'D' ||
+          selection->op == '+' || selection->op == 'A');
 }
 
 bool shell_dep_scalar_length_test(const shell_dep_cmd_t *cmd,
@@ -34954,10 +34991,28 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
     uint8_t slot = UINT8_MAX;
     char *decimal = plan->decimal[plan->count];
     unsigned positional;
+    dep_loop_parameter_t positional_selection;
     if (parameter.kind == SHELL_WORD_FRAGMENT_PARAMETER &&
-        shell_word_special_reference(word->start + parameter.start,
-                                     parameter.after - parameter.start, "*",
-                                     false)) {
+        dep_sair_positional_selection(word->start + parameter.start,
+                                      parameter.after - parameter.start,
+                                      &positional, &positional_selection)) {
+      const dep_sair_positional_frame_t *frame = variables->positionals;
+      if (!frame || (!quote && !case_word))
+        return SHELL_DEP_EUNMODELED;
+      const shell_dep_word_value_t *field =
+          positional <= frame->count ? &frame->fields[positional - 1u] : NULL;
+      /* NULL is a proved unset slot and differs from an actual empty field. */
+      selected = field ? field->first : NULL;
+      selected_length = field ? field->first_length : 0u;
+      identity = field ? (uintptr_t)field : (uintptr_t)frame;
+      if (!dep_for_resolve_parameter_mode(&positional_selection, &selected,
+                                          &selected_length, decimal, mode,
+                                          variables->character_bounds))
+        return dep_composition_status(SHELL_DEP_EUNMODELED);
+    } else if (parameter.kind == SHELL_WORD_FRAGMENT_PARAMETER &&
+               shell_word_special_reference(word->start + parameter.start,
+                                            parameter.after - parameter.start,
+                                            "*", false)) {
       const dep_sair_positional_frame_t *frame = variables->positionals;
       /* In a scalar/quoted context, $* joins actual fields separated by
        * the first IFS byte. This lowering contract proves default IFS only.
@@ -47710,7 +47765,11 @@ static SHELL_NONNULL(1, 2, 3) bool dep_sair_fragment_read(
   *parameter = (dep_loop_parameter_t){0};
   if (fragment->kind == SHELL_WORD_FRAGMENT_PARAMETER) {
     unsigned positional;
-    if (shell_word_special_reference(word->start + fragment->start,
+    dep_loop_parameter_t selection;
+    if (dep_sair_positional_selection(word->start + fragment->start,
+                                      fragment->after - fragment->start,
+                                      &positional, &selection) ||
+        shell_word_special_reference(word->start + fragment->start,
                                      fragment->after - fragment->start, "#*",
                                      false) ||
         shell_word_positional_length_reference(
