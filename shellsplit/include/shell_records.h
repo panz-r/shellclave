@@ -293,7 +293,9 @@ typedef struct {
 } shell_record_entry_t;
 typedef struct {
   shell_record_loop_t loop;
-  shell_record_bytes_t target;
+  /* In assignment order, including shadowed occurrences. The implicit
+   * REPLY occupies slot zero even though target_count is zero. */
+  shell_record_bytes_t targets[SHELL_DEP_MAX_TOKENS];
   bool temporary_ifs;
 } shell_record_guard_plan_t;
 /* Complete direct guard word list. Target and separator spans borrow
@@ -308,6 +310,7 @@ shell_record_status_t shell_record_guard_plan(shell_record_bytes_t guard,
  * A later policy must independently identify the invocation. */
 typedef struct {
   shell_record_bytes_t command, operand, redirects;
+  unsigned field;
 } shell_record_command_t;
 shell_record_status_t
 shell_record_command(shell_record_bytes_t body,

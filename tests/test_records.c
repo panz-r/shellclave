@@ -412,7 +412,7 @@ static void guard_binds_real_destination_and_entry_ifs(void) {
   shell_record_guard_plan_t p;
   CHECK(shell_record_guard_plan(SPAN("read -r job"), &entry, &p) ==
             SHELL_RECORD_OK &&
-        p.loop.reader.raw && p.target.length == 3 &&
+        p.loop.reader.raw && p.targets[0].length == 3 &&
         p.loop.reader.ifs.length == 3);
   CHECK(shell_record_guard_plan(SPAN("read job"), &entry, &p) ==
             SHELL_RECORD_OK &&
@@ -422,6 +422,9 @@ static void guard_binds_real_destination_and_entry_ifs(void) {
   CHECK(shell_record_guard_plan(SPAN("read -r x; y"), &entry, &p) ==
         SHELL_RECORD_UNKNOWN);
   CHECK(shell_record_guard_plan(SPAN("read -r x y"), &entry, &p) ==
+            SHELL_RECORD_OK &&
+        p.loop.reader.target_count == 2);
+  CHECK(shell_record_guard_plan(SPAN("read -r x IFS"), &entry, &p) ==
         SHELL_RECORD_UNKNOWN);
   entry.known_ifs = false;
   CHECK(shell_record_guard_plan(SPAN("read job"), &entry, &p) ==
@@ -465,7 +468,7 @@ static void recovery_requires_the_written_scalar(void) {
 }
 
 static void command_field_must_be_whole_and_quoted(void) {
-  shell_record_guard_plan_t p = {.target = SPAN("item")};
+  shell_record_guard_plan_t p = {.targets = {SPAN("item")}};
   shell_record_command_t c;
   CHECK(shell_record_command(SPAN("worker \"$item\" <&0"), &p, &c) ==
             SHELL_RECORD_OK &&
@@ -831,7 +834,7 @@ static void implicit_reply_is_not_an_explicit_ifs_target(void) {
   CHECK(shell_record_guard_plan(SPAN("read -r -d x"), &in.entry, &g) ==
             SHELL_RECORD_OK &&
         !g.loop.reader.target_count && g.loop.reader.delimiter == 'x' &&
-        g.target.length == 5);
+        g.targets[0].length == 5);
   CHECK(shell_record_guard_plan(SPAN("read -r -d"), &in.entry, &g) ==
         SHELL_RECORD_UNKNOWN);
   CHECK(shell_record_guard_plan(SPAN("read -r job"), &in.entry, &g) ==
@@ -847,6 +850,31 @@ static void implicit_reply_is_not_an_explicit_ifs_target(void) {
   sg_record_result_t r = sg_record_evaluate(s, strlen(s), &in, &rule);
   CHECK(r.status == SG_EFFECT_NO_MATCH && r.coverage.visited == 3 &&
         !r.changed);
+  st_policy_free(p);
+}
+
+static void last_assignment_is_the_reached_scalar(void) {
+  shell_record_inputs_t in = queue_inputs();
+  shell_record_file_t f = {SPAN("queue"), SPAN("id:A:B\nz:C")};
+  in.files = &f;
+  in.file_count = 1;
+  st_policy_t *p = make_shape("worker *");
+  sg_record_rule_t rule = {.form = {.shape = p},
+                           .delimiter = '\n',
+                           .check_manifest = true,
+                           .manifest = SPAN("3:A:B,1:C,")};
+  const char *s =
+      "while IFS=: read -r x x || [[ -n $x ]]; do worker \"$x\"; done <queue";
+  CHECK(sg_record_evaluate(s, strlen(s), &in, &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  s = "while IFS=: read -r key value || [[ -n $key ]]; do worker \"$value\"; "
+      "done <queue";
+  CHECK(sg_record_evaluate(s, strlen(s), &in, &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  f.input = SPAN("a:b\n:tail");
+  sg_record_result_t r = sg_record_evaluate(s, strlen(s), &in, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.coverage.missing == 2 &&
+        r.coverage.summary.last.assigned.fields[1].length == 4);
   st_policy_free(p);
 }
 
@@ -881,6 +909,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  last_assignment_is_the_reached_scalar();
   implicit_reply_is_not_an_explicit_ifs_target();
   nul_framing_has_a_separate_policy_domain();
   counted_read_does_not_invent_complete_physical_lines();

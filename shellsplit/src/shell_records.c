@@ -536,6 +536,21 @@ static bool scalar_word(shell_record_bytes_t w, shell_record_bytes_t name,
   }
   return equal_bytes(w, name);
 }
+static bool selected_field(const shell_record_guard_plan_t *plan,
+                           shell_record_bytes_t word, bool quoted,
+                           unsigned *field) {
+  unsigned i = plan->loop.reader.target_count;
+  if (!i)
+    i = 1;
+  while (i) {
+    --i;
+    if (scalar_word(word, plan->targets[i], quoted)) {
+      *field = i;
+      return true;
+    }
+  }
+  return false;
+}
 shell_record_status_t shell_record_guard_plan(shell_record_bytes_t guard,
                                               const shell_record_entry_t *entry,
                                               shell_record_guard_plan_t *out) {
@@ -594,11 +609,17 @@ shell_record_status_t shell_record_guard_plan(shell_record_bytes_t guard,
       return SHELL_RECORD_UNKNOWN;
   }
   bool implicit = first == n;
-  if (!implicit && ((!temporary && !entry->known_ifs) || n - first != 1 ||
-                    !ordinary_identifier(options[first])))
+  if (!implicit && !temporary && !entry->known_ifs)
     return SHELL_RECORD_UNKNOWN;
-  shell_record_guard_plan_t plan = {
-      .target = implicit ? (shell_record_bytes_t){"REPLY", 5} : options[first]};
+  shell_record_guard_plan_t plan = {0};
+  unsigned destinations = n - first;
+  if (implicit)
+    plan.targets[0] = (shell_record_bytes_t){"REPLY", 5};
+  for (unsigned i = 0; i < destinations; ++i) {
+    if (!ordinary_identifier(options[first + i]))
+      return SHELL_RECORD_UNKNOWN;
+    plan.targets[i] = options[first + i];
+  }
   n = first;
   const char *args[SHELL_DEP_MAX_TOKENS] = {0};
   uint32_t widths[SHELL_DEP_MAX_TOKENS] = {0};
@@ -638,7 +659,9 @@ shell_record_status_t shell_record_guard_plan(shell_record_bytes_t guard,
   if (!shell_dep_literal_read_request_decode(args, widths, n,
                                              entry->character_mode, &q))
     return SHELL_RECORD_UNKNOWN;
-  plan.loop.reader = (shell_record_reader_t){.target_count = implicit ? 0u : 1u,
+  if (q.ignore_delimiter && destinations > 1u)
+    return SHELL_RECORD_UNKNOWN;
+  plan.loop.reader = (shell_record_reader_t){.target_count = destinations,
                                              .ifs = ifs,
                                              .raw = q.raw,
                                              .counted = q.count_selected,
@@ -647,7 +670,7 @@ shell_record_status_t shell_record_guard_plan(shell_record_bytes_t guard,
                                              .character_mode = q.character_mode,
                                              .delimiter = q.delimiter};
   if (recover) {
-    if (!scalar_word(selection, plan.target, false))
+    if (!selected_field(&plan, selection, false, &plan.loop.guard.field))
       return SHELL_RECORD_UNKNOWN;
     plan.loop.guard.recover = true;
   }
@@ -665,7 +688,7 @@ shell_record_command(shell_record_bytes_t body,
   shell_record_command_t cmd = {0};
   if (!take_word(&body, &cmd.command) || !literal_path(cmd.command) ||
       !take_word(&body, &cmd.operand) ||
-      !scalar_word(cmd.operand, plan->target, true))
+      !selected_field(plan, cmd.operand, true, &cmd.field))
     return SHELL_RECORD_UNKNOWN;
   /* The tail must be validated separately before admission. Reject ordinary
    * extra arguments here, not just unrecognized operators. */
@@ -784,7 +807,8 @@ reached_request(unsigned n, const shell_record_read_t *read,
                 shell_record_effect_t *effect, void *opaque) {
   program_ctx_t *ctx = opaque;
   const shell_record_program_t *p = ctx->program;
-  const shell_dep_read_literal_field_t *field = &read->assigned.fields[0];
+  const shell_dep_read_literal_field_t *field =
+      &read->assigned.fields[p->command.field];
   shell_record_request_t req = {
       .ordinal = n,
       .command = p->command.command,
