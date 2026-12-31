@@ -2099,9 +2099,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) unsigned control_refine_positional_returns(
           !known) {
         size_t verdict;
         if (!shell_reached_positional_pair_project_limited(
-                dep, flow, &schedule, owner, positional_indices[0],
+                dep, flow, &schedule, frames, owner, positional_indices[0],
                 positional_indices[1], &verdict, &known, &remaining,
-                control_positional_numeric_pair_path, &pair_numeric) ||
+                control_positional_numeric_pair_path, &pair_numeric,
+                control_positional_named_lookup, &bindings) ||
             !known) {
           result |= CONTROL_GUARDS_UNRESOLVED;
           continue;
@@ -2155,9 +2156,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) unsigned control_refine_positional_returns(
           size_t relation;
           bool agreed;
           if (!shell_reached_positional_pair_project_limited(
-                  dep, flow, &schedule, owner, indices[0], indices[1],
+                  dep, flow, &schedule, frames, owner, indices[0], indices[1],
                   &relation, &agreed, &remaining, control_positional_equal_pair,
-                  NULL) ||
+                  NULL, control_positional_named_lookup, &bindings) ||
               !agreed) {
             result |= CONTROL_GUARDS_UNRESOLVED;
             continue;

@@ -94,10 +94,12 @@ typedef bool (*shell_reached_positional_pair_project_fn)(
  * suffices, not a Cartesian product of reaching values. */
 bool shell_reached_positional_pair_project_limited(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
-    const shell_flow_schedule_t *schedule, uint8_t owner, unsigned left,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner, unsigned left,
     unsigned right, size_t *value, bool *known, uint32_t *remaining,
-    shell_reached_positional_pair_project_fn project, void *context)
-    SHELL_NONNULL(1, 2, 3, 7, 8, 9, 10);
+    shell_reached_positional_pair_project_fn project, void *context,
+    shell_reached_positional_named_lookup_fn lookup, void *lookup_context)
+    SHELL_NONNULL(1, 2, 3, 8, 9, 10, 11);
 typedef bool (*shell_reached_positional_project_fn)(const char *bytes,
                                                     size_t length,
                                                     size_t *value,

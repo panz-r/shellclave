@@ -5223,9 +5223,11 @@ static bool flow_positional_field_impl(
 
 bool shell_reached_positional_pair_project_limited(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
-    const shell_flow_schedule_t *schedule, uint8_t owner, unsigned left,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner, unsigned left,
     unsigned right, size_t *value, bool *known, uint32_t *remaining,
-    shell_reached_positional_pair_project_fn project, void *context) {
+    shell_reached_positional_pair_project_fn project, void *context,
+    shell_reached_positional_named_lookup_fn lookup, void *lookup_context) {
   *known = false;
   if (!schedule->acyclic || !left || !right || left > SHELL_DEP_MAX_TOKENS ||
       right > SHELL_DEP_MAX_TOKENS)
@@ -5295,11 +5297,38 @@ bool shell_reached_positional_pair_project_limited(
             char x[SHELL_REACHED_VECTOR_CAPACITY],
                 y[SHELL_REACHED_VECTOR_CAPACITY];
             size_t xn, yn, verdict;
-            if (!shell_word_write_static_argument(
-                    cmd->tokens[a], cmd->token_lens[a], x, sizeof x, &xn) ||
-                !shell_word_write_static_argument(
-                    cmd->tokens[b], cmd->token_lens[b], y, sizeof y, &yn) ||
-                !project(x, xn, y, yn, &verdict, context) ||
+            char *outputs[2] = {x, y};
+            size_t *lengths[2] = {&xn, &yn};
+            unsigned tokens[2] = {a, b};
+            for (unsigned side = 0; side < 2u; ++side) {
+              unsigned token = tokens[side];
+              if (shell_word_write_static_argument(
+                      cmd->tokens[token], cmd->token_lens[token], outputs[side],
+                      SHELL_REACHED_VECTOR_CAPACITY, lengths[side]))
+                continue;
+              if (!frames || !lookup)
+                return true;
+              selected_replacement_composition_t input = {
+                  .dep = dep,
+                  .flow = flow,
+                  .schedule = schedule,
+                  .frames = frames,
+                  .frame = frames[point->owner],
+                  .owner = point->owner,
+                  .remaining = remaining,
+                  .lookup = lookup,
+                  .lookup_context = lookup_context};
+              bool exact = shell_word_write_completed_positional_value(
+                  cmd->tokens[token], cmd->token_lens[token],
+                  selected_replacement_named, selected_replacement_position,
+                  &input, dep->entry_character_mode, outputs[side],
+                  SHELL_REACHED_VECTOR_CAPACITY, lengths[side]);
+              if (input.limited)
+                return false;
+              if (!exact)
+                return true;
+            }
+            if (!project(x, xn, y, yn, &verdict, context) ||
                 (candidate && selected != verdict))
               return true;
             candidate = true;
