@@ -7527,8 +7527,10 @@ static bool flow_getopts_data_word(const shell_dep_cmd_t *cmd, unsigned token,
   size_t width = cmd->token_lens[token];
   const char *name;
   size_t name_length;
-  if (shell_word_bare_named_parameter(word, width, &name, &name_length) &&
-      shell_builtin_plain_scalar_name(name, name_length))
+  unsigned index;
+  if ((shell_word_bare_named_parameter(word, width, &name, &name_length) &&
+       shell_builtin_plain_scalar_name(name, name_length)) ||
+      shell_word_bare_positional_reference(word, width, &index))
     return false; /* lexical count is not actual split count */
   *out = (flow_getopts_data_word_t){
       .kind = FLOW_GETOPTS_SCALAR,
@@ -7655,6 +7657,40 @@ static bool flow_getopts_actual_plan(flow_getopts_actual_data_t *actual) {
         return false;
       }
       *actual->remaining -= (uint32_t)cost;
+      unsigned position;
+      bool indexed = shell_word_bare_positional_reference(
+          cmd->tokens[token], cmd->token_lens[token], &position);
+      if (indexed) {
+        if (!actual->lookup)
+          return false;
+        selected_replacement_composition_t input = {
+            .dep = actual->dep,
+            .flow = actual->flow,
+            .schedule = actual->schedule,
+            .frames = actual->frames,
+            .frame = actual->frames[actual->owner],
+            .owner = actual->owner,
+            .remaining = actual->remaining,
+            .lookup = actual->lookup,
+            .lookup_context = actual->lookup_context};
+        const char *bytes = NULL;
+        size_t length = 0u;
+        shell_word_scalar_binding_t binding =
+            selected_replacement_position(position, &bytes, &length, &input);
+        shell_reached_vector_cache_t cache = {0};
+        const shell_dep_word_value_t *value =
+            shell_reached_split_bound_scalar_materialize(
+                actual->owner, binding, bytes, length,
+                actual->dep->entry_character_mode, actual->lookup,
+                actual->lookup_context, &cache, actual->remaining,
+                &input.limited);
+        bool admitted = flow_getopts_plan_split(actual, token, value);
+        shell_reached_vector_destroy(&cache);
+        actual->limited |= input.limited;
+        if (!admitted)
+          return false;
+        continue;
+      }
       const char *name;
       size_t width;
       if (shell_word_bare_named_parameter(
