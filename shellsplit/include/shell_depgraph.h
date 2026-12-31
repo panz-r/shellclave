@@ -1948,6 +1948,10 @@ typedef enum {
    * actual name width; detail is distinct populated cardinality. The exact
    * sparse key/value inventory is reborrowed from this immutable source. */
   SHELL_SAIR_SPARSE_ARRAY_REPLACE,
+  /* A complete actual defined-subscript vector in one quoted for-list
+   * source word. index is its cardinality; following exact field snapshots
+   * keep this source role rather than pretending to be positional slots. */
+  SHELL_SAIR_SPARSE_ARRAY_KEYS,
 } shell_sair_operation_kind_t;
 
 typedef enum {

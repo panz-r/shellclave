@@ -54841,9 +54841,25 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   return status;
 }
 
-/* A whole quoted vector has actual cardinality, not a joined scalar.
- * Initially qualify the single lexical word; later list grammar can add
- * other contributions without changing this marker's meaning. */
+static bool dep_sair_whole_for_sparse_keys(
+    const char *source, const shell_loop_span_t *span, size_t *start,
+    size_t *end, shell_dep_sparse_reference_t *reference) {
+  size_t next, finish;
+  return span->words_start &&
+         shell_tokenizer_for_list_word(source, span->words_end,
+                                       span->words_start, start, end) &&
+         *end > *start + 2u && source[*start] == '"' &&
+         source[*end - 1u] == '"' &&
+         shell_dep_sparse_reference(source + *start + 1u, *end - *start - 2u,
+                                    reference) &&
+         reference->kind == SHELL_DEP_SPARSE_REFERENCE_KEYS &&
+         shell_tokenizer_for_list_word(source, span->words_end, *end, &next,
+                                       &finish) &&
+         next == finish;
+}
+
+/* An omitted list or a single positional vector supplies one iteration
+ * per expanded field. */
 static bool dep_sair_whole_for_vector(const char *source,
                                       const shell_loop_span_t *span,
                                       size_t *start, size_t *end) {
@@ -54972,6 +54988,31 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
     list->name_length = length;
   }
   size_t vector_start, vector_end;
+  shell_dep_sparse_reference_t sparse;
+  if (dep_sair_whole_for_sparse_keys(source, span, &vector_start, &vector_end,
+                                     &sparse)) {
+    const shell_dep_sparse_literal_array_t *array = script->array;
+    if (!array || sparse.name_length != array->name_length ||
+        memcmp(sparse.name, array->name, array->name_length) ||
+        array->count > DEP_FOR_ITERATION_LIMIT)
+      return SHELL_DEP_EUNMODELED;
+    shell_dep_word_value_t keys[SHELL_DEP_MAX_TOKENS];
+    unsigned actual;
+    if (!shell_dep_sparse_literal_keys(array->name, array->source_length, array,
+                                       keys, SHELL_DEP_MAX_TOKENS, &actual))
+      return SHELL_DEP_EUNMODELED;
+    *count = actual;
+    shell_dep_for_binding_t *bindings = shell_source_scratch_take_array(
+        *count, sizeof(*bindings), _Alignof(shell_dep_for_binding_t));
+    if (*count && !bindings)
+      return SHELL_DEP_EWORKSPACE;
+    for (unsigned j = 0; j < actual; ++j)
+      bindings[j] = (shell_dep_for_binding_t){.source_start = vector_start,
+                                              .source_end = vector_end,
+                                              .word = keys[j]};
+    list->values = bindings;
+    return SHELL_DEP_OK;
+  }
   if (dep_sair_whole_for_vector(source, span, &vector_start, &vector_end)) {
     const dep_sair_positional_frame_t *frame = script->positionals;
     dep_sair_vector_layout_t layout;
@@ -57358,10 +57399,15 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
               goto fail;
           }
           size_t vector_start, vector_end;
-          bool vector = !span->literal &&
+          shell_dep_sparse_reference_t sparse_reference;
+          bool sparse =
+              !span->literal && dep_sair_whole_for_sparse_keys(
+                                    script->source, span, &vector_start,
+                                    &vector_end, &sparse_reference);
+          bool vector = !sparse && !span->literal &&
                         dep_sair_whole_for_vector(script->source, span,
                                                   &vector_start, &vector_end);
-          bool mixed = !vector && !span->literal &&
+          bool mixed = !sparse && !vector && !span->literal &&
                        dep_sair_mixed_for_vector(script->source, span);
           if (mixed) {
             status = dep_sair_plan_op(
@@ -57371,8 +57417,10 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
             if (status != SHELL_DEP_OK)
               goto fail;
           }
-          if (vector) {
-            status = dep_sair_plan_op(script, SHELL_SAIR_POSITIONAL_LIST,
+          if (vector || sparse) {
+            status = dep_sair_plan_op(script,
+                                      sparse ? SHELL_SAIR_SPARSE_ARRAY_KEYS
+                                             : SHELL_SAIR_POSITIONAL_LIST,
                                       vector_start, vector_end - vector_start,
                                       (uint32_t)count, 0, SHELL_SAIR_VALUE_NONE,
                                       NULL, 0);
@@ -57392,9 +57440,10 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
               shell_word_positional_slice_t slice;
               bool sliced;
               bool vector_field =
-                  vector || (mixed && dep_sair_for_word_vector(
-                                          script->source, value->source_start,
-                                          value->source_end, &slice, &sliced));
+                  sparse || vector ||
+                  (mixed && dep_sair_for_word_vector(
+                                script->source, value->source_start,
+                                value->source_end, &slice, &sliced));
               status = vector_field
                            ? dep_sair_plan_op(
                                  script, SHELL_SAIR_VALUE_COMPOSITION,
