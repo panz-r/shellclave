@@ -5221,6 +5221,56 @@ static bool flow_positional_field_impl(
   return true;
 }
 
+/* A selected pair can be forwarded without changing its ordinal delta
+ * only if both coordinates are actual pure positional fields. */
+static bool flow_pair_forwarded_coordinate(const shell_dep_cmd_t *cmd,
+                                           shell_flow_positional_frame_t frame,
+                                           unsigned selected,
+                                           unsigned *source) {
+  unsigned start = cmd->effective_command_token + 2u;
+  for (unsigned token = start; token < cmd->token_count; ++token) {
+    const char *word = cmd->tokens[token];
+    size_t width = cmd->token_lens[token];
+    if (shell_word_bare_split_reference(word, width))
+      return false;
+    bool whole = shell_expand_positional_word(word, width) ==
+                 SHELL_POSITIONAL_WORD_VECTOR;
+    shell_word_positional_slice_t request;
+    bool sliced = shell_word_quoted_positional_slice(word, width, &request) &&
+                  !request.joined;
+    shell_word_positional_affix_t affix;
+    unsigned repetitions;
+    if (shell_word_positional_affixes(word, width, &affix) ||
+        shell_word_repeated_positional_vectors(word, width, &repetitions))
+      return false;
+    if (whole || sliced) {
+      shell_flow_positional_frame_t span = {.owner = SHELL_FLOW_NO_OWNER,
+                                            .count = frame.count};
+      if (sliced && !shell_reached_positional_slice_frame(&span, request))
+        return false;
+      if (span.count == UINT8_MAX) {
+        if (whole && selected < shell_flow_positional_minimum(frame)) {
+          *source = selected + 1u;
+          return true;
+        }
+        return false;
+      }
+      if (selected < span.count) {
+        *source = span.skipped + selected + 1u;
+        return true;
+      }
+      selected -= span.count;
+      continue;
+    }
+    if (!selected) {
+      return shell_word_quoted_positional_reference(word, width, source) &&
+             *source <= shell_flow_positional_minimum(frame);
+    }
+    --selected;
+  }
+  return false;
+}
+
 bool shell_reached_positional_pair_project_limited(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_schedule_t *schedule,
@@ -5276,10 +5326,26 @@ bool shell_reached_positional_pair_project_limited(
           needed <<= shift;
         } else if (cmd && flow_positional_mutator(cmd)) {
           if (!shell_dep_literal_positional_set(cmd, &first)) {
-            if (!shell_dep_positional_set_shape(cmd, &fixed, &vectors,
-                                                &slices) ||
-                vectors || slices)
+            if (!shell_dep_positional_set_shape(cmd, &fixed, &vectors, &slices))
               return true;
+            if (vectors || slices) {
+              if (!frames)
+                return true;
+              uint64_t forwarded = 0u;
+              while (needed) {
+                unsigned at = shell_ctz64(needed), a, b;
+                needed &= needed - 1u;
+                if (!flow_pair_forwarded_coordinate(cmd, frames[point->owner],
+                                                    at, &a) ||
+                    !flow_pair_forwarded_coordinate(cmd, frames[point->owner],
+                                                    at + delta, &b) ||
+                    b < a || b - a != delta || !a || a > ceiling)
+                  return true;
+                forwarded |= UINT64_C(1) << (a - 1u);
+              }
+              needed = forwarded;
+              break;
+            }
             first = cmd->effective_command_token + 2u;
           }
           while (needed) {

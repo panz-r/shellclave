@@ -20451,6 +20451,18 @@ test_byte_policy_respects_attested_character_guard_reachability(void) {
   check(gate, "set -- x y; [[ \"$1\" == \"$2\" ]] && label 'éé'",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate,
+        "if probe; then set -- one one; else set -- two two; fi; "
+        "set -- junk \"$@\" && [[ \"$2\" != \"$3\" ]] && label 'éé'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then set -- x 1 2; else set -- y 3 4; fi; "
+        "set -- \"${@:2}\" && test \"$1\" -ge \"$2\" && label 'éé'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then set -- one two; else set -- two one; fi; "
+        "set -- junk \"$@\" && [[ \"$2\" == \"$3\" ]] && label 'éé'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
         "if probe; then a=one && b=one && set -- \"$a\" \"$b\"; "
         "else a=two && b=two && set -- \"$a\" \"$b\"; fi && a=other && "
         "[[ \"$1\" != \"$2\" ]] && label 'éé'",
