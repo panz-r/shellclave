@@ -42528,6 +42528,7 @@ typedef enum {
   DEP_LOOP_TRANSFER_NONE,
   DEP_LOOP_TRANSFER_BREAK,
   DEP_LOOP_TRANSFER_CONTINUE,
+  DEP_LOOP_TRANSFER_RETURN,
 } dep_loop_transfer_t;
 
 /* Allow one trailing file redirect per standard descriptor outside
@@ -47740,6 +47741,8 @@ typedef struct {
   uint32_t active_function;
   uint64_t active_function_mask;
   unsigned active_function_depth;
+  bool return_pending;
+  uint16_t return_raw;
   const dep_refinement_observer_t *refinement;
   dep_loop_segment_span_t segments[DEP_SCRIPT_UNROLL_LIMIT];
   size_t segment_count, remaining_stages;
@@ -48914,6 +48917,10 @@ dep_loop_activate_function(dep_loop_lowering_t *script, size_t function,
   script->active_function = (uint32_t)function + 1u;
   script->active_function_mask |= UINT64_C(1) << function;
   ++script->active_function_depth;
+  bool caller_pending = script->return_pending;
+  uint16_t caller_raw = script->return_raw;
+  uint32_t caller_transfer = script->transfer_target;
+  script->return_pending = false;
   if (tail.compound_body) {
     size_t caller_span = script->next_span;
     uint32_t caller_loop = script->loop_target;
@@ -48922,13 +48929,22 @@ dep_loop_activate_function(dep_loop_lowering_t *script, size_t function,
     dep_loop_transfer_t transfer;
     status = dep_loop_lower_list(script, def->body_start, tail.execution_end,
                                  DEP_LOOP_TRANSFER_NONE, &transfer);
-    if (status == SHELL_DEP_OK && transfer != DEP_LOOP_TRANSFER_NONE)
+    if (status == SHELL_DEP_OK && transfer != DEP_LOOP_TRANSFER_NONE &&
+        (transfer != DEP_LOOP_TRANSFER_RETURN || !script->return_pending))
       status = SHELL_DEP_EUNMODELED;
     script->next_span = caller_span;
     script->loop_target = caller_loop;
   } else
     status = dep_loop_record_list(script, def->body_start, tail.execution_end,
                                   DEP_LOOP_TRANSFER_NONE);
+  if (status == SHELL_DEP_OK && script->return_pending) {
+    tail.raw = script->return_raw;
+    tail.request_end = 0; /* actual earlier request is already in journal */
+    tail.compound_terminal = false;
+  }
+  script->return_pending = caller_pending;
+  script->return_raw = caller_raw;
+  script->transfer_target = caller_transfer;
   if (status == SHELL_DEP_OK && tail.compound_terminal)
     tail.raw = script->observed_status;
   if (status == SHELL_DEP_OK && tail.request_end) {
@@ -48995,6 +49011,41 @@ static SHELL_NONNULL(1) shell_dep_error_t
       dep_token_list_t argv;
       if (scan_tokens(source, offset, r->len, r->kind, &argv) || argv.malformed)
         return SHELL_DEP_EUNMODELED;
+      if (script->active_function && argv.count &&
+          dep_token_static_equals(&argv.tokens[0], "return")) {
+        if (script->loop_target != SHELL_SAIR_NO_SELECTION ||
+            plan->body.group_count || r->modifiers ||
+            (r->features & SHELL_FEAT_BACKGROUND) ||
+            (r->type != SHELL_TYPE_SIMPLE && r->type != SHELL_TYPE_SEMICOLON) ||
+            (j + 1u < plan->body.count &&
+             plan->body.cmds[j + 1u].type != SHELL_TYPE_SIMPLE &&
+             plan->body.cmds[j + 1u].type != SHELL_TYPE_SEMICOLON) ||
+            !dep_sair_return_request_shape(&argv))
+          return SHELL_DEP_EUNMODELED;
+        status = dep_loop_record_reached_segment(script, cursor, offset,
+                                                 DEP_LOOP_TRANSFER_NONE);
+        if (status != SHELL_DEP_OK)
+          return status;
+        dep_sair_function_tail_t request = {.request_start = offset,
+                                            .request_end = offset + r->len};
+        const dep_loop_variable_view_t returning =
+            dep_loop_variable_view(script);
+        uint16_t raw;
+        status =
+            dep_sair_resolve_return_request(source, &request, &returning, &raw);
+        if (status != SHELL_DEP_OK)
+          return status;
+        status = dep_sair_plan_op(
+            script, SHELL_SAIR_FUNCTION_RETURN_REQUEST, offset, r->len,
+            (uint32_t)script->spans[script->active_function - 1u].start, raw,
+            SHELL_SAIR_VALUE_NONE, NULL, 0);
+        if (status == SHELL_DEP_OK) {
+          script->return_pending = true;
+          script->return_raw = raw;
+          script->transfer_target = SHELL_SAIR_NO_SELECTION;
+        }
+        return status;
+      }
       size_t function = dep_sair_function_target(
           source, script->spans, script->function_definitions, &argv);
       if (function != SIZE_MAX) {
@@ -53203,21 +53254,30 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
           status = SHELL_DEP_EUNMODELED;
         if (status != SHELL_DEP_OK)
           goto fail;
-        top->as.list.child_end = child->end;
-        top->state = DEP_LOOP_LOWER_LIST_AFTER_COMPOUND;
-        dep_loop_lower_frame_t *child_frame =
-            dep_loop_lower_push_compound(top, owner);
-        if (!child_frame) {
-          status = SHELL_DEP_EWORKSPACE;
-          goto fail;
+        if (script->return_pending) {
+          top->transfer = DEP_LOOP_TRANSFER_RETURN;
+          dep_loop_skip_compound_spans(script, top->as.list.end);
+          complete = true;
+          /* Continue through the shared completion path below. */
+        } else {
+          top->as.list.child_end = child->end;
+          top->state = DEP_LOOP_LOWER_LIST_AFTER_COMPOUND;
+          dep_loop_lower_frame_t *child_frame =
+              dep_loop_lower_push_compound(top, owner);
+          if (!child_frame) {
+            status = SHELL_DEP_EWORKSPACE;
+            goto fail;
+          }
+          top = child_frame;
         }
-        top = child_frame;
       } else {
         top->transfer = top->as.list.tail_transfer;
         status = dep_loop_record_list(script, top->as.list.cursor,
                                       top->as.list.reached, top->transfer);
         if (status != SHELL_DEP_OK)
           goto fail;
+        if (script->return_pending)
+          top->transfer = DEP_LOOP_TRANSFER_RETURN;
         dep_loop_skip_compound_spans(script, top->as.list.end);
         complete = true;
       }
@@ -62077,6 +62137,8 @@ typedef struct {
   uint8_t function_guard_truth;
   bool boundary_status_available;
   uint16_t last_status; /* independently replayed completed list byte */
+  bool return_pending;
+  uint16_t return_raw;
   uint32_t cursor, ordinal, transfer_target;
   const dep_loop_documents_t *documents;
   uint32_t last_heredoc; /* marked span index plus one */
@@ -62200,6 +62262,43 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
     bool incoming_status = status_available;
     uint16_t incoming_byte = r->last_status;
     r->last_status = 0u;
+    if (r->active_function &&
+        dep_token_static_equals(&tokens.tokens[0], "return")) {
+      if (guard || loop_target != SHELL_SAIR_NO_SELECTION || range->modifiers ||
+          (range->features & SHELL_FEAT_BACKGROUND) ||
+          (range->type != SHELL_TYPE_SIMPLE &&
+           range->type != SHELL_TYPE_SEMICOLON) ||
+          (j + 1u < parsed.count &&
+           parsed.cmds[j + 1u].type != SHELL_TYPE_SIMPLE &&
+           parsed.cmds[j + 1u].type != SHELL_TYPE_SEMICOLON) ||
+          !dep_sair_return_request_shape(&tokens))
+        return false;
+      if (last)
+        ++r->ordinal;
+      size_t request_start = start + range->start;
+      const shell_sair_operation_t *request = dep_sair_journal_take(
+          r, SHELL_SAIR_FUNCTION_RETURN_REQUEST, request_start,
+          request_start + range->len, false);
+      if (!request ||
+          request->index != r->spans[r->active_function - 1u].start ||
+          request->detail > 256u)
+        return false;
+      uint16_t literal;
+      if (tokens.count == 1u) {
+        if (request->detail != incoming_byte)
+          return false;
+      } else if (!shell_source_argument_has_dynamic_syntax(
+                     tokens.tokens[1].start, tokens.tokens[1].len)) {
+        if (!dep_sair_literal_return_request(&tokens, &literal) ||
+            request->detail != literal)
+          return false;
+      } else if (!request->detail)
+        return false;
+      r->return_pending = true;
+      r->return_raw = (uint16_t)request->detail;
+      r->transfer_target = SHELL_SAIR_NO_SELECTION;
+      return true;
+    }
     size_t function = dep_sair_function_target(
         source, r->spans, r->function_definitions, &tokens);
     if (function != SIZE_MAX) {
@@ -62237,6 +62336,10 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       r->active_function_mask |= UINT64_C(1) << function;
       ++r->active_function_depth;
       r->last_status = incoming_byte;
+      bool caller_pending = r->return_pending;
+      uint16_t caller_raw = r->return_raw;
+      uint32_t caller_transfer = r->transfer_target;
+      r->return_pending = false;
       bool ok;
       if (tail.compound_body) {
         size_t caller_span = r->next_span;
@@ -62246,13 +62349,22 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
         dep_loop_transfer_t transfer;
         ok = dep_sair_journal_list(r, def->body_start, tail.execution_end, 0, 0,
                                    SHELL_SAIR_NO_SELECTION, &transfer) &&
-             transfer == DEP_LOOP_TRANSFER_NONE;
+             (transfer == DEP_LOOP_TRANSFER_NONE ||
+              (transfer == DEP_LOOP_TRANSFER_RETURN && r->return_pending));
         r->next_span = caller_span;
         r->boundary_status_available = caller_status;
       } else
         ok = dep_sair_journal_segment(r, def->body_start, tail.execution_end,
                                       false, DEP_LOOP_TRANSFER_NONE,
                                       SHELL_SAIR_NO_SELECTION, incoming_status);
+      if (ok && r->return_pending) {
+        tail.raw = r->return_raw;
+        tail.request_end = 0;
+        tail.compound_terminal = false;
+      }
+      r->return_pending = caller_pending;
+      r->return_raw = caller_raw;
+      r->transfer_target = caller_transfer;
       if (ok && tail.compound_terminal) {
         const shell_sair_operation_t *result =
             r->cursor ? &r->graph->sair_operations[r->cursor - 1u] : NULL;
@@ -62655,19 +62767,27 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
                                       top->loop_target,
                                       r->boundary_status_available))
           goto fail;
-        top->as.list.child_end = child->end;
-        top->state = DEP_SAIR_JOURNAL_LIST_AFTER_COMPOUND;
-        dep_sair_journal_frame_t *child_frame =
-            dep_sair_journal_push_compound(top, owner, top->loop_target);
-        if (!child_frame)
-          goto fail;
-        top = child_frame;
+        if (r->return_pending) {
+          top->transfer = DEP_LOOP_TRANSFER_RETURN;
+          dep_sair_journal_skip(r, top->as.list.end);
+          complete = true;
+        } else {
+          top->as.list.child_end = child->end;
+          top->state = DEP_SAIR_JOURNAL_LIST_AFTER_COMPOUND;
+          dep_sair_journal_frame_t *child_frame =
+              dep_sair_journal_push_compound(top, owner, top->loop_target);
+          if (!child_frame)
+            goto fail;
+          top = child_frame;
+        }
       } else {
         top->transfer = top->as.list.tail_transfer;
         if (!dep_sair_journal_segment(
                 r, top->as.list.cursor, top->as.list.reached, false,
                 top->transfer, top->loop_target, r->boundary_status_available))
           goto fail;
+        if (r->return_pending)
+          top->transfer = DEP_LOOP_TRANSFER_RETURN;
         dep_sair_journal_skip(r, top->as.list.end);
         complete = true;
       }
@@ -63493,14 +63613,22 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       unsigned depth = activation_depth - 1u;
       dep_sair_function_tail_t *tail = &activations[depth].tail;
       uint16_t raw = 0;
-      ok &= !activations[depth].request && tail->request_end &&
-            dep_sair_resolve_return_request(
-                graph->sair_source, tail, &variable_view, &raw) == SHELL_DEP_OK;
-      if (ok)
+      const shell_loop_span_t *def = &spans[activations[depth].owner];
+      dep_sair_function_tail_t request = {.request_start = op->source_offset,
+                                          .request_end = op->source_offset +
+                                                         op->source_length};
+      ok &=
+          !activations[depth].request &&
+          request.request_start >= def->body_start &&
+          request.request_end <= def->body_end &&
+          dep_sair_resolve_return_request(graph->sair_source, &request,
+                                          &variable_view, &raw) == SHELL_DEP_OK;
+      if (ok) {
         tail->raw = raw;
+        tail->request_start = request.request_start;
+        tail->request_end = request.request_end;
+      }
       ok &= op->index == activations[depth].call->index &&
-            op->source_offset == tail->request_start &&
-            op->source_length == tail->request_end - tail->request_start &&
             op->detail == tail->raw;
       activations[depth].request = true;
       break;

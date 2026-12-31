@@ -26047,7 +26047,9 @@ TEST(lowered_function_reached_if_prefix_with_direct_return) {
   ASSERT(count == 2);
   source = "work() { if true; then return 7; fi; :; }; work";
   ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
-                              &graph) != SHELL_DEP_OK);
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(count_type(&graph, SHELL_NODE_CMD) == 1);
   pass_count++;
 }
 
@@ -26343,6 +26345,33 @@ TEST(lowered_function_guard_preserves_nonzero_byte_before_branch) {
     }
   }
   ASSERT(count == 4);
+  pass_count++;
+}
+
+TEST(lowered_function_reached_nested_return_unwinds_only_activation) {
+  shell_dep_graph_t graph;
+  const char *source = "inner() { if [ \"$1\" = yes ]; then { return 7; echo "
+                       "dead; }; fi; return 9; }; outer() { inner yes; return "
+                       "\"$?\"; }; outer; inner no; echo \"$?\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const unsigned expected[] = {8, 8, 10};
+  unsigned count = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_FUNCTION_RETURN) {
+      ASSERT(count < 3 && op->detail == expected[count]);
+      ++count;
+    }
+  }
+  ASSERT(count == 3 && count_type(&graph, SHELL_NODE_CMD) == 3);
+  source = "work() { if true; then return 7; fi; if true; then echo dead; fi; "
+           "return 9; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         count_type(&graph, SHELL_NODE_CMD) == 1);
   pass_count++;
 }
 
@@ -45608,6 +45637,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_while_until_compound_result_not_final_guard);
   RUN(lowered_function_selected_branch_observes_guard_status);
   RUN(lowered_function_guard_preserves_nonzero_byte_before_branch);
+  RUN(lowered_function_reached_nested_return_unwinds_only_activation);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);
