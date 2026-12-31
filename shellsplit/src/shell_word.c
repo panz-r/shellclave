@@ -453,6 +453,38 @@ bool shell_word_positional_join_width(const char *ifs, size_t length,
   return true;
 }
 
+bool shell_word_split_scalar_fields(const char *bytes, size_t length,
+                                    const char *ifs, size_t ifs_length,
+                                    shell_word_split_field_fn visit,
+                                    void *context) {
+  unsigned char alphabet[256] = {0};
+  for (size_t j = 0; j < ifs_length; ++j) {
+    unsigned char byte = (unsigned char)ifs[j];
+    if (byte != ' ' && byte != '\t' && byte != '\n')
+      return false;
+    alphabet[byte] = 1u;
+  }
+  /* Expansion of a bare empty value contributes no field even with IFS=''.
+   * Source quoting, tilde and brace expansion do not happen again on data. */
+  size_t at = 0u;
+  unsigned fields = 0u;
+  while (at < length) {
+    while (at < length && alphabet[(unsigned char)bytes[at]])
+      ++at;
+    size_t start = at;
+    while (at < length && !alphabet[(unsigned char)bytes[at]]) {
+      unsigned char byte = (unsigned char)bytes[at];
+      if (!byte || strchr("*?[]()", byte))
+        return false;
+      ++at;
+    }
+    if (start != at && (++fields > SHELL_DEP_MAX_TOKENS ||
+                        !visit(bytes + start, at - start, context)))
+      return false;
+  }
+  return true;
+}
+
 bool shell_word_bare_named_parameter(const char *text, size_t length,
                                      const char **name, size_t *name_length) {
   return named_parameter_fragment(text, length, name, name_length);

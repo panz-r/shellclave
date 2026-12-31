@@ -175,10 +175,16 @@ bool shell_word_write_assignment_literal(const char *value, size_t length,
                                          char *destination, size_t capacity,
                                          size_t *written) SHELL_NONNULL(3, 5);
 
-/* Match one isolated double-quoted word composed only of an ordinary named
- * scalar reference. On success borrow the contiguous name from text. Does
- * not resolve the binding or accept positional/special names, operators,
- * unquoted splitting, or a mixture of word fragments. */
+/* Visit actual unquoted scalar fields under a certified whitespace-only
+ * IFS alphabet. No pathname expansion is manufactured: a field that could
+ * contain an active pattern leaves the entire projection unknown. */
+typedef bool (*shell_word_split_field_fn)(const char *bytes, size_t length,
+                                          void *context);
+bool shell_word_split_scalar_fields(const char *bytes, size_t length,
+                                    const char *ifs, size_t ifs_length,
+                                    shell_word_split_field_fn visit,
+                                    void *context) SHELL_NONNULL(1, 3, 5);
+
 /* Exactly one unquoted ordinary named parameter spelling; no field-count
  * proof is supplied. Borrow name bytes from text, like the quoted helper. */
 bool shell_word_bare_named_parameter(const char *text, size_t length,
@@ -195,6 +201,10 @@ bool shell_word_bare_match_reference(const char *text, size_t length,
 bool shell_word_quoted_match_reference(const char *text, size_t length,
                                        unsigned *slot) SHELL_NONNULL(1, 3);
 
+/* Match one isolated double-quoted word composed only of an ordinary named
+ * scalar reference. On success borrow the contiguous name from text. Does
+ * not resolve the binding or accept positional/special names, operators,
+ * unquoted splitting, or a mixture of word fragments. */
 bool shell_word_quoted_named_parameter(const char *text, size_t length,
                                        const char **name, size_t *name_length)
     SHELL_NONNULL(1, 3, 4);

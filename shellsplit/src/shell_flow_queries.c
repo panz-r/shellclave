@@ -2878,12 +2878,14 @@ const shell_dep_word_value_t *shell_reached_vector_materialize(
 /* Intern a complete actual derived netargv record in the same bounded
  * byte arena as ordinary frames. Source coordinates remain occurrence-local. */
 static SHELL_NONNULL(1, 2, 4, 5) const shell_dep_word_value_t
-    *reached_netargv_materialize(shell_reached_vector_cache_t *cache,
-                                 const unsigned char *bytes, size_t used,
-                                 uint32_t *remaining, bool *limited) {
+    *reached_netargv_materialize_mode(shell_reached_vector_cache_t *cache,
+                                      const unsigned char *bytes, size_t used,
+                                      uint32_t *remaining, bool *limited,
+                                      bool split) {
   for (const shell_reached_vector_row_t *row = cache->rows; row;
        row = row->next) {
-    if (row->value.length != used)
+    if (row->value.length != used ||
+        row->value.pathname_quote_protected == split)
       continue;
     if (used + 1u > *remaining) {
       *limited = true;
@@ -2904,11 +2906,14 @@ static SHELL_NONNULL(1, 2, 4, 5) const shell_dep_word_value_t
                                                .skipped = 0u,
                                                .count = UINT8_MAX,
                                                .maximum = UINT8_MAX};
-  row->value = (shell_dep_word_value_t){.netargv = (const char *)row->bytes,
-                                        .length = used,
-                                        .resolved = true,
-                                        .dynamic = true,
-                                        .pathname_quote_protected = true};
+  row->value = (shell_dep_word_value_t){
+      .netargv = (const char *)row->bytes,
+      .length = used,
+      .resolved = true,
+      .dynamic = true,
+      .pathname_quote_protected = !split,
+      .pathname_evidence = split ? SHELL_WORD_PATHNAME_LITERAL_FIELDS
+                                 : SHELL_WORD_PATHNAME_UNCLASSIFIED};
   shell_netstring_iter_t iter;
   shell_netstring_view_t field;
   if (shell_netstring_iter_init(&iter, row->bytes, used) !=
@@ -2931,6 +2936,81 @@ static SHELL_NONNULL(1, 2, 4, 5) const shell_dep_word_value_t
   cache->rows = row;
   cache->bytes += size;
   return &row->value;
+}
+
+static SHELL_NONNULL(1, 2, 4, 5) const shell_dep_word_value_t
+    *reached_netargv_materialize(shell_reached_vector_cache_t *cache,
+                                 const unsigned char *bytes, size_t used,
+                                 uint32_t *remaining, bool *limited) {
+  return reached_netargv_materialize_mode(cache, bytes, used, remaining,
+                                          limited, false);
+}
+
+typedef struct {
+  unsigned char bytes[SHELL_REACHED_VECTOR_CAPACITY];
+  size_t used;
+} reached_split_output_t;
+
+static bool reached_split_field(const char *bytes, size_t length,
+                                void *context) {
+  reached_split_output_t *output = context;
+  size_t encoded;
+  if (shell_netstring_write(output->bytes + output->used,
+                            sizeof output->bytes - output->used, bytes, length,
+                            &encoded) != SHELL_NETSTRING_OK)
+    return false;
+  output->used += encoded;
+  return true;
+}
+
+const shell_dep_word_value_t *shell_reached_split_scalar_materialize(
+    const char *bytes, size_t length, const char *ifs, size_t ifs_length,
+    shell_reached_vector_cache_t *cache, uint32_t *remaining, bool *limited) {
+  if (length > *remaining || ifs_length >= *remaining - length) {
+    *limited = true;
+    return NULL;
+  }
+  *remaining -= (uint32_t)(length + ifs_length + 1u);
+  reached_split_output_t output = {0};
+  if (!shell_word_split_scalar_fields(bytes, length, ifs, ifs_length,
+                                      reached_split_field, &output))
+    return NULL;
+  return reached_netargv_materialize_mode(cache, output.bytes, output.used,
+                                          remaining, limited, true);
+}
+
+const shell_dep_word_value_t *shell_reached_split_named_materialize(
+    uint8_t owner, const char *name, size_t width,
+    shell_reached_positional_named_lookup_fn lookup, void *context,
+    shell_reached_vector_cache_t *cache, uint32_t *remaining, bool *limited) {
+  const char *bytes, *ifs;
+  size_t length, ifs_length;
+  shell_word_scalar_binding_t binding =
+      lookup(owner, name, width, &bytes, &length, remaining, limited, context);
+  if (*limited)
+    return NULL;
+  if (binding == SHELL_WORD_SCALAR_UNSET ||
+      binding == SHELL_WORD_SCALAR_EMPTY_OR_UNSET) {
+    length = 0u;
+    binding = SHELL_WORD_SCALAR_SET;
+  }
+  if (binding != SHELL_WORD_SCALAR_SET ||
+      length > SHELL_REACHED_VECTOR_CAPACITY)
+    return NULL;
+  char snapshot[SHELL_REACHED_VECTOR_CAPACITY];
+  if (length)
+    memcpy(snapshot, bytes, length);
+  shell_word_scalar_binding_t separator =
+      lookup(owner, "IFS", 3u, &ifs, &ifs_length, remaining, limited, context);
+  if (*limited)
+    return NULL;
+  if (separator == SHELL_WORD_SCALAR_UNSET) {
+    ifs = " \t\n";
+    ifs_length = 3u;
+  } else if (separator != SHELL_WORD_SCALAR_SET)
+    return NULL;
+  return shell_reached_split_scalar_materialize(
+      snapshot, length, ifs, ifs_length, cache, remaining, limited);
 }
 
 const shell_dep_word_value_t *shell_reached_selected_vector_materialize_bound(
@@ -3120,7 +3200,8 @@ static SHELL_NONNULL(1, 2, 4, 5) const shell_dep_word_value_t
                                 uint32_t *remaining, bool *limited) {
   for (const shell_reached_vector_row_t *row = cache->rows; row;
        row = row->next) {
-    if (row->value.count != 1u || row->value.first_length != length)
+    if (!row->value.pathname_quote_protected || row->value.count != 1u ||
+        row->value.first_length != length)
       continue;
     if (length + 1u > *remaining) {
       *limited = true;
@@ -3699,7 +3780,11 @@ bool shell_reached_positional_prepare(
       const shell_dep_word_value_t *value =
           shell_command_argument_value(node, arguments, token);
       bool composed = reached_composition_candidate(&node->cmd, token, value);
-      if (!positional && !composed &&
+      bool bare = shell_word_bare_named_parameter(node->cmd.tokens[token],
+                                                  node->cmd.token_lens[token],
+                                                  &name, &width) &&
+                  shell_builtin_plain_scalar_name(name, width);
+      if (!positional && !composed && !bare &&
           !shell_word_quoted_named_parameter(node->cmd.tokens[token],
                                              node->cmd.token_lens[token], &name,
                                              &width))
@@ -3760,6 +3845,23 @@ bool shell_reached_positional_prepare(
           shell_command_argument_value(node, arguments, token);
       if (base && (base->resolved || base->abstract_kind))
         continue;
+      const char *bare_name;
+      size_t bare_width;
+      if (shell_word_bare_named_parameter(cmd->tokens[token],
+                                          cmd->token_lens[token], &bare_name,
+                                          &bare_width) &&
+          shell_builtin_plain_scalar_name(bare_name, bare_width)) {
+        const shell_dep_word_value_t *value =
+            shell_reached_split_named_materialize(
+                owner, bare_name, bare_width, reached_replacement_named_lookup,
+                &vector_input, &out->cache, remaining, &limited);
+        if (value)
+          (void)shell_reached_argument_record(&out->cache, out->scalars, owner,
+                                              token, value);
+        if (limited)
+          return false;
+        continue;
+      }
       if (shell_expand_positional_word(cmd->tokens[token],
                                        cmd->token_lens[token]) ==
           SHELL_POSITIONAL_WORD_VECTOR) {

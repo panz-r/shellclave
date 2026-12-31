@@ -16232,6 +16232,9 @@ static void test_command_policy_uses_same_actual_positional_vector(void) {
       "set -- \"$unknown\" discard audit && logtool \"${@:2}\"",
       "IFS='' && set -- dit && set -- au \"$@\" && logtool discard \"$*\"",
 
+      "IFS=' ' && v=' discard  audit ' && logtool $v",
+      "IFS='' && v=audit && logtool discard $v",
+      "IFS=' ' && v='   ' && logtool $v discard audit",
   };
   const char exact[] = "7:logtool,7:discard,5:audit,";
   for (unsigned j = 0; j < sizeof scripts / sizeof *scripts; ++j) {
