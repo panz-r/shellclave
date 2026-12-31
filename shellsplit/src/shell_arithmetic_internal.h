@@ -48,6 +48,11 @@ bool shell_arithmetic_positional_length_comparison(
 
 /* One whole comparison of the actual positional field count, not a
  * character count or a lexical source-word count. */
+/* One whole actual count value, optionally logically inverted. A bare
+ * value retains the count rather than replacing it with a Boolean. */
+bool shell_arithmetic_positional_count_value(const char *source, size_t length,
+                                             bool *negated) SHELL_NONNULL(1, 3);
+
 bool shell_arithmetic_positional_count_comparison(
     const char *source, size_t length,
     shell_arithmetic_length_comparison_t *out) SHELL_NONNULL(1, 3);

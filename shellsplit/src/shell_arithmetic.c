@@ -2374,6 +2374,30 @@ bool shell_arithmetic_positional_length_comparison(
                                        ARITH_COMPARE_POSITIONAL_LENGTH, out);
 }
 
+bool shell_arithmetic_positional_count_value(const char *source, size_t length,
+                                             bool *negated) {
+  if (!length || length > 256u || !shell_source_work_charge(length))
+    return false;
+  size_t at = 0;
+  length_comparison_space(source, length, &at);
+  unsigned outer = comparison_open_groups(source, length, &at);
+  bool inverse = at < length && source[at] == '!';
+  unsigned inner = 0u;
+  if (inverse) {
+    ++at;
+    length_comparison_space(source, length, &at);
+    inner = comparison_open_groups(source, length, &at);
+  }
+  shell_arithmetic_length_comparison_t ignored;
+  if (!comparison_source_operand(source, length, &at, &ignored,
+                                 ARITH_COMPARE_POSITIONAL_COUNT) ||
+      !comparison_close_groups(source, length, &at, inner) ||
+      !comparison_close_groups(source, length, &at, outer) || at != length)
+    return false;
+  *negated = inverse;
+  return true;
+}
+
 bool shell_arithmetic_positional_count_comparison(
     const char *source, size_t length,
     shell_arithmetic_length_comparison_t *out) {
@@ -2412,7 +2436,8 @@ shell_arithmetic_result_t shell_arithmetic_analyze_command(const char *source,
        shell_arithmetic_positional_length_pair_comparison(source, length,
                                                           &test) ||
        shell_arithmetic_status_comparison(source, length, &status, &unequal) ||
-       shell_arithmetic_positional_count_comparison(source, length, &test)))
+       shell_arithmetic_positional_count_comparison(source, length, &test) ||
+       shell_arithmetic_positional_count_value(source, length, &unequal)))
     return (shell_arithmetic_result_t){.supported = true};
   return shell_arithmetic_analyze(source, length);
 }

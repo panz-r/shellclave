@@ -27691,6 +27691,21 @@ TEST(lowered_function_actual_positional_count_arithmetic_loop) {
   pass_count++;
 }
 
+TEST(lowered_function_actual_positional_count_value_while_and_until) {
+  shell_dep_graph_t graph;
+  const char *source =
+      "work() { while (( $# )); do logtool \"$1\"; shift; done; :; }; work a b";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  source = "work() { until (( ! ($#) )); do logtool \"$1\"; shift; done; :; }; "
+           "work a b";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -47009,6 +47024,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_actual_positional_length_pair_shared_locale);
   RUN(lowered_function_named_character_length_arithmetic_truth);
   RUN(lowered_function_actual_positional_count_arithmetic_loop);
+  RUN(lowered_function_actual_positional_count_value_while_and_until);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);
