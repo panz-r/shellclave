@@ -86,6 +86,15 @@ bool shell_dep_literal_read_request_decode(
     uint8_t character_mode, shell_dep_literal_read_request_t *out)
     SHELL_NONNULL(1, 2, 5);
 
+/* The bounded immutable byte stream of an independently owned literal
+ * inline input. The existing document visitor owns here-string final LF,
+ * here-document tab stripping and quote semantics. This is a byte
+ * materialization only, not a proof of open/delivery or cursor ownership. */
+bool shell_dep_literal_stream_materialize(const shell_dep_doc_t *doc,
+                                          char *bytes, size_t capacity,
+                                          size_t *written)
+    SHELL_NONNULL(1, 2, 4);
+
 /* Source-owned direct read request for the finite-stream lowering lane.
  * The initial lane requires an explicit empty temporary IFS and one
  * ordinary literal target or implicit REPLY. No redirect, wrapper, option

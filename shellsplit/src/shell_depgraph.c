@@ -258,6 +258,31 @@ bool shell_dep_doc_visit_literal_input(const shell_dep_doc_t *doc,
          visitor("\n", 1, context);
 }
 
+typedef struct {
+  char *bytes;
+  size_t capacity, length;
+} dep_literal_stream_sink_t;
+static bool dep_literal_stream_write(const char *data, size_t length,
+                                     void *context) {
+  dep_literal_stream_sink_t *sink = context;
+  if (length > sink->capacity - sink->length ||
+      !shell_source_work_charge(length))
+    return false;
+  memcpy(sink->bytes + sink->length, data, length);
+  sink->length += length;
+  return true;
+}
+
+bool shell_dep_literal_stream_materialize(const shell_dep_doc_t *doc,
+                                          char *bytes, size_t capacity,
+                                          size_t *written) {
+  dep_literal_stream_sink_t sink = {.bytes = bytes, .capacity = capacity};
+  if (!shell_dep_doc_visit_literal_input(doc, dep_literal_stream_write, &sink))
+    return false;
+  *written = sink.length;
+  return true;
+}
+
 static bool dep_count_content(const char *data, size_t length, void *context) {
   (void)data;
   *(size_t *)context += length;

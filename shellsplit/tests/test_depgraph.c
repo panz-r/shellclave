@@ -20788,6 +20788,37 @@ TEST(literal_read_guard_request_binds_one_actual_ordinary_target) {
   pass_count++;
 }
 
+TEST(literal_stream_materialization_keeps_document_delivery_boundaries) {
+  static const struct {
+    const char *source, *expected;
+  } cases[] = {
+      {"IFS= read -r line <<< 'a b'", "a b\n"},
+      {"IFS= read -r line <<< ''", "\n"},
+      {"IFS= read -r line <<'END'\na\nb\nEND\n", "a\nb\n"},
+      {"IFS= read -r line <<-'END'\n\ta\n\t\tb\n\tEND\n", "a\nb\n"},
+  };
+  for (unsigned j = 0; j < sizeof cases / sizeof cases[0]; ++j) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(cases[j].source, &graph) == SHELL_DEP_OK);
+    int owner = find_nth_cmd(&graph, 0);
+    ASSERT(owner >= 0 && graph.nodes[owner].cmd.read_input_origin_document);
+    const shell_dep_doc_t *doc =
+        &graph.nodes[graph.nodes[owner].cmd.read_input_origin_document - 1u]
+             .doc;
+    char bytes[16];
+    size_t written = 0;
+    ASSERT(shell_dep_literal_stream_materialize(doc, bytes, sizeof bytes,
+                                                &written));
+    ASSERT(written == strlen(cases[j].expected) &&
+           !memcmp(bytes, cases[j].expected, written));
+    size_t unchanged = 99u;
+    ASSERT(!shell_dep_literal_stream_materialize(doc, bytes, written - 1u,
+                                                 &unchanged) &&
+           unchanged == 99u);
+  }
+  pass_count++;
+}
+
 TEST(nonraw_read_record_stream_matches_escape_and_count_semantics) {
   static const struct {
     const char *source;
@@ -47621,6 +47652,7 @@ int main(int argc, char **argv) {
   RUN(literal_read_cursor_counted_field_projection_obeys_exact_count_ifs);
   RUN(literal_read_stream_option_request_uses_existing_read_grammar);
   RUN(literal_read_guard_request_binds_one_actual_ordinary_target);
+  RUN(literal_stream_materialization_keeps_document_delivery_boundaries);
   RUN(nonraw_read_record_stream_matches_escape_and_count_semantics);
   RUN(literal_process_read_value_uses_the_same_record_stream);
   RUN(counted_scalar_equality_supplies_literal_on_one_raw_lane);
