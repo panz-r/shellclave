@@ -35256,11 +35256,12 @@ dep_arithmetic_update_result(const char *source, size_t length,
                              const dep_loop_variable_view_t *view,
                              shell_arithmetic_scalar_update_t *update,
                              int64_t *written, int64_t *result) {
-  int64_t previous;
+  int64_t previous = 0;
   return view && shell_arithmetic_scalar_update(source, length, update) &&
          dep_loop_scalar_name_allowed(update->name, update->name_length) &&
-         dep_arithmetic_view_lookup(update->name, update->name_length,
-                                    &previous, (void *)view) &&
+         (update->assignment ||
+          dep_arithmetic_view_lookup(update->name, update->name_length,
+                                     &previous, (void *)view)) &&
          shell_arithmetic_apply_scalar_update(update, previous, written,
                                               result);
 }
@@ -35270,7 +35271,8 @@ static bool dep_arithmetic_command_names(const char *source, size_t length,
   shell_arithmetic_scalar_update_t update;
   if (shell_arithmetic_scalar_update(source, length, &update)) {
     *names = (dep_arithmetic_names_t){0};
-    dep_arithmetic_name_read(update.name, update.name_length, names);
+    if (!update.assignment)
+      dep_arithmetic_name_read(update.name, update.name_length, names);
     return true;
   }
   return dep_arithmetic_reached_names(source, length, names);
@@ -67865,6 +67867,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         shell_arithmetic_result_t arithmetic = shell_arithmetic_analyze_command(
             n->cmd.arithmetic_expression, n->cmd.arithmetic_expression_length);
         dep_arithmetic_names_t reached_names;
+        shell_arithmetic_scalar_update_t reached_update;
         bool reached_arithmetic =
             g->sair_source && n->execution_ordinal &&
             ((dep_arithmetic_command_names(n->cmd.arithmetic_expression,
@@ -67873,7 +67876,10 @@ dep_validate_graph(const shell_dep_graph_t *g) {
               reached_names.count) ||
              dep_arithmetic_source_projection(
                  n->cmd.arithmetic_expression,
-                 n->cmd.arithmetic_expression_length)) &&
+                 n->cmd.arithmetic_expression_length) ||
+             shell_arithmetic_scalar_update(n->cmd.arithmetic_expression,
+                                            n->cmd.arithmetic_expression_length,
+                                            &reached_update)) &&
             n->cmd.arithmetic_truth != SHELL_ARITHMETIC_UNKNOWN;
         if (!reached_arithmetic &&
             (!arithmetic.supported ||

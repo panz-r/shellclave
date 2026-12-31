@@ -124,7 +124,7 @@ typedef struct {
   const char *name;
   size_t name_length;
   int64_t operand;
-  bool subtract, postfix;
+  bool subtract, postfix, assignment;
 } shell_arithmetic_scalar_update_t;
 
 bool shell_arithmetic_scalar_update(const char *source, size_t length,

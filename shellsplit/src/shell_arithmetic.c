@@ -2146,7 +2146,7 @@ bool shell_arithmetic_scalar_update(const char *source, size_t length,
   size_t at = 0;
   length_comparison_space(source, length, &at);
   int64_t operand = 1;
-  bool prefix = false, subtract = false, postfix = false;
+  bool prefix = false, subtract = false, postfix = false, assignment = false;
   if (length - at >= 2u && (source[at] == '+' || source[at] == '-') &&
       source[at + 1u] == source[at]) {
     subtract = source[at] == '-';
@@ -2165,7 +2165,17 @@ bool shell_arithmetic_scalar_update(const char *source, size_t length,
     ++at;
   size_t width = at - name;
   length_comparison_space(source, length, &at);
-  if (!prefix) {
+  if (!prefix && at < length && source[at] == '=' &&
+      (at + 1u == length || source[at + 1u] != '=')) {
+    ++at;
+    shell_arithmetic_result_t rhs =
+        shell_arithmetic_analyze(source + at, length - at);
+    if (!rhs.supported || !rhs.known)
+      return false;
+    operand = rhs.value;
+    assignment = true;
+    at = length;
+  } else if (!prefix) {
     if (length - at < 2u || (source[at] != '+' && source[at] != '-'))
       return false;
     subtract = source[at] == '-';
@@ -2190,7 +2200,8 @@ bool shell_arithmetic_scalar_update(const char *source, size_t length,
                                             .name_length = width,
                                             .operand = operand,
                                             .subtract = subtract,
-                                            .postfix = postfix};
+                                            .postfix = postfix,
+                                            .assignment = assignment};
   return true;
 }
 
@@ -2198,6 +2209,11 @@ bool shell_arithmetic_apply_scalar_update(
     const shell_arithmetic_scalar_update_t *update, int64_t previous,
     int64_t *written, int64_t *result) {
   int64_t operand = update->operand;
+  if (update->assignment) {
+    *written = operand;
+    *result = operand;
+    return true;
+  }
   bool overflow = update->subtract
                       ? (operand > 0 && previous < INT64_MIN + operand) ||
                             (operand < 0 && previous > INT64_MAX + operand)
