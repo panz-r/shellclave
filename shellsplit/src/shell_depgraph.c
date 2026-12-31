@@ -61985,6 +61985,7 @@ typedef struct {
   uint32_t function_guard_source;
   uint8_t function_guard_truth;
   bool definition_status_available;
+  uint16_t last_status; /* independently replayed completed list byte */
   uint32_t cursor, ordinal, transfer_target;
   const dep_loop_documents_t *documents;
   uint32_t last_heredoc; /* marked span index plus one */
@@ -62038,6 +62039,8 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
     bool entry_status_available) {
   const char *source = r->graph->sair_source;
   start = shell_source_skip_list_trivia(source, end, start);
+  if (!entry_status_available)
+    r->last_status = 0u;
   if (start == end)
     return !guard && transfer == DEP_LOOP_TRANSFER_NONE;
   const shell_limits_t strict = {.max_subcommands = SHELL_MAX_SUBCOMMANDS,
@@ -62104,6 +62107,8 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       last = NULL;
     }
     bool incoming_status = status_available;
+    uint16_t incoming_byte = r->last_status;
+    r->last_status = 0u;
     size_t function = dep_sair_function_target(
         source, r->spans, r->function_definitions, &tokens);
     if (function != SIZE_MAX) {
@@ -62140,6 +62145,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       r->active_function = (uint32_t)function + 1u;
       r->active_function_mask |= UINT64_C(1) << function;
       ++r->active_function_depth;
+      r->last_status = incoming_byte;
       bool ok;
       if (tail.compound_body) {
         size_t caller_span = r->next_span;
@@ -62168,7 +62174,8 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
                     return_argv.count == 1u;
         ok = request && request->index == def->start &&
              (request->detail > 0u || bare) && request->detail <= 256u &&
-             (!tail.raw || request->detail == tail.raw);
+             (!tail.raw || request->detail == tail.raw) &&
+             (!bare || request->detail == r->last_status);
         if (ok)
           tail.raw = (uint16_t)request->detail;
       }
@@ -62191,6 +62198,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
           returned->detail != tail.raw)
         return false;
       status_available = !guard && returned->detail != 0u;
+      r->last_status = status_available ? (uint16_t)returned->detail : 0u;
       if (guard) {
         if (!returned->detail)
           return false;
@@ -62224,6 +62232,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
           return false;
       }
       status_available = true;
+      r->last_status = 1u;
       continue;
     }
     unsigned shift;
@@ -62382,10 +62391,16 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
                         parsed.cmds[j + 1u].type != SHELL_TYPE_PIPELINE) &&
                        dep_sair_fixed_simple_raw(cmd) &&
                        last->detail == dep_sair_fixed_simple_raw(cmd);
+    if (status_available) {
+      r->last_status = (uint16_t)last->detail;
+      if (range->pipeline_negation_count & 1u)
+        r->last_status = r->last_status == 1u ? 2u : 1u;
+    }
     if (positional_edit && !guard) {
       if (last->detail != 1u)
         return false;
       status_available = true;
+      r->last_status = 1u;
       ++r->ordinal;
       last = NULL;
     } else if (status_read && !guard) {
@@ -62559,6 +62574,7 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
       switch (top->state) {
       case DEP_SAIR_JOURNAL_COMPOUND_START:
         r->definition_status_available = false;
+        r->last_status = 0u;
         top->transfer = DEP_LOOP_TRANSFER_NONE;
         if (span->kind == SHELL_LOOP_FUNCTION) {
           if (!dep_sair_register_function(r->graph->sair_source, r->spans,
@@ -62568,6 +62584,7 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
             goto fail;
           dep_sair_journal_skip(r, span->end);
           r->definition_status_available = true;
+          r->last_status = 1u;
           complete = true;
           break;
         }

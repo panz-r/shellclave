@@ -26132,6 +26132,25 @@ TEST(lowered_function_case_and_brace_prefix_scalar_state) {
   pass_count++;
 }
 
+TEST(lowered_function_bare_return_replay_rejects_counterfeit_byte) {
+  shell_dep_graph_t graph;
+  const char *source =
+      "inner() { return 73; }; outer() { inner; return; }; outer";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  shell_sair_operation_t *ops = (shell_sair_operation_t *)graph.sair_operations;
+  unsigned returns = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    if ((ops[j].kind == SHELL_SAIR_FUNCTION_RETURN_REQUEST &&
+         ops[j].source_length == 6u) ||
+        (ops[j].kind == SHELL_SAIR_FUNCTION_RETURN && ++returns == 2))
+      ops[j].detail = 2u;
+  }
+  ASSERT(returns == 2 && !shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -45386,6 +45405,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_actual_iteration_frames_reinstantiate);
   RUN(lowered_function_while_until_progress_in_actual_activation);
   RUN(lowered_function_case_and_brace_prefix_scalar_state);
+  RUN(lowered_function_bare_return_replay_rejects_counterfeit_byte);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);
