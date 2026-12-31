@@ -35076,8 +35076,32 @@ static bool dep_arithmetic_reached_names(const char *source, size_t length,
 static bool dep_arithmetic_reached_status(const char *source, size_t length) {
   uint8_t expected;
   bool unequal;
+  shell_arithmetic_length_comparison_t positional;
   return shell_arithmetic_status_comparison(source, length, &expected,
-                                            &unequal);
+                                            &unequal) ||
+         shell_arithmetic_positional_length_comparison(source, length,
+                                                       &positional);
+}
+
+static bool dep_arithmetic_actual_length(const dep_loop_variable_view_t *view,
+                                         unsigned index, uint64_t *lower,
+                                         uint64_t *upper) {
+  if (!view || !view->positionals || !index)
+    return false;
+  const dep_sair_positional_frame_t *frame = view->positionals;
+  if (index > frame->count) {
+    *lower = *upper = 0u;
+    return true;
+  }
+  const shell_dep_word_value_t *field = &frame->fields[index - 1u];
+  shell_scalar_character_bounds_t bounds;
+  if (!field->first ||
+      !dep_for_character_bounds(view->character_bounds, field->first,
+                                field->first_length, &bounds))
+    return false;
+  *lower = bounds.lower;
+  *upper = field->first_length;
+  return true;
 }
 
 static shell_arithmetic_result_t
@@ -35094,6 +35118,30 @@ dep_arithmetic_reached_result(const char *source, size_t length,
     bool equal = view->observed_status == (uint16_t)expected + 1u;
     return (shell_arithmetic_result_t){
         .supported = true, .known = true, .value = equal != unequal};
+  }
+  shell_arithmetic_length_comparison_t length_test;
+  if (shell_arithmetic_positional_length_comparison(source, length,
+                                                    &length_test)) {
+    uint64_t lower, upper;
+    if (!dep_arithmetic_actual_length(view, length_test.positional_index,
+                                      &lower, &upper))
+      return (shell_arithmetic_result_t){0};
+    shell_dep_scalar_length_test_t test = {
+        .limit = length_test.limit,
+        .length_on_left = length_test.length_on_left,
+        .negated = length_test.negated,
+        .predicate =
+            (shell_conditional_predicate_t)(SHELL_CONDITIONAL_NUMERIC_EQUAL +
+                                            length_test.comparison -
+                                            SHELL_NUMERIC_EQUAL)};
+    uint8_t possible =
+        shell_dep_scalar_length_range_return(&test, lower, upper);
+    if (possible != SHELL_STATUS_SUCCESS && possible != SHELL_STATUS_FAILURE)
+      return (shell_arithmetic_result_t){0};
+    return (shell_arithmetic_result_t){.supported = true,
+                                       .known = true,
+                                       .value =
+                                           possible == SHELL_STATUS_SUCCESS};
   }
   dep_arithmetic_names_t names;
   if (!view || !dep_arithmetic_reached_names(source, length, &names) ||
