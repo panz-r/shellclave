@@ -5308,6 +5308,12 @@ typedef struct {
    * quoted positional vector feeds a certified parser. Choosing getopts
    * as a head selects all its reached invocations, not a particular batch. */
   bool getopts_batch_head_only;
+  /* Select the first reached matching getopts in each actual source-lowered
+   * function activation, rather than treating every loop iteration as a new
+   * batch. Require its incoming cursor to be at argument one, byte one.
+   * Optional second COMMAND selects a companion invocation in that same
+   * activation. Activations with no selected parser are outside this rule. */
+  bool getopts_batch_per_activation;
 
   /* Select a writer-release wait by its resolved Bash head. The effect
    * checker independently requires an exact force-wait request, and

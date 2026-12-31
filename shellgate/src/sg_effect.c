@@ -5843,7 +5843,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        r->read_recovery_require_assigned_origin) &&
       !r->read_recovery_preserve_scalar)
     return false;
-  if (r->getopts_batch_head_only &&
+  if ((r->getopts_batch_head_only || r->getopts_batch_per_activation) &&
       r->action != SG_EFFECT_REQUIRE_FRESH_GETOPTS_BATCH)
     return false;
   if (r->read_recovery_preserve_scalar && !r->read_recovery_head_only)
@@ -6946,7 +6946,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
            !r->second.setup_path_at_open_cwd && !r->join && !r->invalidator;
   if (r->action == SG_EFFECT_REQUIRE_FRESH_GETOPTS_BATCH)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
-           !r->invalidator && unary_effect_rule(r) && valid_clause(&r->first);
+           !r->invalidator && valid_clause(&r->first) &&
+           (unary_effect_rule(r) ||
+            (r->getopts_batch_per_activation && !r->join &&
+             r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
+             valid_clause(&r->second)));
   if (r->action == SG_EFFECT_REQUIRE_ASSIGNED_READ_RECOVERY)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
@@ -33140,6 +33144,8 @@ verify_origin:
 typedef struct {
   bool ready;
   shell_flow_getopts_index_t index;
+  bool scope_checked, scope_ready;
+  shell_sair_getopts_scope_index_t scope;
 } getopts_cursor_memo_t;
 
 /* A reset does not settle whether a bare expansion contributes an
@@ -33177,12 +33183,107 @@ static SHELL_NONNULL(1, 2, 3) bool fresh_getopts_split_fields_known(
   return true;
 }
 
+static sg_error_t eval_fresh_getopts_activation(
+    const sg_effect_step_t *step, const shell_dep_graph_t *dep,
+    const shell_flow_command_index_t *commands, getopts_cursor_memo_t *memo,
+    command_subject_index_t *subjects, uint32_t *visits,
+    sg_effect_result_t *best, int *rank) {
+  uint32_t charge = 2u * dep->node_count;
+  if (!memo->scope_checked)
+    charge += dep->sair_operation_count;
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  if (!memo->scope_checked) {
+    memo->scope_checked = true;
+    memo->scope_ready =
+        shell_flow_sair_getopts_scope_index_build(dep, &memo->scope);
+  }
+  uint16_t selected_first[SHELL_DEP_MAX_NODES] = {0};
+  fact_truth_t companion[SHELL_DEP_MAX_NODES] = {0};
+  for (uint32_t j = 0; j < dep->node_count; ++j) {
+    const shell_dep_node_t *node = &dep->nodes[j];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
+        node->cmd.execution_excluded)
+      continue;
+    uint8_t owner = (uint8_t)j;
+    shell_flow_invocation_status_t status =
+        commands ? shell_flow_command_invocation_status(commands, owner)
+                 : SHELL_FLOW_INVOCATION_UNMODELED;
+    if (status == SHELL_FLOW_INVOCATION_UNREACHED)
+      continue;
+    sg_error_t error = SG_OK;
+    uint16_t slot = memo->scope_ready ? memo->scope.slot_by_owner[j] : 0u;
+    /* The complete source-lowered activation journal itself owns reached
+     * standalone requests. A missing legacy CFG invocation anchor is not
+     * proof of their absence. Do not credit setup-sensitive or isolated
+     * requests through this narrower source-backed fallback. */
+    if (status == SHELL_FLOW_INVOCATION_UNMODELED && slot &&
+        !node->cmd.has_redirections && node->cmd.effective_command_known &&
+        node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+        node->cmd.pipe_stdin_source == UINT32_MAX &&
+        node->cmd.pipe_stdout_target == UINT32_MAX)
+      status = SHELL_FLOW_INVOCATION_REACHED;
+    fact_truth_t selected =
+        step->rule.getopts_batch_head_only
+            ? request_head_policy(&node->cmd, step->rule.first.owner_policy,
+                                  &error)
+            : memoized_command_test(subjects, node,
+                                    step->rule.first.owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (selected != FACT_NO) {
+      if (selected != FACT_YES || status != SHELL_FLOW_INVOCATION_REACHED ||
+          !slot || !memo->scope.incoming_index[j]) {
+        consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, owner,
+                 UINT32_MAX);
+        return SG_OK;
+      }
+      uint16_t prior = selected_first[slot - 1u];
+      if (!prior ||
+          node->execution_ordinal < dep->nodes[prior - 1u].execution_ordinal)
+        selected_first[slot - 1u] = (uint16_t)(j + 1u);
+    }
+    if (slot && step->rule.second.owner_policy) {
+      fact_truth_t match = memoized_command_test(
+          subjects, node, step->rule.second.owner_policy, &error);
+      if (error != SG_OK)
+        return error;
+      if (match == FACT_YES && status == SHELL_FLOW_INVOCATION_REACHED)
+        companion[slot - 1u] = FACT_YES;
+      else if (match != FACT_NO && companion[slot - 1u] != FACT_YES)
+        companion[slot - 1u] = FACT_UNKNOWN;
+    }
+  }
+  for (uint32_t j = 0; j < dep->node_count; ++j)
+    if (selected_first[j]) {
+      uint8_t owner = (uint8_t)(selected_first[j] - 1u);
+      if (memo->scope.incoming_index[owner] != 1u ||
+          memo->scope.incoming_offset[owner] != 1u) {
+        consider(best, rank, step, FACT_YES, UINT32_MAX, UINT32_MAX, owner,
+                 UINT32_MAX);
+        break;
+      }
+      if (step->rule.second.owner_policy && companion[j] != FACT_YES) {
+        consider(best, rank, step,
+                 companion[j] == FACT_UNKNOWN ? FACT_UNKNOWN : FACT_YES,
+                 UINT32_MAX, UINT32_MAX, owner, UINT32_MAX);
+        break;
+      }
+    }
+  return SG_OK;
+}
+
 static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_fresh_getopts_batch(
     const sg_effect_step_t *step, const shell_dep_graph_t *dep,
     const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
     const shell_flow_command_index_t *commands, getopts_cursor_memo_t *memo,
     command_subject_index_t *subjects, uint32_t *visits,
     sg_effect_result_t *best, int *rank) {
+  if (step->rule.getopts_batch_per_activation)
+    return eval_fresh_getopts_activation(step, dep, commands, memo, subjects,
+                                         visits, best, rank);
   if (dep->node_count > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += dep->node_count;
