@@ -38795,9 +38795,9 @@ static SHELL_NONNULL(1, 5, 7) bool dep_printf_materialize_bytes(
 }
 
 /* Actual SAIR fields enter the same bounded formatter as the ordinary
- * captured-output and assignment analysis. Only plain string conversions
- * are admitted here: no skipped/byte-transforming operands, %n or numeric
- * coercion. Temporary field storage is retired before retaining output. */
+ * captured-output and assignment analysis. Dynamic operands permit only
+ * proved byte-preserving conversions; literal-only rendering has no
+ * inherited scalar origins. Temporary fields retire before output storage. */
 static shell_dep_error_t
 dep_sair_printf_render_actual(const dep_token_list_t *argv,
                               const dep_loop_variable_view_t *view, bool replay,
@@ -38811,8 +38811,13 @@ dep_sair_printf_render_actual(const dep_token_list_t *argv,
                              &recipe) != DEP_PRINTF_DATA_FORMAT ||
       !recipe.separators)
     return SHELL_DEP_EUNMODELED;
+  bool dynamic_data = false;
+  for (unsigned j = 4u; j < argv->count; ++j)
+    dynamic_data |= shell_source_argument_has_dynamic_syntax(
+        argv->tokens[j].start, argv->tokens[j].len);
   for (unsigned j = 0; j < recipe.separators; ++j)
-    if (runs[j].conversion != 's')
+    if (runs[j].conversion != 's' && runs[j].conversion != 'b' &&
+        runs[j].conversion != 'c')
       return SHELL_DEP_EUNMODELED;
   shell_source_stack_mark_t mark = shell_source_stack_mark();
   shell_dep_word_value_t fields[SHELL_DEP_MAX_TOKENS];
@@ -38829,6 +38834,19 @@ dep_sair_printf_render_actual(const dep_token_list_t *argv,
                                               &fields[j]);
     if (status != SHELL_DEP_OK)
       break;
+    unsigned char conversion = runs[(j - 4u) % recipe.separators].conversion;
+    /* Positive copy provenance may use every actual data field only when
+     * non-string conversions are identity on those fields. Otherwise a
+     * literal-only invocation can still render without inventing origins. */
+    if (dynamic_data &&
+        ((conversion == 'b' &&
+          memchr(fields[j].first, '\\', fields[j].first_length)) ||
+         (conversion == 'c' && (fields[j].first_length != 1u ||
+                                (unsigned char)fields[j].first[0] >= 128u ||
+                                !fields[j].first[0])))) {
+      status = SHELL_DEP_EUNMODELED;
+      break;
+    }
   }
   char rendered[256];
   size_t length = 0;
