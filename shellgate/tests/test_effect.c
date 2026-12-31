@@ -19231,6 +19231,22 @@ static void test_label_bounds_actual_argv_bytes(void) {
   check_with_limits(
       gate, "if probe; then set -- ab; else set -- xy; fi; label \"z$1\"",
       &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then set -- ab; else set -- xy; fi; set -- "
+                    "\"z$1\" && label \"$1\"",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then set -- abc; else set -- xyz; fi; set -- "
+                    "\"z$1\" && label \"$1\"",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "if probe; then set -- ab; else set -- xyz; fi; set -- "
+                    "\"z$1\" && label \"$1\"",
+                    &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "if probe; then set -- a; else set -- b; fi; set -- "
+                    "\"x$1\" && set -- \"$1y\" && label \"$1\"",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(
       gate, "if probe; then set -- abc; else set -- xyz; fi; label \"z$1\"",
       &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);

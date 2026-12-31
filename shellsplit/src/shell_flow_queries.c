@@ -4592,11 +4592,21 @@ static bool flow_positional_field_impl(
                   .remaining = remaining};
               char actual[SHELL_REACHED_VECTOR_CAPACITY];
               size_t width;
-              bool exact = shell_word_write_completed_positional_value(
-                  cmd->tokens[token], cmd->token_lens[token],
-                  selected_replacement_named, selected_replacement_position,
-                  &composition, dep->entry_character_mode, actual,
-                  sizeof actual, &width);
+              bool exact;
+              if (measure && !project) {
+                /* A composed successful replacement can retain byte extent
+                 * even when its source fields have no common byte values. */
+                composition.measure = true;
+                exact = shell_word_measure_completed_positional_value(
+                    cmd->tokens[token], cmd->token_lens[token],
+                    selected_replacement_named, selected_replacement_position,
+                    &composition, dep->entry_character_mode, false, &width);
+              } else
+                exact = shell_word_write_completed_positional_value(
+                    cmd->tokens[token], cmd->token_lens[token],
+                    selected_replacement_named, selected_replacement_position,
+                    &composition, dep->entry_character_mode, actual,
+                    sizeof actual, &width);
               if (composition.limited)
                 return false;
               if (!exact)
