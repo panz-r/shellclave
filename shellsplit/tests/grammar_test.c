@@ -4817,12 +4817,13 @@ static void tokenizer_test_canonical_control_compounds_rejected(void) {
   }
   test("Unsupported nested parentheses cannot discard an ordinary prefix word",
        diagnostic_valid);
+  static const char arithmetic_for[] =
+      "for ((i = 0; i < 2; i++)); do echo \"$i\"; done";
   static const struct {
     const char *source;
     shell_process_status_t sequence_status;
   } cases[] = {
-      {"for ((i = 0; i < 2; i++)); do echo \"$i\"; done",
-       SHELL_PROCESS_EUNMODELED},
+      {arithmetic_for, SHELL_PROCESS_OK},
       {"for value in \"$items\"; do echo \"$value\"; done",
        SHELL_PROCESS_EUNMODELED},
       {"for f in a; do > \"$f\"; done", SHELL_PROCESS_EUNMODELED},
@@ -4869,34 +4870,41 @@ static void tokenizer_test_canonical_control_compounds_rejected(void) {
     shell_netstring_buffer_t paired_command = {0};
     shell_netstring_buffer_t paired_type = {0};
     size_t count = SIZE_MAX;
+    const size_t expected = cases[i].source == arithmetic_for ? 2u : 0u;
     bool features = true;
     size_t length = strlen(cases[i].source);
-    valid = valid &&
-            shell_process_command(cases[i].source, length, NULL, &infos,
-                                  &info_count) == SHELL_PROCESS_EPARSE &&
-            infos == NULL && info_count == 0 &&
-            shell_process_commands(cases[i].source, length, NULL, &processed) ==
-                SHELL_PROCESS_EPARSE &&
-            processed.commands == NULL && processed.command_count == 0 &&
-            processed.groups == NULL && processed.group_count == 0 &&
-            processed.group_io_ops == NULL &&
-            processed.group_io_op_count == 0 &&
-            shell_build_netargv_sequence_buffer(cases[i].source, length, NULL,
-                                                &netargv, &count, &features) ==
-                SHELL_PROCESS_EPARSE &&
-            netargv.data == NULL && count == 0 && !features &&
-            shell_build_command_netseq_buffer(cases[i].source, length, NULL,
-                                              &command_netseq, &count) ==
-                cases[i].sequence_status &&
-            command_netseq.length == 0 && count == 0 &&
-            shell_build_type_netseq_buffer(cases[i].source, length, NULL,
-                                           &type_netseq, &count) ==
-                cases[i].sequence_status &&
-            type_netseq.length == 0 && count == 0 &&
-            shell_build_anomaly_netseqs_buffer(
-                cases[i].source, length, NULL, &paired_command, &paired_type,
-                &count) == cases[i].sequence_status &&
-            paired_command.length == 0 && paired_type.length == 0 && count == 0;
+    valid =
+        valid &&
+        shell_process_command(cases[i].source, length, NULL, &infos,
+                              &info_count) == SHELL_PROCESS_EPARSE &&
+        infos == NULL && info_count == 0 &&
+        shell_process_commands(cases[i].source, length, NULL, &processed) ==
+            SHELL_PROCESS_EPARSE &&
+        processed.commands == NULL && processed.command_count == 0 &&
+        processed.groups == NULL && processed.group_count == 0 &&
+        processed.group_io_ops == NULL && processed.group_io_op_count == 0 &&
+        shell_build_netargv_sequence_buffer(cases[i].source, length, NULL,
+                                            &netargv, &count, &features) ==
+            SHELL_PROCESS_EPARSE &&
+        netargv.data == NULL && count == 0 && !features &&
+        shell_build_command_netseq_buffer(cases[i].source, length, NULL,
+                                          &command_netseq,
+                                          &count) == cases[i].sequence_status &&
+        (command_netseq.length == 0) == !expected && count == expected &&
+        shell_build_type_netseq_buffer(cases[i].source, length, NULL,
+                                       &type_netseq,
+                                       &count) == cases[i].sequence_status &&
+        (type_netseq.length == 0) == !expected && count == expected &&
+        shell_build_anomaly_netseqs_buffer(
+            cases[i].source, length, NULL, &paired_command, &paired_type,
+            &count) == cases[i].sequence_status &&
+        count == expected && paired_command.length == command_netseq.length &&
+        paired_type.length == type_netseq.length;
+    if (expected)
+      valid = valid &&
+              !memcmp(paired_command.data, command_netseq.data,
+                      command_netseq.length) &&
+              !memcmp(paired_type.data, type_netseq.data, type_netseq.length);
     if (cases[i].sequence_status != SHELL_PROCESS_OK)
       valid = valid && !command_netseq.data && !type_netseq.data &&
               !paired_command.data && !paired_type.data;
@@ -4905,7 +4913,9 @@ static void tokenizer_test_canonical_control_compounds_rejected(void) {
     shell_netstring_buffer_free(&paired_command);
     shell_netstring_buffer_free(&paired_type);
   }
-  test("Flat APIs reject compounds and dormant bodies emit no commands", valid);
+  test("Flat APIs reject compounds and graph sequences emit only reached "
+       "commands",
+       valid);
 
   /* A well-formed `if` is supported: the canonical APIs return its commands,
    * without the keywords, and its group. */

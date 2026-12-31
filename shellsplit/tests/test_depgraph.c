@@ -29192,6 +29192,57 @@ TEST(arithmetic_for_actual_body_marker_separates_transfer_and_completed_byte) {
   pass_count++;
 }
 
+TEST(lowered_arithmetic_for_actual_header_writes_and_body_occurrences) {
+  shell_dep_graph_t graph;
+  const char *source = "for ((i=0;i<3;i++)); do send \"$i\"; done; send \"$i\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  shell_dep_graph_validation_t checked = shell_dep_graph_validate(&graph);
+  if (!checked.valid)
+    for (uint32_t j = 0;
+         j < checked.error_count && j < SHELL_DEP_MAX_VALIDATE_ERRORS; ++j)
+      fprintf(stderr, "%s\n", checked.errors[j].msg);
+  ASSERT(checked.valid);
+  unsigned phase = 0, body = 0, store = 0, commands = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_ARITHMETIC_FOR_PHASE)
+      ++phase;
+    if (op->kind == SHELL_SAIR_ARITHMETIC_FOR_BODY_RESULT)
+      ++body;
+    if (op->kind == SHELL_SAIR_ARITHMETIC_FOR_STORE)
+      ++store;
+    if (op->kind == SHELL_SAIR_COMMAND_OCCURRENCE)
+      ++commands;
+  }
+  ASSERT(phase == 8u && body == 3u && store == 4u && commands == 4u);
+  ASSERT(graph.scalar_assignment_count == 4u &&
+         graph.scalar_assignments[3].value_len == 1u &&
+         graph.scalar_assignments[3].value[0] == '3');
+  static shell_sair_operation_t operations[SHELL_SAIR_MAX_OPERATIONS];
+  memcpy(operations, graph.sair_operations,
+         graph.sair_operation_count * sizeof(*operations));
+  graph.sair_operations = operations;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+    if (operations[j].kind == SHELL_SAIR_ARITHMETIC_FOR_PHASE &&
+        (operations[j].detail & 3u) == SHELL_ARITH_FOR_CONDITION) {
+      operations[j].detail ^= 8u;
+      break;
+    }
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  source = "for ((i=0;i<0;i++)); do :; done; printf '%s' \"$?\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  source = "for ((i=0;i<unknown;i++)); do :; done";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  source = "for ((i=0;i<2;)); do :; done";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_function_terminal_getopts_returns_actual_parser_byte) {
   shell_dep_graph_t graph;
   const char *source =
@@ -48742,6 +48793,7 @@ int main(int argc, char **argv) {
   RUN(arithmetic_for_actual_header_store_marker_checks_written_not_expression_value);
   RUN(arithmetic_for_actual_header_phase_replay_rejects_missing_or_forged_reads);
   RUN(arithmetic_for_actual_body_marker_separates_transfer_and_completed_byte);
+  RUN(lowered_arithmetic_for_actual_header_writes_and_body_occurrences);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);
