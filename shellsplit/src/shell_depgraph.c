@@ -18233,6 +18233,47 @@ bool shell_dep_sparse_reference(const char *source, size_t length,
   return true;
 }
 
+shell_dep_sparse_value_state_t shell_dep_sparse_literal_scalar_reference(
+    const char *array_source, size_t array_length,
+    const shell_dep_sparse_literal_array_t *array,
+    const shell_dep_sparse_reference_t *reference,
+    shell_arithmetic_lookup_fn lookup, void *context, char *bytes,
+    size_t capacity, size_t *written) {
+  *written = 0u;
+  if (array->name != array_source || array->source_length != array_length ||
+      !reference->name || array->count > SHELL_DEP_MAX_TOKENS ||
+      (capacity && !bytes) || reference->name_length != array->name_length ||
+      memcmp(reference->name, array->name, array->name_length))
+    return SHELL_DEP_SPARSE_VALUE_UNKNOWN;
+  if (reference->kind == SHELL_DEP_SPARSE_REFERENCE_COUNT) {
+    char reverse[3];
+    unsigned value = array->count, width = 0;
+    do {
+      reverse[width++] = (char)('0' + value % 10u);
+      value /= 10u;
+    } while (value);
+    if (width > capacity)
+      return SHELL_DEP_SPARSE_VALUE_UNKNOWN;
+    for (unsigned j = 0; j < width; ++j)
+      bytes[j] = reverse[width - j - 1u];
+    *written = width;
+    return SHELL_DEP_SPARSE_VALUE_PRESENT;
+  }
+  if (reference->kind != SHELL_DEP_SPARSE_REFERENCE_ELEMENT)
+    return SHELL_DEP_SPARSE_VALUE_UNKNOWN;
+  uint64_t key = reference->literal_index;
+  if (reference->index_name) {
+    int64_t selected;
+    if (!lookup(reference->index_name, reference->index_name_length, &selected,
+                context) ||
+        selected < 0)
+      return SHELL_DEP_SPARSE_VALUE_UNKNOWN;
+    key = (uint64_t)selected;
+  }
+  return shell_dep_sparse_literal_value(array_source, array_length, array, key,
+                                        bytes, capacity, written);
+}
+
 bool shell_dep_arithmetic_for_phase_marker(
     const char *source, size_t length, size_t owner,
     shell_arithmetic_for_phase_t phase, uint32_t ordinal,

@@ -122,6 +122,17 @@ bool shell_dep_sparse_reference(const char *source, size_t length,
                                 shell_dep_sparse_reference_t *out)
     SHELL_NONNULL(1, 3);
 
+/* Evaluate a separately parsed reference against the actual immutable
+ * indexed inventory. Cardinality and element selection are different
+ * roles. The index lookup returns the incoming exact numeric scalar; a
+ * failed lookup is not an implicit zero or an absent element. */
+shell_dep_sparse_value_state_t shell_dep_sparse_literal_scalar_reference(
+    const char *array_source, size_t array_length,
+    const shell_dep_sparse_literal_array_t *array,
+    const shell_dep_sparse_reference_t *reference,
+    shell_arithmetic_lookup_fn lookup, void *context, char *bytes,
+    size_t capacity, size_t *written) SHELL_NONNULL(1, 3, 4, 5, 9);
+
 /* Static ordinary -v destination and complete passive data-field grammar.
  * The bound variant borrows exact incoming bytes from the caller and uses
  * the same literal format replay as constant assignment/stdout. */

@@ -29379,6 +29379,46 @@ TEST(sparse_array_reference_distinguishes_keys_count_and_actual_index_role) {
   pass_count++;
 }
 
+TEST(
+    sparse_array_scalar_reference_resolves_actual_index_not_cardinality_offset) {
+  const char *source = "jobs=([2]=a [5]=b)";
+  shell_dep_sparse_literal_array_t array;
+  shell_dep_sparse_reference_t ref;
+  ASSERT(shell_dep_sparse_literal_array_parse(source, strlen(source), &array));
+  int64_t incoming = 2;
+  char bytes[4];
+  size_t written;
+  ASSERT(shell_dep_sparse_reference("${jobs[i]}", 10u, &ref));
+  ASSERT(shell_dep_sparse_literal_scalar_reference(
+             source, strlen(source), &array, &ref,
+             test_for_header_numeric_lookup, &incoming, bytes, sizeof bytes,
+             &written) == SHELL_DEP_SPARSE_VALUE_PRESENT &&
+         written == 1u && bytes[0] == 'a');
+  incoming = 0;
+  ASSERT(shell_dep_sparse_literal_scalar_reference(
+             source, strlen(source), &array, &ref,
+             test_for_header_numeric_lookup, &incoming, bytes, sizeof bytes,
+             &written) == SHELL_DEP_SPARSE_VALUE_ABSENT &&
+         !written);
+  incoming = -1;
+  ASSERT(shell_dep_sparse_literal_scalar_reference(
+             source, strlen(source), &array, &ref,
+             test_for_header_numeric_lookup, &incoming, bytes, sizeof bytes,
+             &written) == SHELL_DEP_SPARSE_VALUE_UNKNOWN);
+  ASSERT(shell_dep_sparse_reference("${#jobs[@]}", 11u, &ref));
+  ASSERT(shell_dep_sparse_literal_scalar_reference(
+             source, strlen(source), &array, &ref,
+             test_for_header_numeric_lookup, &incoming, bytes, sizeof bytes,
+             &written) == SHELL_DEP_SPARSE_VALUE_PRESENT &&
+         written == 1u && bytes[0] == '2');
+  ASSERT(shell_dep_sparse_reference("${other[2]}", 11u, &ref));
+  ASSERT(shell_dep_sparse_literal_scalar_reference(
+             source, strlen(source), &array, &ref,
+             test_for_header_numeric_lookup, &incoming, bytes, sizeof bytes,
+             &written) == SHELL_DEP_SPARSE_VALUE_UNKNOWN);
+  pass_count++;
+}
+
 TEST(lowered_function_terminal_getopts_returns_actual_parser_byte) {
   shell_dep_graph_t graph;
   const char *source =
@@ -48935,6 +48975,7 @@ int main(int argc, char **argv) {
   RUN(sparse_literal_indexed_array_values_distinguish_absence_and_exact_empty);
   RUN(sparse_literal_indexed_array_key_fields_are_defined_subscripts_not_count);
   RUN(sparse_array_reference_distinguishes_keys_count_and_actual_index_role);
+  RUN(sparse_array_scalar_reference_resolves_actual_index_not_cardinality_offset);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);
