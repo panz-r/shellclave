@@ -1882,6 +1882,10 @@ typedef enum {
    * Coordinates and indices match LOCAL_SAVE, but no new saved delta
    * exists and the original restoration owner is unchanged. */
   SHELL_SAIR_LOCAL_REDECLARE,
+  /* A complete declaration-operand expansion snapshot, before any named
+   * binding change. index is operand count; detail is first assignment index.
+   * Nonempty RHS observations carry their forward assignment links. */
+  SHELL_SAIR_LOCAL_BATCH,
 } shell_sair_operation_kind_t;
 
 typedef enum {

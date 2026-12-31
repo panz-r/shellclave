@@ -48422,28 +48422,12 @@ static SHELL_NONNULL(1, 2) bool dep_loop_assignment(const dep_token_t *word,
   return true;
 }
 
-static SHELL_NONNULL(1, 2) shell_dep_error_t
-    dep_loop_assign_word(dep_loop_lowering_t *script, const dep_token_t *word,
-                         bool readonly) {
-  size_t eq;
-  if (!dep_loop_assignment(word, &eq, readonly)) {
-    if (!readonly || !dep_logical_env_name_valid(word->start, word->len) ||
-        memchr(word->start, '\\', word->len))
-      return SHELL_DEP_EUNMODELED;
-    uint32_t slot;
-    shell_dep_error_t error =
-        dep_loop_register_variable(script, word->start, word->len, &slot);
-    if (error == SHELL_DEP_OK)
-      script->readonly[slot] = true;
-    return error;
-  }
-  uint32_t variable;
-  shell_dep_error_t status =
-      dep_loop_register_variable(script, word->start, eq, &variable);
-  if (status != SHELL_DEP_OK)
-    return status;
-  if (script->readonly[variable])
-    return SHELL_DEP_EPARSE;
+static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
+    dep_loop_prepare_assignment(dep_loop_lowering_t *script,
+                                const dep_token_t *word, size_t eq,
+                                const shell_dep_for_binding_t **out,
+                                uint32_t *snapshot) {
+  shell_dep_error_t status;
   dep_token_t rhs = {word->start + eq + 1, word->len - eq - 1};
   size_t start = rhs.start - script->source;
   shell_dep_for_binding_t *binding = shell_source_scratch_take_array(
@@ -48490,6 +48474,38 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
     if (status != SHELL_DEP_OK)
       return status;
   }
+  *out = binding;
+  *snapshot = rhs.len ? (uint32_t)script->operation_count : 0u;
+  return SHELL_DEP_OK;
+}
+
+static SHELL_NONNULL(1, 2) shell_dep_error_t
+    dep_loop_assign_word(dep_loop_lowering_t *script, const dep_token_t *word,
+                         bool readonly) {
+  size_t eq;
+  if (!dep_loop_assignment(word, &eq, readonly)) {
+    if (!readonly || !dep_logical_env_name_valid(word->start, word->len) ||
+        memchr(word->start, '\\', word->len))
+      return SHELL_DEP_EUNMODELED;
+    uint32_t slot;
+    shell_dep_error_t error =
+        dep_loop_register_variable(script, word->start, word->len, &slot);
+    if (error == SHELL_DEP_OK)
+      script->readonly[slot] = true;
+    return error;
+  }
+  uint32_t variable;
+  shell_dep_error_t status =
+      dep_loop_register_variable(script, word->start, eq, &variable);
+  if (status != SHELL_DEP_OK)
+    return status;
+  if (script->readonly[variable])
+    return SHELL_DEP_EPARSE;
+  const shell_dep_for_binding_t *binding;
+  uint32_t snapshot;
+  status = dep_loop_prepare_assignment(script, word, eq, &binding, &snapshot);
+  if (status != SHELL_DEP_OK)
+    return status;
   status = dep_loop_bind(script, variable, binding,
                          word->start - script->source, word->len, 0);
   if (status == SHELL_DEP_OK)
@@ -48761,8 +48777,10 @@ static bool dep_sair_local_literal_multi(const dep_token_list_t *argv) {
   return true;
 }
 
-static shell_dep_error_t dep_sair_declare_one_local(dep_loop_lowering_t *script,
-                                                    const dep_token_t *word) {
+static shell_dep_error_t
+dep_sair_declare_one_local(dep_loop_lowering_t *script, const dep_token_t *word,
+                           const shell_dep_for_binding_t *prepared,
+                           uint32_t snapshot) {
   size_t equals;
   size_t offset = word->start - script->source, length = word->len;
   if (!script->active_function || !dep_loop_assignment(word, &equals, false))
@@ -48783,7 +48801,9 @@ static shell_dep_error_t dep_sair_declare_one_local(dep_loop_lowering_t *script,
           (uint32_t)script->assignment_count, SHELL_SAIR_VALUE_NONE, NULL, 0);
       if (status != SHELL_DEP_OK)
         return status;
-      status = dep_loop_assign_word(script, word, false);
+      status = prepared ? dep_loop_bind(script, variable, prepared, offset,
+                                        length, snapshot)
+                        : dep_loop_assign_word(script, word, false);
       if (status != SHELL_DEP_OK)
         return status;
       return SHELL_DEP_OK;
@@ -48804,27 +48824,56 @@ static shell_dep_error_t dep_sair_declare_one_local(dep_loop_lowering_t *script,
                        save->assignment, SHELL_SAIR_VALUE_NONE, NULL, 0);
   if (status != SHELL_DEP_OK)
     return status;
-  status = dep_loop_assign_word(script, word, false);
+  status = prepared ? dep_loop_bind(script, variable, prepared, offset, length,
+                                    snapshot)
+                    : dep_loop_assign_word(script, word, false);
   if (status != SHELL_DEP_OK)
     return status;
   script->locals = save;
   return SHELL_DEP_OK;
 }
 
+#define DEP_SAIR_ASSIGNMENT_END_LINK UINT32_C(0x80000000)
+
 static shell_dep_error_t
 dep_sair_declare_exact_local(dep_loop_lowering_t *script,
-                             const dep_token_list_t *argv) {
+                             const dep_token_list_t *argv, size_t offset,
+                             size_t length) {
   size_t equals;
-  if (!dep_sair_local_shape(argv, &equals) ||
-      !dep_sair_local_literal_multi(argv))
+  if (!dep_sair_local_shape(argv, &equals))
     return SHELL_DEP_EUNMODELED;
-  for (unsigned j = dep_sair_local_first(argv); j < argv->count; ++j) {
-    shell_dep_error_t status =
-        dep_sair_declare_one_local(script, &argv->tokens[j]);
+  bool batch = !dep_sair_local_literal_multi(argv);
+  unsigned first = dep_sair_local_first(argv);
+  const shell_dep_for_binding_t *prepared[SHELL_DEP_MAX_TOKENS];
+  uint32_t snapshots[SHELL_DEP_MAX_TOKENS];
+  if (batch) {
+    shell_dep_error_t status = dep_sair_plan_op(
+        script, SHELL_SAIR_LOCAL_BATCH, offset, length, argv->count - first,
+        (uint32_t)script->assignment_count, SHELL_SAIR_VALUE_NONE, NULL, 0);
+    if (status != SHELL_DEP_OK)
+      return status;
+    for (unsigned j = first; j < argv->count; ++j) {
+      size_t eq;
+      if (!dep_loop_assignment(&argv->tokens[j], &eq, false))
+        return SHELL_DEP_EUNMODELED;
+      status = dep_loop_prepare_assignment(script, &argv->tokens[j], eq,
+                                           &prepared[j], &snapshots[j]);
+      if (status != SHELL_DEP_OK)
+        return status;
+    }
+  }
+  for (unsigned j = first; j < argv->count; ++j) {
+    shell_dep_error_t status = dep_sair_declare_one_local(
+        script, &argv->tokens[j], batch ? prepared[j] : NULL,
+        batch ? snapshots[j] : 0u);
     if (status != SHELL_DEP_OK)
       return status;
   }
-  script->operations[script->operation_count - 1u].detail = UINT32_MAX;
+  shell_sair_operation_t *terminal =
+      &script->operations[script->operation_count - 1u];
+  terminal->detail = terminal->detail
+                         ? terminal->detail | DEP_SAIR_ASSIGNMENT_END_LINK
+                         : UINT32_MAX;
   script->observed_status = 1u;
   return SHELL_DEP_OK;
 }
@@ -49218,7 +49267,7 @@ static SHELL_NONNULL(1) shell_dep_error_t
                                                  DEP_LOOP_TRANSFER_NONE);
         if (status != SHELL_DEP_OK)
           return status;
-        status = dep_sair_declare_exact_local(script, &argv);
+        status = dep_sair_declare_exact_local(script, &argv, offset, r->len);
         if (status != SHELL_DEP_OK)
           return status;
         cursor = shell_source_skip_inline_continuations(source, end,
@@ -54478,9 +54527,12 @@ static SHELL_NONNULL(1) shell_dep_error_t
           op->detail == UINT32_MAX) {
         published.detail = SHELL_SAIR_ASSIGNMENT_COMMAND_END;
       } else if (op->kind == SHELL_SAIR_SCALAR_ASSIGNMENT && op->detail) {
-        uint32_t snapshot = script->operations[op->detail - 1u].detail;
+        uint32_t link = op->detail & ~DEP_SAIR_ASSIGNMENT_END_LINK;
+        uint32_t snapshot = script->operations[link - 1u].detail;
         build->operations[snapshot - 1u].detail = op->index + 1u;
-        published.detail = 0;
+        published.detail = op->detail & DEP_SAIR_ASSIGNMENT_END_LINK
+                               ? SHELL_SAIR_ASSIGNMENT_COMMAND_END
+                               : 0u;
       }
       status =
           dep_sair_push(build->operations, &build->operation_count, published);
@@ -62542,14 +62594,38 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
            parsed.cmds[j + 1u].type != SHELL_TYPE_SIMPLE &&
            parsed.cmds[j + 1u].type != SHELL_TYPE_SEMICOLON) ||
           !dep_sair_local_shape(&tokens, &equals) ||
-          !dep_sair_local_literal_multi(&tokens) ||
+
           r->local_count == sizeof r->local_saves / sizeof *r->local_saves)
         return false;
       if (last) {
         ++r->ordinal;
         last = NULL;
       }
-      for (unsigned t = dep_sair_local_first(&tokens); t < tokens.count; ++t) {
+      unsigned first_local = dep_sair_local_first(&tokens);
+      bool batch = !dep_sair_local_literal_multi(&tokens);
+      const shell_sair_operation_t *batch_marker = NULL;
+      if (batch) {
+        size_t location = start + range->start;
+        batch_marker = dep_sair_journal_take(
+            r, SHELL_SAIR_LOCAL_BATCH, location, location + range->len, false);
+        if (!batch_marker || batch_marker->index != tokens.count - first_local)
+          return false;
+        for (unsigned t = first_local; t < tokens.count; ++t) {
+          const dep_token_t *word = &tokens.tokens[t];
+          size_t eq;
+          if (!dep_loop_assignment(word, &eq, false))
+            return false;
+          if (eq + 1u == word->len)
+            continue;
+          const shell_sair_operation_t *value = dep_sair_journal_take(
+              r, SHELL_SAIR_VALUE_COMPOSITION, word->start - source + eq + 1u,
+              word->start - source + word->len, true);
+          if (!value ||
+              value->detail != batch_marker->detail + t - first_local + 1u)
+            return false;
+        }
+      }
+      for (unsigned t = first_local; t < tokens.count; ++t) {
         const dep_token_t *word = &tokens.tokens[t];
         size_t location = word->start - source;
         bool redeclare = r->cursor < r->graph->sair_operation_count &&
@@ -62566,6 +62642,8 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
             assign->detail != (t + 1u == tokens.count
                                    ? SHELL_SAIR_ASSIGNMENT_COMMAND_END
                                    : 0u) ||
+            (batch &&
+             assign->index != batch_marker->detail + t - first_local) ||
             save->detail != assign->index ||
             save->index !=
                 r->graph->scalar_assignments[assign->index].variable_index)
@@ -62575,8 +62653,11 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
           exists |= r->local_saves[j]->index == save->index;
         if (redeclare != exists)
           return false;
-        if (!redeclare)
+        if (!redeclare) {
+          if (r->local_count == sizeof r->local_saves / sizeof *r->local_saves)
+            return false;
           r->local_saves[r->local_count++] = save;
+        }
       }
       r->last_status = 1u;
       status_available = true;
@@ -63639,7 +63720,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     observation_count += op->kind == SHELL_SAIR_SCALAR_READ ||
                          op->kind == SHELL_SAIR_VALUE_COMPOSITION;
     if (op->kind < SHELL_SAIR_SCALAR_READ ||
-        op->kind > SHELL_SAIR_LOCAL_REDECLARE || !op->before_ordinal ||
+        op->kind > SHELL_SAIR_LOCAL_BATCH || !op->before_ordinal ||
         op->before_ordinal > final_ordinal + 1 ||
         (i &&
          op->before_ordinal < graph->sair_operations[i - 1].before_ordinal) ||
@@ -63785,6 +63866,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
   uint32_t assignment_offset = 0, assignment_length = 0;
   size_t assignment_owner = span_count;
   uint32_t linked_values = 0, linked_bindings = 0;
+  uint32_t local_batch_first = 0, local_batch_count = 0;
+  const shell_sair_operation_t *local_batch_values[SHELL_DEP_MAX_TOKENS];
   uint32_t vector_field_end = 0;
   uint64_t mixed_vector_fields[(SHELL_SAIR_MAX_OPERATIONS + 63u) / 64u] = {0};
   uint64_t function_definitions = 0;
@@ -63973,6 +64056,53 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           active_functions |= UINT64_C(1) << owner;
           ++activation_depth;
         }
+      }
+      break;
+    }
+    case SHELL_SAIR_LOCAL_BATCH: {
+      dep_token_list_t argv;
+      size_t equals;
+      if (!activation_depth || local_batch_count || op->detail != assignment ||
+          scan_tokens(graph->sair_source, op->source_offset, op->source_length,
+                      SHELL_COMMAND_SIMPLE, &argv) ||
+          !dep_sair_local_shape(&argv, &equals) ||
+          dep_sair_local_literal_multi(&argv)) {
+        ok = false;
+        break;
+      }
+      unsigned first = dep_sair_local_first(&argv);
+      ok &=
+          op->index == argv.count - first && op->index <= SHELL_DEP_MAX_TOKENS;
+      local_batch_first = assignment;
+      local_batch_count = op->index;
+      uint32_t cursor = i + 1u;
+      for (unsigned j = first; ok && j < argv.count; ++j) {
+        const dep_token_t *word = &argv.tokens[j];
+        size_t eq;
+        unsigned slot = j - first;
+        local_batch_values[slot] = NULL;
+        if (!dep_loop_assignment(word, &eq, false)) {
+          ok = false;
+          break;
+        }
+        if (eq + 1u == word->len)
+          continue;
+        while (cursor < graph->sair_operation_count &&
+               graph->sair_operations[cursor].kind == SHELL_SAIR_SCALAR_READ)
+          ++cursor;
+        if (cursor == graph->sair_operation_count) {
+          ok = false;
+          break;
+        }
+        const shell_sair_operation_t *value = &graph->sair_operations[cursor++];
+        ok &= value->kind == SHELL_SAIR_VALUE_COMPOSITION &&
+              value->source_offset ==
+                  (size_t)(word->start - graph->sair_source) + eq + 1u &&
+              value->source_length == word->len - eq - 1u &&
+              value->detail == local_batch_first + slot + 1u &&
+              value->before_ordinal == op->before_ordinal &&
+              value->value_kind == SHELL_SAIR_VALUE_EXACT;
+        local_batch_values[slot] = value;
       }
       break;
     }
@@ -64312,13 +64442,20 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       if (i < vector_field_end)
         context = SHELL_SOURCE_WORD_FOR_LIST; /* independently owned implicit or
                                                  explicit vector */
+      bool local_snapshot =
+          local_batch_count && op->detail > local_batch_first &&
+          op->detail - local_batch_first <= local_batch_count &&
+          local_batch_values[op->detail - local_batch_first - 1u] == op;
+      if (local_snapshot)
+        context = SHELL_SOURCE_WORD_ASSIGNMENT;
       linked_values += op->detail != 0;
       /* Predicates publish composition values first, then graph reads.
        * Other exact word owners publish reads immediately before the value. */
       bool observes_reads =
           i && graph->sair_operations[i - 1].kind == SHELL_SAIR_SCALAR_READ;
-      ok &= (!op->detail || (context == SHELL_SOURCE_WORD_FOR_LIST &&
-                             op->detail <= graph->scalar_assignment_count)) &&
+      ok &= (!op->detail || local_snapshot ||
+             (context == SHELL_SOURCE_WORD_FOR_LIST &&
+              op->detail <= graph->scalar_assignment_count)) &&
             op->value_kind != SHELL_SAIR_VALUE_NONE &&
             (((i < vector_field_end ||
                (mixed_vector_fields[i / 64u] & (UINT64_C(1) << (i % 64u)))) &&
@@ -64372,7 +64509,34 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         ok &= eq == event->name_len && !memcmp(source, event->name, eq) &&
               dep_loop_scalar_name_allowed(source, eq);
         uint32_t first = shell_sair_observation_begin(graph, i);
-        if (eq + 1 == word.len) {
+        bool in_batch = local_batch_count && op->index >= local_batch_first &&
+                        op->index - local_batch_first < local_batch_count;
+        if (in_batch) {
+          unsigned slot = op->index - local_batch_first;
+          const shell_sair_operation_t *rhs = local_batch_values[slot];
+          ok &= first == i &&
+                op->detail == (slot + 1u == local_batch_count
+                                   ? SHELL_SAIR_ASSIGNMENT_COMMAND_END
+                                   : 0u);
+          if (eq + 1u == word.len)
+            ok &= !rhs && !event->value_len;
+          else if (rhs) {
+            uint32_t read_first;
+            uint32_t rindex = (uint32_t)(rhs - graph->sair_operations);
+            ok &= rhs->source_offset == op->source_offset + eq + 1u &&
+                  rhs->source_length == word.len - eq - 1u &&
+                  rhs->value_len == event->value_len &&
+                  shell_test_span_equal(rhs->value, event->value,
+                                        event->value_len) &&
+                  dep_sair_validate_word_reads(graph, rindex, &read_first) &&
+                  dep_sair_claim_observations(claimed, read_first, rindex + 1u,
+                                              &claimed_count);
+            ++linked_bindings;
+          } else
+            ok = false;
+          if (slot + 1u == local_batch_count)
+            local_batch_count = 0;
+        } else if (eq + 1 == word.len) {
           ok &= first == i && !event->value_len;
         } else if (first < i) {
           const shell_sair_operation_t *rhs = &graph->sair_operations[i - 1];
@@ -65022,9 +65186,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
   }
   if (commands != command_count ||
       assignment != graph->scalar_assignment_count || seen_case != case_graph ||
-      linked_values != linked_bindings || seen_abstract_case != abstract_case ||
-      shell_source_work_exhausted() || shell_source_structural_exhausted() ||
-      shell_source_scratch_exhausted())
+      local_batch_count || linked_values != linked_bindings ||
+      seen_abstract_case != abstract_case || shell_source_work_exhausted() ||
+      shell_source_structural_exhausted() || shell_source_scratch_exhausted())
     dep_validation_error(result, "incomplete SAIR operation sequence");
 finish:
   shell_source_workspace_end(&scope);
