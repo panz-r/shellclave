@@ -13672,6 +13672,32 @@ static void test_configurable_attempt_limit(void) {
   st_policy_free(commands);
 }
 
+static void
+test_root_loop_borrowed_effect_uses_actual_reached_argument_values(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  sg_gate_set_retain_sair_arguments(gate, true);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_LOOPS) == SG_OK);
+  st_policy_t *commands = command_policy("logtool *"),
+              *forbidden = command_policy("logtool b");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_rule_t rule = {
+      .id = 606592,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = forbidden}};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "for i in a b; do logtool \"$i\"; done", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "for i in a c; do logtool \"$i\"; done", SG_EFFECT_NO_MATCH, 0,
+        0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(forbidden);
+}
+
 static void test_sparse_dispatch_requires_each_authored_id_once(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -82498,6 +82524,7 @@ int main(void) {
   test_declared_restore_pops_the_latest_save_key();
   test_public_trace_keeps_labels_and_order();
   test_case_handler_policy_distinguishes_exclusive_and_forced_arms();
+  test_root_loop_borrowed_effect_uses_actual_reached_argument_values();
   test_sparse_dispatch_requires_each_authored_id_once();
   test_literal_recipe_input_prefix();
   test_reaching_positional_vector_command_policy();

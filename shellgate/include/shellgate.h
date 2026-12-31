@@ -6129,6 +6129,12 @@ void sg_gate_set_entry_fresh_getopts_cursor(sg_gate_t *gate, bool enabled)
  * are assumed and no caller variable is mutated by this setter. */
 void sg_gate_set_entry_plain_indexed_array_target(sg_gate_t *gate, bool enabled)
     SHELL_NONNULL(1);
+/* Opt into borrowing exact reached operand observations from a completed
+ * SAIR root loop in graph-only effect queries. Default off preserves the
+ * historical graph-only boundary. Does not create observations or imply
+ * arbitrary expansion, execution or provenance coverage. */
+void sg_gate_set_retain_sair_arguments(sg_gate_t *gate, bool enabled)
+    SHELL_NONNULL(1);
 /* Raw-source evaluation only: certify an executor-enforced LC_ALL character
  * mode. EITHER clears the premise. Does not change Bash or host locale and
  * never overrides the mode of a supplied dependency graph. */

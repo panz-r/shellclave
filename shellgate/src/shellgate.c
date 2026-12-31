@@ -333,6 +333,7 @@ struct sg_gate {
   bool entry_fixed_no_localvar_inherit;
   bool entry_fresh_getopts_cursor;
   bool entry_plain_indexed_array_target;
+  bool retain_sair_arguments;
   uint8_t entry_character_mode;
   shell_expand_word_netargv_fn expand_word_netargv_fn;
   void *expand_word_netargv_ctx;
@@ -517,6 +518,10 @@ void sg_gate_set_entry_fixed_no_localvar_inherit(sg_gate_t *gate,
 
 void sg_gate_set_entry_fresh_getopts_cursor(sg_gate_t *gate, bool enabled) {
   gate->entry_fresh_getopts_cursor = enabled;
+}
+
+void sg_gate_set_retain_sair_arguments(sg_gate_t *gate, bool enabled) {
+  gate->retain_sair_arguments = enabled;
 }
 
 void sg_gate_set_entry_plain_indexed_array_target(sg_gate_t *gate,
@@ -728,14 +733,15 @@ static SHELL_NONNULL(1, 2, 4) sg_error_t
     out->status = SG_EFFECT_NO_MATCH;
     return SG_OK;
   }
-  bool function_graph = false;
-  if (!arguments && graph->sair_source)
-    for (uint32_t j = 0; j < graph->sair_operation_count; ++j)
-      if (graph->sair_operations[j].kind == SHELL_SAIR_FUNCTION_DEFINITION) {
-        function_graph = true;
-        break;
-      }
-  if (function_graph) {
+  bool retained_graph = false;
+  if (!arguments && graph->sair_source) {
+    retained_graph = gate->retain_sair_arguments;
+    for (uint32_t j = 0; !retained_graph && j < graph->sair_operation_count;
+         ++j)
+      if (graph->sair_operations[j].kind == SHELL_SAIR_FUNCTION_DEFINITION)
+        retained_graph = true;
+  }
+  if (retained_graph) {
     sg_retained_sair_args_t view;
     sg_error_t status = sg_retained_sair_args(graph, &view);
     if (status == SG_OK) {
