@@ -557,8 +557,7 @@ shell_record_status_t shell_record_guard_plan(shell_record_bytes_t guard,
         return SHELL_RECORD_UNKNOWN;
     if (!take_word(&guard, &word))
       return SHELL_RECORD_UNKNOWN;
-  } else if (!entry->known_ifs)
-    return SHELL_RECORD_UNKNOWN;
+  }
   if (!is_word(word, "read"))
     return SHELL_RECORD_UNKNOWN;
   shell_record_bytes_t options[SHELL_DEP_MAX_TOKENS];
@@ -579,9 +578,28 @@ shell_record_status_t shell_record_guard_plan(shell_record_bytes_t guard,
       return SHELL_RECORD_LIMITED;
     options[n++] = word;
   }
-  if (!n || !ordinary_identifier(options[n - 1u]))
+  /* Separate option values from targets before considering the last
+   * word. In read -d x, x is the delimiter, not a destination. */
+  unsigned first = 0;
+  while (first < n && options[first].data[0] == '-') {
+    shell_record_bytes_t option = options[first++];
+    if (is_word(option, "--"))
+      break;
+    if (is_word(option, "-d") || is_word(option, "-n") ||
+        is_word(option, "-N")) {
+      if (first == n)
+        return SHELL_RECORD_UNKNOWN;
+      ++first;
+    } else if (!is_word(option, "-r"))
+      return SHELL_RECORD_UNKNOWN;
+  }
+  bool implicit = first == n;
+  if (!implicit && ((!temporary && !entry->known_ifs) || n - first != 1 ||
+                    !ordinary_identifier(options[first])))
     return SHELL_RECORD_UNKNOWN;
-  shell_record_guard_plan_t plan = {.target = options[--n]};
+  shell_record_guard_plan_t plan = {
+      .target = implicit ? (shell_record_bytes_t){"REPLY", 5} : options[first]};
+  n = first;
   const char *args[SHELL_DEP_MAX_TOKENS] = {0};
   uint32_t widths[SHELL_DEP_MAX_TOKENS] = {0};
   bool counted = false, delimited = false;
@@ -620,7 +638,7 @@ shell_record_status_t shell_record_guard_plan(shell_record_bytes_t guard,
   if (!shell_dep_literal_read_request_decode(args, widths, n,
                                              entry->character_mode, &q))
     return SHELL_RECORD_UNKNOWN;
-  plan.loop.reader = (shell_record_reader_t){.target_count = 1,
+  plan.loop.reader = (shell_record_reader_t){.target_count = implicit ? 0u : 1u,
                                              .ifs = ifs,
                                              .raw = q.raw,
                                              .counted = q.count_selected,

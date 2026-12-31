@@ -824,6 +824,32 @@ static void nul_framing_has_a_separate_policy_domain(void) {
   st_policy_free(p);
 }
 
+static void implicit_reply_is_not_an_explicit_ifs_target(void) {
+  shell_record_inputs_t in = queue_inputs();
+  shell_record_guard_plan_t g;
+  in.entry.known_ifs = false;
+  CHECK(shell_record_guard_plan(SPAN("read -r -d x"), &in.entry, &g) ==
+            SHELL_RECORD_OK &&
+        !g.loop.reader.target_count && g.loop.reader.delimiter == 'x' &&
+        g.target.length == 5);
+  CHECK(shell_record_guard_plan(SPAN("read -r -d"), &in.entry, &g) ==
+        SHELL_RECORD_UNKNOWN);
+  CHECK(shell_record_guard_plan(SPAN("read -r job"), &in.entry, &g) ==
+        SHELL_RECORD_UNKNOWN);
+  shell_record_file_t f = {SPAN("queue"), SPAN(" a \nb")};
+  in.files = &f;
+  in.file_count = 1;
+  const char *s =
+      "while read -r || [[ -n $REPLY ]]; do worker \"$REPLY\"; done <queue";
+  st_policy_t *p = make_shape("worker *");
+  sg_record_rule_t rule = {
+      .form = {.shape = p}, .delimiter = '\n', .require_original = true};
+  sg_record_result_t r = sg_record_evaluate(s, strlen(s), &in, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.coverage.visited == 3 &&
+        !r.changed);
+  st_policy_free(p);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -855,6 +881,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  implicit_reply_is_not_an_explicit_ifs_target();
   nul_framing_has_a_separate_policy_domain();
   counted_read_does_not_invent_complete_physical_lines();
   ordered_payloads_are_not_sets();
