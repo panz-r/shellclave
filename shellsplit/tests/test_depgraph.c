@@ -28723,6 +28723,31 @@ TEST(lowered_function_getopts_while_cursor_guard_and_final_failed_assignment) {
   pass_count++;
 }
 
+TEST(lowered_getopts_nested_call_borrows_the_actual_outer_cursor) {
+  shell_dep_graph_t graph;
+  const char *source = "inner() { getopts q opt; }; outer() { local OPTIND=1; "
+                       "inner -q; inner -q; :; }; outer; outer";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned at = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_COMMAND_OCCURRENCE &&
+        shell_dep_getopts_form(&graph.nodes[op->index].cmd) ==
+            SHELL_DEP_GETOPTS_POSITIONAL) {
+      ASSERT(at < 4u && op->detail == (at % 2u ? 2u : 1u));
+      ++at;
+    }
+  }
+  ASSERT(at == 4u);
+  source = "inner() { getopts q opt; }; outer() { local OPTIND=1; inner -qq; "
+           "inner -qq; }; outer";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_function_terminal_getopts_returns_actual_parser_byte) {
   shell_dep_graph_t graph;
   const char *source =
@@ -48258,6 +48283,7 @@ int main(int argc, char **argv) {
   RUN(getopts_step_marker_cannot_replace_an_unrelated_command_or_scope);
   RUN(lowered_function_getopts_actual_local_cursor_and_scalar_outputs);
   RUN(lowered_function_getopts_while_cursor_guard_and_final_failed_assignment);
+  RUN(lowered_getopts_nested_call_borrows_the_actual_outer_cursor);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);

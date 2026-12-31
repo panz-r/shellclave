@@ -51285,7 +51285,7 @@ static shell_dep_error_t
 dep_loop_record_getopts_step(dep_loop_lowering_t *script, size_t start,
                              size_t length, size_t reached_start,
                              unsigned inversion, bool guard, uint16_t *raw) {
-  if (!script->getopts_scope || !script->getopts_scope->scope.active ||
+  if (!script->active_function || !script->getopts_cursor.known ||
       !script->positionals)
     return SHELL_DEP_EUNMODELED;
   const dep_sair_positional_frame_t *frame = script->positionals;
@@ -53617,7 +53617,7 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
       *terminal_function = (uint32_t)start;
       continue;
     }
-    if (script->getopts_scope && script->getopts_scope->scope.active &&
+    if (script->active_function && script->getopts_cursor.known &&
         dep_token_static_equals(&tokens.tokens[0], "getopts")) {
       if (plan->body.count != 1u || !script->active_function)
         return SHELL_DEP_EUNMODELED;
@@ -53801,8 +53801,8 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   size_t first_segment = script->segment_count;
   bool separated =
       dep_guard_chain(source + plan->body_start, &plan->body,
-                      script->getopts_scope &&
-                          script->getopts_scope->scope.active) ||
+                      script->active_function &&
+                          script->getopts_cursor.known) ||
       dep_sair_guard_has_function(source, plan->body_start, &plan->body,
                                   script->spans, script->function_definitions);
   if (separated) {
@@ -65305,6 +65305,7 @@ typedef struct {
       *local_saves[SHELL_MAX_GROUPS * DEP_SAIR_CALL_DEPTH];
   unsigned local_count, local_base;
   const shell_sair_operation_t *getopts_local;
+  bool getopts_known;
   bool getopts_touched, getopts_env_opaque;
   bool return_pending;
   uint16_t return_raw;
@@ -65384,9 +65385,10 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
   bool function_terms =
       guard && dep_sair_guard_has_function(source, start, &parsed, r->spans,
                                            r->function_definitions);
-  bool chain = guard && (function_chain || function_terms ||
-                         dep_guard_chain(source + start, &parsed,
-                                         r->getopts_local != NULL));
+  bool chain =
+      guard && (function_chain || function_terms ||
+                dep_guard_chain(source + start, &parsed,
+                                r->active_function && r->getopts_known));
   const shell_sair_operation_t *last = NULL;
   bool status_available = entry_status_available;
   r->boundary_status_available = false;
@@ -65539,6 +65541,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       if (!r->getopts_local)
         r->getopts_local = reset;
       r->getopts_touched = true;
+      r->getopts_known = true;
       status_available = true;
       r->last_status = 1u;
       continue;
@@ -65711,6 +65714,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
                caller_local_base = r->local_base;
       r->local_base = caller_locals;
       const shell_sair_operation_t *caller_getopts_local = r->getopts_local;
+      bool caller_getopts_known = r->getopts_known;
       r->getopts_local = NULL;
       bool caller_pending = r->return_pending;
       uint16_t caller_raw = r->return_raw;
@@ -65830,6 +65834,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
             r, SHELL_SAIR_GETOPTS_LOCAL_RESTORE, reset->source_offset,
             reset->source_offset + reset->source_length, false);
         ok = restored && restored->index == reset->index && !restored->detail;
+        r->getopts_known = caller_getopts_known;
       }
       r->getopts_local = caller_getopts_local;
       r->local_base = caller_local_base;
@@ -66070,7 +66075,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
         !dep_getopts_post_state_command(&tokens.tokens[0]))
       return false;
     if (shell_dep_getopts_form(cmd) != SHELL_DEP_GETOPTS_NOT_PARENT) {
-      if (!r->getopts_local ||
+      if (!r->active_function || !r->getopts_known ||
           (shell_dep_getopts_form(cmd) != SHELL_DEP_GETOPTS_POSITIONAL &&
            shell_dep_getopts_form(cmd) != SHELL_DEP_GETOPTS_EXPLICIT) ||
           range->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
@@ -67635,8 +67640,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     }
     case SHELL_SAIR_GETOPTS_STEP: {
       if (last == UINT32_MAX || last_command_op + 1u != i ||
-          !activation_depth ||
-          !activations[activation_depth - 1u].getopts.scope.active ||
+          !activation_depth || !getopts_cursor.known ||
           !variable_view.positionals) {
         ok = false;
         break;
