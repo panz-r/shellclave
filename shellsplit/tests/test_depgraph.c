@@ -26627,6 +26627,40 @@ TEST(lowered_function_local_redeclaration_keeps_first_scope_delta) {
   pass_count++;
 }
 
+TEST(lowered_function_local_restore_exact_absence_distinct_from_empty) {
+  shell_dep_graph_t graph;
+  shell_dep_entry_scalar_t entry = {
+      .name = "x", .name_len = 1, .kind = SHELL_DEP_SCALAR_EXACT};
+  const char *source = "work() { local x=value; echo \"${x-default}\"; }; "
+                       "work; echo \"${x-default}\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, &entry, 1,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.scalar_assignment_count == 2 &&
+         !graph.scalar_assignments[1].value &&
+         !graph.scalar_assignments[1].value_len);
+  unsigned observed = 0;
+  static const char *expected[] = {"value", "default"};
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION &&
+        j + 1u < graph.sair_operation_count &&
+        graph.sair_operations[j + 1u].kind == SHELL_SAIR_COMMAND_OCCURRENCE) {
+      ASSERT(observed < 2 && op->value_len == strlen(expected[observed]) &&
+             !memcmp(op->value, expected[observed], op->value_len));
+      ++observed;
+    }
+  }
+  ASSERT(observed == 2);
+  entry.value = "";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, &entry, 1,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         graph.scalar_assignments[1].value &&
+         !graph.scalar_assignments[1].value_len);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -45903,6 +45937,7 @@ int main(int argc, char **argv) {
   RUN(lowered_root_compound_status_demand_is_sparse_and_exact);
   RUN(lowered_function_exact_named_local_scope_restoration);
   RUN(lowered_function_local_redeclaration_keeps_first_scope_delta);
+  RUN(lowered_function_local_restore_exact_absence_distinct_from_empty);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

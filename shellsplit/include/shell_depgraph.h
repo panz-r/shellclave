@@ -1757,7 +1757,9 @@ typedef struct {
 
 /* Scalar assignment from a for binding or a lowered assignment word.
  * The decoded name and value are byte spans in the graph workspace. An
- * empty value has length zero. All assignments to a name share one index.
+ * empty value has a non-NULL span of length zero. Only a source-certified
+ * local restoration may use NULL with length zero to establish absence.
+ * All assignments to a name share one index.
  * Under the modeled shell options, an assignment preserves the variable's
  * export attribute. Later child processes receive the updated value if the
  * variable was exported on entry. */

@@ -2457,10 +2457,15 @@ static SHELL_NONNULL(1, 2, 3, 4) void sg_edge_context_counts(
            graph->scalar_assignments[next].before_ordinal <=
                node->execution_ordinal) {
       SG_EDGE_WORK();
-      uint32_t variable = graph->scalar_assignments[next++].variable_index;
-      if (!assigned[variable]) {
+      const shell_dep_scalar_assignment_t *event =
+          &graph->scalar_assignments[next++];
+      uint32_t variable = event->variable_index;
+      if (event->value && !assigned[variable]) {
         assigned[variable] = true;
         inherited++;
+      } else if (!event->value && assigned[variable]) {
+        assigned[variable] = false;
+        --inherited;
       }
     }
     envs[ni] += inherited;

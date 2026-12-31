@@ -17435,7 +17435,10 @@ void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
                                    scalar_origin_expand(direct, current);
     current[v] = inherited;
     uint64_t bit = UINT64_C(1) << v;
-    set |= bit;
+    if (event->value)
+      set |= bit;
+    else
+      set &= ~bit;
     if (event->value_len)
       nonempty |= bit;
     else
@@ -17522,7 +17525,8 @@ static SHELL_NONNULL(1, 2) uint64_t
       unsigned state =
           event
               ? scalar_origin_exact_state(
-                    true,
+                    index->dep->scalar_assignments[event->assignment].value !=
+                        NULL,
                     index->dep->scalar_assignments[event->assignment].value_len)
               : scalar_origin_entry_state(index->dep, v);
       uint32_t condition = reads.if_set & bit

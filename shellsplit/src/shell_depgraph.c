@@ -48739,8 +48739,7 @@ dep_sair_declare_one_local(dep_loop_lowering_t *script, const dep_token_t *word,
   const dep_loop_variable_view_t view = dep_loop_variable_view(script);
   const dep_loop_variable_t *prior =
       dep_for_find_bound_variable(&view, word->start, equals);
-  if (!prior || prior->kind != SHELL_DEP_SCALAR_EXACT || !prior->value ||
-      !prior->value->word.first)
+  if (!prior || prior->kind != SHELL_DEP_SCALAR_EXACT || !prior->value)
     return SHELL_DEP_EUNMODELED;
   uint32_t variable = (uint32_t)(prior - script->variables);
   if (variable >= script->variable_count || script->readonly[variable])
@@ -56878,9 +56877,12 @@ void shell_dep_graph_dump(const shell_dep_graph_t *g, FILE *fp) {
     const shell_dep_scalar_assignment_t *assignment = &g->scalar_assignments[i];
     fprintf(fp, "  before ordinal %u: ", assignment->before_ordinal);
     dep_dump_escaped_span(fp, assignment->name, assignment->name_len);
-    fputs("=\"", fp);
-    dep_dump_escaped_span(fp, assignment->value, assignment->value_len);
-    fputs("\"\n", fp);
+    if (assignment->value) {
+      fputs("=\"", fp);
+      dep_dump_escaped_span(fp, assignment->value, assignment->value_len);
+      fputs("\"\n", fp);
+    } else
+      fputs(" (unset)\n", fp);
   }
 
   if (g->sair_operation_count) {
@@ -63615,8 +63617,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
                   op->value_len &&
                   dep_logical_env_name_valid(op->value, op->value_len)
         : op->value_kind == SHELL_SAIR_VALUE_EXACT
-            ? op->value &&
-                  dep_validate_scalar_span(scalars, op->value, op->value_len)
+            ? (op->value
+                   ? dep_validate_scalar_span(scalars, op->value, op->value_len)
+                   : op->kind == SHELL_SAIR_LOCAL_RESTORE && !op->value_len)
             : !op->value && !op->value_len;
     if (!value_ok) {
       dep_validation_error(result, "invalid SAIR operation %u", i);
@@ -63948,7 +63951,6 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       dep_token_list_t argv;
       size_t equals;
       ok &= prior->kind == SHELL_DEP_SCALAR_EXACT && prior->value &&
-            prior->value->word.first &&
             !scan_tokens(graph->sair_source, op->source_offset,
                          op->source_length, SHELL_COMMAND_SIMPLE, &argv) &&
             dep_sair_local_shape(&argv, &equals) &&
@@ -64303,9 +64305,11 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           &graph->scalar_assignments[assignment++];
       ok &= op->value_kind == SHELL_SAIR_VALUE_EXACT &&
             op->before_ordinal == event->before_ordinal &&
-            op->value_len == event->value_len && op->value &&
-            (op->value == event->value ||
-             !memcmp(op->value, event->value, event->value_len));
+            op->value_len == event->value_len &&
+            (event->value ? op->value && (op->value == event->value ||
+                                          !memcmp(op->value, event->value,
+                                                  event->value_len))
+                          : restoring && !op->value && !op->value_len);
       dep_token_t word = {source, op->source_length};
       size_t eq;
       if (restoring) {
@@ -64316,12 +64320,15 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         }
         const struct dep_local_replay_save *save = &local_saves[--local_count];
         const shell_sair_operation_t *decl = save->declaration;
-        ok &= decl->index == event->variable_index &&
-              decl->detail + 1u == op->detail &&
-              decl->source_offset == op->source_offset &&
-              decl->source_length == op->source_length &&
-              save->length == event->value_len &&
-              shell_test_span_equal(save->bytes, event->value, save->length);
+        ok &=
+            decl->index == event->variable_index &&
+            decl->detail + 1u == op->detail &&
+            decl->source_offset == op->source_offset &&
+            decl->source_length == op->source_length &&
+            save->length == event->value_len &&
+            (save->bytes == event->value ||
+             (save->bytes && event->value &&
+              shell_test_span_equal(save->bytes, event->value, save->length)));
       } else if (dep_loop_assignment(&word, &eq, false)) {
         if (op->detail == SHELL_SAIR_ASSIGNMENT_COMMAND_END)
           variable_view.observed_status = 1u;
@@ -65248,9 +65255,10 @@ dep_validate_graph(const shell_dep_graph_t *g) {
     const shell_dep_scalar_assignment_t *assignment = &g->scalar_assignments[i];
     if (!dep_logical_env_name_valid(assignment->name, assignment->name_len) ||
         !dep_loop_scalar_name_allowed(assignment->name, assignment->name_len) ||
-        !assignment->value ||
-        !dep_validate_scalar_span(&scalar_spans, assignment->value,
-                                  assignment->value_len) ||
+        (assignment->value
+             ? !dep_validate_scalar_span(&scalar_spans, assignment->value,
+                                         assignment->value_len)
+             : assignment->value_len != 0u) ||
         assignment->variable_index >= SHELL_MAX_GROUPS ||
         !assignment->before_ordinal ||
         assignment->before_ordinal < previous_assignment_ordinal ||
