@@ -231,6 +231,17 @@ shell_error_t shell_tokenizer_received_child_fallback(const char *input,
                                                       size_t depth)
     SHELL_NONNULL(1);
 
+/* Exact source-coordinate partition of a received arithmetic-for
+ * expression. Empty initialization, condition, and update fields retain
+ * their own boundaries. This does not yet admit their semantic effects. */
+typedef struct {
+  size_t starts[3], lengths[3];
+} shell_arithmetic_for_fields_t;
+
+bool shell_tokenizer_arithmetic_for_fields(const char *input, size_t length,
+                                           shell_arithmetic_for_fields_t *out)
+    SHELL_NONNULL(1, 3);
+
 typedef enum {
   SHELL_LOOP_FOR_LIST,
   SHELL_LOOP_WHILE,

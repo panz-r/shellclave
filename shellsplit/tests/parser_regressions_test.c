@@ -10133,6 +10133,28 @@ static bool arithmetic_unit_store_checked_values(void) {
   return true;
 }
 
+static bool arithmetic_for_exact_field_boundaries(void) {
+  const char *source = " i=0 ; i<3 ; ++i ";
+  shell_arithmetic_for_fields_t fields;
+  CHECK(shell_tokenizer_arithmetic_for_fields(source, strlen(source), &fields));
+  CHECK(fields.starts[0] == 0u && fields.lengths[0] == 5u);
+  CHECK(fields.starts[1] == 6u && fields.lengths[1] == 5u);
+  CHECK(fields.starts[2] == 12u && fields.lengths[2] == 5u);
+  source = ";;";
+  CHECK(shell_tokenizer_arithmetic_for_fields(source, 2, &fields));
+  CHECK(fields.starts[0] == 0u && fields.starts[1] == 1u &&
+        fields.starts[2] == 2u && !fields.lengths[0] && !fields.lengths[1] &&
+        !fields.lengths[2]);
+  source = "i=';';x;step";
+  CHECK(shell_tokenizer_arithmetic_for_fields(source, strlen(source), &fields));
+  CHECK(fields.lengths[0] == 5u && fields.starts[1] == 6u &&
+        fields.lengths[1] == 1u && fields.starts[2] == 8u &&
+        fields.lengths[2] == 4u);
+  CHECK(!shell_tokenizer_arithmetic_for_fields("i;c", 3, &fields));
+  CHECK(!shell_tokenizer_arithmetic_for_fields("(i;j);c;s", 9, &fields));
+  return true;
+}
+
 static bool audit_arithmetic_blank_work(void) {
   char source[1001];
   memset(source, ' ', sizeof(source) - 1);
@@ -18709,6 +18731,8 @@ int main(void) {
        audit_literal_heredoc_newline_work},
       {"checked arithmetic unit store expression and value",
        arithmetic_unit_store_checked_values},
+      {"arithmetic for exact source fields",
+       arithmetic_for_exact_field_boundaries},
       {"audit arithmetic blank work", audit_arithmetic_blank_work},
       {"audit arithmetic identifier work", audit_arithmetic_identifier_work},
       {"audit arithmetic unary replay work",

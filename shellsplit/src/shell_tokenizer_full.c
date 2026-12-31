@@ -4040,11 +4040,9 @@ static bool list_for_pending_keyword(const char *input, size_t length,
  * semicolons, skipping quoted text and expansions. This is framing, not
  * arithmetic expression evaluation; ordinary parentheses do not hide a
  * separator from that grammar. */
-static SHELL_NONNULL(1) bool list_arithmetic_for_separators(
-    const shell_token_t *token) {
-  const char *input;
-  size_t length;
-  shell_tokenizer_arithmetic_content(token, true, &input, &length);
+bool shell_tokenizer_arithmetic_for_fields(const char *input, size_t length,
+                                           shell_arithmetic_for_fields_t *out) {
+  shell_arithmetic_for_fields_t fields = {0};
   unsigned separators = 0;
   for (size_t i = 0; i < length;) {
     if (!shell_source_work_charge(1))
@@ -4082,11 +4080,28 @@ static SHELL_NONNULL(1) bool list_arithmetic_for_separators(
         continue;
       }
     }
-    if (c == ';' && ++separators > 2)
-      return false;
+    if (c == ';') {
+      if (separators == 2u)
+        return false;
+      fields.lengths[separators] = i - fields.starts[separators];
+      fields.starts[++separators] = i + 1u;
+    }
     ++i;
   }
-  return separators == 2;
+  if (separators != 2u)
+    return false;
+  fields.lengths[2] = length - fields.starts[2];
+  *out = fields;
+  return true;
+}
+
+static SHELL_NONNULL(1) bool list_arithmetic_for_separators(
+    const shell_token_t *token) {
+  const char *input;
+  size_t length;
+  shell_tokenizer_arithmetic_content(token, true, &input, &length);
+  shell_arithmetic_for_fields_t fields;
+  return shell_tokenizer_arithmetic_for_fields(input, length, &fields);
 }
 
 static SHELL_NONNULL(1, 3) bool list_for_header_step(
