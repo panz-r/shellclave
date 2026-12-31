@@ -51803,7 +51803,10 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
       if (status != SHELL_DEP_OK)
         return status;
       script->segments[script->segment_count - 1u].raw_status = raw_status;
-      script->observed_status = 0u;
+      script->observed_status =
+          (script->active_function || script->observe_root_status)
+              ? (*success ? 1u : 2u)
+              : 0u;
       continue;
     }
     if (range->kind == SHELL_COMMAND_CONDITIONAL) {
@@ -51827,7 +51830,10 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
         return status;
       script->segments[script->segment_count - 1].operands = operands;
       script->segments[script->segment_count - 1].raw_status = raw_status;
-      script->observed_status = 0u;
+      script->observed_status =
+          (script->active_function || script->observe_root_status)
+              ? (*success ? 1u : 2u)
+              : 0u;
       continue;
     }
     dep_token_list_t tokens;
@@ -54930,6 +54936,21 @@ static uint16_t dep_sair_fixed_simple_raw(const shell_dep_cmd_t *cmd) {
       dep_token_static_equals(&name, ":"))
     return 1u;
   return dep_token_static_equals(&name, "false") ? 2u : 0u;
+}
+
+/* Raw completion evidence for source-owned pure conditionals and arithmetic.
+ * No external command, redirect, or pipeline result is inferred here. */
+static uint16_t dep_sair_pure_guard_raw(const shell_dep_cmd_t *cmd) {
+  if (cmd->has_redirections ||
+      cmd->pipeline_time_mode != SHELL_PIPE_TIME_NONE || cmd->status_pipeline)
+    return 0u;
+  if (cmd->kind == SHELL_COMMAND_CONDITIONAL &&
+      cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN)
+    return cmd->conditional_truth == SHELL_CONDITIONAL_TRUE ? 1u : 2u;
+  if (cmd->kind == SHELL_COMMAND_ARITHMETIC &&
+      cmd->arithmetic_truth != SHELL_ARITHMETIC_UNKNOWN)
+    return cmd->arithmetic_truth == SHELL_ARITHMETIC_NONZERO ? 1u : 2u;
+  return 0u;
 }
 
 /* A standard file prefix belongs to the range but not to command argv.
@@ -62913,6 +62934,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
       }
     }
     uint16_t fixed = dep_sair_fixed_simple_raw(cmd);
+    if (!fixed)
+      fixed = dep_sair_pure_guard_raw(cmd);
     variable_view.observed_status =
         (fixed == command_raw || (frame_transition && command_raw == 1u))
             ? command_raw
@@ -63437,6 +63460,9 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
               range->pipeline_negation_count ||
           r->truth[last->index] == SHELL_CONDITIONAL_UNKNOWN)
         return false;
+      status_available = chain;
+      r->last_status = dep_sair_invert_status((uint16_t)last->detail,
+                                              range->pipeline_negation_count);
       continue;
     }
     if (range->kind != SHELL_COMMAND_SIMPLE ||
@@ -65778,6 +65804,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       if (!positional_set && !index->pipe_predecessor_node[node] &&
           !index->pipe_successor_node[node]) {
         uint16_t raw = dep_sair_fixed_simple_raw(command);
+        if (!raw && op->detail)
+          raw = dep_sair_pure_guard_raw(command);
         if (raw) {
           frame_return[node] = raw;
           ok &= op->detail == raw;
@@ -65793,6 +65821,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           !index->pipe_predecessor_node[node] &&
                   !index->pipe_successor_node[node] &&
                   (dep_sair_fixed_simple_raw(command) == op->detail ||
+                   (dep_sair_pure_guard_raw(command) &&
+                    frame_return[node] == op->detail) ||
                    (positional_set && op->detail == 1u))
               ? (uint16_t)op->detail
               : 0u;
