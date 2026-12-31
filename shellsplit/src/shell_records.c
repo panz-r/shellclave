@@ -706,8 +706,14 @@ shell_record_command(shell_record_bytes_t body,
     return SHELL_RECORD_LIMITED;
   shell_record_command_t cmd = {0};
   if (!take_word(&body, &cmd.command) || !literal_path(cmd.command) ||
-      !take_word(&body, &cmd.operand) ||
-      !selected_field(plan, cmd.operand, true, &cmd.field))
+      !take_word(&body, &cmd.operand))
+    return SHELL_RECORD_UNKNOWN;
+  if (is_word(cmd.operand, "--")) {
+    cmd.marker = true;
+    if (!take_word(&body, &cmd.operand))
+      return SHELL_RECORD_UNKNOWN;
+  }
+  if (!selected_field(plan, cmd.operand, true, &cmd.field))
     return SHELL_RECORD_UNKNOWN;
   /* The tail must be validated separately before admission. Reject ordinary
    * extra arguments here, not just unrecognized operators. */
@@ -872,6 +878,7 @@ reached_request(unsigned n, const shell_record_read_t *read,
   shell_record_request_t req = {
       .ordinal = n,
       .command = p->command.command,
+      .marker = p->command.marker,
       .argument = {read->assigned.bytes + field->offset, field->length},
       .read = read,
       .branch = branch};
@@ -908,12 +915,19 @@ shell_record_status_t shell_record_netargv(const shell_record_request_t *r,
           SHELL_NETSTRING_OK ||
       head > SIZE_MAX - arg)
     return SHELL_RECORD_UNKNOWN;
-  *written = head + arg;
+  size_t mark = 0;
+  if (r->marker &&
+      (shell_netstring_encoded_length(2, &mark) != SHELL_NETSTRING_OK ||
+       head + arg > SIZE_MAX - mark))
+    return SHELL_RECORD_UNKNOWN;
+  *written = head + arg + mark;
   if (*written > capacity)
     return SHELL_RECORD_LIMITED;
   if (shell_netstring_write(buffer, head, r->command.data, r->command.length,
                             NULL) != SHELL_NETSTRING_OK ||
-      shell_netstring_write(buffer + head, arg, r->argument.data,
+      (r->marker && shell_netstring_write(buffer + head, mark, "--", 2, NULL) !=
+                        SHELL_NETSTRING_OK) ||
+      shell_netstring_write(buffer + head + mark, arg, r->argument.data,
                             r->argument.length, NULL) != SHELL_NETSTRING_OK)
     return SHELL_RECORD_UNKNOWN;
   return SHELL_RECORD_OK;

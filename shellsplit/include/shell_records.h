@@ -311,6 +311,7 @@ shell_record_status_t shell_record_guard_plan(shell_record_bytes_t guard,
  * A later policy must independently identify the invocation. */
 typedef struct {
   shell_record_bytes_t command, operand, redirects;
+  bool marker; /* Literal -- argument, not a claim about tool parsing. */
   unsigned field;
 } shell_record_command_t;
 shell_record_status_t
@@ -369,6 +370,7 @@ shell_record_status_t shell_record_prepare(const char *source, size_t length,
 typedef struct {
   unsigned ordinal;
   shell_record_bytes_t command, argument;
+  bool marker; /* An actual intervening -- field. */
   const shell_record_read_t *read;
   const shell_record_branch_t *branch;
 } shell_record_request_t;

@@ -989,6 +989,32 @@ static void utf8_request_and_cumulative_byte_caps(void) {
   st_policy_free(p);
 }
 
+static void marker_does_not_inherit_the_unmarked_policy(void) {
+  shell_record_inputs_t in = queue_inputs();
+  shell_record_file_t f = {SPAN("queue"), SPAN("-flag\n")};
+  in.files = &f;
+  in.file_count = 1;
+  const char *s = "while read -r job; do worker -- \"$job\"; done <queue";
+  st_policy_t *p = make_shape("worker -- *"), *other = make_shape("worker *");
+  sg_record_rule_t rule = {
+      .form = {.shape = p}, .delimiter = '\n', .require_original = true};
+  CHECK(sg_record_evaluate(s, strlen(s), &in, &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  CHECK(sg_record_evaluate(shared_source, strlen(shared_source), &in, &rule)
+            .status == SG_EFFECT_UNKNOWN);
+  rule.form.shape = other;
+  CHECK(sg_record_evaluate(s, strlen(s), &in, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  shell_record_request_t r = {
+      .command = SPAN("worker"), .argument = SPAN("-flag"), .marker = true};
+  char b[32];
+  size_t n;
+  CHECK(shell_record_netargv(&r, b, sizeof b, &n) == SHELL_RECORD_OK &&
+        n == 22 && !memcmp(b, "6:worker,2:--,5:-flag,", 22));
+  st_policy_free(p);
+  st_policy_free(other);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -1020,6 +1046,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  marker_does_not_inherit_the_unmarked_policy();
   utf8_request_and_cumulative_byte_caps();
   here_string_is_not_a_file_or_an_unterminated_stream();
   two_opens_of_queue_are_not_a_duplicate();
