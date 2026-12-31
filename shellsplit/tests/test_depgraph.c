@@ -28781,6 +28781,38 @@ TEST(lowered_getopts_entry_fresh_cursor_carries_across_repeated_calls) {
   pass_count++;
 }
 
+TEST(lowered_getopts_reset_and_ordinary_local_share_one_source_declaration) {
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  limits.entry_fixed_no_localvar_inherit = true;
+  limits.entry_fresh_getopts_cursor = true;
+  const char *source = "o=outer; f() { local OPTIND=1 o; while getopts q o; do "
+                       ":; done; }; f -q; f -q; echo \"$o\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned at = 0, locals = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_COMMAND_OCCURRENCE &&
+        shell_dep_getopts_form(&graph.nodes[op->index].cmd) ==
+            SHELL_DEP_GETOPTS_POSITIONAL) {
+      ASSERT(at < 4u && op->detail == (at % 2u ? 2u : 1u));
+      ++at;
+    }
+    if (op->kind == SHELL_SAIR_LOCAL_RESTORE) {
+      ASSERT(op->value_len == 5u && !memcmp(op->value, "outer", 5u));
+      ++locals;
+    }
+  }
+  ASSERT(at == 4u && locals == 2u);
+  source = "o=outer; f() { local OPTIND=1 o=\"$1\"; :; }; f val";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_getopts_shorter_actual_replacement_corrects_out_of_range_cursor) {
   shell_dep_graph_t graph;
   shell_dep_limits_t limits;
@@ -48340,6 +48372,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_getopts_while_cursor_guard_and_final_failed_assignment);
   RUN(lowered_getopts_nested_call_borrows_the_actual_outer_cursor);
   RUN(lowered_getopts_entry_fresh_cursor_carries_across_repeated_calls);
+  RUN(lowered_getopts_reset_and_ordinary_local_share_one_source_declaration);
   RUN(lowered_getopts_shorter_actual_replacement_corrects_out_of_range_cursor);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);

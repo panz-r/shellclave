@@ -17973,10 +17973,21 @@ bool shell_dep_getopts_actual_vector_step(
 
 static bool dep_getopts_local_reset_request(const char *source, size_t length) {
   dep_token_list_t tokens;
-  return !scan_tokens(source, 0, length, SHELL_COMMAND_SIMPLE, &tokens) &&
-         !tokens.malformed && tokens.count == 2u &&
-         dep_token_static_equals(&tokens.tokens[0], "local") &&
-         dep_token_static_equals(&tokens.tokens[1], "OPTIND=1");
+  if (scan_tokens(source, 0, length, SHELL_COMMAND_SIMPLE, &tokens) ||
+      tokens.malformed || tokens.count < 2u ||
+      !dep_token_static_equals(&tokens.tokens[0], "local") ||
+      !dep_token_static_equals(&tokens.tokens[1], "OPTIND=1"))
+    return false;
+  /* The special reset and ordinary local declarations share one actual
+   * source command. Bare ordinary names have no pre-write expansion. */
+  for (unsigned j = 2u; j < tokens.count; ++j) {
+    const dep_token_t *word = &tokens.tokens[j];
+    if (!dep_logical_env_name_valid(word->start, word->len) ||
+        shell_builtin_name_index(word->start, word->len) ||
+        !shell_builtin_plain_scalar_extra_name(word->start, word->len))
+      return false;
+  }
+  return true;
 }
 bool shell_dep_getopts_source_local_reset(
     shell_dep_getopts_activation_cursor_t *cursor,
@@ -51512,6 +51523,14 @@ static SHELL_NONNULL(1) shell_dep_error_t
           return status;
         script->getopts_touched = true;
         script->observed_status = 1u;
+        if (argv.count > 2u) {
+          memmove(&argv.tokens[1], &argv.tokens[2],
+                  (argv.count - 2u) * sizeof argv.tokens[0]);
+          --argv.count;
+          status = dep_sair_declare_exact_local(script, &argv, offset, r->len);
+          if (status != SHELL_DEP_OK)
+            return status;
+        }
         cursor = shell_source_skip_inline_continuations(source, end,
                                                         offset + r->len);
         if (cursor < end && source[cursor] == ';')
@@ -65551,7 +65570,11 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       r->getopts_known = true;
       status_available = true;
       r->last_status = 1u;
-      continue;
+      if (tokens.count == 2u)
+        continue;
+      memmove(&tokens.tokens[1], &tokens.tokens[2],
+              (tokens.count - 2u) * sizeof tokens.tokens[0]);
+      --tokens.count;
     }
     if (r->active_function &&
         dep_token_static_equals(&tokens.tokens[0], "local")) {
