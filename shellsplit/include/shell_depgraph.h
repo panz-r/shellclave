@@ -599,6 +599,10 @@ typedef struct {
   /* The caller enforces Bash localvar_inherit disabled throughout analysis
    * and execution. This is not permission to change shopt from source. */
   bool entry_fixed_no_localvar_inherit;
+  /* Executor establishes an initial OPTIND=1 and a reset hidden option byte
+   * cursor. A displayed value alone is not this premise. Later reached
+   * getopts updates the cursor; this is not a frozen option. */
+  bool entry_fresh_getopts_cursor;
 } shell_dep_limits_t;
 
 static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
@@ -622,6 +626,7 @@ static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
     false,
     false,
     SHELL_DEP_ENTRY_CHARACTERS_EITHER,
+    false,
     false,
     false};
 
@@ -2036,6 +2041,10 @@ typedef struct {
   uint8_t entry_character_mode;
   bool entry_fixed_no_monitor;
   bool entry_fixed_no_localvar_inherit;
+  /* Executor establishes an initial OPTIND=1 and a reset hidden option byte
+   * cursor. A displayed value alone is not this premise. Later reached
+   * getopts updates the cursor; this is not a frozen option. */
+  bool entry_fresh_getopts_cursor;
 } shell_dep_graph_t;
 
 /**

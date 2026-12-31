@@ -28748,6 +28748,61 @@ TEST(lowered_getopts_nested_call_borrows_the_actual_outer_cursor) {
   pass_count++;
 }
 
+TEST(lowered_getopts_entry_fresh_cursor_carries_across_repeated_calls) {
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  const char *source = "f() { while getopts q opt; do :; done; }; f -q; f -q";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  limits.entry_fresh_getopts_cursor = true;
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(graph.entry_fresh_getopts_cursor &&
+         shell_dep_graph_validate(&graph).valid);
+  unsigned at = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_COMMAND_OCCURRENCE &&
+        shell_dep_getopts_form(&graph.nodes[op->index].cmd) ==
+            SHELL_DEP_GETOPTS_POSITIONAL) {
+      ASSERT(at < 3u && op->detail == (at ? 2u : 1u));
+      ++at;
+    }
+  }
+  ASSERT(at == 3u);
+  graph.entry_fresh_getopts_cursor = false;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  source =
+      "f() { local OPTIND=1; while getopts q opt; do :; done; }; f -q; f -q";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
+TEST(lowered_getopts_shorter_actual_replacement_corrects_out_of_range_cursor) {
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  limits.entry_fresh_getopts_cursor = true;
+  const char *source = "f() { getopts q opt; }; f -q -q; f -q -q; f -q; f -q";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const unsigned expected[] = {0x10001u, 0x20001u, 0x10001u, 0x10001u};
+  unsigned at = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_GETOPTS_STEP) {
+      ASSERT(at < 4u && op->detail == expected[at]);
+      ++at;
+    }
+  }
+  ASSERT(at == 4u);
+  pass_count++;
+}
+
 TEST(lowered_function_terminal_getopts_returns_actual_parser_byte) {
   shell_dep_graph_t graph;
   const char *source =
@@ -48284,6 +48339,8 @@ int main(int argc, char **argv) {
   RUN(lowered_function_getopts_actual_local_cursor_and_scalar_outputs);
   RUN(lowered_function_getopts_while_cursor_guard_and_final_failed_assignment);
   RUN(lowered_getopts_nested_call_borrows_the_actual_outer_cursor);
+  RUN(lowered_getopts_entry_fresh_cursor_carries_across_repeated_calls);
+  RUN(lowered_getopts_shorter_actual_replacement_corrects_out_of_range_cursor);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);

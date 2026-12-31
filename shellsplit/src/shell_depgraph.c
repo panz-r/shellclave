@@ -28176,6 +28176,7 @@ static SHELL_NONNULL(1) shell_dep_error_t
   out->entry_fixed_errexit = false;
   out->entry_fixed_no_monitor = false;
   out->entry_fixed_no_localvar_inherit = false;
+  out->entry_fresh_getopts_cursor = false;
   out->entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_EITHER;
   out->sair_source = NULL;
   out->output_opens_captured = false;
@@ -57348,6 +57349,8 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
       .loop_target = SHELL_SAIR_NO_SELECTION,
       .assignments = workspace->loop_assignments,
       .assignment_values = workspace->loop_assignment_values};
+  if (limits->entry_fresh_getopts_cursor)
+    shell_dep_getopts_activation_reset(&script.getopts_cursor);
   shell_dep_error_t lowering_status =
       dep_loop_initialize_entry_bindings(&script, entry, entry_count);
   if (lowering_status != SHELL_DEP_OK)
@@ -57675,6 +57678,7 @@ static SHELL_NONNULL(1, 7) shell_dep_error_t dep_graph_parse_root(
   out->entry_fixed_errexit = false;
   out->entry_fixed_no_monitor = false;
   out->entry_fixed_no_localvar_inherit = false;
+  out->entry_fresh_getopts_cursor = false;
   out->entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_EITHER;
   out->sair_source = NULL;
   out->output_opens_captured = false;
@@ -57824,6 +57828,7 @@ static SHELL_NONNULL(1, 7) shell_dep_error_t dep_graph_parse_root(
     out->entry_fixed_no_monitor = limits->entry_fixed_no_monitor;
     out->entry_fixed_no_localvar_inherit =
         limits->entry_fixed_no_localvar_inherit;
+    out->entry_fresh_getopts_cursor = limits->entry_fresh_getopts_cursor;
     out->entry_character_mode = limits->entry_character_mode;
     if (!loop && !entry_mode) {
       if (!dep_certify_wait_numeric_operands(out, cmd, &streams))
@@ -59519,6 +59524,7 @@ shell_dep_error_t shell_dep_graph_parse_resolved(
     out->entry_fixed_errexit = false;
     out->entry_fixed_no_monitor = false;
     out->entry_fixed_no_localvar_inherit = false;
+    out->entry_fresh_getopts_cursor = false;
     out->entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_EITHER;
     out->sair_source = NULL;
     out->output_opens_captured = false;
@@ -64424,6 +64430,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
   dep_scalar_bounds_cache_t character_bounds = {0};
   dep_loop_variable_view_t variable_view = {
       variables, variable_links, 0, NULL, 0, &character_bounds, NULL, 0u, 0u};
+  variable_view.observed_optind = g->entry_fresh_getopts_cursor ? 1u : 0u;
   shell_dep_for_binding_t bindings[SHELL_MAX_GROUPS] = {0};
   for (uint32_t i = 0; i < g->entry_scalar_count; ++i) {
     const shell_dep_entry_scalar_t *fact = &g->entry_scalars[i];
@@ -66914,6 +66921,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
   dep_scalar_bounds_cache_t character_bounds = {0};
   dep_loop_variable_view_t variable_view = {
       variables, variable_links, 0, NULL, 0, &character_bounds, NULL, 0u, 0u};
+  variable_view.observed_optind = graph->entry_fresh_getopts_cursor ? 1u : 0u;
   shell_dep_for_binding_t bindings[SHELL_MAX_GROUPS] = {0};
   for (uint32_t i = 0; i < graph->entry_scalar_count; ++i) {
     const shell_dep_entry_scalar_t *fact = &graph->entry_scalars[i];
@@ -66984,6 +66992,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     shell_dep_getopts_source_scope_t getopts;
   } activations[DEP_SAIR_CALL_DEPTH];
   shell_dep_getopts_activation_cursor_t getopts_cursor = {0};
+  if (graph->entry_fresh_getopts_cursor)
+    shell_dep_getopts_activation_reset(&getopts_cursor);
   shell_dep_getopts_fresh_result_t getopts_result;
   shell_dep_getopts_assignment_projection_t getopts_assigned;
   const shell_sair_operation_t *getopts_step = NULL;
@@ -68588,6 +68598,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
             dep_sair_root_status_demand(graph->sair_source,
                                         graph->sair_source_len),
         .ordinal = 1,
+        .getopts_known = graph->entry_fresh_getopts_cursor,
         .case_paths = case_paths,
         .case_path_count = case_path_count};
     dep_loop_transfer_t transfer;
