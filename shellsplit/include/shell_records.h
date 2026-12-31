@@ -170,8 +170,21 @@ typedef struct {
   bool known;
   unsigned char byte;
 } shell_record_result_t;
+typedef enum {
+  SHELL_RECORD_PASSIVE,
+  SHELL_RECORD_TAKE_RECORDS,
+  SHELL_RECORD_TAKE_BYTES
+} shell_record_demand_t;
 typedef struct {
   shell_record_result_t result;
+  /* Redirect list borrows stable analysis storage until walk returns.
+   * The default is an explicitly passive body. Private opens are fresh
+   * on each invocation, not appended to the parent open inventory. */
+  shell_record_demand_t mode;
+  unsigned fd, demand;
+  unsigned char delimiter;
+  const shell_record_redirect_t *actions;
+  size_t action_count;
 } shell_record_effect_t;
 typedef shell_record_status_t (*shell_record_body_fn)(
     unsigned ordinal, const shell_record_read_t *read,
@@ -184,6 +197,8 @@ typedef struct {
 } shell_record_loop_t;
 typedef struct {
   unsigned iterations, guards;
+  size_t shared_bytes, private_bytes;
+  unsigned short_reads;
   shell_record_read_t last;
   shell_record_branch_t branch;
   shell_record_result_t result;

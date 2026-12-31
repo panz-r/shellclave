@@ -273,9 +273,38 @@ shell_record_status_t shell_record_walk(shell_record_table_t *table,
     st = body(s.iterations, &s.last, &s.branch, &effect, context);
     if (st != SHELL_RECORD_OK)
       return st;
+    shell_record_consumption_t e = {0};
+    switch (effect.mode) {
+    case SHELL_RECORD_PASSIVE: {
+      if (effect.action_count) {
+        shell_record_route_t route;
+        st = shell_record_route(&state, effect.fd, effect.actions,
+                                effect.action_count, &route);
+      }
+      break;
+    }
+    case SHELL_RECORD_TAKE_RECORDS:
+      st = shell_record_consume(&state, effect.fd, effect.actions,
+                                effect.action_count, effect.delimiter,
+                                effect.demand, &e);
+      break;
+    case SHELL_RECORD_TAKE_BYTES:
+      st = shell_record_consume_bytes(&state, effect.fd, effect.actions,
+                                      effect.action_count, effect.demand, &e);
+      break;
+    default:
+      return SHELL_RECORD_UNKNOWN;
+    }
+    if (st != SHELL_RECORD_OK)
+      return st;
+    if (e.identity == s.last.identity)
+      s.shared_bytes += e.end - e.begin;
+    else
+      s.private_bytes += e.end - e.begin;
+    s.short_reads += e.short_input;
     s.result = effect.result;
     ++s.iterations;
-    if (s.last.begin == s.last.end)
+    if (state.opens[s.last.identity - 1u].offset == s.last.begin)
       return SHELL_RECORD_UNKNOWN;
   }
   *table = state;

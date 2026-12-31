@@ -255,6 +255,40 @@ static void loop_status_is_not_the_final_failed_guard(void) {
         !n && s.result.known && !s.result.byte);
 }
 
+static shell_record_status_t fixed_body(unsigned n,
+                                        const shell_record_read_t *r,
+                                        const shell_record_branch_t *b,
+                                        shell_record_effect_t *effect,
+                                        void *context) {
+  (void)n;
+  (void)r;
+  (void)b;
+  *effect = *(const shell_record_effect_t *)context;
+  return SHELL_RECORD_OK;
+}
+static void worker_and_guard_interleave_actual_offsets(void) {
+  shell_record_table_t t = {0};
+  shell_record_summary_t s;
+  shell_record_loop_t l = {.reader = {.raw = true, .delimiter = '\n'}};
+  shell_record_effect_t e = {
+      .mode = SHELL_RECORD_TAKE_RECORDS, .demand = 1, .delimiter = '\n'};
+  shell_record_bytes_t b = {"a\nb\nc\n", 6};
+  CHECK(shell_record_open(&t, 0, b) == SHELL_RECORD_OK);
+  CHECK(shell_record_walk(&t, &l, fixed_body, &e, &s) == SHELL_RECORD_OK &&
+        s.iterations == 2 && s.shared_bytes == 2 && s.short_reads == 1);
+  CHECK(shell_record_open(&t, 0, b) == SHELL_RECORD_OK);
+  shell_record_redirect_t a = {.kind = SHELL_RECORD_DUP, .src = 7};
+  e.actions = &a;
+  e.action_count = 1;
+  CHECK(shell_record_walk(&t, &l, fixed_body, &e, &s) == SHELL_RECORD_UNKNOWN &&
+        !t.opens[1].offset);
+  a.kind = SHELL_RECORD_FRESH;
+  a.input = b;
+  CHECK(shell_record_walk(&t, &l, fixed_body, &e, &s) == SHELL_RECORD_OK &&
+        s.iterations == 3 && s.private_bytes == 6 && !s.shared_bytes &&
+        t.count == 2);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -286,6 +320,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  worker_and_guard_interleave_actual_offsets();
   loop_status_is_not_the_final_failed_guard();
   suffix_is_not_a_complete_record();
   external_read_shares_only_the_original_open();
