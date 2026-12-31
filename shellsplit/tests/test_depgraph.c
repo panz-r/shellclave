@@ -26027,6 +26027,30 @@ TEST(lowered_function_definition_completed_status) {
   pass_count++;
 }
 
+TEST(lowered_function_reached_if_prefix_with_direct_return) {
+  shell_dep_graph_t graph;
+  const char *source = "work() { if [ \"$1\" = yes ]; then v=7; echo chosen; "
+                       "else v=9; echo other; fi; return \"$v\"; }; work yes; "
+                       "echo \"$?\"; work no; echo \"$?\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const unsigned expected[] = {8, 10};
+  unsigned count = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_FUNCTION_RETURN) {
+      ASSERT(count < 2 && op->detail == expected[count]);
+      ++count;
+    }
+  }
+  ASSERT(count == 2);
+  source = "work() { if true; then return 7; fi; :; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -45277,6 +45301,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_assignment_command_end_status);
   RUN(lowered_function_entry_observes_caller_precompletion_status);
   RUN(lowered_function_definition_completed_status);
+  RUN(lowered_function_reached_if_prefix_with_direct_return);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

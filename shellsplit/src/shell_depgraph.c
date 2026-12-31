@@ -48626,7 +48626,7 @@ typedef struct {
   size_t execution_end, request_start, request_end;
   size_t last_start, last_end;
   uint16_t raw;
-  bool assignment_terminal, negated_terminal;
+  bool assignment_terminal, negated_terminal, compound_body;
 } dep_sair_function_tail_t;
 
 /* A direct literal return is a control transfer, not an external launch.
@@ -48706,11 +48706,35 @@ static shell_dep_error_t dep_sair_resolve_return_request(
 }
 
 static bool dep_sair_function_tail(const char *source,
-                                   const shell_loop_span_t *def,
+                                   const shell_loop_span_t *spans,
+                                   size_t span_count, size_t function,
                                    dep_sair_function_tail_t *tail) {
+  const shell_loop_span_t *def = &spans[function];
+  size_t terminal_start = def->body_start;
+  /* Admit a compound prefix only behind a separately proved direct
+   * terminal suffix. The existing list lowering and independent replay
+   * own the reached branch; do not flatten its lexical commands. */
+  for (size_t j = function + 1u;
+       j < span_count && spans[j].start < def->body_end; ++j) {
+    if (spans[j].kind != SHELL_LOOP_IF || spans[j].end > def->body_end)
+      return false;
+    if (spans[j].end > terminal_start)
+      terminal_start = spans[j].end;
+  }
+  bool compound_body = terminal_start != def->body_start;
+  if (compound_body) {
+    terminal_start = shell_source_skip_inline_continuations(
+        source, def->body_end, terminal_start);
+    if (terminal_start < def->body_end && source[terminal_start] == ';')
+      ++terminal_start;
+    terminal_start =
+        shell_source_skip_list_trivia(source, def->body_end, terminal_start);
+    if (terminal_start == def->body_end)
+      return false;
+  }
   shell_dep_for_plan_t plan;
-  if (dep_loop_parse_segment(source, def->body_start,
-                             def->body_end - def->body_start,
+  if (dep_loop_parse_segment(source, terminal_start,
+                             def->body_end - terminal_start,
                              &plan) != SHELL_DEP_OK ||
       plan.body.group_count || !plan.body.count)
     return false;
@@ -48721,7 +48745,7 @@ static bool dep_sair_function_tail(const char *source,
     const shell_range_t *range = &plan.body.cmds[j];
     dep_token_list_t request;
     uint16_t raw = 0u;
-    size_t start = def->body_start + range->start;
+    size_t start = terminal_start + range->start;
     if (range->kind != SHELL_COMMAND_SIMPLE ||
         scan_tokens(source, start, range->len, range->kind, &request) ||
         request.malformed || !request.count)
@@ -48741,6 +48765,7 @@ static bool dep_sair_function_tail(const char *source,
          !dep_sair_literal_return_request(&request, &raw)))
       return false;
     *tail = (dep_sair_function_tail_t){.execution_end = start,
+                                       .compound_body = compound_body,
                                        .request_start = start,
                                        .request_end = start + range->len,
                                        .raw = raw};
@@ -48748,7 +48773,7 @@ static bool dep_sair_function_tail(const char *source,
   }
   const shell_range_t *last = &plan.body.cmds[plan.body.count - 1u];
   dep_token_list_t argv;
-  size_t start = def->body_start + last->start;
+  size_t start = terminal_start + last->start;
   if (last->kind != SHELL_COMMAND_SIMPLE ||
       (last->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
       (last->type != SHELL_TYPE_SIMPLE && last->type != SHELL_TYPE_SEMICOLON) ||
@@ -48757,6 +48782,7 @@ static bool dep_sair_function_tail(const char *source,
     return false;
   *tail = (dep_sair_function_tail_t){
       .execution_end = def->body_end,
+      .compound_body = compound_body,
       .last_start = start,
       .last_end = start + last->len,
       .negated_terminal = (last->pipeline_negation_count & 1u) != 0};
@@ -48825,6 +48851,11 @@ static SHELL_NONNULL(1) shell_dep_error_t
     dep_loop_record_list(dep_loop_lowering_t *script, size_t start, size_t end,
                          dep_loop_transfer_t transfer);
 
+static SHELL_NONNULL(1, 5) shell_dep_error_t
+    dep_loop_lower_list(dep_loop_lowering_t *script, size_t start, size_t end,
+                        dep_loop_transfer_t transfer,
+                        dep_loop_transfer_t *result);
+
 static shell_dep_error_t
 dep_loop_activate_function(dep_loop_lowering_t *script, size_t function,
                            const dep_token_list_t *argv, size_t offset,
@@ -48837,7 +48868,8 @@ dep_loop_activate_function(dep_loop_lowering_t *script, size_t function,
       !dep_sair_function_call_scope(script->spans, script->span_count, offset,
                                     script->active_function, guard) ||
       !dep_sair_function_argv_shape(argv) ||
-      !dep_sair_function_tail(source, def, &tail))
+      !dep_sair_function_tail(source, script->spans, script->span_count,
+                              function, &tail))
     return SHELL_DEP_EUNMODELED;
   shell_dep_error_t status;
   const dep_loop_variable_view_t incoming = dep_loop_variable_view(script);
@@ -48858,8 +48890,21 @@ dep_loop_activate_function(dep_loop_lowering_t *script, size_t function,
   script->active_function = (uint32_t)function + 1u;
   script->active_function_mask |= UINT64_C(1) << function;
   ++script->active_function_depth;
-  status = dep_loop_record_list(script, def->body_start, tail.execution_end,
-                                DEP_LOOP_TRANSFER_NONE);
+  if (tail.compound_body) {
+    size_t caller_span = script->next_span;
+    uint32_t caller_loop = script->loop_target;
+    script->next_span = function + 1u;
+    script->loop_target = SHELL_SAIR_NO_SELECTION;
+    dep_loop_transfer_t transfer;
+    status = dep_loop_lower_list(script, def->body_start, tail.execution_end,
+                                 DEP_LOOP_TRANSFER_NONE, &transfer);
+    if (status == SHELL_DEP_OK && transfer != DEP_LOOP_TRANSFER_NONE)
+      status = SHELL_DEP_EUNMODELED;
+    script->next_span = caller_span;
+    script->loop_target = caller_loop;
+  } else
+    status = dep_loop_record_list(script, def->body_start, tail.execution_end,
+                                  DEP_LOOP_TRANSFER_NONE);
   if (status == SHELL_DEP_OK && tail.request_end) {
     const dep_loop_variable_view_t returning = dep_loop_variable_view(script);
     status =
@@ -61976,6 +62021,10 @@ static SHELL_NONNULL(1) void dep_sair_journal_skip(dep_sair_journal_t *r,
 /* The admitted ordinary segments have one simple command per parser range.
  * A sequential guard with a partial proof is the one exception to segment
  * framing: its final predicate gets its own ordinal. */
+static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
+    dep_sair_journal_t *r, size_t start, size_t end, size_t break_end,
+    size_t continue_end, size_t loop_target, dep_loop_transfer_t *transfer);
+
 static SHELL_NONNULL(1) bool dep_sair_journal_segment(
     dep_sair_journal_t *r, size_t start, size_t end, bool guard,
     dep_loop_transfer_t transfer, size_t loop_target,
@@ -62064,7 +62113,8 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
           (j + 1u < parsed.count &&
            parsed.cmds[j + 1u].type == SHELL_TYPE_PIPELINE) ||
           !dep_sair_function_argv_shape(&tokens) ||
-          !dep_sair_function_tail(source, def, &tail))
+          !dep_sair_function_tail(source, r->spans, r->span_count, function,
+                                  &tail))
         return false;
       if (last) {
         ++r->ordinal;
@@ -62083,9 +62133,22 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       r->active_function = (uint32_t)function + 1u;
       r->active_function_mask |= UINT64_C(1) << function;
       ++r->active_function_depth;
-      bool ok = dep_sair_journal_segment(
-          r, def->body_start, tail.execution_end, false, DEP_LOOP_TRANSFER_NONE,
-          SHELL_SAIR_NO_SELECTION, incoming_status);
+      bool ok;
+      if (tail.compound_body) {
+        size_t caller_span = r->next_span;
+        bool caller_status = r->definition_status_available;
+        r->next_span = function + 1u;
+        r->definition_status_available = incoming_status;
+        dep_loop_transfer_t transfer;
+        ok = dep_sair_journal_list(r, def->body_start, tail.execution_end, 0, 0,
+                                   SHELL_SAIR_NO_SELECTION, &transfer) &&
+             transfer == DEP_LOOP_TRANSFER_NONE;
+        r->next_span = caller_span;
+        r->definition_status_available = caller_status;
+      } else
+        ok = dep_sair_journal_segment(r, def->body_start, tail.execution_end,
+                                      false, DEP_LOOP_TRANSFER_NONE,
+                                      SHELL_SAIR_NO_SELECTION, incoming_status);
       if (ok && tail.request_end) {
         const shell_sair_operation_t *request =
             dep_sair_journal_take(r, SHELL_SAIR_FUNCTION_RETURN_REQUEST,
@@ -63094,12 +63157,25 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     const shell_sair_operation_t *op = &graph->sair_operations[i];
     const char *source = graph->sair_source + op->source_offset;
     bool ok = true;
-    size_t control_offset = activation_depth
-                                ? activations[0].call->source_offset
-                                : op->source_offset;
     for (uint64_t pending = stateful_spans; pending; pending &= pending - 1) {
       size_t j = (size_t)shell_ctz64(pending);
       const shell_loop_span_t *owner = &spans[j];
+      /* Each lexical owner sees its own activation's source coordinate.
+       * Root compounds see the outermost call; a callee compound sees
+       * its own operations or the nested call within that compound. */
+      size_t control_offset = activation_depth
+                                  ? activations[0].call->source_offset
+                                  : op->source_offset;
+      for (unsigned d = 0; d < activation_depth; ++d) {
+        const shell_loop_span_t *definition = &spans[activations[d].owner];
+        if (owner->start >= definition->body_start &&
+            owner->end <= definition->body_end) {
+          control_offset = d + 1u < activation_depth
+                               ? activations[d + 1u].call->source_offset
+                               : op->source_offset;
+          break;
+        }
+      }
       if (owner->kind == SHELL_LOOP_FOR_LIST) {
         dep_sair_loop_state_t *state = &loop_state[j];
         if (control_offset < owner->start || control_offset >= owner->end) {
@@ -63218,8 +63294,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         unsigned depth = activation_depth;
         ok &= !(active_functions & (UINT64_C(1) << owner)) &&
               op->index == spans[owner].start &&
-              dep_sair_function_tail(graph->sair_source, &spans[owner],
-                                     &activations[depth].tail);
+              dep_sair_function_tail(graph->sair_source, spans, span_count,
+                                     owner, &activations[depth].tail);
         activations[depth].caller = variable_view.positionals;
         activations[depth].call = op;
         activations[depth].owner = owner;
