@@ -4197,15 +4197,22 @@ static bool flow_positional_field_impl(
                  "one demand mask covers the bounded positional indices");
   const uint64_t valid = (UINT64_C(1) << SHELL_DEP_MAX_TOKENS) - 1u;
   uint64_t demand[SHELL_FLOW_MAX_POINTS] = {0};
+  /* A scalar read in a successful replacement may be empty because its
+   * selected input position was absent, unlike an actual vector slot. */
+  uint64_t empty_ok[SHELL_FLOW_MAX_POINTS] = {0};
   shell_flow_positional_frame_t owned_frames[SHELL_DEP_MAX_NODES];
   bool candidate = false, observed = false;
   size_t extent = 0u;
   for (uint16_t j = schedule->order.count; j; --j) {
     uint16_t at = schedule->order.points[j - 1u];
     const shell_flow_point_t *point = &flow->points[at];
-    uint64_t needed = 0u;
-    for (uint8_t e = 0; e < point->successor_count; ++e)
-      needed |= demand[point->successor[e]];
+    uint64_t needed = 0u, required = 0u;
+    for (uint8_t e = 0; e < point->successor_count; ++e) {
+      uint16_t successor = point->successor[e];
+      needed |= demand[successor];
+      required |= demand[successor] & ~empty_ok[successor];
+    }
+    uint64_t optional = needed & ~required;
     const shell_dep_cmd_t *cmd =
         point->owner < dep->node_count &&
                 dep->nodes[point->owner].type == SHELL_NODE_CMD
@@ -4237,6 +4244,7 @@ static bool flow_positional_field_impl(
           if (shift >= SHELL_DEP_MAX_TOKENS || (needed & ~(valid >> shift)))
             return true;
           needed <<= shift;
+          optional <<= shift;
         } else if (cmd && flow_positional_mutator(cmd)) {
           for (unsigned t = cmd->effective_command_token + 1u;
                t < cmd->token_count; ++t) {
@@ -4262,9 +4270,10 @@ static bool flow_positional_field_impl(
           }
           unsigned prior_count =
               (vectors || slices) ? frames[point->owner].count : 0u;
-          uint64_t forwarded = 0u;
+          uint64_t forwarded = 0u, forwarded_required = 0u;
           while (needed) {
             unsigned selected = shell_ctz64(needed);
+            bool may_be_absent = (optional & (UINT64_C(1) << selected)) != 0u;
             needed &= needed - 1u;
             unsigned token = first;
             if (vectors || slices) {
@@ -4315,6 +4324,7 @@ static bool flow_positional_field_impl(
                                             ? stride
                                             : selected % stride;
                       forwarded |= UINT64_C(1) << source;
+                      forwarded_required |= UINT64_C(1) << source;
                     } else {
                       shell_flow_positional_frame_t prior =
                           frames[point->owner];
@@ -4366,6 +4376,7 @@ static bool flow_positional_field_impl(
                             : 0u;
                     if (prior_count && !prefix && !suffix) {
                       forwarded |= UINT64_C(1) << selected;
+                      forwarded_required |= UINT64_C(1) << selected;
                     } else {
                       char actual[SHELL_REACHED_VECTOR_CAPACITY];
                       size_t width = 0u;
@@ -4411,6 +4422,8 @@ static bool flow_positional_field_impl(
                     token = cmd->token_count + 1u;
                   } else if (list || sliced) {
                     forwarded |= UINT64_C(1) << (span.skipped + selected);
+                    forwarded_required |= UINT64_C(1)
+                                          << (span.skipped + selected);
                     token = cmd->token_count + 1u;
                   }
                   break;
@@ -4421,8 +4434,16 @@ static bool flow_positional_field_impl(
                 continue;
             } else
               token += selected;
-            if (token >= cmd->token_count)
-              return true;
+            if (token >= cmd->token_count) {
+              /* This coordinate does not exist on this source route. Only
+               * a completed scalar demand can contribute an empty value. */
+              if (!may_be_absent ||
+                  !flow_positional_offer(&candidate, &extent, destination,
+                                         capacity, "", 0u, measure, project,
+                                         project_context))
+                return true;
+              continue;
+            }
             uint64_t cost = (uint64_t)cmd->token_lens[token] + 1u;
             if (cost > *remaining)
               return false;
@@ -4475,6 +4496,7 @@ static bool flow_positional_field_impl(
                 return true;
               if (span.count == 1u) {
                 forwarded |= UINT64_C(1) << span.skipped;
+                forwarded_required |= UINT64_C(1) << span.skipped;
                 continue;
               }
               char actual[SHELL_REACHED_VECTOR_CAPACITY];
@@ -4584,6 +4606,7 @@ static bool flow_positional_field_impl(
             }
           }
           needed = forwarded;
+          optional = forwarded & ~forwarded_required;
         }
         break;
       case SHELL_FLOW_FILE_SETUP:
@@ -4606,9 +4629,12 @@ static bool flow_positional_field_impl(
          point->kind == SHELL_FLOW_JOB_CAPTURE ||
          point->kind == SHELL_FLOW_ENTRY_SCALAR_STORE)) {
       observed = true;
-      needed |= UINT64_C(1) << (index - 1u);
+      uint64_t bit = UINT64_C(1) << (index - 1u);
+      needed |= bit;
+      optional &= ~bit;
     }
     demand[at] = needed;
+    empty_ok[at] = optional;
   }
   if (observed && candidate && !demand[SHELL_FLOW_ENTRY_ID]) {
     *known = true;
