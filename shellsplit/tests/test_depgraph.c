@@ -26721,6 +26721,30 @@ TEST(lowered_function_dynamic_local_batch_expands_before_any_write) {
   pass_count++;
 }
 
+TEST(lowered_function_bare_local_proved_preservation_only) {
+  shell_dep_graph_t graph;
+  shell_dep_entry_scalar_t entry = {
+      .name = "x", .name_len = 1, .kind = SHELL_DEP_SCALAR_EXACT};
+  const char *source =
+      "work() { local x; x=inner; }; work; echo \"${x-default}\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, &entry, 1,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(!graph.scalar_assignments[0].value &&
+         !graph.scalar_assignments[2].value);
+  source = "x=global; work() { local x=inner; local x; echo \"$x\"; }; work; "
+           "echo \"$x\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.scalar_assignments[2].value_len == 5 &&
+         !memcmp(graph.scalar_assignments[2].value, "inner", 5));
+  source = "x=global; work() { local x; :; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -46000,6 +46024,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_local_restore_exact_absence_distinct_from_empty);
   RUN(lowered_function_multiple_literal_locals_retain_independent_deltas);
   RUN(lowered_function_dynamic_local_batch_expands_before_any_write);
+  RUN(lowered_function_bare_local_proved_preservation_only);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

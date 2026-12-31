@@ -1758,7 +1758,8 @@ typedef struct {
 /* Scalar assignment from a for binding or a lowered assignment word.
  * The decoded name and value are byte spans in the graph workspace. An
  * empty value has a non-NULL span of length zero. Only a source-certified
- * local restoration may use NULL with length zero to establish absence.
+ * local restoration or declaration-only binding may use NULL with length
+ * zero to establish absence.
  * All assignments to a name share one index.
  * Under the modeled shell options, an assignment preserves the variable's
  * export attribute. Later child processes receive the updated value if the
@@ -1886,6 +1887,9 @@ typedef enum {
    * binding change. index is operand count; detail is first assignment index.
    * Nonempty RHS observations carry their forward assignment links. */
   SHELL_SAIR_LOCAL_BATCH,
+  /* A declaration without RHS that preserves a proved binding state.
+   * It completes the local builtin, not a byte-producing assignment. */
+  SHELL_SAIR_LOCAL_BINDING,
 } shell_sair_operation_kind_t;
 
 typedef enum {

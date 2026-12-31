@@ -48749,6 +48749,17 @@ static unsigned dep_sair_local_first(const dep_token_list_t *argv) {
              : 1u;
 }
 
+static bool dep_sair_local_name(const dep_token_t *word, size_t *equals,
+                                bool *assigned) {
+  *assigned = dep_loop_assignment(word, equals, false);
+  if (*assigned)
+    return true;
+  *equals = word->len;
+  return !memchr(word->start, '\\', word->len) &&
+         dep_logical_env_name_valid(word->start, word->len) &&
+         dep_loop_scalar_name_allowed(word->start, word->len);
+}
+
 static bool dep_sair_local_shape(const dep_token_list_t *argv, size_t *equals) {
   unsigned first = dep_sair_local_first(argv);
   if (argv->malformed || argv->count <= first ||
@@ -48756,7 +48767,9 @@ static bool dep_sair_local_shape(const dep_token_list_t *argv, size_t *equals) {
     return false;
   for (unsigned j = first; j < argv->count; ++j) {
     size_t eq;
-    if (!dep_loop_assignment(&argv->tokens[j], &eq, false))
+    bool assigned;
+    if (!dep_sair_local_name(&argv->tokens[j], &eq, &assigned) ||
+        (!assigned && argv->count != first + 1u))
       return false;
     if (j == first)
       *equals = eq;
@@ -48783,7 +48796,9 @@ dep_sair_declare_one_local(dep_loop_lowering_t *script, const dep_token_t *word,
                            uint32_t snapshot) {
   size_t equals;
   size_t offset = word->start - script->source, length = word->len;
-  if (!script->active_function || !dep_loop_assignment(word, &equals, false))
+  bool assigned;
+  if (!script->active_function ||
+      !dep_sair_local_name(word, &equals, &assigned))
     return SHELL_DEP_EUNMODELED;
   const dep_loop_variable_view_t view = dep_loop_variable_view(script);
   const dep_loop_variable_t *prior =
@@ -48801,13 +48816,19 @@ dep_sair_declare_one_local(dep_loop_lowering_t *script, const dep_token_t *word,
           (uint32_t)script->assignment_count, SHELL_SAIR_VALUE_NONE, NULL, 0);
       if (status != SHELL_DEP_OK)
         return status;
-      status = prepared ? dep_loop_bind(script, variable, prepared, offset,
-                                        length, snapshot)
-                        : dep_loop_assign_word(script, word, false);
+      status = !assigned
+                   ? dep_loop_bind_owned(script, variable, prior->value, offset,
+                                         length, SHELL_SAIR_LOCAL_BINDING,
+                                         SHELL_SAIR_ASSIGNMENT_COMMAND_END)
+               : prepared ? dep_loop_bind(script, variable, prepared, offset,
+                                          length, snapshot)
+                          : dep_loop_assign_word(script, word, false);
       if (status != SHELL_DEP_OK)
         return status;
       return SHELL_DEP_OK;
     }
+  if (!assigned && prior->value->word.first)
+    return SHELL_DEP_EUNMODELED; /* localvar_inherit is not an entry fact */
   dep_sair_local_save_t *save = shell_source_scratch_take_array(
       1, sizeof(*save), _Alignof(dep_sair_local_save_t));
   if (!save)
@@ -48824,9 +48845,13 @@ dep_sair_declare_one_local(dep_loop_lowering_t *script, const dep_token_t *word,
                        save->assignment, SHELL_SAIR_VALUE_NONE, NULL, 0);
   if (status != SHELL_DEP_OK)
     return status;
-  status = prepared ? dep_loop_bind(script, variable, prepared, offset, length,
-                                    snapshot)
-                    : dep_loop_assign_word(script, word, false);
+  status =
+      !assigned ? dep_loop_bind_owned(script, variable, prior->value, offset,
+                                      length, SHELL_SAIR_LOCAL_BINDING,
+                                      SHELL_SAIR_ASSIGNMENT_COMMAND_END)
+      : prepared
+          ? dep_loop_bind(script, variable, prepared, offset, length, snapshot)
+          : dep_loop_assign_word(script, word, false);
   if (status != SHELL_DEP_OK)
     return status;
   script->locals = save;
@@ -48871,9 +48896,10 @@ dep_sair_declare_exact_local(dep_loop_lowering_t *script,
   }
   shell_sair_operation_t *terminal =
       &script->operations[script->operation_count - 1u];
-  terminal->detail = terminal->detail
-                         ? terminal->detail | DEP_SAIR_ASSIGNMENT_END_LINK
-                         : UINT32_MAX;
+  if (terminal->kind != SHELL_SAIR_LOCAL_BINDING)
+    terminal->detail = terminal->detail
+                           ? terminal->detail | DEP_SAIR_ASSIGNMENT_END_LINK
+                           : UINT32_MAX;
   script->observed_status = 1u;
   return SHELL_DEP_OK;
 }
@@ -54515,7 +54541,8 @@ static SHELL_NONNULL(1) shell_dep_error_t
           build, &script->segments[op->index]);
     } else {
       if (op->kind == SHELL_SAIR_SCALAR_ASSIGNMENT ||
-          op->kind == SHELL_SAIR_LOCAL_RESTORE) {
+          op->kind == SHELL_SAIR_LOCAL_RESTORE ||
+          op->kind == SHELL_SAIR_LOCAL_BINDING) {
         uint32_t variable = script->assignments[op->index].variable_index;
         script->variables[variable].value =
             script->assignment_values[op->index];
@@ -61749,7 +61776,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
     while (journal_cursor < g->sair_operation_count && r->valid) {
       const shell_sair_operation_t *op = &g->sair_operations[journal_cursor++];
       if (op->kind == SHELL_SAIR_SCALAR_ASSIGNMENT ||
-          op->kind == SHELL_SAIR_LOCAL_RESTORE) {
+          op->kind == SHELL_SAIR_LOCAL_RESTORE ||
+          op->kind == SHELL_SAIR_LOCAL_BINDING) {
         if (op->kind == SHELL_SAIR_LOCAL_RESTORE) {
           /* A scope restoration is not a new shell command status. */
         } else if (op->detail == SHELL_SAIR_ASSIGNMENT_COMMAND_END)
@@ -62634,9 +62662,14 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
         const shell_sair_operation_t *save = dep_sair_journal_take(
             r, redeclare ? SHELL_SAIR_LOCAL_REDECLARE : SHELL_SAIR_LOCAL_SAVE,
             location, location + word->len, false);
+        size_t local_equals;
+        bool assigned;
+        if (!dep_sair_local_name(word, &local_equals, &assigned))
+          return false;
         const shell_sair_operation_t *assign = dep_sair_journal_take(
-            r, SHELL_SAIR_SCALAR_ASSIGNMENT, word->start - source,
-            word->start - source + word->len, true);
+            r,
+            assigned ? SHELL_SAIR_SCALAR_ASSIGNMENT : SHELL_SAIR_LOCAL_BINDING,
+            word->start - source, word->start - source + word->len, true);
         if (!save || !assign ||
             assign->index >= r->graph->scalar_assignment_count ||
             assign->detail != (t + 1u == tokens.count
@@ -63720,7 +63753,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     observation_count += op->kind == SHELL_SAIR_SCALAR_READ ||
                          op->kind == SHELL_SAIR_VALUE_COMPOSITION;
     if (op->kind < SHELL_SAIR_SCALAR_READ ||
-        op->kind > SHELL_SAIR_LOCAL_BATCH || !op->before_ordinal ||
+        op->kind > SHELL_SAIR_LOCAL_BINDING || !op->before_ordinal ||
         op->before_ordinal > final_ordinal + 1 ||
         (i &&
          op->before_ordinal < graph->sair_operations[i - 1].before_ordinal) ||
@@ -63738,7 +63771,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         : op->value_kind == SHELL_SAIR_VALUE_EXACT
             ? (op->value
                    ? dep_validate_scalar_span(scalars, op->value, op->value_len)
-                   : op->kind == SHELL_SAIR_LOCAL_RESTORE && !op->value_len)
+                   : (op->kind == SHELL_SAIR_LOCAL_RESTORE ||
+                      op->kind == SHELL_SAIR_LOCAL_BINDING) &&
+                         !op->value_len)
             : !op->value && !op->value_len;
     if (!value_ok) {
       dep_validation_error(result, "invalid SAIR operation %u", i);
@@ -64002,6 +64037,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     if (op->kind != SHELL_SAIR_VALUE_COMPOSITION &&
         op->kind != SHELL_SAIR_SCALAR_ASSIGNMENT &&
         op->kind != SHELL_SAIR_LOCAL_RESTORE &&
+        op->kind != SHELL_SAIR_LOCAL_BINDING &&
         op->value_kind != SHELL_SAIR_VALUE_NONE)
       ok = false;
     switch (op->kind) {
@@ -64119,15 +64155,18 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       dep_token_t word = {graph->sair_source + op->source_offset,
                           op->source_length};
       size_t equals;
+      bool assigned = false;
       ok &= prior->kind == SHELL_DEP_SCALAR_EXACT && prior->value &&
-            dep_loop_assignment(&word, &equals, false) &&
+            dep_sair_local_name(&word, &equals, &assigned) &&
             prior->name_length == equals &&
             !memcmp(prior->name, word.start, equals);
       bool exists = false;
       for (unsigned j = activations[activation_depth - 1u].local_start;
            ok && j < local_count; ++j)
         exists |= local_saves[j].declaration->index == op->index;
-      ok &= exists == redeclare;
+      ok &=
+          exists == redeclare && (assigned || redeclare ||
+                                  (prior->value && !prior->value->word.first));
       if (redeclare)
         break;
       if (ok && !local_saves)
@@ -64218,7 +64257,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       else if (tail->assignment_terminal) {
         const shell_sair_operation_t *last = preceding;
         ok &= !activations[depth].request && last &&
-              last->kind == SHELL_SAIR_SCALAR_ASSIGNMENT &&
+              (last->kind == SHELL_SAIR_SCALAR_ASSIGNMENT ||
+               last->kind == SHELL_SAIR_LOCAL_BINDING) &&
               last->detail == SHELL_SAIR_ASSIGNMENT_COMMAND_END &&
               last->source_offset >= tail->last_start &&
               last->source_offset + last->source_length <= tail->last_end &&
@@ -64466,9 +64506,11 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
                                      observes_reads));
       break;
     }
+    case SHELL_SAIR_LOCAL_BINDING:
     case SHELL_SAIR_LOCAL_RESTORE:
     case SHELL_SAIR_SCALAR_ASSIGNMENT: {
       bool restoring = op->kind == SHELL_SAIR_LOCAL_RESTORE;
+      bool preserving = op->kind == SHELL_SAIR_LOCAL_BINDING;
       if (assignment >= graph->scalar_assignment_count ||
           op->index != assignment ||
           (!restoring && op->detail > SHELL_SAIR_ASSIGNMENT_COMMAND_END)) {
@@ -64480,10 +64522,11 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       ok &= op->value_kind == SHELL_SAIR_VALUE_EXACT &&
             op->before_ordinal == event->before_ordinal &&
             op->value_len == event->value_len &&
-            (event->value ? op->value && (op->value == event->value ||
-                                          !memcmp(op->value, event->value,
-                                                  event->value_len))
-                          : restoring && !op->value && !op->value_len);
+            (event->value
+                 ? op->value &&
+                       (op->value == event->value ||
+                        !memcmp(op->value, event->value, event->value_len))
+                 : (restoring || preserving) && !op->value && !op->value_len);
       dep_token_t word = {source, op->source_length};
       size_t eq;
       if (restoring) {
@@ -64503,6 +64546,19 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
             (save->bytes == event->value ||
              (save->bytes && event->value &&
               shell_test_span_equal(save->bytes, event->value, save->length)));
+      } else if (preserving) {
+        bool assigned;
+        const dep_loop_variable_t *prior = &variables[event->variable_index];
+        ok &= op->detail == SHELL_SAIR_ASSIGNMENT_COMMAND_END &&
+              dep_sair_local_name(&word, &eq, &assigned) && !assigned &&
+              eq == event->name_len && !memcmp(word.start, event->name, eq) &&
+              prior->kind == SHELL_DEP_SCALAR_EXACT && prior->value &&
+              prior->value->word.first_length == event->value_len &&
+              (prior->value->word.first == event->value ||
+               (prior->value->word.first && event->value &&
+                shell_test_span_equal(prior->value->word.first, event->value,
+                                      event->value_len)));
+        variable_view.observed_status = 1u;
       } else if (dep_loop_assignment(&word, &eq, false)) {
         if (op->detail == SHELL_SAIR_ASSIGNMENT_COMMAND_END)
           variable_view.observed_status = 1u;

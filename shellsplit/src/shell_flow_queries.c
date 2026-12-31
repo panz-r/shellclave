@@ -17410,7 +17410,8 @@ void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
       continue;
     }
     if (op->kind != SHELL_SAIR_SCALAR_ASSIGNMENT &&
-        op->kind != SHELL_SAIR_LOCAL_RESTORE)
+        op->kind != SHELL_SAIR_LOCAL_RESTORE &&
+        op->kind != SHELL_SAIR_LOCAL_BINDING)
       continue;
     const shell_dep_scalar_assignment_t *event =
         &dep->scalar_assignments[op->index];
@@ -17431,6 +17432,8 @@ void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
     }
     uint64_t inherited = op->kind == SHELL_SAIR_LOCAL_RESTORE
                              ? local_origins[--local_count]
+                         : op->kind == SHELL_SAIR_LOCAL_BINDING
+                             ? current[v]
                              : events[op->index].inherited |
                                    scalar_origin_expand(direct, current);
     current[v] = inherited;
