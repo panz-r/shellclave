@@ -1854,6 +1854,9 @@ typedef enum {
   /* Explicit reached return builtin at its own source coordinates; index
    * names the activation's declaration and detail is one plus raw byte. */
   SHELL_SAIR_FUNCTION_RETURN_REQUEST,
+  /* A sole tested function activation supplies a guard truth after its
+   * lexical pipeline negation; index is the reached call source offset. */
+  SHELL_SAIR_FUNCTION_PREDICATE,
 } shell_sair_operation_kind_t;
 
 typedef enum {

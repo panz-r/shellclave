@@ -48437,7 +48437,7 @@ static size_t dep_sair_function_target(const char *source,
 enum { DEP_SAIR_CALL_DEPTH = SHELL_SAIR_MAX_ACTIVE_FUNCTIONS };
 static bool dep_sair_function_call_scope(const shell_loop_span_t *spans,
                                          size_t count, size_t start,
-                                         uint32_t activation) {
+                                         uint32_t activation, bool guard) {
   bool owned = !activation;
   for (size_t j = 0; j < count; ++j) {
     if (start < spans[j].start || start >= spans[j].end)
@@ -48453,7 +48453,9 @@ static bool dep_sair_function_call_scope(const shell_loop_span_t *spans,
       bool body = start >= spans[j].body_start && start < spans[j].body_end;
       bool alternate = spans[j].else_start && start >= spans[j].else_start &&
                        start < spans[j].else_end;
-      if (!body && !alternate)
+      bool tested = guard && spans[j].guard_start &&
+                    start >= spans[j].guard_start && start < spans[j].guard_end;
+      if (!body && !alternate && !tested)
         return false;
     }
   }
@@ -48740,9 +48742,17 @@ static SHELL_NONNULL(1) shell_dep_error_t
 static shell_dep_error_t
 dep_loop_activate_function(dep_loop_lowering_t *script, size_t function,
                            const dep_token_list_t *argv, size_t offset,
-                           size_t length, dep_sair_function_tail_t tail) {
+                           size_t length, bool guard, uint16_t *raw) {
   const char *source = script->source;
   const shell_loop_span_t *def = &script->spans[function];
+  dep_sair_function_tail_t tail;
+  if (script->active_function_depth == DEP_SAIR_CALL_DEPTH ||
+      (script->active_function_mask & (UINT64_C(1) << function)) ||
+      !dep_sair_function_call_scope(script->spans, script->span_count, offset,
+                                    script->active_function, guard) ||
+      !dep_sair_function_argv_shape(argv) ||
+      !dep_sair_function_tail(source, def, &tail))
+    return SHELL_DEP_EUNMODELED;
   shell_dep_error_t status;
   const dep_loop_variable_view_t incoming = dep_loop_variable_view(script);
   const dep_sair_positional_frame_t *caller = script->positionals;
@@ -48778,9 +48788,13 @@ dep_loop_activate_function(dep_loop_lowering_t *script, size_t function,
       caller; /* only positional state belongs to this activation */
   if (status != SHELL_DEP_OK)
     return status;
-  return dep_sair_plan_op(script, SHELL_SAIR_FUNCTION_RETURN, offset, length,
-                          (uint32_t)def->start, tail.raw, SHELL_SAIR_VALUE_NONE,
-                          NULL, 0);
+  status = dep_sair_plan_op(script, SHELL_SAIR_FUNCTION_RETURN, offset, length,
+                            (uint32_t)def->start, tail.raw,
+                            SHELL_SAIR_VALUE_NONE, NULL, 0);
+  if (status != SHELL_DEP_OK)
+    return status;
+  *raw = tail.raw;
+  return SHELL_DEP_OK;
 }
 
 /* Flush a run of commands before a binding changes. The next run sees
@@ -48812,26 +48826,19 @@ static SHELL_NONNULL(1) shell_dep_error_t
       size_t function = dep_sair_function_target(
           source, script->spans, script->function_definitions, &argv);
       if (function != SIZE_MAX) {
-        const shell_loop_span_t *def = &script->spans[function];
-        dep_sair_function_tail_t tail;
-        if (script->active_function_depth == DEP_SAIR_CALL_DEPTH ||
-            (script->active_function_mask & (UINT64_C(1) << function)) ||
-            !dep_sair_function_call_scope(script->spans, script->span_count,
-                                          offset, script->active_function) ||
-            plan->body.group_count || r->modifiers ||
+        if (plan->body.group_count || r->modifiers ||
             (r->type != SHELL_TYPE_SIMPLE && r->type != SHELL_TYPE_SEMICOLON) ||
             (j + 1u < plan->body.count &&
              plan->body.cmds[j + 1u].type != SHELL_TYPE_SIMPLE &&
-             plan->body.cmds[j + 1u].type != SHELL_TYPE_SEMICOLON) ||
-            !dep_sair_function_argv_shape(&argv) ||
-            !dep_sair_function_tail(source, def, &tail))
+             plan->body.cmds[j + 1u].type != SHELL_TYPE_SEMICOLON))
           return SHELL_DEP_EUNMODELED;
         status = dep_loop_record_reached_segment(script, cursor, offset,
                                                  DEP_LOOP_TRANSFER_NONE);
         if (status != SHELL_DEP_OK)
           return status;
+        uint16_t raw;
         status = dep_loop_activate_function(script, function, &argv, offset,
-                                            r->len, tail);
+                                            r->len, false, &raw);
         if (status != SHELL_DEP_OK)
           return status;
         cursor = shell_source_skip_inline_continuations(source, end,
@@ -50642,6 +50649,37 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
       script, guard, span->guard_end - guard, &local, &plan);
   if (status != SHELL_DEP_OK)
     return status;
+  if (script->function_definitions && plan->body.count == 1u &&
+      !plan->body.group_count) {
+    const shell_range_t *range = &plan->body.cmds[0];
+    size_t start = plan->body_start + range->start;
+    dep_token_list_t argv;
+    if (range->kind == SHELL_COMMAND_SIMPLE &&
+        !scan_tokens(source, start, range->len, range->kind, &argv) &&
+        !argv.malformed) {
+      size_t function = dep_sair_function_target(
+          source, script->spans, script->function_definitions, &argv);
+      if (function != SIZE_MAX) {
+        if (range->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED ||
+            range->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+            !dep_guard_connector_admitted(range->type))
+          return SHELL_DEP_EUNMODELED;
+        uint16_t raw;
+        shell_dep_error_t status = dep_loop_activate_function(
+            script, function, &argv, start, range->len, true, &raw);
+        if (status != SHELL_DEP_OK)
+          return status;
+        if (!raw)
+          return SHELL_DEP_EUNMODELED;
+        *success = (raw == 1u) ^ ((range->pipeline_negation_count & 1u) != 0);
+        return dep_sair_plan_op(
+            script, SHELL_SAIR_FUNCTION_PREDICATE, span->guard_start,
+            span->guard_end - span->guard_start, (uint32_t)start,
+            *success ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE,
+            SHELL_SAIR_VALUE_NONE, NULL, 0);
+      }
+    }
+  }
   size_t first_segment = script->segment_count;
   if (dep_guard_chain(source + plan->body_start, &plan->body)) {
     status = dep_loop_guard_chain(script, span, plan, success);
@@ -53171,6 +53209,7 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
          * its body starts. Take the pre-guard activation snapshot. Neither
          * unchanged successful shift 0 nor a failed shift proves progress. */
         top->as.compound.positionals_before = script->positionals;
+        top->as.compound.assignments_before = script->assignment_count;
         if (++script->visits[owner] > DEP_SCRIPT_UNROLL_LIMIT) {
           status = SHELL_DEP_EUNMODELED;
           goto fail;
@@ -53192,7 +53231,6 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
           complete = true;
           break;
         }
-        top->as.compound.assignments_before = script->assignment_count;
         top->as.compound.parent_loop_target = script->loop_target;
         script->loop_target = (uint32_t)span->start;
         script->next_span = top->as.compound.body_index;
@@ -61599,6 +61637,8 @@ typedef struct {
   uint32_t active_function;
   uint64_t active_function_mask;
   unsigned active_function_depth;
+  uint32_t function_guard_source;
+  uint8_t function_guard_truth;
   uint32_t cursor, ordinal, transfer_target;
   const dep_loop_documents_t *documents;
   uint32_t last_heredoc; /* marked span index plus one */
@@ -61711,8 +61751,10 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
           (r->active_function_mask & (UINT64_C(1) << function)) ||
           !dep_sair_function_call_scope(r->spans, r->span_count,
                                         start + range->start,
-                                        r->active_function) ||
-          guard || range->modifiers || range->type == SHELL_TYPE_PIPELINE ||
+                                        r->active_function, guard) ||
+          (guard && parsed.count != 1u) ||
+          (range->modifiers & ~(guard ? SHELL_CMD_MOD_PIPE_NEGATED : 0u)) ||
+          range->type == SHELL_TYPE_PIPELINE ||
           (j + 1u < parsed.count &&
            parsed.cmds[j + 1u].type == SHELL_TYPE_PIPELINE) ||
           !dep_sair_function_argv_shape(&tokens) ||
@@ -61758,6 +61800,15 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       if (!returned || returned->index != def->start ||
           returned->detail != tail.raw)
         return false;
+      if (guard) {
+        if (!returned->detail)
+          return false;
+        bool passed = (returned->detail == 1u) ^
+                      ((range->pipeline_negation_count & 1u) != 0);
+        r->function_guard_truth =
+            passed ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE;
+        r->function_guard_source = (uint32_t)call_start;
+      }
       continue;
     }
     size_t equals;
@@ -62277,12 +62328,21 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
       }
       case DEP_SAIR_JOURNAL_COMPOUND_GUARD: {
         bool loop = top->as.compound.loop;
+        r->function_guard_truth = 0;
         if ((loop && ++r->guard_visits[owner] > DEP_SCRIPT_UNROLL_LIMIT) ||
             !dep_sair_journal_segment(r, span->guard_start, span->guard_end,
                                       true, DEP_LOOP_TRANSFER_NONE,
-                                      top->loop_target) ||
-            !dep_sair_journal_take(r, SHELL_SAIR_PREDICATE_EVALUATION,
-                                   span->guard_start, span->guard_end, false))
+                                      top->loop_target))
+          goto fail;
+        bool function = r->function_guard_truth != 0;
+        const shell_sair_operation_t *predicate =
+            dep_sair_journal_take(r,
+                                  function ? SHELL_SAIR_FUNCTION_PREDICATE
+                                           : SHELL_SAIR_PREDICATE_EVALUATION,
+                                  span->guard_start, span->guard_end, false);
+        if (!predicate ||
+            (function && (predicate->index != r->function_guard_source ||
+                          predicate->detail != r->function_guard_truth)))
           goto fail;
         const shell_sair_operation_t *selection = dep_sair_journal_take(
             r, SHELL_SAIR_BRANCH_SELECTION, span->start, span->end, false);
@@ -62481,7 +62541,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     observation_count += op->kind == SHELL_SAIR_SCALAR_READ ||
                          op->kind == SHELL_SAIR_VALUE_COMPOSITION;
     if (op->kind < SHELL_SAIR_SCALAR_READ ||
-        op->kind > SHELL_SAIR_FUNCTION_RETURN_REQUEST || !op->before_ordinal ||
+        op->kind > SHELL_SAIR_FUNCTION_PREDICATE || !op->before_ordinal ||
         op->before_ordinal > final_ordinal + 1 ||
         (i &&
          op->before_ordinal < graph->sair_operations[i - 1].before_ordinal) ||
@@ -62766,7 +62826,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
               : 0u;
       ok &= owner != SIZE_MAX && op->value_kind == SHELL_SAIR_VALUE_NONE &&
             dep_sair_function_call_scope(spans, span_count, op->source_offset,
-                                         parent);
+                                         parent, true);
       if (ok) {
         unsigned depth = activation_depth;
         ok &= !(active_functions & (UINT64_C(1) << owner)) &&
@@ -62843,6 +62903,41 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       variable_view.positionals = activations[depth].caller;
       active_functions &= ~(UINT64_C(1) << activations[depth].owner);
       --activation_depth;
+      break;
+    }
+    case SHELL_SAIR_FUNCTION_PREDICATE: {
+      if (!i || i + 1u >= graph->sair_operation_count) {
+        ok = false;
+        break;
+      }
+      const shell_sair_operation_t *returned = &graph->sair_operations[i - 1u];
+      const shell_sair_operation_t *branch = &graph->sair_operations[i + 1u];
+      size_t start = shell_source_skip_list_trivia(
+          graph->sair_source, op->source_offset + op->source_length,
+          op->source_offset);
+      if (returned->source_offset < start ||
+          returned->source_offset > op->source_offset + op->source_length) {
+        ok = false;
+        break;
+      }
+      shell_source_pipeline_prefix_t prefix =
+          shell_source_parse_pipeline_prefix(graph->sair_source, start,
+                                             returned->source_offset);
+      ok &=
+          returned->kind == SHELL_SAIR_FUNCTION_RETURN &&
+          returned->detail > 0u &&
+          returned->before_ordinal == op->before_ordinal &&
+          returned->source_offset == op->index &&
+          returned->source_offset >= start &&
+          returned->source_offset + returned->source_length <=
+              op->source_offset + op->source_length &&
+          prefix.valid && prefix.stage_start == returned->source_offset &&
+          prefix.time_mode == SHELL_PIPE_TIME_NONE &&
+          branch->kind == SHELL_SAIR_BRANCH_SELECTION &&
+          op->detail ==
+              (((returned->detail == 1u) ^ ((prefix.negation_count & 1u) != 0))
+                   ? SHELL_CONDITIONAL_TRUE
+                   : SHELL_CONDITIONAL_FALSE);
       break;
     }
     case SHELL_SAIR_POSITIONAL_LIST: {
@@ -63360,13 +63455,17 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           !op->detail && i &&
           (graph->sair_operations[i - 1].kind ==
                SHELL_SAIR_PREDICATE_EVALUATION ||
+           graph->sair_operations[i - 1].kind ==
+               SHELL_SAIR_FUNCTION_PREDICATE ||
            graph->sair_operations[i - 1].kind == SHELL_SAIR_CASE_SELECTION) &&
           graph->sair_operations[i - 1].before_ordinal == op->before_ordinal &&
           (op->index == SHELL_SAIR_NO_SELECTION ||
            (op->index > op->source_offset &&
             op->index <= op->source_offset + op->source_length));
-      if (ok && graph->sair_operations[i - 1].kind ==
-                    SHELL_SAIR_PREDICATE_EVALUATION) {
+      if (ok && (graph->sair_operations[i - 1].kind ==
+                     SHELL_SAIR_PREDICATE_EVALUATION ||
+                 graph->sair_operations[i - 1].kind ==
+                     SHELL_SAIR_FUNCTION_PREDICATE)) {
         const shell_sair_operation_t *predicate =
             &graph->sair_operations[i - 1];
         const shell_loop_span_t *owner = NULL;

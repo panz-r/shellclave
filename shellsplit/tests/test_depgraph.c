@@ -25795,6 +25795,29 @@ TEST(lowered_function_calls_in_reached_iteration_and_branch_bodies) {
   pass_count++;
 }
 
+TEST(lowered_function_guard_uses_actual_return_and_negation) {
+  shell_dep_graph_t graph;
+  const char *source =
+      "check() { return \"$1\"; }; if check 7; then logtool wrong; else "
+      "logtool right; fi; if ! check 3; then logtool yes; fi";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(count_type(&graph, SHELL_NODE_CMD) == 2);
+  unsigned predicates = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_FUNCTION_PREDICATE)
+      ASSERT(op->detail ==
+             (predicates++ ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE));
+  }
+  ASSERT(predicates == 2);
+  source = "check() { logtool unknown; }; if check; then echo wrong; fi";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_loop_redirect_before_transfer) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x y; do >out echo \"$i\"; break; done", &graph) ==
@@ -44863,6 +44886,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_result_query_uses_activation_identity);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
+  RUN(lowered_function_guard_uses_actual_return_and_negation);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);
