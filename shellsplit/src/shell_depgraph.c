@@ -48820,6 +48820,17 @@ dep_loop_activate_function(dep_loop_lowering_t *script, size_t function,
         script, SHELL_SAIR_FUNCTION_RETURN_REQUEST, tail.request_start,
         tail.request_end - tail.request_start, (uint32_t)def->start, tail.raw,
         SHELL_SAIR_VALUE_NONE, NULL, 0);
+  /* A terminal nested activation returns its own exact byte to this
+   * activation. Never use an earlier body's command status instead. */
+  if (status == SHELL_DEP_OK && !tail.request_end && !tail.raw &&
+      script->operation_count) {
+    const shell_sair_operation_t *last =
+        &script->operations[script->operation_count - 1u];
+    if (last->kind == SHELL_SAIR_FUNCTION_RETURN &&
+        last->source_offset == tail.last_start &&
+        last->source_offset + last->source_length == tail.last_end)
+      tail.raw = (uint16_t)last->detail;
+  }
   script->active_function = parent_function;
   script->active_function_mask &= ~(UINT64_C(1) << function);
   --script->active_function_depth;
@@ -61983,6 +61994,14 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
         if (ok)
           tail.raw = (uint16_t)request->detail;
       }
+      if (ok && !tail.request_end && !tail.raw && r->cursor) {
+        const shell_sair_operation_t *last =
+            &r->graph->sair_operations[r->cursor - 1u];
+        if (last->kind == SHELL_SAIR_FUNCTION_RETURN &&
+            last->source_offset == tail.last_start &&
+            last->source_offset + last->source_length == tail.last_end)
+          tail.raw = (uint16_t)last->detail;
+      }
       r->active_function = parent_function;
       r->active_function_mask &= ~(UINT64_C(1) << function);
       --r->active_function_depth;
@@ -63119,7 +63138,16 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       }
       unsigned depth = activation_depth - 1u;
       const shell_sair_operation_t *call = activations[depth].call;
-      const dep_sair_function_tail_t *tail = &activations[depth].tail;
+      dep_sair_function_tail_t *tail = &activations[depth].tail;
+      const shell_sair_operation_t *preceding =
+          i ? &graph->sair_operations[i - 1u] : NULL;
+      bool terminal_call =
+          !tail->request_end && !tail->raw && preceding &&
+          preceding->kind == SHELL_SAIR_FUNCTION_RETURN &&
+          preceding->source_offset == tail->last_start &&
+          preceding->source_offset + preceding->source_length == tail->last_end;
+      if (terminal_call)
+        tail->raw = (uint16_t)preceding->detail;
       ok &= op->index == call->index &&
             op->source_offset == call->source_offset &&
             op->source_length == call->source_length && op->detail == tail->raw;
@@ -63133,6 +63161,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
               last->source_offset >= tail->last_start &&
               last->source_offset + last->source_length <= tail->last_end &&
               tail->raw == 1u;
+      } else if (terminal_call) {
+        ok &= !activations[depth].request && preceding->detail == tail->raw;
       } else {
         const shell_sair_operation_t *last =
             last_command_op != UINT32_MAX
