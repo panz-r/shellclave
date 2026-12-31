@@ -2753,12 +2753,13 @@ bool shell_reached_positional_frames_bound_limited(
               if (!*remaining)
                 return false;
               --*remaining;
-              if (frame.count != UINT8_MAX) {
-                size_t fields =
-                    frame.count ? 1u + repetitions * (frame.count - 1u) : 0u;
-                flow_positional_add_range(&lo, &hi, fields, fields);
-              } else
-                flow_positional_add_range(&lo, &hi, 0u, UINT8_MAX);
+              /* Adjacent quoted lists concatenate their boundary fields;
+               * repeating N fields r times is 0 for N=0, else 1+r*(N-1). */
+              size_t lower = input_lo ? 1u + repetitions * (input_lo - 1u) : 0u;
+              size_t upper = input_hi == UINT8_MAX ? UINT8_MAX
+                             : input_hi ? 1u + repetitions * (input_hi - 1u)
+                                        : 0u;
+              flow_positional_add_range(&lo, &hi, lower, upper);
               continue;
             }
             shell_word_positional_slice_t slice;
@@ -2768,11 +2769,11 @@ bool shell_reached_positional_frames_bound_limited(
               if (!*remaining)
                 return false;
               --*remaining;
-              if (frame.count != UINT8_MAX) {
-                size_t fields = frame.count ? frame.count : 1u;
-                flow_positional_add_range(&lo, &hi, fields, fields);
-              } else
-                flow_positional_add_range(&lo, &hi, 0u, UINT8_MAX);
+              /* Fixed affixes make an empty vector contribute one field;
+               * otherwise the original first/last positions carry them. */
+              size_t lower = input_lo ? input_lo : 1u;
+              size_t upper = input_hi ? input_hi : 1u;
+              flow_positional_add_range(&lo, &hi, lower, upper);
               continue;
             }
             if (!shell_word_quoted_positional_slice(
