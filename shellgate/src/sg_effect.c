@@ -45642,6 +45642,56 @@ typedef struct {
   shell_sair_request_trace_t trace;
   shell_sair_sparse_array_index_t array;
 } sair_request_memo_t;
+/* For a complete source-lowered sequence, invocation count is invariant
+ * only when every selected source request is actually covered. This is a
+ * narrower proof than the legacy CFG on non-lowered scripts. */
+static sg_error_t eval_sair_invariant_count(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    sair_request_memo_t *memo, command_subject_index_t *subjects,
+    uint32_t *visits, sg_effect_result_t *best, int *rank) {
+  uint32_t charge = graph->node_count;
+  if (!memo->checked)
+    charge += graph->sair_operation_count;
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  if (!memo->checked) {
+    memo->checked = true;
+    memo->ready = shell_flow_sair_request_trace_build(graph, &memo->trace);
+  }
+  uint8_t witness = SHELL_FLOW_NO_OWNER;
+  if (memo->ready) {
+    for (unsigned j = 0; j < memo->trace.count; ++j) {
+      uint8_t owner = memo->trace.owners[j];
+      const shell_dep_node_t *node = &graph->nodes[owner];
+      if (node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+        continue;
+      sg_error_t error = SG_OK;
+      fact_truth_t selected = memoized_command_test(
+          subjects, node, step->rule.first.owner_policy, &error);
+      if (error != SG_OK)
+        return error;
+      if (selected == FACT_NO)
+        continue;
+      if (selected != FACT_YES ||
+          !shell_flow_owner_contains(&memo->trace.standalone, owner)) {
+        witness = owner;
+        break;
+      }
+    }
+    if (witness == SHELL_FLOW_NO_OWNER)
+      return SG_OK;
+  } else
+    for (uint32_t j = 0; j < graph->node_count; ++j)
+      if (graph->nodes[j].type == SHELL_NODE_CMD) {
+        witness = (uint8_t)j;
+        break;
+      }
+  consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX,
+           witness == SHELL_FLOW_NO_OWNER ? UINT32_MAX : witness, UINT32_MAX);
+  return SG_OK;
+}
+
 static sg_error_t eval_sair_exact_dispatch_ids(
     const sg_effect_step_t *step, const shell_dep_graph_t *graph,
     sair_request_memo_t *memo, command_subject_index_t *subjects,
@@ -51073,6 +51123,13 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
       continue;
     }
     if (step->rule.action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_COUNT) {
+      if (graph->sair_source) {
+        error = eval_sair_invariant_count(step, graph, &source_requests,
+                                          &subjects, &visits, &best, &rank);
+        if (error != SG_OK)
+          return error;
+        continue;
+      }
       error = eval_invariant_invocations(
           step, graph, modeled ? &flow : NULL, modeled ? &reached : NULL,
           commands_indexed ? &commands : NULL, &schedule, &subjects,

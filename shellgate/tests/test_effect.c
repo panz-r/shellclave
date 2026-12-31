@@ -13841,6 +13841,29 @@ test_source_lowered_dispatch_manifest_uses_actual_successful_checkpoint_interval
   st_policy_free(checkpoint);
 }
 
+static void
+test_source_lowered_invocation_count_requires_complete_selected_requests(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  sg_gate_set_retain_sair_arguments(gate, true);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_LOOPS) == SG_OK);
+  st_policy_t *commands = command_policy("logtool *");
+  const sg_effect_rule_t rule = {
+      .id = 606597,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = commands},
+      .action = SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_COUNT,
+      .outcome = SG_VERDICT_DENY};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "for i in a b; do logtool \"$i\"; done", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "for i in a b; do logtool \"$i\" >out; done", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_sparse_dispatch_requires_each_authored_id_once(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -82671,6 +82694,7 @@ int main(void) {
   test_source_lowered_dispatch_manifest_uses_actual_bounded_occurrences();
   test_array_derived_dispatch_manifest_requires_defined_keys_not_unique_value_bytes();
   test_source_lowered_dispatch_manifest_uses_actual_successful_checkpoint_intervals();
+  test_source_lowered_invocation_count_requires_complete_selected_requests();
   test_sparse_dispatch_requires_each_authored_id_once();
   test_literal_recipe_input_prefix();
   test_reaching_positional_vector_command_policy();
