@@ -69,14 +69,17 @@ bool shell_dep_arithmetic_for_body_replay(
  * This request does not establish a caller variable's array attributes. */
 typedef struct {
   uint64_t key;
-  uint32_t key_offset, key_length;
+  uint32_t key_offset, key_length; /* UINT32_MAX means actual implicit index */
   uint32_t value_offset, value_length;
+  char derived_key[20]; /* canonical bytes only for an implicit index */
 } shell_dep_sparse_literal_entry_t;
 typedef struct {
   const char *name;
   uint32_t name_length, count, source_length;
   shell_dep_sparse_literal_entry_t entries[SHELL_DEP_MAX_TOKENS];
 } shell_dep_sparse_literal_array_t;
+/* Implicit indices advance from the most recent assignment, not the
+ * greatest defined key. Explicit and derived indices share one inventory. */
 bool shell_dep_sparse_literal_array_parse(const char *source, size_t length,
                                           shell_dep_sparse_literal_array_t *out)
     SHELL_NONNULL(1, 3);

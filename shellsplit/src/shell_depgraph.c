@@ -18048,30 +18048,40 @@ bool shell_dep_sparse_literal_array_parse(
                                             .name_length = (uint32_t)name,
                                             .source_length = (uint32_t)length};
   unsigned words = 0;
+  uint64_t next_index = 0u;
   while (at < end) {
     while (at < end && (source[at] == ' ' || source[at] == '\t'))
       ++at;
     if (at == end)
       break;
-    if (++words > SHELL_DEP_MAX_TOKENS || source[at++] != '[' || at == end ||
-        !shell_ascii_digit((unsigned char)source[at]))
+    if (++words > SHELL_DEP_MAX_TOKENS)
       return false;
-    if (source[at] == '0' && at + 1u < end &&
-        shell_ascii_digit((unsigned char)source[at + 1u]))
-      return false;
-    size_t key_start = at;
-    uint64_t key = 0;
-    do {
-      unsigned digit = (unsigned)(source[at++] - '0');
-      if (key > (INT64_MAX - (uint64_t)digit) / 10u ||
-          !shell_source_work_charge(1))
+    bool explicit_key = source[at] == '[';
+    size_t key_start = UINT32_MAX, key_end = 0;
+    uint64_t key = next_index;
+    if (explicit_key) {
+      ++at;
+      if (at == end || !shell_ascii_digit((unsigned char)source[at]))
         return false;
-      key = key * 10u + digit;
-    } while (at < end && shell_ascii_digit((unsigned char)source[at]));
-    if (at + 1u >= end || source[at] != ']' || source[at + 1u] != '=')
+      if (source[at] == '0' && at + 1u < end &&
+          shell_ascii_digit((unsigned char)source[at + 1u]))
+        return false;
+      key_start = at;
+      key = 0;
+      do {
+        unsigned digit = (unsigned)(source[at++] - '0');
+        if (key > (INT64_MAX - (uint64_t)digit) / 10u ||
+            !shell_source_work_charge(1))
+          return false;
+        key = key * 10u + digit;
+      } while (at < end && shell_ascii_digit((unsigned char)source[at]));
+      if (at + 1u >= end || source[at] != ']' || source[at + 1u] != '=')
+        return false;
+      key_end = at;
+      at += 2u;
+    } else if (source[at] == '#' || key > INT64_MAX)
       return false;
-    size_t key_end = at;
-    at += 2u;
+    next_index = key + 1u;
     size_t value = at;
     if (at < end && source[at] != ' ' && source[at] != '\t') {
       size_t decoded;
@@ -18102,9 +18112,21 @@ bool shell_dep_sparse_literal_array_parse(
     array.entries[lo] = (shell_dep_sparse_literal_entry_t){
         .key = key,
         .key_offset = (uint32_t)key_start,
-        .key_length = (uint32_t)(key_end - key_start),
+        .key_length = explicit_key ? (uint32_t)(key_end - key_start) : 0u,
         .value_offset = (uint32_t)value,
         .value_length = (uint32_t)(at - value)};
+    if (!explicit_key) {
+      char reverse[20];
+      unsigned n = 0;
+      uint64_t number = key;
+      do {
+        reverse[n++] = (char)('0' + number % 10u);
+        number /= 10u;
+      } while (number);
+      for (unsigned j = 0; j < n; ++j)
+        array.entries[lo].derived_key[j] = reverse[n - j - 1u];
+      array.entries[lo].key_length = n;
+    }
   }
   if (shell_source_work_exhausted())
     return false;
@@ -18166,14 +18188,18 @@ bool shell_dep_sparse_literal_keys(
     return false;
   for (unsigned j = 0; j < array->count; ++j) {
     const shell_dep_sparse_literal_entry_t *entry = &array->entries[j];
-    if (!entry->key_length || entry->key_offset > length ||
-        entry->key_length > length - entry->key_offset ||
+    bool derived = entry->key_offset == UINT32_MAX;
+    if (!entry->key_length ||
+        (derived ? entry->key_length > sizeof entry->derived_key
+                 : entry->key_offset > length ||
+                       entry->key_length > length - entry->key_offset) ||
         (j && array->entries[j - 1u].key >= entry->key))
       return false;
-    fields[j] = (shell_dep_word_value_t){.resolved = true,
-                                         .count = 1u,
-                                         .first = source + entry->key_offset,
-                                         .first_length = entry->key_length};
+    fields[j] = (shell_dep_word_value_t){
+        .resolved = true,
+        .count = 1u,
+        .first = derived ? entry->derived_key : source + entry->key_offset,
+        .first_length = entry->key_length};
   }
   *count = array->count;
   return true;
@@ -58706,7 +58732,15 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
         dep_sair_push(script.operations, &script.operation_count, marker);
     if (lowering_status != SHELL_DEP_OK)
       return dep_stop_graph_construction(out, lowering_status);
-    script.array = &array;
+    /* Implicit canonical key text is owned by the one immutable array
+     * inventory. Retain that inventory for every reached key snapshot and
+     * graph borrow instead of pointing at the constructor's stack. */
+    shell_dep_sparse_literal_array_t *kept = shell_source_scratch_take_array(
+        1u, sizeof(*kept), _Alignof(shell_dep_sparse_literal_array_t));
+    if (!kept)
+      return dep_stop_graph_construction(out, SHELL_DEP_EWORKSPACE);
+    *kept = array;
+    script.array = kept;
     script.array_values = array_values;
     script.observed_status = 1u;
     list_start = array_next;
@@ -69285,7 +69319,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
               value->source_length == op->source_length && !value->index &&
               value->value_kind == SHELL_SAIR_VALUE_EXACT &&
               value->value_len == key->key_length && value->value &&
-              !memcmp(value->value, array->name + key->key_offset,
+              !memcmp(value->value,
+                      key->key_offset == UINT32_MAX
+                          ? key->derived_key
+                          : array->name + key->key_offset,
                       key->key_length);
       }
       vector_field_end = i + 1u + op->index;

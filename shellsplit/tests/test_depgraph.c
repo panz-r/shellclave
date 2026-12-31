@@ -29297,9 +29297,8 @@ TEST(
          !memcmp(source + array.entries[1].value_offset, "'last value'", 12u));
   ASSERT(shell_dep_sparse_literal_array_parse("jobs=()", 7u, &array) &&
          !array.count);
-  static const char *bad[] = {
-      "jobs=([01]=a)", "jobs=([-1]=a)", "jobs=([2]=$x)",
-      "jobs=([2]=*)",  "jobs=(a b)",    "jobs=([9223372036854775808]=x)"};
+  static const char *bad[] = {"jobs=([01]=a)", "jobs=([-1]=a)", "jobs=([2]=$x)",
+                              "jobs=([2]=*)", "jobs=([9223372036854775808]=x)"};
   for (unsigned j = 0; j < sizeof bad / sizeof bad[0]; ++j)
     ASSERT(
         !shell_dep_sparse_literal_array_parse(bad[j], strlen(bad[j]), &array));
@@ -29853,6 +29852,65 @@ TEST(
   source = "for ((i=0;i<2;i++)); do :; done";
   ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
                               &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
+TEST(sparse_array_implicit_next_index_follows_last_assignment_not_maximum) {
+  const char *source = "jobs=(a [5]=b c [2]=d e)";
+  shell_dep_sparse_literal_array_t array;
+  ASSERT(shell_dep_sparse_literal_array_parse(source, strlen(source), &array));
+
+  static const uint64_t keys[] = {0, 2, 3, 5, 6};
+  ASSERT(array.count == 5u);
+  for (unsigned j = 0; j < array.count; ++j)
+    ASSERT(array.entries[j].key == keys[j]);
+  ASSERT(array.entries[0].key_offset == UINT32_MAX &&
+         array.entries[0].derived_key[0] == '0');
+  ASSERT(array.entries[2].key_offset == UINT32_MAX &&
+         array.entries[2].derived_key[0] == '3');
+  ASSERT(array.entries[4].key_offset == UINT32_MAX &&
+         array.entries[4].derived_key[0] == '6');
+  source = "jobs=([9223372036854775807]=a b)";
+  ASSERT(!shell_dep_sparse_literal_array_parse(source, strlen(source), &array));
+  pass_count++;
+}
+
+TEST(
+    lowered_implicit_sparse_array_keys_use_retained_canonical_fields_and_actual_values) {
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  limits.entry_plain_indexed_array_target = true;
+  const char *source = "jobs=(a [5]=b c [2]=d e); for i in \"${!jobs[@]}\"; do "
+                       "dispatch \"${jobs[i]}\"; done";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const uint64_t expected[] = {0, 2, 3, 5, 6};
+  static const char values[] = "adebc";
+  shell_sair_sparse_array_index_t index;
+  ASSERT(shell_flow_sair_sparse_array_index_build(&graph, &index) &&
+         index.count == 5u);
+  unsigned at = 0, field = 0;
+  for (uint32_t q = 0; q < graph.sair_operation_count; ++q) {
+    const shell_sair_operation_t *op = &graph.sair_operations[q];
+    if (op->kind == SHELL_SAIR_COMMAND_OCCURRENCE) {
+      uint64_t key;
+      bool present;
+      ASSERT(at < 5u &&
+             shell_flow_sair_sparse_array_element_key(&index, op->index, 1u,
+                                                      &key, &present) &&
+             present && key == expected[at]);
+      ++at;
+    }
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION && op->source_length == 12u &&
+        !memcmp(graph.sair_source + op->source_offset, "\"${jobs[i]}\"", 12u)) {
+      ASSERT(field < 5u && op->value_len == 1u &&
+             op->value[0] == values[field]);
+      ++field;
+    }
+  }
+  ASSERT(at == 5u && field == 5u);
   pass_count++;
 }
 
@@ -49427,6 +49485,8 @@ int main(int argc, char **argv) {
   RUN(lowered_nested_arithmetic_for_nonlocal_transfers_skip_inner_advance);
   RUN(lowered_arithmetic_for_function_activation_returns_body_byte_and_skips_advance_on_return);
   RUN(lowered_arithmetic_for_fixed_function_errexit_never_treats_header_zero_as_failure);
+  RUN(sparse_array_implicit_next_index_follows_last_assignment_not_maximum);
+  RUN(lowered_implicit_sparse_array_keys_use_retained_canonical_fields_and_actual_values);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);
