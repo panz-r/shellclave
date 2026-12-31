@@ -204,6 +204,14 @@ bool shell_test_counted_string_equality_words(const shell_test_value_t *words,
                                               bool *equal_on_success)
     SHELL_NONNULL(1, 4, 5);
 
+/* One counted ordinary test pair has exactly one positional and one named
+ * scalar. Both operands must be quote-protected one-field references. */
+bool shell_test_mixed_scalar_references(const shell_test_value_t *words,
+                                        const unsigned operands[2],
+                                        unsigned *index, const char **name,
+                                        size_t *length, bool *positional_left)
+    SHELL_NONNULL(1, 2, 3, 4, 5, 6);
+
 /* Same counted recipe for one injective quoted scalar-affix field versus
  * one literal. The designated raw return observes the nonempty middle. */
 bool shell_test_scalar_affix_witness(const shell_test_value_t *words,

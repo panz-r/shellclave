@@ -20212,6 +20212,25 @@ test_byte_policy_respects_attested_character_guard_reachability(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "set -- x y; [[ \"$1\" == \"$2\" ]] && label 'éé'",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "x=a && set -- b && [[ $1 == \"$x\" ]] && label 'éé'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "x=a && set -- a && [[ \"$x\" != \"$1\" ]] && label 'éé'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "x=a && set -- a && [ \"$1\" = \"$x\" ] && label 'éé'",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "x=a && set -- b && test ! \"$x\" != \"$1\" && label 'éé'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "x=a && if probe; then set -- b; else set -- c; fi; "
+        "[[ \"$1\" == \"$x\" ]] && label 'éé'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  static const char active_mixed_pattern[] =
+      "x='a*' && set -- abc && [[ $1 == $x ]] && label 'éé'";
+  CHECK(shell_dep_graph_parse(active_mixed_pattern,
+                              sizeof active_mixed_pattern - 1u, "/project",
+                              NULL, &graph) == SHELL_DEP_EPARSE);
+  check(gate, "set -- a && test \"$1\" = \"$unknown\" && label 'éé'",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "set -- 'a b' 'a b'; test \"$1\" = \"$2\" && label 'éé'",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(

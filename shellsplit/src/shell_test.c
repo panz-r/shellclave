@@ -3365,6 +3365,26 @@ bool shell_test_counted_string_equality_words(const shell_test_value_t *words,
   return true;
 }
 
+bool shell_test_mixed_scalar_references(const shell_test_value_t *words,
+                                        const unsigned operands[2],
+                                        unsigned *index, const char **name,
+                                        size_t *length, bool *positional_left) {
+  for (unsigned side = 0; side < 2u; ++side) {
+    const shell_test_value_t *position = &words[operands[side]];
+    const shell_test_value_t *named = &words[operands[side ^ 1u]];
+    if (!position->source || !named->source ||
+        !shell_word_quoted_positional_reference(position->source,
+                                                position->length, index) ||
+        !shell_word_quoted_named_parameter(named->source, named->length, name,
+                                           length) ||
+        !shell_builtin_plain_scalar_name(*name, *length))
+      continue;
+    *positional_left = side == 0u;
+    return true;
+  }
+  return false;
+}
+
 bool shell_test_positional_pair(const shell_test_value_t *words, size_t count,
                                 bool bracket, unsigned indices[2],
                                 unsigned operands[2], bool *equal_on_success) {
@@ -3891,7 +3911,19 @@ unsigned shell_test_literal_return(const shell_test_program_t *program,
        !program->words[operands[1]].known))
     return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
   unsigned indices[2];
-  bool positional_equal;
+  bool positional_equal, positional_left;
+  const char *mixed_name;
+  size_t mixed_length;
+  if (program->word_count && !program->admission_error &&
+      shell_test_counted_string_equality_words(
+          program->words, program->word_count, program->bracket, operands,
+          &positional_equal) &&
+      shell_test_mixed_scalar_references(program->words, operands, &positional,
+                                         &mixed_name, &mixed_length,
+                                         &positional_left) &&
+      (!program->words[operands[0]].known ||
+       !program->words[operands[1]].known))
+    return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
   if (program->word_count && !program->admission_error &&
       shell_test_positional_pair(program->words, program->word_count,
                                  program->bracket, indices, operands,

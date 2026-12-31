@@ -188,6 +188,7 @@ static SHELL_NONNULL(1, 2) bool control_scalar_guard_stage(
   unsigned index, positional_indices[2];
   bool set_on_success;
   shell_dep_positional_string_test_t positional_string;
+  shell_dep_mixed_scalar_pair_t mixed;
   return stage->kind == CONTROL_RETURN &&
          dep->nodes[next - 1u].type == SHELL_NODE_CMD &&
          (!(stage->flags & CONTROL_SETUP) ||
@@ -201,6 +202,8 @@ static SHELL_NONNULL(1, 2) bool control_scalar_guard_stage(
                                              &set_on_success) ||
           shell_dep_positional_string_test(&dep->nodes[next - 1u].cmd,
                                            &positional_string) ||
+          shell_dep_mixed_scalar_string_pair(&dep->nodes[next - 1u].cmd,
+                                             &mixed) ||
           shell_dep_positional_string_pair(&dep->nodes[next - 1u].cmd,
                                            positional_indices,
                                            &set_on_success) ||
@@ -1153,6 +1156,11 @@ bool shell_flow_program_from_depgraph(
           shell_dep_doc_env_name_equals(&from->doc, test.name,
                                         test.name_length))
         continue;
+      shell_dep_mixed_scalar_pair_t mixed;
+      if (shell_dep_mixed_scalar_string_pair(&to->cmd, &mixed) &&
+          shell_dep_doc_env_name_equals(&from->doc, mixed.name,
+                                        mixed.name_length))
+        continue;
       shell_dep_scalar_numeric_test_t numeric;
       if (shell_dep_scalar_numeric_test(&to->cmd, &numeric) &&
           (shell_dep_doc_env_name_equals(&from->doc, numeric.name,
@@ -1883,6 +1891,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) unsigned control_refine_positional_returns(
     unsigned index, positional_indices[2];
     bool set_on_success;
     shell_dep_positional_string_test_t string;
+    shell_dep_mixed_scalar_pair_t mixed;
     shell_dep_scalar_numeric_test_t numeric;
     if ((stage->kind == CONTROL_PREDICATE || stage->kind == CONTROL_RETURN) &&
         shell_flow_returning_mask(stage->flags) == SHELL_STATUS_EITHER &&
@@ -1892,6 +1901,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) unsigned control_refine_positional_returns(
          shell_dep_positional_presence_test(&dep->nodes[owner].cmd, &index,
                                             &set_on_success) ||
          shell_dep_positional_string_test(&dep->nodes[owner].cmd, &string) ||
+         shell_dep_mixed_scalar_string_pair(&dep->nodes[owner].cmd, &mixed) ||
          shell_dep_positional_string_pair(
              &dep->nodes[owner].cmd, positional_indices, &set_on_success) ||
          shell_dep_positional_numeric_test(&dep->nodes[owner].cmd, &numeric,
@@ -1943,6 +1953,38 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) unsigned control_refine_positional_returns(
       stage->flags = (uint8_t)(stage->flags & ~(CONTROL_RETURNS_SUCCESS |
                                                 CONTROL_RETURNS_FAILURE)) |
                      shell_flow_returning_flags(selected);
+      result |= CONTROL_GUARDS_CHANGED;
+      continue;
+    }
+    shell_dep_mixed_scalar_pair_t mixed;
+    if (shell_dep_mixed_scalar_string_pair(&dep->nodes[owner].cmd, &mixed)) {
+      const char *named;
+      size_t length, verdict;
+      bool limited = false, known;
+      char snapshot[8192];
+      if (control_positional_named_lookup(owner, mixed.name, mixed.name_length,
+                                          &named, &length, &remaining, &limited,
+                                          &bindings) != SHELL_WORD_SCALAR_SET ||
+          limited || length > sizeof snapshot) {
+        result |= CONTROL_GUARDS_UNRESOLVED;
+        continue;
+      }
+      if (length)
+        memcpy(snapshot, named, length);
+      if (!shell_reached_positional_field_project_limited(
+              dep, flow, &schedule, frames, owner, mixed.index, &verdict,
+              &known, &remaining, control_positional_string_path,
+              &(control_positional_string_projection_t){snapshot, length,
+                                                        mixed.equal_on_success},
+              control_positional_named_lookup, &bindings) ||
+          !known) {
+        result |= CONTROL_GUARDS_UNRESOLVED;
+        continue;
+      }
+      control_stage_t *stage = &shape->stages[owner];
+      stage->flags = (uint8_t)(stage->flags & ~(CONTROL_RETURNS_SUCCESS |
+                                                CONTROL_RETURNS_FAILURE)) |
+                     shell_flow_returning_flags((uint8_t)verdict);
       result |= CONTROL_GUARDS_CHANGED;
       continue;
     }

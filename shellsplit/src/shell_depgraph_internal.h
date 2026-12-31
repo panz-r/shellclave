@@ -85,6 +85,16 @@ typedef struct {
   size_t literal_length;
   bool equal_on_success;
 } shell_dep_positional_string_test_t;
+typedef struct {
+  const char *name;
+  size_t name_length;
+  unsigned index;
+  bool positional_left, equal_on_success;
+} shell_dep_mixed_scalar_pair_t;
+/* Actual named/positional string equality, never a conditional pattern. */
+bool shell_dep_mixed_scalar_string_pair(const shell_dep_cmd_t *cmd,
+                                        shell_dep_mixed_scalar_pair_t *out)
+    SHELL_NONNULL(1, 2);
 /* Only empty/nonempty and literal comparison, never pattern matching. */
 bool shell_dep_positional_numeric_pair(const shell_dep_cmd_t *cmd,
                                        shell_dep_scalar_numeric_test_t *out,
