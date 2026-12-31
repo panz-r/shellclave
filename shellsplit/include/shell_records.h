@@ -292,7 +292,8 @@ typedef struct {
   unsigned char character_mode;
 } shell_record_entry_t;
 typedef struct {
-  shell_record_loop_t loop;
+  shell_record_loop_t loop; /* -u is bound to the compound open, never inferred
+                               from its path. */
   /* In assignment order, including shadowed occurrences. The implicit
    * REPLY occupies slot zero even though target_count is zero. */
   shell_record_bytes_t targets[SHELL_DEP_MAX_TOKENS];

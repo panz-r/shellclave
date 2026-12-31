@@ -600,8 +600,8 @@ shell_record_status_t shell_record_guard_plan(shell_record_bytes_t guard,
     shell_record_bytes_t option = options[first++];
     if (is_word(option, "--"))
       break;
-    if (is_word(option, "-d") || is_word(option, "-n") ||
-        is_word(option, "-N")) {
+    if (is_word(option, "-u") || is_word(option, "-d") ||
+        is_word(option, "-n") || is_word(option, "-N")) {
       if (first == n)
         return SHELL_RECORD_UNKNOWN;
       ++first;
@@ -620,7 +620,26 @@ shell_record_status_t shell_record_guard_plan(shell_record_bytes_t guard,
       return SHELL_RECORD_UNKNOWN;
     plan.targets[i] = options[first + i];
   }
-  n = first;
+  /* Descriptor options are framing-neutral. Remove only complete option
+   * pairs in the option prefix, not a delimiter, target or data word. */
+  n = 0;
+  bool bound_fd = false;
+  for (unsigned i = 0; i < first; ++i) {
+    if (is_word(options[i], "-u")) {
+      shell_record_bytes_t fd = options[++i];
+      if (bound_fd || fd.length != 1u ||
+          !shell_ascii_digit((unsigned char)fd.data[0]))
+        return SHELL_RECORD_UNKNOWN;
+      bound_fd = true;
+      plan.loop.fd = (unsigned)(fd.data[0] - '0');
+    } else {
+      bool pair = is_word(options[i], "-n") || is_word(options[i], "-N") ||
+                  is_word(options[i], "-d");
+      options[n++] = options[i];
+      if (pair)
+        options[n++] = options[++i];
+    }
+  }
   const char *args[SHELL_DEP_MAX_TOKENS] = {0};
   uint32_t widths[SHELL_DEP_MAX_TOKENS] = {0};
   bool counted = false, delimited = false;

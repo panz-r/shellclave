@@ -878,6 +878,34 @@ static void last_assignment_is_the_reached_scalar(void) {
   st_policy_free(p);
 }
 
+static void descriptor_selected_read_has_real_shared_cursor(void) {
+  shell_record_inputs_t in = queue_inputs();
+  st_policy_t *p = make_shape("worker *");
+  sg_record_rule_t rule = {
+      .form = {.shape = p,
+               .contract = {.mode = SHELL_RECORD_TAKE_RECORDS,
+                            .delimiter = '\n',
+                            .demand = 1}},
+      .delimiter = '\n'};
+  const char *s =
+      "while read -r -u 3 job; do worker \"$job\" <&3; done 3<queue";
+  sg_record_result_t r = sg_record_evaluate(s, strlen(s), &in, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.coverage.missing == 2 &&
+        r.coverage.summary.shared_bytes == 2);
+  s = "while read -u 3 -r job; do worker \"$job\" </dev/null; done 3<queue";
+  CHECK(sg_record_evaluate(s, strlen(s), &in, &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  s = "while read -u 4 job; do worker \"$job\" </dev/null; done 3<queue";
+  CHECK(sg_record_evaluate(s, strlen(s), &in, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  shell_record_guard_plan_t g;
+  CHECK(shell_record_guard_plan(SPAN("read -u 3 -u 4 job"), &in.entry, &g) ==
+        SHELL_RECORD_UNKNOWN);
+  CHECK(shell_record_guard_plan(SPAN("read -u $fd job"), &in.entry, &g) ==
+        SHELL_RECORD_UNKNOWN);
+  st_policy_free(p);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -909,6 +937,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  descriptor_selected_read_has_real_shared_cursor();
   last_assignment_is_the_reached_scalar();
   implicit_reply_is_not_an_explicit_ifs_target();
   nul_framing_has_a_separate_policy_domain();
