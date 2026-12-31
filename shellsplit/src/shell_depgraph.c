@@ -50986,6 +50986,7 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
       for (size_t j = script->span_count; j > 0; j--) {
         const shell_loop_span_t *outer = &script->spans[j - 1];
         if ((outer->kind == SHELL_LOOP_FOR_LIST ||
+             outer->kind == SHELL_LOOP_FOR_ARITHMETIC ||
              outer->kind == SHELL_LOOP_WHILE ||
              outer->kind == SHELL_LOOP_UNTIL) &&
             outer->body_start <= start + last->start &&
@@ -57742,13 +57743,12 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
           transfer = SHELL_ARITH_FOR_BODY_RETURN;
           raw = script->return_raw;
         } else if (top->child_transfer != DEP_LOOP_TRANSFER_NONE) {
-          if (script->transfer_target != span->start) {
-            status = SHELL_DEP_EUNMODELED;
-            goto fail;
-          }
+          bool outer = script->transfer_target != span->start;
           transfer = top->child_transfer == DEP_LOOP_TRANSFER_BREAK
-                         ? SHELL_ARITH_FOR_BODY_BREAK
-                         : SHELL_ARITH_FOR_BODY_CONTINUE;
+                         ? (outer ? SHELL_ARITH_FOR_BODY_OUTER_BREAK
+                                  : SHELL_ARITH_FOR_BODY_BREAK)
+                         : (outer ? SHELL_ARITH_FOR_BODY_OUTER_CONTINUE
+                                  : SHELL_ARITH_FOR_BODY_CONTINUE);
           raw = 1u;
         }
         shell_sair_operation_t body;
@@ -57764,6 +57764,13 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
           goto fail;
         script->observed_status = top->as.compound.arithmetic.observed_status;
         top->as.compound.last_body_status = raw;
+        if (transfer == SHELL_ARITH_FOR_BODY_OUTER_BREAK ||
+            transfer == SHELL_ARITH_FOR_BODY_OUTER_CONTINUE) {
+          top->transfer = top->child_transfer;
+          dep_loop_skip_compound_spans(script, span->end);
+          complete = true;
+          break;
+        }
         if (transfer == SHELL_ARITH_FOR_BODY_RETURN) {
           top->transfer = DEP_LOOP_TRANSFER_RETURN;
           dep_loop_skip_compound_spans(script, span->end);
@@ -65961,7 +65968,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
             variable_view.observed_status;
         unsigned transfer = op->detail >> 9;
         if (transfer == SHELL_ARITH_FOR_BODY_BREAK ||
-            transfer == SHELL_ARITH_FOR_BODY_RETURN)
+            transfer == SHELL_ARITH_FOR_BODY_OUTER_BREAK ||
+            transfer == SHELL_ARITH_FOR_BODY_RETURN ||
+            transfer == SHELL_ARITH_FOR_BODY_OUTER_CONTINUE)
           --arithmetic_depth;
       } else if (op->kind == SHELL_SAIR_GETOPTS_STEP) {
         variable_view.observed_optind = (uint16_t)((op->detail >> 16) + 1u);
@@ -68040,11 +68049,12 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
           transfer = SHELL_ARITH_FOR_BODY_RETURN;
           raw = r->return_raw;
         } else if (top->child_transfer != DEP_LOOP_TRANSFER_NONE) {
-          if (r->transfer_target != span->start)
-            goto fail;
+          bool outer = r->transfer_target != span->start;
           transfer = top->child_transfer == DEP_LOOP_TRANSFER_BREAK
-                         ? SHELL_ARITH_FOR_BODY_BREAK
-                         : SHELL_ARITH_FOR_BODY_CONTINUE;
+                         ? (outer ? SHELL_ARITH_FOR_BODY_OUTER_BREAK
+                                  : SHELL_ARITH_FOR_BODY_BREAK)
+                         : (outer ? SHELL_ARITH_FOR_BODY_OUTER_CONTINUE
+                                  : SHELL_ARITH_FOR_BODY_CONTINUE);
           raw = 1u;
         }
         const shell_sair_operation_t *body =
@@ -68055,6 +68065,13 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
           goto fail;
         r->last_status = raw;
         top->as.compound.last_body_status = raw;
+        if (transfer == SHELL_ARITH_FOR_BODY_OUTER_BREAK ||
+            transfer == SHELL_ARITH_FOR_BODY_OUTER_CONTINUE) {
+          top->transfer = top->child_transfer;
+          dep_sair_journal_skip(r, span->end);
+          complete = true;
+          break;
+        }
         if (transfer == SHELL_ARITH_FOR_BODY_RETURN) {
           top->transfer = DEP_LOOP_TRANSFER_RETURN;
           dep_sair_journal_skip(r, span->end);
@@ -68641,9 +68658,11 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         uint64_t bit = UINT64_C(1) << j;
         if (control_offset < owner->start || control_offset >= owner->end) {
           if (active_arithmetic & bit) {
-            ok &=
-                arithmetic_control[j].phase == SHELL_ARITH_FOR_CONTROL_DONE ||
-                arithmetic_control[j].phase == SHELL_ARITH_FOR_CONTROL_RETURNED;
+            ok &= arithmetic_control[j].phase == SHELL_ARITH_FOR_CONTROL_DONE ||
+                  arithmetic_control[j].phase ==
+                      SHELL_ARITH_FOR_CONTROL_RETURNED ||
+                  arithmetic_control[j].phase ==
+                      SHELL_ARITH_FOR_CONTROL_TRANSFERRED;
             active_arithmetic &= ~bit;
           }
         } else if (control_offset >= owner->body_start &&
@@ -69393,7 +69412,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       unsigned transfer = op->detail >> 9;
       uint16_t raw = variable_view.observed_status;
       if (transfer == SHELL_ARITH_FOR_BODY_BREAK ||
-          transfer == SHELL_ARITH_FOR_BODY_CONTINUE)
+          transfer == SHELL_ARITH_FOR_BODY_OUTER_BREAK ||
+          transfer == SHELL_ARITH_FOR_BODY_CONTINUE ||
+          transfer == SHELL_ARITH_FOR_BODY_OUTER_CONTINUE)
         raw = 1u;
       else if (transfer == SHELL_ARITH_FOR_BODY_RETURN) {
         if (!activation_depth || !activations[activation_depth - 1u].request) {
@@ -69404,7 +69425,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       }
       ok &= owner < span_count &&
             (active_arithmetic & (UINT64_C(1) << owner)) &&
-            transfer <= SHELL_ARITH_FOR_BODY_RETURN;
+            transfer <= SHELL_ARITH_FOR_BODY_OUTER_CONTINUE;
       if (ok)
         ok = shell_dep_arithmetic_for_body_replay(
             &spans[owner], &arithmetic_control[owner],
@@ -70362,7 +70383,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
   for (uint64_t pending = active_arithmetic; pending; pending &= pending - 1u) {
     unsigned j = shell_ctz64(pending);
     if (arithmetic_control[j].phase != SHELL_ARITH_FOR_CONTROL_DONE &&
-        arithmetic_control[j].phase != SHELL_ARITH_FOR_CONTROL_RETURNED)
+        arithmetic_control[j].phase != SHELL_ARITH_FOR_CONTROL_RETURNED &&
+        arithmetic_control[j].phase != SHELL_ARITH_FOR_CONTROL_TRANSFERRED)
       dep_validation_error(result, "incomplete arithmetic for control replay");
   }
   if (activation_depth && result->valid)

@@ -29757,6 +29757,37 @@ TEST(lowered_sparse_array_negative_indices_use_maximum_defined_key) {
   pass_count++;
 }
 
+TEST(lowered_nested_arithmetic_for_nonlocal_transfers_skip_inner_advance) {
+  shell_dep_graph_t graph;
+  const char *source = "for ((i=0;i<2;i++)); do for ((j=0;j<2;j++)); do break "
+                       "2; done; done; send \"$i\" \"$j\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.scalar_assignment_count == 2u &&
+         graph.scalar_assignments[0].value[0] == '0' &&
+         graph.scalar_assignments[1].value[0] == '0');
+  source = "for ((i=0;i<2;i++)); do for ((j=0;j<2;j++)); do continue 2; done; "
+           "done; send \"$i\" \"$j\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned inner_advances = 0, outer_advances = 0;
+  size_t inner = (size_t)(strstr(source, "for ((j") - source);
+  for (uint32_t q = 0; q < graph.sair_operation_count; ++q) {
+    const shell_sair_operation_t *op = &graph.sair_operations[q];
+    if (op->kind == SHELL_SAIR_ARITHMETIC_FOR_PHASE &&
+        (op->detail & 3u) == SHELL_ARITH_FOR_ADVANCE) {
+      if (op->index == inner)
+        ++inner_advances;
+      else
+        ++outer_advances;
+    }
+  }
+  ASSERT(inner_advances == 0u && outer_advances == 2u);
+  pass_count++;
+}
+
 TEST(lowered_function_terminal_getopts_returns_actual_parser_byte) {
   shell_dep_graph_t graph;
   const char *source =
@@ -49325,6 +49356,7 @@ int main(int argc, char **argv) {
   RUN(lowered_sparse_array_element_key_markers_are_owned_by_actual_command_fields);
   RUN(lowered_array_key_index_distinguishes_same_value_at_different_defined_indices);
   RUN(lowered_sparse_array_negative_indices_use_maximum_defined_key);
+  RUN(lowered_nested_arithmetic_for_nonlocal_transfers_skip_inner_advance);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);
