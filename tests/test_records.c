@@ -154,6 +154,26 @@ static void recovery_uses_selected_destination(void) {
         !b.enter);
 }
 
+static void snapshot_route_before_rebinding(void) {
+  shell_record_table_t t = {0};
+  shell_record_route_t r;
+  CHECK(shell_record_open(&t, 0, (shell_record_bytes_t){"abc", 3}) ==
+        SHELL_RECORD_OK);
+  shell_record_redirect_t a[] = {
+      {.kind = SHELL_RECORD_DUP, .dst = 3, .src = 0},
+      {.kind = SHELL_RECORD_FRESH, .dst = 0, .input = {"abc", 3}},
+      {.kind = SHELL_RECORD_MOVE, .dst = 0, .src = 3}};
+  CHECK(shell_record_route(&t, 0, a, 2, &r) == SHELL_RECORD_OK && !r.identity &&
+        r.input.length == 3);
+  CHECK(shell_record_route(&t, 0, a, 3, &r) == SHELL_RECORD_OK &&
+        r.identity == 1);
+  CHECK(shell_record_route(&t, 3, a, 3, &r) == SHELL_RECORD_UNKNOWN &&
+        t.fd[0] == 1 && !t.fd[3]);
+  a[1].kind = SHELL_RECORD_CLOSE;
+  CHECK(shell_record_route(&t, 0, a, 2, &r) == SHELL_RECORD_UNKNOWN &&
+        shell_record_route(&t, 0, a, 3, &r) == SHELL_RECORD_OK);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -185,6 +205,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  snapshot_route_before_rebinding();
   recovery_uses_selected_destination();
   character_budget_is_not_byte_budget();
   escaped_ifs_and_partial_remainder();

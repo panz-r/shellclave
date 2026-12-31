@@ -106,6 +106,32 @@ shell_record_status_t shell_record_branch(const shell_record_read_t *read,
                                           shell_record_guard_t guard,
                                           shell_record_branch_t *out)
     SHELL_NONNULL(1, 3);
+
+/* A new open has its own cursor even for the same immutable bytes.
+ * A local duplicate snapshots the identity at that point in the list.
+ * Zero identity in a resolved route denotes a private, fresh open. */
+typedef enum {
+  SHELL_RECORD_DUP,
+  SHELL_RECORD_MOVE,
+  SHELL_RECORD_CLOSE,
+  SHELL_RECORD_FRESH
+} shell_record_redirect_kind_t;
+typedef struct {
+  shell_record_redirect_kind_t kind;
+  unsigned dst, src;
+  shell_record_bytes_t input;
+} shell_record_redirect_t;
+typedef struct {
+  unsigned identity;
+  shell_record_bytes_t input;
+  size_t offset;
+} shell_record_route_t;
+/* actions may be NULL for an empty list. A closed or unavailable
+ * selected descriptor cannot certify a read, not even empty EOF. */
+shell_record_status_t
+shell_record_route(const shell_record_table_t *table, unsigned fd,
+                   const shell_record_redirect_t *actions, size_t count,
+                   shell_record_route_t *out) SHELL_NONNULL(1, 5);
 #ifdef __cplusplus
 }
 #endif

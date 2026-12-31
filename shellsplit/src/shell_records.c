@@ -122,3 +122,65 @@ shell_record_status_t shell_record_branch(const shell_record_read_t *read,
   *out = branch;
   return SHELL_RECORD_OK;
 }
+
+static shell_record_status_t route_map(const shell_record_table_t *table,
+                                       const shell_record_redirect_t *actions,
+                                       size_t count,
+                                       unsigned map[SHELL_RECORD_DESCRIPTORS]) {
+  memcpy(map, table->fd, sizeof table->fd);
+  for (size_t i = 0; i < count; ++i) {
+    const shell_record_redirect_t *a = actions + i;
+    if (a->dst >= SHELL_RECORD_DESCRIPTORS)
+      return SHELL_RECORD_UNKNOWN;
+    switch (a->kind) {
+    case SHELL_RECORD_DUP:
+    case SHELL_RECORD_MOVE:
+      if (a->src >= SHELL_RECORD_DESCRIPTORS || !map[a->src] ||
+          (a->kind == SHELL_RECORD_MOVE && a->src == a->dst))
+        return SHELL_RECORD_UNKNOWN;
+      map[a->dst] = map[a->src];
+      if (a->kind == SHELL_RECORD_MOVE)
+        map[a->src] = 0;
+      break;
+    case SHELL_RECORD_CLOSE:
+      map[a->dst] = 0;
+      break;
+    case SHELL_RECORD_FRESH:
+      if (a->input.length > SHELL_RECORD_INPUT_LIMIT)
+        return SHELL_RECORD_LIMITED;
+      map[a->dst] = SHELL_RECORD_OPENS + 1u + (unsigned)i;
+      break;
+    default:
+      return SHELL_RECORD_UNKNOWN;
+    }
+  }
+  return SHELL_RECORD_OK;
+}
+shell_record_status_t shell_record_route(const shell_record_table_t *table,
+                                         unsigned fd,
+                                         const shell_record_redirect_t *actions,
+                                         size_t count,
+                                         shell_record_route_t *out) {
+  if (count > SHELL_DEP_MAX_TOKENS)
+    return SHELL_RECORD_LIMITED;
+  if (fd >= SHELL_RECORD_DESCRIPTORS)
+    return SHELL_RECORD_UNKNOWN;
+  unsigned id = table->fd[fd];
+  if (count) {
+    unsigned map[SHELL_RECORD_DESCRIPTORS];
+    shell_record_status_t st = route_map(table, actions, count, map);
+    if (st != SHELL_RECORD_OK)
+      return st;
+    id = map[fd];
+    if (id > SHELL_RECORD_OPENS) {
+      *out = (shell_record_route_t){
+          .input = actions[id - SHELL_RECORD_OPENS - 1u].input};
+      return SHELL_RECORD_OK;
+    }
+  }
+  if (!id)
+    return SHELL_RECORD_UNKNOWN;
+  const shell_record_open_t *o = table->opens + id - 1u;
+  *out = (shell_record_route_t){id, o->input, o->offset};
+  return SHELL_RECORD_OK;
+}
