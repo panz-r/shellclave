@@ -28522,6 +28522,49 @@ TEST(getopts_step_marker_replays_actual_cursor_and_optarg) {
   pass_count++;
 }
 
+TEST(getopts_store_marker_keeps_actual_target_and_unset_binding_separate) {
+  const shell_sair_operation_t step = {.kind = SHELL_SAIR_GETOPTS_STEP,
+                                       .before_ordinal = 8u,
+                                       .source_offset = 9u,
+                                       .source_length = 10u,
+                                       .index = 7u};
+  shell_dep_getopts_assignment_projection_t assigned = {.target = "option",
+                                                        .target_length = 6u,
+                                                        .option = 'a',
+                                                        .raw_status = 1u,
+                                                        .optind = 2u};
+  const shell_dep_scalar_assignment_t target = {.name = "option",
+                                                .name_len = 6u,
+                                                .value = "a",
+                                                .value_len = 1u,
+                                                .variable_index = 0u,
+                                                .before_ordinal = 8u};
+  shell_dep_scalar_assignment_t optarg = {.name = "OPTARG",
+                                          .name_len = 6u,
+                                          .variable_index = 1u,
+                                          .before_ordinal = 8u};
+  shell_sair_operation_t marker;
+  ASSERT(shell_dep_getopts_store_marker(
+      &step, &assigned, SHELL_GETOPTS_STORE_OPTION, 4u, &target, &marker));
+  ASSERT(shell_dep_getopts_store_marker_matches(
+      &step, &assigned, SHELL_GETOPTS_STORE_OPTION, 4u, &target, &marker));
+  ASSERT(!shell_dep_getopts_store_marker_matches(
+      &step, &assigned, SHELL_GETOPTS_STORE_OPTARG, 4u, &target, &marker));
+  ASSERT(shell_dep_getopts_store_marker(
+      &step, &assigned, SHELL_GETOPTS_STORE_OPTARG, 5u, &optarg, &marker));
+  ASSERT(marker.value_kind == SHELL_SAIR_VALUE_EXACT && !marker.value &&
+         !marker.value_len);
+  optarg.value = "";
+  ASSERT(!shell_dep_getopts_store_marker(
+      &step, &assigned, SHELL_GETOPTS_STORE_OPTARG, 5u, &optarg, &marker));
+  assigned.optarg_present = true;
+  assigned.optarg = "";
+  ASSERT(shell_dep_getopts_store_marker(
+      &step, &assigned, SHELL_GETOPTS_STORE_OPTARG, 5u, &optarg, &marker));
+  ASSERT(marker.value && !marker.value_len);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -47862,6 +47905,7 @@ int main(int argc, char **argv) {
   RUN(getopts_source_scope_restores_only_the_actual_owner_and_first_reset);
   RUN(getopts_scope_marker_replay_requires_actual_activation_and_ordinal);
   RUN(getopts_step_marker_replays_actual_cursor_and_optarg);
+  RUN(getopts_store_marker_keeps_actual_target_and_unset_binding_separate);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

@@ -406,6 +406,26 @@ bool shell_dep_getopts_step_marker_replay(
     uint16_t raw_status, const shell_sair_operation_t *op,
     shell_dep_getopts_fresh_result_t *result) SHELL_NONNULL(1, 2, 3, 9, 10);
 
+typedef enum {
+  SHELL_GETOPTS_STORE_OPTION = 1,
+  SHELL_GETOPTS_STORE_OPTARG = 2
+} shell_dep_getopts_store_role_t;
+/* Check one assignment against the already independently replayed step and
+ * its selected actual value. Source, ordinal and assignment identity
+ * must all agree. An unset OPTARG is a NULL exact binding, not empty. */
+bool shell_dep_getopts_store_marker(
+    const shell_sair_operation_t *step,
+    const shell_dep_getopts_assignment_projection_t *assigned,
+    shell_dep_getopts_store_role_t role, uint32_t assignment,
+    const shell_dep_scalar_assignment_t *event, shell_sair_operation_t *out)
+    SHELL_NONNULL(1, 2, 5, 6);
+bool shell_dep_getopts_store_marker_matches(
+    const shell_sair_operation_t *step,
+    const shell_dep_getopts_assignment_projection_t *assigned,
+    shell_dep_getopts_store_role_t role, uint32_t assignment,
+    const shell_dep_scalar_assignment_t *event,
+    const shell_sair_operation_t *op) SHELL_NONNULL(1, 2, 5, 6);
+
 /* A bounded actual literal option-parser batch view. It borrows the
  * optstring and actual data fields, independently of destination spelling,
  * parser cursor, and raw return. NULL data means no published view. */

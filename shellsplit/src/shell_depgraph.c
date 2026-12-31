@@ -18087,6 +18087,61 @@ bool shell_dep_getopts_step_marker_replay(
   return true;
 }
 
+bool shell_dep_getopts_store_marker(
+    const shell_sair_operation_t *step,
+    const shell_dep_getopts_assignment_projection_t *assigned,
+    shell_dep_getopts_store_role_t role, uint32_t assignment,
+    const shell_dep_scalar_assignment_t *event, shell_sair_operation_t *out) {
+  if (step->kind != SHELL_SAIR_GETOPTS_STEP || !step->source_length ||
+      step->before_ordinal != event->before_ordinal ||
+      event->variable_index >= SHELL_MAX_GROUPS || !event->name ||
+      (role != SHELL_GETOPTS_STORE_OPTION &&
+       role != SHELL_GETOPTS_STORE_OPTARG))
+    return false;
+  const char *name =
+      role == SHELL_GETOPTS_STORE_OPTION ? assigned->target : "OPTARG";
+  size_t width =
+      role == SHELL_GETOPTS_STORE_OPTION ? assigned->target_length : 6u;
+  char option = (char)assigned->option;
+  const char *value =
+      role == SHELL_GETOPTS_STORE_OPTION ? &option : assigned->optarg;
+  size_t length =
+      role == SHELL_GETOPTS_STORE_OPTION ? 1u : assigned->optarg_length;
+  if (!name || event->name_len != width || memcmp(event->name, name, width) ||
+      (event->value != NULL) != (value != NULL) || event->value_len != length ||
+      (value && memcmp(event->value, value, length)))
+    return false;
+  *out = (shell_sair_operation_t){.kind = SHELL_SAIR_GETOPTS_STORE,
+                                  .before_ordinal = event->before_ordinal,
+                                  .source_offset = step->source_offset,
+                                  .source_length = step->source_length,
+                                  .index = assignment,
+                                  .detail = role,
+                                  .value_kind = SHELL_SAIR_VALUE_EXACT,
+                                  .value = event->value,
+                                  .value_len = event->value_len};
+  return true;
+}
+bool shell_dep_getopts_store_marker_matches(
+    const shell_sair_operation_t *step,
+    const shell_dep_getopts_assignment_projection_t *assigned,
+    shell_dep_getopts_store_role_t role, uint32_t assignment,
+    const shell_dep_scalar_assignment_t *event,
+    const shell_sair_operation_t *op) {
+  shell_sair_operation_t expected;
+  return shell_dep_getopts_store_marker(step, assigned, role, assignment, event,
+                                        &expected) &&
+         op->kind == expected.kind &&
+         op->source_offset == expected.source_offset &&
+         op->source_length == expected.source_length &&
+         op->before_ordinal == expected.before_ordinal &&
+         op->index == expected.index && op->detail == expected.detail &&
+         op->value_kind == expected.value_kind &&
+         op->value_len == expected.value_len &&
+         (op->value != NULL) == (expected.value != NULL) &&
+         (!op->value || !memcmp(op->value, expected.value, op->value_len));
+}
+
 static SHELL_NONNULL(1, 3, 4) bool dep_getopts_literal_field(
     const shell_dep_cmd_t *cmd, unsigned token, uint32_t *remaining,
     bool *limited) {

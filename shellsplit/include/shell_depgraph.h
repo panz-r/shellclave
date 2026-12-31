@@ -1916,6 +1916,10 @@ typedef enum {
    * value is the exact selected OPTARG binding, absent or set, not the
    * ordinary option destination or the raw command status. */
   SHELL_SAIR_GETOPTS_STEP,
+  /* One selected ordinary destination or OPTARG assignment of that step.
+   * index is its scalar assignment; detail distinguishes the actual
+   * option write from the optional-argument binding (including unset). */
+  SHELL_SAIR_GETOPTS_STORE,
 } shell_sair_operation_kind_t;
 
 typedef enum {
