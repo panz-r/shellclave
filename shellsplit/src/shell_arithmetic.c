@@ -2149,10 +2149,12 @@ bool shell_arithmetic_scalar_update(const char *source, size_t length,
   const char *rhs_source = NULL;
   size_t rhs_length = 0;
   bool known = true;
-  bool prefix = false, subtract = false, postfix = false, assignment = false;
+  bool prefix = false, postfix = false;
+  shell_arithmetic_update_operator_t operation = SHELL_ARITH_UPDATE_ADD;
   if (length - at >= 2u && (source[at] == '+' || source[at] == '-') &&
       source[at + 1u] == source[at]) {
-    subtract = source[at] == '-';
+    operation = source[at] == '-' ? SHELL_ARITH_UPDATE_SUBTRACT
+                                  : SHELL_ARITH_UPDATE_ADD;
     prefix = true;
     at += 2u;
     length_comparison_space(source, length, &at);
@@ -2180,13 +2182,26 @@ bool shell_arithmetic_scalar_update(const char *source, size_t length,
       return false;
     known = rhs.result.known && !rhs.references;
     operand = rhs.result.value;
-    assignment = true;
+    operation = SHELL_ARITH_UPDATE_ASSIGN;
     at = length;
   } else if (!prefix) {
-    if (length - at < 2u || (source[at] != '+' && source[at] != '-'))
+    if (length - at < 2u)
       return false;
-    subtract = source[at] == '-';
-    if (source[at + 1u] == source[at]) {
+    switch (source[at]) {
+    case '+':
+      operation = SHELL_ARITH_UPDATE_ADD;
+      break;
+    case '-':
+      operation = SHELL_ARITH_UPDATE_SUBTRACT;
+      break;
+    case '*':
+      operation = SHELL_ARITH_UPDATE_MULTIPLY;
+      break;
+    default:
+      return false;
+    }
+    if ((source[at] == '+' || source[at] == '-') &&
+        source[at + 1u] == source[at]) {
       postfix = true;
       at += 2u;
       length_comparison_space(source, length, &at);
@@ -2213,9 +2228,8 @@ bool shell_arithmetic_scalar_update(const char *source, size_t length,
                                             .rhs = rhs_source,
                                             .rhs_length = rhs_length,
                                             .operand_known = known,
-                                            .subtract = subtract,
-                                            .postfix = postfix,
-                                            .assignment = assignment};
+                                            .operation = operation,
+                                            .postfix = postfix};
   return true;
 }
 
@@ -2225,19 +2239,31 @@ bool shell_arithmetic_apply_scalar_update(
   if (!update->operand_known)
     return false;
   int64_t operand = update->operand;
-  if (update->assignment) {
+  if (update->operation == SHELL_ARITH_UPDATE_ASSIGN) {
     *written = operand;
     *result = operand;
     return true;
   }
-  bool overflow = update->subtract
+  if (update->operation == SHELL_ARITH_UPDATE_MULTIPLY) {
+    int64_t updated;
+    if (!multiply(previous, operand, &updated))
+      return false;
+    *written = updated;
+    *result = updated;
+    return true;
+  }
+  if (update->operation != SHELL_ARITH_UPDATE_ADD &&
+      update->operation != SHELL_ARITH_UPDATE_SUBTRACT)
+    return false;
+  bool subtract = update->operation == SHELL_ARITH_UPDATE_SUBTRACT;
+  bool overflow = subtract
                       ? (operand > 0 && previous < INT64_MIN + operand) ||
                             (operand < 0 && previous > INT64_MAX + operand)
                       : (operand > 0 && previous > INT64_MAX - operand) ||
                             (operand < 0 && previous < INT64_MIN - operand);
   if (overflow)
     return false;
-  int64_t updated = update->subtract ? previous - operand : previous + operand;
+  int64_t updated = subtract ? previous - operand : previous + operand;
   *written = updated;
   *result = update->postfix ? previous : updated;
   return true;

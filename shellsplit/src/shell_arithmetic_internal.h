@@ -117,16 +117,24 @@ shell_arithmetic_resolve_scalar(const char *source, size_t length,
                                 shell_arithmetic_lookup_fn lookup,
                                 void *context) SHELL_NONNULL(1, 3);
 
-/* A single direct ordinary-name increment/decrement or constant
- * additive compound assignment. No recursive arithmetic interpretation
- * or additional writes are part of this bounded mutation. */
+typedef enum {
+  SHELL_ARITH_UPDATE_ADD,
+  SHELL_ARITH_UPDATE_SUBTRACT,
+  SHELL_ARITH_UPDATE_ASSIGN,
+  SHELL_ARITH_UPDATE_MULTIPLY,
+} shell_arithmetic_update_operator_t;
+
+/* One direct update to an ordinary scalar, without recursive arithmetic
+ * evaluation or additional writes. The plan borrows the name and any
+ * right-hand side from the source. */
 typedef struct {
   const char *name;
   size_t name_length;
   int64_t operand;
   const char *rhs;
   size_t rhs_length;
-  bool subtract, postfix, assignment, operand_known;
+  shell_arithmetic_update_operator_t operation;
+  bool postfix, operand_known;
 } shell_arithmetic_scalar_update_t;
 
 bool shell_arithmetic_scalar_update(const char *source, size_t length,

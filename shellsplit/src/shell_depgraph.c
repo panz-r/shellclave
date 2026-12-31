@@ -35259,7 +35259,7 @@ dep_arithmetic_update_result(const char *source, size_t length,
   int64_t previous = 0;
   if (!view || !shell_arithmetic_scalar_update(source, length, update) ||
       !dep_loop_scalar_name_allowed(update->name, update->name_length) ||
-      (!update->assignment &&
+      (update->operation != SHELL_ARITH_UPDATE_ASSIGN &&
        !dep_arithmetic_view_lookup(update->name, update->name_length, &previous,
                                    (void *)view)))
     return false;
@@ -35280,7 +35280,7 @@ static bool dep_arithmetic_command_names(const char *source, size_t length,
   shell_arithmetic_scalar_update_t update;
   if (shell_arithmetic_scalar_update(source, length, &update)) {
     *names = (dep_arithmetic_names_t){0};
-    if (!update.assignment)
+    if (update.operation != SHELL_ARITH_UPDATE_ASSIGN)
       dep_arithmetic_name_read(update.name, update.name_length, names);
     if (update.rhs) {
       dep_arithmetic_names_t rhs;

@@ -27878,6 +27878,27 @@ TEST(lowered_function_actual_arithmetic_expression_store) {
   pass_count++;
 }
 
+TEST(lowered_function_arithmetic_multiplicative_store) {
+  shell_dep_graph_t graph;
+  const char *source = "work() { i=3; j=4; ((i*=j)); return; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  bool found = false;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_ARITHMETIC_STORE) {
+      ASSERT(op->value_len == 2u && !memcmp(op->value, "12", 2u));
+      found = true;
+    }
+  }
+  ASSERT(found);
+  source = "work() { i=9223372036854775807; ((i*=2)); return; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -47205,6 +47226,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_arithmetic_store_guard_final_failed_update);
   RUN(lowered_function_actual_arithmetic_constant_assignment);
   RUN(lowered_function_actual_arithmetic_expression_store);
+  RUN(lowered_function_arithmetic_multiplicative_store);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);
