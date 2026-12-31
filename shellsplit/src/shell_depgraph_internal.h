@@ -342,6 +342,17 @@ bool shell_dep_getopts_actual_vector_step(
     unsigned count, shell_dep_getopts_fresh_result_t *out)
     SHELL_NONNULL(1, 2, 3, 7);
 
+/* One separately selected actual optstring field from the same
+ * reached source request. Its source token is certified independently
+ * of the actual positional data cursor. The field is data, never new
+ * option/target syntax. Opaque optstrings remain unsupported. */
+bool shell_dep_getopts_actual_vector_bound_step(
+    shell_dep_getopts_activation_cursor_t *cursor, const void *identity,
+    const char *source, size_t length, const shell_dep_word_value_t *fields,
+    unsigned count, unsigned optstring_token,
+    const shell_dep_word_value_t *optstring,
+    shell_dep_getopts_fresh_result_t *out) SHELL_NONNULL(1, 2, 3, 9);
+
 /* A bounded actual literal option-parser batch view. It borrows the
  * optstring and actual data fields, independently of destination spelling,
  * parser cursor, and raw return. NULL data means no published view. */
