@@ -17815,6 +17815,51 @@ bool shell_dep_getopts_activation_index(
   return true;
 }
 
+static bool
+dep_getopts_borrow_source_request_form(const dep_token_list_t *tokens,
+                                       shell_dep_getopts_form_t expected,
+                                       shell_dep_cmd_t *request) {
+  if (tokens->malformed || !tokens->count ||
+      !dep_token_static_equals(&tokens->tokens[0], "getopts"))
+    return false;
+  *request =
+      (shell_dep_cmd_t){.kind = SHELL_COMMAND_SIMPLE,
+                        .effective_command_known = true,
+                        .effective_command_wrapper = SHELL_DEP_COMMAND_DIRECT,
+                        .token_count = tokens->count};
+  for (unsigned j = 0; j < tokens->count; ++j) {
+    if (classify_redirect(&tokens->tokens[j]) != DEP_REDIRECT_NONE)
+      return false;
+    request->tokens[j] = tokens->tokens[j].start;
+    request->token_lens[j] = tokens->tokens[j].len;
+  }
+  const char *name;
+  size_t width;
+  return dep_getopts_parent_form(request, NULL) == expected &&
+         shell_dep_getopts_ordinary_target(request, &name, &width) &&
+         !(width == 6u &&
+           (!memcmp(name, "OPTIND", 6) || !memcmp(name, "OPTARG", 6)));
+}
+static bool dep_getopts_borrow_source_request(const dep_token_list_t *tokens,
+                                              shell_dep_cmd_t *request) {
+  return dep_getopts_borrow_source_request_form(
+      tokens, SHELL_DEP_GETOPTS_POSITIONAL, request);
+}
+
+bool shell_dep_getopts_activation_source_step(
+    shell_dep_getopts_activation_cursor_t *cursor, const void *identity,
+    const char *source, size_t length, unsigned count,
+    shell_dep_getopts_data_read_fn read,
+    shell_dep_getopts_data_read_fn optstring, void *context,
+    shell_dep_getopts_fresh_result_t *out) {
+  dep_token_list_t tokens;
+  shell_dep_cmd_t request;
+  return !scan_tokens(source, 0, length, SHELL_COMMAND_SIMPLE, &tokens) &&
+         dep_getopts_borrow_source_request(&tokens, &request) &&
+         shell_dep_getopts_activation_step(cursor, identity, &request, count,
+                                           read, optstring, context, out);
+}
+
 static SHELL_NONNULL(1, 3, 4) bool dep_getopts_literal_field(
     const shell_dep_cmd_t *cmd, unsigned token, uint32_t *remaining,
     bool *limited) {

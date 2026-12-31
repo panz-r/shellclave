@@ -28311,6 +28311,38 @@ TEST(getopts_activation_local_cursor_restores_hidden_cluster_offset) {
   pass_count++;
 }
 
+TEST(getopts_activation_source_request_binds_actual_positional_parser) {
+  static const char *values[] = {"-ovalue"};
+  test_activation_option_data_t data = {values, 1};
+  shell_dep_getopts_activation_cursor_t cursor;
+  shell_dep_getopts_fresh_result_t result;
+  shell_dep_getopts_activation_reset(&cursor);
+  const char *source = "getopts :o: selected";
+  ASSERT(shell_dep_getopts_activation_source_step(
+      &cursor, &data, source, strlen(source), 1, test_activation_option_data,
+      test_activation_option_data, &data, &result));
+  ASSERT(result.option == 'o' && result.target.name_length == 8u &&
+         !memcmp(result.target.name, "selected", 8) &&
+         result.optarg_bytes_known && result.optarg_length == 5u &&
+         !memcmp(result.optarg_bytes, "value", 5));
+  ASSERT(!shell_dep_getopts_activation_source_step(
+      &cursor, &data, "getopts o x -o", 14, 1, test_activation_option_data,
+      test_activation_option_data, &data, &result));
+  source = "getopts -- :o: selected";
+  ASSERT(shell_dep_getopts_activation_source_step(
+      &cursor, &data, source, strlen(source), 1, test_activation_option_data,
+      test_activation_option_data, &data, &result));
+  ASSERT(result.raw_return == SHELL_DEP_RETURN_FAILURE && result.option == '?');
+  static const char *bad[] = {"builtin getopts a x", "getopts a OPTIND",
+                              "getopts a OPTARG", "getopts a x >out",
+                              "getopts a x -a"};
+  for (unsigned j = 0; j < sizeof bad / sizeof bad[0]; ++j)
+    ASSERT(!shell_dep_getopts_activation_source_step(
+        &cursor, &data, bad[j], strlen(bad[j]), 1, test_activation_option_data,
+        test_activation_option_data, &data, &result));
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -47644,6 +47676,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_arithmetic_checked_shift_store_values);
   RUN(getopts_activation_cursor_owns_actual_data_and_failure_progress);
   RUN(getopts_activation_local_cursor_restores_hidden_cluster_offset);
+  RUN(getopts_activation_source_request_binds_actual_positional_parser);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

@@ -303,6 +303,18 @@ bool shell_dep_getopts_activation_index(
     const shell_dep_getopts_activation_cursor_t *cursor, unsigned *optind)
     SHELL_NONNULL(1, 2);
 
+/* The direct source-owned parent getopts request, evaluated over the
+ * supplied actual positional frame. The caller still owns lexical
+ * reachability, activation, readonly and status/assignment publication.
+ * This narrower request neither creates a command node nor admits
+ * explicit operand data or an isolated invocation. */
+bool shell_dep_getopts_activation_source_step(
+    shell_dep_getopts_activation_cursor_t *cursor, const void *identity,
+    const char *source, size_t length, unsigned count,
+    shell_dep_getopts_data_read_fn read,
+    shell_dep_getopts_data_read_fn optstring, void *context,
+    shell_dep_getopts_fresh_result_t *out) SHELL_NONNULL(1, 2, 3, 6, 7, 9);
+
 /* A bounded actual literal option-parser batch view. It borrows the
  * optstring and actual data fields, independently of destination spelling,
  * parser cursor, and raw return. NULL data means no published view. */
