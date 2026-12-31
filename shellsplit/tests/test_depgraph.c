@@ -27514,6 +27514,27 @@ TEST(lowered_function_shift_actual_vector_operand_fields) {
   pass_count++;
 }
 
+TEST(lowered_function_shift_valid_excessive_count_preserves_frame) {
+  shell_dep_graph_t graph;
+  const char *source = "work() { if shift 9223372036854775807; then logtool "
+                       "bad; else logtool \"$#\"; fi; :; }; work a b";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  bool retained = false;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION && op->value_len == 1u &&
+        op->value[0] == '2')
+      retained = true;
+  }
+  ASSERT(retained);
+  source = "work() { if shift 9223372036854775808; then :; fi; }; work a";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -46824,6 +46845,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_return_explicit_operand_delimiter);
   RUN(lowered_function_return_actual_vector_and_dynamic_delimiter);
   RUN(lowered_function_shift_actual_vector_operand_fields);
+  RUN(lowered_function_shift_valid_excessive_count_preserves_frame);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

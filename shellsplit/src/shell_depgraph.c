@@ -31907,16 +31907,21 @@ static bool dep_sair_shift_count(const char *bytes, size_t width,
   size_t at = width && bytes[0] == '+' ? 1u : 0u;
   if (at == width)
     return false;
-  unsigned count = 0u;
+  uint64_t count = 0u;
   for (; at < width; ++at) {
     if (!shell_ascii_digit((unsigned char)bytes[at]) ||
         !shell_source_work_charge(1))
       return false;
-    count = count * 10u + (unsigned)(bytes[at] - '0');
-    if (count > SHELL_DEP_MAX_TOKENS)
-      return false;
+    unsigned digit = (unsigned)(bytes[at] - '0');
+    if (count > ((uint64_t)INT64_MAX - digit) / 10u)
+      return false; /* numeric overflow is not an ordinary over-shift */
+    count = count * 10u + digit;
   }
-  *out = count;
+  /* Larger valid integers cannot fit any admitted actual frame. Preserve
+   * the proved excessive-count category without storing a fake exact
+   * count or allowing a successful transition with a saturated value. */
+  *out = count > SHELL_DEP_MAX_TOKENS ? SHELL_DEP_MAX_TOKENS + 1u
+                                      : (unsigned)count;
   return true;
 }
 
