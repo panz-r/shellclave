@@ -49605,7 +49605,6 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
     if ((range->kind != SHELL_COMMAND_SIMPLE &&
          range->kind != SHELL_COMMAND_CONDITIONAL) ||
         (range->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
-        (range->kind == SHELL_COMMAND_CONDITIONAL && range->modifiers) ||
         range->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
         (j && !dep_guard_connector_admitted(range->type)))
       return SHELL_DEP_EUNMODELED;
@@ -49620,8 +49619,14 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
                              &operands, success, script->word_cache, NULL);
       if (status != SHELL_DEP_OK)
         return status;
+      /* The conditional's internal truth and the enclosing pipeline's
+       * negation are distinct. Publish the entire original modifier prefix. */
+      *success ^= (range->pipeline_negation_count & 1u) != 0;
+      size_t reached_start;
+      if (!dep_guard_stage_start(script->source, plan, j, &reached_start))
+        return SHELL_DEP_EUNMODELED;
       status = dep_loop_record_reached_segment(
-          script, start, start + range->len, DEP_LOOP_TRANSFER_NONE);
+          script, reached_start, start + range->len, DEP_LOOP_TRANSFER_NONE);
       if (status != SHELL_DEP_OK)
         return status;
       script->segments[script->segment_count - 1].operands = operands;
@@ -60407,12 +60412,15 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       ++r->ordinal;
     }
     if (guard && (chain || parsed.count == 1) &&
-        range->kind == SHELL_COMMAND_CONDITIONAL && !range->modifiers) {
+        range->kind == SHELL_COMMAND_CONDITIONAL &&
+        !(range->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED)) {
       last = dep_sair_journal_take(r, SHELL_SAIR_COMMAND_OCCURRENCE,
                                    start + range->start,
                                    start + range->start + range->len, true);
       if (!last ||
           r->graph->nodes[last->index].cmd.kind != SHELL_COMMAND_CONDITIONAL ||
+          r->graph->nodes[last->index].cmd.pipeline_negation_count !=
+              range->pipeline_negation_count ||
           r->truth[last->index] == SHELL_CONDITIONAL_UNKNOWN)
         return false;
       continue;
@@ -62330,7 +62338,6 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                 ? (n->cmd.has_redirections || n->cmd.conditional_unresolved ||
                    n->cmd.conditional_arithmetic_unresolved ||
                    n->cmd.conditional_truth == SHELL_CONDITIONAL_UNKNOWN ||
-                   n->cmd.pipeline_negation_count ||
                    n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE)
                 : (n->cmd.kind != SHELL_COMMAND_SIMPLE ||
                    !dep_validate_lowered_command_target(&n->cmd)))))

@@ -24782,6 +24782,31 @@ TEST(lowered_guard_negated_list_stages) {
   pass_count++;
 }
 
+TEST(lowered_guard_negated_conditional_stages) {
+  shell_dep_graph_t graph;
+  static const struct {
+    const char *source;
+    uint32_t commands;
+    unsigned negations;
+  } cases[] = {
+      {"while ! [[ -z x ]]; do break; done", 2, 1},
+      {"while false || ! [[ -z x ]]; do break; done", 3, 1},
+      {"while ! [[ ! -n x ]] && ! ! [[ -n x ]]; do break; done", 3, 3},
+      {"while ! [[ -n x ]] && test \"$unknown\"; do echo never; done", 1, 1},
+  };
+  for (size_t j = 0; j < sizeof cases / sizeof cases[0]; ++j) {
+    ASSERT(parse(cases[j].source, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    ASSERT(count_type(&graph, SHELL_NODE_CMD) == cases[j].commands);
+    unsigned negations = 0;
+    for (uint32_t n = 0; n < graph.node_count; ++n)
+      if (graph.nodes[n].type == SHELL_NODE_CMD)
+        negations += graph.nodes[n].cmd.pipeline_negation_count;
+    ASSERT(negations == cases[j].negations);
+  }
+  pass_count++;
+}
+
 TEST(lowered_loop_redirect_before_transfer) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x y; do >out echo \"$i\"; break; done", &graph) ==
@@ -43813,6 +43838,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_umask_query_end_options);
   RUN(lowered_guard_sequence_after_short_circuit);
   RUN(lowered_guard_negated_list_stages);
+  RUN(lowered_guard_negated_conditional_stages);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);
