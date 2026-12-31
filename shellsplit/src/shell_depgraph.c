@@ -32301,7 +32301,7 @@ static bool dep_sair_positional_selection(const char *text, size_t length,
          dep_for_parse_parameter_expansion_kind(text, length, selection,
                                                 index) &&
          (selection->op == '-' || selection->op == 'D' ||
-          selection->op == '+' || selection->op == 'A');
+          selection->op == '+' || selection->op == 'A' || selection->op == 'S');
 }
 
 bool shell_dep_scalar_length_test(const shell_dep_cmd_t *cmd,
@@ -35002,7 +35002,12 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
       const shell_dep_word_value_t *field =
           positional <= frame->count ? &frame->fields[positional - 1u] : NULL;
       /* NULL is a proved unset slot and differs from an actual empty field. */
-      selected = field ? field->first : NULL;
+      /* A positional substring of a proved absent slot completes as an
+       * empty scalar under the nounset-off contract. It still creates no
+       * vector slot. Selection operators retain the unset distinction. */
+      selected = field                            ? field->first
+                 : positional_selection.op == 'S' ? ""
+                                                  : NULL;
       selected_length = field ? field->first_length : 0u;
       identity = field ? (uintptr_t)field : (uintptr_t)frame;
       if (!dep_for_resolve_parameter_mode(&positional_selection, &selected,

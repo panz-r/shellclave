@@ -25227,6 +25227,30 @@ TEST(lowered_positional_selection_distinguishes_unset_and_empty) {
   pass_count++;
 }
 
+TEST(lowered_positional_substrings_preserve_selected_slot_bytes) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("set -- abcdef; for i in x; do echo \"${1:2:2}|${1: "
+               "-2}|${2:1}\"; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const char expected[] = "cd|ef|";
+  unsigned observed = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION) {
+      ASSERT(op->value_len == sizeof(expected) - 1 &&
+             !memcmp(op->value, expected, sizeof(expected) - 1));
+      ++observed;
+    }
+  }
+  ASSERT(observed == 1);
+  ASSERT(parse("set -- ab; for i in x; do echo \"${1:1:-3}\"; done", &graph) !=
+         SHELL_DEP_OK);
+  ASSERT(parse("set -- 'éx'; for i in x; do echo \"${1:1:1}\"; done", &graph) !=
+         SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_loop_redirect_before_transfer) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x y; do >out echo \"$i\"; break; done", &graph) ==
@@ -44275,6 +44299,7 @@ int main(int argc, char **argv) {
   RUN(lowered_dynamic_positional_replacement_uses_incoming_frame);
   RUN(lowered_quoted_positional_join_preserves_empty_fields);
   RUN(lowered_positional_selection_distinguishes_unset_and_empty);
+  RUN(lowered_positional_substrings_preserve_selected_slot_bytes);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);
