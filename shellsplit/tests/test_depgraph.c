@@ -26520,6 +26520,38 @@ TEST(lowered_function_query_distinguishes_raw_and_aggregate_status) {
   pass_count++;
 }
 
+TEST(lowered_root_compound_status_demand_is_sparse_and_exact) {
+  shell_dep_graph_t graph;
+  static const char *sources[] = {
+      "if true; then false; fi; echo \"$?\"",
+      "if false; then false; fi; echo \"$?\"",
+      "for x in one two; do false; done; echo \"$?\"",
+      "for x in; do false; done; echo \"$?\"",
+      "while false; do false; done; echo \"$?\"",
+      "case a in a) false;; esac; echo \"$?\""};
+  static const char expected[] = "101001";
+  for (unsigned k = 0; k < 6; ++k) {
+    ASSERT(parse_function_entry(sources[k], strlen(sources[k]), ".", NULL, NULL,
+                                0, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    unsigned results = 0, values = 0;
+    for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+      const shell_sair_operation_t *op = &graph.sair_operations[j];
+      if (op->kind == SHELL_SAIR_COMPOUND_RESULT) {
+        ASSERT(op->detail == (unsigned)(expected[k] - '0' + 1));
+        ++results;
+      }
+      if (op->kind == SHELL_SAIR_VALUE_COMPOSITION && op->value_len == 1 &&
+          op->value[0] == expected[k])
+        ++values;
+    }
+    ASSERT(results == 1 && values >= 1);
+  }
+  ASSERT(parse("for x in; do false; done", &graph) == SHELL_DEP_OK);
+  ASSERT(!graph.sair_operation_count && shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -26617,7 +26649,12 @@ TEST(lowered_function_result_consumed_by_actual_status_expansion) {
                               &graph) != SHELL_DEP_OK);
   source = "work() { return 7; }; work; for i in; do :; done; echo \"$?\"";
   ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
-                              &graph) != SHELL_DEP_OK);
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+    if (graph.sair_operations[j].kind == SHELL_SAIR_VALUE_COMPOSITION)
+      ASSERT(graph.sair_operations[j].value_len == 1 &&
+             graph.sair_operations[j].value[0] == '0');
   pass_count++;
 }
 
@@ -45788,6 +45825,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_fixed_errexit_untested_proved_success_lane);
   RUN(lowered_function_standalone_negation_preserves_raw_result);
   RUN(lowered_function_query_distinguishes_raw_and_aggregate_status);
+  RUN(lowered_root_compound_status_demand_is_sparse_and_exact);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

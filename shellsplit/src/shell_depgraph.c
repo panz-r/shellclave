@@ -47743,7 +47743,7 @@ typedef struct {
   unsigned active_function_depth;
   bool return_pending;
   uint16_t return_raw;
-  bool fixed_function_errexit;
+  bool fixed_function_errexit, observe_root_status;
   unsigned tested_depth;
   const dep_refinement_observer_t *refinement;
   dep_loop_segment_span_t segments[DEP_SCRIPT_UNROLL_LIMIT];
@@ -48480,6 +48480,33 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   if (status == SHELL_DEP_OK)
     script->readonly[variable] = readonly;
   return status;
+}
+
+/* Root compounds need result records only when a source status read
+ * might consume one. Functions always need their terminal aggregate.
+ * Deliberately overapproximate quoting and comments; scan logical
+ * continuation bytes so a split special parameter is not missed. */
+static bool dep_sair_root_status_demand(const char *source, size_t length) {
+  size_t at = 0;
+  while (at < length) {
+    const char *dollar = memchr(source + at, '$', length - at);
+    if (!dollar)
+      return false;
+    size_t index = (size_t)(dollar - source);
+    size_t next = shell_source_logical_following(source, length, index);
+    if (next < length && source[next] == '?')
+      return true;
+    if (next < length && source[next] == '{') {
+      next = shell_source_logical_following(source, length, next);
+      if (next < length && source[next] == '?') {
+        next = shell_source_logical_following(source, length, next);
+        if (next < length && source[next] == '}')
+          return true;
+      }
+    }
+    at = index + 1u;
+  }
+  return false;
 }
 
 static bool dep_sair_status_reference(const dep_token_list_t *tokens) {
@@ -51004,7 +51031,7 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
         if (!raw)
           return SHELL_DEP_EUNMODELED;
         *success = (raw == 1u) ^ ((range->pipeline_negation_count & 1u) != 0);
-        if (script->active_function)
+        if (script->active_function || script->observe_root_status)
           script->observed_status = (range->pipeline_negation_count & 1u)
                                         ? (*success ? 1u : 2u)
                                         : raw;
@@ -51063,7 +51090,7 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   }
   for (size_t j = first_segment; j < script->segment_count; j++)
     script->segments[j].guard = true;
-  if (script->active_function)
+  if (script->active_function || script->observe_root_status)
     script->observed_status = *success ? 1u : 2u;
   /* dep_loop_guard_chain visits the first command of a chain body and each
    * visited command assigns *success before its status is checked. The
@@ -53413,7 +53440,7 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
           } else {
             dep_loop_skip_compound_spans(script, span->body_end);
             if (!span->else_start) {
-              if (script->active_function)
+              if (script->active_function || script->observe_root_status)
                 script->observed_status = 1u; /* no selected arm */
               complete = true;
               break;
@@ -53490,7 +53517,7 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
               selector.kind != SHELL_SAIR_VALUE_EXACT;
           if (!arm) {
             dep_loop_skip_compound_spans(script, span->end);
-            if (script->active_function)
+            if (script->active_function || script->observe_root_status)
               script->observed_status = 1u;
             complete = true;
             break;
@@ -53620,7 +53647,7 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
       case DEP_LOOP_LOWER_CASE_AFTER_ARM: {
         const shell_loop_span_t *completed_arm =
             &script->spans[top->as.compound.body_index];
-        if (script->active_function &&
+        if ((script->active_function || script->observe_root_status) &&
             shell_source_skip_list_trivia(
                 script->source, completed_arm->body_end,
                 completed_arm->body_start) == completed_arm->body_end)
@@ -53807,7 +53834,7 @@ static SHELL_NONNULL(1, 5) shell_dep_error_t
       continue;
     if (top->kind == DEP_LOOP_LOWER_COMPOUND) {
       const shell_loop_span_t *owner = &script->spans[top->as.compound.owner];
-      if (script->active_function &&
+      if ((script->active_function || script->observe_root_status) &&
           dep_sair_compound_result_kind(owner->kind) &&
           top->transfer == DEP_LOOP_TRANSFER_NONE) {
         if (owner->kind == SHELL_LOOP_FOR_LIST ||
@@ -54431,6 +54458,9 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
       .spans = spans,
       .span_count = count,
       .fixed_function_errexit = fixed_function_errexit,
+      .observe_root_status =
+          (!limits->entry_fixed_errexit || fixed_function_errexit) &&
+          dep_sair_root_status_demand(cmd, length),
       .refinement = refinement,
       .remaining_stages = DEP_SCRIPT_UNROLL_LIMIT,
       .segment_plans = workspace->loop_segment_plans,
@@ -61496,6 +61526,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
   }
   uint32_t next_assignment = 0;
   uint32_t journal_cursor = 0;
+  bool observe_root_status =
+      dep_sair_root_status_demand(g->sair_source, g->sair_source_len);
   unsigned activation_depth = 0;
   const dep_sair_positional_frame_t *caller_positionals[DEP_SAIR_CALL_DEPTH];
   for (uint32_t i = 0; i < g->node_count && r->valid; ++i) {
@@ -61596,11 +61628,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
             journal_cursor >= 2u ? &g->sair_operations[journal_cursor - 2u]
                                  : NULL;
         variable_view.observed_status =
-            activation_depth && predicate &&
+            (activation_depth || observe_root_status) && predicate &&
                     predicate->kind == SHELL_SAIR_PREDICATE_EVALUATION
                 ? (predicate->detail == SHELL_CONDITIONAL_TRUE ? 1u : 2u)
                 : 0u;
-        if (activation_depth && predicate &&
+        if ((activation_depth || observe_root_status) && predicate &&
             predicate->kind == SHELL_SAIR_FUNCTION_PREDICATE &&
             journal_cursor >= 3u)
           variable_view.observed_status = dep_sair_function_predicate_byte(
@@ -62214,7 +62246,7 @@ typedef struct {
   uint16_t last_status; /* independently replayed completed list byte */
   bool return_pending;
   uint16_t return_raw;
-  bool fixed_function_errexit;
+  bool fixed_function_errexit, observe_root_status;
   unsigned tested_depth;
   uint32_t cursor, ordinal, transfer_target;
   const dep_loop_documents_t *documents;
@@ -63032,7 +63064,7 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
           top->as.compound.case_path = r->case_paths[low].path;
           if (selection->index == SHELL_SAIR_NO_SELECTION) {
             dep_sair_journal_skip(r, span->end);
-            if (r->active_function)
+            if (r->active_function || r->observe_root_status)
               r->last_status = 1u;
             complete = true;
             break;
@@ -63105,7 +63137,7 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
       case DEP_SAIR_JOURNAL_COMPOUND_AFTER_CASE_ARM: {
         const shell_loop_span_t *completed_arm =
             &r->spans[top->as.compound.body_index];
-        if (r->active_function &&
+        if ((r->active_function || r->observe_root_status) &&
             shell_source_skip_list_trivia(
                 r->graph->sair_source, completed_arm->body_end,
                 completed_arm->body_start) == completed_arm->body_end)
@@ -63158,7 +63190,7 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
             r, SHELL_SAIR_BRANCH_SELECTION, span->start, span->end, false);
         if (!selection)
           goto fail;
-        if (r->active_function) {
+        if (r->active_function || r->observe_root_status) {
           if (!function)
             r->last_status =
                 predicate->detail == SHELL_CONDITIONAL_TRUE ? 1u : 2u;
@@ -63185,7 +63217,7 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
           top = child;
         } else {
           dep_sair_journal_skip(r, span->end);
-          if (!loop && r->active_function)
+          if (!loop && (r->active_function || r->observe_root_status))
             r->last_status = 1u;
           complete = true;
         }
@@ -63227,7 +63259,8 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
       continue;
     if (top->kind == DEP_SAIR_JOURNAL_COMPOUND) {
       const shell_loop_span_t *owner = &r->spans[top->as.compound.owner];
-      if (r->active_function && dep_sair_compound_result_kind(owner->kind) &&
+      if ((r->active_function || r->observe_root_status) &&
+          dep_sair_compound_result_kind(owner->kind) &&
           top->transfer == DEP_LOOP_TRANSFER_NONE) {
         if (owner->kind == SHELL_LOOP_FOR_LIST ||
             owner->kind == SHELL_LOOP_WHILE || owner->kind == SHELL_LOOP_UNTIL)
@@ -63529,6 +63562,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
   uint32_t vector_field_end = 0;
   uint64_t mixed_vector_fields[(SHELL_SAIR_MAX_OPERATIONS + 63u) / 64u] = {0};
   uint64_t function_definitions = 0;
+  bool root_status_demand =
+      dep_sair_root_status_demand(graph->sair_source, graph->sair_source_len);
   struct {
     const shell_sair_operation_t *call;
     dep_sair_function_tail_t tail;
@@ -63817,15 +63852,19 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     }
     case SHELL_SAIR_COMPOUND_RESULT: {
       bool owned = false;
-      for (size_t j = 0; activation_depth && j < span_count; ++j)
+      for (size_t j = 0; j < span_count; ++j)
         if (dep_sair_compound_result_kind(spans[j].kind) &&
             spans[j].start == op->source_offset &&
             spans[j].end - spans[j].start == op->source_length &&
             op->index == spans[j].start) {
-          const shell_loop_span_t *function =
-              &spans[activations[activation_depth - 1u].owner];
-          owned = spans[j].start >= function->body_start &&
-                  spans[j].end <= function->body_end;
+          if (activation_depth) {
+            const shell_loop_span_t *function =
+                &spans[activations[activation_depth - 1u].owner];
+            owned = spans[j].start >= function->body_start &&
+                    spans[j].end <= function->body_end;
+          } else
+            owned = root_status_demand &&
+                    (!graph->entry_fixed_errexit || function_definitions != 0);
           break;
         }
       ok &= owned && op->detail <= 256u;
@@ -64504,14 +64543,20 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     }
     case SHELL_SAIR_BRANCH_SELECTION:
       variable_view.observed_status =
-          activation_depth && i &&
+          (activation_depth ||
+           (root_status_demand &&
+            (!graph->entry_fixed_errexit || function_definitions != 0))) &&
+                  i &&
                   graph->sair_operations[i - 1u].kind ==
                       SHELL_SAIR_PREDICATE_EVALUATION
               ? (graph->sair_operations[i - 1u].detail == SHELL_CONDITIONAL_TRUE
                      ? 1u
                      : 2u)
               : 0u;
-      if (activation_depth && i >= 2u &&
+      if ((activation_depth ||
+           (root_status_demand &&
+            (!graph->entry_fixed_errexit || function_definitions != 0))) &&
+          i >= 2u &&
           graph->sair_operations[i - 1u].kind == SHELL_SAIR_FUNCTION_PREDICATE)
         variable_view.observed_status = dep_sair_function_predicate_byte(
             &graph->sair_operations[i - 2u], &graph->sair_operations[i - 1u]);
@@ -64644,19 +64689,23 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       dep_validation_error(result, "unowned SAIR observation %u", j);
   }
   if (result->valid) {
-    dep_sair_journal_t journal = {.graph = graph,
-                                  .documents = &documents,
-                                  .redirects = redirects,
-                                  .truth = guard_truth,
-                                  .index = index,
-                                  .spans = spans,
-                                  .span_count = span_count,
-                                  .fixed_function_errexit =
-                                      graph->entry_fixed_errexit &&
-                                      function_definitions != 0,
-                                  .ordinal = 1,
-                                  .case_paths = case_paths,
-                                  .case_path_count = case_path_count};
+    dep_sair_journal_t journal = {
+        .graph = graph,
+        .documents = &documents,
+        .redirects = redirects,
+        .truth = guard_truth,
+        .index = index,
+        .spans = spans,
+        .span_count = span_count,
+        .fixed_function_errexit =
+            graph->entry_fixed_errexit && function_definitions != 0,
+        .observe_root_status =
+            (!graph->entry_fixed_errexit || function_definitions != 0) &&
+            dep_sair_root_status_demand(graph->sair_source,
+                                        graph->sair_source_len),
+        .ordinal = 1,
+        .case_paths = case_paths,
+        .case_path_count = case_path_count};
     dep_loop_transfer_t transfer;
     bool storage_failed = shell_source_allocation_failed();
     bool replayed =
