@@ -52523,9 +52523,26 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
     if (range->kind == SHELL_COMMAND_ARITHMETIC) {
       const dep_loop_variable_view_t arithmetic_view =
           dep_loop_variable_view(script);
+      bool store = false;
+      shell_arithmetic_scalar_update_t update;
+      int64_t written, result;
       if (!dep_guard_arithmetic_truth(script->source + start, range->len,
-                                      &arithmetic_view, success))
-        return dep_composition_status(SHELL_DEP_EUNMODELED);
+                                      &arithmetic_view, success)) {
+        const char *text = script->source + start;
+        size_t content, finish, after;
+        if (shell_source_arithmetic_command(text, range->len, 0, &content,
+                                            &finish, &after) !=
+                SHELL_ARITHMETIC_FRAME_COMPLETE ||
+            after != range->len ||
+            !dep_arithmetic_update_result(text + content, finish - content,
+                                          &arithmetic_view, &update, &written,
+                                          &result))
+          return dep_composition_status(SHELL_DEP_EUNMODELED);
+        if (plan->body.count != 1u)
+          return SHELL_DEP_EUNMODELED;
+        store = true;
+        *success = result != 0;
+      }
       uint16_t raw_status = *success ? 1u : 2u;
       *success ^= (range->pipeline_negation_count & 1u) != 0;
       size_t reached_start;
@@ -52537,6 +52554,13 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
         return status;
       script->segments[script->segment_count - 1u].guard = true;
       script->segments[script->segment_count - 1u].raw_status = raw_status;
+      script->segments[script->segment_count - 1u].arithmetic_store = store;
+      if (store) {
+        status = dep_loop_commit_arithmetic_store(
+            script, &update, written, start, range->len, raw_status);
+        if (status != SHELL_DEP_OK)
+          return status;
+      }
       script->observed_status =
           (script->active_function || script->observe_root_status)
               ? (*success ? 1u : 2u)
@@ -64388,6 +64412,23 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       status_available = true;
       r->last_status = dep_sair_invert_status((uint16_t)last->detail,
                                               range->pipeline_negation_count);
+      const shell_dep_cmd_t *arithmetic_cmd = &r->graph->nodes[last->index].cmd;
+      shell_arithmetic_scalar_update_t update;
+      if (range->kind == SHELL_COMMAND_ARITHMETIC &&
+          shell_arithmetic_scalar_update(
+              arithmetic_cmd->arithmetic_expression,
+              arithmetic_cmd->arithmetic_expression_length, &update)) {
+        if (parsed.count != 1u)
+          return false;
+        ++r->ordinal;
+        const shell_sair_operation_t *store = dep_sair_journal_take(
+            r, SHELL_SAIR_ARITHMETIC_STORE, last->source_offset,
+            last->source_offset + last->source_length, false);
+        if (!store || store->detail != last->detail ||
+            store->index >= r->graph->scalar_assignment_count)
+          return false;
+        last = NULL;
+      }
       continue;
     }
     if (range->kind != SHELL_COMMAND_SIMPLE ||
@@ -66930,13 +66971,17 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       break;
     }
     case SHELL_SAIR_PREDICATE_EVALUATION:
-      ok &= last != UINT32_MAX &&
-            op->index == graph->nodes[last].execution_ordinal &&
-            op->before_ordinal == op->index + 1 && last_command_op + 1 == i &&
-            i + 1 < graph->sair_operation_count &&
-            graph->sair_operations[i + 1].kind == SHELL_SAIR_BRANCH_SELECTION &&
-            (op->detail == SHELL_CONDITIONAL_TRUE ||
-             op->detail == SHELL_CONDITIONAL_FALSE);
+      ok &=
+          last != UINT32_MAX &&
+          op->index == graph->nodes[last].execution_ordinal &&
+          op->before_ordinal == op->index + 1 &&
+          (last_command_op + 1u == i ||
+           (last_command_op + 2u == i && graph->sair_operations[i - 1u].kind ==
+                                             SHELL_SAIR_ARITHMETIC_STORE)) &&
+          i + 1 < graph->sair_operation_count &&
+          graph->sair_operations[i + 1].kind == SHELL_SAIR_BRANCH_SELECTION &&
+          (op->detail == SHELL_CONDITIONAL_TRUE ||
+           op->detail == SHELL_CONDITIONAL_FALSE);
       if (ok) {
         const shell_sair_operation_t *guard =
             &graph->sair_operations[last_command_op];
