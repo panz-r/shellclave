@@ -1130,6 +1130,99 @@ bool shell_flow_sair_visit_printf_store_scopes(
   return !depth && !count;
 }
 
+bool shell_flow_sair_getopts_scope_index_build(
+    const shell_dep_graph_t *dep, shell_sair_getopts_scope_index_t *out) {
+  memset(out, 0, sizeof *out);
+  if (!dep->sair_source || !dep->sair_operations ||
+      dep->sair_operation_count > SHELL_SAIR_MAX_OPERATIONS ||
+      dep->node_count > SHELL_DEP_MAX_NODES)
+    return false;
+  _Static_assert(SHELL_SAIR_MAX_OPERATIONS < UINT16_MAX,
+                 "biased SAIR activation ID");
+  struct {
+    uint32_t owner, saved;
+    uint16_t call, slot;
+    bool local;
+  } stack[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS];
+  shell_flow_owner_set_t seen = {0};
+  unsigned depth = 0;
+  uint32_t cursor = dep->entry_fresh_getopts_cursor ? 1u : 0u;
+  for (uint32_t j = 0; j < dep->sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &dep->sair_operations[j];
+    switch (op->kind) {
+    case SHELL_SAIR_FUNCTION_CALL:
+      if (depth == SHELL_SAIR_MAX_ACTIVE_FUNCTIONS)
+        goto failed;
+      stack[depth].owner = op->index;
+      stack[depth].call = (uint16_t)(j + 1u);
+      stack[depth].local = false;
+      stack[depth].slot = 0u;
+      ++depth;
+      break;
+    case SHELL_SAIR_FUNCTION_RETURN:
+      if (!depth || stack[depth - 1u].owner != op->index ||
+          stack[depth - 1u].local)
+        goto failed;
+      --depth;
+      break;
+    case SHELL_SAIR_GETOPTS_LOCAL_RESET:
+      if (!depth || stack[depth - 1u].owner != op->index || op->detail != 1u)
+        goto failed;
+      if (!stack[depth - 1u].local) {
+        stack[depth - 1u].saved = cursor;
+        stack[depth - 1u].local = true;
+      }
+      cursor = 1u;
+      break;
+    case SHELL_SAIR_GETOPTS_LOCAL_RESTORE:
+      if (!depth || stack[depth - 1u].owner != op->index ||
+          !stack[depth - 1u].local || op->detail)
+        goto failed;
+      cursor = stack[depth - 1u].saved;
+      stack[depth - 1u].local = false;
+      break;
+    case SHELL_SAIR_COMMAND_OCCURRENCE:
+      if (op->index >= dep->node_count ||
+          shell_flow_owner_contains(&seen, (uint8_t)op->index))
+        goto failed;
+      shell_flow_owner_insert(&seen, (uint8_t)op->index);
+      if (depth) {
+        if (!stack[depth - 1u].slot)
+          stack[depth - 1u].slot = (uint16_t)(op->index + 1u);
+        out->call_by_owner[op->index] = stack[depth - 1u].call;
+        out->slot_by_owner[op->index] = stack[depth - 1u].slot;
+      }
+      break;
+    case SHELL_SAIR_GETOPTS_STEP: {
+      if (!depth || !j || !cursor || !(op->detail & UINT16_MAX) ||
+          (op->detail >> 16) >= UINT16_MAX)
+        goto failed;
+      const shell_sair_operation_t *command = &dep->sair_operations[j - 1u];
+      if (command->kind != SHELL_SAIR_COMMAND_OCCURRENCE ||
+          command->index >= dep->node_count ||
+          command->before_ordinal != op->index ||
+          command->before_ordinal + 1u != op->before_ordinal ||
+          command->source_offset != op->source_offset ||
+          command->source_length != op->source_length ||
+          shell_dep_getopts_form(&dep->nodes[command->index].cmd) ==
+              SHELL_DEP_GETOPTS_NOT_PARENT)
+        goto failed;
+      out->incoming_index[command->index] = (uint16_t)((cursor >> 16) + 1u);
+      out->incoming_offset[command->index] = (uint16_t)cursor;
+      cursor = op->detail;
+      break;
+    }
+    default:
+      break;
+    }
+  }
+  if (!depth)
+    return true;
+failed:
+  memset(out, 0, sizeof *out);
+  return false;
+}
+
 void shell_flow_status_guard_index_build(const shell_dep_graph_t *dep,
                                          const shell_flow_graph_t *flow,
                                          const shell_flow_reverse_t *reverse,

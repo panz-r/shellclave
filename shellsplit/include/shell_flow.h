@@ -551,6 +551,22 @@ bool shell_flow_sair_visit_printf_store_scopes(
     const shell_dep_graph_t *dep, shell_sair_printf_store_visitor_t visit,
     void *context) SHELL_NONNULL(1, 2);
 
+/* Demand-built projection of the validated SAIR activation and option cursor
+ * journal. Call IDs are one plus the actual CALL operation index (zero root).
+ * incoming_index/offset are zero for an ordinary command or unknown step;
+ * otherwise they describe the cursor BEFORE the corresponding getopts call.
+ * No parser input bytes or separate mutable cursor histories are retained. */
+typedef struct {
+  uint16_t call_by_owner[SHELL_DEP_MAX_NODES];
+  uint16_t slot_by_owner[SHELL_DEP_MAX_NODES]; /* biased first command owner in
+                                                  the activation */
+  uint16_t incoming_index[SHELL_DEP_MAX_NODES];
+  uint16_t incoming_offset[SHELL_DEP_MAX_NODES];
+} shell_sair_getopts_scope_index_t;
+bool shell_flow_sair_getopts_scope_index_build(
+    const shell_dep_graph_t *dep, shell_sair_getopts_scope_index_t *out)
+    SHELL_NONNULL(1, 2);
+
 /* Sparse status-case observations by byte. Heads and next links are biased
  * by one; zero ends the list. Only a certified producer appears. Entries
  * are in increasing control-point order within each byte's list. */

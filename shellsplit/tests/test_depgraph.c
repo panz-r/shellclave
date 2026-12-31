@@ -28813,6 +28813,47 @@ TEST(lowered_getopts_reset_and_ordinary_local_share_one_source_declaration) {
   pass_count++;
 }
 
+TEST(
+    lowered_getopts_scope_index_reports_incoming_cursor_and_distinct_call_ids) {
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  limits.entry_fresh_getopts_cursor = true;
+  const char *source =
+      "f() { while getopts q opt; do quiet; done; }; f -q; f -q";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  shell_sair_getopts_scope_index_t index;
+  ASSERT(shell_flow_sair_getopts_scope_index_build(&graph, &index));
+  uint16_t first = 0, second = 0;
+  unsigned at = 0, quiet = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind != SHELL_SAIR_COMMAND_OCCURRENCE)
+      continue;
+    uint32_t k = op->index;
+    const shell_dep_cmd_t *cmd = &graph.nodes[k].cmd;
+    if (shell_dep_getopts_form(cmd) == SHELL_DEP_GETOPTS_POSITIONAL) {
+      ASSERT(at < 3u && index.incoming_index[k] == (at ? 2u : 1u) &&
+             index.incoming_offset[k] == 1u);
+      if (!at)
+        first = index.call_by_owner[k];
+      else if (at == 1u)
+        ASSERT(index.call_by_owner[k] == first);
+      else
+        second = index.call_by_owner[k];
+      ++at;
+    } else if (cmd->token_lens[0] == 5u &&
+               !memcmp(cmd->tokens[0], "quiet", 5u)) {
+      ASSERT(index.call_by_owner[k] == first && !index.incoming_index[k]);
+      ++quiet;
+    }
+  }
+  ASSERT(at == 3u && quiet == 1u && first && second && first != second);
+  pass_count++;
+}
+
 TEST(lowered_getopts_shorter_actual_replacement_corrects_out_of_range_cursor) {
   shell_dep_graph_t graph;
   shell_dep_limits_t limits;
@@ -48373,6 +48414,7 @@ int main(int argc, char **argv) {
   RUN(lowered_getopts_nested_call_borrows_the_actual_outer_cursor);
   RUN(lowered_getopts_entry_fresh_cursor_carries_across_repeated_calls);
   RUN(lowered_getopts_reset_and_ordinary_local_share_one_source_declaration);
+  RUN(lowered_getopts_scope_index_reports_incoming_cursor_and_distinct_call_ids);
   RUN(lowered_getopts_shorter_actual_replacement_corrects_out_of_range_cursor);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
