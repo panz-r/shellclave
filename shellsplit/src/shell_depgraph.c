@@ -17762,6 +17762,33 @@ bool shell_dep_getopts_reached_result_at(
                                   cursor, &actual);
 }
 
+void shell_dep_getopts_activation_reset(
+    shell_dep_getopts_activation_cursor_t *cursor) {
+  *cursor =
+      (shell_dep_getopts_activation_cursor_t){.next = {0u, 1u}, .known = true};
+}
+
+bool shell_dep_getopts_activation_step(
+    shell_dep_getopts_activation_cursor_t *cursor, const void *identity,
+    const shell_dep_cmd_t *cmd, unsigned count,
+    shell_dep_getopts_data_read_fn read,
+    shell_dep_getopts_data_read_fn optstring, void *context,
+    shell_dep_getopts_fresh_result_t *out) {
+  if (!cursor->known ||
+      (cursor->data_identity && cursor->data_identity != identity))
+    return false;
+  shell_dep_getopts_fresh_result_t result;
+  if (!shell_dep_getopts_reached_result_at(cmd, count, read, optstring, context,
+                                           cursor->next, &result) ||
+      (result.raw_return != SHELL_DEP_RETURN_SUCCESS &&
+       result.raw_return != SHELL_DEP_RETURN_FAILURE))
+    return false;
+  cursor->data_identity = identity;
+  cursor->next = result.next;
+  *out = result;
+  return true;
+}
+
 static SHELL_NONNULL(1, 3, 4) bool dep_getopts_literal_field(
     const shell_dep_cmd_t *cmd, unsigned token, uint32_t *remaining,
     bool *limited) {

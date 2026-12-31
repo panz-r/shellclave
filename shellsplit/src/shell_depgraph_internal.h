@@ -265,6 +265,25 @@ bool shell_dep_getopts_reached_result_at(
     shell_dep_getopts_cursor_t cursor, shell_dep_getopts_fresh_result_t *out)
     SHELL_NONNULL(1, 3, 7);
 
+/* Exact cursor for a separately owned parser activation. Reset does
+ * not claim any data until a reached getopts binds an immutable actual
+ * vector identity. A failed parse step can still advance an end marker.
+ * Unsupported transfer leaves both cursor and output unchanged. As above,
+ * optstring may be NULL for a literal option string. */
+typedef struct {
+  shell_dep_getopts_cursor_t next;
+  const void *data_identity;
+  bool known;
+} shell_dep_getopts_activation_cursor_t;
+void shell_dep_getopts_activation_reset(
+    shell_dep_getopts_activation_cursor_t *cursor) SHELL_NONNULL(1);
+bool shell_dep_getopts_activation_step(
+    shell_dep_getopts_activation_cursor_t *cursor, const void *identity,
+    const shell_dep_cmd_t *cmd, unsigned count,
+    shell_dep_getopts_data_read_fn read,
+    shell_dep_getopts_data_read_fn optstring, void *context,
+    shell_dep_getopts_fresh_result_t *out) SHELL_NONNULL(1, 2, 3, 5, 8);
+
 /* A bounded actual literal option-parser batch view. It borrows the
  * optstring and actual data fields, independently of destination spelling,
  * parser cursor, and raw return. NULL data means no published view. */
