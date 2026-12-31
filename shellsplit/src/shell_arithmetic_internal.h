@@ -147,6 +147,15 @@ typedef struct {
 bool shell_arithmetic_scalar_update(const char *source, size_t length,
                                     shell_arithmetic_scalar_update_t *out)
     SHELL_NONNULL(1, 3);
+/* Resolve a previously parsed write plan against an exact incoming
+ * numeric lookup. A plain assignment never looks up its old destination.
+ * Return the actual written value and expression value without changing
+ * the caller's binding or partially publishing a failed result. */
+bool shell_arithmetic_resolve_update(
+    const shell_arithmetic_scalar_update_t *plan,
+    shell_arithmetic_lookup_fn lookup, void *context, int64_t *written,
+    int64_t *result) SHELL_NONNULL(1, 2, 4, 5);
+
 bool shell_arithmetic_apply_scalar_update(
     const shell_arithmetic_scalar_update_t *update, int64_t previous,
     int64_t *written, int64_t *result) SHELL_NONNULL(1, 3, 4);

@@ -10155,6 +10155,42 @@ static bool arithmetic_for_exact_field_boundaries(void) {
   return true;
 }
 
+static bool arithmetic_update_lookup(const char *name, size_t length,
+                                     int64_t *value, void *context) {
+  unsigned *reads = context;
+  if (length != 1u)
+    return false;
+  if (name[0] == 'i') {
+    ++reads[0];
+    *value = 2;
+    return true;
+  }
+  if (name[0] == 'j') {
+    ++reads[1];
+    *value = 3;
+    return true;
+  }
+  return false;
+}
+static bool arithmetic_update_resolves_against_incoming_bindings(void) {
+  shell_arithmetic_scalar_update_t plan;
+  int64_t written = 17, result = 19;
+  unsigned reads[2] = {0};
+  CHECK(shell_arithmetic_scalar_update("i=j+1", 5, &plan));
+  CHECK(shell_arithmetic_resolve_update(&plan, arithmetic_update_lookup, reads,
+                                        &written, &result));
+  CHECK(written == 4 && result == 4 && reads[0] == 0u && reads[1] == 1u);
+  CHECK(shell_arithmetic_scalar_update("i+=j", 4, &plan));
+  CHECK(shell_arithmetic_resolve_update(&plan, arithmetic_update_lookup, reads,
+                                        &written, &result));
+  CHECK(written == 5 && result == 5 && reads[0] == 1u && reads[1] == 2u);
+  CHECK(shell_arithmetic_scalar_update("i=x", 3, &plan));
+  CHECK(!shell_arithmetic_resolve_update(&plan, arithmetic_update_lookup, reads,
+                                         &written, &result));
+  CHECK(written == 5 && result == 5 && reads[0] == 1u);
+  return true;
+}
+
 static bool audit_arithmetic_blank_work(void) {
   char source[1001];
   memset(source, ' ', sizeof(source) - 1);
@@ -18733,6 +18769,8 @@ int main(void) {
        arithmetic_unit_store_checked_values},
       {"arithmetic for exact source fields",
        arithmetic_for_exact_field_boundaries},
+      {"arithmetic update incoming numeric bindings",
+       arithmetic_update_resolves_against_incoming_bindings},
       {"audit arithmetic blank work", audit_arithmetic_blank_work},
       {"audit arithmetic identifier work", audit_arithmetic_identifier_work},
       {"audit arithmetic unary replay work",

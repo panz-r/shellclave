@@ -35428,23 +35428,10 @@ dep_arithmetic_update_result(const char *source, size_t length,
                              const dep_loop_variable_view_t *view,
                              shell_arithmetic_scalar_update_t *update,
                              int64_t *written, int64_t *result) {
-  int64_t previous = 0;
-  if (!view || !shell_arithmetic_scalar_update(source, length, update) ||
-      !dep_loop_scalar_name_allowed(update->name, update->name_length) ||
-      (update->operation != SHELL_ARITH_UPDATE_ASSIGN &&
-       !dep_arithmetic_view_lookup(update->name, update->name_length, &previous,
-                                   (void *)view)))
-    return false;
-  if (!update->operand_known) {
-    shell_arithmetic_result_t rhs =
-        dep_arithmetic_reached_result(update->rhs, update->rhs_length, view);
-    if (!rhs.supported || !rhs.known)
-      return false;
-    update->operand = rhs.value;
-    update->operand_known = true;
-  }
-  return shell_arithmetic_apply_scalar_update(update, previous, written,
-                                              result);
+  return view && shell_arithmetic_scalar_update(source, length, update) &&
+         dep_loop_scalar_name_allowed(update->name, update->name_length) &&
+         shell_arithmetic_resolve_update(update, dep_arithmetic_view_lookup,
+                                         (void *)view, written, result);
 }
 
 static bool dep_arithmetic_command_names(const char *source, size_t length,

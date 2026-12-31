@@ -2258,6 +2258,29 @@ bool shell_arithmetic_scalar_update(const char *source, size_t length,
   return true;
 }
 
+bool shell_arithmetic_resolve_update(
+    const shell_arithmetic_scalar_update_t *plan,
+    shell_arithmetic_lookup_fn lookup, void *context, int64_t *written,
+    int64_t *result) {
+  shell_arithmetic_scalar_update_t update = *plan;
+  int64_t previous = 0;
+  if (update.operation != SHELL_ARITH_UPDATE_ASSIGN &&
+      !lookup(update.name, update.name_length, &previous, context))
+    return false;
+  if (!update.operand_known) {
+    if (!update.rhs)
+      return false;
+    shell_arithmetic_result_t rhs = shell_arithmetic_resolve_scalar(
+        update.rhs, update.rhs_length, lookup, context);
+    if (!rhs.supported || !rhs.known)
+      return false;
+    update.operand = rhs.value;
+    update.operand_known = true;
+  }
+  return shell_arithmetic_apply_scalar_update(&update, previous, written,
+                                              result);
+}
+
 static int64_t arithmetic_signed_bits(uint64_t bits) {
   return bits <= (uint64_t)INT64_MAX
              ? (int64_t)bits
