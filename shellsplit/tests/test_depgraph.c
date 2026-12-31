@@ -28884,6 +28884,31 @@ TEST(getopts_bound_optstring_step_marker_checks_actual_role_and_replay) {
   pass_count++;
 }
 
+TEST(lowered_getopts_actual_dynamic_optstring_uses_the_selected_scalar_role) {
+  shell_dep_graph_t graph;
+  const char *source =
+      "spec=:qo:; f() { local OPTIND=1; while getopts -- \"$spec\" opt; do "
+      "printf '%s' \"$opt\"; done; }; f -q -oval";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const char *values[] = {"q", "o", "?"};
+  unsigned at = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_GETOPTS_STORE &&
+        op->detail == SHELL_GETOPTS_STORE_OPTION) {
+      ASSERT(at < 3u && op->value_len == 1u && op->value[0] == values[at][0]);
+      ++at;
+    }
+  }
+  ASSERT(at == 3u);
+  source = "spec=:qo:; f() { local OPTIND=1; getopts \"$spec\" opt; :; }; f -q";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_getopts_shorter_actual_replacement_corrects_out_of_range_cursor) {
   shell_dep_graph_t graph;
   shell_dep_limits_t limits;
@@ -48446,6 +48471,7 @@ int main(int argc, char **argv) {
   RUN(lowered_getopts_reset_and_ordinary_local_share_one_source_declaration);
   RUN(lowered_getopts_scope_index_reports_incoming_cursor_and_distinct_call_ids);
   RUN(getopts_bound_optstring_step_marker_checks_actual_role_and_replay);
+  RUN(lowered_getopts_actual_dynamic_optstring_uses_the_selected_scalar_role);
   RUN(lowered_getopts_shorter_actual_replacement_corrects_out_of_range_cursor);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);

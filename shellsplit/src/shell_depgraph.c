@@ -51320,6 +51320,83 @@ dep_loop_getopts_binding(dep_loop_lowering_t *script, const char *name,
   return SHELL_DEP_OK;
 }
 
+/* Select the actual optstring word only after the builtin role proof. A
+ * fully dynamic option specification needs the explicit source terminator;
+ * neither an unresolved field nor dynamic target is interpreted as text. */
+static bool dep_sair_getopts_optstring(const char *source, size_t length,
+                                       const dep_loop_variable_view_t *view,
+                                       dep_loop_word_cache_t *cache,
+                                       unsigned *token,
+                                       const shell_dep_word_value_t **value) {
+  *token = UINT_MAX;
+  *value = NULL;
+  dep_token_list_t argv;
+  shell_dep_cmd_t request;
+  if (scan_tokens(source, 0, length, SHELL_COMMAND_SIMPLE, &argv) ||
+      !dep_getopts_admitted_source_request(&argv, &request))
+    return false;
+  unsigned at = dep_token_static_equals(&argv.tokens[1], "--") ? 2u : 1u;
+  const dep_token_t *word = &argv.tokens[at];
+  if (!shell_source_argument_has_dynamic_syntax(word->start, word->len))
+    return true;
+  if (at != 2u ||
+      shell_dep_getopts_form(&request) != SHELL_DEP_GETOPTS_POSITIONAL ||
+      dep_for_resolve_argument_field_mode(word, view, true, cache, false,
+                                          value) != SHELL_DEP_OK ||
+      !(*value)->resolved || (*value)->count != 1u || !(*value)->first)
+    return false;
+  *token = at;
+  return true;
+}
+
+/* Numeric replay must use the exact incoming argument observation, which
+ * was already independently validated before the command occurrence. It
+ * must not resolve the optstring again against the command's new status. */
+static bool dep_sair_getopts_optstring_observation(
+    const shell_dep_graph_t *graph, uint32_t command_index, unsigned *token,
+    shell_dep_word_value_t *storage, const shell_dep_word_value_t **value) {
+  *token = UINT_MAX;
+  *value = NULL;
+  const shell_sair_operation_t *command =
+      &graph->sair_operations[command_index];
+  const char *source = graph->sair_source + command->source_offset;
+  dep_token_list_t argv;
+  shell_dep_cmd_t request;
+  if (scan_tokens(source, 0, command->source_length, SHELL_COMMAND_SIMPLE,
+                  &argv) ||
+      !dep_getopts_admitted_source_request(&argv, &request))
+    return false;
+  unsigned at = dep_token_static_equals(&argv.tokens[1], "--") ? 2u : 1u;
+  const dep_token_t *word = &argv.tokens[at];
+  if (!shell_source_argument_has_dynamic_syntax(word->start, word->len))
+    return true;
+  if (at != 2u ||
+      shell_dep_getopts_form(&request) != SHELL_DEP_GETOPTS_POSITIONAL)
+    return false;
+  const shell_sair_operation_t *selected = NULL;
+  for (uint32_t j = shell_sair_observation_begin(graph, command_index);
+       j < command_index; ++j) {
+    const shell_sair_operation_t *op = &graph->sair_operations[j];
+    if (op->kind != SHELL_SAIR_VALUE_COMPOSITION ||
+        op->source_offset != (size_t)(word->start - graph->sair_source) ||
+        op->source_length != word->len)
+      continue;
+    if (selected || op->before_ordinal != command->before_ordinal ||
+        op->value_kind != SHELL_SAIR_VALUE_EXACT || !op->value)
+      return false;
+    selected = op;
+  }
+  if (!selected)
+    return false;
+  *storage = (shell_dep_word_value_t){.resolved = true,
+                                      .count = 1u,
+                                      .first = selected->value,
+                                      .first_length = selected->value_len};
+  *token = at;
+  *value = storage;
+  return true;
+}
+
 static shell_dep_error_t
 dep_loop_record_getopts_step(dep_loop_lowering_t *script, size_t start,
                              size_t length, size_t reached_start,
@@ -51331,9 +51408,15 @@ dep_loop_record_getopts_step(dep_loop_lowering_t *script, size_t start,
   shell_sair_operation_t marker;
   shell_dep_getopts_fresh_result_t result;
   shell_dep_getopts_assignment_projection_t assigned;
-  if (!shell_dep_getopts_step_marker(
+  const dep_loop_variable_view_t view = dep_loop_variable_view(script);
+  unsigned optstring_token;
+  const shell_dep_word_value_t *optstring;
+  if (!dep_sair_getopts_optstring(script->source + start, length, &view,
+                                  script->word_cache, &optstring_token,
+                                  &optstring) ||
+      !shell_dep_getopts_bound_step_marker(
           &script->getopts_cursor, frame, script->source, start + length, start,
-          length, frame->fields, frame->count,
+          length, frame->fields, frame->count, optstring_token, optstring,
           (uint32_t)script->segment_count + 1u, &marker, &result) ||
       !shell_dep_getopts_assignment_projection(&script->getopts_cursor, &result,
                                                &assigned))
@@ -67709,20 +67792,27 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           &graph->sair_operations[last_command_op];
       const shell_dep_cmd_t *cmd = &graph->nodes[last].cmd;
       const dep_sair_positional_frame_t *frame = variable_view.positionals;
-      ok &= (shell_dep_getopts_form(cmd) == SHELL_DEP_GETOPTS_POSITIONAL ||
-             shell_dep_getopts_form(cmd) == SHELL_DEP_GETOPTS_EXPLICIT) &&
-            !index->pipe_predecessor_node[last] &&
-            !index->pipe_successor_node[last] && !cmd->has_redirections &&
-            cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
-            op->source_offset == command->source_offset &&
-            op->source_length == command->source_length &&
-            shell_dep_getopts_step_marker_replay(
-                &getopts_cursor, frame, graph->sair_source,
-                graph->sair_source_len, frame->fields, frame->count,
-                command->before_ordinal, (uint16_t)command->detail, op,
-                &getopts_result) &&
-            shell_dep_getopts_assignment_projection(
-                &getopts_cursor, &getopts_result, &getopts_assigned);
+      unsigned optstring_token;
+      const shell_dep_word_value_t *optstring;
+      shell_dep_word_value_t optstring_storage;
+      ok &= dep_sair_getopts_optstring_observation(
+          graph, last_command_op, &optstring_token, &optstring_storage,
+          &optstring);
+      ok = ok &&
+           (shell_dep_getopts_form(cmd) == SHELL_DEP_GETOPTS_POSITIONAL ||
+            shell_dep_getopts_form(cmd) == SHELL_DEP_GETOPTS_EXPLICIT) &&
+           !index->pipe_predecessor_node[last] &&
+           !index->pipe_successor_node[last] && !cmd->has_redirections &&
+           cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+           op->source_offset == command->source_offset &&
+           op->source_length == command->source_length &&
+           shell_dep_getopts_bound_step_marker_replay(
+               &getopts_cursor, frame, graph->sair_source,
+               graph->sair_source_len, frame->fields, frame->count,
+               optstring_token, optstring, command->before_ordinal,
+               (uint16_t)command->detail, op, &getopts_result) &&
+           shell_dep_getopts_assignment_projection(
+               &getopts_cursor, &getopts_result, &getopts_assigned);
       if (ok) {
         frame_return[last] = getopts_assigned.raw_status;
         unclaimed_return[last] = 0u;
