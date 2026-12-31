@@ -34,6 +34,9 @@ static _Thread_local shell_semantic_process_observer_t
 static _Thread_local void *semantic_token_context;
 static _Thread_local shell_semantic_wait_operand_observer_t
     semantic_wait_operand_observer;
+static _Thread_local shell_semantic_printf_target_observer_t
+    semantic_printf_target_observer;
+static _Thread_local void *semantic_printf_target_context;
 static _Thread_local const char *semantic_case_source;
 static _Thread_local const shell_parse_result_t *semantic_case_parse;
 static _Thread_local bool semantic_needs_grammar;
@@ -1918,11 +1921,18 @@ semantic_command_step(semantic_command_task_t *command,
                                            semantic_word_end))
         SEMANTIC_COMMAND_DONE(true);
       size_t length = semantic_word_end - token.position;
+      bool separate_target = builtin.printf_state.phase == SHELL_PRINTF_TARGET;
       unsigned roles = shell_builtin_printf_word(
           &builtin.printf_state, input + token.position, length);
+      bool certified_target =
+          separate_target && (roles & SHELL_BUILTIN_ROLE_TARGET) &&
+          (roles & SHELL_BUILTIN_ROLE_DYNAMIC) &&
+          semantic_printf_target_observer &&
+          semantic_printf_target_observer(input + token.position, length,
+                                          semantic_printf_target_context);
       if ((roles & SHELL_BUILTIN_ROLE_UNSUPPORTED) ||
           ((roles & SHELL_BUILTIN_ROLE_TARGET) &&
-           ((roles & SHELL_BUILTIN_ROLE_DYNAMIC) ||
+           (((roles & SHELL_BUILTIN_ROLE_DYNAMIC) && !certified_target) ||
             word_has_array_designator_after(
                 input + token.position, length,
                 roles & SHELL_BUILTIN_ROLE_ATTACHED ? 2 : 0))))
@@ -2162,4 +2172,29 @@ shell_semantic_result_t shell_tokenizer_inspect_semantics_with_wait_observer(
   return semantic_inspect_with_wait_observer(
       input, input_length, observer, read_fd, process, variable, test, context,
       case_parse, option_domain, wait_operand);
+}
+
+shell_semantic_result_t shell_tokenizer_inspect_semantics_with_printf_target(
+    const char *input, size_t input_length,
+    shell_semantic_token_observer_t observer,
+    shell_semantic_read_fd_observer_t read_fd,
+    shell_semantic_process_observer_t process,
+    shell_semantic_variable_observer_t variable,
+    shell_semantic_test_observer_t test, void *context,
+    const shell_parse_result_t *case_parse,
+    shell_bash_option_domain_t option_domain,
+    shell_semantic_wait_operand_observer_t wait_operand,
+    shell_semantic_printf_target_observer_t printf_target,
+    void *printf_context) {
+  shell_semantic_printf_target_observer_t previous =
+      semantic_printf_target_observer;
+  void *previous_context = semantic_printf_target_context;
+  semantic_printf_target_observer = printf_target;
+  semantic_printf_target_context = printf_context;
+  shell_semantic_result_t result = semantic_inspect_with_wait_observer(
+      input, input_length, observer, read_fd, process, variable, test, context,
+      case_parse, option_domain, wait_operand);
+  semantic_printf_target_observer = previous;
+  semantic_printf_target_context = previous_context;
+  return result;
 }

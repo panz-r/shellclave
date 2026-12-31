@@ -334,6 +334,10 @@ typedef struct {
   /* Only the lowered, independently proved pure predicate may retain its
    * data-role grammar instead of reinterpreting unknown argv bytes. */
   bool preserve_test_grammar;
+  /* Only the lowered, independently qualified printf store can supply a
+   * resolved separate destination role. It borrows the actual word view. */
+  const char *printf_target;
+  size_t printf_target_length;
 } shell_dep_for_arguments_t;
 
 /* Use a word's original source pointer to find its occurrence-local value.

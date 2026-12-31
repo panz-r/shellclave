@@ -146,6 +146,25 @@ shell_semantic_result_t shell_tokenizer_inspect_semantics_with_wait_observer(
     shell_semantic_wait_operand_observer_t wait_operand)
     SHELL_NONNULL(1, 3, 4, 5, 8);
 
+/* A private lowered-source proof may admit a separate printf -v target
+ * only when its exact actual field is a supported ordinary binding name.
+ * Ordinary source inspection and unproved target roles remain unchanged. */
+typedef bool (*shell_semantic_printf_target_observer_t)(const char *word,
+                                                        size_t length,
+                                                        void *context);
+shell_semantic_result_t shell_tokenizer_inspect_semantics_with_printf_target(
+    const char *input, size_t input_length,
+    shell_semantic_token_observer_t observer,
+    shell_semantic_read_fd_observer_t read_fd,
+    shell_semantic_process_observer_t process,
+    shell_semantic_variable_observer_t variable,
+    shell_semantic_test_observer_t test, void *context,
+    const shell_parse_result_t *case_parse,
+    shell_bash_option_domain_t option_domain,
+    shell_semantic_wait_operand_observer_t wait_operand,
+    shell_semantic_printf_target_observer_t printf_target, void *printf_context)
+    SHELL_NONNULL(1, 3, 4, 5, 8);
+
 /* Inspect an already-delimited arithmetic body for array semantics. This
  * conservative query also returns true for unsupported operations in nested
  * executable bodies. NULL with zero length denotes no body and returns false.

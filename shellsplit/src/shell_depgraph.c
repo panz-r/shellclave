@@ -30450,6 +30450,22 @@ static SHELL_NONNULL(1, 2) const shell_dep_word_value_t
   return value ? value : &absent;
 }
 
+static SHELL_NONNULL(1) bool dep_loop_scalar_name_allowed(const char *name,
+                                                          size_t length);
+
+static bool dep_sair_certified_printf_target(const char *word, size_t length,
+                                             void *context) {
+  const shell_dep_for_arguments_t *arguments = context;
+  if (!arguments || arguments->printf_target != word ||
+      arguments->printf_target_length != length)
+    return false;
+  const shell_dep_word_value_t *actual =
+      shell_analysis_argument_lookup(&arguments->view, word);
+  return actual && actual->resolved && actual->count == 1u && actual->first &&
+         dep_logical_env_name_valid(actual->first, actual->first_length) &&
+         dep_loop_scalar_name_allowed(actual->first, actual->first_length);
+}
+
 /* The surrounding double quotes and active parameters have already
  * been framed. Project only a literal gap inside those quotes. */
 static SHELL_NONNULL(1) size_t
@@ -31839,8 +31855,6 @@ static bool dep_sair_printf_copy_shape(const dep_token_list_t *argv) {
   return argv->count == 5u && !argv->malformed &&
          dep_token_static_equals(&argv->tokens[0], "printf") &&
          dep_token_static_equals(&argv->tokens[1], "-v") &&
-         !shell_source_argument_has_dynamic_syntax(argv->tokens[2].start,
-                                                   argv->tokens[2].len) &&
          dep_token_static_equals(&argv->tokens[3], "%s") &&
          classify_redirect(&argv->tokens[2]) == DEP_REDIRECT_NONE &&
          classify_redirect(&argv->tokens[4]) == DEP_REDIRECT_NONE;
@@ -42632,6 +42646,8 @@ static SHELL_NONNULL(1, 2, 3, 10) shell_dep_error_t
         dep_loop_word_cache_t *cache, const dep_partial_test_t *partial,
         bool positional_edit, shell_dep_for_arguments_t *arguments) {
   *arguments = (shell_dep_for_arguments_t){0};
+  const char *printf_target = NULL;
+  size_t printf_target_length = 0;
   if (plan->body.group_count)
     return SHELL_DEP_EUNMODELED;
   const char *body = source + plan->body_start;
@@ -42795,6 +42811,11 @@ static SHELL_NONNULL(1, 2, 3, 10) shell_dep_error_t
           goto failed;
       }
     }
+    if (positional_edit && !command_word && plan->body.count == 1u &&
+        dep_sair_printf_copy_shape(&tokens)) {
+      printf_target = tokens.tokens[2].start;
+      printf_target_length = tokens.tokens[2].len;
+    }
     bool document = i + 1 < plan->body.count &&
                     plan->body.cmds[i + 1].type == SHELL_TYPE_HEREDOC;
     if (document && (dep_loop_is_test_command(&tokens.tokens[command_word]) ||
@@ -42902,7 +42923,9 @@ static SHELL_NONNULL(1, 2, 3, 10) shell_dep_error_t
   *arguments = (shell_dep_for_arguments_t){
       .view = {entries, count},
       .resolver = {dep_for_lookup_resolved_argument, arguments},
-      .preserve_test_grammar = partial && partial->preserve_test_grammar};
+      .preserve_test_grammar = partial && partial->preserve_test_grammar,
+      .printf_target = printf_target,
+      .printf_target_length = printf_target_length};
   return SHELL_DEP_OK;
 
 failed:
@@ -43247,7 +43270,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
   if (streams->deferred_wait_offsets && !depth)
     observable->deferred_waits = streams;
   shell_semantic_result_t inspected =
-      shell_tokenizer_inspect_semantics_with_wait_observer(
+      shell_tokenizer_inspect_semantics_with_printf_target(
           cmd, cmd_len, dep_record_redirect_fd_observations,
           dep_record_read_fd_observations,
           dep_note_nonempty_process_substitution,
@@ -43256,6 +43279,12 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           SHELL_BASH_OPTION_CLEAN_DEPENDENCY,
           streams->deferred_wait_offsets && !depth
               ? dep_record_deferred_wait_operand
+              : NULL,
+          resolver && resolver->expand == dep_for_lookup_resolved_argument
+              ? dep_sair_certified_printf_target
+              : NULL,
+          resolver && resolver->expand == dep_for_lookup_resolved_argument
+              ? resolver->context
               : NULL);
   /* Discard partial graph state even if the allocation failed before
    * semantic inspection began. */
@@ -45146,10 +45175,17 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     memset(prefix_expanded, 0, tokens->count * sizeof(*prefix_expanded));
     memset(argument_values, 0, tokens->count * sizeof(*argument_values));
     /* Argument eligibility is used only by the optional word resolver. */
-    if (parse_context.resolver)
+    if (parse_context.resolver) {
       dep_prepare_expandable_arguments(tokens, command, effective_command,
                                        dynamic_command, effective_builtin,
                                        &exec_analysis, expandable_arguments);
+      if (parse_context.resolver->expand == dep_for_lookup_resolved_argument)
+        for (uint32_t t = 0; t < tokens->count; ++t)
+          if (dep_sair_certified_printf_target(tokens->tokens[t].start,
+                                               tokens->tokens[t].len,
+                                               parse_context.resolver->context))
+            expandable_arguments[t] = true;
+    }
     dep_command_resume_t *command_resume;
     uint32_t word;
   resume_command_expansion:

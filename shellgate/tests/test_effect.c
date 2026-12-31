@@ -2853,6 +2853,7 @@ static void test_function_activation_shared_command_and_effect_argv(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *commands = command_policy("logtool discard *");
   add_command_pattern(commands, ":");
+  add_command_pattern(commands, "printf -v * %s *");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *discard = command_policy("logtool discard *");
   const sg_effect_operand_model_t model = {.shape_policy = discard,
@@ -2892,6 +2893,17 @@ static void test_function_activation_shared_command_and_effect_argv(void) {
   check(gate,
         "work() { logtool discard \"$1\"; :; }; check() { return 1; }; if "
         "check; then work audit; else work other; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(result.verdict == SG_VERDICT_ALLOW);
+  check(gate,
+        "target=x; x=other; work() { local x=inside; printf -v \"$target\" "
+        "'%s' \"$1\"; logtool discard \"$x\"; :; }; work audit; logtool "
+        "discard \"$x\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 9569);
+  check(gate,
+        "target=x; x=other; work() { local x=inside; printf -v \"$target\" "
+        "'%s' \"$1\"; logtool discard \"$x\"; :; }; work harmless; logtool "
+        "discard \"$x\"",
         SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(result.verdict == SG_VERDICT_ALLOW);
   sg_gate_free(gate);
