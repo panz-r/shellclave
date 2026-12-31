@@ -26082,6 +26082,35 @@ TEST(lowered_function_actual_iteration_frames_reinstantiate) {
   pass_count++;
 }
 
+TEST(lowered_function_while_until_progress_in_actual_activation) {
+  shell_dep_graph_t graph;
+  static const char *sources[] = {
+      "work() { v=0; while [ \"$#\" -gt 0 ]; do v=$1; shift; done; return "
+      "\"$v\"; }; set -- caller; work 7 11 19; echo \"$1\"; work",
+      "work() { v=0; until [ \"$#\" -eq 0 ]; do v=$1; shift; done; return "
+      "\"$v\"; }; set -- caller; work 7 11 19; echo \"$1\"; work"};
+  for (unsigned k = 0; k < 2; ++k) {
+    const char *source = sources[k];
+    ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                                &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    unsigned count = 0;
+    for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+      const shell_sair_operation_t *op = &graph.sair_operations[j];
+      if (op->kind == SHELL_SAIR_FUNCTION_RETURN) {
+        ASSERT(count < 2 && op->detail == (count ? 1u : 20u));
+        ++count;
+      }
+    }
+    ASSERT(count == 2);
+  }
+  const char *bad =
+      "work() { while [ \"$#\" -gt 0 ]; do :; done; return 0; }; work 7";
+  ASSERT(parse_function_entry(bad, strlen(bad), ".", NULL, NULL, 0, &graph) !=
+         SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -45334,6 +45363,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_definition_completed_status);
   RUN(lowered_function_reached_if_prefix_with_direct_return);
   RUN(lowered_function_actual_iteration_frames_reinstantiate);
+  RUN(lowered_function_while_until_progress_in_actual_activation);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);
