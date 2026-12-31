@@ -50949,6 +50949,8 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   }
   for (size_t j = first_segment; j < script->segment_count; j++)
     script->segments[j].guard = true;
+  if (script->active_function)
+    script->observed_status = *success ? 1u : 2u;
   /* dep_loop_guard_chain visits the first command of a chain body and each
    * visited command assigns *success before its status is checked. The
    * analyzer loses that relation across dep_guard_chain. */
@@ -61434,9 +61436,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
         variable_view.observed_status = (uint16_t)op->detail;
       } else if (op->kind == SHELL_SAIR_FUNCTION_DEFINITION) {
         variable_view.observed_status = 1u;
+      } else if (op->kind == SHELL_SAIR_BRANCH_SELECTION) {
+        const shell_sair_operation_t *predicate =
+            journal_cursor >= 2u ? &g->sair_operations[journal_cursor - 2u]
+                                 : NULL;
+        variable_view.observed_status =
+            activation_depth && predicate &&
+                    predicate->kind == SHELL_SAIR_PREDICATE_EVALUATION
+                ? (predicate->detail == SHELL_CONDITIONAL_TRUE ? 1u : 2u)
+                : 0u;
       } else if (op->kind == SHELL_SAIR_FUNCTION_PREDICATE ||
-                 op->kind == SHELL_SAIR_POSITIONAL_LIST ||
-                 op->kind == SHELL_SAIR_BRANCH_SELECTION) {
+                 op->kind == SHELL_SAIR_POSITIONAL_LIST) {
         variable_view.observed_status = 0u;
       }
     }
@@ -62900,6 +62910,11 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
             r, SHELL_SAIR_BRANCH_SELECTION, span->start, span->end, false);
         if (!selection)
           goto fail;
+        if (r->active_function && !function) {
+          r->last_status =
+              predicate->detail == SHELL_CONDITIONAL_TRUE ? 1u : 2u;
+          r->boundary_status_available = true;
+        }
         if (selection->index == span->body_start) {
           r->next_span = top->as.compound.body_index;
           top->state = DEP_SAIR_JOURNAL_COMPOUND_AFTER_BODY;
@@ -64205,7 +64220,14 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       break;
     }
     case SHELL_SAIR_BRANCH_SELECTION:
-      variable_view.observed_status = 0u;
+      variable_view.observed_status =
+          activation_depth && i &&
+                  graph->sair_operations[i - 1u].kind ==
+                      SHELL_SAIR_PREDICATE_EVALUATION
+              ? (graph->sair_operations[i - 1u].detail == SHELL_CONDITIONAL_TRUE
+                     ? 1u
+                     : 2u)
+              : 0u;
       ok &=
           !op->detail && i &&
           (graph->sair_operations[i - 1].kind ==

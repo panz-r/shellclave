@@ -26298,6 +26298,32 @@ TEST(lowered_function_while_until_compound_result_not_final_guard) {
   pass_count++;
 }
 
+TEST(lowered_function_selected_branch_observes_guard_status) {
+  shell_dep_graph_t graph;
+  const char *source = "work() { if [ \"$1\" = yes ]; then v=$?; else v=$?; "
+                       "fi; return \"$v\"; }; work yes; work no";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned count = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_FUNCTION_RETURN) {
+      ASSERT(count < 2 && op->detail == count + 1u);
+      ++count;
+    }
+  }
+  ASSERT(count == 2);
+  source = "work() { until false; do v=$?; break; done; return \"$v\"; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+    if (graph.sair_operations[j].kind == SHELL_SAIR_FUNCTION_RETURN)
+      ASSERT(graph.sair_operations[j].detail == 2u);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -45558,6 +45584,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_case_terminal_status_last_reached_arm);
   RUN(lowered_function_for_compound_result_actual_last_body);
   RUN(lowered_function_while_until_compound_result_not_final_guard);
+  RUN(lowered_function_selected_branch_observes_guard_status);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);
