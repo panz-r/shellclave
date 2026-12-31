@@ -198,6 +198,29 @@ static void external_read_shares_only_the_original_open(void) {
         e.records == 3 && e.short_input && e.partial);
 }
 
+static void suffix_is_not_a_complete_record(void) {
+  shell_record_table_t t = {0};
+  shell_record_bytes_t input = {"aa\nbb\nc", 7};
+  shell_record_domain_t d;
+  shell_record_read_t r;
+  shell_record_consumption_t e;
+  unsigned key;
+  CHECK(shell_record_domain(input, '\n', &d) == SHELL_RECORD_OK &&
+        shell_record_open(&t, 0, input) == SHELL_RECORD_OK);
+  CHECK(shell_record_consume_bytes(&t, 0, NULL, 0, 1, &e) == SHELL_RECORD_OK &&
+        e.end == 1);
+  CHECK(shell_record_read(&t, 0, '\n', &r) == SHELL_RECORD_OK &&
+        !shell_record_identify(&d, r.begin, r.end, &key));
+  CHECK(shell_record_read(&t, 0, '\n', &r) == SHELL_RECORD_OK &&
+        shell_record_identify(&d, r.begin, r.end, &key) && key == 1);
+  CHECK(shell_record_consume_bytes(&t, 0, NULL, 0, SIZE_MAX, &e) ==
+            SHELL_RECORD_OK &&
+        e.short_input && shell_record_identify(&d, e.begin, e.end, &key) &&
+        key == 2);
+  CHECK(!shell_record_identify(&d, 0, 6, &key) &&
+        !shell_record_identify(&d, 7, 7, &key));
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -229,6 +252,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  suffix_is_not_a_complete_record();
   external_read_shares_only_the_original_open();
   snapshot_route_before_rebinding();
   recovery_uses_selected_destination();

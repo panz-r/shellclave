@@ -147,6 +147,18 @@ shell_record_consume(shell_record_table_t *table, unsigned fd,
                      const shell_record_redirect_t *actions, size_t count,
                      unsigned char delimiter, unsigned demand,
                      shell_record_consumption_t *out) SHELL_NONNULL(1, 7);
+
+/* Declared physical byte reads may end inside the next record. In this
+ * mode records and partial are not projected; use begin/end only. */
+shell_record_status_t
+shell_record_consume_bytes(shell_record_table_t *table, unsigned fd,
+                           const shell_record_redirect_t *actions, size_t count,
+                           size_t demand, shell_record_consumption_t *out)
+    SHELL_NONNULL(1, 6);
+/* Locate an exact physical record by raw extent. A prefix, suffix,
+ * continuation spanning records, or empty terminal EOF is not one. */
+bool shell_record_identify(const shell_record_domain_t *domain, size_t begin,
+                           size_t end, unsigned *index) SHELL_NONNULL(1, 4);
 #ifdef __cplusplus
 }
 #endif

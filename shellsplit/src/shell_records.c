@@ -212,3 +212,39 @@ shell_record_consume(shell_record_table_t *table, unsigned fd,
   *out = obs;
   return SHELL_RECORD_OK;
 }
+
+shell_record_status_t
+shell_record_consume_bytes(shell_record_table_t *table, unsigned fd,
+                           const shell_record_redirect_t *actions, size_t count,
+                           size_t demand, shell_record_consumption_t *out) {
+  shell_record_route_t r;
+  shell_record_status_t status =
+      shell_record_route(table, fd, actions, count, &r);
+  if (status != SHELL_RECORD_OK)
+    return status;
+  size_t available = r.input.length - r.offset,
+         take = demand < available ? demand : available;
+  *out = (shell_record_consumption_t){.identity = r.identity,
+                                      .begin = r.offset,
+                                      .end = r.offset + take,
+                                      .short_input = take < demand};
+  if (r.identity)
+    table->opens[r.identity - 1u].offset = out->end;
+  return SHELL_RECORD_OK;
+}
+bool shell_record_identify(const shell_record_domain_t *d, size_t begin,
+                           size_t end, unsigned *index) {
+  unsigned lo = 0, hi = d->count;
+  while (lo < hi) {
+    unsigned mid = lo + (hi - lo) / 2u;
+    if (d->end[mid] <= begin)
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+  if (lo == d->count || (lo ? d->end[lo - 1u] : 0u) != begin ||
+      d->end[lo] != end)
+    return false;
+  *index = lo;
+  return true;
+}
