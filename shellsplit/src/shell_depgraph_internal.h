@@ -86,6 +86,21 @@ bool shell_dep_literal_read_request_decode(
     uint8_t character_mode, shell_dep_literal_read_request_t *out)
     SHELL_NONNULL(1, 2, 5);
 
+/* Source-owned direct read request for the finite-stream lowering lane.
+ * The initial lane requires an explicit empty temporary IFS and one
+ * ordinary literal target or implicit REPLY. No redirect, wrapper, option
+ * expansion, descriptor selection or assignment is inferred here. */
+typedef struct {
+  shell_dep_literal_read_request_t framing;
+  const char *target;
+  size_t target_length;
+  unsigned target_token;
+  bool implicit;
+} shell_dep_literal_read_guard_request_t;
+bool shell_dep_literal_read_guard_request(
+    const char *source, size_t length, uint8_t character_mode,
+    shell_dep_literal_read_guard_request_t *out) SHELL_NONNULL(1, 4);
+
 /* Field projection of the same selected counted frame. Exact-count
  * read (-N) bypasses IFS rather than pretending its separator is empty
  * globally. More than one explicit target is not admitted on that lane

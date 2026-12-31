@@ -51863,6 +51863,51 @@ static SHELL_NONNULL(1, 3) bool dep_loop_subject_gap(
   return true;
 }
 
+bool shell_dep_literal_read_guard_request(
+    const char *source, size_t length, uint8_t character_mode,
+    shell_dep_literal_read_guard_request_t *out) {
+  dep_token_list_t tokens;
+  if (scan_tokens(source, 0, length, SHELL_COMMAND_SIMPLE, &tokens) ||
+      tokens.malformed || tokens.count < 2u ||
+      !dep_token_static_equals(&tokens.tokens[0], "IFS=") ||
+      !dep_token_static_equals(&tokens.tokens[1], "read"))
+    return false;
+  unsigned end = tokens.count;
+  shell_dep_literal_read_guard_request_t request = {0};
+  request.target = "REPLY";
+  request.target_length = 5u;
+  request.target_token = UINT_MAX;
+  request.implicit = true;
+  if (end > 2u) {
+    const dep_token_t *last = &tokens.tokens[end - 1u];
+    const char *name = last->start;
+    size_t width = last->len;
+    if (shell_test_static_presence_name(&name, &width)) {
+      if (!dep_loop_scalar_name_allowed(name, width))
+        return false;
+      request.target = name;
+      request.target_length = width;
+      request.target_token = --end;
+      request.implicit = false;
+    }
+  }
+  const char *words[SHELL_DEP_MAX_TOKENS];
+  uint32_t widths[SHELL_DEP_MAX_TOKENS];
+  for (unsigned j = 2u; j < end; ++j) {
+    if (classify_redirect(&tokens.tokens[j]) != DEP_REDIRECT_NONE ||
+        shell_source_argument_has_dynamic_syntax(tokens.tokens[j].start,
+                                                 tokens.tokens[j].len))
+      return false;
+    words[j - 2u] = tokens.tokens[j].start;
+    widths[j - 2u] = tokens.tokens[j].len;
+  }
+  if (!shell_dep_literal_read_request_decode(words, widths, end - 2u,
+                                             character_mode, &request.framing))
+    return false;
+  *out = request;
+  return true;
+}
+
 /* A literal default has no nested expansion or additional scalar read. */
 static SHELL_NONNULL(1) bool dep_loop_literal_default(
     const dep_loop_parameter_t *choice) {
