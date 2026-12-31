@@ -314,6 +314,9 @@ typedef struct {
   shell_record_bytes_t command, operand, redirects;
   bool marker; /* Literal -- argument, not a claim about tool parsing. */
   unsigned field;
+  /* Direct terminal transfer, resolved to the enabled Bash builtin.
+   * The request's own status and consumption remain observable. */
+  shell_record_transfer_t transfer;
 } shell_record_command_t;
 shell_record_status_t
 shell_record_command(shell_record_bytes_t body,

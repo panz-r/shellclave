@@ -708,6 +708,23 @@ shell_record_command(shell_record_bytes_t body,
   if (body.length > SHELL_RECORD_INPUT_LIMIT)
     return SHELL_RECORD_LIMITED;
   shell_record_command_t cmd = {0};
+  /* The admitted command grammar contains no literal semicolon in a
+   * word. Validate both halves: finding a separator is not enough. */
+  if (!body.length)
+    return SHELL_RECORD_UNKNOWN;
+  const char *separator = memchr(body.data, ';', body.length);
+  if (separator) {
+    size_t at = (size_t)(separator - body.data);
+    shell_record_bytes_t next =
+        trimmed(separator + 1u, body.length - at - 1u, false);
+    if (is_word(next, "break"))
+      cmd.transfer = SHELL_RECORD_BREAK;
+    else if (is_word(next, "continue"))
+      cmd.transfer = SHELL_RECORD_CONTINUE;
+    else
+      return SHELL_RECORD_UNKNOWN;
+    body = trimmed(body.data, at, false);
+  }
   if (!take_word(&body, &cmd.command) || !literal_path(cmd.command) ||
       !take_word(&body, &cmd.operand))
     return SHELL_RECORD_UNKNOWN;
@@ -894,6 +911,7 @@ reached_request(unsigned n, const shell_record_read_t *read,
   if (st != SHELL_RECORD_OK)
     return st;
   *effect = (shell_record_effect_t){
+      .transfer = p->command.transfer,
       .mode = contract.mode,
       .fd = contract.mode == SHELL_RECORD_PASSIVE ? 0 : contract.input_fd,
       .demand = contract.demand,
