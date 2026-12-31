@@ -38,6 +38,7 @@ static _Thread_local shell_semantic_printf_target_observer_t
     semantic_printf_target_observer;
 static _Thread_local shell_semantic_arithmetic_observer_t
     semantic_arithmetic_observer;
+static _Thread_local shell_semantic_array_word_observer_t semantic_array_word;
 static _Thread_local void *semantic_printf_target_context;
 static _Thread_local const char *semantic_case_source;
 static _Thread_local const shell_parse_result_t *semantic_case_parse;
@@ -1516,6 +1517,12 @@ semantic_command_step(semantic_command_task_t *command,
           semantic_match_slot_assignment(input + token.position,
                                          expansion_word_end - token.position))
         goto semantic_after_word_expansion;
+      if (!command_start && !awaiting_command && !compound_end &&
+          token.position >= redirect_operand_end && semantic_array_word &&
+          semantic_array_word(input + token.position,
+                              expansion_word_end - token.position,
+                              semantic_printf_target_context))
+        goto semantic_after_word_expansion;
       unsigned capture_slot;
       if (!command_start && !awaiting_command && !compound_end &&
           token.position >= redirect_operand_end &&
@@ -2195,12 +2202,15 @@ shell_semantic_result_t shell_tokenizer_inspect_semantics_with_source_proofs(
     shell_bash_option_domain_t option_domain,
     shell_semantic_wait_operand_observer_t wait_operand,
     shell_semantic_printf_target_observer_t printf_target,
-    shell_semantic_arithmetic_observer_t arithmetic, void *proof_context) {
+    shell_semantic_arithmetic_observer_t arithmetic,
+    shell_semantic_array_word_observer_t array_word, void *proof_context) {
   shell_semantic_printf_target_observer_t previous =
       semantic_printf_target_observer;
   shell_semantic_arithmetic_observer_t previous_arithmetic =
       semantic_arithmetic_observer;
   semantic_arithmetic_observer = arithmetic;
+  shell_semantic_array_word_observer_t saved_array = semantic_array_word;
+  semantic_array_word = array_word;
   void *previous_context = semantic_printf_target_context;
   semantic_printf_target_observer = printf_target;
   semantic_printf_target_context = proof_context;
@@ -2209,6 +2219,7 @@ shell_semantic_result_t shell_tokenizer_inspect_semantics_with_source_proofs(
       case_parse, option_domain, wait_operand);
   semantic_printf_target_observer = previous;
   semantic_arithmetic_observer = previous_arithmetic;
+  semantic_array_word = saved_array;
   semantic_printf_target_context = previous_context;
   return result;
 }

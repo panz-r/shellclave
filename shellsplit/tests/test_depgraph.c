@@ -29548,6 +29548,71 @@ TEST(
   pass_count++;
 }
 
+TEST(
+    lowered_sparse_indexed_array_dispatches_defined_keys_and_distinguishes_dense_holes) {
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  const char *source = "jobs=([2]=a [5]=b); for i in \"${!jobs[@]}\"; do "
+                       "dispatch \"${jobs[i]}\"; done";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  limits.entry_plain_indexed_array_target = true;
+  for (unsigned dense = 0; dense < 2u; ++dense) {
+    if (dense)
+      source = "jobs=([2]=a [5]=b); for ((i=0;i<${#jobs[@]};i++)); do dispatch "
+               "\"${jobs[i]}\"; done";
+    ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                                &graph) == SHELL_DEP_OK);
+    shell_dep_graph_validation_t checked = shell_dep_graph_validate(&graph);
+    if (!checked.valid)
+      for (uint32_t q = 0;
+           q < checked.error_count && q < SHELL_DEP_MAX_VALIDATE_ERRORS; ++q)
+        fprintf(stderr, "%s\n", checked.errors[q].msg);
+    ASSERT(checked.valid);
+    unsigned at = 0;
+    for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+      const shell_sair_operation_t *op = &graph.sair_operations[j];
+      if (op->kind == SHELL_SAIR_VALUE_COMPOSITION &&
+          op->source_length == 12u &&
+          !memcmp(graph.sair_source + op->source_offset, "\"${jobs[i]}\"",
+                  12u)) {
+        ASSERT(at < 2u && (dense ? !op->value_len
+                                 : op->value_len == 1u &&
+                                       op->value[0] == (char)('a' + at)));
+        ++at;
+      }
+    }
+    ASSERT(at == 2u);
+    graph.entry_plain_indexed_array_target = false;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  source = "jobs=([2]=a); for i in \"${!jobs[@]}\"; do jobs=x; done";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  const char *rejected[] = {
+      "jobs=([2]=x:~); for i in 2; do dispatch \"${jobs[i]}\"; done",
+      "jobs=([2]=a); for i in 2; do dispatch \"${jobs[i++]}\"; done",
+      "jobs=([2]=a); for i in 2; do dispatch \"${other[i]}\"; done",
+      "jobs=([2]=a); for i in 2; do dispatch \"${jobs[i]}suffix\"; done",
+      "jobs=([2]=a); for i in 2; do dispatch > \"${jobs[i]}\"; done",
+      "jobs=([2]=a); for i in 2; do \"${jobs[i]}\"; done",
+      "jobs=([2]=a); for i in 2; do dispatch ${jobs[i]}; done",
+      ("jobs=([2]=a); for i in 2; do dispatch \"${jobs[i]}\" \"${other[2]}\"; "
+       "done")};
+  for (size_t j = 0; j < sizeof rejected / sizeof rejected[0]; ++j)
+    ASSERT(parse_function_entry(rejected[j], strlen(rejected[j]), ".", &limits,
+                                NULL, 0, &graph) != SHELL_DEP_OK);
+  source =
+      "jobs=(); for i in \"${!jobs[@]}\"; do dispatch \"${jobs[i]}\"; done";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+    ASSERT(graph.sair_operations[j].kind != SHELL_SAIR_COMMAND_OCCURRENCE);
+  pass_count++;
+}
+
 TEST(lowered_function_terminal_getopts_returns_actual_parser_byte) {
   shell_dep_graph_t graph;
   const char *source =
@@ -49110,6 +49175,7 @@ int main(int argc, char **argv) {
   RUN(sparse_array_first_source_declaration_requires_actual_standalone_word_boundary);
   RUN(sparse_array_count_condition_read_inventory_does_not_invent_array_scalar);
   RUN(arithmetic_for_actual_array_count_phase_uses_typed_cardinality_not_dense_index);
+  RUN(lowered_sparse_indexed_array_dispatches_defined_keys_and_distinguishes_dense_holes);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);

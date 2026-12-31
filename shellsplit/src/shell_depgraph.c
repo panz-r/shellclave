@@ -31670,10 +31670,33 @@ static bool dep_sair_certified_printf_target(const char *word, size_t length,
          dep_loop_scalar_name_allowed(actual->first, actual->first_length);
 }
 
-/* Match a single exact resolved lexical operand and the arithmetic
- * fragment it contains. The source-owned argument view has already
- * evaluated that word. A neighboring word or a recursively interpreted
- * child cannot borrow its certification. */
+static bool dep_sair_certified_array_word(const char *word, size_t length,
+                                          void *context) {
+  const shell_dep_for_arguments_t *arguments = context;
+  shell_dep_sparse_reference_t ref;
+  if (!arguments || !arguments->source_end || length < 6u || word[0] != '"' ||
+      word[length - 1u] != '"' ||
+      !shell_dep_sparse_reference(word + 1u, length - 2u, &ref) ||
+      ref.kind == SHELL_DEP_SPARSE_REFERENCE_KEYS)
+    return false;
+  size_t lo = 0, hi = arguments->view.count;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2u;
+    if ((uintptr_t)arguments->view.entries[mid].word < (uintptr_t)word)
+      lo = mid + 1u;
+    else
+      hi = mid;
+  }
+  if (lo == arguments->view.count)
+    return false;
+  const shell_analysis_argument_t *entry = &arguments->view.entries[lo];
+  return entry->word == word && entry->value && entry->value->resolved &&
+         entry->value->count == 1u && !entry->value->abstract_kind;
+}
+
+/* Match the arithmetic source exactly or locate the fragment in a
+ * resolved word. A neighboring word or nested expression cannot reuse
+ * that proof. */
 static bool dep_sair_certified_arithmetic_fragment(const char *fragment,
                                                    size_t length,
                                                    void *context) {
@@ -45055,9 +45078,10 @@ static SHELL_NONNULL(1, 2, 3, 10) shell_dep_error_t
         (range->type != SHELL_TYPE_SIMPLE &&
          range->type != SHELL_TYPE_SEMICOLON &&
          range->type != SHELL_TYPE_PIPELINE) ||
-        (range->features & ~(SHELL_FEAT_VARS | SHELL_FEAT_PIPELINE |
-                             SHELL_FEAT_COMBINED_REDIRECT |
-                             SHELL_FEAT_ANSI_C_QUOTE | SHELL_FEAT_ARITH)))
+        (range->features &
+         ~(SHELL_FEAT_VARS | SHELL_FEAT_PIPELINE |
+           SHELL_FEAT_COMBINED_REDIRECT | SHELL_FEAT_ANSI_C_QUOTE |
+           SHELL_FEAT_ARITH | (variables->array ? SHELL_FEAT_ARRAY : 0u))))
       goto failed;
     bool token_limit =
         scan_tokens(body, range->start, range->len, range->kind, &tokens);
@@ -45680,6 +45704,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
               : NULL,
           resolver && resolver->expand == dep_for_lookup_resolved_argument
               ? dep_sair_certified_arithmetic_fragment
+              : NULL,
+          resolver && resolver->expand == dep_for_lookup_resolved_argument
+              ? dep_sair_certified_array_word
               : NULL,
           resolver && resolver->expand == dep_for_lookup_resolved_argument
               ? resolver->context
@@ -58559,8 +58586,39 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
       dep_loop_initialize_entry_bindings(&script, entry, entry_count);
   if (lowering_status != SHELL_DEP_OK)
     return dep_stop_graph_construction(out, lowering_status);
+  shell_dep_sparse_literal_array_t array;
+  shell_dep_word_value_t array_values[SHELL_DEP_MAX_TOKENS];
+  size_t array_start, array_end, array_next;
+  size_t list_start = opening;
+  if (shell_dep_sparse_array_source_prefix(cmd, length, &array_start,
+                                           &array_end, &array_next, &array)) {
+    if (!limits->entry_plain_indexed_array_target ||
+        limits->entry_fixed_errexit || allow_abstract || refinement || !count ||
+        array_start != opening || spans[0].start < array_next ||
+        dep_for_find_bound_variable(
+            &(dep_loop_variable_view_t){.values = script.variables,
+                                        .links = script.variable_links,
+                                        .root = script.variable_root},
+            array.name, array.name_length))
+      return dep_stop_graph_construction(out, SHELL_DEP_EUNMODELED);
+    shell_sair_operation_t marker;
+    if (!shell_dep_sparse_array_marker(cmd, length, array_start,
+                                       array_end - array_start, 1u, &marker,
+                                       &array) ||
+        !dep_sair_sparse_array_values(&array, array_values, false))
+      return dep_stop_graph_construction(
+          out, dep_composition_status(SHELL_DEP_EUNMODELED));
+    lowering_status =
+        dep_sair_push(script.operations, &script.operation_count, marker);
+    if (lowering_status != SHELL_DEP_OK)
+      return dep_stop_graph_construction(out, lowering_status);
+    script.array = &array;
+    script.array_values = array_values;
+    script.observed_status = 1u;
+    list_start = array_next;
+  }
   dep_loop_transfer_t transfer;
-  lowering_status = dep_loop_lower_list(&script, opening, length,
+  lowering_status = dep_loop_lower_list(&script, list_start, length,
                                         DEP_LOOP_TRANSFER_NONE, &transfer);
   if (lowering_status != SHELL_DEP_OK)
     return dep_stop_graph_construction(out, lowering_status);
@@ -58642,6 +58700,14 @@ size_t shell_analysis_loop_start(const char *source, size_t length) {
   if (length > UINT32_MAX)
     return length;
   size_t start = shell_source_skip_list_trivia(source, length, 0);
+  shell_dep_sparse_literal_array_t array;
+  size_t array_start, array_end, array_next;
+  if (shell_dep_sparse_array_source_prefix(source, length, &array_start,
+                                           &array_end, &array_next, &array) &&
+      dep_loop_keyword(
+          source, length,
+          shell_source_skip_list_trivia(source, length, array_next)))
+    return start;
   /* Function declarations enter the same source-owned semantic engine.
    * Do not interpret dormant body ranges as ordinary reached commands. */
   bool possible_function = memchr(source, '{', length) != NULL;
@@ -68245,8 +68311,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
                          op->kind == SHELL_SAIR_VALUE_COMPOSITION ||
                          op->kind == SHELL_SAIR_ARGUMENT_VECTOR;
     if (op->kind < SHELL_SAIR_SCALAR_READ ||
-        op->kind > SHELL_SAIR_ARITHMETIC_FOR_BODY_RESULT ||
-        !op->before_ordinal || op->before_ordinal > final_ordinal + 1 ||
+        op->kind > SHELL_SAIR_SPARSE_ARRAY_KEYS || !op->before_ordinal ||
+        op->before_ordinal > final_ordinal + 1 ||
         (i &&
          op->before_ordinal < graph->sair_operations[i - 1].before_ordinal) ||
         !op->source_length || op->source_offset >= graph->sair_source_len ||
@@ -70238,9 +70304,29 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         .case_path_count = case_path_count};
     dep_loop_transfer_t transfer;
     bool storage_failed = shell_source_allocation_failed();
-    bool replayed =
-        dep_sair_journal_list(&journal, 0, graph->sair_source_len, 0, 0,
-                              SHELL_SAIR_NO_SELECTION, &transfer);
+    size_t replay_start = 0;
+    bool replayed = true;
+    if (graph->sair_operation_count &&
+        graph->sair_operations[0].kind == SHELL_SAIR_SPARSE_ARRAY_REPLACE) {
+      shell_dep_sparse_literal_array_t array;
+      size_t start, end, next;
+      replayed =
+          graph->entry_plain_indexed_array_target &&
+          !graph->entry_fixed_errexit &&
+          shell_dep_sparse_array_source_prefix(graph->sair_source,
+                                               graph->sair_source_len, &start,
+                                               &end, &next, &array) &&
+          dep_sair_journal_take(&journal, SHELL_SAIR_SPARSE_ARRAY_REPLACE,
+                                start, end, false) != NULL;
+      if (replayed) {
+        replay_start = next;
+        journal.last_status = 1u;
+        journal.boundary_status_available = true;
+      }
+    }
+    replayed = replayed && dep_sair_journal_list(
+                               &journal, replay_start, graph->sair_source_len,
+                               0, 0, SHELL_SAIR_NO_SELECTION, &transfer);
     storage_failed = storage_failed || shell_source_allocation_failed();
     /* A traversal frame that could not be allocated, earlier in this
      * validation or in the replay, leaves the replay without a verdict about

@@ -157,6 +157,11 @@ typedef bool (*shell_semantic_printf_target_observer_t)(const char *word,
 typedef bool (*shell_semantic_arithmetic_observer_t)(const char *fragment,
                                                      size_t length,
                                                      void *context);
+/* Only a whole, independently resolved quoted data argument. Never a
+ * command head, assignment, redirect operand or nested expansion. */
+typedef bool (*shell_semantic_array_word_observer_t)(const char *word,
+                                                     size_t length,
+                                                     void *context);
 shell_semantic_result_t shell_tokenizer_inspect_semantics_with_source_proofs(
     const char *input, size_t input_length,
     shell_semantic_token_observer_t observer,
@@ -168,7 +173,8 @@ shell_semantic_result_t shell_tokenizer_inspect_semantics_with_source_proofs(
     shell_bash_option_domain_t option_domain,
     shell_semantic_wait_operand_observer_t wait_operand,
     shell_semantic_printf_target_observer_t printf_target,
-    shell_semantic_arithmetic_observer_t arithmetic, void *proof_context)
+    shell_semantic_arithmetic_observer_t arithmetic,
+    shell_semantic_array_word_observer_t array_word, void *proof_context)
     SHELL_NONNULL(1, 3, 4, 5, 8);
 
 /* Inspect an already-delimited arithmetic body for array semantics. This
