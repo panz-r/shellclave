@@ -49310,7 +49310,7 @@ typedef struct {
   dep_sair_local_save_t *locals;
   shell_dep_getopts_activation_cursor_t getopts_cursor;
   shell_dep_getopts_source_scope_t *getopts_scope;
-  bool getopts_touched;
+  bool getopts_touched, getopts_env_opaque;
   bool return_pending;
   uint16_t return_raw;
   bool fixed_function_errexit, observe_root_status;
@@ -49809,7 +49809,7 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   shell_dep_error_t status;
   if (!plan->event_count)
     return SHELL_DEP_EUNMODELED;
-  if (script->getopts_touched) {
+  if (script->getopts_touched && !script->getopts_env_opaque) {
     for (unsigned j = 0; j < plan->body.count; ++j) {
       const shell_range_t *range = &plan->body.cmds[j];
       if (range->kind != SHELL_COMMAND_SIMPLE)
@@ -51213,6 +51213,10 @@ dep_loop_record_getopts_step(dep_loop_lowering_t *script, size_t start,
   script->observed_status =
       dep_sair_invert_status(assigned.raw_status, inversion);
   script->getopts_touched = true;
+  /* The actual retained parent getopts invocation already carries the
+   * policy-neutral opaque export transfer for both parser variables. A
+   * later launch must not inherit a fabricated exact entry value. */
+  script->getopts_env_opaque = true;
   *raw = assigned.raw_status;
   return SHELL_DEP_OK;
 }
@@ -65154,7 +65158,7 @@ typedef struct {
       *local_saves[SHELL_MAX_GROUPS * DEP_SAIR_CALL_DEPTH];
   unsigned local_count, local_base;
   const shell_sair_operation_t *getopts_local;
-  bool getopts_touched;
+  bool getopts_touched, getopts_env_opaque;
   bool return_pending;
   uint16_t return_raw;
   bool fixed_function_errexit, observe_root_status;
@@ -65915,7 +65919,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
                                  false);
     if (!last)
       return false;
-    if (r->getopts_touched &&
+    if (r->getopts_touched && !r->getopts_env_opaque &&
         !dep_getopts_post_state_command(&tokens.tokens[0]))
       return false;
     if (shell_dep_getopts_form(cmd) != SHELL_DEP_GETOPTS_NOT_PARENT) {
@@ -65943,6 +65947,12 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
             store->index >= r->graph->scalar_assignment_count)
           return false;
       }
+      if (shell_dep_getopts_scalar_effect(cmd, "OPTIND", 6u) !=
+              SHELL_DEP_GETOPTS_SCALAR_OPAQUE ||
+          shell_dep_getopts_scalar_effect(cmd, "OPTARG", 6u) !=
+              SHELL_DEP_GETOPTS_SCALAR_OPAQUE)
+        return false;
+      r->getopts_env_opaque = true;
       r->last_status = dep_sair_invert_status((uint16_t)last->detail,
                                               range->pipeline_negation_count);
       status_available = true;

@@ -28706,6 +28706,34 @@ TEST(lowered_function_terminal_getopts_returns_actual_parser_byte) {
   pass_count++;
 }
 
+TEST(
+    lowered_getopts_external_launch_requires_represented_parser_environment_transfer) {
+  shell_dep_graph_t graph;
+  const char *source = "work() { local OPTIND=1; getopts :o: option; logtool "
+                       "\"$OPTARG\"; :; }; work -oval";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  bool found = false;
+  for (uint32_t j = 0; j < graph.node_count; ++j) {
+    const shell_dep_node_t *node = &graph.nodes[j];
+    if (node->type == SHELL_NODE_CMD &&
+        shell_dep_getopts_form(&node->cmd) == SHELL_DEP_GETOPTS_POSITIONAL) {
+      ASSERT(shell_dep_getopts_scalar_effect(&node->cmd, "OPTIND", 6u) ==
+             SHELL_DEP_GETOPTS_SCALAR_OPAQUE);
+      ASSERT(shell_dep_getopts_scalar_effect(&node->cmd, "OPTARG", 6u) ==
+             SHELL_DEP_GETOPTS_SCALAR_OPAQUE);
+      found = true;
+    }
+  }
+  ASSERT(found);
+  source = "work() { local OPTIND=1; logtool before; getopts :o: option; :; }; "
+           "work -oval";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -48052,6 +48080,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_getopts_actual_local_cursor_and_scalar_outputs);
   RUN(lowered_function_getopts_while_cursor_guard_and_final_failed_assignment);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
+  RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

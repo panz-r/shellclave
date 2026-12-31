@@ -3057,6 +3057,38 @@ static void test_function_arithmetic_store_reaches_shared_policy_argv(void) {
   st_policy_free(danger);
 }
 
+static void test_function_getopts_actual_optarg_reaches_effect_argv(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate,
+                                SG_REJECT_MASK_DEFAULT &
+                                    ~(SHELL_FEAT_FUNCTION | SHELL_FEAT_LOOPS |
+                                      SHELL_FEAT_CASE)) == SG_OK);
+  st_policy_t *commands = command_policy("logtool *");
+  add_command_pattern(commands, "getopts * *");
+  add_command_pattern(commands, ":");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *danger = command_policy("logtool danger");
+  const sg_effect_rule_t rule = {
+      .id = 9689,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = danger}};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "work() { local OPTIND=1; while getopts :o: option; do logtool "
+        "\"$OPTARG\"; done; :; }; work -odanger",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 9689);
+  check(gate,
+        "work() { local OPTIND=1; while getopts :o: option; do logtool "
+        "\"$OPTARG\"; done; :; }; work -osafe",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(danger);
+}
+
 static void test_function_activation_shared_command_and_effect_argv(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -82347,6 +82379,7 @@ int main(void) {
   test_function_vector_declared_actual_path_operand();
   test_function_bound_arithmetic_reached_effect();
   test_function_arithmetic_store_reaches_shared_policy_argv();
+  test_function_getopts_actual_optarg_reaches_effect_argv();
   test_function_activation_shared_command_and_effect_argv();
   test_protected_declared_operand();
   test_same_command_operand_pair();
