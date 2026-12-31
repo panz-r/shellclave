@@ -65017,6 +65017,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
   const dep_sair_positional_frame_t *caller_positionals[DEP_SAIR_CALL_DEPTH];
   uint16_t saved_optind[DEP_SAIR_CALL_DEPTH] = {0};
   bool local_optind[DEP_SAIR_CALL_DEPTH] = {0};
+  struct {
+    uint32_t owner;
+    uint16_t last;
+  } arithmetic_frames[SHELL_MAX_GROUPS];
+  unsigned arithmetic_depth = 0;
   for (uint32_t i = 0; i < g->node_count && r->valid; ++i) {
     const shell_dep_node_t *node = &g->nodes[i];
     if (node->type != SHELL_NODE_CMD)
@@ -65132,6 +65137,37 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
       } else if (op->kind == SHELL_SAIR_COMPOUND_RESULT ||
                  op->kind == SHELL_SAIR_FUNCTION_STATUS) {
         variable_view.observed_status = (uint16_t)op->detail;
+      } else if (op->kind == SHELL_SAIR_ARITHMETIC_FOR_PHASE) {
+        unsigned role = op->detail & 3u;
+        if (role == SHELL_ARITH_FOR_INITIALIZE) {
+          if (arithmetic_depth == SHELL_MAX_GROUPS) {
+            dep_validation_error(r, "arithmetic for argument stack overflow");
+            break;
+          }
+          arithmetic_frames[arithmetic_depth].owner = op->index;
+          arithmetic_frames[arithmetic_depth++].last = 1u;
+        } else if (!arithmetic_depth ||
+                   arithmetic_frames[arithmetic_depth - 1u].owner !=
+                       op->index) {
+          dep_validation_error(r, "orphan arithmetic for header");
+          break;
+        } else if (role == SHELL_ARITH_FOR_CONDITION && !(op->detail & 8u)) {
+          variable_view.observed_status =
+              arithmetic_frames[--arithmetic_depth].last;
+        }
+      } else if (op->kind == SHELL_SAIR_ARITHMETIC_FOR_BODY_RESULT) {
+        if (!arithmetic_depth ||
+            arithmetic_frames[arithmetic_depth - 1u].owner != op->index) {
+          dep_validation_error(r, "orphan arithmetic for body");
+          break;
+        }
+        variable_view.observed_status = (uint16_t)(op->detail & 511u);
+        arithmetic_frames[arithmetic_depth - 1u].last =
+            variable_view.observed_status;
+        unsigned transfer = op->detail >> 9;
+        if (transfer == SHELL_ARITH_FOR_BODY_BREAK ||
+            transfer == SHELL_ARITH_FOR_BODY_RETURN)
+          --arithmetic_depth;
       } else if (op->kind == SHELL_SAIR_GETOPTS_STEP) {
         variable_view.observed_optind = (uint16_t)((op->detail >> 16) + 1u);
         const shell_sair_operation_t *command =
@@ -67408,8 +67444,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
                          op->kind == SHELL_SAIR_VALUE_COMPOSITION ||
                          op->kind == SHELL_SAIR_ARGUMENT_VECTOR;
     if (op->kind < SHELL_SAIR_SCALAR_READ ||
-        op->kind > SHELL_SAIR_GETOPTS_RESTART || !op->before_ordinal ||
-        op->before_ordinal > final_ordinal + 1 ||
+        op->kind > SHELL_SAIR_ARITHMETIC_FOR_BODY_RESULT ||
+        !op->before_ordinal || op->before_ordinal > final_ordinal + 1 ||
         (i &&
          op->before_ordinal < graph->sair_operations[i - 1].before_ordinal) ||
         !op->source_length || op->source_offset >= graph->sair_source_len ||
@@ -67474,6 +67510,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
   uint64_t stateful_spans = 0, transfer_spans = 0;
   for (size_t j = 0; j < span_count; ++j) {
     switch (spans[j].kind) {
+    case SHELL_LOOP_FOR_ARITHMETIC:
     case SHELL_LOOP_FOR_LIST:
     case SHELL_LOOP_WHILE:
     case SHELL_LOOP_UNTIL:
@@ -67598,6 +67635,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
   unsigned activation_depth = 0;
   uint64_t active_functions = 0;
   dep_sair_loop_state_t loop_state[SHELL_MAX_GROUPS] = {0};
+  shell_arithmetic_for_control_t arithmetic_control[SHELL_MAX_GROUPS];
+  uint64_t active_arithmetic = 0;
   dep_sair_guard_state_t guard_state[SHELL_MAX_GROUPS] = {0};
   uint64_t claimed[(SHELL_SAIR_MAX_OPERATIONS + 63u) / 64u] = {0};
   for (uint32_t i = 0; i < graph->sair_operation_count && result->valid; ++i) {
@@ -67642,6 +67681,21 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
                    control_offset < owner->body_end) {
           ok &= state->active && !state->broken;
         }
+      }
+      if (owner->kind == SHELL_LOOP_FOR_ARITHMETIC) {
+        uint64_t bit = UINT64_C(1) << j;
+        if (control_offset < owner->start || control_offset >= owner->end) {
+          if (active_arithmetic & bit) {
+            ok &=
+                arithmetic_control[j].phase == SHELL_ARITH_FOR_CONTROL_DONE ||
+                arithmetic_control[j].phase == SHELL_ARITH_FOR_CONTROL_RETURNED;
+            active_arithmetic &= ~bit;
+          }
+        } else if (control_offset >= owner->body_start &&
+                   control_offset < owner->body_end)
+          ok &= (active_arithmetic & bit) &&
+                arithmetic_control[j].phase == SHELL_ARITH_FOR_CONTROL_BODY;
+        continue;
       }
       if (owner->kind == SHELL_LOOP_IF || owner->kind == SHELL_LOOP_WHILE ||
           owner->kind == SHELL_LOOP_UNTIL) {
@@ -68268,8 +68322,61 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
                  &graph->sair_operations[first], i - first,
                  &arithmetic_for_value) &&
              dep_sair_claim_observations(claimed, first, i, &claimed_count);
+      if (ok) {
+        uint64_t bit = UINT64_C(1) << owner;
+        if (role == SHELL_ARITH_FOR_INITIALIZE) {
+          if (active_arithmetic & bit)
+            ok &= arithmetic_control[owner].phase ==
+                      SHELL_ARITH_FOR_CONTROL_DONE ||
+                  arithmetic_control[owner].phase ==
+                      SHELL_ARITH_FOR_CONTROL_RETURNED;
+          ok &= shell_arithmetic_for_control_begin(
+              variable_view.observed_status, &arithmetic_control[owner]);
+          active_arithmetic |= bit;
+        }
+        ok &= (active_arithmetic & bit) &&
+              shell_arithmetic_for_control_expression(
+                  &arithmetic_control[owner],
+                  (shell_arithmetic_for_phase_t)role, &arithmetic_for_value);
+        if (ok)
+          variable_view.observed_status =
+              arithmetic_control[owner].observed_status;
+      }
       if (ok && arithmetic_for_value.store)
         arithmetic_for_store_phase = op;
+      break;
+    }
+    case SHELL_SAIR_ARITHMETIC_FOR_BODY_RESULT: {
+      size_t owner = span_count;
+      for (size_t j = 0; j < span_count; ++j)
+        if (spans[j].kind == SHELL_LOOP_FOR_ARITHMETIC &&
+            spans[j].start == op->index) {
+          owner = j;
+          break;
+        }
+      unsigned transfer = op->detail >> 9;
+      uint16_t raw = variable_view.observed_status;
+      if (transfer == SHELL_ARITH_FOR_BODY_BREAK ||
+          transfer == SHELL_ARITH_FOR_BODY_CONTINUE)
+        raw = 1u;
+      else if (transfer == SHELL_ARITH_FOR_BODY_RETURN) {
+        if (!activation_depth || !activations[activation_depth - 1u].request) {
+          ok = false;
+          break;
+        }
+        raw = activations[activation_depth - 1u].tail.raw;
+      }
+      ok &= owner < span_count &&
+            (active_arithmetic & (UINT64_C(1) << owner)) &&
+            transfer <= SHELL_ARITH_FOR_BODY_RETURN;
+      if (ok)
+        ok = shell_dep_arithmetic_for_body_replay(
+            &spans[owner], &arithmetic_control[owner],
+            (shell_arithmetic_for_body_transfer_t)transfer, raw,
+            op->before_ordinal, op);
+      if (ok)
+        variable_view.observed_status =
+            arithmetic_control[owner].observed_status;
       break;
     }
     case SHELL_SAIR_GETOPTS_STEP: {
@@ -69202,6 +69309,12 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     if (!ok)
       dep_validation_error(result, "inconsistent SAIR operation %u (kind %u)",
                            i, op->kind);
+  }
+  for (uint64_t pending = active_arithmetic; pending; pending &= pending - 1u) {
+    unsigned j = shell_ctz64(pending);
+    if (arithmetic_control[j].phase != SHELL_ARITH_FOR_CONTROL_DONE &&
+        arithmetic_control[j].phase != SHELL_ARITH_FOR_CONTROL_RETURNED)
+      dep_validation_error(result, "incomplete arithmetic for control replay");
   }
   if (activation_depth && result->valid)
     dep_validation_error(result, "missing function activation return");
