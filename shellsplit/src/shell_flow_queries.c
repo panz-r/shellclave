@@ -1174,6 +1174,12 @@ bool shell_flow_sair_getopts_scope_index_build(
       }
       cursor = 1u;
       break;
+    case SHELL_SAIR_GETOPTS_RESTART:
+      if (!depth || stack[depth - 1u].owner != op->index ||
+          !stack[depth - 1u].local || op->detail != 1u)
+        goto failed;
+      cursor = 1u;
+      break;
     case SHELL_SAIR_GETOPTS_LOCAL_RESTORE:
       if (!depth || stack[depth - 1u].owner != op->index ||
           !stack[depth - 1u].local || op->detail)

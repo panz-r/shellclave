@@ -51032,6 +51032,13 @@ static bool dep_sair_function_tail(const char *source,
       .last_start = start,
       .last_end = start + last->len,
       .negated_terminal = (last->pipeline_negation_count & 1u) != 0};
+  if (dep_getopts_restart_request(source + start, last->len)) {
+    if (last->modifiers || last->pipeline_time_mode != SHELL_PIPE_TIME_NONE)
+      return false;
+    tail->raw = 1u;
+    tail->assignment_terminal = true;
+    return true;
+  }
   shell_dep_cmd_t getopts_request;
   if (dep_getopts_admitted_source_request(&argv, &getopts_request)) {
     if (last->pipeline_time_mode != SHELL_PIPE_TIME_NONE)
@@ -51616,8 +51623,11 @@ static SHELL_NONNULL(1) shell_dep_error_t
           ++cursor;
         continue;
       }
+      bool restart = script->active_function &&
+                     dep_getopts_restart_request(source + offset, r->len);
       if (script->active_function &&
-          dep_getopts_local_reset_request(source + offset, r->len)) {
+          (restart ||
+           dep_getopts_local_reset_request(source + offset, r->len))) {
         if (plan->body.group_count || r->modifiers ||
             (r->features & SHELL_FEAT_BACKGROUND) ||
             (r->type != SHELL_TYPE_SIMPLE && r->type != SHELL_TYPE_SEMICOLON) ||
@@ -51634,7 +51644,9 @@ static SHELL_NONNULL(1) shell_dep_error_t
         size_t owner = script->spans[script->active_function - 1u].start;
         if (!shell_dep_getopts_scope_marker(
                 &script->getopts_cursor, script->getopts_scope, source,
-                offset + r->len, SHELL_SAIR_GETOPTS_LOCAL_RESET,
+                offset + r->len,
+                restart ? SHELL_SAIR_GETOPTS_RESTART
+                        : SHELL_SAIR_GETOPTS_LOCAL_RESET,
                 (uint32_t)script->segment_count + 1u, owner, offset, r->len,
                 &marker))
           return SHELL_DEP_EUNMODELED;
@@ -64718,6 +64730,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
                       (uint16_t)command->detail,
                       g->nodes[command->index].cmd.pipeline_negation_count)
                 : 0u;
+      } else if (op->kind == SHELL_SAIR_GETOPTS_RESTART) {
+        if (!activation_depth || !local_optind[activation_depth - 1u]) {
+          dep_validation_error(r, "orphan parser cursor restart");
+          break;
+        }
+        variable_view.observed_status = 1u;
+        variable_view.observed_optind = 1u;
       } else if (op->kind == SHELL_SAIR_GETOPTS_LOCAL_RESET) {
         if (!activation_depth) {
           dep_validation_error(r, "orphan parser cursor reset");
@@ -65665,8 +65684,12 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
     bool incoming_status = status_available;
     uint16_t incoming_byte = r->last_status;
     r->last_status = 0u;
-    if (r->active_function && dep_getopts_local_reset_request(
-                                  source + start + range->start, range->len)) {
+    bool restart =
+        r->active_function &&
+        dep_getopts_restart_request(source + start + range->start, range->len);
+    if (r->active_function &&
+        (restart || dep_getopts_local_reset_request(
+                        source + start + range->start, range->len))) {
       if (guard || range->modifiers ||
           (range->features & SHELL_FEAT_BACKGROUND) ||
           (range->type != SHELL_TYPE_SIMPLE &&
@@ -65680,11 +65703,14 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
         last = NULL;
       }
       size_t location = start + range->start;
-      const shell_sair_operation_t *reset =
-          dep_sair_journal_take(r, SHELL_SAIR_GETOPTS_LOCAL_RESET, location,
-                                location + range->len, false);
+      const shell_sair_operation_t *reset = dep_sair_journal_take(
+          r,
+          restart ? SHELL_SAIR_GETOPTS_RESTART : SHELL_SAIR_GETOPTS_LOCAL_RESET,
+          location, location + range->len, false);
       if (!reset || reset->index != r->spans[r->active_function - 1u].start ||
           reset->detail != 1u)
+        return false;
+      if (restart && !r->getopts_local)
         return false;
       if (!r->getopts_local)
         r->getopts_local = reset;
@@ -65692,7 +65718,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       r->getopts_known = true;
       status_available = true;
       r->last_status = 1u;
-      if (tokens.count == 2u)
+      if (restart || tokens.count == 2u)
         continue;
       memmove(&tokens.tokens[1], &tokens.tokens[2],
               (tokens.count - 2u) * sizeof tokens.tokens[0]);
@@ -66969,7 +66995,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
                          op->kind == SHELL_SAIR_VALUE_COMPOSITION ||
                          op->kind == SHELL_SAIR_ARGUMENT_VECTOR;
     if (op->kind < SHELL_SAIR_SCALAR_READ ||
-        op->kind > SHELL_SAIR_GETOPTS_STORE || !op->before_ordinal ||
+        op->kind > SHELL_SAIR_GETOPTS_RESTART || !op->before_ordinal ||
         op->before_ordinal > final_ordinal + 1 ||
         (i &&
          op->before_ordinal < graph->sair_operations[i - 1].before_ordinal) ||
@@ -67328,6 +67354,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       }
       break;
     }
+    case SHELL_SAIR_GETOPTS_RESTART:
     case SHELL_SAIR_GETOPTS_LOCAL_RESET:
     case SHELL_SAIR_GETOPTS_LOCAL_RESTORE: {
       if (!activation_depth) {
@@ -67342,7 +67369,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           shell_dep_getopts_scope_marker_replay(
               &getopts_cursor, &activations[depth].getopts, graph->sair_source,
               graph->sair_source_len, op->before_ordinal, def->start, op);
-      if (op->kind == SHELL_SAIR_GETOPTS_LOCAL_RESET)
+      if (op->kind != SHELL_SAIR_GETOPTS_LOCAL_RESTORE)
         variable_view.observed_status = 1u;
       unsigned optind = 0;
       (void)shell_dep_getopts_activation_index(&getopts_cursor, &optind);
@@ -67548,7 +67575,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
               (((last->kind == SHELL_SAIR_SCALAR_ASSIGNMENT ||
                  last->kind == SHELL_SAIR_LOCAL_BINDING) &&
                 last->detail == SHELL_SAIR_ASSIGNMENT_COMMAND_END) ||
-               last->kind == SHELL_SAIR_PRINTF_STORE) &&
+               last->kind == SHELL_SAIR_PRINTF_STORE ||
+               (last->kind == SHELL_SAIR_GETOPTS_RESTART &&
+                last->detail == 1u)) &&
               last->source_offset >= tail->last_start &&
               last->source_offset + last->source_length <= tail->last_end &&
               tail->raw == 1u;
