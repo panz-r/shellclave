@@ -31830,7 +31830,7 @@ static SHELL_NONNULL(2, 4) bool dep_for_character_bounds(
  * reached segments until the next successful replacement. */
 typedef struct {
   unsigned count;
-  shell_dep_word_value_t fields[];
+  const shell_dep_word_value_t *fields;
 } dep_sair_positional_frame_t;
 
 static shell_dep_error_t dep_composition_status(shell_dep_error_t status);
@@ -31850,54 +31850,6 @@ static bool dep_sair_literal_set_argv(const dep_token_list_t *tokens) {
       return false;
   }
   return true;
-}
-
-static shell_dep_error_t
-dep_sair_literal_positional_frame(const dep_token_list_t *tokens, bool replay,
-                                  const dep_sair_positional_frame_t **out) {
-  if (!dep_sair_literal_set_argv(tokens))
-    return dep_composition_status(SHELL_DEP_EUNMODELED);
-  size_t count = tokens->count - 2u;
-  size_t bytes = sizeof(dep_sair_positional_frame_t) +
-                 count * sizeof(shell_dep_word_value_t);
-  dep_sair_positional_frame_t *frame =
-      replay ? shell_source_stack_push(bytes,
-                                       _Alignof(dep_sair_positional_frame_t))
-             : shell_source_scratch_take_array(
-                   1u, bytes, _Alignof(dep_sair_positional_frame_t));
-  if (!frame)
-    return SHELL_DEP_EWORKSPACE;
-  frame->count = (unsigned)count;
-  for (unsigned j = 0; j < frame->count; ++j) {
-    const dep_token_t *arg = &tokens->tokens[j + 2u];
-    size_t width, actual;
-    if (!shell_word_visit_static_argument(arg->start, arg->len, NULL, NULL,
-                                          &width))
-      return dep_composition_status(SHELL_DEP_EUNMODELED);
-    char *bytes;
-    if (replay) {
-      bytes = shell_source_stack_push(width ? width : 1u, 1u);
-      if (!bytes)
-        return SHELL_DEP_EWORKSPACE;
-      frame->fields[j] = (shell_dep_word_value_t){.first = bytes,
-                                                  .first_length = width,
-                                                  .count = 1u,
-                                                  .resolved = true,
-                                                  .dynamic = true};
-    } else {
-      shell_dep_error_t status =
-          dep_for_allocate_word_record(width, &frame->fields[j], &bytes);
-      if (status != SHELL_DEP_OK)
-        return status;
-    }
-    if (!shell_word_write_static_argument(arg->start, arg->len, bytes, width,
-                                          &actual) ||
-        actual != width)
-      return dep_composition_status(SHELL_DEP_EUNMODELED);
-    frame->fields[j].loop_plain = dep_for_measure_display(&frame->fields[j]);
-  }
-  *out = frame;
-  return SHELL_DEP_OK;
 }
 
 typedef struct {
@@ -36296,6 +36248,67 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
                                    const shell_dep_word_value_t **value) {
   return dep_for_resolve_argument_field_mode(word, variables, default_ifs,
                                              cache, true, value);
+}
+
+static dep_sair_positional_frame_t *
+dep_sair_allocate_frame(size_t count, bool replay,
+                        shell_dep_word_value_t **fields) {
+  size_t bytes = sizeof(dep_sair_positional_frame_t) +
+                 count * sizeof(shell_dep_word_value_t);
+  dep_sair_positional_frame_t *frame =
+      replay ? shell_source_stack_push(bytes,
+                                       _Alignof(dep_sair_positional_frame_t))
+             : shell_source_scratch_take_array(
+                   1u, bytes, _Alignof(dep_sair_positional_frame_t));
+  if (!frame)
+    return NULL;
+  frame->count = (unsigned)count;
+  *fields = (shell_dep_word_value_t *)(frame + 1);
+  frame->fields = *fields;
+  return frame;
+}
+
+static shell_dep_error_t
+dep_sair_literal_positional_frame(const dep_token_list_t *tokens, bool replay,
+                                  const dep_sair_positional_frame_t **out) {
+  if (!dep_sair_literal_set_argv(tokens))
+    return dep_composition_status(SHELL_DEP_EUNMODELED);
+  size_t count = tokens->count - 2u;
+  shell_dep_word_value_t *fields;
+  dep_sair_positional_frame_t *frame =
+      dep_sair_allocate_frame(count, replay, &fields);
+  if (!frame)
+    return SHELL_DEP_EWORKSPACE;
+  for (unsigned j = 0; j < frame->count; ++j) {
+    const dep_token_t *arg = &tokens->tokens[j + 2u];
+    size_t width, actual;
+    if (!shell_word_visit_static_argument(arg->start, arg->len, NULL, NULL,
+                                          &width))
+      return dep_composition_status(SHELL_DEP_EUNMODELED);
+    char *bytes;
+    if (replay) {
+      bytes = shell_source_stack_push(width ? width : 1u, 1u);
+      if (!bytes)
+        return SHELL_DEP_EWORKSPACE;
+      fields[j] = (shell_dep_word_value_t){.first = bytes,
+                                           .first_length = width,
+                                           .count = 1u,
+                                           .resolved = true,
+                                           .dynamic = true};
+    } else {
+      shell_dep_error_t status =
+          dep_for_allocate_word_record(width, &fields[j], &bytes);
+      if (status != SHELL_DEP_OK)
+        return status;
+    }
+    if (!shell_word_write_static_argument(arg->start, arg->len, bytes, width,
+                                          &actual) ||
+        actual != width)
+      return dep_composition_status(SHELL_DEP_EUNMODELED);
+    fields[j].loop_plain = dep_for_measure_display(&fields[j]);
+  }
+  *out = frame;
+  return SHELL_DEP_OK;
 }
 
 static bool dep_for_command_byte(unsigned char byte, size_t offset,
