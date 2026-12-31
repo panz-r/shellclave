@@ -25151,6 +25151,31 @@ TEST(lowered_zero_shift_preserves_unknown_entry_frame) {
   pass_count++;
 }
 
+TEST(lowered_dynamic_positional_replacement_uses_incoming_frame) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("set -- a b; for i in x; do set -- \"$2\" \"$1\" \"$i\"; echo "
+               "\"$1\" \"$2\" \"$3\"; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const char expected[] = "baxbax";
+  unsigned observed = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION)
+      ASSERT(observed < 6 && op->value_len == 1 &&
+             op->value[0] == expected[observed++]);
+  }
+  ASSERT(observed == 6);
+  ASSERT(parse("set -- 'a b'; for i in x; do set -- $1; done", &graph) !=
+         SHELL_DEP_OK);
+  ASSERT(parse("for i in x; do set -- \"$unknown\"; done", &graph) !=
+         SHELL_DEP_OK);
+  ASSERT(parse("set -- a; for i in x; do set -- \"$2\"; echo \"$#\"; done",
+               &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(lowered_loop_redirect_before_transfer) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x y; do >out echo \"$i\"; break; done", &graph) ==
@@ -44196,6 +44221,7 @@ int main(int argc, char **argv) {
   RUN(lowered_guarded_shift_failure_preserves_actual_frame);
   RUN(lowered_positionals_drive_bounded_loop_progress);
   RUN(lowered_zero_shift_preserves_unknown_entry_frame);
+  RUN(lowered_dynamic_positional_replacement_uses_incoming_frame);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);

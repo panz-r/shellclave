@@ -31835,21 +31835,21 @@ typedef struct {
 
 static shell_dep_error_t dep_composition_status(shell_dep_error_t status);
 
-static bool dep_sair_literal_set_argv(const dep_token_list_t *tokens) {
+static bool dep_sair_set_argv_shape(const dep_token_list_t *tokens) {
   if (tokens->count < 2u ||
       !dep_token_static_equals(&tokens->tokens[0], "set") ||
-      !dep_token_static_equals(&tokens->tokens[1], "--") ||
-      dep_set_literal_positional_return(tokens, 0) != SHELL_DEP_RETURN_SUCCESS)
+      !dep_token_static_equals(&tokens->tokens[1], "--"))
     return false;
   for (uint32_t j = 2u; j < tokens->count; ++j) {
     const dep_token_t *arg = &tokens->tokens[j];
     size_t decoded;
     if (classify_redirect(arg) != DEP_REDIRECT_NONE ||
-        !shell_word_visit_static_argument(arg->start, arg->len, NULL, NULL,
-                                          &decoded))
+        (!shell_source_argument_has_dynamic_syntax(arg->start, arg->len) &&
+         !shell_word_visit_static_argument(arg->start, arg->len, NULL, NULL,
+                                           &decoded)))
       return false;
   }
-  return true;
+  return !shell_source_work_exhausted();
 }
 
 static bool dep_sair_shift_count(const char *bytes, size_t width,
@@ -36336,47 +36336,84 @@ dep_sair_allocate_frame(size_t count, bool replay,
   return frame;
 }
 
+/* Expand all replacement operands against the same immutable incoming
+ * activation. Admit only complete one-field passive expansions here. Replay
+ * retains its selected bytes separately from temporary word scratch. */
 static shell_dep_error_t
-dep_sair_literal_positional_frame(const dep_token_list_t *tokens, bool replay,
-                                  const dep_sair_positional_frame_t **out) {
-  if (!dep_sair_literal_set_argv(tokens))
+dep_sair_materialize_frame_field(const dep_token_t *arg,
+                                 const dep_loop_variable_view_t *variables,
+                                 bool replay, shell_dep_word_value_t *field) {
+  size_t width, actual;
+  bool dynamic = shell_source_argument_has_dynamic_syntax(arg->start, arg->len);
+  dep_loop_composition_t plan;
+  if (dynamic) {
+    shell_dep_error_t status =
+        dep_for_plan_argument_composition(arg, variables, true, &plan);
+    if (status != SHELL_DEP_OK)
+      return status == SHELL_DEP_EPARSE ? SHELL_DEP_EUNMODELED : status;
+    width = plan.payload;
+  } else if (!shell_word_visit_static_argument(arg->start, arg->len, NULL, NULL,
+                                               &width))
     return dep_composition_status(SHELL_DEP_EUNMODELED);
-  size_t count = tokens->count - 2u;
+  char *value;
+  if (replay) {
+    value = shell_source_stack_push(width ? width : 1u, 1u);
+    if (!value)
+      return SHELL_DEP_EWORKSPACE;
+    *field = (shell_dep_word_value_t){.first = value,
+                                      .first_length = width,
+                                      .count = 1u,
+                                      .resolved = true,
+                                      .dynamic = true};
+  } else {
+    shell_dep_error_t status =
+        dep_for_allocate_word_record(width, field, &value);
+    if (status != SHELL_DEP_OK)
+      return status;
+  }
+  if (dynamic) {
+    char *cursor = value;
+    shell_dep_error_t status = dep_for_emit_composed_field(
+        arg, &plan, dep_for_copy_composed_field_bytes, &cursor);
+    if (status != SHELL_DEP_OK)
+      return status;
+  } else if (!shell_word_write_static_argument(arg->start, arg->len, value,
+                                               width, &actual) ||
+             actual != width)
+    return dep_composition_status(SHELL_DEP_EUNMODELED);
+  field->loop_plain = dep_for_measure_display(field);
+  return SHELL_DEP_OK;
+}
+
+static shell_dep_error_t
+dep_sair_build_frame(const dep_token_list_t *tokens, unsigned first,
+                     const dep_loop_variable_view_t *variables, bool replay,
+                     const dep_sair_positional_frame_t **out) {
+  if (first > tokens->count)
+    return SHELL_DEP_EUNMODELED;
+  size_t count = tokens->count - first;
   shell_dep_word_value_t *fields;
   dep_sair_positional_frame_t *frame =
       dep_sair_allocate_frame(count, replay, &fields);
   if (!frame)
     return SHELL_DEP_EWORKSPACE;
-  for (unsigned j = 0; j < frame->count; ++j) {
-    const dep_token_t *arg = &tokens->tokens[j + 2u];
-    size_t width, actual;
-    if (!shell_word_visit_static_argument(arg->start, arg->len, NULL, NULL,
-                                          &width))
-      return dep_composition_status(SHELL_DEP_EUNMODELED);
-    char *bytes;
-    if (replay) {
-      bytes = shell_source_stack_push(width ? width : 1u, 1u);
-      if (!bytes)
-        return SHELL_DEP_EWORKSPACE;
-      fields[j] = (shell_dep_word_value_t){.first = bytes,
-                                           .first_length = width,
-                                           .count = 1u,
-                                           .resolved = true,
-                                           .dynamic = true};
-    } else {
-      shell_dep_error_t status =
-          dep_for_allocate_word_record(width, &fields[j], &bytes);
-      if (status != SHELL_DEP_OK)
-        return status;
-    }
-    if (!shell_word_write_static_argument(arg->start, arg->len, bytes, width,
-                                          &actual) ||
-        actual != width)
-      return dep_composition_status(SHELL_DEP_EUNMODELED);
-    fields[j].loop_plain = dep_for_measure_display(&fields[j]);
+  for (unsigned j = 0; j < count; ++j) {
+    shell_dep_error_t status = dep_sair_materialize_frame_field(
+        &tokens->tokens[j + first], variables, replay, &fields[j]);
+    if (status != SHELL_DEP_OK)
+      return status;
   }
   *out = frame;
   return SHELL_DEP_OK;
+}
+
+static shell_dep_error_t
+dep_sair_set_frame(const dep_token_list_t *tokens,
+                   const dep_loop_variable_view_t *variables, bool replay,
+                   const dep_sair_positional_frame_t **out) {
+  return dep_sair_set_argv_shape(tokens)
+             ? dep_sair_build_frame(tokens, 2u, variables, replay, out)
+             : dep_composition_status(SHELL_DEP_EUNMODELED);
 }
 
 static bool dep_for_command_byte(unsigned char byte, size_t offset,
@@ -42521,7 +42558,7 @@ static SHELL_NONNULL(1, 2, 3, 10) shell_dep_error_t
       } else if (dep_token_static_equals(&tokens.tokens[command_word], "set")) {
         if (!dep_set_literal_return(&tokens, command_word) &&
             !(positional_edit && plan->body.count == 1u && !command_word &&
-              dep_sair_literal_set_argv(&tokens)))
+              dep_sair_set_argv_shape(&tokens)))
           goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "shift")) {
@@ -48262,7 +48299,7 @@ static SHELL_NONNULL(1) shell_dep_error_t
       if (scan_tokens(source, offset, r->len, r->kind, &tokens))
         return SHELL_DEP_ETRUNC;
       unsigned shift = 0u;
-      bool setting = dep_sair_literal_set_argv(&tokens);
+      bool setting = dep_sair_set_argv_shape(&tokens);
       bool shifting = dep_sair_shift_argv(&tokens, &shift);
       if (setting || shifting) {
         if (shifting && shift &&
@@ -48286,8 +48323,10 @@ static SHELL_NONNULL(1) shell_dep_error_t
         script->segments[script->segment_count - 1u].positional_set = setting;
         script->segments[script->segment_count - 1u].positional_shift =
             shifting;
-        status = setting ? dep_sair_literal_positional_frame(
-                               &tokens, false, &script->positionals)
+        const dep_loop_variable_view_t incoming =
+            dep_loop_variable_view(script);
+        status = setting ? dep_sair_set_frame(&tokens, &incoming, false,
+                                              &script->positionals)
                          : dep_sair_shift_frame(script->positionals, shift,
                                                 false, &script->positionals);
         if (status != SHELL_DEP_OK)
@@ -60014,7 +60053,7 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
             (!cmd->has_redirections && !cmd->status_pipeline &&
              !cmd->pipeline_negation_count &&
              cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
-             dep_sair_literal_set_argv(&argv)));
+             dep_sair_set_argv_shape(&argv)));
   }
   if (dep_token_static_equals(&target, "shift")) {
     dep_token_list_t argv;
@@ -60347,12 +60386,31 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
       dep_token_t name = {cmd->tokens[0], cmd->token_lens[0]};
       if (dep_token_static_equals(&name, "set")) {
         dep_token_list_t argv;
-        if (!dep_validation_borrow_argv(cmd, cmd->token_count, &argv) ||
-            (dep_sair_literal_set_argv(&argv) &&
-             dep_sair_literal_positional_frame(
-                 &argv, true, &variable_view.positionals) != SHELL_DEP_OK))
+        if (!dep_validation_borrow_argv(cmd, cmd->token_count, &argv))
           dep_validation_error(
               r, "CMD node %u: inconsistent positional replacement", i);
+        else if (dep_sair_set_argv_shape(&argv)) {
+          if (!scratch)
+            scratch =
+                shell_source_stack_push(replay_size, _Alignof(max_align_t));
+          if (!scratch) {
+            dep_validation_error(
+                r, "CMD node %u: cannot allocate positional replay storage", i);
+            break;
+          }
+          shell_source_workspace_scope_t scope;
+          const char *begin = cmd->tokens[0];
+          const char *end = cmd->tokens[cmd->token_count - 1u] +
+                            cmd->token_lens[cmd->token_count - 1u];
+          shell_source_workspace_begin_retained(
+              &scope, begin, (size_t)(end - begin), scratch, replay_size);
+          shell_dep_error_t status = dep_sair_set_frame(
+              &argv, &variable_view, true, &variable_view.positionals);
+          shell_source_workspace_end(&scope);
+          if (status != SHELL_DEP_OK)
+            dep_validation_error(
+                r, "CMD node %u: inconsistent positional replacement", i);
+        }
       } else if (dep_token_static_equals(&name, "shift")) {
         dep_token_list_t argv;
         unsigned count;
@@ -60888,7 +60946,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       continue;
     }
     unsigned shift;
-    bool positional_set = dep_sair_literal_set_argv(&tokens);
+    bool positional_set = dep_sair_set_argv_shape(&tokens);
     bool positional_shift = dep_sair_shift_argv(&tokens, &shift);
     bool positional_edit = positional_set || positional_shift;
     if (positional_edit) {
@@ -62058,10 +62116,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         dep_token_list_t argv;
         if (!dep_validation_borrow_argv(command, command->token_count, &argv))
           ok = false;
-        else if (dep_sair_literal_set_argv(&argv)) {
+        else if (dep_sair_set_argv_shape(&argv)) {
           positional_set = true;
-          ok &= dep_sair_literal_positional_frame(
-                    &argv, true, &variable_view.positionals) == SHELL_DEP_OK;
+          ok &= dep_sair_set_frame(&argv, &variable_view, true,
+                                   &variable_view.positionals) == SHELL_DEP_OK;
         }
       }
       /* Lowering deliberately clears ordinary CFG certificates. The
