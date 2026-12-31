@@ -114,10 +114,13 @@ typedef struct {
   const char *name, *index_name;
   uint32_t name_length, index_name_length;
   uint64_t literal_index;
+  bool negative_literal;
 } shell_dep_sparse_reference_t;
 /* Parse one exact braced indexed-array reference, not a string assembled
  * from parameter values. Only an ordinary scalar index name or canonical
- * nonnegative decimal index is admitted. Quoting belongs to the caller. */
+ * signed decimal index is admitted (a negative index is relative to the
+ * actual greatest populated key, not cardinality). Quoting belongs to the
+ * caller. */
 bool shell_dep_sparse_reference(const char *source, size_t length,
                                 shell_dep_sparse_reference_t *out)
     SHELL_NONNULL(1, 3);

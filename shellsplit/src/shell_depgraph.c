@@ -18208,7 +18208,15 @@ bool shell_dep_sparse_reference(const char *source, size_t length,
   if (kind != SHELL_DEP_SPARSE_REFERENCE_ELEMENT) {
     if (at + 1u != limit || source[at] != '@')
       return false;
-  } else if (shell_ascii_digit((unsigned char)source[at])) {
+  } else if (shell_ascii_digit((unsigned char)source[at]) ||
+             source[at] == '-') {
+    if (source[at] == '-') {
+      ref.negative_literal = true;
+      ++at;
+      if (at == limit || !shell_ascii_digit((unsigned char)source[at]) ||
+          source[at] == '0')
+        return false;
+    }
     if (source[at] == '0' && at + 1u != limit)
       return false;
     for (; at < limit; ++at) {
@@ -18244,13 +18252,23 @@ bool shell_dep_sparse_literal_select_key(
       array->count > SHELL_DEP_MAX_TOKENS)
     return false;
   uint64_t selected = reference->literal_index;
+  bool negative = reference->negative_literal;
   if (reference->index_name) {
     int64_t value;
     if (!lookup(reference->index_name, reference->index_name_length, &value,
-                context) ||
-        value < 0)
+                context))
       return false;
-    selected = (uint64_t)value;
+    negative = value < 0;
+    selected = negative ? 0u - (uint64_t)value : (uint64_t)value;
+  }
+  if (negative) {
+    /* Bash uses max-index + 1, not element count. A request past the
+     * negative boundary is a bad subscript and stays unsupported rather
+     * than silently becoming an absent element. */
+    if (!array->count || !selected ||
+        selected > array->entries[array->count - 1u].key + 1u)
+      return false;
+    selected = array->entries[array->count - 1u].key + 1u - selected;
   }
   if (selected > INT64_MAX)
     return false;

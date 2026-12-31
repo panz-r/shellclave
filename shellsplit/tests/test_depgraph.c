@@ -29371,9 +29371,8 @@ TEST(sparse_array_reference_distinguishes_keys_count_and_actual_index_role) {
          ref.index_name_length == 1u && ref.index_name[0] == 'i');
   ASSERT(shell_dep_sparse_reference("${jobs[99]}", 11u, &ref) &&
          !ref.index_name && ref.literal_index == 99u);
-  static const char *bad[] = {"${jobs[@]}",   "${!jobs[*]}",  "${jobs[01]}",
-                              "${jobs[$i]}",  "${jobs[i++]}", "${jobs[-1]}",
-                              "${jobs[2]:-x}"};
+  static const char *bad[] = {"${jobs[@]}",  "${!jobs[*]}",  "${jobs[01]}",
+                              "${jobs[$i]}", "${jobs[i++]}", "${jobs[2]:-x}"};
   for (unsigned j = 0; j < sizeof bad / sizeof bad[0]; ++j)
     ASSERT(!shell_dep_sparse_reference(bad[j], strlen(bad[j]), &ref));
   pass_count++;
@@ -29404,7 +29403,8 @@ TEST(
   ASSERT(shell_dep_sparse_literal_scalar_reference(
              source, strlen(source), &array, &ref,
              test_for_header_numeric_lookup, &incoming, bytes, sizeof bytes,
-             &written) == SHELL_DEP_SPARSE_VALUE_UNKNOWN);
+             &written) == SHELL_DEP_SPARSE_VALUE_PRESENT &&
+         written == 1u && bytes[0] == 'b');
   ASSERT(shell_dep_sparse_reference("${#jobs[@]}", 11u, &ref));
   ASSERT(shell_dep_sparse_literal_scalar_reference(
              source, strlen(source), &array, &ref,
@@ -29658,9 +29658,10 @@ TEST(
                                          &index, &op));
   ASSERT(op.index == 0u && op.detail == 0u);
   index = -1;
-  ASSERT(!shell_dep_sparse_element_marker(
-      source, strlen(source), 9u, 12u, 1, &array,
-      test_for_header_numeric_lookup, &index, &op));
+  ASSERT(shell_dep_sparse_element_marker(source, strlen(source), 9u, 12u, 1,
+                                         &array, test_for_header_numeric_lookup,
+                                         &index, &op));
+  ASSERT(op.index == 5u && op.detail == 0x80000000u);
   pass_count++;
 }
 
@@ -29724,6 +29725,35 @@ TEST(
       ++at;
     }
   ASSERT(at == 2u);
+  pass_count++;
+}
+
+TEST(lowered_sparse_array_negative_indices_use_maximum_defined_key) {
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  limits.entry_plain_indexed_array_target = true;
+  const char *source =
+      "jobs=([2]=a [5]=b); for i in -1 -4 -2; do dispatch \"${jobs[i]}\"; done";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const unsigned keys[] = {5u, 2u, 4u};
+  unsigned at = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+    if (graph.sair_operations[j].kind == SHELL_SAIR_SPARSE_ARRAY_ELEMENT_READ) {
+      const shell_sair_operation_t *op = &graph.sair_operations[j];
+      ASSERT(at < 3u && op->index == keys[at] &&
+             (op->detail != 0u) == (at != 2u));
+      ++at;
+    }
+  ASSERT(at == 3u);
+  source = "jobs=([2]=a [5]=b); for i in -7; do dispatch \"${jobs[i]}\"; done";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  source = "jobs=(); for i in -1; do dispatch \"${jobs[i]}\"; done";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
   pass_count++;
 }
 
@@ -49294,6 +49324,7 @@ int main(int argc, char **argv) {
   RUN(sparse_array_element_marker_owns_actual_key_even_when_value_empty_or_absent);
   RUN(lowered_sparse_array_element_key_markers_are_owned_by_actual_command_fields);
   RUN(lowered_array_key_index_distinguishes_same_value_at_different_defined_indices);
+  RUN(lowered_sparse_array_negative_indices_use_maximum_defined_key);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);
