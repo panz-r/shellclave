@@ -132,6 +132,21 @@ shell_record_status_t
 shell_record_route(const shell_record_table_t *table, unsigned fd,
                    const shell_record_redirect_t *actions, size_t count,
                    shell_record_route_t *out) SHELL_NONNULL(1, 5);
+
+/* Consume up to the declared number of physical records, including a
+ * nonempty unterminated tail. A fresh route is discarded at command exit.
+ * Only actual shared input mutates the caller cursor. No tool defaults or
+ * raw process status are inferred from the consumption contract. */
+typedef struct {
+  unsigned identity, records;
+  size_t begin, end;
+  bool short_input, partial;
+} shell_record_consumption_t;
+shell_record_status_t
+shell_record_consume(shell_record_table_t *table, unsigned fd,
+                     const shell_record_redirect_t *actions, size_t count,
+                     unsigned char delimiter, unsigned demand,
+                     shell_record_consumption_t *out) SHELL_NONNULL(1, 7);
 #ifdef __cplusplus
 }
 #endif

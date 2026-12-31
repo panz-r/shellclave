@@ -184,3 +184,31 @@ shell_record_status_t shell_record_route(const shell_record_table_t *table,
   *out = (shell_record_route_t){id, o->input, o->offset};
   return SHELL_RECORD_OK;
 }
+
+shell_record_status_t
+shell_record_consume(shell_record_table_t *table, unsigned fd,
+                     const shell_record_redirect_t *actions, size_t count,
+                     unsigned char delimiter, unsigned demand,
+                     shell_record_consumption_t *out) {
+  shell_record_route_t r;
+  shell_record_status_t status =
+      shell_record_route(table, fd, actions, count, &r);
+  if (status != SHELL_RECORD_OK)
+    return status;
+  shell_record_consumption_t obs = {
+      .identity = r.identity, .begin = r.offset, .end = r.offset};
+  while (obs.records < demand && obs.end < r.input.length) {
+    if (obs.records == SHELL_RECORD_LIMIT)
+      return SHELL_RECORD_LIMITED;
+    const char *hit =
+        memchr(r.input.data + obs.end, delimiter, r.input.length - obs.end);
+    obs.partial = !hit;
+    obs.end = hit ? (size_t)(hit - r.input.data) + 1u : r.input.length;
+    ++obs.records;
+  }
+  obs.short_input = obs.records < demand;
+  if (r.identity)
+    table->opens[r.identity - 1u].offset = obs.end;
+  *out = obs;
+  return SHELL_RECORD_OK;
+}

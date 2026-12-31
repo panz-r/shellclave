@@ -174,6 +174,30 @@ static void snapshot_route_before_rebinding(void) {
         shell_record_route(&t, 0, a, 3, &r) == SHELL_RECORD_OK);
 }
 
+static void external_read_shares_only_the_original_open(void) {
+  shell_record_table_t t = {0};
+  shell_record_read_t r;
+  shell_record_bytes_t b = {"A\nB\nC", 5};
+  CHECK(shell_record_open(&t, 0, b) == SHELL_RECORD_OK &&
+        shell_record_read(&t, 0, '\n', &r) == SHELL_RECORD_OK);
+  shell_record_redirect_t a = {.kind = SHELL_RECORD_FRESH, .input = b};
+  shell_record_consumption_t e;
+  CHECK(shell_record_consume(&t, 0, &a, 1, '\n', 1, &e) == SHELL_RECORD_OK &&
+        !e.identity && e.end == 2 && t.opens[0].offset == 2);
+  a = (shell_record_redirect_t){.kind = SHELL_RECORD_DUP};
+  CHECK(shell_record_consume(&t, 0, &a, 1, '\n', 1, &e) == SHELL_RECORD_OK &&
+        e.identity == 1 && e.begin == 2 && e.end == 4);
+  CHECK(shell_record_read(&t, 0, '\n', &r) == SHELL_RECORD_OK && r.status &&
+        r.assigned.bytes[0] == 'C');
+  CHECK(shell_record_consume(&t, 0, NULL, 0, '\n', 1, &e) == SHELL_RECORD_OK &&
+        e.short_input && !e.records);
+  CHECK(shell_record_consume(
+            &t, 0,
+            &(shell_record_redirect_t){.kind = SHELL_RECORD_FRESH, .input = b},
+            1, '\n', 4, &e) == SHELL_RECORD_OK &&
+        e.records == 3 && e.short_input && e.partial);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -205,6 +229,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  external_read_shares_only_the_original_open();
   snapshot_route_before_rebinding();
   recovery_uses_selected_destination();
   character_budget_is_not_byte_budget();
