@@ -1011,6 +1011,123 @@ bool shell_flow_sair_binding_scope(const shell_dep_graph_t *dep,
   return false;
 }
 
+bool shell_flow_sair_printf_store_scope(
+    const shell_dep_graph_t *dep, uint32_t owner,
+    const shell_dep_scalar_assignment_t **event,
+    shell_sair_binding_scope_t *scope) {
+  *event = NULL;
+  if (!dep->sair_source || !dep->sair_operations || !dep->scalar_assignments ||
+      owner >= dep->node_count ||
+      dep->sair_operation_count > SHELL_SAIR_MAX_OPERATIONS)
+    return false;
+  for (uint32_t j = 0; j + 1u < dep->sair_operation_count; ++j) {
+    const shell_sair_operation_t *command = &dep->sair_operations[j];
+    if (command->kind != SHELL_SAIR_COMMAND_OCCURRENCE ||
+        command->index != owner)
+      continue;
+    const shell_sair_operation_t *store = &dep->sair_operations[j + 1u];
+    if (store->kind != SHELL_SAIR_PRINTF_STORE || command->detail != 1u ||
+        store->source_offset != command->source_offset ||
+        store->source_length != command->source_length ||
+        store->before_ordinal != command->before_ordinal + 1u ||
+        store->index >= dep->scalar_assignment_count ||
+        !shell_flow_sair_binding_scope(dep, store->index, scope))
+      return false;
+    *event = &dep->scalar_assignments[store->index];
+    return (*event)->value != NULL && !scope->restoring;
+  }
+  return false;
+}
+
+bool shell_flow_sair_visit_printf_store_scopes(
+    const shell_dep_graph_t *dep, shell_sair_printf_store_visitor_t visit,
+    void *context) {
+  if (!dep->sair_source || !dep->sair_operations ||
+      dep->sair_operation_count > SHELL_SAIR_MAX_OPERATIONS)
+    return false;
+  enum { CAPACITY = SHELL_MAX_GROUPS * SHELL_SAIR_MAX_ACTIVE_FUNCTIONS };
+  uint16_t active[SHELL_MAX_GROUPS] = {0};
+  uint32_t calls[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS];
+  unsigned bases[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS];
+  struct {
+    uint32_t variable, call, declaration;
+    uint16_t prior;
+  } saves[CAPACITY];
+  unsigned depth = 0, count = 0;
+  for (uint32_t j = 0; j < dep->sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &dep->sair_operations[j];
+    switch (op->kind) {
+    case SHELL_SAIR_FUNCTION_CALL:
+      if (depth == SHELL_SAIR_MAX_ACTIVE_FUNCTIONS)
+        return false;
+      bases[depth] = count;
+      calls[depth++] = j;
+      break;
+    case SHELL_SAIR_FUNCTION_RETURN:
+      if (!depth || count != bases[depth - 1u])
+        return false;
+      --depth;
+      break;
+    case SHELL_SAIR_LOCAL_SAVE: {
+      if (!depth || count == CAPACITY || op->index >= SHELL_MAX_GROUPS ||
+          op->detail >= dep->scalar_assignment_count)
+        return false;
+      uint16_t prior = active[op->index];
+      if (prior && saves[prior - 1u].call == calls[depth - 1u])
+        return false;
+      saves[count].variable = op->index;
+      saves[count].declaration = op->detail;
+      saves[count].call = calls[depth - 1u];
+      saves[count].prior = prior;
+      active[op->index] = (uint16_t)++count;
+      break;
+    }
+    case SHELL_SAIR_LOCAL_RESTORE: {
+      if (!depth || count <= bases[depth - 1u] ||
+          op->index >= dep->scalar_assignment_count)
+        return false;
+      unsigned v = dep->scalar_assignments[op->index].variable_index;
+      if (v >= SHELL_MAX_GROUPS || active[v] != count ||
+          saves[count - 1u].variable != v ||
+          saves[count - 1u].declaration + 1u != op->detail)
+        return false;
+      active[v] = saves[--count].prior;
+      break;
+    }
+    case SHELL_SAIR_PRINTF_STORE: {
+      if (!j || op->index >= dep->scalar_assignment_count)
+        return false;
+      const shell_sair_operation_t *command = &dep->sair_operations[j - 1u];
+      const shell_dep_scalar_assignment_t *event =
+          &dep->scalar_assignments[op->index];
+      if (command->kind != SHELL_SAIR_COMMAND_OCCURRENCE ||
+          command->index >= dep->node_count || command->detail != 1u ||
+          command->source_offset != op->source_offset ||
+          command->source_length != op->source_length ||
+          command->before_ordinal + 1u != op->before_ordinal ||
+          event->variable_index >= SHELL_MAX_GROUPS || !event->value)
+        return false;
+      shell_sair_binding_scope_t scope = {
+          .write_call_operation =
+              depth ? calls[depth - 1u] : SHELL_SAIR_NO_SELECTION,
+          .binding_call_operation = SHELL_SAIR_NO_SELECTION,
+          .declaration_assignment = SHELL_SAIR_NO_SELECTION};
+      unsigned slot = active[event->variable_index];
+      if (slot) {
+        scope.binding_call_operation = saves[slot - 1u].call;
+        scope.declaration_assignment = saves[slot - 1u].declaration;
+      }
+      if (!visit(command->index, event, &scope, context))
+        return false;
+      break;
+    }
+    default:
+      break;
+    }
+  }
+  return !depth && !count;
+}
+
 void shell_flow_status_guard_index_build(const shell_dep_graph_t *dep,
                                          const shell_flow_graph_t *flow,
                                          const shell_flow_reverse_t *reverse,

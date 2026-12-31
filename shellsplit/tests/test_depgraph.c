@@ -26930,6 +26930,29 @@ TEST(lowered_function_printf_literal_format_preserves_caller_local_boundary) {
   pass_count++;
 }
 
+typedef struct {
+  const shell_dep_graph_t *graph;
+  unsigned count;
+} scope_visit_test_t;
+static bool compare_streamed_store(uint32_t owner,
+                                   const shell_dep_scalar_assignment_t *event,
+                                   const shell_sair_binding_scope_t *scope,
+                                   void *context) {
+  scope_visit_test_t *test = context;
+  const shell_dep_scalar_assignment_t *single;
+  shell_sair_binding_scope_t expected;
+  if (!shell_flow_sair_printf_store_scope(test->graph, owner, &single,
+                                          &expected) ||
+      single != event ||
+      scope->write_call_operation != expected.write_call_operation ||
+      scope->binding_call_operation != expected.binding_call_operation ||
+      scope->declaration_assignment != expected.declaration_assignment ||
+      scope->restoring != expected.restoring)
+    return false;
+  ++test->count;
+  return true;
+}
+
 TEST(lowered_function_indirect_write_scope_owner_is_actual_activation) {
   shell_dep_graph_t graph;
   const char *source = "x=outer; child() { printf -v x red; }; parent() { "
@@ -26965,6 +26988,10 @@ TEST(lowered_function_indirect_write_scope_owner_is_actual_activation) {
     }
   }
   ASSERT(stores == 3 && restores == 2);
+  scope_visit_test_t comparison = {.graph = &graph};
+  ASSERT(shell_flow_sair_visit_printf_store_scopes(
+      &graph, compare_streamed_store, &comparison));
+  ASSERT(comparison.count == stores);
   pass_count++;
 }
 

@@ -533,6 +533,24 @@ bool shell_flow_sair_binding_scope(const shell_dep_graph_t *dep,
                                    shell_sair_binding_scope_t *out)
     SHELL_NONNULL(1, 3);
 
+/* Borrow a source-certified successful printf store and its actual binding
+ * scope from the same validated SAIR occurrence. No evidence is supplied
+ * for an ordinary request whose state transfer is not modeled. */
+bool shell_flow_sair_printf_store_scope(
+    const shell_dep_graph_t *dep, uint32_t owner,
+    const shell_dep_scalar_assignment_t **event,
+    shell_sair_binding_scope_t *scope) SHELL_NONNULL(1, 3, 4);
+
+/* Stream every certified printf store in execution order in one bounded
+ * activation replay. The callback borrows the unchanged event and scope
+ * for the duration of the call; no per-occurrence directory is allocated. */
+typedef bool (*shell_sair_printf_store_visitor_t)(
+    uint32_t owner, const shell_dep_scalar_assignment_t *event,
+    const shell_sair_binding_scope_t *scope, void *context);
+bool shell_flow_sair_visit_printf_store_scopes(
+    const shell_dep_graph_t *dep, shell_sair_printf_store_visitor_t visit,
+    void *context) SHELL_NONNULL(1, 2);
+
 /* Sparse status-case observations by byte. Heads and next links are biased
  * by one; zero ends the list. Only a certified producer appears. Entries
  * are in increasing control-point order within each byte's list. */
