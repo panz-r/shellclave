@@ -1107,6 +1107,30 @@ static void request_result_survives_transfer_for_policy(void) {
   st_policy_free(p);
 }
 
+static void conditional_transfer_needs_actual_outcome(void) {
+  shell_record_inputs_t in = queue_inputs();
+  st_policy_t *p = make_shape("worker *");
+  sg_record_rule_t rule = {.form = {.shape = p}, .delimiter = '\n'};
+  const char *s = "while read job; do worker \"$job\" || break; done <queue";
+  CHECK(sg_record_evaluate(s, strlen(s), &in, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  rule.form.contract.result = (shell_record_result_t){true, 3};
+  sg_record_result_t r = sg_record_evaluate(s, strlen(s), &in, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.failed == 1 &&
+        r.coverage.missing == 2 &&
+        r.coverage.summary.exit == SHELL_RECORD_BREAK);
+  rule.form.contract.result.byte = 0;
+  CHECK(sg_record_evaluate(s, strlen(s), &in, &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  s = "while read job; do worker \"$job\" && break; done <queue";
+  CHECK(sg_record_evaluate(s, strlen(s), &in, &rule).coverage.missing == 2);
+  rule.form.contract.result.byte = 5;
+  r = sg_record_evaluate(s, strlen(s), &in, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.failed == 3 &&
+        r.coverage.summary.result.byte == 5);
+  st_policy_free(p);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -1138,6 +1162,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  conditional_transfer_needs_actual_outcome();
   request_result_survives_transfer_for_policy();
   worker_can_select_an_auxiliary_alias();
   reachable_open_capability_need_not_consume();

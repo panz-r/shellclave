@@ -317,6 +317,7 @@ typedef struct {
   /* Direct terminal transfer, resolved to the enabled Bash builtin.
    * The request's own status and consumption remain observable. */
   shell_record_transfer_t transfer;
+  bool conditional, on_success; /* && versus || on the request itself */
 } shell_record_command_t;
 shell_record_status_t
 shell_record_command(shell_record_bytes_t body,

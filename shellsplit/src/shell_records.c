@@ -713,10 +713,22 @@ shell_record_command(shell_record_bytes_t body,
   if (!body.length)
     return SHELL_RECORD_UNKNOWN;
   const char *separator = memchr(body.data, ';', body.length);
+  if (!separator) {
+    for (size_t j = 0; j + 1 < body.length; ++j) {
+      char op = body.data[j];
+      if ((op == '&' || op == '|') && body.data[j + 1] == op) {
+        separator = body.data + j;
+        cmd.conditional = true;
+        cmd.on_success = op == '&';
+        break;
+      }
+    }
+  }
   if (separator) {
-    size_t at = (size_t)(separator - body.data);
+    size_t at = (size_t)(separator - body.data),
+           width = cmd.conditional ? 2u : 1u;
     shell_record_bytes_t next =
-        trimmed(separator + 1u, body.length - at - 1u, false);
+        trimmed(separator + width, body.length - at - width, false);
     if (is_word(next, "break"))
       cmd.transfer = SHELL_RECORD_BREAK;
     else if (is_word(next, "continue"))
@@ -910,8 +922,15 @@ reached_request(unsigned n, const shell_record_read_t *read,
   shell_record_status_t st = ctx->model(&req, &contract, ctx->context);
   if (st != SHELL_RECORD_OK)
     return st;
+  shell_record_transfer_t transfer = p->command.transfer;
+  if (p->command.conditional) {
+    if (!contract.result.known)
+      return SHELL_RECORD_UNKNOWN;
+    if ((contract.result.byte == 0) != p->command.on_success)
+      transfer = SHELL_RECORD_NEXT;
+  }
   *effect = (shell_record_effect_t){
-      .transfer = p->command.transfer,
+      .transfer = transfer,
       .mode = contract.mode,
       .fd = contract.mode == SHELL_RECORD_PASSIVE ? 0 : contract.input_fd,
       .demand = contract.demand,
