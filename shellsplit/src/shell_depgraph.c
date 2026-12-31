@@ -49518,20 +49518,37 @@ dep_sair_declare_exact_local(dep_loop_lowering_t *script,
   return SHELL_DEP_OK;
 }
 
+/* An explicit end-of-options marker is not a status argument. It can
+ * leave the request argumentless, including when its captured prior byte
+ * is unknown. A numeric operand after it retains the same byte semantics. */
+static unsigned dep_sair_return_operand_index(const dep_token_list_t *argv) {
+  return 1u +
+         (argv->count >= 2u && dep_token_static_equals(&argv->tokens[1], "--"));
+}
+
 static bool dep_sair_return_request_shape(const dep_token_list_t *argv) {
-  return (argv->count == 1u || argv->count == 2u) && !argv->malformed &&
-         dep_token_static_equals(&argv->tokens[0], "return") &&
-         (argv->count == 1u ||
-          classify_redirect(&argv->tokens[1]) == DEP_REDIRECT_NONE);
+  if (!argv->count || argv->count > 3u || argv->malformed ||
+      !dep_token_static_equals(&argv->tokens[0], "return"))
+    return false;
+  unsigned operand = dep_sair_return_operand_index(argv);
+  return argv->count == operand ||
+         (argv->count == operand + 1u &&
+          classify_redirect(&argv->tokens[operand]) == DEP_REDIRECT_NONE);
 }
 
 static bool dep_sair_literal_return_request(const dep_token_list_t *argv,
                                             uint16_t *raw) {
   char bytes[32];
   size_t width;
-  return argv->count == 2u && dep_sair_return_request_shape(argv) &&
-         shell_word_write_static_argument(argv->tokens[1].start,
-                                          argv->tokens[1].len, bytes,
+  if (!dep_sair_return_request_shape(argv))
+    return false;
+  unsigned operand = dep_sair_return_operand_index(argv);
+  if (argv->count == operand) {
+    *raw = 0u;
+    return true;
+  }
+  return shell_word_write_static_argument(argv->tokens[operand].start,
+                                          argv->tokens[operand].len, bytes,
                                           sizeof bytes, &width) &&
          dep_sair_return_byte(bytes, width, raw);
 }
@@ -49546,7 +49563,8 @@ static shell_dep_error_t dep_sair_resolve_return_request(
                   &argv) ||
       !dep_sair_return_request_shape(&argv))
     return SHELL_DEP_EUNMODELED;
-  if (argv.count == 1u) {
+  unsigned operand = dep_sair_return_operand_index(&argv);
+  if (argv.count == operand) {
     /* Argumentless return observes the last completed command, not the
      * lexical predecessor or the previous activation's result. */
     /* An unknown previous byte does not prevent a reached bare return
@@ -49555,7 +49573,7 @@ static shell_dep_error_t dep_sair_resolve_return_request(
     *raw = view->observed_status;
     return SHELL_DEP_OK;
   }
-  const dep_token_t *arg = &argv.tokens[1];
+  const dep_token_t *arg = &argv.tokens[operand];
   if (!shell_source_argument_has_dynamic_syntax(arg->start, arg->len))
     return dep_sair_literal_return_request(&argv, raw) ? SHELL_DEP_OK
                                                        : SHELL_DEP_EUNMODELED;
@@ -49647,9 +49665,10 @@ static bool dep_sair_function_tail(const char *source,
          plan.body.cmds[j + 1u].type != SHELL_TYPE_SIMPLE &&
          plan.body.cmds[j + 1u].type != SHELL_TYPE_SEMICOLON) ||
         !dep_sair_return_request_shape(&request) ||
-        (request.count == 2u &&
-         !shell_source_argument_has_dynamic_syntax(request.tokens[1].start,
-                                                   request.tokens[1].len) &&
+        (request.count > dep_sair_return_operand_index(&request) &&
+         !shell_source_argument_has_dynamic_syntax(
+             request.tokens[dep_sair_return_operand_index(&request)].start,
+             request.tokens[dep_sair_return_operand_index(&request)].len) &&
          !dep_sair_literal_return_request(&request, &raw)))
       return false;
     *tail = (dep_sair_function_tail_t){.execution_end = start,
@@ -63759,11 +63778,13 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
           request->detail > 256u)
         return false;
       uint16_t literal;
-      if (tokens.count == 1u) {
+      unsigned operand = dep_sair_return_operand_index(&tokens);
+      if (tokens.count == operand) {
         if (request->detail != incoming_byte)
           return false;
       } else if (!shell_source_argument_has_dynamic_syntax(
-                     tokens.tokens[1].start, tokens.tokens[1].len)) {
+                     tokens.tokens[operand].start,
+                     tokens.tokens[operand].len)) {
         if (!dep_sair_literal_return_request(&tokens, &literal) ||
             request->detail != literal)
           return false;
@@ -63860,11 +63881,12 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
             dep_sair_journal_take(r, SHELL_SAIR_FUNCTION_RETURN_REQUEST,
                                   tail.request_start, tail.request_end, false);
         dep_token_list_t return_argv;
-        bool bare = !scan_tokens(source, tail.request_start,
-                                 tail.request_end - tail.request_start,
-                                 SHELL_COMMAND_SIMPLE, &return_argv) &&
-                    dep_sair_return_request_shape(&return_argv) &&
-                    return_argv.count == 1u;
+        bool bare =
+            !scan_tokens(source, tail.request_start,
+                         tail.request_end - tail.request_start,
+                         SHELL_COMMAND_SIMPLE, &return_argv) &&
+            dep_sair_return_request_shape(&return_argv) &&
+            return_argv.count == dep_sair_return_operand_index(&return_argv);
         ok = request && request->index == def->start &&
              (request->detail > 0u || bare) && request->detail <= 256u &&
              (!tail.raw || request->detail == tail.raw) &&

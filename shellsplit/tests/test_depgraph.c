@@ -27439,6 +27439,26 @@ TEST(lowered_function_mixed_sequential_guard_chain_status) {
   pass_count++;
 }
 
+TEST(lowered_function_return_explicit_operand_delimiter) {
+  shell_dep_graph_t graph;
+  const char *source = "a() { return -- -7; }; b() { false; return '--'; }; "
+                       "c() { return -- \"$1\"; }; a; b; c 73";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const unsigned expected[] = {250u, 2u, 74u};
+  unsigned at = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_FUNCTION_RETURN) {
+      ASSERT(at < 3 && op->detail == expected[at]);
+      ++at;
+    }
+  }
+  ASSERT(at == 3);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -46746,6 +46766,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_guard_chain_completed_test_term_status);
   RUN(lowered_function_mixed_guard_chain_actual_return_and_reachability);
   RUN(lowered_function_mixed_sequential_guard_chain_status);
+  RUN(lowered_function_return_explicit_operand_delimiter);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);
