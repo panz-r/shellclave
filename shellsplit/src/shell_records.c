@@ -683,3 +683,44 @@ shell_record_status_t shell_record_redirects(shell_record_bytes_t tail,
   *out = list;
   return SHELL_RECORD_OK;
 }
+
+shell_record_status_t shell_record_prepare(const char *source, size_t length,
+                                           const shell_record_inputs_t *inputs,
+                                           shell_record_program_t *out) {
+  shell_record_frame_t f;
+  shell_record_program_t p = {0};
+  shell_record_status_t st = shell_record_frame(source, length, &f);
+  if (st != SHELL_RECORD_OK)
+    return st;
+  st = shell_record_guard_plan(f.guard, &inputs->entry, &p.guard);
+  if (st != SHELL_RECORD_OK)
+    return st;
+  st = shell_record_command(f.body, &p.guard, &p.command);
+  if (st != SHELL_RECORD_OK)
+    return st;
+  if (!equal_bytes(p.command.command, inputs->external))
+    return SHELL_RECORD_UNKNOWN;
+  st = shell_record_bind_file(f.tail, inputs->files, inputs->file_count,
+                              &p.input);
+  if (st != SHELL_RECORD_OK)
+    return st;
+  if (p.input.dst != p.guard.loop.fd)
+    return SHELL_RECORD_UNKNOWN;
+  st = shell_record_redirects(p.command.redirects, inputs->files,
+                              inputs->file_count, &p.redirects);
+  if (st != SHELL_RECORD_OK)
+    return st;
+  /* A duplicate must have a source at the point where it is taken, even
+   * when a later redirect would overwrite the target. */
+  shell_record_table_t t = {0};
+  shell_record_route_t route;
+  st = shell_record_open(&t, p.input.dst, p.input.input);
+  if (st != SHELL_RECORD_OK)
+    return st;
+  st =
+      shell_record_route(&t, 0, p.redirects.actions, p.redirects.count, &route);
+  if (st != SHELL_RECORD_OK)
+    return st;
+  *out = p;
+  return SHELL_RECORD_OK;
+}

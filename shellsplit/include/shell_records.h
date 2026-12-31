@@ -326,6 +326,29 @@ shell_record_status_t shell_record_redirects(shell_record_bytes_t tail,
                                              size_t count,
                                              shell_record_redirects_t *out)
     SHELL_NONNULL(4);
+
+/* Separate opt-in finite-input analysis. No change to ordinary graph
+ * admission. The application attests the exact body command spelling
+ * resolves to an external invocation, cannot alter shell bindings, and
+ * the supplied regular input opens and descriptor setup succeed.
+ * Nothing here authorizes running a script. All spans in a prepared
+ * program borrow immutable source and entry facts through the last use. */
+typedef struct {
+  shell_record_entry_t entry;
+  shell_record_bytes_t external;
+  const shell_record_file_t *files;
+  size_t file_count;
+} shell_record_inputs_t;
+typedef struct {
+  shell_record_guard_plan_t guard;
+  shell_record_command_t command;
+  shell_record_redirect_t input;
+  shell_record_redirects_t redirects;
+} shell_record_program_t;
+shell_record_status_t shell_record_prepare(const char *source, size_t length,
+                                           const shell_record_inputs_t *inputs,
+                                           shell_record_program_t *out)
+    SHELL_NONNULL(1, 3, 4);
 #ifdef __cplusplus
 }
 #endif

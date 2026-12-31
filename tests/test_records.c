@@ -500,6 +500,54 @@ static void redirect_list_rejects_partial_or_dynamic_roles(void) {
         SHELL_RECORD_UNKNOWN);
 }
 
+static const char queue_source[] =
+    "while read -r job; do worker \"$job\" </dev/null; done <queue";
+static const char shared_source[] =
+    "while read -r job; do worker \"$job\" <&0; done <queue";
+static const char tail_source[] =
+    "while IFS= read -r x || [[ -n $x ]]; do ingest \"$x\"; done <list";
+static const char lost_source[] =
+    "while IFS= read -r x; do ingest \"$x\"; done <list";
+static shell_record_inputs_t queue_inputs(void) {
+  static const shell_record_file_t files[] = {{{"queue", 5}, {"A\nB\n", 4}},
+                                              {{"/dev/null", 9}, {NULL, 0}},
+                                              {{"list", 4}, {"A\nB", 3}}};
+  return (shell_record_inputs_t){
+      .entry = {.ordinary_targets = true,
+                .known_ifs = true,
+                .ifs = SPAN(" \t\n"),
+                .character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX},
+      .external = SPAN("worker"),
+      .files = files,
+      .file_count = 3};
+}
+static void only_complete_bound_programs_are_prepared(void) {
+  shell_record_inputs_t in = queue_inputs();
+  shell_record_program_t p;
+  CHECK(shell_record_prepare(queue_source, strlen(queue_source), &in, &p) ==
+            SHELL_RECORD_OK &&
+        p.input.input.length == 4 && p.redirects.count == 1);
+  CHECK(shell_record_prepare(shared_source, strlen(shared_source), &in, &p) ==
+            SHELL_RECORD_OK &&
+        p.redirects.actions[0].kind == SHELL_RECORD_DUP);
+  CHECK(shell_record_prepare(tail_source, strlen(tail_source), &in, &p) ==
+        SHELL_RECORD_UNKNOWN);
+  in.external = SPAN("ingest");
+  CHECK(shell_record_prepare(tail_source, strlen(tail_source), &in, &p) ==
+            SHELL_RECORD_OK &&
+        p.guard.loop.guard.recover);
+  CHECK(shell_record_prepare(lost_source, strlen(lost_source), &in, &p) ==
+            SHELL_RECORD_OK &&
+        !p.guard.loop.guard.recover);
+  const char *bad[] = {"while read x; do ingest \"$x\"; done <list && :",
+                       "while read x; do ingest \"$x\" <&3; done <list",
+                       "while read x; do ingest \"$x\"; done 3<list",
+                       "while read x; do ingest \"$x\"; echo hi; done <list"};
+  for (unsigned j = 0; j < sizeof bad / sizeof *bad; ++j)
+    CHECK(shell_record_prepare(bad[j], strlen(bad[j]), &in, &p) !=
+          SHELL_RECORD_OK);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -531,6 +579,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  only_complete_bound_programs_are_prepared();
   redirect_list_rejects_partial_or_dynamic_roles();
   command_field_must_be_whole_and_quoted();
   recovery_requires_the_written_scalar();
