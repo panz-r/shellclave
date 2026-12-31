@@ -443,3 +443,51 @@ shell_record_status_t shell_record_frame(const char *source, size_t length,
   *out = f;
   return SHELL_RECORD_OK;
 }
+
+static bool equal_bytes(shell_record_bytes_t a, shell_record_bytes_t b) {
+  return a.length == b.length &&
+         (!a.length || !memcmp(a.data, b.data, a.length));
+}
+static bool literal_path(shell_record_bytes_t b) {
+  if (!b.length)
+    return false;
+  for (size_t i = 0; i < b.length; ++i) {
+    unsigned char x = (unsigned char)b.data[i];
+    if (!shell_ascii_alnum(x) && x != '_' && x != '.' && x != '/' && x != '-' &&
+        x != '+')
+      return false;
+  }
+  return true;
+}
+shell_record_status_t shell_record_bind_file(shell_record_bytes_t tail,
+                                             const shell_record_file_t *files,
+                                             size_t count,
+                                             shell_record_redirect_t *out) {
+  if (count > SHELL_DEP_MAX_TOKENS || tail.length > SHELL_RECORD_INPUT_LIMIT)
+    return SHELL_RECORD_LIMITED;
+  unsigned fd = 0;
+  size_t p = 0;
+  if (tail.length && shell_ascii_digit((unsigned char)tail.data[0]))
+    fd = (unsigned)(tail.data[p++] - '0');
+  if (p >= tail.length || tail.data[p++] != '<')
+    return SHELL_RECORD_UNKNOWN;
+  while (p < tail.length && inline_blank(tail.data[p]))
+    ++p;
+  shell_record_bytes_t path = {tail.data + p, tail.length - p};
+  if (!literal_path(path))
+    return SHELL_RECORD_UNKNOWN;
+  const shell_record_file_t *found = NULL;
+  for (size_t i = 0; i < count; ++i)
+    if (equal_bytes(path, files[i].path)) {
+      if (found)
+        return SHELL_RECORD_UNKNOWN;
+      found = files + i;
+    }
+  if (!found)
+    return SHELL_RECORD_UNKNOWN;
+  if (found->input.length > SHELL_RECORD_INPUT_LIMIT)
+    return SHELL_RECORD_LIMITED;
+  *out = (shell_record_redirect_t){
+      .kind = SHELL_RECORD_FRESH, .dst = fd, .input = found->input};
+  return SHELL_RECORD_OK;
+}

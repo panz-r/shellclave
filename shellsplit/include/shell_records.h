@@ -268,6 +268,19 @@ typedef struct {
 shell_record_status_t shell_record_frame(const char *source, size_t length,
                                          shell_record_frame_t *out)
     SHELL_NONNULL(1, 3);
+
+/* A file fact describes a successful fresh open, not pathname equality
+ * with another descriptor. Spellings are exact; supplied bytes are not
+ * inferred from source. Duplicate claims for a selected path are ambiguous.
+ * The file array may be NULL at count zero. */
+typedef struct {
+  shell_record_bytes_t path, input;
+} shell_record_file_t;
+shell_record_status_t shell_record_bind_file(shell_record_bytes_t tail,
+                                             const shell_record_file_t *files,
+                                             size_t count,
+                                             shell_record_redirect_t *out)
+    SHELL_NONNULL(4);
 #ifdef __cplusplus
 }
 #endif

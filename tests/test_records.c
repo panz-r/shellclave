@@ -385,6 +385,26 @@ static void one_while_owner_not_a_script_prefix(void) {
     CHECK(shell_record_frame(bad[j], strlen(bad[j]), &f) != SHELL_RECORD_OK);
 }
 
+static void only_uniquely_certified_spellings_bind(void) {
+  shell_record_file_t files[] = {{SPAN("q"), SPAN("a\n")},
+                                 {SPAN("q"), SPAN("other")}};
+  shell_record_redirect_t a;
+  CHECK(shell_record_bind_file(SPAN("3< q"), files, 1, &a) == SHELL_RECORD_OK &&
+        a.dst == 3 && a.input.length == 2);
+  CHECK(shell_record_bind_file(SPAN("<q"), files, 2, &a) ==
+        SHELL_RECORD_UNKNOWN);
+  CHECK(shell_record_bind_file(SPAN("<./q"), files, 1, &a) ==
+        SHELL_RECORD_UNKNOWN);
+  CHECK(shell_record_bind_file(SPAN("<q; echo after"), files, 1, &a) ==
+        SHELL_RECORD_UNKNOWN);
+  CHECK(shell_record_bind_file(SPAN("<q &"), files, 1, &a) ==
+        SHELL_RECORD_UNKNOWN);
+  CHECK(shell_record_bind_file(SPAN("<$q"), files, 1, &a) ==
+        SHELL_RECORD_UNKNOWN);
+  CHECK(shell_record_bind_file(SPAN("<q"), NULL, 0, &a) ==
+        SHELL_RECORD_UNKNOWN);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -416,6 +436,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  only_uniquely_certified_spellings_bind();
   one_while_owner_not_a_script_prefix();
   missing_witness_distinguishes_terminal_failure();
   coverage_uses_original_offsets();
