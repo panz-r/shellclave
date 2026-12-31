@@ -48551,7 +48551,9 @@ static bool dep_sair_function_argv_shape(const dep_token_list_t *argv) {
 
 typedef struct {
   size_t execution_end, request_start, request_end;
+  size_t last_start, last_end;
   uint16_t raw;
+  bool assignment_terminal;
 } dep_sair_function_tail_t;
 
 /* A direct literal return is a control transfer, not an external launch.
@@ -48668,7 +48670,27 @@ static bool dep_sair_function_tail(const char *source,
       scan_tokens(source, start, last->len, last->kind, &argv) ||
       argv.malformed || !argv.count)
     return false;
-  *tail = (dep_sair_function_tail_t){.execution_end = def->body_end};
+  *tail = (dep_sair_function_tail_t){.execution_end = def->body_end,
+                                     .last_start = start,
+                                     .last_end = start + last->len};
+  /* A fully admitted scalar assignment, explicit positional replacement,
+   * or successful untested shift has a known result independently of a
+   * preceding external command's status. */
+  bool assignments = true;
+  for (unsigned j = 0; j < argv.count; ++j) {
+    size_t equals;
+    assignments &= dep_loop_assignment(&argv.tokens[j], &equals, false);
+  }
+  if (assignments) {
+    tail->assignment_terminal = true;
+    tail->raw = 1u;
+    return true;
+  }
+  unsigned count;
+  if (dep_sair_set_argv_shape(&argv) || dep_sair_shift_shape(&argv, &count)) {
+    tail->raw = 1u;
+    return true;
+  }
   bool setup = false;
   for (unsigned j = 1u; j < argv.count; ++j)
     setup |= classify_redirect(&argv.tokens[j]) != DEP_REDIRECT_NONE;
@@ -62791,9 +62813,24 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
             op->source_length == call->source_length && op->detail == tail->raw;
       if (tail->request_end)
         ok &= activations[depth].request;
-      else
-        ok &= !activations[depth].request && last_command_op != UINT32_MAX &&
-              graph->sair_operations[last_command_op].detail == tail->raw;
+      else if (tail->assignment_terminal) {
+        const shell_sair_operation_t *last =
+            i ? &graph->sair_operations[i - 1u] : NULL;
+        ok &= !activations[depth].request && last &&
+              last->kind == SHELL_SAIR_SCALAR_ASSIGNMENT &&
+              last->source_offset >= tail->last_start &&
+              last->source_offset + last->source_length <= tail->last_end &&
+              tail->raw == 1u;
+      } else {
+        const shell_sair_operation_t *last =
+            last_command_op != UINT32_MAX
+                ? &graph->sair_operations[last_command_op]
+                : NULL;
+        ok &= !activations[depth].request && last &&
+              last->detail == tail->raw &&
+              last->source_offset >= tail->last_start &&
+              last->source_offset + last->source_length <= tail->last_end;
+      }
       variable_view.positionals = activations[depth].caller;
       active_functions &= ~(UINT64_C(1) << activations[depth].owner);
       --activation_depth;

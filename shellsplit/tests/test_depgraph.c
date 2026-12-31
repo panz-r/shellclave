@@ -25745,6 +25745,31 @@ TEST(lowered_function_result_query_uses_activation_identity) {
   pass_count++;
 }
 
+TEST(lowered_function_implicit_state_transition_return) {
+  shell_dep_graph_t graph;
+  static const char *cases[] = {
+      "work() { v=updated; }; work; echo \"$v\"",
+      "set -- caller; work() { set -- changed; }; work; echo \"$1\"",
+      "set -- caller; work() { shift; }; work argument; echo \"$1\""};
+  for (unsigned k = 0; k < sizeof cases / sizeof cases[0]; ++k) {
+    const char *source = cases[k];
+    ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                                &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    unsigned calls = 0;
+    for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+      if (graph.sair_operations[j].kind == SHELL_SAIR_FUNCTION_CALL) {
+        shell_sair_function_result_t result;
+        ASSERT(shell_flow_sair_function_result(&graph, j, &result) &&
+               result.raw_known && result.raw_byte == 0u);
+        ++calls;
+      }
+    }
+    ASSERT(calls == 1);
+  }
+  pass_count++;
+}
+
 TEST(lowered_loop_redirect_before_transfer) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x y; do >out echo \"$i\"; break; done", &graph) ==
@@ -44811,6 +44836,7 @@ int main(int argc, char **argv) {
   RUN(lowered_nested_nonrecursive_function_activation_stack);
   RUN(lowered_function_implicit_return_keeps_unknown_result_distinct);
   RUN(lowered_function_result_query_uses_activation_identity);
+  RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);
