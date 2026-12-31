@@ -4400,6 +4400,33 @@ selected_replacement_position(unsigned index, const char **value,
   return SHELL_WORD_SCALAR_UNKNOWN;
 }
 
+static const shell_dep_word_value_t *flow_split_positional_input(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner, unsigned index,
+    unsigned depth, shell_flow_positional_frame_t frame,
+    shell_reached_positional_named_lookup_fn lookup, void *context,
+    shell_reached_vector_cache_t *cache, uint32_t *remaining, bool *limited) {
+  selected_replacement_composition_t input = {.dep = dep,
+                                              .flow = flow,
+                                              .schedule = schedule,
+                                              .frames = frames,
+                                              .frame = frame,
+                                              .owner = owner,
+                                              .depth = depth,
+                                              .remaining = remaining,
+                                              .lookup = lookup,
+                                              .lookup_context = context};
+  const char *bytes = NULL;
+  size_t length = 0u;
+  shell_word_scalar_binding_t binding =
+      selected_replacement_position(index, &bytes, &length, &input);
+  *limited |= input.limited;
+  return shell_reached_split_bound_scalar_materialize(
+      owner, binding, bytes, length, dep->entry_character_mode, lookup, context,
+      cache, remaining, limited);
+}
+
 static bool flow_positional_field_impl(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_schedule_t *schedule,
@@ -4513,16 +4540,32 @@ static bool flow_positional_field_impl(
                                                     cmd->token_lens[token])) {
                   const char *name;
                   size_t width;
-                  if (!lookup || !shell_word_bare_plain_scalar_parameter(
-                                     cmd->tokens[token], cmd->token_lens[token],
-                                     &name, &width))
+                  unsigned source_index;
+                  if (!lookup)
                     return true;
                   shell_reached_vector_cache_t cache = {0};
                   bool limited = false;
-                  const shell_dep_word_value_t *value =
-                      shell_reached_split_named_materialize(
-                          point->owner, name, width, dep->entry_character_mode,
-                          lookup, lookup_context, &cache, remaining, &limited);
+                  const shell_dep_word_value_t *value = NULL;
+                  if (shell_word_bare_plain_scalar_parameter(
+                          cmd->tokens[token], cmd->token_lens[token], &name,
+                          &width))
+                    value = shell_reached_split_named_materialize(
+                        point->owner, name, width, dep->entry_character_mode,
+                        lookup, lookup_context, &cache, remaining, &limited);
+                  else if (shell_word_bare_positional_reference(
+                               cmd->tokens[token], cmd->token_lens[token],
+                               &source_index)) {
+                    if (!frames) {
+                      if (!shell_flow_positional_frames_limited(
+                              dep, flow, schedule, owned_frames, remaining))
+                        return false;
+                      frames = owned_frames;
+                    }
+                    value = flow_split_positional_input(
+                        dep, flow, schedule, frames, point->owner, source_index,
+                        depth, frames[point->owner], lookup, lookup_context,
+                        &cache, remaining, &limited);
+                  }
                   if (!value) {
                     shell_reached_vector_destroy(&cache);
                     return !limited;
