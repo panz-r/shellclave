@@ -51,6 +51,21 @@ bool shell_dep_literal_read_step(const char *input, size_t length,
                                  shell_dep_literal_read_step_t *out)
     SHELL_NONNULL(1, 6, 8);
 
+/* Selected exact read record framing, including an independently
+ * established character mode and optional positive or zero -n/-N count.
+ * A zero count succeeds without consuming a byte. A count-limited
+ * failure at EOF still retains the complete assigned partial value. */
+typedef struct {
+  uint32_t count;
+  uint8_t delimiter, character_mode;
+  bool raw, count_selected, ignore_delimiter;
+} shell_dep_literal_read_request_t;
+bool shell_dep_literal_read_counted_step(
+    const char *input, size_t length, size_t offset,
+    const shell_dep_literal_read_request_t *request, char *bytes,
+    size_t capacity, shell_dep_literal_read_step_t *out)
+    SHELL_NONNULL(1, 4, 5, 7);
+
 /* Project a consumed record into the actual selected target occurrences,
  * without copying its payload per field. The supplied IFS bytes and target
  * inventory must be independently established; implicit REPLY is unsplit.

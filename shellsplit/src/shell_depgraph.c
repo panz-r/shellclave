@@ -15397,21 +15397,31 @@ static SHELL_NONNULL(1, 3) bool dep_read_record_prefix(const char *data,
   return true;
 }
 
-static bool dep_read_literal_step(const char *input, size_t length,
-                                  size_t offset, uint8_t delimiter, bool raw,
-                                  char *bytes, size_t capacity, uint8_t *quoted,
-                                  shell_dep_literal_read_step_t *out) {
-  if (offset > length || delimiter > 127u)
+static bool
+dep_read_literal_requested_step(const char *input, size_t length, size_t offset,
+                                const shell_dep_literal_read_request_t *request,
+                                char *bytes, size_t capacity, uint8_t *quoted,
+                                shell_dep_literal_read_step_t *out) {
+  if (offset > length ||
+      request->character_mode > SHELL_DEP_ENTRY_CHARACTERS_UTF8 ||
+      (request->delimiter > 127u &&
+       request->character_mode == SHELL_DEP_ENTRY_CHARACTERS_EITHER) ||
+      (!request->count_selected &&
+       (request->count || request->ignore_delimiter)))
     return false;
-  dep_read_record_t record = {.delimiter = delimiter,
-                              .raw = raw,
-                              .character_mode =
-                                  SHELL_DEP_ENTRY_CHARACTERS_EITHER,
+  if (request->count_selected && !request->count) {
+    *out = (shell_dep_literal_read_step_t){.next = offset, .terminated = true};
+    return true;
+  }
+  dep_read_record_t record = {.delimiter = request->delimiter,
+                              .raw = request->raw,
+                              .character_mode = request->character_mode,
+                              .count = request->count,
+                              .count_selected = request->count_selected,
+                              .ignore_delimiter = request->ignore_delimiter,
                               .output = bytes,
                               .capacity = capacity,
                               .quoted = quoted};
-  /* The caller can replay the next record without scanning any already
-   * consumed source. A bounded record callback cannot invent EOF. */
   if (!dep_read_record_prefix(input + offset, length - offset, &record) ||
       record.utf8_bytes || !shell_source_work_charge(record.consumed))
     return false;
@@ -15419,6 +15429,26 @@ static bool dep_read_literal_step(const char *input, size_t length,
                                          .length = record.first.bytes,
                                          .terminated = record.first.terminated};
   return true;
+}
+
+static bool dep_read_literal_step(const char *input, size_t length,
+                                  size_t offset, uint8_t delimiter, bool raw,
+                                  char *bytes, size_t capacity, uint8_t *quoted,
+                                  shell_dep_literal_read_step_t *out) {
+  const shell_dep_literal_read_request_t request = {
+      .delimiter = delimiter,
+      .raw = raw,
+      .character_mode = SHELL_DEP_ENTRY_CHARACTERS_EITHER};
+  return dep_read_literal_requested_step(input, length, offset, &request, bytes,
+                                         capacity, quoted, out);
+}
+
+bool shell_dep_literal_read_counted_step(
+    const char *input, size_t length, size_t offset,
+    const shell_dep_literal_read_request_t *request, char *bytes,
+    size_t capacity, shell_dep_literal_read_step_t *out) {
+  return dep_read_literal_requested_step(input, length, offset, request, bytes,
+                                         capacity, NULL, out);
 }
 
 bool shell_dep_literal_read_step(const char *input, size_t length,

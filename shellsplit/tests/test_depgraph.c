@@ -20665,6 +20665,51 @@ TEST(literal_read_cursor_assigns_fields_of_the_same_consumed_record) {
   pass_count++;
 }
 
+TEST(literal_read_cursor_count_frames_retain_partial_eof) {
+  char bytes[16];
+  const char *input = "ab\nc";
+  shell_dep_literal_read_step_t step;
+  shell_dep_literal_read_request_t request = {
+      .count = 2u,
+      .delimiter = '\n',
+      .raw = true,
+      .count_selected = true,
+      .character_mode = SHELL_DEP_ENTRY_CHARACTERS_EITHER};
+  ASSERT(shell_dep_literal_read_counted_step(input, strlen(input), 0, &request,
+                                             bytes, sizeof bytes, &step));
+  ASSERT(step.next == 2u && step.length == 2u && step.terminated);
+  ASSERT(shell_dep_literal_read_counted_step(
+      input, strlen(input), step.next, &request, bytes, sizeof bytes, &step));
+  ASSERT(step.next == 3u && !step.length && step.terminated);
+  ASSERT(shell_dep_literal_read_counted_step(
+      input, strlen(input), step.next, &request, bytes, sizeof bytes, &step));
+  ASSERT(step.next == 4u && step.length == 1u && !step.terminated &&
+         bytes[0] == 'c');
+  request.ignore_delimiter = true;
+  ASSERT(shell_dep_literal_read_counted_step(input, strlen(input), 2u, &request,
+                                             bytes, sizeof bytes, &step));
+  ASSERT(step.next == 4u && step.length == 2u && step.terminated &&
+         !memcmp(bytes, "\nc", 2));
+  request.count = 0;
+  ASSERT(shell_dep_literal_read_counted_step(input, strlen(input), 2u, &request,
+                                             bytes, sizeof bytes, &step));
+  ASSERT(step.next == 2u && !step.length && step.terminated);
+  input = "雪a";
+  request.count = 1u;
+  request.character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+  ASSERT(shell_dep_literal_read_counted_step(input, strlen(input), 0, &request,
+                                             bytes, sizeof bytes, &step));
+  ASSERT(step.next == 3u && step.length == 3u && step.terminated);
+  request.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  ASSERT(shell_dep_literal_read_counted_step(input, strlen(input), 0, &request,
+                                             bytes, sizeof bytes, &step));
+  ASSERT(step.next == 1u && step.length == 1u && step.terminated);
+  request.character_mode = SHELL_DEP_ENTRY_CHARACTERS_EITHER;
+  ASSERT(!shell_dep_literal_read_counted_step(input, strlen(input), 0, &request,
+                                              bytes, sizeof bytes, &step));
+  pass_count++;
+}
+
 TEST(nonraw_read_record_stream_matches_escape_and_count_semantics) {
   static const struct {
     const char *source;
@@ -47494,6 +47539,7 @@ int main(int argc, char **argv) {
   RUN(read_local_process_line_keeps_a_partial_record_distinct_from_empty_eof);
   RUN(literal_read_cursor_keeps_consumed_and_stored_bytes_distinct);
   RUN(literal_read_cursor_assigns_fields_of_the_same_consumed_record);
+  RUN(literal_read_cursor_count_frames_retain_partial_eof);
   RUN(nonraw_read_record_stream_matches_escape_and_count_semantics);
   RUN(literal_process_read_value_uses_the_same_record_stream);
   RUN(counted_scalar_equality_supplies_literal_on_one_raw_lane);
