@@ -146,6 +146,16 @@ bool shell_dep_sparse_array_marker_replay(
     const shell_sair_operation_t *op, shell_dep_sparse_literal_array_t *array)
     SHELL_NONNULL(1, 4, 5);
 
+/* Exact arithmetic comparison against the actual array cardinality. No
+ * textual replacement is made in the shell program and count is not a
+ * dense subscript bound. Only a pure independently resolved numeric left
+ * operand and the selected canonical array count on the right qualify. */
+bool shell_dep_sparse_literal_count_condition(
+    const char *source, size_t length,
+    const shell_dep_sparse_literal_array_t *array,
+    shell_arithmetic_lookup_fn lookup, void *context, bool *truth)
+    SHELL_NONNULL(1, 3, 4, 6);
+
 /* Static ordinary -v destination and complete passive data-field grammar.
  * The bound variant borrows exact incoming bytes from the caller and uses
  * the same literal format replay as constant assignment/stdout. */

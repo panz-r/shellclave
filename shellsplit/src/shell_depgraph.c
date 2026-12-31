@@ -18311,6 +18311,51 @@ bool shell_dep_sparse_array_marker_replay(
   return true;
 }
 
+bool shell_dep_sparse_literal_count_condition(
+    const char *source, size_t length,
+    const shell_dep_sparse_literal_array_t *array,
+    shell_arithmetic_lookup_fn lookup, void *context, bool *truth) {
+  size_t op = 0;
+  while (op < length && source[op] != '<' && source[op] != '>' &&
+         source[op] != '=' && source[op] != '!')
+    ++op;
+  if (!op || op == length || array->count > SHELL_DEP_MAX_TOKENS)
+    return false;
+  size_t next = op + 1u;
+  char relation = source[op];
+  bool equal = next < length && source[next] == '=';
+  if (equal)
+    ++next;
+  if ((relation == '=' || relation == '!') && !equal)
+    return false;
+  while (next < length && shell_ascii_space((unsigned char)source[next]))
+    ++next;
+  size_t end = length;
+  while (end > next && shell_ascii_space((unsigned char)source[end - 1u]))
+    --end;
+  shell_dep_sparse_reference_t ref;
+  if (!shell_dep_sparse_reference(source + next, end - next, &ref) ||
+      ref.kind != SHELL_DEP_SPARSE_REFERENCE_COUNT ||
+      ref.name_length != array->name_length ||
+      memcmp(ref.name, array->name, ref.name_length))
+    return false;
+  shell_arithmetic_scalar_result_t pure =
+      shell_arithmetic_analyze_scalar(source, op, NULL, NULL);
+  if (!pure.result.supported || pure.mutation)
+    return false;
+  shell_arithmetic_result_t left =
+      shell_arithmetic_resolve_scalar(source, op, lookup, context);
+  if (!left.supported || !left.known)
+    return false;
+  int64_t right = (int64_t)array->count;
+  *truth = relation == '<' ? (equal ? left.value <= right : left.value < right)
+           : relation == '>'
+               ? (equal ? left.value >= right : left.value > right)
+           : relation == '=' ? left.value == right
+                             : left.value != right;
+  return true;
+}
+
 bool shell_dep_arithmetic_for_phase_marker(
     const char *source, size_t length, size_t owner,
     shell_arithmetic_for_phase_t phase, uint32_t ordinal,

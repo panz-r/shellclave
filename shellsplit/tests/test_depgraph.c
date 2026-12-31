@@ -29444,6 +29444,44 @@ TEST(
   pass_count++;
 }
 
+TEST(
+    sparse_array_arithmetic_count_comparison_does_not_certify_dense_subscripts) {
+  const char *source = "jobs=([2]=a [5]=b)";
+  shell_dep_sparse_literal_array_t array;
+  bool truth;
+  ASSERT(shell_dep_sparse_literal_array_parse(source, strlen(source), &array));
+  const char *condition = "i < ${#jobs[@]}";
+  int64_t i = 0;
+  ASSERT(shell_dep_sparse_literal_count_condition(
+             condition, strlen(condition), &array,
+             test_for_header_numeric_lookup, &i, &truth) &&
+         truth);
+  ++i;
+  ASSERT(shell_dep_sparse_literal_count_condition(
+             condition, strlen(condition), &array,
+             test_for_header_numeric_lookup, &i, &truth) &&
+         truth);
+  ++i;
+  ASSERT(shell_dep_sparse_literal_count_condition(
+             condition, strlen(condition), &array,
+             test_for_header_numeric_lookup, &i, &truth) &&
+         !truth);
+  condition = "i == ${#jobs[@]}";
+  ASSERT(shell_dep_sparse_literal_count_condition(
+             condition, strlen(condition), &array,
+             test_for_header_numeric_lookup, &i, &truth) &&
+         truth);
+  condition = "i < ${#other[@]}";
+  ASSERT(!shell_dep_sparse_literal_count_condition(
+      condition, strlen(condition), &array, test_for_header_numeric_lookup, &i,
+      &truth));
+  condition = "i++ < ${#jobs[@]}";
+  ASSERT(!shell_dep_sparse_literal_count_condition(
+      condition, strlen(condition), &array, test_for_header_numeric_lookup, &i,
+      &truth));
+  pass_count++;
+}
+
 TEST(lowered_function_terminal_getopts_returns_actual_parser_byte) {
   shell_dep_graph_t graph;
   const char *source =
@@ -49002,6 +49040,7 @@ int main(int argc, char **argv) {
   RUN(sparse_array_reference_distinguishes_keys_count_and_actual_index_role);
   RUN(sparse_array_scalar_reference_resolves_actual_index_not_cardinality_offset);
   RUN(sparse_array_replacement_marker_replays_actual_source_not_fabricated_keys);
+  RUN(sparse_array_arithmetic_count_comparison_does_not_certify_dense_subscripts);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);
