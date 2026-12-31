@@ -27535,6 +27535,52 @@ TEST(lowered_function_shift_valid_excessive_count_preserves_frame) {
   pass_count++;
 }
 
+TEST(lowered_function_actual_multi_name_arithmetic_values) {
+  shell_dep_graph_t graph;
+  const char *source = "work() { a=2; b=5; logtool \"$((a+b+a))\"; b=8; "
+                       "logtool \"$((a+b+a))\"; :; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const char *expected[] = {"9", "12"};
+  unsigned at = 0, reads = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_SCALAR_READ) {
+      ASSERT(op->value_len == 1u);
+      ++reads;
+    }
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION && op->source_length > 5u &&
+        graph.sair_source[op->source_offset + 1u] == '$') {
+      ASSERT(at < 2 && op->value_len == strlen(expected[at]) &&
+             !memcmp(op->value, expected[at], op->value_len));
+      ++at;
+    }
+  }
+  ASSERT(at == 2 && reads == 4);
+  source = "work() { a=2; b=5; for x in one two; do logtool \"$((a+b+a))\"; "
+           "b=$((b+3)); done; :; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  at = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION && op->source_length == 12u &&
+        !memcmp(graph.sair_source + op->source_offset, "\"$((a+b+a))\"", 12u)) {
+      ASSERT(at < 2 && op->value_len == strlen(expected[at]) &&
+             !memcmp(op->value, expected[at], op->value_len));
+      ++at;
+    }
+  }
+  ASSERT(at == 2);
+  source = "work() { a=2; logtool \"$((a+unknown))\"; :; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -46846,6 +46892,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_return_actual_vector_and_dynamic_delimiter);
   RUN(lowered_function_shift_actual_vector_operand_fields);
   RUN(lowered_function_shift_valid_excessive_count_preserves_frame);
+  RUN(lowered_function_actual_multi_name_arithmetic_values);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

@@ -338,6 +338,7 @@ typedef struct {
    * resolved separate destination role. It borrows the actual word view. */
   const char *printf_target;
   size_t printf_target_length;
+  const char *source_end;
 } shell_dep_for_arguments_t;
 
 /* Use a word's original source pointer to find its occurrence-local value.

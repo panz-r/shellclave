@@ -30467,6 +30467,47 @@ static bool dep_sair_certified_printf_target(const char *word, size_t length,
          dep_loop_scalar_name_allowed(actual->first, actual->first_length);
 }
 
+/* Match a single exact resolved lexical operand and the arithmetic
+ * fragment it contains. The source-owned argument view has already
+ * evaluated that word. A neighboring word or a recursively interpreted
+ * child cannot borrow its certification. */
+static bool dep_sair_certified_arithmetic_fragment(const char *fragment,
+                                                   size_t length,
+                                                   void *context) {
+  const shell_dep_for_arguments_t *arguments = context;
+  if (!arguments || !arguments->source_end ||
+      (uintptr_t)fragment >= (uintptr_t)arguments->source_end)
+    return false;
+  size_t lo = 0, hi = arguments->view.count;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2u;
+    if ((uintptr_t)arguments->view.entries[mid].word <= (uintptr_t)fragment)
+      lo = mid + 1u;
+    else
+      hi = mid;
+  }
+  if (!lo)
+    return false;
+  const shell_analysis_argument_t *entry = &arguments->view.entries[lo - 1u];
+  if (!entry->value || !entry->value->resolved || entry->value->count != 1u ||
+      (uintptr_t)entry->word >= (uintptr_t)arguments->source_end)
+    return false;
+  size_t word_length = 0;
+  if (!shell_source_skip_shell_word(
+          entry->word, (size_t)(arguments->source_end - entry->word), 0u,
+          &word_length))
+    return false;
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t member;
+  while (
+      shell_source_next_word_fragment(entry->word, word_length, &scan, &member))
+    if (member.kind == SHELL_WORD_FRAGMENT_ARITHMETIC &&
+        entry->word + member.start == fragment &&
+        member.after - member.start == length)
+      return true;
+  return false;
+}
+
 /* The surrounding double quotes and active parameters have already
  * been framed. Project only a literal gap inside those quotes. */
 static SHELL_NONNULL(1) size_t
@@ -32129,7 +32170,7 @@ typedef struct {
   uint16_t retained_fragments;
   uint16_t
       positional_joins; /* Emit actual frame fields, not fabricated bytes. */
-  bool case_word;
+  bool case_word, uncached_arithmetic;
 } dep_loop_composition_t;
 
 typedef void (*dep_loop_emit_bytes_t)(const char *, size_t, void *);
@@ -34943,6 +34984,40 @@ static SHELL_NONNULL(1, 3) bool dep_arithmetic_operand(
   return true;
 }
 
+/* Distinct direct reads in a pure arithmetic expression, in first-read
+ * source order. Names are spans, not alternate copies of scalar values. */
+typedef struct {
+  struct {
+    const char *name;
+    size_t length;
+  } names[DEP_LOOP_WORD_FRAGMENT_LIMIT];
+  unsigned count;
+  bool overflow;
+} dep_arithmetic_names_t;
+
+static void dep_arithmetic_name_read(const char *name, size_t length,
+                                     void *context) {
+  dep_arithmetic_names_t *names = context;
+  for (unsigned j = 0; j < names->count; ++j)
+    if (names->names[j].length == length &&
+        !memcmp(names->names[j].name, name, length))
+      return;
+  if (names->count == DEP_LOOP_WORD_FRAGMENT_LIMIT) {
+    names->overflow = true;
+    return;
+  }
+  names->names[names->count].name = name;
+  names->names[names->count++].length = length;
+}
+
+static bool dep_arithmetic_names(const char *source, size_t length,
+                                 dep_arithmetic_names_t *names) {
+  *names = (dep_arithmetic_names_t){0};
+  shell_arithmetic_scalar_result_t result = shell_arithmetic_analyze_scalar(
+      source, length, dep_arithmetic_name_read, names);
+  return result.result.supported && !result.mutation && !names->overflow;
+}
+
 static SHELL_NONNULL(1, 3, 4) bool dep_arithmetic_lookup(const char *name,
                                                          size_t length,
                                                          int64_t *out,
@@ -34957,6 +35032,20 @@ static SHELL_NONNULL(1, 3, 4) bool dep_arithmetic_lookup(const char *name,
     return false;
   *out = scalar.result.value;
   return true;
+}
+
+static bool dep_arithmetic_view_lookup(const char *name, size_t length,
+                                       int64_t *out, void *context) {
+  const dep_loop_variable_view_t *view = context;
+  const dep_loop_variable_t *variable =
+      dep_for_find_bound_variable(view, name, length);
+  if (!variable || variable->kind != SHELL_DEP_SCALAR_EXACT ||
+      !variable->value || !variable->value->word.first)
+    return false;
+  for (size_t j = 0; j < view->refined_count; ++j)
+    if (variable == &view->refined[j])
+      return false;
+  return dep_arithmetic_lookup(name, length, out, (void *)variable);
 }
 
 /* No literal bytes or other expansions can contribute to these placements.
@@ -34998,6 +35087,7 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
   plan->match_count = 0;
   plan->retained_fragments = 0;
   plan->positional_joins = 0;
+  plan->uncached_arithmetic = false;
   if (!shell_source_work_charge(word->len))
     return SHELL_DEP_ETRUNC;
   if (!dep_for_word_tilde_is_inert(word))
@@ -35338,20 +35428,32 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
       identity = 0;
       if (!result.supported) {
         dep_loop_parameter_t operand;
-        if (!dep_arithmetic_operand(word->start + start, length, &operand))
-          return dep_composition_status(SHELL_DEP_EPARSE);
-        const dep_loop_variable_t *v = dep_for_find_bound_variable(
-            variables, operand.name, operand.name_length);
-        if (!v || v->kind != SHELL_DEP_SCALAR_EXACT || !v->value ||
-            !v->value->word.first)
-          return dep_composition_status(SHELL_DEP_EPARSE);
-        for (size_t j = 0; j < variables->refined_count; j++)
-          if (v == &variables->refined[j])
-            return SHELL_DEP_EUNMODELED;
-        result = shell_arithmetic_resolve_scalar(
-            word->start + start, length, dep_arithmetic_lookup, (void *)v);
-        identity = (uintptr_t)v->value;
-        slot = (uint8_t)(v - variables->values);
+        if (dep_arithmetic_operand(word->start + start, length, &operand)) {
+          const dep_loop_variable_t *v = dep_for_find_bound_variable(
+              variables, operand.name, operand.name_length);
+          if (!v || v->kind != SHELL_DEP_SCALAR_EXACT || !v->value ||
+              !v->value->word.first)
+            return dep_composition_status(SHELL_DEP_EPARSE);
+          for (size_t j = 0; j < variables->refined_count; ++j)
+            if (v == &variables->refined[j])
+              return SHELL_DEP_EUNMODELED;
+          result = shell_arithmetic_resolve_scalar(
+              word->start + start, length, dep_arithmetic_lookup, (void *)v);
+          identity = (uintptr_t)v->value;
+          slot = (uint8_t)(v - variables->values);
+        } else {
+          dep_arithmetic_names_t names;
+          if (!dep_arithmetic_names(word->start + start, length, &names) ||
+              !names.count)
+            return dep_composition_status(SHELL_DEP_EPARSE);
+          result = shell_arithmetic_resolve_scalar(word->start + start, length,
+                                                   dep_arithmetic_view_lookup,
+                                                   (void *)variables);
+          /* A fragment's old single-binding cache slot cannot stand for
+           * several independent versions. Recompute this bounded case. */
+          plan->uncached_arithmetic = true;
+          slot = UINT8_MAX;
+        }
       }
       /* Without traversal storage the walker stops without a verdict. */
       if (shell_source_allocation_failed())
@@ -36026,6 +36128,8 @@ static SHELL_NONNULL(1, 2, 7) shell_dep_error_t
       &plan);
   if (status != SHELL_DEP_OK)
     return status;
+  if (plan.uncached_arithmetic)
+    cache = NULL;
   /* A list snapshot is a scalar observation, not an argv record. Defer
    * framing and classification until a reached command needs that value. */
   if (!require_frame && dep_for_can_borrow_composed_field(&plan, variables)) {
@@ -43471,7 +43575,8 @@ static SHELL_NONNULL(1, 2, 3, 10) shell_dep_error_t
       .resolver = {dep_for_lookup_resolved_argument, arguments},
       .preserve_test_grammar = partial && partial->preserve_test_grammar,
       .printf_target = printf_target,
-      .printf_target_length = printf_target_length};
+      .printf_target_length = printf_target_length,
+      .source_end = body + plan->body_length};
   return SHELL_DEP_OK;
 
 failed:
@@ -43816,7 +43921,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
   if (streams->deferred_wait_offsets && !depth)
     observable->deferred_waits = streams;
   shell_semantic_result_t inspected =
-      shell_tokenizer_inspect_semantics_with_printf_target(
+      shell_tokenizer_inspect_semantics_with_source_proofs(
           cmd, cmd_len, dep_record_redirect_fd_observations,
           dep_record_read_fd_observations,
           dep_note_nonempty_process_substitution,
@@ -43828,6 +43933,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
               : NULL,
           resolver && resolver->expand == dep_for_lookup_resolved_argument
               ? dep_sair_certified_printf_target
+              : NULL,
+          resolver && resolver->expand == dep_for_lookup_resolved_argument
+              ? dep_sair_certified_arithmetic_fragment
               : NULL,
           resolver && resolver->expand == dep_for_lookup_resolved_argument
               ? resolver->context
@@ -48501,6 +48609,37 @@ static SHELL_NONNULL(1, 2, 3) uint32_t
                                                                  : 0;
 }
 
+static bool
+dep_sair_fragment_read_set(const dep_token_t *word,
+                           const shell_word_fragment_view_t *fragment,
+                           dep_loop_parameter_t *parameters, unsigned *count) {
+  *count = 0u;
+  if (fragment->kind == SHELL_WORD_FRAGMENT_ARITHMETIC) {
+    size_t start, length, after;
+    if (!shell_source_arithmetic_content(
+            word->start, word->len, fragment->start, &start, &length, &after) ||
+        after != fragment->after)
+      return false;
+    if (shell_arithmetic_analyze(word->start + start, length).supported)
+      return true;
+    dep_arithmetic_names_t names;
+    if (!dep_arithmetic_names(word->start + start, length, &names))
+      return false;
+    for (unsigned j = 0; j < names.count; ++j) {
+      size_t width = names.names[j].length;
+      parameters[j] = (dep_loop_parameter_t){.name = names.names[j].name,
+                                             .name_length = width,
+                                             .name_logical_length = width};
+    }
+    *count = names.count;
+    return true;
+  }
+  if (!dep_sair_fragment_read(word, fragment, &parameters[0]))
+    return false;
+  *count = parameters[0].name ? 1u : 0u;
+  return true;
+}
+
 static shell_dep_error_t dep_sair_word_reads(const char *source,
                                              const dep_token_t *word,
                                              uint32_t ordinal,
@@ -48512,29 +48651,32 @@ static shell_dep_error_t dep_sair_word_reads(const char *source,
   while (shell_source_next_word_fragment(word->start, word->len, &scan,
                                          &fragment)) {
     ++position;
-    dep_loop_parameter_t parameter;
-    if (!dep_sair_fragment_read(word, &fragment, &parameter))
+    dep_loop_parameter_t parameters[DEP_LOOP_WORD_FRAGMENT_LIMIT];
+    unsigned reads;
+    if (!dep_sair_fragment_read_set(word, &fragment, parameters, &reads))
       return dep_composition_status(SHELL_DEP_EUNMODELED);
-    if (!parameter.name)
-      continue;
-    const char *name = dep_sair_parameter_name(&parameter);
-    if (!name)
-      return SHELL_DEP_EWORKSPACE;
-    shell_dep_error_t status = dep_sair_push(
-        ops, count,
-        (shell_sair_operation_t){
-            .kind = SHELL_SAIR_SCALAR_READ,
-            .before_ordinal = ordinal,
-            .source_offset = (uint32_t)(word->start - source + fragment.start),
-            .source_length = (uint32_t)(fragment.after - fragment.start),
-            .index = dep_sair_fragment_can_retain(word, &fragment, &parameter)
-                         ? position
-                         : 0,
-            .detail = dep_sair_read_detail(word, &fragment, &parameter),
-            .value = name,
-            .value_len = (uint32_t)parameter.name_logical_length});
-    if (status != SHELL_DEP_OK)
-      return status;
+    for (unsigned j = 0; j < reads; ++j) {
+      dep_loop_parameter_t parameter = parameters[j];
+      const char *name = dep_sair_parameter_name(&parameter);
+      if (!name)
+        return SHELL_DEP_EWORKSPACE;
+      shell_dep_error_t status = dep_sair_push(
+          ops, count,
+          (shell_sair_operation_t){
+              .kind = SHELL_SAIR_SCALAR_READ,
+              .before_ordinal = ordinal,
+              .source_offset =
+                  (uint32_t)(word->start - source + fragment.start),
+              .source_length = (uint32_t)(fragment.after - fragment.start),
+              .index = dep_sair_fragment_can_retain(word, &fragment, &parameter)
+                           ? position
+                           : 0,
+              .detail = dep_sair_read_detail(word, &fragment, &parameter),
+              .value = name,
+              .value_len = (uint32_t)parameter.name_logical_length});
+      if (status != SHELL_DEP_OK)
+        return status;
+    }
   }
   return shell_source_work_exhausted() ? SHELL_DEP_ETRUNC : SHELL_DEP_OK;
 }
@@ -63355,25 +63497,29 @@ static bool dep_sair_validate_word_reads(const shell_dep_graph_t *graph,
   shell_word_fragment_view_t fragment;
   while (
       shell_source_next_word_fragment(word.start, word.len, &scan, &fragment)) {
-    dep_loop_parameter_t parameter;
+    dep_loop_parameter_t parameters[DEP_LOOP_WORD_FRAGMENT_LIMIT];
+    unsigned reads;
     ++position;
-    if (!dep_sair_fragment_read(&word, &fragment, &parameter))
+    if (!dep_sair_fragment_read_set(&word, &fragment, parameters, &reads))
       return false;
-    if (!parameter.name)
-      continue;
-    if (count == DEP_LOOP_WORD_FRAGMENT_LIMIT)
-      return false;
-    expected[count].parameter =
-        (read_name_t){parameter.name, (uint32_t)parameter.name_length,
-                      (uint32_t)parameter.name_logical_length};
-    expected[count].source_offset =
-        value->source_offset + (uint32_t)fragment.start;
-    expected[count].source_length = (uint32_t)(fragment.after - fragment.start);
-    expected[count].detail = dep_sair_read_detail(&word, &fragment, &parameter);
-    expected[count].position =
-        dep_sair_fragment_can_retain(&word, &fragment, &parameter) ? position
-                                                                   : 0;
-    ++count;
+    for (unsigned j = 0; j < reads; ++j) {
+      dep_loop_parameter_t parameter = parameters[j];
+      if (count == DEP_LOOP_WORD_FRAGMENT_LIMIT)
+        return false;
+      expected[count].parameter =
+          (read_name_t){parameter.name, (uint32_t)parameter.name_length,
+                        (uint32_t)parameter.name_logical_length};
+      expected[count].source_offset =
+          value->source_offset + (uint32_t)fragment.start;
+      expected[count].source_length =
+          (uint32_t)(fragment.after - fragment.start);
+      expected[count].detail =
+          dep_sair_read_detail(&word, &fragment, &parameter);
+      expected[count].position =
+          dep_sair_fragment_can_retain(&word, &fragment, &parameter) ? position
+                                                                     : 0;
+      ++count;
+    }
   }
   if (composition < count)
     return false;

@@ -36,6 +36,8 @@ static _Thread_local shell_semantic_wait_operand_observer_t
     semantic_wait_operand_observer;
 static _Thread_local shell_semantic_printf_target_observer_t
     semantic_printf_target_observer;
+static _Thread_local shell_semantic_arithmetic_observer_t
+    semantic_arithmetic_observer;
 static _Thread_local void *semantic_printf_target_context;
 static _Thread_local const char *semantic_case_source;
 static _Thread_local const shell_parse_result_t *semantic_case_parse;
@@ -1085,7 +1087,11 @@ semantic_expansion_step(semantic_expansion_task_t *expansion,
       while (close > content_start && expansion->input[close] != ')')
         close--;
       if (arithmetic_has_unsupported_semantics(expansion->input + content_start,
-                                               close - content_start)) {
+                                               close - content_start) &&
+          !(semantic_arithmetic_observer &&
+            semantic_arithmetic_observer(expansion->input + start,
+                                         after - start,
+                                         semantic_printf_target_context))) {
         expansion->task.unsupported = true;
         return SEMANTIC_TASK_DONE;
       }
@@ -2174,7 +2180,7 @@ shell_semantic_result_t shell_tokenizer_inspect_semantics_with_wait_observer(
       case_parse, option_domain, wait_operand);
 }
 
-shell_semantic_result_t shell_tokenizer_inspect_semantics_with_printf_target(
+shell_semantic_result_t shell_tokenizer_inspect_semantics_with_source_proofs(
     const char *input, size_t input_length,
     shell_semantic_token_observer_t observer,
     shell_semantic_read_fd_observer_t read_fd,
@@ -2185,16 +2191,20 @@ shell_semantic_result_t shell_tokenizer_inspect_semantics_with_printf_target(
     shell_bash_option_domain_t option_domain,
     shell_semantic_wait_operand_observer_t wait_operand,
     shell_semantic_printf_target_observer_t printf_target,
-    void *printf_context) {
+    shell_semantic_arithmetic_observer_t arithmetic, void *proof_context) {
   shell_semantic_printf_target_observer_t previous =
       semantic_printf_target_observer;
+  shell_semantic_arithmetic_observer_t previous_arithmetic =
+      semantic_arithmetic_observer;
+  semantic_arithmetic_observer = arithmetic;
   void *previous_context = semantic_printf_target_context;
   semantic_printf_target_observer = printf_target;
-  semantic_printf_target_context = printf_context;
+  semantic_printf_target_context = proof_context;
   shell_semantic_result_t result = semantic_inspect_with_wait_observer(
       input, input_length, observer, read_fd, process, variable, test, context,
       case_parse, option_domain, wait_operand);
   semantic_printf_target_observer = previous;
+  semantic_arithmetic_observer = previous_arithmetic;
   semantic_printf_target_context = previous_context;
   return result;
 }

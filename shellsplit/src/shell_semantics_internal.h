@@ -152,7 +152,12 @@ shell_semantic_result_t shell_tokenizer_inspect_semantics_with_wait_observer(
 typedef bool (*shell_semantic_printf_target_observer_t)(const char *word,
                                                         size_t length,
                                                         void *context);
-shell_semantic_result_t shell_tokenizer_inspect_semantics_with_printf_target(
+/* A private exact lowered operand may certify an arithmetic fragment of
+ * that same source word. This is not a caller-wide arithmetic exemption. */
+typedef bool (*shell_semantic_arithmetic_observer_t)(const char *fragment,
+                                                     size_t length,
+                                                     void *context);
+shell_semantic_result_t shell_tokenizer_inspect_semantics_with_source_proofs(
     const char *input, size_t input_length,
     shell_semantic_token_observer_t observer,
     shell_semantic_read_fd_observer_t read_fd,
@@ -162,7 +167,8 @@ shell_semantic_result_t shell_tokenizer_inspect_semantics_with_printf_target(
     const shell_parse_result_t *case_parse,
     shell_bash_option_domain_t option_domain,
     shell_semantic_wait_operand_observer_t wait_operand,
-    shell_semantic_printf_target_observer_t printf_target, void *printf_context)
+    shell_semantic_printf_target_observer_t printf_target,
+    shell_semantic_arithmetic_observer_t arithmetic, void *proof_context)
     SHELL_NONNULL(1, 3, 4, 5, 8);
 
 /* Inspect an already-delimited arithmetic body for array semantics. This
