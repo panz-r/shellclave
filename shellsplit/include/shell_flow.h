@@ -504,8 +504,12 @@ bool shell_flow_sair_raw_status_byte(const shell_dep_graph_t *dep,
  * is a completed activation with raw_known=false, not an absent invocation. */
 typedef struct {
   uint32_t return_operation;
-  uint8_t raw_byte;
-  bool raw_known;
+  uint32_t status_operation; /* completed call/aggregate observation */
+  uint8_t raw_byte, aggregate_byte;
+  bool raw_known, aggregate_known;
+  /* Directly used as a tested predicate or effectively inverted.
+   * Inherited suppression from an enclosing call is not claimed. */
+  bool directly_tested;
 } shell_sair_function_result_t;
 
 bool shell_flow_sair_function_result(const shell_dep_graph_t *dep,

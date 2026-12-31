@@ -900,10 +900,43 @@ bool shell_flow_sair_function_result(const shell_dep_graph_t *dep,
           op->source_offset != call->source_offset ||
           op->source_length != call->source_length || op->detail > 256u)
         return false;
+      uint16_t aggregate = (uint16_t)op->detail;
+      uint32_t status_operation = j;
+      bool tested = false;
+      if (j + 1u < dep->sair_operation_count) {
+        const shell_sair_operation_t *next = &dep->sair_operations[j + 1u];
+        if (next->kind == SHELL_SAIR_FUNCTION_STATUS) {
+          if (next->source_offset != op->source_offset ||
+              next->source_length != op->source_length ||
+              next->before_ordinal != op->before_ordinal || !next->index)
+            return false;
+          tested = (next->index & 1u) != 0u;
+          if (aggregate && tested)
+            aggregate = aggregate == 1u ? 2u : 1u;
+          if (next->detail != aggregate)
+            return false;
+          status_operation = j + 1u;
+        } else if (next->kind == SHELL_SAIR_FUNCTION_PREDICATE) {
+          if (next->index != op->source_offset ||
+              next->before_ordinal != op->before_ordinal || !aggregate ||
+              (next->detail != SHELL_CONDITIONAL_TRUE &&
+               next->detail != SHELL_CONDITIONAL_FALSE))
+            return false;
+          tested = true;
+          bool passed = next->detail == SHELL_CONDITIONAL_TRUE;
+          if (passed != (aggregate == 1u))
+            aggregate = passed ? 1u : 2u;
+          status_operation = j + 1u;
+        }
+      }
       *result = (shell_sair_function_result_t){
           .return_operation = j,
+          .status_operation = status_operation,
           .raw_byte = op->detail ? (uint8_t)(op->detail - 1u) : 0u,
-          .raw_known = op->detail != 0};
+          .raw_known = op->detail != 0,
+          .aggregate_byte = aggregate ? (uint8_t)(aggregate - 1u) : 0u,
+          .aggregate_known = aggregate != 0u,
+          .directly_tested = tested};
       return true;
     }
   }

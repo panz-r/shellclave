@@ -26492,6 +26492,34 @@ TEST(lowered_function_standalone_negation_preserves_raw_result) {
   pass_count++;
 }
 
+TEST(lowered_function_query_distinguishes_raw_and_aggregate_status) {
+  shell_dep_graph_t graph;
+  const char *source =
+      "work() { return 73; }; work; ! work; ! ! work; if work; then :; fi; "
+      "unknown() { logtool unknown; }; ! unknown";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const unsigned expected[] = {73, 0, 73, 73, 0};
+  static const bool tested[] = {false, true, false, true, true};
+  unsigned count = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    if (graph.sair_operations[j].kind != SHELL_SAIR_FUNCTION_CALL)
+      continue;
+    shell_sair_function_result_t result;
+    ASSERT(count < 5 && shell_flow_sair_function_result(&graph, j, &result));
+    ASSERT(result.raw_known == (count != 4) &&
+           result.aggregate_known == (count != 4) &&
+           result.raw_byte == (count == 4 ? 0u : 73u) &&
+           result.aggregate_byte == expected[count] &&
+           result.directly_tested == tested[count]);
+    ASSERT(result.status_operation == result.return_operation + (count != 0u));
+    ++count;
+  }
+  ASSERT(count == 5);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -45759,6 +45787,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_fixed_errexit_tested_activation_lane);
   RUN(lowered_function_fixed_errexit_untested_proved_success_lane);
   RUN(lowered_function_standalone_negation_preserves_raw_result);
+  RUN(lowered_function_query_distinguishes_raw_and_aggregate_status);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);
