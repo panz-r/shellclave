@@ -46,6 +46,12 @@ bool shell_arithmetic_positional_length_comparison(
     const char *source, size_t length,
     shell_arithmetic_length_comparison_t *out) SHELL_NONNULL(1, 3);
 
+/* One whole comparison of the actual positional field count, not a
+ * character count or a lexical source-word count. */
+bool shell_arithmetic_positional_count_comparison(
+    const char *source, size_t length,
+    shell_arithmetic_length_comparison_t *out) SHELL_NONNULL(1, 3);
+
 bool shell_arithmetic_positional_length_pair_comparison(
     const char *source, size_t length,
     shell_arithmetic_length_comparison_t *out) SHELL_NONNULL(1, 3);

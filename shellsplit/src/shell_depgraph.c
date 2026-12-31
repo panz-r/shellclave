@@ -35084,7 +35084,9 @@ static bool dep_arithmetic_source_projection(const char *source,
                                                        &positional) ||
          shell_arithmetic_positional_length_pair_comparison(source, length,
                                                             &positional) ||
-         shell_arithmetic_length_comparison(source, length, &positional);
+         shell_arithmetic_length_comparison(source, length, &positional) ||
+         shell_arithmetic_positional_count_comparison(source, length,
+                                                      &positional);
 }
 
 static bool dep_arithmetic_actual_length(const dep_loop_variable_view_t *view,
@@ -35124,6 +35126,22 @@ dep_arithmetic_reached_result(const char *source, size_t length,
         .supported = true, .known = true, .value = equal != unequal};
   }
   shell_arithmetic_length_comparison_t length_test;
+  if (shell_arithmetic_positional_count_comparison(source, length,
+                                                   &length_test)) {
+    if (!view || !view->positionals)
+      return (shell_arithmetic_result_t){0};
+    intmax_t left = length_test.length_on_left
+                        ? (intmax_t)view->positionals->count
+                        : (intmax_t)length_test.limit;
+    intmax_t right = length_test.length_on_left
+                         ? (intmax_t)length_test.limit
+                         : (intmax_t)view->positionals->count;
+    return (shell_arithmetic_result_t){
+        .supported = true,
+        .known = true,
+        .value = shell_numeric_compare(length_test.comparison, left, right) !=
+                 length_test.negated};
+  }
   if (shell_arithmetic_positional_length_comparison(source, length,
                                                     &length_test)) {
     uint64_t lower, upper;

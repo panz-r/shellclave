@@ -2202,24 +2202,28 @@ typedef enum {
   ARITH_COMPARE_NAMED_LENGTH,
   ARITH_COMPARE_POSITIONAL_LENGTH,
   ARITH_COMPARE_POSITIONAL_LENGTH_PAIR,
-  ARITH_COMPARE_INCOMING_STATUS
+  ARITH_COMPARE_INCOMING_STATUS,
+  ARITH_COMPARE_POSITIONAL_COUNT
 } arithmetic_comparison_source_t;
 
 static SHELL_NONNULL(1, 3, 4) bool comparison_source_operand(
     const char *source, size_t length, size_t *at,
     shell_arithmetic_length_comparison_t *test,
     arithmetic_comparison_source_t kind) {
-  if (kind != ARITH_COMPARE_INCOMING_STATUS)
+  if (kind != ARITH_COMPARE_INCOMING_STATUS &&
+      kind != ARITH_COMPARE_POSITIONAL_COUNT)
     return length_comparison_scalar(
         source, length, at, test,
         kind == ARITH_COMPARE_POSITIONAL_LENGTH ||
             kind == ARITH_COMPARE_POSITIONAL_LENGTH_PAIR);
   size_t remaining = length - *at;
-  if (remaining >= 2u && !memcmp(source + *at, "$?", 2u)) {
+  char special = kind == ARITH_COMPARE_POSITIONAL_COUNT ? '#' : '?';
+  if (remaining >= 2u && source[*at] == '$' && source[*at + 1u] == special) {
     *at += 2u;
     return true;
   }
-  if (remaining >= 4u && !memcmp(source + *at, "${?}", 4u)) {
+  if (remaining >= 4u && source[*at] == '$' && source[*at + 1u] == '{' &&
+      source[*at + 2u] == special && source[*at + 3u] == '}') {
     *at += 4u;
     return true;
   }
@@ -2370,6 +2374,13 @@ bool shell_arithmetic_positional_length_comparison(
                                        ARITH_COMPARE_POSITIONAL_LENGTH, out);
 }
 
+bool shell_arithmetic_positional_count_comparison(
+    const char *source, size_t length,
+    shell_arithmetic_length_comparison_t *out) {
+  return arithmetic_bounded_comparison(source, length,
+                                       ARITH_COMPARE_POSITIONAL_COUNT, out);
+}
+
 bool shell_arithmetic_positional_length_pair_comparison(
     const char *source, size_t length,
     shell_arithmetic_length_comparison_t *out) {
@@ -2400,7 +2411,8 @@ shell_arithmetic_result_t shell_arithmetic_analyze_command(const char *source,
        shell_arithmetic_positional_length_comparison(source, length, &test) ||
        shell_arithmetic_positional_length_pair_comparison(source, length,
                                                           &test) ||
-       shell_arithmetic_status_comparison(source, length, &status, &unequal)))
+       shell_arithmetic_status_comparison(source, length, &status, &unequal) ||
+       shell_arithmetic_positional_count_comparison(source, length, &test)))
     return (shell_arithmetic_result_t){.supported = true};
   return shell_arithmetic_analyze(source, length);
 }
