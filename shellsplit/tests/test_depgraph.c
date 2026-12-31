@@ -28994,6 +28994,32 @@ TEST(lowered_getopts_shorter_actual_replacement_corrects_out_of_range_cursor) {
   pass_count++;
 }
 
+TEST(lowered_getopts_reset_literal_local_initializers_restore_caller_values) {
+  shell_dep_graph_t graph;
+  const char *source =
+      "o=outer; extra=old; f(){ local OPTIND=1 o=inner extra='x y'; printf "
+      "'%s' \"$o\" \"$extra\"; getopts q o; :; }; f -q; echo \"$o\" \"$extra\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned restored = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_LOCAL_RESTORE) {
+      ASSERT(
+          (!restored && op->value_len == 3u && !memcmp(op->value, "old", 3u)) ||
+          (restored == 1u && op->value_len == 5u &&
+           !memcmp(op->value, "outer", 5u)));
+      ++restored;
+    }
+  }
+  ASSERT(restored == 2u);
+  source = "o=outer; f(){ local OPTIND=1 o=\"$OPTIND\"; :; }; f";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_function_terminal_getopts_returns_actual_parser_byte) {
   shell_dep_graph_t graph;
   const char *source =
@@ -48538,6 +48564,7 @@ int main(int argc, char **argv) {
   RUN(getopts_owned_restart_marker_does_not_replace_original_caller_save);
   RUN(lowered_getopts_owned_cursor_restart_rescans_actual_data);
   RUN(lowered_getopts_shorter_actual_replacement_corrects_out_of_range_cursor);
+  RUN(lowered_getopts_reset_literal_local_initializers_restore_caller_values);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);

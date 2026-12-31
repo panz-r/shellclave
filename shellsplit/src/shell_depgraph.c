@@ -17978,14 +17978,24 @@ static bool dep_getopts_local_reset_request(const char *source, size_t length) {
       !dep_token_static_equals(&tokens.tokens[0], "local") ||
       !dep_token_static_equals(&tokens.tokens[1], "OPTIND=1"))
     return false;
-  /* The special reset and ordinary local declarations share one actual
-   * source command. Bare ordinary names have no pre-write expansion. */
+  /* Bare names and literal initializer values can share the exact reset
+   * command. Dynamic initializers still need a separate pre-write snapshot;
+   * neither a name nor an OPTIND reset is fabricated from expanded text. */
   for (unsigned j = 2u; j < tokens.count; ++j) {
     const dep_token_t *word = &tokens.tokens[j];
-    if (!dep_logical_env_name_valid(word->start, word->len) ||
-        shell_builtin_name_index(word->start, word->len) ||
-        !shell_builtin_plain_scalar_extra_name(word->start, word->len))
+    const char *eq = memchr(word->start, '=', word->len);
+    size_t width = eq ? (size_t)(eq - word->start) : word->len;
+    if (!dep_logical_env_name_valid(word->start, (uint32_t)width) ||
+        shell_builtin_name_index(word->start, width) ||
+        !shell_builtin_plain_scalar_extra_name(word->start, width))
       return false;
+    if (eq) {
+      size_t decoded;
+      if (shell_source_argument_has_dynamic_syntax(word->start, word->len) ||
+          !shell_word_visit_static_argument(word->start, word->len, NULL, NULL,
+                                            &decoded))
+        return false;
+    }
   }
   return true;
 }
