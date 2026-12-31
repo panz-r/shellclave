@@ -18274,6 +18274,43 @@ shell_dep_sparse_value_state_t shell_dep_sparse_literal_scalar_reference(
                                         bytes, capacity, written);
 }
 
+bool shell_dep_sparse_array_marker(const char *source, size_t length,
+                                   size_t offset, size_t width,
+                                   uint32_t ordinal,
+                                   shell_sair_operation_t *out,
+                                   shell_dep_sparse_literal_array_t *array) {
+  shell_dep_sparse_literal_array_t actual;
+  if (!ordinal || offset > UINT32_MAX || width > UINT32_MAX ||
+      offset > length || width > length - offset ||
+      !shell_dep_sparse_literal_array_parse(source + offset, width, &actual))
+    return false;
+  *out = (shell_sair_operation_t){.kind = SHELL_SAIR_SPARSE_ARRAY_REPLACE,
+                                  .before_ordinal = ordinal,
+                                  .source_offset = (uint32_t)offset,
+                                  .source_length = (uint32_t)width,
+                                  .index = actual.name_length,
+                                  .detail = actual.count,
+                                  .value_kind = SHELL_SAIR_VALUE_NONE};
+  *array = actual;
+  return true;
+}
+bool shell_dep_sparse_array_marker_replay(
+    const char *source, size_t length, uint32_t ordinal,
+    const shell_sair_operation_t *op, shell_dep_sparse_literal_array_t *array) {
+  shell_sair_operation_t expected;
+  shell_dep_sparse_literal_array_t actual;
+  if (op->kind != SHELL_SAIR_SPARSE_ARRAY_REPLACE ||
+      op->before_ordinal != ordinal ||
+      op->value_kind != SHELL_SAIR_VALUE_NONE || op->value || op->value_len ||
+      !shell_dep_sparse_array_marker(source, length, op->source_offset,
+                                     op->source_length, ordinal, &expected,
+                                     &actual) ||
+      op->index != expected.index || op->detail != expected.detail)
+    return false;
+  *array = actual;
+  return true;
+}
+
 bool shell_dep_arithmetic_for_phase_marker(
     const char *source, size_t length, size_t owner,
     shell_arithmetic_for_phase_t phase, uint32_t ordinal,

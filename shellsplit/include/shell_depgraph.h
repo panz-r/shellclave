@@ -1939,6 +1939,10 @@ typedef enum {
   /* Independently completed actual arithmetic-for body, with transfer and
    * compact completed body byte kept separate from header expression truth. */
   SHELL_SAIR_ARITHMETIC_FOR_BODY_RESULT,
+  /* A source-owned whole indexed-array literal replacement. index is the
+   * actual name width; detail is distinct populated cardinality. The exact
+   * sparse key/value inventory is reborrowed from this immutable source. */
+  SHELL_SAIR_SPARSE_ARRAY_REPLACE,
 } shell_sair_operation_kind_t;
 
 typedef enum {

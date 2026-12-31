@@ -133,6 +133,19 @@ shell_dep_sparse_value_state_t shell_dep_sparse_literal_scalar_reference(
     shell_arithmetic_lookup_fn lookup, void *context, char *bytes,
     size_t capacity, size_t *written) SHELL_NONNULL(1, 3, 4, 5, 9);
 
+/* Bind one literal request to its source and ordinal, independently of
+ * whether the caller has certified a mutable ordinary indexed target. */
+bool shell_dep_sparse_array_marker(const char *source, size_t length,
+                                   size_t offset, size_t width,
+                                   uint32_t ordinal,
+                                   shell_sair_operation_t *out,
+                                   shell_dep_sparse_literal_array_t *array)
+    SHELL_NONNULL(1, 6, 7);
+bool shell_dep_sparse_array_marker_replay(
+    const char *source, size_t length, uint32_t ordinal,
+    const shell_sair_operation_t *op, shell_dep_sparse_literal_array_t *array)
+    SHELL_NONNULL(1, 4, 5);
+
 /* Static ordinary -v destination and complete passive data-field grammar.
  * The bound variant borrows exact incoming bytes from the caller and uses
  * the same literal format replay as constant assignment/stdout. */

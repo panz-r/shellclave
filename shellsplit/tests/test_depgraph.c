@@ -29419,6 +29419,31 @@ TEST(
   pass_count++;
 }
 
+TEST(
+    sparse_array_replacement_marker_replays_actual_source_not_fabricated_keys) {
+  const char *source = "x=outer; jobs=([2]=a [5]=b [5]=c); :";
+  size_t offset = (size_t)(strstr(source, "jobs=") - source),
+         width = (size_t)(strchr(source + offset, ')') - source - offset) + 1u;
+  shell_sair_operation_t marker;
+  shell_dep_sparse_literal_array_t array, replayed;
+  ASSERT(shell_dep_sparse_array_marker(source, strlen(source), offset, width, 2,
+                                       &marker, &array));
+  ASSERT(marker.index == 4u && marker.detail == 2u &&
+         array.entries[1].key == 5u);
+  ASSERT(shell_dep_sparse_array_marker_replay(source, strlen(source), 2,
+                                              &marker, &replayed));
+  ASSERT(replayed.count == 2u && replayed.entries[0].key == 2u &&
+         replayed.entries[1].key == 5u);
+  ++marker.detail;
+  ASSERT(!shell_dep_sparse_array_marker_replay(source, strlen(source), 2,
+                                               &marker, &replayed));
+  --marker.detail;
+  ++marker.source_length;
+  ASSERT(!shell_dep_sparse_array_marker_replay(source, strlen(source), 2,
+                                               &marker, &replayed));
+  pass_count++;
+}
+
 TEST(lowered_function_terminal_getopts_returns_actual_parser_byte) {
   shell_dep_graph_t graph;
   const char *source =
@@ -48976,6 +49001,7 @@ int main(int argc, char **argv) {
   RUN(sparse_literal_indexed_array_key_fields_are_defined_subscripts_not_count);
   RUN(sparse_array_reference_distinguishes_keys_count_and_actual_index_role);
   RUN(sparse_array_scalar_reference_resolves_actual_index_not_cardinality_offset);
+  RUN(sparse_array_replacement_marker_replays_actual_source_not_fabricated_keys);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);
