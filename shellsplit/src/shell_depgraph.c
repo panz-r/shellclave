@@ -14761,12 +14761,7 @@ static bool dep_getopts_passive_scalar_field(const char *text, size_t width) {
 }
 
 static bool dep_getopts_split_data_field(const char *text, size_t width) {
-  const char *name;
-  size_t length;
-  unsigned index;
-  return (shell_word_bare_named_parameter(text, width, &name, &length) &&
-          shell_builtin_plain_scalar_name(name, length)) ||
-         shell_word_bare_positional_reference(text, width, &index);
+  return shell_word_bare_split_reference(text, width);
 }
 
 /* A protected positional scalar composition is one data argument, not

@@ -7870,12 +7870,7 @@ static bool flow_getopts_data_word(const shell_dep_cmd_t *cmd, unsigned token,
                                    flow_getopts_data_word_t *out) {
   const char *word = cmd->tokens[token];
   size_t width = cmd->token_lens[token];
-  const char *name;
-  size_t name_length;
-  unsigned index;
-  if ((shell_word_bare_named_parameter(word, width, &name, &name_length) &&
-       shell_builtin_plain_scalar_name(name, name_length)) ||
-      shell_word_bare_positional_reference(word, width, &index))
+  if (shell_word_bare_split_reference(word, width))
     return false; /* lexical count is not actual split count */
   *out = (flow_getopts_data_word_t){
       .kind = FLOW_GETOPTS_SCALAR,
@@ -8002,6 +7997,23 @@ static bool flow_getopts_actual_plan(flow_getopts_actual_data_t *actual) {
         return false;
       }
       *actual->remaining -= (uint32_t)cost;
+      if (shell_word_special_reference(cmd->tokens[token],
+                                       cmd->token_lens[token], "@*", false)) {
+        if (!actual->lookup)
+          return false;
+        shell_reached_vector_cache_t cache = {0};
+        const shell_dep_word_value_t *value =
+            shell_reached_split_frame_materialize(
+                actual->dep, actual->flow, actual->schedule, actual->frames,
+                actual->owner, actual->frames[actual->owner], &cache,
+                actual->remaining, &actual->limited, actual->lookup,
+                actual->lookup_context);
+        bool admitted = flow_getopts_plan_split(actual, token, value);
+        shell_reached_vector_destroy(&cache);
+        if (!admitted)
+          return false;
+        continue;
+      }
       unsigned position;
       bool indexed = shell_word_bare_positional_reference(
           cmd->tokens[token], cmd->token_lens[token], &position);
