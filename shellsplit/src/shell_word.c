@@ -1356,6 +1356,13 @@ static SHELL_NONNULL(1, 4) void bound_quoted_fragment(const char *source,
           word->positional(index, &value, &count, word->context);
       known = binding == SHELL_WORD_SCALAR_SET ||
               (word->measure && binding == SHELL_WORD_SCALAR_SET_BYTE_COUNT);
+      if (binding == SHELL_WORD_SCALAR_UNSET && word->completed) {
+        /* An absent positional contributes an empty scalar on completed
+         * expansion. The caller still owns nounset and setup failure. */
+        value = "";
+        count = 0u;
+        known = true;
+      }
     } else if (shell_source_dollar_arithmetic_open(source, length, 0, NULL)) {
       /* The same pure constant arithmetic proof used in parameter
        * operands emits signed decimal data, never reinterpreted syntax.
