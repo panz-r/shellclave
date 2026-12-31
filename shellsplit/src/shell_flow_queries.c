@@ -4922,8 +4922,19 @@ static bool flow_positional_field_impl(
                 shell_word_positional_affix_t affix;
                 bool affixed = shell_word_positional_affixes(
                     cmd->tokens[token], cmd->token_lens[token], &affix);
-                if (affixed && prior_count == UINT8_MAX)
-                  return true;
+                if (affixed && prior_count == UINT8_MAX) {
+                  unsigned lower =
+                      shell_flow_positional_minimum(frames[point->owner]);
+                  /* A suffix belongs only to the actual last field. Do not
+                   * attach it to a coordinate that may have later fields. */
+                  if (selected >= lower || (!selected && affix.prefix_length) ||
+                      (selected + 1u == lower && affix.suffix_length))
+                    return true;
+                  forwarded |= UINT64_C(1) << selected;
+                  forwarded_required |= UINT64_C(1) << selected;
+                  token = cmd->token_count + 1u;
+                  break;
+                }
                 unsigned repetitions;
                 bool repeated = shell_word_repeated_positional_vectors(
                     cmd->tokens[token], cmd->token_lens[token], &repetitions);
