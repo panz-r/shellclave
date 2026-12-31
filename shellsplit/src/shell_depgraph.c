@@ -31852,12 +31852,16 @@ typedef struct {
 static shell_dep_error_t dep_composition_status(shell_dep_error_t status);
 
 static bool dep_sair_printf_copy_shape(const dep_token_list_t *argv) {
-  return argv->count == 5u && !argv->malformed &&
-         dep_token_static_equals(&argv->tokens[0], "printf") &&
-         dep_token_static_equals(&argv->tokens[1], "-v") &&
-         dep_token_static_equals(&argv->tokens[3], "%s") &&
-         classify_redirect(&argv->tokens[2]) == DEP_REDIRECT_NONE &&
-         classify_redirect(&argv->tokens[4]) == DEP_REDIRECT_NONE;
+  if (argv->count < 4u || argv->malformed ||
+      !dep_token_static_equals(&argv->tokens[0], "printf") ||
+      !dep_token_static_equals(&argv->tokens[1], "-v") ||
+      !dep_token_static_equals(&argv->tokens[3], "%s") ||
+      classify_redirect(&argv->tokens[2]) != DEP_REDIRECT_NONE)
+    return false;
+  for (unsigned j = 4u; j < argv->count; ++j)
+    if (classify_redirect(&argv->tokens[j]) != DEP_REDIRECT_NONE)
+      return false;
+  return true;
 }
 
 static bool dep_sair_set_argv_shape(const dep_token_list_t *tokens) {
@@ -36568,8 +36572,69 @@ dep_sair_printf_copy_values(const dep_token_list_t *argv,
   if (!dep_logical_env_name_valid(target->first, target->first_length) ||
       !dep_loop_scalar_name_allowed(target->first, target->first_length))
     return SHELL_DEP_EUNMODELED;
-  return dep_sair_materialize_frame_field(&argv->tokens[4], view, replay,
-                                          value);
+  if (argv->count == 5u)
+    return dep_sair_materialize_frame_field(&argv->tokens[4], view, replay,
+                                            value);
+  /* Bash reuses the data-only %s format for every additional field.
+   * Measure then emit directly into the one stored value, with no second
+   * retained argv or invented separator. No operands renders empty. */
+  size_t total = 0, widths[SHELL_DEP_MAX_TOKENS];
+  for (unsigned j = 4u; j < argv->count; ++j) {
+    const dep_token_t *field = &argv->tokens[j];
+    size_t width;
+    if (shell_source_argument_has_dynamic_syntax(field->start, field->len)) {
+      dep_loop_composition_t plan;
+      status = dep_for_plan_argument_composition(field, view, true, &plan);
+      if (status != SHELL_DEP_OK)
+        return status;
+      width = plan.payload;
+    } else if (!shell_word_visit_static_argument(field->start, field->len, NULL,
+                                                 NULL, &width))
+      return SHELL_DEP_EUNMODELED;
+    if (width > SIZE_MAX - total)
+      return SHELL_DEP_ETRUNC;
+    widths[j] = width;
+    total += width;
+  }
+  char *bytes;
+  if (replay) {
+    bytes = shell_source_stack_push(total ? total : 1u, 1u);
+    if (!bytes)
+      return SHELL_DEP_EWORKSPACE;
+    *value = (shell_dep_word_value_t){.first = bytes,
+                                      .first_length = total,
+                                      .count = 1u,
+                                      .resolved = true,
+                                      .dynamic = true};
+  } else {
+    status = dep_for_allocate_word_record(total, value, &bytes);
+    if (status != SHELL_DEP_OK)
+      return status;
+  }
+  char *cursor = bytes;
+  for (unsigned j = 4u; j < argv->count; ++j) {
+    const dep_token_t *field = &argv->tokens[j];
+    if (shell_source_argument_has_dynamic_syntax(field->start, field->len)) {
+      dep_loop_composition_t plan;
+      status = dep_for_plan_argument_composition(field, view, true, &plan);
+      if (status != SHELL_DEP_OK || plan.payload != widths[j])
+        return status == SHELL_DEP_OK ? SHELL_DEP_EUNMODELED : status;
+      status = dep_for_emit_composed_field(
+          field, &plan, dep_for_copy_composed_field_bytes, &cursor);
+      if (status != SHELL_DEP_OK)
+        return status;
+    } else {
+      size_t actual;
+      if (!shell_word_write_static_argument(field->start, field->len, cursor,
+                                            widths[j], &actual) ||
+          actual != widths[j])
+        return SHELL_DEP_EUNMODELED;
+      cursor += actual;
+    }
+  }
+  if (!replay)
+    value->loop_plain = dep_for_measure_display(value);
+  return SHELL_DEP_OK;
 }
 
 static shell_dep_error_t
@@ -49381,8 +49446,9 @@ static SHELL_NONNULL(1) shell_dep_error_t
                                              &binding->word);
         if (status != SHELL_DEP_OK)
           return status;
-        binding->source_start = argv.tokens[4].start - source;
-        binding->source_end = binding->source_start + argv.tokens[4].len;
+        binding->source_start =
+            argv.tokens[3].start - source + argv.tokens[3].len;
+        binding->source_end = offset + r->len;
         uint32_t variable;
         status = dep_loop_register_variable(script, target.first,
                                             target.first_length, &variable);
