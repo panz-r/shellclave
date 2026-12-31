@@ -45622,7 +45622,87 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint8_t
   return create && !key ? ROUTE_KEY_UNRESOLVED : key;
 }
 
-static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t
+typedef struct {
+  bool checked, ready;
+  shell_sair_request_trace_t trace;
+} sair_request_memo_t;
+static sg_error_t eval_sair_exact_dispatch_ids(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    sair_request_memo_t *memo, command_subject_index_t *subjects,
+    uint32_t *visits, sg_effect_result_t *best, int *rank) {
+  uint32_t charge = graph->node_count;
+  if (!memo->checked)
+    charge += graph->sair_operation_count;
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  if (!memo->checked) {
+    memo->checked = true;
+    memo->ready = shell_flow_sair_request_trace_build(graph, &memo->trace);
+  }
+  uint8_t first = SHELL_FLOW_NO_OWNER;
+  uint64_t seen = 0;
+  if (!memo->ready)
+    goto unproved;
+  const sg_effect_clause_t *selector = &step->rule.first;
+  for (unsigned j = 0; j < memo->trace.count; ++j) {
+    uint8_t owner = memo->trace.owners[j];
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    if (node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+      continue;
+    if (first == SHELL_FLOW_NO_OWNER)
+      first = owner;
+    sg_error_t error = SG_OK;
+    operand_storage_t scratch;
+    sg_effect_operand_bytes_t key;
+    fact_truth_t picked = selected_command_key(node, selector, &scratch, &key,
+                                               &error, subjects, NULL);
+    if (error != SG_OK)
+      return error;
+    if (picked == FACT_NO)
+      continue;
+    if (picked != FACT_YES ||
+        !shell_flow_owner_contains(&memo->trace.standalone, owner)) {
+      first = owner;
+      goto unproved;
+    }
+    uint16_t raw = memo->trace.raw_by_owner[owner];
+    if (step->rule.observation_phase == SG_EFFECT_PROTOCOL_RAW_SUCCESS ||
+        step->rule.observation_phase == SG_EFFECT_PROTOCOL_RAW_FAILURE) {
+      if (!raw) {
+        first = owner;
+        goto unproved;
+      }
+      if ((raw == 1u) !=
+          (step->rule.observation_phase == SG_EFFECT_PROTOCOL_RAW_SUCCESS))
+        continue;
+    }
+    uint64_t bit =
+        declared_id_bit(step->rule.exact_dispatch_ids,
+                        step->rule.exact_dispatch_count, key, visits, &error);
+    if (error != SG_OK)
+      return error;
+    if (!bit || (seen & bit)) {
+      first = owner;
+      goto unproved;
+    }
+    seen |= bit;
+  }
+  if (seen == shell_flow_label_plane(1u, step->rule.exact_dispatch_count))
+    return SG_OK;
+unproved:
+  if (first == SHELL_FLOW_NO_OWNER)
+    for (uint32_t j = 0; j < graph->node_count; ++j)
+      if (graph->nodes[j].type == SHELL_NODE_CMD) {
+        first = (uint8_t)j;
+        break;
+      }
+  consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX,
+           first == SHELL_FLOW_NO_OWNER ? UINT32_MAX : first, UINT32_MAX);
+  return SG_OK;
+}
+
+static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     eval_exact_dispatch_ids(const sg_effect_step_t *step,
                             const shell_dep_graph_t *graph,
                             const shell_flow_graph_t *flow,
@@ -45631,7 +45711,13 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t
                             flow_schedule_cache_t *schedule,
                             cleanup_flow_index_t *exits,
                             command_subject_index_t *subjects, uint32_t *visits,
-                            sg_effect_result_t *best, int *rank) {
+                            sg_effect_result_t *best, int *rank,
+                            sair_request_memo_t *source_requests) {
+  if (graph->sair_source && !step->rule.second.owner_policy &&
+      (!step->rule.budget_exits ||
+       step->rule.budget_exits == SG_EFFECT_CLEANUP_EXIT_ALL))
+    return eval_sair_exact_dispatch_ids(step, graph, source_requests, subjects,
+                                        visits, best, rank);
   uint32_t charge = graph->node_count + (flow ? 12u * flow->point_count : 0u);
   if (charge > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
@@ -50457,6 +50543,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
   memset(writer_release.wait_shape, 0, graph->node_count);
   wait_result_route_memo_t wait_results = {0};
   getopts_cursor_memo_t getopts_cursor = {0};
+  sair_request_memo_t source_requests = {0};
   path_word_memo_t path_word = {0};
   each_argument_memo_t each_argument = {0};
   printf_cycle_memo_t printf_cycle = {0};
@@ -50858,7 +50945,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
       error = eval_exact_dispatch_ids(
           step, graph, modeled ? &flow : NULL, modeled ? &reached : NULL,
           commands_indexed ? &commands : NULL, &schedule, &cleanup_index,
-          &subjects, &visits, &best, &rank);
+          &subjects, &visits, &best, &rank, &source_requests);
       if (error != SG_OK)
         return error;
       continue;
