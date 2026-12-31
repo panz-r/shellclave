@@ -175,7 +175,17 @@ typedef enum {
   SHELL_RECORD_TAKE_RECORDS,
   SHELL_RECORD_TAKE_BYTES
 } shell_record_demand_t;
+/* A reached direct break/continue is successful even when an earlier
+ * body request failed. RETURN carries the supplied function result and
+ * propagates, rather than becoming an ordinary completed loop. */
+typedef enum {
+  SHELL_RECORD_NEXT,
+  SHELL_RECORD_BREAK,
+  SHELL_RECORD_CONTINUE,
+  SHELL_RECORD_RETURN
+} shell_record_transfer_t;
 typedef struct {
+  shell_record_transfer_t transfer;
   shell_record_result_t result;
   /* Redirect list borrows stable analysis storage until walk returns.
    * The default is an explicitly passive body. Private opens are fresh
@@ -199,6 +209,7 @@ typedef struct {
   unsigned iterations, guards;
   size_t shared_bytes, private_bytes;
   unsigned short_reads;
+  shell_record_transfer_t exit; /* NEXT denotes guard termination. */
   shell_record_read_t last;
   shell_record_branch_t branch;
   shell_record_result_t result;

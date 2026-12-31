@@ -289,6 +289,31 @@ static void worker_and_guard_interleave_actual_offsets(void) {
         t.count == 2);
 }
 
+static void transfer_owns_the_last_record(void) {
+  shell_record_table_t t = {0};
+  shell_record_summary_t s;
+  shell_record_loop_t l = {.reader = {.raw = true, .delimiter = '\n'}};
+  shell_record_effect_t e = {.transfer = SHELL_RECORD_BREAK,
+                             .result = {true, 9}};
+  CHECK(shell_record_open(&t, 0, (shell_record_bytes_t){"a\nb\nc\n", 6}) ==
+        SHELL_RECORD_OK);
+  CHECK(shell_record_walk(&t, &l, fixed_body, &e, &s) == SHELL_RECORD_OK &&
+        s.exit == SHELL_RECORD_BREAK && s.guards == 1 &&
+        t.opens[0].offset == 2 && s.result.known && !s.result.byte);
+  e.transfer = SHELL_RECORD_RETURN;
+  CHECK(shell_record_walk(&t, &l, fixed_body, &e, &s) == SHELL_RECORD_OK &&
+        s.exit == SHELL_RECORD_RETURN && s.result.byte == 9 &&
+        s.last.assigned.bytes[0] == 'b');
+  e.transfer = SHELL_RECORD_CONTINUE;
+  CHECK(shell_record_walk(&t, &l, fixed_body, &e, &s) == SHELL_RECORD_OK &&
+        s.exit == SHELL_RECORD_NEXT && !s.result.byte && s.guards == 2);
+  l.reader.counted = true;
+  CHECK(shell_record_walk(&t, &l, fixed_body, &e, &s) == SHELL_RECORD_UNKNOWN);
+  e.transfer = SHELL_RECORD_BREAK;
+  CHECK(shell_record_walk(&t, &l, fixed_body, &e, &s) == SHELL_RECORD_OK &&
+        s.exit == SHELL_RECORD_BREAK);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -320,6 +345,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  transfer_owns_the_last_record();
   worker_and_guard_interleave_actual_offsets();
   loop_status_is_not_the_final_failed_guard();
   suffix_is_not_a_complete_record();

@@ -304,6 +304,17 @@ shell_record_status_t shell_record_walk(shell_record_table_t *table,
     s.short_reads += e.short_input;
     s.result = effect.result;
     ++s.iterations;
+    if (effect.transfer == SHELL_RECORD_CONTINUE ||
+        effect.transfer == SHELL_RECORD_BREAK)
+      s.result = (shell_record_result_t){.known = true};
+    if (effect.transfer == SHELL_RECORD_BREAK ||
+        effect.transfer == SHELL_RECORD_RETURN) {
+      s.exit = effect.transfer;
+      break;
+    }
+    if (effect.transfer != SHELL_RECORD_NEXT &&
+        effect.transfer != SHELL_RECORD_CONTINUE)
+      return SHELL_RECORD_UNKNOWN;
     if (state.opens[s.last.identity - 1u].offset == s.last.begin)
       return SHELL_RECORD_UNKNOWN;
   }
