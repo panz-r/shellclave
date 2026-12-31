@@ -29788,6 +29788,50 @@ TEST(lowered_nested_arithmetic_for_nonlocal_transfers_skip_inner_advance) {
   pass_count++;
 }
 
+TEST(
+    lowered_arithmetic_for_function_activation_returns_body_byte_and_skips_advance_on_return) {
+  shell_dep_graph_t graph;
+  const char *source =
+      "f(){ for ((i=0;i<2;i++)); do :; done; return \"$i\"; }; f";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  bool found = false;
+  for (uint32_t q = 0; q < graph.sair_operation_count; ++q) {
+    const shell_sair_operation_t *op = &graph.sair_operations[q];
+    if (op->kind == SHELL_SAIR_FUNCTION_RETURN) {
+      ASSERT(op->detail == 3u);
+      found = true;
+    }
+  }
+  ASSERT(found);
+  source = "f(){ for ((i=0;i<2;i++)); do return 7; done; :; }; f";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned advances = 0;
+  found = false;
+  for (uint32_t q = 0; q < graph.sair_operation_count; ++q) {
+    const shell_sair_operation_t *op = &graph.sair_operations[q];
+    if (op->kind == SHELL_SAIR_ARITHMETIC_FOR_PHASE &&
+        (op->detail & 3u) == SHELL_ARITH_FOR_ADVANCE)
+      ++advances;
+    if (op->kind == SHELL_SAIR_FUNCTION_RETURN) {
+      ASSERT(op->detail == 8u);
+      found = true;
+    }
+  }
+  ASSERT(found && !advances);
+  source = "f(){ for ((i=0;i<2;i++)); do false; done; }; if f; then wrong; "
+           "else right; fi";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(find_cmd_tokens(&graph, "right", NULL) >= 0 &&
+         find_cmd_tokens(&graph, "wrong", NULL) < 0);
+  pass_count++;
+}
+
 TEST(lowered_function_terminal_getopts_returns_actual_parser_byte) {
   shell_dep_graph_t graph;
   const char *source =
@@ -49357,6 +49401,7 @@ int main(int argc, char **argv) {
   RUN(lowered_array_key_index_distinguishes_same_value_at_different_defined_indices);
   RUN(lowered_sparse_array_negative_indices_use_maximum_defined_key);
   RUN(lowered_nested_arithmetic_for_nonlocal_transfers_skip_inner_advance);
+  RUN(lowered_arithmetic_for_function_activation_returns_body_byte_and_skips_advance_on_return);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);
