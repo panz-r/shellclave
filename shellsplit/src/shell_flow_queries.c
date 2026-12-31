@@ -2671,6 +2671,11 @@ bool shell_flow_positional_frames_limited(
             count += vectors * frame.count;
           for (unsigned token = cmd->effective_command_token + 2u;
                exact && token < cmd->token_count; ++token) {
+            if (shell_word_bare_split_reference(cmd->tokens[token],
+                                                cmd->token_lens[token])) {
+              exact = false;
+              break;
+            }
             unsigned repetitions;
             if (shell_word_repeated_positional_vectors(
                     cmd->tokens[token], cmd->token_lens[token], &repetitions)) {
@@ -2711,7 +2716,11 @@ bool shell_flow_positional_frames_limited(
                                                             SHELL_FLOW_NO_OWNER,
                                                         .skipped = 0u,
                                                         .count = (uint8_t)count}
-                      : unknown;
+                      : (shell_flow_positional_frame_t){
+                            .owner = SHELL_FLOW_NO_OWNER,
+                            .count = UINT8_MAX,
+                            .minimum = (uint8_t)fixed,
+                            .maximum = UINT8_MAX};
         } else if (!vectors) {
           frame = (shell_flow_positional_frame_t){
               .owner = shell_flow_owner_contains(&setters, owner)
@@ -4497,6 +4506,11 @@ static bool flow_positional_field_impl(
                 if (!*remaining)
                   return false;
                 --*remaining;
+                /* A selected coordinate before an unknown split remains
+                 * exact; at or after it no lexical index is authorized. */
+                if (shell_word_bare_split_reference(cmd->tokens[token],
+                                                    cmd->token_lens[token]))
+                  return true;
                 bool list = shell_expand_positional_word(
                                 cmd->tokens[token], cmd->token_lens[token]) ==
                             SHELL_POSITIONAL_WORD_VECTOR;

@@ -109,6 +109,10 @@ unsigned char shell_word_special_reference(const char *text, size_t length,
                                            const char *names, bool quoted)
     SHELL_NONNULL(1, 3);
 
+/* A passive expansion eligible for unquoted field projection. This is
+ * source admission only, not a proof of count or pathname behavior. */
+bool shell_word_bare_split_reference(const char *text, size_t length)
+    SHELL_NONNULL(1);
 bool shell_word_bare_positional_reference(const char *text, size_t length,
                                           unsigned *index) SHELL_NONNULL(1, 3);
 

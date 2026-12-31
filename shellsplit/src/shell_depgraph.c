@@ -17092,6 +17092,10 @@ bool shell_dep_positional_set_shape(const shell_dep_cmd_t *cmd, unsigned *fixed,
       ++lists;
       continue;
     }
+    if (shell_word_bare_split_reference(word, width)) {
+      ++sliced; /* variable actual contribution; not a single scalar */
+      continue;
+    }
     unsigned repetitions;
     if (shell_word_repeated_positional_vectors(word, width, &repetitions)) {
       ++sliced;
