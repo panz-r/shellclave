@@ -29243,6 +29243,46 @@ TEST(lowered_arithmetic_for_actual_header_writes_and_body_occurrences) {
   pass_count++;
 }
 
+TEST(
+    lowered_arithmetic_for_header_store_has_actual_binding_scope_not_stale_copy_origin) {
+  shell_dep_graph_t graph;
+  const char *source = "seed=0; i=\"$seed\"; send \"$i\"; for ((i=0;i<1;i++)); "
+                       "do :; done; send \"$i\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  shell_flow_scalar_origin_event_t events[8];
+  ASSERT(graph.scalar_assignment_count <= 8u);
+  shell_flow_scalar_origin_index_t origins;
+  shell_flow_scalar_origin_build(&graph, events, &origins);
+  uint64_t i = shell_flow_scalar_origin_bit(&origins, "i", 1u),
+           seed = shell_flow_scalar_origin_bit(&origins, "seed", 4u);
+  ASSERT(i && seed);
+  unsigned at = 0, stores = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_ARITHMETIC_FOR_STORE) {
+      shell_sair_binding_scope_t scope;
+      ASSERT(shell_flow_sair_binding_scope(&graph, op->index, &scope));
+      ASSERT(scope.write_call_operation == SHELL_SAIR_NO_SELECTION &&
+             scope.binding_call_operation == SHELL_SAIR_NO_SELECTION &&
+             !scope.restoring);
+      ++stores;
+    }
+    if (op->kind == SHELL_SAIR_COMMAND_OCCURRENCE) {
+      const shell_dep_cmd_t *cmd = &graph.nodes[op->index].cmd;
+      if (cmd->token_lens[0] == 4u && !memcmp(cmd->tokens[0], "send", 4u)) {
+        uint64_t direct =
+            shell_flow_scalar_origin_before(&origins, i, op->before_ordinal);
+        ASSERT(at < 2u && ((direct & seed) != 0u) == (at == 0u));
+        ++at;
+      }
+    }
+  }
+  ASSERT(at == 2u && stores == 2u);
+  pass_count++;
+}
+
 TEST(lowered_function_terminal_getopts_returns_actual_parser_byte) {
   shell_dep_graph_t graph;
   const char *source =
@@ -48794,6 +48834,7 @@ int main(int argc, char **argv) {
   RUN(arithmetic_for_actual_header_phase_replay_rejects_missing_or_forged_reads);
   RUN(arithmetic_for_actual_body_marker_separates_transfer_and_completed_byte);
   RUN(lowered_arithmetic_for_actual_header_writes_and_body_occurrences);
+  RUN(lowered_arithmetic_for_header_store_has_actual_binding_scope_not_stale_copy_origin);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);
