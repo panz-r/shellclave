@@ -2847,6 +2847,50 @@ static void test_many_route_selectors(void) {
   st_policy_free(commands);
 }
 
+static void test_function_printf_store_evidence(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_FUNCTION) == SG_OK);
+  sg_gate_set_entry_fixed_no_localvar_inherit(gate, true);
+  shell_dep_limits_t limits;
+  CHECK(shellsplit_test_dep_limits(NULL, &limits));
+  limits.entry_fixed_no_localvar_inherit = true;
+  st_policy_t *commands = command_policy("send *");
+  add_command_pattern(commands, "printf -v * red");
+  add_command_pattern(commands, "printf -v * %s *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *head = command_policy("printf");
+  const sg_effect_rule_t rule = {
+      .id = 9614,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT,
+                .owner_policy = head,
+                .printf_assignment_target = OPERAND_TEXT("target"),
+                .printf_assignment_limit_bytes = true,
+                .printf_assignment_max_bytes = 3}};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "target=blue; f(){ local target; printf -v target red; }; "
+                    "f; send \"$target\"",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(result.verdict == SG_VERDICT_ALLOW);
+  check_with_limits(gate,
+                    "target=blue; name=target; f(){ local target; printf -v "
+                    "\"$name\" '%s' red; }; f",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(result.verdict == SG_VERDICT_ALLOW);
+  check_with_limits(
+      gate,
+      "target=blue; f(){ local target; printf -v target '%s' longer; }; f",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 9614);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(head);
+}
+
 static void test_function_local_destination_observable_policy_pair(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -82170,6 +82214,7 @@ int main(void) {
   test_retry_schedule_promotion();
   test_keyed_command_retry();
   test_many_route_selectors();
+  test_function_printf_store_evidence();
   test_function_local_destination_observable_policy_pair();
   test_function_activation_shared_command_and_effect_argv();
   test_protected_declared_operand();

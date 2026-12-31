@@ -16474,13 +16474,15 @@ enum {
   PRINTF_ASSIGNMENT_SCANNED = 1u,
   PRINTF_ASSIGNMENT_KNOWN = 2u,
   PRINTF_ASSIGNMENT_RENDER_KNOWN = 4u,
+  PRINTF_ASSIGNMENT_SCOPE_KNOWN = 8u,
+  PRINTF_ASSIGNMENT_OWN_LOCAL = 16u,
 };
 
 /* A source occurrence's borrowed name and extent do not depend on the
  * installed name, byte threshold, or command-trie selection. Inspect the
  * source once on its first selection, without retaining payload bytes. */
 typedef struct {
-  bool ready;
+  bool ready, sair_scanned;
   uint8_t status[SHELL_DEP_MAX_NODES];
   /* A dynamic target stores its stable exact value witness, never a
    * pointer into either evictable decoded-name cache row. */
@@ -16546,6 +16548,23 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9) sg_error_t eval_command_shell_context(
   return SG_OK;
 }
 
+static bool memoize_sair_printf_store(
+    uint32_t owner, const shell_dep_scalar_assignment_t *event,
+    const shell_sair_binding_scope_t *scope, void *context) {
+  printf_assignment_memo_t *memo = context;
+  memo->request[owner] = (shell_dep_printf_assignment_request_t){
+      .name = event->name, .name_length = event->name_len};
+  memo->extent[owner] = event->value_len;
+  memo->dynamic_origin[owner] = SHELL_FLOW_NO_OWNER;
+  memo->status[owner] = PRINTF_ASSIGNMENT_SCANNED | PRINTF_ASSIGNMENT_KNOWN |
+                        PRINTF_ASSIGNMENT_RENDER_KNOWN |
+                        PRINTF_ASSIGNMENT_SCOPE_KNOWN;
+  if (scope->write_call_operation != SHELL_SAIR_NO_SELECTION &&
+      scope->write_call_operation == scope->binding_call_operation)
+    memo->status[owner] |= PRINTF_ASSIGNMENT_OWN_LOCAL;
+  return true;
+}
+
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
     eval_printf_assignment_target(const sg_effect_step_t *step,
                                   const shell_dep_graph_t *graph,
@@ -16558,6 +16577,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
   if (!memo->ready) {
     memset(memo->status, 0, graph->node_count);
     memo->ready = true;
+    memo->sair_scanned = false;
   }
   uint32_t next = 0;
   for (;;) {
@@ -16579,6 +16599,16 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
       return error;
     if (subject == FACT_NO)
       continue;
+    if (graph->sair_source && !memo->sair_scanned) {
+      if (graph->sair_operation_count > SG_EFFECT_MAX_VISITS - *visits)
+        return SG_ERR_TRUNC;
+      *visits += graph->sair_operation_count;
+      if (graph->sair_operation_count &&
+          !shell_flow_sair_visit_printf_store_scopes(
+              graph, memoize_sair_printf_store, memo))
+        return SG_ERR_INVALID;
+      memo->sair_scanned = true;
+    }
     uint8_t status = memo->status[owner];
     if (!(status & PRINTF_ASSIGNMENT_SCANNED)) {
       if (node->cmd.token_count > SG_EFFECT_MAX_VISITS - *visits)
@@ -16587,78 +16617,81 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
       shell_dep_printf_literal_assignment_t assignment;
       bool extent_known;
       status = PRINTF_ASSIGNMENT_SCANNED;
-      shell_dep_printf_scalar_ref_t references[SHELL_DEP_PRINTF_MAX_SCALARS];
-      size_t references_count =
-          entry_scalar->flow ? shell_dep_printf_assignment_scalar_references(
-                                   graph, owner, references)
-                             : 0u;
-      shell_dep_printf_scalar_t selected[SHELL_DEP_PRINTF_MAX_SCALARS];
-      uint8_t selected_origin[SHELL_DEP_PRINTF_MAX_SCALARS];
-      size_t count = 0;
-      /* The two-row name memo may evict between lookups. Each selected
-       * value borrows the immutable canonical byte class, and the actual
-       * source token/document is retained before the next lookup. No
-       * additional point/name history is needed for a wider argv request. */
-      for (size_t j = 0; j < references_count; ++j) {
-        const shell_dep_printf_scalar_ref_t *ref = &references[j];
-        const entry_scalar_argument_t *scalar =
-            entry_scalar_argument(graph, entry_scalar, ref->name, ref->length,
-                                  (uint8_t)owner, &error);
-        if (error != SG_OK)
-          return error;
-        if (scalar) {
-          selected_origin[count] = scalar->documents[owner];
-          selected[count++] =
-              (shell_dep_printf_scalar_t){.name = scalar->name,
-                                          .value = scalar->value,
-                                          .name_length = scalar->name_length,
-                                          .value_length = scalar->length};
-        }
-      }
-      bool observed = count && shell_dep_printf_bound_assignment_values(
-                                   graph, owner, selected, count, &assignment,
-                                   &extent_known);
-      if (!observed)
-        observed = shell_dep_printf_assignment_evidence(
-            graph, owner, &assignment, &extent_known);
-      if (observed && !extent_known && entry_scalar->flow) {
-        /* The shared raw-success writer catalog renders the actual
-         * invocation operands, including typed unset-selected fallbacks.
-         * Borrow its bytes for the request extent only when its selected
-         * destination agrees with this independently admitted request. */
-        if (!prepare_scalar_catalog(graph, entry_scalar, &error))
-          return error;
-        const shell_dep_printf_assignment_request_t *writer =
-            &entry_scalar->catalog->writes[owner];
-        const char *actual;
-        size_t written;
-        if (writer->name && assignment.name &&
-            writer->name_length == assignment.name_length &&
-            !memcmp(writer->name, assignment.name, writer->name_length) &&
-            shell_flow_literal_scalar_catalog_bytes(
-                entry_scalar->catalog, (uint8_t)owner, &actual, &written)) {
-          size_t trailing = 0u;
-          while (trailing < written && actual[written - trailing - 1u] == '\n')
-            ++trailing;
-          assignment.rendered = (shell_dep_text_extent_t){
-              .bytes = written, .trailing_newlines = trailing};
-          extent_known = true;
-        }
-      }
-      if (observed) {
-        memo->dynamic_origin[owner] = SHELL_FLOW_NO_OWNER;
-        for (size_t j = 0; j < count; ++j)
-          if (assignment.name == selected[j].value) {
-            memo->dynamic_origin[owner] = selected_origin[j];
-            assignment.name = NULL;
-            break;
+      if (!(status & PRINTF_ASSIGNMENT_KNOWN)) {
+        shell_dep_printf_scalar_ref_t references[SHELL_DEP_PRINTF_MAX_SCALARS];
+        size_t references_count =
+            entry_scalar->flow ? shell_dep_printf_assignment_scalar_references(
+                                     graph, owner, references)
+                               : 0u;
+        shell_dep_printf_scalar_t selected[SHELL_DEP_PRINTF_MAX_SCALARS];
+        uint8_t selected_origin[SHELL_DEP_PRINTF_MAX_SCALARS];
+        size_t count = 0;
+        /* The two-row name memo may evict between lookups. Each selected
+         * value borrows the immutable canonical byte class, and the actual
+         * source token/document is retained before the next lookup. No
+         * additional point/name history is needed for a wider argv request. */
+        for (size_t j = 0; j < references_count; ++j) {
+          const shell_dep_printf_scalar_ref_t *ref = &references[j];
+          const entry_scalar_argument_t *scalar =
+              entry_scalar_argument(graph, entry_scalar, ref->name, ref->length,
+                                    (uint8_t)owner, &error);
+          if (error != SG_OK)
+            return error;
+          if (scalar) {
+            selected_origin[count] = scalar->documents[owner];
+            selected[count++] =
+                (shell_dep_printf_scalar_t){.name = scalar->name,
+                                            .value = scalar->value,
+                                            .name_length = scalar->name_length,
+                                            .value_length = scalar->length};
           }
-        memo->request[owner] = (shell_dep_printf_assignment_request_t){
-            .name = assignment.name, .name_length = assignment.name_length};
-        status |= PRINTF_ASSIGNMENT_KNOWN;
-        if (extent_known) {
-          memo->extent[owner] = assignment.rendered.bytes;
-          status |= PRINTF_ASSIGNMENT_RENDER_KNOWN;
+        }
+        bool observed = count && shell_dep_printf_bound_assignment_values(
+                                     graph, owner, selected, count, &assignment,
+                                     &extent_known);
+        if (!observed)
+          observed = shell_dep_printf_assignment_evidence(
+              graph, owner, &assignment, &extent_known);
+        if (observed && !extent_known && entry_scalar->flow) {
+          /* The shared raw-success writer catalog renders the actual
+           * invocation operands, including typed unset-selected fallbacks.
+           * Borrow its bytes for the request extent only when its selected
+           * destination agrees with this independently admitted request. */
+          if (!prepare_scalar_catalog(graph, entry_scalar, &error))
+            return error;
+          const shell_dep_printf_assignment_request_t *writer =
+              &entry_scalar->catalog->writes[owner];
+          const char *actual;
+          size_t written;
+          if (writer->name && assignment.name &&
+              writer->name_length == assignment.name_length &&
+              !memcmp(writer->name, assignment.name, writer->name_length) &&
+              shell_flow_literal_scalar_catalog_bytes(
+                  entry_scalar->catalog, (uint8_t)owner, &actual, &written)) {
+            size_t trailing = 0u;
+            while (trailing < written &&
+                   actual[written - trailing - 1u] == '\n')
+              ++trailing;
+            assignment.rendered = (shell_dep_text_extent_t){
+                .bytes = written, .trailing_newlines = trailing};
+            extent_known = true;
+          }
+        }
+        if (observed) {
+          memo->dynamic_origin[owner] = SHELL_FLOW_NO_OWNER;
+          for (size_t j = 0; j < count; ++j)
+            if (assignment.name == selected[j].value) {
+              memo->dynamic_origin[owner] = selected_origin[j];
+              assignment.name = NULL;
+              break;
+            }
+          memo->request[owner] = (shell_dep_printf_assignment_request_t){
+              .name = assignment.name, .name_length = assignment.name_length};
+          status |= PRINTF_ASSIGNMENT_KNOWN;
+          if (extent_known) {
+            memo->extent[owner] = assignment.rendered.bytes;
+            status |= PRINTF_ASSIGNMENT_RENDER_KNOWN;
+          }
         }
       }
     }
@@ -51338,7 +51371,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
       continue;
     }
     if (queries & (SG_FLOW_UNARY_COMMAND | SG_FLOW_SETUP_LIMIT)) {
-      if (!entry_scalar.flow &&
+      if (!entry_scalar.flow && !graph->sair_source &&
           step->rule.first.kind == SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT) {
         if (modeled && commands_indexed) {
           ensure_flow_schedule(&flow, &reached, &schedule);
