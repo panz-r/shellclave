@@ -548,6 +548,118 @@ sg_error_t sg_gate_set_effect_rules(sg_gate_t *gate,
   return status;
 }
 
+typedef struct {
+  uint8_t token;
+  shell_dep_word_value_t word;
+} sg_retained_sair_arg_t;
+
+typedef struct {
+  const shell_dep_graph_t *graph;
+  sg_retained_sair_arg_t *records;
+  unsigned char *arena;
+  uint16_t begin[SHELL_DEP_MAX_NODES], end[SHELL_DEP_MAX_NODES];
+} sg_retained_sair_args_t;
+
+static SHELL_NONNULL(1, 3) const shell_dep_word_value_t *sg_retained_sair_arg(
+    const shell_dep_node_t *node, uint32_t token, void *context) {
+  const sg_retained_sair_args_t *view = context;
+  size_t owner = (size_t)(node - view->graph->nodes);
+  for (uint16_t j = view->begin[owner]; j < view->end[owner]; ++j)
+    if (view->records[j].token == token)
+      return &view->records[j].word;
+  return NULL;
+}
+
+/* The admitted graph already proved each command's ordered exact or
+ * abstract field observations. Retain only the actual command operands
+ * demanded by a borrowed effect evaluation, with a bounded framed arena.
+ * A source coordinate without an occurrence owner is never an argument. */
+static SHELL_NONNULL(1, 2) sg_error_t
+    sg_retained_sair_args(const shell_dep_graph_t *graph,
+                          sg_retained_sair_args_t *view) {
+  *view = (sg_retained_sair_args_t){.graph = graph};
+  for (unsigned pass = 0; pass < 2u; ++pass) {
+    size_t at = 0, used = 0;
+    for (uint32_t i = 0; i < graph->sair_operation_count; ++i) {
+      const shell_sair_operation_t *command = &graph->sair_operations[i];
+      if (command->kind != SHELL_SAIR_COMMAND_OCCURRENCE)
+        continue;
+      uint32_t owner = command->index;
+      const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+      if (pass)
+        view->begin[owner] = (uint16_t)at;
+      uint32_t first = i;
+      while (first && (graph->sair_operations[first - 1u].kind ==
+                           SHELL_SAIR_SCALAR_READ ||
+                       graph->sair_operations[first - 1u].kind ==
+                           SHELL_SAIR_VALUE_COMPOSITION))
+        --first;
+      for (uint32_t j = first; j < i; ++j) {
+        const shell_sair_operation_t *value = &graph->sair_operations[j];
+        if (value->kind != SHELL_SAIR_VALUE_COMPOSITION)
+          continue;
+        uint32_t token = 1u;
+        while (
+            token < cmd->token_count &&
+            (cmd->tokens[token] != graph->sair_source + value->source_offset ||
+             cmd->token_lens[token] != value->source_length))
+          ++token;
+        if (token == cmd->token_count)
+          continue; /* e.g. redirect operand */
+        size_t encoded = 0;
+        if (value->value_kind == SHELL_SAIR_VALUE_EXACT) {
+          if (shell_netstring_encoded_length(value->value_len, &encoded) !=
+              SHELL_NETSTRING_OK)
+            return SG_ERR_PARSE;
+        } else if (value->value_kind != SHELL_SAIR_VALUE_PRESENT &&
+                   value->value_kind != SHELL_SAIR_VALUE_NONEMPTY)
+          return SG_ERR_PARSE;
+        /* Charge the actual framed bytes, not a graph-sized value matrix.
+         * Exhaustion is a gate error instead of hidden missing evidence. */
+        if (at >= SHELL_SAIR_MAX_OPERATIONS || encoded > (UINT32_C(1) << 24) ||
+            used > (UINT32_C(1) << 24) - encoded)
+          return SG_ERR_TRUNC;
+        if (pass) {
+          shell_dep_word_value_t *record = &view->records[at].word;
+          view->records[at].token = (uint8_t)token;
+          *record = (shell_dep_word_value_t){.count = 1u,
+                                             .dynamic = true,
+                                             .retained_fragments =
+                                                 (uint16_t)value->index};
+          if (encoded) {
+            size_t written;
+            if (shell_netstring_write(view->arena + used, encoded, value->value,
+                                      value->value_len,
+                                      &written) != SHELL_NETSTRING_OK ||
+                written != encoded)
+              return SG_ERR_PARSE;
+            record->resolved = true;
+            record->netargv = (const char *)view->arena + used;
+            record->length = encoded;
+            record->first = value->value;
+            record->first_length = value->value_len;
+          } else
+            record->abstract_kind =
+                value->value_kind == SHELL_SAIR_VALUE_PRESENT
+                    ? SHELL_DEP_SCALAR_PRESENT
+                    : SHELL_DEP_SCALAR_NONEMPTY;
+        }
+        ++at;
+        used += encoded;
+      }
+      if (pass)
+        view->end[owner] = (uint16_t)at;
+    }
+    if (!pass) {
+      view->records = at ? calloc(at, sizeof(*view->records)) : NULL;
+      view->arena = used ? malloc(used) : NULL;
+      if ((at && !view->records) || (used && !view->arena))
+        return SG_ERR_MEMORY;
+    }
+  }
+  return SG_OK;
+}
+
 static SHELL_NONNULL(1, 2, 4) sg_error_t
     sg_gate_evaluate_effects_impl(const sg_gate_t *gate,
                                   const shell_dep_graph_t *graph,
@@ -573,6 +685,25 @@ static SHELL_NONNULL(1, 2, 4) sg_error_t
   if (!gate->effect_plan) {
     out->status = SG_EFFECT_NO_MATCH;
     return SG_OK;
+  }
+  bool function_graph = false;
+  if (!arguments && graph->sair_source)
+    for (uint32_t j = 0; j < graph->sair_operation_count; ++j)
+      if (graph->sair_operations[j].kind == SHELL_SAIR_FUNCTION_DEFINITION) {
+        function_graph = true;
+        break;
+      }
+  if (function_graph) {
+    sg_retained_sair_args_t view;
+    sg_error_t status = sg_retained_sair_args(graph, &view);
+    if (status == SG_OK) {
+      shell_command_arguments_t retained = {.reached = sg_retained_sair_arg,
+                                            .reached_context = &view};
+      status = sg_effect_eval(gate->effect_plan, graph, out, &retained);
+    }
+    free(view.arena);
+    free(view.records);
+    return status;
   }
   return sg_effect_eval(gate->effect_plan, graph, out, arguments);
 }

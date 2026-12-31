@@ -2847,6 +2847,58 @@ static void test_many_route_selectors(void) {
   st_policy_free(commands);
 }
 
+static void test_function_activation_shared_command_and_effect_argv(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("logtool discard *");
+  add_command_pattern(commands, ":");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *discard = command_policy("logtool discard *");
+  const sg_effect_operand_model_t model = {.shape_policy = discard,
+                                           .command = OPERAND_TEXT("logtool"),
+                                           .argument = 2};
+  const sg_effect_rule_t rule = {
+      .id = 9569,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                .path = "/project/audit",
+                .path_length = sizeof("/project/audit") - 1u,
+                .owner_policy = discard,
+                .operand_model = &model}};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char *danger = "work() { logtool discard \"$1\"; :; }; work audit";
+  size_t bytes = sg_gate_evaluate_size_hint(strlen(danger));
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  CHECK(sg_gate_evaluate(gate, danger, strlen(danger), buffer, bytes,
+                         &result) == SG_OK);
+  CHECK(result.verdict == SG_VERDICT_REJECT && result.deny_reason &&
+        strstr(result.deny_reason, "function declaration"));
+  free(buffer);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_FUNCTION) == SG_OK);
+  check(gate, danger, SG_EFFECT_MATCH, SG_VERDICT_DENY, 9569);
+  check(gate, "work() { logtool discard \"$1\"; :; }; work other",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(result.verdict == SG_VERDICT_ALLOW);
+  check(gate, "work() { logtool discard audit; }; :", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(result.verdict == SG_VERDICT_ALLOW);
+  check(gate,
+        "work() { logtool discard \"$1\"; :; }; for i in other audit; do work "
+        "\"$i\"; done",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 9569);
+  check(gate,
+        "work() { logtool discard \"$1\"; :; }; check() { return 1; }; if "
+        "check; then work audit; else work other; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(result.verdict == SG_VERDICT_ALLOW);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(discard);
+}
+
 static void test_protected_declared_operand(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -82067,6 +82119,7 @@ int main(void) {
   test_retry_schedule_promotion();
   test_keyed_command_retry();
   test_many_route_selectors();
+  test_function_activation_shared_command_and_effect_argv();
   test_protected_declared_operand();
   test_same_command_operand_pair();
   test_staged_manifest_publication();

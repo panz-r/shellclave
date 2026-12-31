@@ -5635,9 +5635,10 @@ sg_error_t sg_gate_set_effect_rules(sg_gate_t *gate,
  * analysis status; a non-OK analysis or truncated graph contributes no
  * evaluated result and returns a gate error. Keep source/workspace borrows
  * live through this call. For graph requirements read the supplied graph
- * separately. This entry point has no occurrence argument view. Command
- * selectors can use static retained tokens but cannot recover resolved
- * arguments from source. Output must not overlap graph storage. Exceeding the
+ * separately. For graphs with function definitions, effect selectors
+ * use exact and abstract arguments from the semantic journal. Other graphs
+ * expose only static retained tokens to command selectors.
+ * Output must not overlap graph storage. Exceeding the
  * reference plan's 2^22 graph-candidate visit limit returns SG_ERR_TRUNC, not
  * NO_MATCH.
  */
