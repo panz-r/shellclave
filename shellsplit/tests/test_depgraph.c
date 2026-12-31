@@ -27726,6 +27726,26 @@ TEST(lowered_function_reached_arithmetic_commands_preserve_completed_status) {
   pass_count++;
 }
 
+TEST(lowered_function_implicit_terminal_arithmetic_status) {
+  shell_dep_graph_t graph;
+  const char *source = "a() { i=1; (( i-1 )); }; b() { i=1; (( i+1 )); }; c() "
+                       "{ ! ((0)); }; a; b; c";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const unsigned expected[] = {2u, 1u, 1u};
+  unsigned at = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_FUNCTION_RETURN) {
+      ASSERT(at < 3 && op->detail == expected[at]);
+      ++at;
+    }
+  }
+  ASSERT(at == 3);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -47046,6 +47066,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_actual_positional_count_arithmetic_loop);
   RUN(lowered_function_actual_positional_count_value_while_and_until);
   RUN(lowered_function_reached_arithmetic_commands_preserve_completed_status);
+  RUN(lowered_function_implicit_terminal_arithmetic_status);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

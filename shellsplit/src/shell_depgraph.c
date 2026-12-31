@@ -49756,6 +49756,7 @@ typedef struct {
   size_t last_start, last_end;
   uint16_t raw;
   bool assignment_terminal, negated_terminal, compound_body, compound_terminal;
+  bool arithmetic_terminal;
 } dep_sair_function_tail_t;
 
 /* A direct literal return is a control transfer, not an external launch.
@@ -50164,6 +50165,20 @@ static bool dep_sair_function_tail(const char *source,
   const shell_range_t *last = &plan.body.cmds[plan.body.count - 1u];
   dep_token_list_t argv;
   size_t start = terminal_start + last->start;
+  if (last->kind == SHELL_COMMAND_ARITHMETIC) {
+    if ((last->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
+        last->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+        (last->type != SHELL_TYPE_SIMPLE && last->type != SHELL_TYPE_SEMICOLON))
+      return false;
+    *tail = (dep_sair_function_tail_t){
+        .execution_end = def->body_end,
+        .compound_body = compound_body,
+        .last_start = start,
+        .last_end = start + last->len,
+        .arithmetic_terminal = true,
+        .negated_terminal = (last->pipeline_negation_count & 1u) != 0};
+    return true;
+  }
   if (last->kind != SHELL_COMMAND_SIMPLE ||
       (last->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
       (last->type != SHELL_TYPE_SIMPLE && last->type != SHELL_TYPE_SEMICOLON) ||
@@ -50322,12 +50337,16 @@ dep_loop_activate_function(dep_loop_lowering_t *script, size_t function,
     tail.raw = script->return_raw;
     tail.request_end = 0; /* actual earlier request is already in journal */
     tail.compound_terminal = false;
+    tail.arithmetic_terminal = false;
   }
   script->return_pending = caller_pending;
   script->return_raw = caller_raw;
   script->transfer_target = caller_transfer;
-  if (status == SHELL_DEP_OK && tail.compound_terminal)
+  if (status == SHELL_DEP_OK &&
+      (tail.compound_terminal || tail.arithmetic_terminal))
     tail.raw = script->observed_status;
+  if (status == SHELL_DEP_OK && tail.arithmetic_terminal && !tail.raw)
+    status = SHELL_DEP_EUNMODELED;
   if (status == SHELL_DEP_OK && tail.request_end) {
     const dep_loop_variable_view_t returning = dep_loop_variable_view(script);
     status =
@@ -64439,10 +64458,24 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
         tail.raw = r->return_raw;
         tail.request_end = 0;
         tail.compound_terminal = false;
+        tail.arithmetic_terminal = false;
       }
       r->return_pending = caller_pending;
       r->return_raw = caller_raw;
       r->transfer_target = caller_transfer;
+      if (ok && tail.arithmetic_terminal) {
+        const shell_sair_operation_t *terminal =
+            r->cursor ? &r->graph->sair_operations[r->cursor - 1u] : NULL;
+        ok = terminal && terminal->kind == SHELL_SAIR_COMMAND_OCCURRENCE &&
+             terminal->source_offset == tail.last_start &&
+             terminal->source_offset + terminal->source_length ==
+                 tail.last_end &&
+             r->graph->nodes[terminal->index].cmd.kind ==
+                 SHELL_COMMAND_ARITHMETIC &&
+             r->last_status != 0u;
+        if (ok)
+          tail.raw = r->last_status;
+      }
       if (ok && tail.compound_terminal) {
         const shell_sair_operation_t *result =
             r->cursor ? &r->graph->sair_operations[r->cursor - 1u] : NULL;
@@ -65925,6 +65958,18 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           preceding->source_offset + preceding->source_length == tail->last_end;
       if (terminal_call || terminal_compound)
         tail->raw = (uint16_t)preceding->detail;
+      if (!activations[depth].request && tail->arithmetic_terminal) {
+        ok &= preceding && preceding->kind == SHELL_SAIR_COMMAND_OCCURRENCE &&
+              preceding->source_offset == tail->last_start &&
+              preceding->source_offset + preceding->source_length ==
+                  tail->last_end &&
+              graph->nodes[preceding->index].cmd.kind ==
+                  SHELL_COMMAND_ARITHMETIC &&
+              preceding->detail != 0u;
+        if (ok)
+          tail->raw = dep_sair_invert_status((uint16_t)preceding->detail,
+                                             tail->negated_terminal ? 1u : 0u);
+      }
       ok &= op->index == call->index &&
             op->source_offset == call->source_offset &&
             op->source_length == call->source_length && op->detail == tail->raw;
