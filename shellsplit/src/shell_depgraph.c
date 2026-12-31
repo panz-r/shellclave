@@ -49013,8 +49013,7 @@ static SHELL_NONNULL(1) shell_dep_error_t
         return SHELL_DEP_EUNMODELED;
       if (script->active_function && argv.count &&
           dep_token_static_equals(&argv.tokens[0], "return")) {
-        if (script->loop_target != SHELL_SAIR_NO_SELECTION ||
-            plan->body.group_count || r->modifiers ||
+        if (plan->body.group_count || r->modifiers ||
             (r->features & SHELL_FEAT_BACKGROUND) ||
             (r->type != SHELL_TYPE_SIMPLE && r->type != SHELL_TYPE_SEMICOLON) ||
             (j + 1u < plan->body.count &&
@@ -62264,7 +62263,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
     r->last_status = 0u;
     if (r->active_function &&
         dep_token_static_equals(&tokens.tokens[0], "return")) {
-      if (guard || loop_target != SHELL_SAIR_NO_SELECTION || range->modifiers ||
+      if (guard || range->modifiers ||
           (range->features & SHELL_FEAT_BACKGROUND) ||
           (range->type != SHELL_TYPE_SIMPLE &&
            range->type != SHELL_TYPE_SEMICOLON) ||
@@ -63631,6 +63630,20 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       ok &= op->index == activations[depth].call->index &&
             op->detail == tail->raw;
       activations[depth].request = true;
+      /* A return can abandon a finite iteration snapshot without
+       * consuming its remaining fields. Only lexical loops inside the
+       * actual returning activation are closed; caller loops remain live. */
+      for (uint64_t pending = for_spans; ok && pending;
+           pending &= pending - 1u) {
+        size_t j = (size_t)shell_ctz64(pending);
+        const shell_loop_span_t *loop = &spans[j];
+        if (loop->start >= def->body_start && loop->end <= def->body_end &&
+            op->source_offset >= loop->body_start &&
+            op->source_offset < loop->body_end) {
+          ok &= loop_state[j].active && !loop_state[j].broken;
+          loop_state[j].broken = true;
+        }
+      }
       break;
     }
     case SHELL_SAIR_FUNCTION_RETURN: {

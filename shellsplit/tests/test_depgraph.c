@@ -26375,6 +26375,37 @@ TEST(lowered_function_reached_nested_return_unwinds_only_activation) {
   pass_count++;
 }
 
+TEST(lowered_function_return_abandons_only_callee_iterations) {
+  shell_dep_graph_t graph;
+  const char *source =
+      "work() { for x in \"$@\"; do return \"$x\"; echo dead; done; return 0; "
+      "}; for y in 7 11; do work \"$y\" 99; echo \"$?\"; done";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned count = 0;
+  static const unsigned expected[] = {8, 12};
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_FUNCTION_RETURN) {
+      ASSERT(count < 2 && op->detail == expected[count]);
+      ++count;
+    }
+  }
+  ASSERT(count == 2 && count_type(&graph, SHELL_NODE_CMD) == 2);
+  source = "work() { for a in 1 2; do while true; do return 17; done; echo "
+           "dead; done; return 0; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid &&
+         count_type(&graph, SHELL_NODE_CMD) == 1);
+  source = "work() { while true; do return 7; done; return 9; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -45638,6 +45669,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_selected_branch_observes_guard_status);
   RUN(lowered_function_guard_preserves_nonzero_byte_before_branch);
   RUN(lowered_function_reached_nested_return_unwinds_only_activation);
+  RUN(lowered_function_return_abandons_only_callee_iterations);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);
