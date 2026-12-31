@@ -51803,6 +51803,7 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
       if (status != SHELL_DEP_OK)
         return status;
       script->segments[script->segment_count - 1u].raw_status = raw_status;
+      script->observed_status = 0u;
       continue;
     }
     if (range->kind == SHELL_COMMAND_CONDITIONAL) {
@@ -51826,6 +51827,7 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
         return status;
       script->segments[script->segment_count - 1].operands = operands;
       script->segments[script->segment_count - 1].raw_status = raw_status;
+      script->observed_status = 0u;
       continue;
     }
     dep_token_list_t tokens;
@@ -51861,6 +51863,7 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
           return status;
       }
       *success = shifted ^ ((range->pipeline_negation_count & 1u) != 0);
+      script->observed_status = 0u;
       continue;
     }
     dep_partial_test_t partial = {0};
@@ -51881,6 +51884,16 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
       return status;
     script->segments[script->segment_count - 1].partial = partial;
     script->segments[script->segment_count - 1].raw_status = raw_status;
+    /* The next reached term observes the actual completed simple result,
+     * not the byte with which the entire guard was entered. Other guard
+     * classes do not yet provide this independent intermediate witness. */
+    bool fixed = dep_token_static_equals(&tokens.tokens[0], "true") ||
+                 dep_token_static_equals(&tokens.tokens[0], "false") ||
+                 dep_token_static_equals(&tokens.tokens[0], ":");
+    script->observed_status =
+        (script->active_function || script->observe_root_status) && fixed
+            ? (*success ? 1u : 2u)
+            : 0u;
   }
   return SHELL_DEP_OK;
 }
@@ -63410,6 +63423,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
                                                         SHELL_CONDITIONAL_TRUE))
         continue;
       ++r->ordinal;
+      last = NULL;
     }
     if (guard && (chain || parsed.count == 1) &&
         (range->kind == SHELL_COMMAND_CONDITIONAL ||
@@ -63441,7 +63455,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       return false;
     bool status_read = memchr(source + start + range->start, '?', range->len) &&
                        dep_sair_status_reference(&tokens);
-    if (status_read && (!status_available || guard))
+    if (status_read && (!status_available || (guard && !chain)))
       return false;
     if (status_read && last) {
       ++r->ordinal;
@@ -63913,7 +63927,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
         (range->modifiers || last->detail != 1u ||
          (!positional_edit && dep_sair_fixed_simple_raw(cmd) != 1u)))
       return false;
-    status_available = !guard &&
+    status_available = (!guard || chain) &&
                        !(range->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) &&
                        range->type != SHELL_TYPE_PIPELINE &&
                        (j + 1u == parsed.count ||
