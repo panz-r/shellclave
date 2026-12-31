@@ -18356,6 +18356,40 @@ bool shell_dep_sparse_literal_count_condition(
   return true;
 }
 
+bool shell_dep_sparse_array_source_prefix(
+    const char *source, size_t length, size_t *start, size_t *end, size_t *next,
+    shell_dep_sparse_literal_array_t *array) {
+  size_t first = shell_source_skip_list_trivia(source, length, 0), finish;
+  if (first == length)
+    return false;
+  size_t name_end = shell_source_prefix_identifier_end(source, length, first);
+  if (name_end == first || name_end + 1u >= length || source[name_end] != '=' ||
+      source[name_end + 1u] != '(')
+    return false;
+  if (!shell_source_find_balanced_parentheses(source, length, name_end + 1u,
+                                              &finish) ||
+      finish <= first ||
+      !shell_dep_sparse_literal_array_parse(source + first, finish - first,
+                                            array))
+    return false;
+  /* Explicit [key]=rhs receives assignment tilde rules (including
+   * colon-prefixed tilde) that differ from ordinary argv. Do not borrow
+   * plain argument bytes until that expansion is separately modeled. */
+  if (memchr(source + first, '~', finish - first))
+    return false;
+  size_t after = finish;
+  while (after < length && (source[after] == ' ' || source[after] == '\t'))
+    ++after;
+  if (after < length && source[after] != ';' && source[after] != '\n')
+    return false;
+  if (after < length)
+    ++after;
+  *start = first;
+  *end = finish;
+  *next = after;
+  return true;
+}
+
 bool shell_dep_arithmetic_for_phase_marker(
     const char *source, size_t length, size_t owner,
     shell_arithmetic_for_phase_t phase, uint32_t ordinal,

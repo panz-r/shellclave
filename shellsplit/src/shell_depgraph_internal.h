@@ -156,6 +156,13 @@ bool shell_dep_sparse_literal_count_condition(
     shell_arithmetic_lookup_fn lookup, void *context, bool *truth)
     SHELL_NONNULL(1, 3, 4, 6);
 
+/* Exact first standalone literal array declaration span. The received
+ * word scanner owns parentheses and quotes; a following command/pipeline
+ * cannot be mistaken for part of the array or its successful completion. */
+bool shell_dep_sparse_array_source_prefix(
+    const char *source, size_t length, size_t *start, size_t *end, size_t *next,
+    shell_dep_sparse_literal_array_t *array) SHELL_NONNULL(1, 3, 4, 5, 6);
+
 /* Static ordinary -v destination and complete passive data-field grammar.
  * The bound variant borrows exact incoming bytes from the caller and uses
  * the same literal format replay as constant assignment/stdout. */

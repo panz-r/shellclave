@@ -29482,6 +29482,27 @@ TEST(
   pass_count++;
 }
 
+TEST(
+    sparse_array_first_source_declaration_requires_actual_standalone_word_boundary) {
+  const char *source = "  jobs=([2]=a [5]='x y'); for i in a; do :; done";
+  shell_dep_sparse_literal_array_t array;
+  size_t start, end, next;
+  ASSERT(shell_dep_sparse_array_source_prefix(source, strlen(source), &start,
+                                              &end, &next, &array));
+  ASSERT(start == 2u && source[end] == ';' && next == end + 1u &&
+         array.count == 2u);
+  source = "jobs=([2]=a) send";
+  ASSERT(!shell_dep_sparse_array_source_prefix(source, strlen(source), &start,
+                                               &end, &next, &array));
+  source = "jobs=([2]=a) >path";
+  ASSERT(!shell_dep_sparse_array_source_prefix(source, strlen(source), &start,
+                                               &end, &next, &array));
+  source = "jobs=([2]=a) && :";
+  ASSERT(!shell_dep_sparse_array_source_prefix(source, strlen(source), &start,
+                                               &end, &next, &array));
+  pass_count++;
+}
+
 TEST(lowered_function_terminal_getopts_returns_actual_parser_byte) {
   shell_dep_graph_t graph;
   const char *source =
@@ -49041,6 +49062,7 @@ int main(int argc, char **argv) {
   RUN(sparse_array_scalar_reference_resolves_actual_index_not_cardinality_offset);
   RUN(sparse_array_replacement_marker_replays_actual_source_not_fabricated_keys);
   RUN(sparse_array_arithmetic_count_comparison_does_not_certify_dense_subscripts);
+  RUN(sparse_array_first_source_declaration_requires_actual_standalone_word_boundary);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);
