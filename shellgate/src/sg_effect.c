@@ -3853,7 +3853,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return false;
   if ((c->printf_assignment_target.data || c->printf_assignment_target.length ||
        c->printf_assignment_limit_bytes || c->printf_assignment_max_bytes ||
-       c->printf_assignment_require_subshell) &&
+       c->printf_assignment_require_subshell ||
+       c->printf_assignment_require_own_local) &&
       c->kind != SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT)
     return false;
   if (!c->printf_assignment_limit_bytes && c->printf_assignment_max_bytes)
@@ -16729,6 +16730,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
               ? FACT_YES
               : FACT_NO;
     }
+    if (met == FACT_YES && step->rule.first.printf_assignment_require_own_local)
+      met = !(status & PRINTF_ASSIGNMENT_SCOPE_KNOWN) ? FACT_UNKNOWN
+            : (status & PRINTF_ASSIGNMENT_OWN_LOCAL)  ? FACT_YES
+                                                      : FACT_NO;
     memo->status[owner] = status;
     /* The structural context is independent of request decoding. A brace
      * group, isolated sibling, or pipeline alone is not parentheses around

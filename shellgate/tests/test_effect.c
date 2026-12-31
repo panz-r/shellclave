@@ -2847,7 +2847,7 @@ static void test_many_route_selectors(void) {
   st_policy_free(commands);
 }
 
-static void test_function_printf_store_evidence(void) {
+static void test_function_printf_requires_own_dynamic_binding_scope(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
@@ -2869,6 +2869,7 @@ static void test_function_printf_store_evidence(void) {
       .first = {.kind = SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT,
                 .owner_policy = head,
                 .printf_assignment_target = OPERAND_TEXT("target"),
+                .printf_assignment_require_own_local = true,
                 .printf_assignment_limit_bytes = true,
                 .printf_assignment_max_bytes = 3}};
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
@@ -2877,6 +2878,13 @@ static void test_function_printf_store_evidence(void) {
                     "f; send \"$target\"",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(result.verdict == SG_VERDICT_ALLOW);
+  check_with_limits(
+      gate, "target=blue; f(){ printf -v target red; }; f; send \"$target\"",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 9614);
+  check_with_limits(gate,
+                    "target=blue; child(){ printf -v target red; }; f(){ local "
+                    "target; child; }; f",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 9614);
   check_with_limits(gate,
                     "target=blue; name=target; f(){ local target; printf -v "
                     "\"$name\" '%s' red; }; f",
@@ -82214,7 +82222,7 @@ int main(void) {
   test_retry_schedule_promotion();
   test_keyed_command_retry();
   test_many_route_selectors();
-  test_function_printf_store_evidence();
+  test_function_printf_requires_own_dynamic_binding_scope();
   test_function_local_destination_observable_policy_pair();
   test_function_activation_shared_command_and_effect_argv();
   test_protected_declared_operand();

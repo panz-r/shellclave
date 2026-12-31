@@ -3469,6 +3469,10 @@ typedef struct {
    * Does not classify function-local bindings, pipeline isolation, or an
    * assignment's effects on external state. */
   bool printf_assignment_require_subshell;
+  /* Require a source-certified successful write to the current function
+   * activation's own named local. A caller-owned local or a global fails.
+   * An opaque destination or unmodeled scope does not fulfill REQUIRE. */
+  bool printf_assignment_require_own_local;
   /* COMMAND_DECIMAL_CAPTURE_ORIGIN only. The exact source regex is copied
    * at install. Select an ordinary one-based argv ordinal after the
    * direct head; preceding operands must each occupy one field. The
