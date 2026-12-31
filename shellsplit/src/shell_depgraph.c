@@ -51424,6 +51424,51 @@ static shell_dep_error_t dep_loop_commit_arithmetic_store(
                              SHELL_SAIR_ARITHMETIC_STORE, raw);
 }
 
+bool shell_dep_arithmetic_for_store_marker(
+    const char *source, size_t length, const shell_sair_operation_t *phase,
+    const shell_arithmetic_for_result_t *result, uint32_t assignment,
+    const shell_dep_scalar_assignment_t *event, shell_sair_operation_t *out) {
+  unsigned role = phase->detail & 3u;
+  if (phase->kind != SHELL_SAIR_ARITHMETIC_FOR_PHASE ||
+      role > SHELL_ARITH_FOR_ADVANCE || !(phase->detail & 16u) ||
+      !result->store || result->empty || !result->update.name ||
+      !dep_loop_scalar_name_allowed(result->update.name,
+                                    result->update.name_length) ||
+      event->before_ordinal != phase->before_ordinal ||
+      event->variable_index >= SHELL_MAX_GROUPS || !event->name ||
+      event->name_len != result->update.name_length ||
+      memcmp(event->name, result->update.name, event->name_len) ||
+      !event->value)
+    return false;
+  shell_arithmetic_for_source_t header;
+  if (!shell_tokenizer_arithmetic_for_source(source, length, phase->index,
+                                             &header) ||
+      phase->source_offset != header.header_start ||
+      phase->source_length != header.header_end - header.header_start ||
+      header.fields.starts[role] > UINT32_MAX ||
+      header.fields.lengths[role] > UINT32_MAX || !header.fields.lengths[role])
+    return false;
+  char decimal[3 * sizeof(uint64_t) + 2];
+  size_t width;
+  uint64_t magnitude = (uint64_t)result->written;
+  const char *text = dep_for_format_decimal_integer(
+      result->written < 0 ? 0u - magnitude : magnitude, result->written < 0,
+      decimal, &width);
+  if (event->value_len != width || memcmp(event->value, text, width))
+    return false;
+  *out = (shell_sair_operation_t){
+      .kind = SHELL_SAIR_ARITHMETIC_FOR_STORE,
+      .before_ordinal = event->before_ordinal,
+      .source_offset = (uint32_t)header.fields.starts[role],
+      .source_length = (uint32_t)header.fields.lengths[role],
+      .index = assignment,
+      .detail = role,
+      .value_kind = SHELL_SAIR_VALUE_EXACT,
+      .value = event->value,
+      .value_len = event->value_len};
+  return true;
+}
+
 static shell_dep_error_t
 dep_loop_getopts_binding(dep_loop_lowering_t *script, const char *name,
                          size_t width, const char *bytes, size_t length,

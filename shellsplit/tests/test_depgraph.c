@@ -29091,6 +29091,36 @@ TEST(arithmetic_for_actual_header_read_inventory_preserves_source_occurrences) {
   pass_count++;
 }
 
+TEST(
+    arithmetic_for_actual_header_store_marker_checks_written_not_expression_value) {
+  const char *source = "for ((i=0;i<2;i++)); do :; done";
+  int64_t incoming = 1;
+  shell_sair_operation_t phase, store;
+  shell_arithmetic_for_result_t result;
+  ASSERT(shell_dep_arithmetic_for_phase_marker(
+      source, strlen(source), 0, SHELL_ARITH_FOR_ADVANCE, 3,
+      test_for_header_numeric_lookup, &incoming, &phase, &result));
+  shell_dep_scalar_assignment_t event = {.name = "i",
+                                         .name_len = 1,
+                                         .value = "2",
+                                         .value_len = 1,
+                                         .before_ordinal = 3};
+  ASSERT(result.value == 1 && result.written == 2);
+  ASSERT(shell_dep_arithmetic_for_store_marker(source, strlen(source), &phase,
+                                               &result, 5, &event, &store));
+  ASSERT(store.kind == SHELL_SAIR_ARITHMETIC_FOR_STORE && store.index == 5u &&
+         store.detail == 2u && store.source_length == 3u &&
+         !memcmp(source + store.source_offset, "i++", 3u));
+  event.value = "1";
+  ASSERT(!shell_dep_arithmetic_for_store_marker(source, strlen(source), &phase,
+                                                &result, 5, &event, &store));
+  event.value = "2";
+  event.before_ordinal = 4;
+  ASSERT(!shell_dep_arithmetic_for_store_marker(source, strlen(source), &phase,
+                                                &result, 5, &event, &store));
+  pass_count++;
+}
+
 TEST(lowered_function_terminal_getopts_returns_actual_parser_byte) {
   shell_dep_graph_t graph;
   const char *source =
@@ -48638,6 +48668,7 @@ int main(int argc, char **argv) {
   RUN(lowered_getopts_reset_literal_local_initializers_restore_caller_values);
   RUN(arithmetic_for_actual_header_phase_marker_owns_expression_not_command_status);
   RUN(arithmetic_for_actual_header_read_inventory_preserves_source_occurrences);
+  RUN(arithmetic_for_actual_header_store_marker_checks_written_not_expression_value);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);

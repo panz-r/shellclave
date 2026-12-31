@@ -1932,6 +1932,10 @@ typedef enum {
    * index is the lexical for owner; detail encodes phase, empty, truth and
    * write presence, not a command return. Separate store records own bytes. */
   SHELL_SAIR_ARITHMETIC_FOR_PHASE,
+  /* One independently checked actual scalar store of a reached header
+   * expression. index is its scalar assignment; detail is the header phase
+   * tag, not command status. Source is the exact expression field. */
+  SHELL_SAIR_ARITHMETIC_FOR_STORE,
 } shell_sair_operation_kind_t;
 
 typedef enum {

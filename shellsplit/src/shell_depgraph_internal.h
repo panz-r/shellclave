@@ -32,6 +32,14 @@ bool shell_dep_arithmetic_for_phase_reads(const char *source, size_t length,
                                           unsigned capacity, unsigned *count)
     SHELL_NONNULL(1, 6, 8);
 
+/* Bind the actual written decimal value to the exact source header field
+ * and its ordered scalar assignment. A pure or blank phase cannot store. */
+bool shell_dep_arithmetic_for_store_marker(
+    const char *source, size_t length, const shell_sair_operation_t *phase,
+    const shell_arithmetic_for_result_t *result, uint32_t assignment,
+    const shell_dep_scalar_assignment_t *event, shell_sair_operation_t *out)
+    SHELL_NONNULL(1, 3, 4, 6, 7);
+
 /* Static ordinary -v destination and complete passive data-field grammar.
  * The bound variant borrows exact incoming bytes from the caller and uses
  * the same literal format replay as constant assignment/stdout. */
