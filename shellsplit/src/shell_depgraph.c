@@ -48627,16 +48627,17 @@ static bool dep_sair_return_byte(const char *bytes, size_t width,
 }
 
 static bool dep_sair_return_request_shape(const dep_token_list_t *argv) {
-  return argv->count == 2u && !argv->malformed &&
+  return (argv->count == 1u || argv->count == 2u) && !argv->malformed &&
          dep_token_static_equals(&argv->tokens[0], "return") &&
-         classify_redirect(&argv->tokens[1]) == DEP_REDIRECT_NONE;
+         (argv->count == 1u ||
+          classify_redirect(&argv->tokens[1]) == DEP_REDIRECT_NONE);
 }
 
 static bool dep_sair_literal_return_request(const dep_token_list_t *argv,
                                             uint16_t *raw) {
   char bytes[32];
   size_t width;
-  return dep_sair_return_request_shape(argv) &&
+  return argv->count == 2u && dep_sair_return_request_shape(argv) &&
          shell_word_write_static_argument(argv->tokens[1].start,
                                           argv->tokens[1].len, bytes,
                                           sizeof bytes, &width) &&
@@ -48653,6 +48654,15 @@ static shell_dep_error_t dep_sair_resolve_return_request(
                   &argv) ||
       !dep_sair_return_request_shape(&argv))
     return SHELL_DEP_EUNMODELED;
+  if (argv.count == 1u) {
+    /* Argumentless return observes the last completed command, not the
+     * lexical predecessor or the previous activation's result. */
+    /* An unknown previous byte does not prevent a reached bare return
+     * from ending the activation. Keep its byte unknown; callers that
+     * need an exact result or a guard still refuse it. */
+    *raw = view->observed_status;
+    return SHELL_DEP_OK;
+  }
   const dep_token_t *arg = &argv.tokens[1];
   if (!shell_source_argument_has_dynamic_syntax(arg->start, arg->len))
     return dep_sair_literal_return_request(&argv, raw) ? SHELL_DEP_OK
@@ -48697,7 +48707,8 @@ static bool dep_sair_function_tail(const char *source,
          plan.body.cmds[j + 1u].type != SHELL_TYPE_SIMPLE &&
          plan.body.cmds[j + 1u].type != SHELL_TYPE_SEMICOLON) ||
         !dep_sair_return_request_shape(&request) ||
-        (!shell_source_argument_has_dynamic_syntax(request.tokens[1].start,
+        (request.count == 2u &&
+         !shell_source_argument_has_dynamic_syntax(request.tokens[1].start,
                                                    request.tokens[1].len) &&
          !dep_sair_literal_return_request(&request, &raw)))
       return false;
@@ -61988,8 +61999,14 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
         const shell_sair_operation_t *request =
             dep_sair_journal_take(r, SHELL_SAIR_FUNCTION_RETURN_REQUEST,
                                   tail.request_start, tail.request_end, false);
-        ok = request && request->index == def->start && request->detail > 0u &&
-             request->detail <= 256u &&
+        dep_token_list_t return_argv;
+        bool bare = !scan_tokens(source, tail.request_start,
+                                 tail.request_end - tail.request_start,
+                                 SHELL_COMMAND_SIMPLE, &return_argv) &&
+                    dep_sair_return_request_shape(&return_argv) &&
+                    return_argv.count == 1u;
+        ok = request && request->index == def->start &&
+             (request->detail > 0u || bare) && request->detail <= 256u &&
              (!tail.raw || request->detail == tail.raw);
         if (ok)
           tail.raw = (uint16_t)request->detail;
