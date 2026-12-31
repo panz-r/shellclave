@@ -65962,6 +65962,36 @@ static SHELL_NONNULL(1) const shell_sair_operation_t *dep_sair_journal_take(
   return op;
 }
 
+/* The independent lexical replay owns the number and order of header
+ * phases. Value replay already proved every expression and actual read;
+ * here no marker can skip a phase, body, reached store or closing test. */
+static bool dep_sair_journal_arithmetic_for_phase(
+    dep_sair_journal_t *r, const shell_loop_span_t *span,
+    shell_arithmetic_for_phase_t role, bool *enters) {
+  shell_arithmetic_for_source_t header;
+  if (!shell_tokenizer_arithmetic_for_source(r->graph->sair_source,
+                                             r->graph->sair_source_len,
+                                             span->start, &header))
+    return false;
+  const shell_sair_operation_t *phase =
+      dep_sair_journal_take(r, SHELL_SAIR_ARITHMETIC_FOR_PHASE,
+                            header.header_start, header.header_end, true);
+  if (!phase || phase->index != span->start ||
+      (phase->detail & 3u) != (unsigned)role || (phase->detail & ~31u))
+    return false;
+  if (phase->detail & 16u) {
+    size_t start = header.fields.starts[role],
+           end = start + header.fields.lengths[role];
+    const shell_sair_operation_t *store = dep_sair_journal_take(
+        r, SHELL_SAIR_ARITHMETIC_FOR_STORE, start, end, false);
+    if (!store || store->detail != (unsigned)role ||
+        store->index >= r->graph->scalar_assignment_count)
+      return false;
+  }
+  *enters = (phase->detail & 8u) != 0u;
+  return true;
+}
+
 static SHELL_NONNULL(1) void dep_sair_journal_skip(dep_sair_journal_t *r,
                                                    size_t end) {
   while (r->next_span < r->span_count && r->spans[r->next_span].start < end)
@@ -66813,6 +66843,8 @@ typedef enum {
   DEP_SAIR_JOURNAL_COMPOUND_START,
   DEP_SAIR_JOURNAL_COMPOUND_FOR_ITERATION,
   DEP_SAIR_JOURNAL_COMPOUND_AFTER_FOR_BODY,
+  DEP_SAIR_JOURNAL_COMPOUND_ARITH_FOR_CONDITION,
+  DEP_SAIR_JOURNAL_COMPOUND_ARITH_FOR_AFTER_BODY,
   DEP_SAIR_JOURNAL_COMPOUND_AFTER_CASE_ARM,
   DEP_SAIR_JOURNAL_COMPOUND_GUARD,
   DEP_SAIR_JOURNAL_COMPOUND_AFTER_BODY,
@@ -66957,8 +66989,11 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
       const shell_loop_span_t *span = &r->spans[owner];
       switch (top->state) {
       case DEP_SAIR_JOURNAL_COMPOUND_START:
-        r->boundary_status_available = false;
-        r->last_status = 0u;
+        if (span->kind != SHELL_LOOP_FOR_ARITHMETIC) {
+          r->boundary_status_available = false;
+          r->last_status = 0u;
+        } else
+          r->boundary_status_available = r->last_status != 0u;
         top->transfer = DEP_LOOP_TRANSFER_NONE;
         if (span->kind == SHELL_LOOP_FUNCTION) {
           if (!dep_sair_register_function(r->graph->sair_source, r->spans,
@@ -66980,6 +67015,17 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
               span->continue_end, top->loop_target);
           if (!top)
             goto fail;
+          break;
+        }
+        if (span->kind == SHELL_LOOP_FOR_ARITHMETIC) {
+          bool ignored;
+          if (!dep_sair_journal_arithmetic_for_phase(
+                  r, span, SHELL_ARITH_FOR_INITIALIZE, &ignored))
+            goto fail;
+          top->as.compound.loop = true;
+          top->as.compound.body_index = r->next_span;
+          top->as.compound.last_body_status = 1u;
+          top->state = DEP_SAIR_JOURNAL_COMPOUND_ARITH_FOR_CONDITION;
           break;
         }
         if (span->kind == SHELL_LOOP_FOR_LIST) {
@@ -67125,6 +67171,70 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
         top->as.compound.body_index = r->next_span;
         top->state = DEP_SAIR_JOURNAL_COMPOUND_GUARD;
         break;
+      case DEP_SAIR_JOURNAL_COMPOUND_ARITH_FOR_CONDITION: {
+        bool enters;
+        if (++r->guard_visits[owner] > DEP_SCRIPT_UNROLL_LIMIT ||
+            !dep_sair_journal_arithmetic_for_phase(
+                r, span, SHELL_ARITH_FOR_CONDITION, &enters))
+          goto fail;
+        if (!enters) {
+          r->last_status = top->as.compound.last_body_status;
+          dep_sair_journal_skip(r, span->end);
+          complete = true;
+          break;
+        }
+        r->boundary_status_available = r->last_status != 0u;
+        r->next_span = top->as.compound.body_index;
+        top->state = DEP_SAIR_JOURNAL_COMPOUND_ARITH_FOR_AFTER_BODY;
+        dep_sair_journal_frame_t *child = dep_sair_journal_push_list(
+            top, span->body_start, span->body_end, span->break_end,
+            span->continue_end, span->start);
+        if (!child)
+          goto fail;
+        top = child;
+        break;
+      }
+      case DEP_SAIR_JOURNAL_COMPOUND_ARITH_FOR_AFTER_BODY: {
+        shell_arithmetic_for_body_transfer_t transfer =
+            SHELL_ARITH_FOR_BODY_NORMAL;
+        uint16_t raw = r->last_status;
+        if (top->child_transfer == DEP_LOOP_TRANSFER_RETURN) {
+          transfer = SHELL_ARITH_FOR_BODY_RETURN;
+          raw = r->return_raw;
+        } else if (top->child_transfer != DEP_LOOP_TRANSFER_NONE) {
+          if (r->transfer_target != span->start)
+            goto fail;
+          transfer = top->child_transfer == DEP_LOOP_TRANSFER_BREAK
+                         ? SHELL_ARITH_FOR_BODY_BREAK
+                         : SHELL_ARITH_FOR_BODY_CONTINUE;
+          raw = 1u;
+        }
+        const shell_sair_operation_t *body =
+            dep_sair_journal_take(r, SHELL_SAIR_ARITHMETIC_FOR_BODY_RESULT,
+                                  span->body_start, span->body_end, false);
+        if (!body || body->index != span->start ||
+            body->detail != ((uint32_t)transfer << 9 | raw))
+          goto fail;
+        r->last_status = raw;
+        top->as.compound.last_body_status = raw;
+        if (transfer == SHELL_ARITH_FOR_BODY_RETURN) {
+          top->transfer = DEP_LOOP_TRANSFER_RETURN;
+          dep_sair_journal_skip(r, span->end);
+          complete = true;
+          break;
+        }
+        if (transfer == SHELL_ARITH_FOR_BODY_BREAK) {
+          dep_sair_journal_skip(r, span->end);
+          complete = true;
+          break;
+        }
+        bool ignored;
+        if (!dep_sair_journal_arithmetic_for_phase(
+                r, span, SHELL_ARITH_FOR_ADVANCE, &ignored))
+          goto fail;
+        top->state = DEP_SAIR_JOURNAL_COMPOUND_ARITH_FOR_CONDITION;
+        break;
+      }
       case DEP_SAIR_JOURNAL_COMPOUND_FOR_ITERATION:
         if (top->as.compound.iteration == top->as.compound.count) {
           dep_sair_journal_skip(r, span->end);
@@ -67292,6 +67402,7 @@ static SHELL_NONNULL(1, 7) bool dep_sair_journal_list(
           dep_sair_compound_result_kind(owner->kind) &&
           top->transfer == DEP_LOOP_TRANSFER_NONE) {
         if (owner->kind == SHELL_LOOP_FOR_LIST ||
+            owner->kind == SHELL_LOOP_FOR_ARITHMETIC ||
             owner->kind == SHELL_LOOP_WHILE || owner->kind == SHELL_LOOP_UNTIL)
           r->last_status = top->as.compound.last_body_status;
         const shell_sair_operation_t *result = dep_sair_journal_take(
