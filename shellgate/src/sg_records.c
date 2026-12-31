@@ -162,6 +162,8 @@ sg_record_result_t sg_record_evaluate(const char *source, size_t length,
         actual.length != rule->required_input.length ||
         memcmp(actual.data, rule->required_input.data, actual.length) != 0;
   }
+  if (r.coverage.summary.iterations)
+    r.exposed = program.shared_inputs;
   r.failed = obs.failed;
   r.unresolved_status = obs.unresolved_status;
   r.changed = obs.changed;
@@ -181,7 +183,7 @@ sg_record_result_t sg_record_evaluate(const char *source, size_t length,
   r.largest_field = obs.largest_field;
   r.over_field = obs.over_field;
   r.over_total = obs.over_total;
-  if (r.over_field || r.over_total)
+  if ((r.exposed & rule->forbid_shared_inputs) || r.over_field || r.over_total)
     r.status = SG_EFFECT_MATCH;
   if (rule->require_success) {
     if (r.failed)

@@ -47,6 +47,10 @@ typedef struct {
   /* Invocation and declared successful completion are distinct. Missing
    * raw outcomes leave a success requirement unknown. */
   bool require_success;
+  /* Forbid selected input capabilities at reached requests. The mask
+   * covers the modeled input descriptors 0 through 9, not all process
+   * resources and not proof that the worker actually reads anything. */
+  uint16_t forbid_shared_inputs;
   /* Count delivered operand bytes (not characters, framing or command
    * bytes). An enabled zero limit admits only empty payloads. */
   bool bound_field, bound_total;
@@ -69,6 +73,7 @@ typedef struct {
   uint64_t over_field, over_total;
   uint64_t unexpected;
   bool remaining, wrong_input;
+  uint16_t exposed;
 } sg_record_result_t;
 sg_record_result_t sg_record_evaluate(const char *source, size_t length,
                                       const shell_record_inputs_t *inputs,

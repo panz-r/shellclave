@@ -857,11 +857,15 @@ shell_record_status_t shell_record_prepare(const char *source, size_t length,
     return st;
   /* A duplicate must have a source at the point where it is taken, even
    * when a later redirect would overwrite the target. */
-  shell_record_route_t route;
-  st = shell_record_route(&p.initial, 0, p.redirects.actions, p.redirects.count,
-                          &route);
+  unsigned map[SHELL_RECORD_DESCRIPTORS];
+  st = route_map(&p.initial, p.redirects.actions, p.redirects.count, map);
   if (st != SHELL_RECORD_OK)
     return st;
+  if (!map[0])
+    return SHELL_RECORD_UNKNOWN;
+  for (unsigned j = 0; j < SHELL_RECORD_DESCRIPTORS; ++j)
+    if (map[j] == p.guard_open)
+      p.shared_inputs |= (uint16_t)(1u << j);
   *out = p;
   return SHELL_RECORD_OK;
 }

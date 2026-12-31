@@ -1035,6 +1035,25 @@ static void empty_other_input_cannot_discharge_a_named_queue(void) {
   st_policy_free(p);
 }
 
+static void reachable_open_capability_need_not_consume(void) {
+  shell_record_inputs_t in = queue_inputs();
+  st_policy_t *p = make_shape("worker *");
+  sg_record_rule_t rule = {
+      .form = {.shape = p}, .delimiter = '\n', .forbid_shared_inputs = 8};
+  const char *s =
+      "while read job; do worker \"$job\" 3<&0 </dev/null; done <queue";
+  sg_record_result_t r = sg_record_evaluate(s, strlen(s), &in, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.exposed == 8 &&
+        !r.coverage.summary.shared_bytes && !r.coverage.missing);
+  s = "while read job; do worker \"$job\" 3<&0 </dev/null 4<&3-; done <queue";
+  r = sg_record_evaluate(s, strlen(s), &in, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.exposed == 16);
+  s = "while read job; do worker \"$job\" 3<&0; done </dev/null";
+  r = sg_record_evaluate(s, strlen(s), &in, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && !r.exposed);
+  st_policy_free(p);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -1066,6 +1085,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  reachable_open_capability_need_not_consume();
   empty_other_input_cannot_discharge_a_named_queue();
   marker_does_not_inherit_the_unmarked_policy();
   utf8_request_and_cumulative_byte_caps();
