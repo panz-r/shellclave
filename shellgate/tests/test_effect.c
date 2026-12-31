@@ -16321,6 +16321,26 @@ static void test_command_policy_uses_same_actual_positional_vector(void) {
   free(high_buffer);
   CHECK(sg_gate_set_entry_character_mode(
             gate, SHELL_DEP_ENTRY_CHARACTERS_EITHER) == SG_OK);
+  const char *either_sources[] = {"IFS=é && v=audit && logtool discard $v",
+                                  "IFS=é && v='éaudit' && logtool discard $v",
+                                  "IFS=é && v='éb' && logtool discard $v"};
+  for (unsigned j = 0; j < sizeof either_sources / sizeof *either_sources;
+       ++j) {
+    size_t width = strlen(either_sources[j]);
+    size_t capacity = sg_gate_evaluate_size_hint(width);
+    char *bytes = malloc(capacity);
+    CHECK(bytes);
+    CHECK(sg_gate_evaluate(gate, either_sources[j], width, bytes, capacity,
+                           &result) == SG_OK);
+    const sg_subcommand_result_t *last =
+        &result.subcommands[result.subcommand_count - 1u];
+    if (!j)
+      CHECK(last->verdict == SG_VERDICT_DENY &&
+            !(last->unresolved_expansion_flags & SG_EXPANSION_UNRESOLVED_ARGV));
+    else
+      CHECK(last->unresolved_expansion_flags & SG_EXPANSION_UNRESOLVED_ARGV);
+    free(bytes);
+  }
   const char *absent[] = {"set --; logtool discard \"$1\"",
                           "set -- x; logtool discard \"${2}\"",
                           "set -- x; shift && logtool discard \"$1\""};

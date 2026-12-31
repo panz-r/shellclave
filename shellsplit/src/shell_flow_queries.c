@@ -2973,6 +2973,30 @@ const shell_dep_word_value_t *shell_reached_split_scalar_materialize(
   }
   *remaining -= (uint32_t)(length + ifs_length + 1u);
   reached_split_output_t output = {0};
+  /* An unknown character mode must agree on every actual unquoted field,
+   * not just the count. Only a multibyte IFS alphabet needs both replays. */
+  bool high = false;
+  for (size_t j = 0; j < ifs_length; ++j)
+    high |= (unsigned char)ifs[j] >= 128u;
+  if (mode == SHELL_DEP_ENTRY_CHARACTERS_EITHER && high) {
+    if (length > *remaining || ifs_length >= *remaining - length) {
+      *limited = true;
+      return NULL;
+    }
+    *remaining -= (uint32_t)(length + ifs_length + 1u);
+    reached_split_output_t other = {0};
+    if (!shell_word_split_scalar_fields(bytes, length, ifs, ifs_length,
+                                        SHELL_DEP_ENTRY_CHARACTERS_C_POSIX,
+                                        reached_split_field, &other) ||
+        !shell_word_split_scalar_fields(bytes, length, ifs, ifs_length,
+                                        SHELL_DEP_ENTRY_CHARACTERS_UTF8,
+                                        reached_split_field, &output) ||
+        output.used != other.used ||
+        memcmp(output.bytes, other.bytes, output.used))
+      return NULL;
+    return reached_netargv_materialize_mode(cache, output.bytes, output.used,
+                                            remaining, limited, true);
+  }
   if (!shell_word_split_scalar_fields(bytes, length, ifs, ifs_length, mode,
                                       reached_split_field, &output))
     return NULL;
