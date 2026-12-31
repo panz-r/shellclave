@@ -27143,6 +27143,30 @@ TEST(lowered_function_fixed_local_inheritance_option_proves_fresh_absence) {
   pass_count++;
 }
 
+TEST(lowered_function_literal_mixed_local_declaration_owns_one_status) {
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  limits.entry_fixed_no_localvar_inherit = true;
+  const char *source = "x=outer; y=old; f() { local x y=inner; echo "
+                       "\"${x-unset}\" \"$y\"; }; f; echo \"$x\" \"$y\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.scalar_assignment_count == 6u &&
+         !graph.scalar_assignments[2].value &&
+         graph.scalar_assignments[3].value_len == 5u &&
+         !memcmp(graph.scalar_assignments[3].value, "inner", 5u));
+  source = "x=outer; y=old; f() { local x y=\"$x\"; :; }; f";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  source = "x=outer; y=old; f() { local x=inner y; :; }; f";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(lowered_function_printf_literal_format_preserves_caller_local_boundary) {
   shell_dep_graph_t graph;
   shell_dep_limits_t limits;
@@ -48173,6 +48197,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_printf_actual_fields_reuse_shared_formatter);
   RUN(lowered_function_printf_escape_and_character_identity_boundaries);
   RUN(lowered_function_fixed_local_inheritance_option_proves_fresh_absence);
+  RUN(lowered_function_literal_mixed_local_declaration_owns_one_status);
   RUN(lowered_function_printf_literal_format_preserves_caller_local_boundary);
   RUN(lowered_function_indirect_write_scope_owner_is_actual_activation);
   RUN(lowered_function_actual_command_vector_cardinality);

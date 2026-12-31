@@ -50600,8 +50600,7 @@ static bool dep_sair_local_shape(const dep_token_list_t *argv, size_t *equals) {
   for (unsigned j = first; j < argv->count; ++j) {
     size_t eq;
     bool assigned;
-    if (!dep_sair_local_name(&argv->tokens[j], &eq, &assigned) ||
-        (!assigned && argv->count != first + 1u))
+    if (!dep_sair_local_name(&argv->tokens[j], &eq, &assigned))
       return false;
     if (j == first)
       *equals = eq;
@@ -50650,8 +50649,7 @@ dep_sair_declare_one_local(dep_loop_lowering_t *script, const dep_token_t *word,
         return status;
       status = !assigned
                    ? dep_loop_bind_owned(script, variable, prior->value, offset,
-                                         length, SHELL_SAIR_LOCAL_BINDING,
-                                         SHELL_SAIR_ASSIGNMENT_COMMAND_END)
+                                         length, SHELL_SAIR_LOCAL_BINDING, 0u)
                : prepared ? dep_loop_bind(script, variable, prepared, offset,
                                           length, snapshot)
                           : dep_loop_assign_word(script, word, false);
@@ -50684,8 +50682,7 @@ dep_sair_declare_one_local(dep_loop_lowering_t *script, const dep_token_t *word,
     return status;
   status =
       !assigned ? dep_loop_bind_owned(script, variable, &unset_local, offset,
-                                      length, SHELL_SAIR_LOCAL_BINDING,
-                                      SHELL_SAIR_ASSIGNMENT_COMMAND_END)
+                                      length, SHELL_SAIR_LOCAL_BINDING, 0u)
       : prepared
           ? dep_loop_bind(script, variable, prepared, offset, length, snapshot)
           : dep_loop_assign_word(script, word, false);
@@ -50733,7 +50730,9 @@ dep_sair_declare_exact_local(dep_loop_lowering_t *script,
   }
   shell_sair_operation_t *terminal =
       &script->operations[script->operation_count - 1u];
-  if (terminal->kind != SHELL_SAIR_LOCAL_BINDING)
+  if (terminal->kind == SHELL_SAIR_LOCAL_BINDING)
+    terminal->detail = SHELL_SAIR_ASSIGNMENT_COMMAND_END;
+  else
     terminal->detail = terminal->detail
                            ? terminal->detail | DEP_SAIR_ASSIGNMENT_END_LINK
                            : UINT32_MAX;
@@ -67798,7 +67797,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
             i && graph->sair_operations[i - 1u].kind == SHELL_SAIR_LOCAL_SAVE &&
             graph->sair_operations[i - 1u].detail == op->index;
         bool clears = fresh && graph->entry_fixed_no_localvar_inherit;
-        ok &= op->detail == SHELL_SAIR_ASSIGNMENT_COMMAND_END &&
+        ok &= (op->detail == 0u ||
+               op->detail == SHELL_SAIR_ASSIGNMENT_COMMAND_END) &&
               dep_sair_local_name(&word, &eq, &assigned) && !assigned &&
               eq == event->name_len && !memcmp(word.start, event->name, eq) &&
               prior->kind == SHELL_DEP_SCALAR_EXACT && prior->value &&
@@ -67809,7 +67809,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
                               shell_test_span_equal(prior->value->word.first,
                                                     event->value,
                                                     event->value_len))));
-        variable_view.observed_status = 1u;
+        if (op->detail == SHELL_SAIR_ASSIGNMENT_COMMAND_END)
+          variable_view.observed_status = 1u;
       } else if (dep_loop_assignment(&word, &eq, false)) {
         if (op->detail == SHELL_SAIR_ASSIGNMENT_COMMAND_END)
           variable_view.observed_status = 1u;
