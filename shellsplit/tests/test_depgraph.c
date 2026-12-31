@@ -26831,6 +26831,31 @@ TEST(lowered_function_printf_copy_reuses_format_over_actual_fields) {
   pass_count++;
 }
 
+TEST(lowered_function_printf_actual_fields_reuse_shared_formatter) {
+  shell_dep_graph_t graph;
+  const char *source = "x=outer; work() { local x=inner; printf -v x '[%s:%s]' "
+                       "\"$1\" \"$2\" \"$3\"; echo \"$x\"; }; work a b c";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned count = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_PRINTF_STORE) {
+      ASSERT(op->value_len == 9 && !memcmp(op->value, "[a:b][c:]", 9));
+      ++count;
+    }
+  }
+  ASSERT(count == 1);
+  source = "x=outer; work() { local x=inner; printf -v x '%n' x; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  source = "x=outer; work() { local x=inner; printf -v x '%b' item; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -46114,6 +46139,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_printf_copy_updates_actual_local_binding);
   RUN(lowered_function_printf_copy_resolves_actual_named_destination);
   RUN(lowered_function_printf_copy_reuses_format_over_actual_fields);
+  RUN(lowered_function_printf_actual_fields_reuse_shared_formatter);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

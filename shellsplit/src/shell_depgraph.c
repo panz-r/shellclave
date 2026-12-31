@@ -31855,7 +31855,8 @@ static bool dep_sair_printf_copy_shape(const dep_token_list_t *argv) {
   if (argv->count < 4u || argv->malformed ||
       !dep_token_static_equals(&argv->tokens[0], "printf") ||
       !dep_token_static_equals(&argv->tokens[1], "-v") ||
-      !dep_token_static_equals(&argv->tokens[3], "%s") ||
+      shell_source_argument_has_dynamic_syntax(argv->tokens[3].start,
+                                               argv->tokens[3].len) ||
       classify_redirect(&argv->tokens[2]) != DEP_REDIRECT_NONE)
     return false;
   for (unsigned j = 4u; j < argv->count; ++j)
@@ -36559,6 +36560,11 @@ dep_sair_set_frame(const dep_token_list_t *tokens,
  * the ordinary field composer for both the destination and payload; this
  * does not reinterpret either as format syntax. */
 static shell_dep_error_t
+dep_sair_printf_render_actual(const dep_token_list_t *argv,
+                              const dep_loop_variable_view_t *view, bool replay,
+                              shell_dep_word_value_t *out);
+
+static shell_dep_error_t
 dep_sair_printf_copy_values(const dep_token_list_t *argv,
                             const dep_loop_variable_view_t *view, bool replay,
                             shell_dep_word_value_t *target,
@@ -36572,6 +36578,8 @@ dep_sair_printf_copy_values(const dep_token_list_t *argv,
   if (!dep_logical_env_name_valid(target->first, target->first_length) ||
       !dep_loop_scalar_name_allowed(target->first, target->first_length))
     return SHELL_DEP_EUNMODELED;
+  if (!dep_token_static_equals(&argv->tokens[3], "%s"))
+    return dep_sair_printf_render_actual(argv, view, replay, value);
   if (argv->count == 5u)
     return dep_sair_materialize_frame_field(&argv->tokens[4], view, replay,
                                             value);
@@ -37371,6 +37379,7 @@ typedef struct {
   uint8_t character_mode;
   uint16_t first_delimiter; /* Encoded delimiter and record constraints. */
   const dep_printf_scalar_set_t *scalars;
+  const shell_dep_word_value_t *actual_fields;
   shell_word_scalar_lookup_fn lookup;
   shell_word_scalar_binding_lookup_fn binding;
   void *lookup_context;
@@ -37716,6 +37725,13 @@ static SHELL_NONNULL(1) bool dep_printf_literal_operand(
                        data->command->token_lens[at]};
   const char *exact = scalar ? scalar->value : NULL;
   size_t exact_length = scalar ? scalar->value_length : 0u;
+  if (data->actual_fields) {
+    const shell_dep_word_value_t *field = &data->actual_fields[at];
+    if (!field->resolved || field->count != 1u || !field->first)
+      return false;
+    exact = field->first;
+    exact_length = field->first_length;
+  }
   if (!exact && data->contributors && (data->lookup || data->binding) &&
       conversion == 's' && memchr(token.start, '$', token.len)) {
     shell_word_reference_set_t refs;
@@ -38164,6 +38180,12 @@ static SHELL_NONNULL(1, 2) void dep_printf_append_run(
 static SHELL_NONNULL(1) bool dep_printf_record_unread_static(
     const dep_printf_literal_args_t *args) {
   for (uint32_t j = args->next; j < args->command->token_count; ++j) {
+    if (args->actual_fields) {
+      const shell_dep_word_value_t *field = &args->actual_fields[j];
+      if (!field->resolved || field->count != 1u || !field->first)
+        return false;
+      continue;
+    }
     const dep_token_t tail = {args->command->tokens[j],
                               args->command->token_lens[j]};
     dep_static_word_t decoded;
@@ -38736,7 +38758,8 @@ static SHELL_NONNULL(1, 5, 7) bool dep_printf_materialize_bytes(
     uint8_t character_mode, char *bytes, size_t capacity, size_t *length,
     shell_word_scalar_lookup_fn lookup, void *context,
     shell_dep_printf_field_contributors_fn contributors,
-    void *contributor_context, shell_word_scalar_binding_lookup_fn binding) {
+    void *contributor_context, shell_word_scalar_binding_lookup_fn binding,
+    const shell_dep_word_value_t *actual_fields) {
   dep_token_t format = {cmd->tokens[at], cmd->token_lens[at]};
   if (shell_source_argument_has_dynamic_syntax(format.start, format.len))
     return false;
@@ -38746,6 +38769,7 @@ static SHELL_NONNULL(1, 5, 7) bool dep_printf_materialize_bytes(
                                     .character_mode = character_mode,
                                     .lookup = lookup,
                                     .binding = binding,
+                                    .actual_fields = actual_fields,
                                     .lookup_context = context,
                                     .contributors = contributors,
                                     .contributor_context = contributor_context,
@@ -38768,6 +38792,73 @@ static SHELL_NONNULL(1, 5, 7) bool dep_printf_materialize_bytes(
   memcpy(bytes, output.bytes, output.used);
   *length = output.used;
   return true;
+}
+
+/* Actual SAIR fields enter the same bounded formatter as the ordinary
+ * captured-output and assignment analysis. Only plain string conversions
+ * are admitted here: no skipped/byte-transforming operands, %n or numeric
+ * coercion. Temporary field storage is retired before retaining output. */
+static shell_dep_error_t
+dep_sair_printf_render_actual(const dep_token_list_t *argv,
+                              const dep_loop_variable_view_t *view, bool replay,
+                              shell_dep_word_value_t *out) {
+  dep_printf_literal_run_t runs[SHELL_DEP_MAX_TOKENS];
+  runs[0] = (dep_printf_literal_run_t){0};
+  dep_printf_literal_args_t recipe = {.runs = runs,
+                                      .run_limit = SHELL_DEP_MAX_TOKENS};
+  if (dep_printf_format_scan(&argv->tokens[3], true, NULL, &runs[0].extent,
+                             &runs[0].first,
+                             &recipe) != DEP_PRINTF_DATA_FORMAT ||
+      !recipe.separators)
+    return SHELL_DEP_EUNMODELED;
+  for (unsigned j = 0; j < recipe.separators; ++j)
+    if (runs[j].conversion != 's')
+      return SHELL_DEP_EUNMODELED;
+  shell_source_stack_mark_t mark = shell_source_stack_mark();
+  shell_dep_word_value_t fields[SHELL_DEP_MAX_TOKENS];
+  shell_dep_cmd_t command = {.token_count = argv->count};
+  for (unsigned j = 0; j < 4u; ++j) {
+    command.tokens[j] = argv->tokens[j].start;
+    command.token_lens[j] = argv->tokens[j].len;
+  }
+  shell_dep_error_t status = SHELL_DEP_OK;
+  for (unsigned j = 4u; j < argv->count; ++j) {
+    command.tokens[j] = argv->tokens[j].start;
+    command.token_lens[j] = argv->tokens[j].len;
+    status = dep_sair_materialize_frame_field(&argv->tokens[j], view, true,
+                                              &fields[j]);
+    if (status != SHELL_DEP_OK)
+      break;
+  }
+  char rendered[256];
+  size_t length = 0;
+  if (status == SHELL_DEP_OK &&
+      !dep_printf_materialize_bytes(&command, 3u, true, 0u, rendered,
+                                    sizeof rendered, &length, NULL, NULL, NULL,
+                                    NULL, NULL, fields))
+    status = SHELL_DEP_EUNMODELED;
+  shell_source_stack_rewind(mark);
+  if (status != SHELL_DEP_OK)
+    return status;
+  char *bytes;
+  if (replay) {
+    bytes = shell_source_stack_push(length ? length : 1u, 1u);
+    if (!bytes)
+      return SHELL_DEP_EWORKSPACE;
+    *out = (shell_dep_word_value_t){.first = bytes,
+                                    .first_length = length,
+                                    .count = 1u,
+                                    .resolved = true,
+                                    .dynamic = true};
+  } else {
+    status = dep_for_allocate_word_record(length, out, &bytes);
+    if (status != SHELL_DEP_OK)
+      return status;
+  }
+  memcpy(bytes, rendered, length);
+  if (!replay)
+    out->loop_plain = dep_for_measure_display(out);
+  return SHELL_DEP_OK;
 }
 
 static SHELL_NONNULL(1, 2, 4, 5) bool dep_printf_dynamic_assignment_shape(
@@ -38965,9 +39056,9 @@ static SHELL_NONNULL(1, 3, 4, 6) bool dep_printf_bound_assignment_bytes_project(
     /* Lookup bytes borrow the caller's immutable value classes through
      * the complete materialization, including later operand reads. */
   }
-  if (!dep_printf_materialize_bytes(cmd, at, end, graph->entry_character_mode,
-                                    bytes, capacity, length, lookup, context,
-                                    contributors, contributor_context, binding))
+  if (!dep_printf_materialize_bytes(
+          cmd, at, end, graph->entry_character_mode, bytes, capacity, length,
+          lookup, context, contributors, contributor_context, binding, NULL))
     return false;
   *request =
       (shell_dep_printf_assignment_request_t){identifier.start, identifier.len};
@@ -39020,7 +39111,7 @@ bool shell_dep_printf_literal_assignment_bytes(
       !dep_printf_assignment_target(cmd, &at, &identifier, &after_options) ||
       !dep_printf_materialize_bytes(
           cmd, at, after_options, graph->entry_character_mode, bytes, capacity,
-          length, NULL, NULL, NULL, NULL, NULL))
+          length, NULL, NULL, NULL, NULL, NULL, NULL))
     return false;
   *request =
       (shell_dep_printf_assignment_request_t){identifier.start, identifier.len};
@@ -39037,7 +39128,7 @@ bool shell_dep_literal_stdout_bytes(const shell_dep_graph_t *graph,
   if (cmd)
     return dep_printf_materialize_bytes(
         cmd, at, after_options, graph->entry_character_mode, bytes, capacity,
-        length, NULL, NULL, NULL, NULL, NULL);
+        length, NULL, NULL, NULL, NULL, NULL, NULL);
   cmd = dep_stdout_builtin_request(graph, owner, "echo");
   if (!cmd)
     return false;
