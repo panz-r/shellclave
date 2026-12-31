@@ -49547,6 +49547,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) shell_dep_error_t
 static SHELL_NONNULL(1) bool dep_guard_chain(const shell_parse_result_t *body) {
   for (uint32_t j = 0; j < body->count; j++)
     if (body->cmds[j].kind == SHELL_COMMAND_CONDITIONAL ||
+        body->cmds[j].kind == SHELL_COMMAND_ARITHMETIC ||
         (j && (body->cmds[j].type == SHELL_TYPE_AND ||
                body->cmds[j].type == SHELL_TYPE_OR)))
       return true;
@@ -49566,6 +49567,25 @@ static bool dep_guard_connector_reached(shell_cmd_type_t type, bool success) {
          : type == SHELL_TYPE_OR ? !success
                                  : true;
 }
+/* Arithmetic guard status is zero for a nonzero arithmetic result.
+ * Admit only the pure, defined and exact constant-expression lane. An
+ * unsupported expression, variable read or arithmetic fault is not false. */
+static bool dep_guard_arithmetic_truth(const char *source, size_t length,
+                                       bool *success) {
+  size_t content, end, after;
+  if (shell_source_arithmetic_command(source, length, 0, &content, &end,
+                                      &after) !=
+          SHELL_ARITHMETIC_FRAME_COMPLETE ||
+      after != length)
+    return false;
+  shell_arithmetic_result_t result =
+      shell_arithmetic_analyze(source + content, end - content);
+  if (!result.supported || !result.known)
+    return false;
+  *success = result.value != 0;
+  return true;
+}
+
 /* Recover the already parsed leading ! prefix from its lexical gap.
  * The selected command keeps its raw status and the original inversion. */
 static bool dep_guard_stage_start(const char *source,
@@ -49606,7 +49626,8 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
   for (uint32_t j = 0; j < plan->body.count; j++) {
     const shell_range_t *range = &plan->body.cmds[j];
     if ((range->kind != SHELL_COMMAND_SIMPLE &&
-         range->kind != SHELL_COMMAND_CONDITIONAL) ||
+         range->kind != SHELL_COMMAND_CONDITIONAL &&
+         range->kind != SHELL_COMMAND_ARITHMETIC) ||
         (range->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
         range->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
         (j && !dep_guard_connector_admitted(range->type)))
@@ -49614,6 +49635,20 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
     if (j && !dep_guard_connector_reached(range->type, *success))
       continue;
     size_t start = plan->body_start + range->start;
+    if (range->kind == SHELL_COMMAND_ARITHMETIC) {
+      if (!dep_guard_arithmetic_truth(script->source + start, range->len,
+                                      success))
+        return dep_composition_status(SHELL_DEP_EUNMODELED);
+      *success ^= (range->pipeline_negation_count & 1u) != 0;
+      size_t reached_start;
+      if (!dep_guard_stage_start(script->source, plan, j, &reached_start))
+        return SHELL_DEP_EUNMODELED;
+      shell_dep_error_t status = dep_loop_record_reached_segment(
+          script, reached_start, start + range->len, DEP_LOOP_TRANSFER_NONE);
+      if (status != SHELL_DEP_OK)
+        return status;
+      continue;
+    }
     if (range->kind == SHELL_COMMAND_CONDITIONAL) {
       const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
       shell_analysis_argument_view_t operands;
@@ -52364,8 +52399,11 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   const dep_loop_variable_view_t variables = dep_loop_variable_view(script);
   bool conditional = span->guard && plan->body.count == 1 &&
                      plan->body.cmds[0].kind == SHELL_COMMAND_CONDITIONAL;
+  bool arithmetic = span->guard && plan->body.count == 1 &&
+                    plan->body.cmds[0].kind == SHELL_COMMAND_ARITHMETIC;
+  bool local_predicate = conditional || arithmetic;
   shell_dep_error_t status = SHELL_DEP_OK;
-  if (conditional)
+  if (local_predicate)
     arguments = (shell_dep_for_arguments_t){
         .view = span->operands,
         .resolver = {dep_for_lookup_resolved_argument, &arguments}};
@@ -52458,6 +52496,14 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
           return SHELL_DEP_EUNMODELED;
         first_command_node = last_command_node = n;
       }
+      if (arithmetic) {
+        if (node->cmd.kind != SHELL_COMMAND_ARITHMETIC ||
+            node->cmd.arithmetic_truth == SHELL_ARITHMETIC_UNKNOWN ||
+            (segment_result->graph.status &
+             SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC))
+          return SHELL_DEP_EUNMODELED;
+        first_command_node = last_command_node = n;
+      }
       if (node->cmd.token_count &&
           dep_loop_event_contains_command(plan, segment_source, 0,
                                           node->cmd.tokens[0]))
@@ -52519,18 +52565,19 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
     if (node->type != SHELL_NODE_CMD)
       continue;
     const shell_dep_cmd_t *cmd = &node->cmd;
-    const char *begin = conditional ? segment_source + plan->body.cmds[0].start
-                                    : cmd->tokens[0];
+    const char *begin = local_predicate
+                            ? segment_source + plan->body.cmds[0].start
+                            : cmd->tokens[0];
     uint32_t length = plan->body.cmds[0].len;
-    if (!conditional) {
+    if (!local_predicate) {
       uint32_t last_token = cmd->token_count - 1;
       length = (uint32_t)(cmd->tokens[last_token] +
                           cmd->token_lens[last_token] - begin);
     }
     dep_token_t name = {begin, cmd->token_lens[0]};
     uint16_t first_read = has_reads ? read_head[n] : 0;
-    bool predicate = conditional || ((arguments.view.count || first_read) &&
-                                     dep_loop_is_test_command(&name));
+    bool predicate = local_predicate || ((arguments.view.count || first_read) &&
+                                         dep_loop_is_test_command(&name));
     size_t cursor = 0;
     uintptr_t previous_word = 0;
     bool seek = true;
@@ -60157,8 +60204,9 @@ static SHELL_NONNULL(1, 5, 6, 7, 8) bool dep_sair_validate_command_ops(
   const shell_sair_operation_t *command = &g->sair_operations[i];
   const shell_dep_cmd_t *cmd = &g->nodes[node].cmd;
   dep_token_t name = {cmd->tokens[0], cmd->token_lens[0]};
-  bool predicate =
-      cmd->kind == SHELL_COMMAND_CONDITIONAL || dep_loop_is_test_command(&name);
+  bool predicate = cmd->kind == SHELL_COMMAND_CONDITIONAL ||
+                   cmd->kind == SHELL_COMMAND_ARITHMETIC ||
+                   dep_loop_is_test_command(&name);
   for (uint32_t t = 1; t < cmd->token_count; ++t) {
     if (!shell_source_argument_has_dynamic_syntax(cmd->tokens[t],
                                                   cmd->token_lens[t]))
@@ -60413,13 +60461,13 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       ++r->ordinal;
     }
     if (guard && (chain || parsed.count == 1) &&
-        range->kind == SHELL_COMMAND_CONDITIONAL &&
+        (range->kind == SHELL_COMMAND_CONDITIONAL ||
+         range->kind == SHELL_COMMAND_ARITHMETIC) &&
         !(range->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED)) {
       last = dep_sair_journal_take(r, SHELL_SAIR_COMMAND_OCCURRENCE,
                                    start + range->start,
                                    start + range->start + range->len, true);
-      if (!last ||
-          r->graph->nodes[last->index].cmd.kind != SHELL_COMMAND_CONDITIONAL ||
+      if (!last || r->graph->nodes[last->index].cmd.kind != range->kind ||
           r->graph->nodes[last->index].cmd.pipeline_negation_count !=
               range->pipeline_negation_count ||
           r->truth[last->index] == SHELL_CONDITIONAL_UNKNOWN)
@@ -61543,6 +61591,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       }
       const shell_dep_cmd_t *command = &graph->nodes[node].cmd;
       bool conditional = command->kind == SHELL_COMMAND_CONDITIONAL;
+      bool arithmetic = command->kind == SHELL_COMMAND_ARITHMETIC;
       if (conditional) {
         shell_analysis_argument_view_t operands;
         bool success;
@@ -61574,6 +61623,15 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
                   graph, index, relation->to, &variable_view);
           }
         }
+      } else if (arithmetic) {
+        bool success;
+        ok &=
+            dep_guard_arithmetic_truth(source, op->source_length, &success) &&
+            command->arithmetic_truth ==
+                (success ? SHELL_ARITHMETIC_NONZERO : SHELL_ARITHMETIC_ZERO) &&
+            dep_validation_span_contains(source, op->source_length,
+                                         command->arithmetic_expression,
+                                         command->arithmetic_expression_length);
       } else {
         uint32_t last_token = command->token_count - 1;
         ok &= source == command->tokens[0] &&
@@ -61586,8 +61644,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
                 &redirects[node], &last_dynamic_tokens) &&
             dep_sair_claim_observations(claimed, first, i, &claimed_count);
       dep_token_t name = {command->tokens[0], command->token_lens[0]};
-      if (!conditional && (dep_token_static_equals(&name, "break") ||
-                           dep_token_static_equals(&name, "continue")))
+      if (!conditional && !arithmetic &&
+          (dep_token_static_equals(&name, "break") ||
+           dep_token_static_equals(&name, "continue")))
         ok &= i + 1 < graph->sair_operation_count &&
               graph->sair_operations[i + 1].kind == SHELL_SAIR_LOOP_TRANSFER;
       ++commands;
@@ -61621,6 +61680,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           shell_conditional_truth_t truth =
               command->kind == SHELL_COMMAND_CONDITIONAL
                   ? command->conditional_truth
+              : command->kind == SHELL_COMMAND_ARITHMETIC
+                  ? command->arithmetic_truth == SHELL_ARITHMETIC_NONZERO
+                        ? SHELL_CONDITIONAL_TRUE
+                        : SHELL_CONDITIONAL_FALSE
                   : command->abstract_predicate_truth;
           dep_token_t name = {command->tokens[0], command->token_lens[0]};
           if (command->kind == SHELL_COMMAND_SIMPLE &&
@@ -62340,6 +62403,11 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                    n->cmd.conditional_arithmetic_unresolved ||
                    n->cmd.conditional_truth == SHELL_CONDITIONAL_UNKNOWN ||
                    n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE)
+            : n->cmd.kind == SHELL_COMMAND_ARITHMETIC
+                ? (n->cmd.has_redirections ||
+                   n->cmd.arithmetic_truth == SHELL_ARITHMETIC_UNKNOWN ||
+                   n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+                   n->cmd.token_count)
                 : (n->cmd.kind != SHELL_COMMAND_SIMPLE ||
                    !dep_validate_lowered_command_target(&n->cmd)))))
         dep_validation_error(
@@ -62743,7 +62811,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                 j == 0 && n->cmd.kind == SHELL_COMMAND_SIMPLE, true, true))
           dep_validation_error(&r, "CMD node %u: invalid argv word span", i);
       }
-      if (ordinal && n->cmd.kind != SHELL_COMMAND_CONDITIONAL) {
+      if (ordinal && n->cmd.kind == SHELL_COMMAND_SIMPLE) {
         const shell_dep_cmd_t *cmd = &n->cmd;
         bool admitted = false;
         if (cmd->token_count && cmd->tokens[0] && cmd->token_lens[0]) {
@@ -65338,9 +65406,10 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       unsigned routes = lowered_routes[i];
       const shell_dep_cmd_t *cmd = &g->nodes[i].cmd;
       dep_token_t word = {cmd->tokens[0], cmd->token_lens[0]};
-      if (cmd->kind == SHELL_COMMAND_CONDITIONAL) {
+      if (cmd->kind == SHELL_COMMAND_CONDITIONAL ||
+          cmd->kind == SHELL_COMMAND_ARITHMETIC) {
         if (routes)
-          dep_validation_error(&r, "conditional guard has descriptor routes");
+          dep_validation_error(&r, "pure local guard has descriptor routes");
         continue;
       }
       if (dep_loop_is_test_command(&word)) {
