@@ -109,6 +109,9 @@ unsigned char shell_word_special_reference(const char *text, size_t length,
                                            const char *names, bool quoted)
     SHELL_NONNULL(1, 3);
 
+bool shell_word_bare_positional_reference(const char *text, size_t length,
+                                          unsigned *index) SHELL_NONNULL(1, 3);
+
 /* An isolated assignment-context scalar is a data read, not a named
  * variable source. Index zero is the count request, never Bash $0. */
 bool shell_word_positional_assignment_reference(const char *text, size_t length,

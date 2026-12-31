@@ -305,6 +305,10 @@ bool shell_word_positional_length_reference(const char *text, size_t length,
          positional_decimal_span(text + 3u, length - 4u, index);
 }
 
+bool shell_word_bare_positional_reference(const char *text, size_t length,
+                                          unsigned *index) {
+  return positional_reference_fragment(text, length, index);
+}
 bool shell_word_quoted_positional_reference(const char *text, size_t length,
                                             unsigned *index) {
   return length >= 4u && text[0] == '"' && text[length - 1u] == '"' &&

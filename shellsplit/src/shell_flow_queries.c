@@ -3009,10 +3009,22 @@ const shell_dep_word_value_t *shell_reached_split_named_materialize(
     shell_dep_entry_character_mode_t mode,
     shell_reached_positional_named_lookup_fn lookup, void *context,
     shell_reached_vector_cache_t *cache, uint32_t *remaining, bool *limited) {
-  const char *bytes, *ifs;
-  size_t length, ifs_length;
+  const char *bytes = NULL;
+  size_t length = 0u;
   shell_word_scalar_binding_t binding =
       lookup(owner, name, width, &bytes, &length, remaining, limited, context);
+  return shell_reached_split_bound_scalar_materialize(
+      owner, binding, bytes, length, mode, lookup, context, cache, remaining,
+      limited);
+}
+
+const shell_dep_word_value_t *shell_reached_split_bound_scalar_materialize(
+    uint8_t owner, shell_word_scalar_binding_t binding, const char *bytes,
+    size_t length, shell_dep_entry_character_mode_t mode,
+    shell_reached_positional_named_lookup_fn lookup, void *context,
+    shell_reached_vector_cache_t *cache, uint32_t *remaining, bool *limited) {
+  const char *ifs;
+  size_t ifs_length;
   if (*limited)
     return NULL;
   if (binding == SHELL_WORD_SCALAR_UNSET ||
@@ -3805,6 +3817,10 @@ bool shell_reached_positional_prepare(
       const shell_dep_word_value_t *value =
           shell_command_argument_value(node, arguments, token);
       bool composed = reached_composition_candidate(&node->cmd, token, value);
+      unsigned bare_index;
+      bool bare_position = shell_word_bare_positional_reference(
+          node->cmd.tokens[token], node->cmd.token_lens[token], &bare_index);
+      positional |= bare_position;
       bool bare = shell_word_bare_named_parameter(node->cmd.tokens[token],
                                                   node->cmd.token_lens[token],
                                                   &name, &width) &&
@@ -3870,6 +3886,30 @@ bool shell_reached_positional_prepare(
           shell_command_argument_value(node, arguments, token);
       if (base && (base->resolved || base->abstract_kind))
         continue;
+      unsigned bare_index;
+      if (shell_word_bare_positional_reference(
+              cmd->tokens[token], cmd->token_lens[token], &bare_index)) {
+        reached_composition_t input = vector_input;
+        input.frame = frame;
+        input.owner = owner;
+        input.remaining = remaining;
+        input.limited = &limited;
+        const char *bytes = NULL;
+        size_t length = 0u;
+        shell_word_scalar_binding_t binding =
+            reached_composed_positional(bare_index, &bytes, &length, &input);
+        const shell_dep_word_value_t *value =
+            shell_reached_split_bound_scalar_materialize(
+                owner, binding, bytes, length, dep->entry_character_mode,
+                reached_replacement_named_lookup, &input, &out->cache,
+                remaining, &limited);
+        if (value)
+          (void)shell_reached_argument_record(&out->cache, out->scalars, owner,
+                                              token, value);
+        if (limited)
+          return false;
+        continue;
+      }
       const char *bare_name;
       size_t bare_width;
       if (shell_word_bare_named_parameter(cmd->tokens[token],

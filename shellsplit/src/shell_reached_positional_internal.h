@@ -30,6 +30,12 @@ const shell_dep_word_value_t *shell_reached_split_scalar_materialize(
 typedef shell_word_scalar_binding_t (*shell_reached_positional_named_lookup_fn)(
     uint8_t owner, const char *name, size_t width, const char **value,
     size_t *length, uint32_t *remaining, bool *limited, void *context);
+const shell_dep_word_value_t *shell_reached_split_bound_scalar_materialize(
+    uint8_t owner, shell_word_scalar_binding_t binding, const char *bytes,
+    size_t length, shell_dep_entry_character_mode_t mode,
+    shell_reached_positional_named_lookup_fn lookup, void *context,
+    shell_reached_vector_cache_t *cache, uint32_t *remaining, bool *limited)
+    SHELL_NONNULL(6, 8, 9, 10);
 const shell_dep_word_value_t *shell_reached_split_named_materialize(
     uint8_t owner, const char *name, size_t width,
     shell_dep_entry_character_mode_t mode,

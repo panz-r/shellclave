@@ -12832,13 +12832,49 @@ static SHELL_NONNULL(1, 2) const shell_dep_word_value_t
               shell_word_bare_plain_scalar_parameter(cmd->tokens[token],
                                                      cmd->token_lens[token],
                                                      &bare_name, &bare_width);
-  if (!whole && !sliced && !affixed && !repeated && !bare)
+  unsigned bare_index;
+  bool bare_position =
+      !whole && !sliced && !affixed && !repeated && !bare &&
+      shell_word_bare_positional_reference(cmd->tokens[token],
+                                           cmd->token_lens[token], &bare_index);
+  if (!whole && !sliced && !affixed && !repeated && !bare && !bare_position)
     return NULL;
   const shell_flow_positional_frame_t *reached =
       bound_positional_reaching(query);
   if (!reached)
     return NULL;
   entry_scalar_arguments_t *memo = query->subjects->entry_scalar;
+  if (bare_position) {
+    uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
+    bool known = false, limited = false;
+    size_t length = 0u;
+    char bytes[EFFECT_ARGV_CAPACITY];
+    if (shell_flow_positional_maximum(*reached) != UINT8_MAX &&
+        bare_index > shell_flow_positional_maximum(*reached))
+      known = true;
+    else if (!shell_reached_positional_scalar_with_bindings_limited(
+                 query->subjects->graph, memo->flow, memo->schedule,
+                 memo->positional, query->owner, bare_index, bytes,
+                 sizeof bytes, &length, &known, &remaining,
+                 effect_replacement_named_lookup, query))
+      limited = true;
+    const shell_dep_word_value_t *value = NULL;
+    if (known && !limited)
+      value = shell_reached_split_bound_scalar_materialize(
+          query->owner, SHELL_WORD_SCALAR_SET, bytes, length,
+          query->subjects->graph->entry_character_mode,
+          effect_replacement_named_lookup, query,
+          &query->subjects->argv_cache->positional_rows, &remaining, &limited);
+    *memo->visits = SG_EFFECT_MAX_VISITS - remaining;
+    if (limited)
+      *query->error = SG_ERR_TRUNC;
+    if (value && !shell_reached_argument_record(
+                     &query->subjects->argv_cache->positional_rows,
+                     query->subjects->argv_cache->positional_slices,
+                     query->owner, token, value))
+      return NULL;
+    return value;
+  }
   if (bare) {
     uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
     bool limited = false;
