@@ -29306,6 +29306,37 @@ TEST(
   pass_count++;
 }
 
+TEST(sparse_literal_indexed_array_values_distinguish_absence_and_exact_empty) {
+  const char *source = "jobs=([2]=a [5]='x y' [9]= [10]='')";
+  shell_dep_sparse_literal_array_t array;
+  size_t written;
+  char bytes[4];
+  ASSERT(shell_dep_sparse_literal_array_parse(source, strlen(source), &array));
+  ASSERT(shell_dep_sparse_literal_value(source, strlen(source), &array, 0,
+                                        bytes, sizeof bytes, &written) ==
+             SHELL_DEP_SPARSE_VALUE_ABSENT &&
+         !written);
+  ASSERT(shell_dep_sparse_literal_value(source, strlen(source), &array, 9,
+                                        bytes, sizeof bytes, &written) ==
+             SHELL_DEP_SPARSE_VALUE_PRESENT &&
+         !written);
+  ASSERT(shell_dep_sparse_literal_value(source, strlen(source), &array, 10,
+                                        NULL, 0, &written) ==
+             SHELL_DEP_SPARSE_VALUE_PRESENT &&
+         !written);
+  ASSERT(shell_dep_sparse_literal_value(source, strlen(source), &array, 5,
+                                        bytes, 2, &written) ==
+         SHELL_DEP_SPARSE_VALUE_UNKNOWN);
+  ASSERT(shell_dep_sparse_literal_value(source, strlen(source), &array, 5,
+                                        bytes, sizeof bytes, &written) ==
+             SHELL_DEP_SPARSE_VALUE_PRESENT &&
+         written == 3u && !memcmp(bytes, "x y", 3u));
+  ASSERT(shell_dep_sparse_literal_value("jobs=()", 7u, &array, 2, bytes,
+                                        sizeof bytes, &written) ==
+         SHELL_DEP_SPARSE_VALUE_UNKNOWN);
+  pass_count++;
+}
+
 TEST(lowered_function_terminal_getopts_returns_actual_parser_byte) {
   shell_dep_graph_t graph;
   const char *source =
@@ -48859,6 +48890,7 @@ int main(int argc, char **argv) {
   RUN(lowered_arithmetic_for_actual_header_writes_and_body_occurrences);
   RUN(lowered_arithmetic_for_header_store_has_actual_binding_scope_not_stale_copy_origin);
   RUN(sparse_literal_indexed_array_inventory_keeps_defined_keys_not_dense_count);
+  RUN(sparse_literal_indexed_array_values_distinguish_absence_and_exact_empty);
   RUN(lowered_function_terminal_getopts_returns_actual_parser_byte);
   RUN(lowered_getopts_external_launch_requires_represented_parser_environment_transfer);
   RUN(lowered_getopts_optind_arithmetic_reads_the_actual_displayed_index);

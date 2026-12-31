@@ -80,6 +80,20 @@ bool shell_dep_sparse_literal_array_parse(const char *source, size_t length,
                                           shell_dep_sparse_literal_array_t *out)
     SHELL_NONNULL(1, 3);
 
+typedef enum {
+  SHELL_DEP_SPARSE_VALUE_UNKNOWN,
+  SHELL_DEP_SPARSE_VALUE_ABSENT,
+  SHELL_DEP_SPARSE_VALUE_PRESENT
+} shell_dep_sparse_value_state_t;
+/* Lookup one actual nonnegative subscript in the same source-borrowed
+ * literal inventory. Absence and a set empty value are distinct. A buffer
+ * limit or mismatched source is unknown, never an absent element. */
+shell_dep_sparse_value_state_t
+shell_dep_sparse_literal_value(const char *source, size_t length,
+                               const shell_dep_sparse_literal_array_t *array,
+                               uint64_t key, char *bytes, size_t capacity,
+                               size_t *written) SHELL_NONNULL(1, 3, 7);
+
 /* Static ordinary -v destination and complete passive data-field grammar.
  * The bound variant borrows exact incoming bytes from the caller and uses
  * the same literal format replay as constant assignment/stdout. */

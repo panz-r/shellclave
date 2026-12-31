@@ -18108,6 +18108,49 @@ bool shell_dep_sparse_literal_array_parse(
   return true;
 }
 
+shell_dep_sparse_value_state_t
+shell_dep_sparse_literal_value(const char *source, size_t length,
+                               const shell_dep_sparse_literal_array_t *array,
+                               uint64_t key, char *bytes, size_t capacity,
+                               size_t *written) {
+  *written = 0u;
+  if (array->name != source || array->source_length != length ||
+      array->count > SHELL_DEP_MAX_TOKENS || (capacity && !bytes) ||
+      key > INT64_MAX)
+    return SHELL_DEP_SPARSE_VALUE_UNKNOWN;
+  unsigned lo = 0, hi = array->count;
+  while (lo < hi) {
+    unsigned mid = lo + (hi - lo) / 2u;
+    if (array->entries[mid].key < key)
+      lo = mid + 1u;
+    else
+      hi = mid;
+  }
+  if (lo == array->count || array->entries[lo].key != key)
+    return SHELL_DEP_SPARSE_VALUE_ABSENT;
+  const shell_dep_sparse_literal_entry_t *entry = &array->entries[lo];
+  if (entry->value_offset > length ||
+      entry->value_length > length - entry->value_offset)
+    return SHELL_DEP_SPARSE_VALUE_UNKNOWN;
+  if (!entry->value_length)
+    return SHELL_DEP_SPARSE_VALUE_PRESENT;
+  size_t decoded;
+  if (!shell_word_visit_static_argument(source + entry->value_offset,
+                                        entry->value_length, NULL, NULL,
+                                        &decoded) ||
+      decoded > capacity)
+    return SHELL_DEP_SPARSE_VALUE_UNKNOWN;
+  if (decoded && !shell_word_write_static_argument(source + entry->value_offset,
+                                                   entry->value_length, bytes,
+                                                   capacity, written))
+    return SHELL_DEP_SPARSE_VALUE_UNKNOWN;
+  if (*written != decoded) {
+    *written = 0u;
+    return SHELL_DEP_SPARSE_VALUE_UNKNOWN;
+  }
+  return SHELL_DEP_SPARSE_VALUE_PRESENT;
+}
+
 bool shell_dep_arithmetic_for_phase_marker(
     const char *source, size_t length, size_t owner,
     shell_arithmetic_for_phase_t phase, uint32_t ordinal,
