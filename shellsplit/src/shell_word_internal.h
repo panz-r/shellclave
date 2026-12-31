@@ -184,6 +184,9 @@ bool shell_word_split_scalar_fields(const char *bytes, size_t length,
                                     const char *ifs, size_t ifs_length,
                                     shell_word_split_field_fn visit,
                                     void *context) SHELL_NONNULL(1, 3, 5);
+bool shell_word_bare_plain_scalar_parameter(const char *text, size_t length,
+                                            const char **name, size_t *width)
+    SHELL_NONNULL(1, 3, 4);
 
 /* Exactly one unquoted ordinary named parameter spelling; no field-count
  * proof is supplied. Borrow name bytes from text, like the quoted helper. */

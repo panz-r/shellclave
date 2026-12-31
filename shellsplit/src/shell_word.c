@@ -485,6 +485,11 @@ bool shell_word_split_scalar_fields(const char *bytes, size_t length,
   return true;
 }
 
+bool shell_word_bare_plain_scalar_parameter(const char *text, size_t length,
+                                            const char **name, size_t *width) {
+  return shell_word_bare_named_parameter(text, length, name, width) &&
+         shell_builtin_plain_scalar_name(*name, *width);
+}
 bool shell_word_bare_named_parameter(const char *text, size_t length,
                                      const char **name, size_t *name_length) {
   return named_parameter_fragment(text, length, name, name_length);

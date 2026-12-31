@@ -2990,16 +2990,15 @@ const shell_dep_word_value_t *shell_reached_split_named_materialize(
   if (*limited)
     return NULL;
   if (binding == SHELL_WORD_SCALAR_UNSET ||
-      binding == SHELL_WORD_SCALAR_EMPTY_OR_UNSET) {
-    length = 0u;
-    binding = SHELL_WORD_SCALAR_SET;
-  }
+      binding == SHELL_WORD_SCALAR_EMPTY_OR_UNSET ||
+      (binding == SHELL_WORD_SCALAR_SET && !length))
+    return shell_reached_split_scalar_materialize("", 0u, "", 0u, cache,
+                                                  remaining, limited);
   if (binding != SHELL_WORD_SCALAR_SET ||
       length > SHELL_REACHED_VECTOR_CAPACITY)
     return NULL;
   char snapshot[SHELL_REACHED_VECTOR_CAPACITY];
-  if (length)
-    memcpy(snapshot, bytes, length);
+  memcpy(snapshot, bytes, length);
   shell_word_scalar_binding_t separator =
       lookup(owner, "IFS", 3u, &ifs, &ifs_length, remaining, limited, context);
   if (*limited)
