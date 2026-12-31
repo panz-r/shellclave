@@ -48516,9 +48516,16 @@ static bool dep_sair_function_tail(const char *source,
     tail->request_end = start + last->len;
     return true;
   }
-  if (argv.count == 1u && (dep_token_static_equals(&argv.tokens[0], ":") ||
-                           dep_token_static_equals(&argv.tokens[0], "true")))
-    tail->raw = 1u;
+  bool setup = false;
+  for (unsigned j = 1u; j < argv.count; ++j)
+    setup |= classify_redirect(&argv.tokens[j]) != DEP_REDIRECT_NONE;
+  if (!setup) {
+    if (dep_token_static_equals(&argv.tokens[0], ":") ||
+        dep_token_static_equals(&argv.tokens[0], "true"))
+      tail->raw = 1u;
+    else if (dep_token_static_equals(&argv.tokens[0], "false"))
+      tail->raw = 2u;
+  }
   return tail->raw != 0;
 }
 

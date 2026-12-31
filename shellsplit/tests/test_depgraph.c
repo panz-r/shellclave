@@ -25479,9 +25479,11 @@ TEST(lowered_function_terminal_return_exact_byte) {
   static const struct {
     const char *source;
     unsigned byte;
-  } cases[] = {{"work() { return 7; }; work", 7},
-               {"work() { :; return -1; }; work", 255},
-               {"work() { return 256; }; work", 0}};
+    bool request;
+  } cases[] = {{"work() { return 7; }; work", 7, true},
+               {"work() { :; return -1; }; work", 255, true},
+               {"work() { return 256; }; work", 0, true},
+               {"work() { false; }; work", 1, false}};
   for (unsigned k = 0; k < sizeof cases / sizeof cases[0]; ++k) {
     const char *source = cases[k].source;
     ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
@@ -25499,11 +25501,20 @@ TEST(lowered_function_terminal_return_exact_byte) {
         ++requests;
       }
     }
-    ASSERT(returns == 1 && requests == 1u);
+    ASSERT(returns == 1 && requests == (unsigned)cases[k].request);
   }
   const char *bad = "work() { return no; }; work";
   ASSERT(parse_function_entry(bad, strlen(bad), ".", NULL, NULL, 0, &graph) !=
          SHELL_DEP_OK);
+  pass_count++;
+}
+
+TEST(lowered_function_implicit_return_of_fixed_builtin) {
+  shell_dep_graph_t graph;
+  const char *source = "work() { true ignored; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
 
@@ -44565,6 +44576,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_definition_is_not_body_execution);
   RUN(lowered_function_activation_restores_caller_positionals);
   RUN(lowered_function_terminal_return_exact_byte);
+  RUN(lowered_function_implicit_return_of_fixed_builtin);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);
