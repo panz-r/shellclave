@@ -20,3 +20,34 @@ shell_record_status_t shell_record_domain(shell_record_bytes_t input,
   *out = d;
   return SHELL_RECORD_OK;
 }
+
+shell_record_status_t shell_record_open(shell_record_table_t *table,
+                                        unsigned fd,
+                                        shell_record_bytes_t input) {
+  if (fd >= SHELL_RECORD_DESCRIPTORS)
+    return SHELL_RECORD_UNKNOWN;
+  if (table->count == SHELL_RECORD_OPENS ||
+      input.length > SHELL_RECORD_INPUT_LIMIT)
+    return SHELL_RECORD_LIMITED;
+  table->opens[table->count] = (shell_record_open_t){.input = input};
+  table->fd[fd] = ++table->count;
+  return SHELL_RECORD_OK;
+}
+shell_record_status_t shell_record_duplicate(shell_record_table_t *table,
+                                             unsigned dst, unsigned src,
+                                             bool move) {
+  if (dst >= SHELL_RECORD_DESCRIPTORS || src >= SHELL_RECORD_DESCRIPTORS ||
+      !table->fd[src] || (move && dst == src))
+    return SHELL_RECORD_UNKNOWN;
+  table->fd[dst] = table->fd[src];
+  if (move)
+    table->fd[src] = 0;
+  return SHELL_RECORD_OK;
+}
+shell_record_status_t shell_record_close(shell_record_table_t *table,
+                                         unsigned fd) {
+  if (fd >= SHELL_RECORD_DESCRIPTORS)
+    return SHELL_RECORD_UNKNOWN;
+  table->fd[fd] = 0;
+  return SHELL_RECORD_OK;
+}

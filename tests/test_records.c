@@ -27,7 +27,24 @@ static void physical_extent_inventory(void) {
         d.count == 2);
 }
 
+static void stable_open_aliases(void) {
+  shell_record_table_t t = {0};
+  shell_record_bytes_t b = {"a", 1};
+  CHECK(shell_record_open(&t, 0, b) == SHELL_RECORD_OK &&
+        shell_record_duplicate(&t, 3, 0, false) == SHELL_RECORD_OK);
+  CHECK(shell_record_open(&t, 0, b) == SHELL_RECORD_OK && t.fd[0] != t.fd[3]);
+  CHECK(shell_record_duplicate(&t, 4, 3, true) == SHELL_RECORD_OK && !t.fd[3] &&
+        t.fd[4] == 1);
+  CHECK(shell_record_duplicate(&t, 4, 3, false) == SHELL_RECORD_UNKNOWN &&
+        t.fd[4] == 1);
+  CHECK(shell_record_close(&t, 4) == SHELL_RECORD_OK && t.fd[0] == 2);
+  while (t.count < SHELL_RECORD_OPENS)
+    CHECK(shell_record_open(&t, 5, b) == SHELL_RECORD_OK);
+  CHECK(shell_record_open(&t, 0, b) == SHELL_RECORD_LIMITED && t.fd[0] == 2);
+}
+
 int main(void) {
+  stable_open_aliases();
   physical_extent_inventory();
   return 0;
 }

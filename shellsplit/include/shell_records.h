@@ -33,6 +33,29 @@ shell_record_status_t shell_record_domain(shell_record_bytes_t input,
                                           unsigned char delimiter,
                                           shell_record_domain_t *out)
     SHELL_NONNULL(3);
+
+/* The table owns offsets, not bytes. Start zeroed. Each open allocates a
+ * distinct identity even for identical source bytes. Descriptor slots
+ * contain one-based identities; zero means unavailable. Open identities
+ * are stable for the table lifetime and are not recycled on close. */
+enum { SHELL_RECORD_DESCRIPTORS = 10, SHELL_RECORD_OPENS = 16 };
+typedef struct {
+  shell_record_bytes_t input;
+  size_t offset;
+} shell_record_open_t;
+typedef struct {
+  shell_record_open_t opens[SHELL_RECORD_OPENS];
+  unsigned count;
+  unsigned fd[SHELL_RECORD_DESCRIPTORS];
+} shell_record_table_t;
+shell_record_status_t shell_record_open(shell_record_table_t *table,
+                                        unsigned fd, shell_record_bytes_t input)
+    SHELL_NONNULL(1);
+shell_record_status_t shell_record_duplicate(shell_record_table_t *table,
+                                             unsigned dst, unsigned src,
+                                             bool move) SHELL_NONNULL(1);
+shell_record_status_t shell_record_close(shell_record_table_t *table,
+                                         unsigned fd) SHELL_NONNULL(1);
 #ifdef __cplusplus
 }
 #endif
