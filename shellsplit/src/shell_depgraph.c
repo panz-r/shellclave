@@ -52045,8 +52045,8 @@ static bool dep_sair_for_word_vector(const char *source, size_t start,
   *sliced =
       shell_word_quoted_positional_slice(source + start, end - start, slice) &&
       !slice->joined;
-  return *sliced ||
-         shell_word_special_reference(source + start, end - start, "@", true);
+  return *sliced || dep_sair_argument_vector_word(&(dep_token_t){
+                        source + start, (uint32_t)(end - start)});
 }
 
 static bool dep_sair_mixed_for_vector(const char *source,
@@ -52111,13 +52111,11 @@ static bool dep_sair_for_vector_extent(const char *source,
                                        size_t start, size_t end,
                                        const dep_sair_positional_frame_t *frame,
                                        size_t *first, size_t *count) {
-  shell_word_positional_slice_t slice;
-  if (span->words_start &&
-      shell_word_quoted_positional_slice(source + start, end - start, &slice))
-    return !slice.joined &&
-           shell_word_positional_exact_slice(slice, frame->count, first, count);
-  *first = 0;
-  *count = frame->count;
+  dep_sair_vector_layout_t layout;
+  if (!dep_sair_for_vector_layout(source, span, start, end, frame, &layout))
+    return false;
+  *first = layout.first;
+  *count = layout.count;
   return true;
 }
 
@@ -52239,17 +52237,25 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
     shell_word_positional_slice_t slice;
     bool sliced;
     if (dep_sair_for_word_vector(source, start, end, &slice, &sliced)) {
-      size_t first, selected;
-      if (!frame || !dep_sair_for_vector_extent(source, span, start, end, frame,
-                                                &first, &selected))
+      dep_sair_vector_layout_t layout;
+      if (!dep_sair_for_vector_layout(source, span, start, end, frame,
+                                      &layout) ||
+          layout.count > *count - at)
         return SHELL_DEP_EUNMODELED;
-      for (size_t j = 0; j < selected; ++j) {
+      for (size_t j = 0; j < layout.count; ++j) {
         if (!shell_source_work_charge(1))
           return SHELL_DEP_ETRUNC;
-        bindings[at++] =
-            (shell_dep_for_binding_t){.source_start = start,
-                                      .source_end = end,
-                                      .word = frame->fields[first + j]};
+        shell_dep_for_binding_t *binding = &bindings[at++];
+        *binding =
+            (shell_dep_for_binding_t){.source_start = start, .source_end = end};
+        if (!layout.affixed && layout.repeat == 1u)
+          binding->word = frame->fields[layout.first + j];
+        else {
+          shell_dep_error_t status = dep_sair_materialize_vector_frame_field(
+              &layout, j, false, &binding->word);
+          if (status != SHELL_DEP_OK)
+            return status;
+        }
       }
       continue;
     }
@@ -65228,12 +65234,16 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           break;
         shell_word_positional_slice_t slice;
         bool sliced;
-        size_t first = 0, selected = 1u;
+        size_t selected = 1u;
+        dep_sair_vector_layout_t layout;
         bool vector = dep_sair_for_word_vector(graph->sair_source, start, end,
                                                &slice, &sliced);
-        if (vector)
-          ok &= dep_sair_for_vector_extent(graph->sair_source, owner, start,
-                                           end, frame, &first, &selected);
+        if (vector) {
+          ok &= dep_sair_for_vector_layout(graph->sair_source, owner, start,
+                                           end, frame, &layout);
+          if (ok)
+            selected = layout.count;
+        }
         if (!ok || selected > op->index - fields) {
           ok = false;
           break;
@@ -65256,10 +65266,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
                 value->source_length == end - start &&
                 value->value_kind == SHELL_SAIR_VALUE_EXACT;
           if (vector && ok) {
-            const shell_dep_word_value_t *field = &frame->fields[first + n];
-            ok &= !value->index && value->value_len == field->first_length &&
-                  shell_test_span_equal(value->value, field->first,
-                                        field->first_length);
+            ok &= !value->index &&
+                  dep_sair_for_vector_field_matches(&layout, n, value);
             mixed_vector_fields[cursor / 64u] |= UINT64_C(1) << (cursor % 64u);
           }
           ++cursor;
