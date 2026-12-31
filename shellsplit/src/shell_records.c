@@ -322,3 +322,46 @@ shell_record_status_t shell_record_walk(shell_record_table_t *table,
   *out = s;
   return SHELL_RECORD_OK;
 }
+
+typedef struct {
+  const shell_record_domain_t *domain;
+  shell_record_body_fn body;
+  void *context;
+  shell_record_coverage_t *result;
+} coverage_ctx_t;
+static shell_record_status_t coverage_body(unsigned n,
+                                           const shell_record_read_t *r,
+                                           const shell_record_branch_t *branch,
+                                           shell_record_effect_t *effect,
+                                           void *opaque) {
+  coverage_ctx_t *ctx = opaque;
+  unsigned index;
+  if (shell_record_identify(ctx->domain, r->begin, r->end, &index))
+    ctx->result->visited |= UINT64_C(1) << index;
+  else
+    ++ctx->result->unaligned;
+  return ctx->body(n, r, branch, effect, ctx->context);
+}
+shell_record_status_t
+shell_record_cover(shell_record_table_t *table, const shell_record_loop_t *loop,
+                   unsigned char delimiter, shell_record_body_fn body,
+                   void *context, shell_record_coverage_t *out) {
+  shell_record_route_t route;
+  shell_record_status_t st =
+      shell_record_route(table, loop->fd, NULL, 0, &route);
+  if (st != SHELL_RECORD_OK)
+    return st;
+  shell_record_domain_t d;
+  st = shell_record_domain(route.input, delimiter, &d);
+  if (st != SHELL_RECORD_OK)
+    return st;
+  shell_record_coverage_t result = {.records = d.count, .partial = d.partial};
+  coverage_ctx_t ctx = {&d, body, context, &result};
+  st = shell_record_walk(table, loop, coverage_body, &ctx, &result.summary);
+  if (st != SHELL_RECORD_OK)
+    return st;
+  uint64_t all = d.count == 64 ? UINT64_MAX : (UINT64_C(1) << d.count) - 1u;
+  result.missing = all & ~result.visited;
+  *out = result;
+  return SHELL_RECORD_OK;
+}

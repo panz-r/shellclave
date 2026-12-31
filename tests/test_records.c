@@ -314,6 +314,39 @@ static void transfer_owns_the_last_record(void) {
         s.exit == SHELL_RECORD_BREAK);
 }
 
+static void coverage_uses_original_offsets(void) {
+  shell_record_table_t t = {0};
+  shell_record_coverage_t c;
+  shell_record_loop_t l = {.reader = {.raw = true, .delimiter = '\n'}};
+  shell_record_effect_t e = {
+      .mode = SHELL_RECORD_TAKE_RECORDS, .demand = 1, .delimiter = '\n'};
+  CHECK(shell_record_open(&t, 0, (shell_record_bytes_t){"q\nq\nq", 5}) ==
+        SHELL_RECORD_OK);
+  CHECK(shell_record_cover(&t, &l, '\n', fixed_body, &e, &c) ==
+            SHELL_RECORD_OK &&
+        c.visited == 1 && c.missing == 6 && c.partial);
+  e.mode = SHELL_RECORD_PASSIVE;
+  l.guard.recover = true;
+  CHECK(shell_record_open(&t, 0, (shell_record_bytes_t){"q\nq\nq", 5}) ==
+        SHELL_RECORD_OK);
+  CHECK(shell_record_cover(&t, &l, '\n', fixed_body, &e, &c) ==
+            SHELL_RECORD_OK &&
+        c.visited == 7 && !c.missing);
+  char full[64];
+  memset(full, '\n', sizeof full);
+  CHECK(shell_record_open(&t, 0, (shell_record_bytes_t){full, sizeof full}) ==
+        SHELL_RECORD_OK);
+  CHECK(shell_record_cover(&t, &l, '\n', fixed_body, &e, &c) ==
+            SHELL_RECORD_OK &&
+        c.visited == UINT64_MAX && !c.missing && c.summary.guards == 65);
+  CHECK(shell_record_open(&t, 0, (shell_record_bytes_t){"a\\\nb\n", 5}) ==
+        SHELL_RECORD_OK);
+  l.reader.raw = false;
+  CHECK(shell_record_cover(&t, &l, '\n', fixed_body, &e, &c) ==
+            SHELL_RECORD_OK &&
+        c.unaligned == 1 && c.missing == 3);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -345,6 +378,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  coverage_uses_original_offsets();
   transfer_owns_the_last_record();
   worker_and_guard_interleave_actual_offsets();
   loop_status_is_not_the_final_failed_guard();

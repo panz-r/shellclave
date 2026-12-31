@@ -220,6 +220,23 @@ shell_record_status_t
 shell_record_walk(shell_record_table_t *table, const shell_record_loop_t *loop,
                   shell_record_body_fn body, void *context,
                   shell_record_summary_t *out) SHELL_NONNULL(1, 2, 3, 5);
+
+/* Compare guard visits with the entire selected open, including records
+ * preceding an incoming nonzero cursor. An interior fragment or a read
+ * spanning multiple records is not a one-to-one match. Bit i represents
+ * physical record i; zero records require zero visits. */
+typedef struct {
+  shell_record_summary_t summary;
+  uint64_t visited, missing;
+  unsigned unaligned;
+  unsigned records;
+  bool partial;
+} shell_record_coverage_t;
+shell_record_status_t
+shell_record_cover(shell_record_table_t *table, const shell_record_loop_t *loop,
+                   unsigned char delimiter, shell_record_body_fn body,
+                   void *context, shell_record_coverage_t *out)
+    SHELL_NONNULL(1, 2, 4, 6);
 #ifdef __cplusplus
 }
 #endif
