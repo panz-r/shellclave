@@ -1911,6 +1911,11 @@ typedef enum {
    * restoring the hidden cursor does not publish a command status. */
   SHELL_SAIR_GETOPTS_LOCAL_RESET,
   SHELL_SAIR_GETOPTS_LOCAL_RESTORE,
+  /* Completed parent getopts cursor transfer. index is the reached
+   * command ordinal; detail packs the next argument and byte offset.
+   * value is the exact selected OPTARG binding, absent or set, not the
+   * ordinary option destination or the raw command status. */
+  SHELL_SAIR_GETOPTS_STEP,
 } shell_sair_operation_kind_t;
 
 typedef enum {

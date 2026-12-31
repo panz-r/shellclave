@@ -28488,6 +28488,40 @@ TEST(getopts_scope_marker_replay_requires_actual_activation_and_ordinal) {
   pass_count++;
 }
 
+TEST(getopts_step_marker_replays_actual_cursor_and_optarg) {
+  shell_dep_word_value_t fields[] = {
+      {.first = "-oval", .first_length = 5u, .count = 1u, .resolved = true}};
+  shell_dep_getopts_activation_cursor_t cursor, replay;
+  shell_dep_getopts_activation_reset(&cursor);
+  replay = cursor;
+  const char *source = "work() { getopts :o: selected; }";
+  size_t offset = (size_t)(strstr(source, "getopts") - source),
+         length = strlen("getopts :o: selected");
+  shell_dep_getopts_fresh_result_t result, replayed;
+  shell_sair_operation_t marker;
+  ASSERT(shell_dep_getopts_step_marker(&cursor, fields, source, strlen(source),
+                                       offset, length, fields, 1, 7u, &marker,
+                                       &result));
+  ASSERT(marker.index == 7u && marker.before_ordinal == 8u &&
+         marker.value_len == 3u && !memcmp(marker.value, "val", 3) &&
+         result.option == 'o');
+  ASSERT(!shell_dep_getopts_step_marker_replay(&replay, fields, source,
+                                               strlen(source), fields, 1, 7u,
+                                               2u, &marker, &replayed));
+  ASSERT(!replay.data_identity);
+  shell_sair_operation_t forged = marker;
+  forged.value = "bad";
+  ASSERT(!shell_dep_getopts_step_marker_replay(&replay, fields, source,
+                                               strlen(source), fields, 1, 7u,
+                                               1u, &forged, &replayed));
+  ASSERT(!replay.data_identity);
+  ASSERT(shell_dep_getopts_step_marker_replay(&replay, fields, source,
+                                              strlen(source), fields, 1, 7u, 1u,
+                                              &marker, &replayed));
+  ASSERT(replay.next.argument == 1u && replayed.option == 'o');
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -47827,6 +47861,7 @@ int main(int argc, char **argv) {
   RUN(getopts_actual_vector_uses_the_independently_selected_optstring);
   RUN(getopts_source_scope_restores_only_the_actual_owner_and_first_reset);
   RUN(getopts_scope_marker_replay_requires_actual_activation_and_ordinal);
+  RUN(getopts_step_marker_replays_actual_cursor_and_optarg);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

@@ -388,6 +388,24 @@ bool shell_dep_getopts_scope_marker_replay(
     size_t source_length, uint32_t ordinal, size_t owner,
     const shell_sair_operation_t *op) SHELL_NONNULL(1, 2, 3, 7);
 
+/* Exact step marker for a reached parent command. Output OPTARG bytes
+ * borrow the separately supplied result; the caller owns result storage
+ * and independently publishes the option and raw status. Replay checks
+ * the actual frame, cursor advance, complete OPTARG and raw command byte
+ * before changing the cursor. */
+bool shell_dep_getopts_step_marker(
+    shell_dep_getopts_activation_cursor_t *cursor, const void *identity,
+    const char *source, size_t source_length, size_t offset, size_t length,
+    const shell_dep_word_value_t *fields, unsigned count, uint32_t ordinal,
+    shell_sair_operation_t *out, shell_dep_getopts_fresh_result_t *result)
+    SHELL_NONNULL(1, 2, 3, 10, 11);
+bool shell_dep_getopts_step_marker_replay(
+    shell_dep_getopts_activation_cursor_t *cursor, const void *identity,
+    const char *source, size_t source_length,
+    const shell_dep_word_value_t *fields, unsigned count, uint32_t ordinal,
+    uint16_t raw_status, const shell_sair_operation_t *op,
+    shell_dep_getopts_fresh_result_t *result) SHELL_NONNULL(1, 2, 3, 9, 10);
+
 /* A bounded actual literal option-parser batch view. It borrows the
  * optstring and actual data fields, independently of destination spelling,
  * parser cursor, and raw return. NULL data means no published view. */
