@@ -2201,6 +2201,7 @@ static SHELL_NONNULL(1, 3, 4) bool length_comparison_bound(
 typedef enum {
   ARITH_COMPARE_NAMED_LENGTH,
   ARITH_COMPARE_POSITIONAL_LENGTH,
+  ARITH_COMPARE_POSITIONAL_LENGTH_PAIR,
   ARITH_COMPARE_INCOMING_STATUS
 } arithmetic_comparison_source_t;
 
@@ -2209,8 +2210,10 @@ static SHELL_NONNULL(1, 3, 4) bool comparison_source_operand(
     shell_arithmetic_length_comparison_t *test,
     arithmetic_comparison_source_t kind) {
   if (kind != ARITH_COMPARE_INCOMING_STATUS)
-    return length_comparison_scalar(source, length, at, test,
-                                    kind == ARITH_COMPARE_POSITIONAL_LENGTH);
+    return length_comparison_scalar(
+        source, length, at, test,
+        kind == ARITH_COMPARE_POSITIONAL_LENGTH ||
+            kind == ARITH_COMPARE_POSITIONAL_LENGTH_PAIR);
   size_t remaining = length - *at;
   if (remaining >= 2u && !memcmp(source + *at, "$?", 2u)) {
     *at += 2u;
@@ -2260,6 +2263,9 @@ static SHELL_NONNULL(1, 7) bool arithmetic_bounded_comparison_body(
     return false;
   shell_arithmetic_length_comparison_t test = {
       .length_on_left = source[at] == '$', .negated = negated};
+  bool pair = kind == ARITH_COMPARE_POSITIONAL_LENGTH_PAIR;
+  if (pair && !test.length_on_left)
+    return false;
   if (!(test.length_on_left
             ? comparison_source_operand(source, length, &at, &test, kind)
             : length_comparison_bound(source, length, &at, &test)) ||
@@ -2290,10 +2296,17 @@ static SHELL_NONNULL(1, 7) bool arithmetic_bounded_comparison_body(
     return false;
   length_comparison_space(source, length, &at);
   unsigned right_groups = comparison_open_groups(source, length, &at);
-  if (!(test.length_on_left
-            ? length_comparison_bound(source, length, &at, &test)
-            : comparison_source_operand(source, length, &at, &test, kind)) ||
-      !comparison_close_groups(source, length, &at, right_groups) ||
+  bool right;
+  if (pair) {
+    shell_arithmetic_length_comparison_t peer = {0};
+    right = comparison_source_operand(source, length, &at, &peer, kind) &&
+            test.positional_index && peer.positional_index;
+    test.peer_positional_index = peer.positional_index;
+  } else
+    right = test.length_on_left
+                ? length_comparison_bound(source, length, &at, &test)
+                : comparison_source_operand(source, length, &at, &test, kind);
+  if (!right || !comparison_close_groups(source, length, &at, right_groups) ||
       !comparison_close_groups(source, length, &at, outer_groups) ||
       at != length)
     return false;
@@ -2357,6 +2370,13 @@ bool shell_arithmetic_positional_length_comparison(
                                        ARITH_COMPARE_POSITIONAL_LENGTH, out);
 }
 
+bool shell_arithmetic_positional_length_pair_comparison(
+    const char *source, size_t length,
+    shell_arithmetic_length_comparison_t *out) {
+  return arithmetic_bounded_comparison(
+      source, length, ARITH_COMPARE_POSITIONAL_LENGTH_PAIR, out);
+}
+
 bool shell_arithmetic_status_comparison(const char *source, size_t length,
                                         uint8_t *status, bool *unequal) {
   shell_arithmetic_length_comparison_t test;
@@ -2378,6 +2398,8 @@ shell_arithmetic_result_t shell_arithmetic_analyze_command(const char *source,
   if (memchr(source, '$', length) &&
       (shell_arithmetic_length_comparison(source, length, &test) ||
        shell_arithmetic_positional_length_comparison(source, length, &test) ||
+       shell_arithmetic_positional_length_pair_comparison(source, length,
+                                                          &test) ||
        shell_arithmetic_status_comparison(source, length, &status, &unequal)))
     return (shell_arithmetic_result_t){.supported = true};
   return shell_arithmetic_analyze(source, length);

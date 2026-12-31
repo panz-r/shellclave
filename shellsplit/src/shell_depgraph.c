@@ -32475,6 +32475,24 @@ bool shell_dep_positional_length_pair(const shell_dep_cmd_t *cmd,
            shell_test_positional_length_pair(words, count, bracket, out,
                                              operands, indices);
   }
+  if (cmd->kind == SHELL_COMMAND_ARITHMETIC) {
+    shell_arithmetic_length_comparison_t arithmetic;
+    if (!cmd->arithmetic_expression ||
+        !shell_arithmetic_positional_length_pair_comparison(
+            cmd->arithmetic_expression, cmd->arithmetic_expression_length,
+            &arithmetic))
+      return false;
+    indices[0] = arithmetic.positional_index;
+    indices[1] = arithmetic.peer_positional_index;
+    *out = (shell_dep_scalar_length_test_t){
+        .predicate =
+            (shell_conditional_predicate_t)(SHELL_CONDITIONAL_NUMERIC_EQUAL +
+                                            arithmetic.comparison -
+                                            SHELL_NUMERIC_EQUAL),
+        .length_on_left = true,
+        .negated = arithmetic.negated};
+    return true;
+  }
   /* Both numeric operands are bounded length expansions, not arbitrary
    * arithmetic source interpolated from mutable scalar contents. */
   if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||

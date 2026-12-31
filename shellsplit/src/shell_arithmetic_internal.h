@@ -29,7 +29,7 @@ typedef struct {
   const char *name;
   size_t name_length;
   uint64_t limit;
-  unsigned positional_index;
+  unsigned positional_index, peer_positional_index;
   shell_numeric_comparison_t comparison;
   bool length_on_left;
   bool negated;
@@ -43,6 +43,10 @@ bool shell_arithmetic_length_comparison(
     shell_arithmetic_length_comparison_t *out) SHELL_NONNULL(1, 3);
 
 bool shell_arithmetic_positional_length_comparison(
+    const char *source, size_t length,
+    shell_arithmetic_length_comparison_t *out) SHELL_NONNULL(1, 3);
+
+bool shell_arithmetic_positional_length_pair_comparison(
     const char *source, size_t length,
     shell_arithmetic_length_comparison_t *out) SHELL_NONNULL(1, 3);
 
