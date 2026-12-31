@@ -36954,6 +36954,31 @@ dep_sair_shift_argv(const dep_token_list_t *tokens,
   const dep_token_t *arg = &tokens->tokens[at];
   char bytes[32];
   size_t width;
+  if (dep_sair_argument_vector_word(arg)) {
+    dep_sair_vector_layout_t layout;
+    if (!dep_sair_argument_vector_layout(arg, variables->positionals,
+                                         &layout) ||
+        layout.count > 2u)
+      return SHELL_DEP_EUNMODELED;
+    if (!layout.count) {
+      *out = 1u;
+      return SHELL_DEP_OK;
+    }
+    size_t index = 0u;
+    if (!dep_sair_vector_small_bytes(&layout, index, bytes, &width))
+      return SHELL_DEP_EUNMODELED;
+    if (at == 1u && width == 2u && !memcmp(bytes, "--", 2u)) {
+      if (layout.count == 1u) {
+        *out = 1u;
+        return SHELL_DEP_OK;
+      }
+      if (!dep_sair_vector_small_bytes(&layout, ++index, bytes, &width))
+        return SHELL_DEP_EUNMODELED;
+    }
+    return index + 1u == layout.count && dep_sair_shift_count(bytes, width, out)
+               ? SHELL_DEP_OK
+               : dep_composition_status(SHELL_DEP_EUNMODELED);
+  }
   if (shell_source_argument_has_dynamic_syntax(arg->start, arg->len)) {
     const shell_dep_word_value_t *value;
     shell_dep_error_t status = dep_for_resolve_argument_field_mode(
@@ -43223,7 +43248,7 @@ static SHELL_NONNULL(1, 2, 3, 10) shell_dep_error_t
     if (command_word && dep_loop_is_test_command(&tokens.tokens[command_word]))
       goto failed;
     bool require_data = false;
-    bool set_vector = false;
+    bool set_vector = false, shift_vector = false;
     if (terminal_transfer) {
       if (range->type == SHELL_TYPE_PIPELINE ||
           range->pipeline_negation_count ||
@@ -43259,6 +43284,7 @@ static SHELL_NONNULL(1, 2, 3, 10) shell_dep_error_t
         if (!positional_edit || plan->body.count != 1u || command_word ||
             !dep_sair_shift_shape(&tokens, &count))
           goto failed;
+        shift_vector = true;
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "shopt")) {
         if (!dep_shopt_query_return(&tokens, command_word, NULL))
@@ -43376,6 +43402,7 @@ static SHELL_NONNULL(1, 2, 3, 10) shell_dep_error_t
             (dep_sair_argument_vector_word(arg) && !require_data &&
                      !dep_loop_is_test_command(&tokens.tokens[command_word]) &&
                      (!positional_edit || (set_vector && word >= 2u) ||
+                      (shift_vector && word >= 1u) ||
                       (printf_target && word >= 4u)) &&
                      word != preceding_operand
                  ? 2u

@@ -27486,6 +27486,34 @@ TEST(lowered_function_return_actual_vector_and_dynamic_delimiter) {
   pass_count++;
 }
 
+TEST(lowered_function_shift_actual_vector_operand_fields) {
+  shell_dep_graph_t graph;
+  const char *source =
+      "work() { if shift \"$@\"; then logtool \"$#\"; else logtool fail "
+      "\"$#\"; fi; :; }; work 1; work -- 1; work; work --";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const unsigned expected[] = {1u, 1u, 2u, 1u};
+  unsigned at = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_COMMAND_OCCURRENCE) {
+      const shell_dep_cmd_t *cmd = &graph.nodes[op->index].cmd;
+      if (cmd->token_count && cmd->token_lens[0] == 5u &&
+          !memcmp(cmd->tokens[0], "shift", 5u)) {
+        ASSERT(at < 4 && op->detail == expected[at]);
+        ++at;
+      }
+    }
+  }
+  ASSERT(at == 4);
+  source = "work() { shift \"$@\"; :; }; work 1 2";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -46795,6 +46823,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_mixed_sequential_guard_chain_status);
   RUN(lowered_function_return_explicit_operand_delimiter);
   RUN(lowered_function_return_actual_vector_and_dynamic_delimiter);
+  RUN(lowered_function_shift_actual_vector_operand_fields);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);
