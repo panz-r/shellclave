@@ -2576,11 +2576,12 @@ flow_positional_guard_frame(const shell_dep_cmd_t *cmd,
   return frame;
 }
 
-bool shell_flow_positional_frames_limited(
+bool shell_reached_positional_frames_bound_limited(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_schedule_t *schedule,
     shell_flow_positional_frame_t frames[SHELL_DEP_MAX_NODES],
-    uint32_t *remaining) {
+    uint32_t *remaining, shell_reached_positional_named_lookup_fn lookup,
+    void *context) {
   const shell_flow_positional_frame_t unknown = {.owner = SHELL_FLOW_NO_OWNER,
                                                  .skipped = 0u,
                                                  .count = UINT8_MAX,
@@ -2673,8 +2674,25 @@ bool shell_flow_positional_frames_limited(
                exact && token < cmd->token_count; ++token) {
             if (shell_word_bare_split_reference(cmd->tokens[token],
                                                 cmd->token_lens[token])) {
-              exact = false;
-              break;
+              const char *name;
+              size_t width;
+              if (!lookup || !shell_word_bare_plain_scalar_parameter(
+                                 cmd->tokens[token], cmd->token_lens[token],
+                                 &name, &width)) {
+                exact = false;
+                break;
+              }
+              shell_reached_vector_cache_t cache = {0};
+              const shell_dep_word_value_t *value =
+                  shell_reached_split_named_materialize(
+                      owner, name, width, dep->entry_character_mode, lookup,
+                      context, &cache, remaining, &limited);
+              if (value)
+                count += (unsigned)value->count;
+              else
+                exact = false;
+              shell_reached_vector_destroy(&cache);
+              continue;
             }
             unsigned repetitions;
             if (shell_word_repeated_positional_vectors(
@@ -2791,6 +2809,15 @@ bool shell_flow_positional_frames_limited(
       return false;
   }
   return true;
+}
+
+bool shell_flow_positional_frames_limited(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    shell_flow_positional_frame_t frames[SHELL_DEP_MAX_NODES],
+    uint32_t *remaining) {
+  return shell_reached_positional_frames_bound_limited(
+      dep, flow, schedule, frames, remaining, NULL, NULL);
 }
 
 void shell_flow_positional_frames(
@@ -3858,9 +3885,19 @@ bool shell_reached_positional_prepare(
   *remaining -= charge;
   shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
   shell_flow_schedule_build(&flow, &reached, &schedule);
+  bool limited = false, commands_ready = false;
+  shell_flow_command_index_t commands;
   if (needs_positional) {
-    if (!shell_flow_positional_frames_limited(dep, &flow, &schedule,
-                                              out->frames, remaining))
+    shell_flow_command_index_build(&flow, &reached, &commands);
+    commands_ready = true;
+    reached_composition_t input = {.dep = dep,
+                                   .flow = &flow,
+                                   .commands = &commands,
+                                   .schedule = &schedule,
+                                   .view = out};
+    if (!shell_reached_positional_frames_bound_limited(
+            dep, &flow, &schedule, out->frames, remaining,
+            reached_replacement_named_lookup, &input))
       return false;
     out->frames_ready = true;
   } else
@@ -3873,8 +3910,6 @@ bool shell_reached_positional_prepare(
   if (!schedule.acyclic)
     return true;
   out->ready = true;
-  bool limited = false, commands_ready = false;
-  shell_flow_command_index_t commands;
   for (uint8_t owner = shell_flow_owner_next(&selected, 0u);
        owner != SHELL_FLOW_NO_OWNER;
        owner = shell_flow_owner_next(&selected, (uint8_t)(owner + 1u))) {

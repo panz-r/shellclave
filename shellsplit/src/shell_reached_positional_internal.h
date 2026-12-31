@@ -30,6 +30,15 @@ const shell_dep_word_value_t *shell_reached_split_scalar_materialize(
 typedef shell_word_scalar_binding_t (*shell_reached_positional_named_lookup_fn)(
     uint8_t owner, const char *name, size_t width, const char **value,
     size_t *length, uint32_t *remaining, bool *limited, void *context);
+/* Optional named input provider permits exact selected split-set cardinality
+ * without adding bytes or mutable state to the graph. The no-provider flow
+ * census remains conservative while building the scalar catalog itself. */
+bool shell_reached_positional_frames_bound_limited(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    shell_flow_positional_frame_t frames[SHELL_DEP_MAX_NODES],
+    uint32_t *remaining, shell_reached_positional_named_lookup_fn lookup,
+    void *context) SHELL_NONNULL(1, 2, 3, 4, 5);
 const shell_dep_word_value_t *shell_reached_split_bound_scalar_materialize(
     uint8_t owner, shell_word_scalar_binding_t binding, const char *bytes,
     size_t length, shell_dep_entry_character_mode_t mode,

@@ -12776,8 +12776,9 @@ static SHELL_NONNULL(1) const shell_flow_positional_frame_t
       return NULL;
     }
     remaining -= charge;
-    if (!shell_flow_positional_frames_limited(dep, memo->flow, memo->schedule,
-                                              memo->positional, &remaining)) {
+    if (!shell_reached_positional_frames_bound_limited(
+            dep, memo->flow, memo->schedule, memo->positional, &remaining,
+            effect_replacement_named_lookup, query)) {
       *query->error = SG_ERR_TRUNC;
       return NULL;
     }
