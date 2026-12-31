@@ -332,6 +332,7 @@ struct sg_gate {
   bool entry_fixed_no_monitor;
   bool entry_fixed_no_localvar_inherit;
   bool entry_fresh_getopts_cursor;
+  bool entry_plain_indexed_array_target;
   uint8_t entry_character_mode;
   shell_expand_word_netargv_fn expand_word_netargv_fn;
   void *expand_word_netargv_ctx;
@@ -516,6 +517,11 @@ void sg_gate_set_entry_fixed_no_localvar_inherit(sg_gate_t *gate,
 
 void sg_gate_set_entry_fresh_getopts_cursor(sg_gate_t *gate, bool enabled) {
   gate->entry_fresh_getopts_cursor = enabled;
+}
+
+void sg_gate_set_entry_plain_indexed_array_target(sg_gate_t *gate,
+                                                  bool enabled) {
+  gate->entry_plain_indexed_array_target = enabled;
 }
 
 sg_error_t
@@ -2814,6 +2820,8 @@ sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd, size_t cmd_len,
   dep_limits.entry_fixed_no_localvar_inherit =
       gate->entry_fixed_no_localvar_inherit;
   dep_limits.entry_fresh_getopts_cursor = gate->entry_fresh_getopts_cursor;
+  dep_limits.entry_plain_indexed_array_target =
+      gate->entry_plain_indexed_array_target;
   dep_limits.entry_character_mode = gate->entry_character_mode;
   uint8_t launch_captures = sg_effect_launch_captures(gate->effect_plan);
   dep_limits.capture_launch_fds =

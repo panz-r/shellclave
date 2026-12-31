@@ -603,6 +603,10 @@ typedef struct {
    * cursor. A displayed value alone is not this premise. Later reached
    * getopts updates the cursor; this is not a frozen option. */
   bool entry_fresh_getopts_cursor;
+  /* Executor attests the source's literal indexed-array assignment target
+   * begins mutable, ordinary, with no associative/nameref/integer/readonly
+   * attributes. No array content or values are assumed at entry. */
+  bool entry_plain_indexed_array_target;
 } shell_dep_limits_t;
 
 static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
@@ -626,6 +630,7 @@ static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
     false,
     false,
     SHELL_DEP_ENTRY_CHARACTERS_EITHER,
+    false,
     false,
     false,
     false};
@@ -2063,6 +2068,10 @@ typedef struct {
    * cursor. A displayed value alone is not this premise. Later reached
    * getopts updates the cursor; this is not a frozen option. */
   bool entry_fresh_getopts_cursor;
+  /* Executor attests the source's literal indexed-array assignment target
+   * begins mutable, ordinary, with no associative/nameref/integer/readonly
+   * attributes. No array content or values are assumed at entry. */
+  bool entry_plain_indexed_array_target;
 } shell_dep_graph_t;
 
 /**

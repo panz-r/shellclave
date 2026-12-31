@@ -6124,6 +6124,11 @@ void sg_gate_set_entry_fixed_no_localvar_inherit(sg_gate_t *gate, bool enabled)
  * Does not perform a reset or overwrite an independently supplied graph. */
 void sg_gate_set_entry_fresh_getopts_cursor(sg_gate_t *gate, bool enabled)
     SHELL_NONNULL(1);
+/* Raw-source evaluation only: executor attests a mutable ordinary indexed
+ * target for the source's first literal array assignment. No array contents
+ * are assumed and no caller variable is mutated by this setter. */
+void sg_gate_set_entry_plain_indexed_array_target(sg_gate_t *gate, bool enabled)
+    SHELL_NONNULL(1);
 /* Raw-source evaluation only: certify an executor-enforced LC_ALL character
  * mode. EITHER clears the premise. Does not change Bash or host locale and
  * never overrides the mode of a supplied dependency graph. */

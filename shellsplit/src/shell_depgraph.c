@@ -28665,6 +28665,7 @@ static SHELL_NONNULL(1) shell_dep_error_t
   out->entry_fixed_no_monitor = false;
   out->entry_fixed_no_localvar_inherit = false;
   out->entry_fresh_getopts_cursor = false;
+  out->entry_plain_indexed_array_target = false;
   out->entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_EITHER;
   out->sair_source = NULL;
   out->output_opens_captured = false;
@@ -33151,6 +33152,7 @@ typedef struct {
   uint16_t
       observed_status; /* one plus a proved immediately preceding call byte */
   uint16_t observed_optind; /* zero unknown; actual positive displayed index */
+  const shell_dep_sparse_literal_array_t *array;
 } dep_loop_variable_view_t;
 
 static int dep_compare_loop_variable_names(const void *context, uint32_t index,
@@ -45133,7 +45135,7 @@ shell_dep_error_t shell_dep_for_prepare_arguments(
                                   SHELL_DEP_SCALAR_EXACT, NULL};
   const shell_avl_node_t link = {.height = 1};
   const dep_loop_variable_view_t variables = {&variable, &link, 1,  NULL, 0,
-                                              NULL,      NULL,  0u, 0u};
+                                              NULL,      NULL,  0u, 0u,   NULL};
   return dep_loop_resolve_segment_arguments(
       source, plan, &variables, default_ifs, false, DEP_LOOP_TRANSFER_NONE,
       NULL, NULL, false, arguments);
@@ -50034,6 +50036,7 @@ typedef struct {
   uint64_t active_function_mask;
   unsigned active_function_depth;
   dep_sair_local_save_t *locals;
+  const shell_dep_sparse_literal_array_t *array;
   shell_dep_getopts_activation_cursor_t getopts_cursor;
   shell_dep_getopts_source_scope_t *getopts_scope;
   bool getopts_touched, getopts_env_opaque;
@@ -50297,7 +50300,8 @@ static SHELL_NONNULL(1) dep_loop_variable_view_t
                                     &script->character_bounds,
                                     script->positionals,
                                     script->observed_status,
-                                    (uint16_t)optind};
+                                    (uint16_t)optind,
+                                    script->array};
 }
 
 static SHELL_NONNULL(1) shell_dep_error_t
@@ -50719,7 +50723,9 @@ static SHELL_NONNULL(1) shell_dep_error_t
 static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
     dep_loop_register_variable(dep_loop_lowering_t *script, const char *name,
                                size_t length, uint32_t *index) {
-  if (!dep_loop_scalar_name_allowed(name, length)) {
+  if (!dep_loop_scalar_name_allowed(name, length) ||
+      (script->array && script->array->name_length == length &&
+       !memcmp(script->array->name, name, length))) {
     return SHELL_DEP_EPARSE;
   }
   const dep_loop_variable_t key = {.name = name, .name_length = length};
@@ -58601,6 +58607,7 @@ static SHELL_NONNULL(1, 7) shell_dep_error_t dep_graph_parse_root(
   out->entry_fixed_no_monitor = false;
   out->entry_fixed_no_localvar_inherit = false;
   out->entry_fresh_getopts_cursor = false;
+  out->entry_plain_indexed_array_target = false;
   out->entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_EITHER;
   out->sair_source = NULL;
   out->output_opens_captured = false;
@@ -58751,6 +58758,8 @@ static SHELL_NONNULL(1, 7) shell_dep_error_t dep_graph_parse_root(
     out->entry_fixed_no_localvar_inherit =
         limits->entry_fixed_no_localvar_inherit;
     out->entry_fresh_getopts_cursor = limits->entry_fresh_getopts_cursor;
+    out->entry_plain_indexed_array_target =
+        limits->entry_plain_indexed_array_target;
     out->entry_character_mode = limits->entry_character_mode;
     if (!loop && !entry_mode) {
       if (!dep_certify_wait_numeric_operands(out, cmd, &streams))
@@ -60447,6 +60456,7 @@ shell_dep_error_t shell_dep_graph_parse_resolved(
     out->entry_fixed_no_monitor = false;
     out->entry_fixed_no_localvar_inherit = false;
     out->entry_fresh_getopts_cursor = false;
+    out->entry_plain_indexed_array_target = false;
     out->entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_EITHER;
     out->sair_source = NULL;
     out->output_opens_captured = false;
@@ -65351,8 +65361,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
   shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
   dep_scalar_bounds_cache_t character_bounds = {0};
   dep_loop_variable_view_t variable_view = {
-      variables, variable_links, 0, NULL, 0, &character_bounds, NULL, 0u, 0u};
+      variables,         variable_links, 0,  NULL, 0,
+      &character_bounds, NULL,           0u, 0u,   NULL};
   variable_view.observed_optind = g->entry_fresh_getopts_cursor ? 1u : 0u;
+  shell_dep_sparse_literal_array_t array;
   shell_dep_for_binding_t bindings[SHELL_MAX_GROUPS] = {0};
   for (uint32_t i = 0; i < g->entry_scalar_count; ++i) {
     const shell_dep_entry_scalar_t *fact = &g->entry_scalars[i];
@@ -65393,13 +65405,24 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
     uint16_t command_raw = 0u;
     while (journal_cursor < g->sair_operation_count && r->valid) {
       const shell_sair_operation_t *op = &g->sair_operations[journal_cursor++];
-      if (op->kind == SHELL_SAIR_SCALAR_ASSIGNMENT ||
-          op->kind == SHELL_SAIR_LOCAL_RESTORE ||
-          op->kind == SHELL_SAIR_LOCAL_BINDING ||
-          op->kind == SHELL_SAIR_PRINTF_STORE ||
-          op->kind == SHELL_SAIR_ARITHMETIC_STORE ||
-          op->kind == SHELL_SAIR_ARITHMETIC_FOR_STORE ||
-          op->kind == SHELL_SAIR_GETOPTS_STORE) {
+      if (op->kind == SHELL_SAIR_SPARSE_ARRAY_REPLACE) {
+        if (variable_view.array || next_assignment || activation_depth ||
+            !g->entry_plain_indexed_array_target ||
+            !shell_dep_sparse_array_marker_replay(
+                g->sair_source, g->sair_source_len, 1u, op, &array)) {
+          dep_validation_error(r,
+                               "invalid array declaration in argument replay");
+          break;
+        }
+        variable_view.array = &array;
+        variable_view.observed_status = 1u;
+      } else if (op->kind == SHELL_SAIR_SCALAR_ASSIGNMENT ||
+                 op->kind == SHELL_SAIR_LOCAL_RESTORE ||
+                 op->kind == SHELL_SAIR_LOCAL_BINDING ||
+                 op->kind == SHELL_SAIR_PRINTF_STORE ||
+                 op->kind == SHELL_SAIR_ARITHMETIC_STORE ||
+                 op->kind == SHELL_SAIR_ARITHMETIC_FOR_STORE ||
+                 op->kind == SHELL_SAIR_GETOPTS_STORE) {
         if (op->kind == SHELL_SAIR_LOCAL_RESTORE) {
           /* A scope restoration is not a new shell command status. */
         } else if (op->kind == SHELL_SAIR_ARITHMETIC_FOR_STORE) {
@@ -68018,8 +68041,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
   shell_avl_node_t variable_links[SHELL_MAX_GROUPS];
   dep_scalar_bounds_cache_t character_bounds = {0};
   dep_loop_variable_view_t variable_view = {
-      variables, variable_links, 0, NULL, 0, &character_bounds, NULL, 0u, 0u};
+      variables,         variable_links, 0,  NULL, 0,
+      &character_bounds, NULL,           0u, 0u,   NULL};
   variable_view.observed_optind = graph->entry_fresh_getopts_cursor ? 1u : 0u;
+  shell_dep_sparse_literal_array_t array;
   shell_dep_for_binding_t bindings[SHELL_MAX_GROUPS] = {0};
   for (uint32_t i = 0; i < graph->entry_scalar_count; ++i) {
     const shell_dep_entry_scalar_t *fact = &graph->entry_scalars[i];
@@ -68248,6 +68273,22 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         op->value_kind != SHELL_SAIR_VALUE_NONE)
       ok = false;
     switch (op->kind) {
+    case SHELL_SAIR_SPARSE_ARRAY_REPLACE: {
+      ok &= i == 0u && !assignment && !activation_depth &&
+            !variable_view.array && graph->entry_plain_indexed_array_target &&
+            shell_dep_sparse_array_marker_replay(
+                graph->sair_source, graph->sair_source_len, 1u, op, &array);
+      if (ok) {
+        for (uint32_t j = 0; j < graph->entry_scalar_count; ++j)
+          if (graph->entry_scalars[j].name_len == array.name_length &&
+              !memcmp(graph->entry_scalars[j].name, array.name,
+                      array.name_length))
+            ok = false;
+        variable_view.array = &array;
+        variable_view.observed_status = 1u;
+      }
+      break;
+    }
     case SHELL_SAIR_SCALAR_READ:
       ok &= op->index <= DEP_LOOP_WORD_FRAGMENT_LIMIT &&
             op->detail <= SHELL_SAIR_READ_COPY_IF_OUTPUT;
@@ -69228,6 +69269,12 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           break;
         }
         linked_bindings += !loop->literal;
+      }
+      if (variable_view.array &&
+          event->name_len == variable_view.array->name_length &&
+          !memcmp(event->name, variable_view.array->name, event->name_len)) {
+        ok = false;
+        break;
       }
       uint32_t variable = event->variable_index;
       dep_sair_invalidate_proofs(value_cache, variable);
