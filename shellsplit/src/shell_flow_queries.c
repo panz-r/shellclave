@@ -17391,6 +17391,11 @@ void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
                                                    .sorted_slot = next[v]++};
   }
   uint64_t current[SHELL_MAX_GROUPS] = {0};
+  /* Save only the positive origin of each reached local shadow.
+   * Restored bytes retain the preceding binding's origins, not those
+   * of the local value or the declaration's textual RHS. */
+  uint64_t local_origins[SHELL_MAX_GROUPS * SHELL_SAIR_MAX_ACTIVE_FUNCTIONS];
+  unsigned local_count = 0;
   uint32_t remaining = dep->scalar_assignment_count;
   for (uint32_t i = 0; remaining; ++i) {
     const shell_sair_operation_t *op = &dep->sair_operations[i];
@@ -17400,7 +17405,12 @@ void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
       events[op->detail - 1u].inherited = scalar_origin_expand(direct, current);
       continue;
     }
-    if (op->kind != SHELL_SAIR_SCALAR_ASSIGNMENT)
+    if (op->kind == SHELL_SAIR_LOCAL_SAVE) {
+      local_origins[local_count++] = current[op->index];
+      continue;
+    }
+    if (op->kind != SHELL_SAIR_SCALAR_ASSIGNMENT &&
+        op->kind != SHELL_SAIR_LOCAL_RESTORE)
       continue;
     const shell_dep_scalar_assignment_t *event =
         &dep->scalar_assignments[op->index];
@@ -17419,8 +17429,10 @@ void shell_flow_scalar_origin_build(const shell_dep_graph_t *dep,
         direct = scalar_origin_selected_reads(reads, set, nonempty);
       }
     }
-    uint64_t inherited =
-        events[op->index].inherited | scalar_origin_expand(direct, current);
+    uint64_t inherited = op->kind == SHELL_SAIR_LOCAL_RESTORE
+                             ? local_origins[--local_count]
+                             : events[op->index].inherited |
+                                   scalar_origin_expand(direct, current);
     current[v] = inherited;
     uint64_t bit = UINT64_C(1) << v;
     set |= bit;

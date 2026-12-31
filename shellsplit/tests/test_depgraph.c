@@ -26552,6 +26552,54 @@ TEST(lowered_root_compound_status_demand_is_sparse_and_exact) {
   pass_count++;
 }
 
+TEST(lowered_function_exact_named_local_scope_restoration) {
+  shell_dep_graph_t graph;
+  const char *source = "x=global; work() { local x=inner; echo \"$x\"; "
+                       "x=updated; }; work; echo \"$x\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(graph.scalar_assignment_count == 4);
+  ASSERT(graph.scalar_assignments[3].value_len == 6 &&
+         !memcmp(graph.scalar_assignments[3].value, "global", 6));
+  source = "x=global; child() { local x=child; echo \"$x\"; }; parent() { "
+           "local x=parent; child; echo \"$x\"; }; parent; echo \"$x\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const char *expected[] = {"child", "parent", "global"};
+  unsigned observed = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION &&
+        j + 1u < graph.sair_operation_count &&
+        graph.sair_operations[j + 1u].kind == SHELL_SAIR_COMMAND_OCCURRENCE) {
+      ASSERT(observed < 3 && op->value_len == strlen(expected[observed]) &&
+             !memcmp(op->value, expected[observed], op->value_len));
+      ++observed;
+    }
+  }
+  ASSERT(observed == 3);
+  source = "secret=hidden; x=$secret; work() { local x=public; echo \"$x\"; }; "
+           "work; echo \"$x\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  shell_flow_scalar_origin_event_t events[8];
+  shell_flow_scalar_origin_index_t origins;
+  ASSERT(graph.scalar_assignment_count <= 8);
+  shell_flow_scalar_origin_build(&graph, events, &origins);
+  uint64_t x = shell_flow_scalar_origin_bit(&origins, "x", 1);
+  uint64_t secret = shell_flow_scalar_origin_bit(&origins, "secret", 6);
+  ASSERT(x && secret &&
+         !(shell_flow_scalar_origin_before(&origins, x, 1) & secret) &&
+         (shell_flow_scalar_origin_before(&origins, x, 2) & secret));
+  source = "work() { local x=new; :; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -45826,6 +45874,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_standalone_negation_preserves_raw_result);
   RUN(lowered_function_query_distinguishes_raw_and_aggregate_status);
   RUN(lowered_root_compound_status_demand_is_sparse_and_exact);
+  RUN(lowered_function_exact_named_local_scope_restoration);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);

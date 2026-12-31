@@ -47733,6 +47733,12 @@ typedef struct {
   } exact_dispatch[SHELL_MAX_GROUPS];
 } dep_case_dispatch_cache_t;
 
+typedef struct dep_sair_local_save {
+  struct dep_sair_local_save *previous;
+  const shell_dep_for_binding_t *saved;
+  uint32_t variable, assignment, source_offset, source_length;
+} dep_sair_local_save_t;
+
 typedef struct {
   const char *source;
   const shell_loop_span_t *spans;
@@ -47741,6 +47747,7 @@ typedef struct {
   uint32_t active_function;
   uint64_t active_function_mask;
   unsigned active_function_depth;
+  dep_sair_local_save_t *locals;
   bool return_pending;
   uint16_t return_raw;
   bool fixed_function_errexit, observe_root_status;
@@ -48341,9 +48348,10 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
 }
 
 static SHELL_NONNULL(1, 3) shell_dep_error_t
-    dep_loop_bind(dep_loop_lowering_t *script, uint32_t variable,
-                  const shell_dep_for_binding_t *value, size_t start,
-                  size_t length, uint32_t snapshot) {
+    dep_loop_bind_owned(dep_loop_lowering_t *script, uint32_t variable,
+                        const shell_dep_for_binding_t *value, size_t start,
+                        size_t length, shell_sair_operation_kind_t kind,
+                        uint32_t detail) {
   if (script->assignment_count == SHELL_MAX_GROUPS * DEP_SCRIPT_UNROLL_LIMIT)
     return SHELL_DEP_EUNMODELED;
   dep_loop_variable_t *binding = &script->variables[variable];
@@ -48363,10 +48371,17 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       .variable_index = variable,
       .before_ordinal = (uint32_t)script->segment_count + 1};
   script->assignment_values[assignment] = value;
-  return dep_sair_plan_op(script, SHELL_SAIR_SCALAR_ASSIGNMENT, start, length,
-                          (uint32_t)assignment, snapshot,
-                          SHELL_SAIR_VALUE_EXACT, value->word.first,
+  return dep_sair_plan_op(script, kind, start, length, (uint32_t)assignment,
+                          detail, SHELL_SAIR_VALUE_EXACT, value->word.first,
                           value->word.first_length);
+}
+
+static SHELL_NONNULL(1, 3) shell_dep_error_t
+    dep_loop_bind(dep_loop_lowering_t *script, uint32_t variable,
+                  const shell_dep_for_binding_t *value, size_t start,
+                  size_t length, uint32_t snapshot) {
+  return dep_loop_bind_owned(script, variable, value, start, length,
+                             SHELL_SAIR_SCALAR_ASSIGNMENT, snapshot);
 }
 
 /* Skip expansion syntax before checking the surrounding literal bytes.
@@ -48712,6 +48727,67 @@ static bool dep_sair_return_byte(const char *bytes, size_t width,
   return true;
 }
 
+static bool dep_sair_local_shape(const dep_token_list_t *argv, size_t *equals) {
+  return argv->count == 2u && !argv->malformed &&
+         dep_token_static_equals(&argv->tokens[0], "local") &&
+         dep_loop_assignment(&argv->tokens[1], equals, false);
+}
+
+static shell_dep_error_t
+dep_sair_declare_one_local(dep_loop_lowering_t *script, const dep_token_t *word,
+                           size_t equals, size_t offset, size_t length) {
+  const dep_loop_variable_view_t view = dep_loop_variable_view(script);
+  const dep_loop_variable_t *prior =
+      dep_for_find_bound_variable(&view, word->start, equals);
+  if (!prior || prior->kind != SHELL_DEP_SCALAR_EXACT || !prior->value ||
+      !prior->value->word.first)
+    return SHELL_DEP_EUNMODELED;
+  uint32_t variable = (uint32_t)(prior - script->variables);
+  if (variable >= script->variable_count || script->readonly[variable])
+    return SHELL_DEP_EUNMODELED;
+  for (dep_sair_local_save_t *save = script->locals; save;
+       save = save->previous)
+    if (save->variable == variable)
+      return SHELL_DEP_EUNMODELED;
+  dep_sair_local_save_t *save = shell_source_scratch_take_array(
+      1, sizeof(*save), _Alignof(dep_sair_local_save_t));
+  if (!save)
+    return SHELL_DEP_EWORKSPACE;
+  *save =
+      (dep_sair_local_save_t){.previous = script->locals,
+                              .saved = prior->value,
+                              .variable = variable,
+                              .assignment = (uint32_t)script->assignment_count,
+                              .source_offset = (uint32_t)offset,
+                              .source_length = (uint32_t)length};
+  shell_dep_error_t status =
+      dep_sair_plan_op(script, SHELL_SAIR_LOCAL_SAVE, offset, length, variable,
+                       save->assignment, SHELL_SAIR_VALUE_NONE, NULL, 0);
+  if (status != SHELL_DEP_OK)
+    return status;
+  status = dep_loop_assign_word(script, word, false);
+  if (status != SHELL_DEP_OK)
+    return status;
+  script->locals = save;
+  return SHELL_DEP_OK;
+}
+
+static shell_dep_error_t
+dep_sair_declare_exact_local(dep_loop_lowering_t *script,
+                             const dep_token_list_t *argv, size_t offset,
+                             size_t length) {
+  size_t equals;
+  if (!script->active_function || !dep_sair_local_shape(argv, &equals))
+    return SHELL_DEP_EUNMODELED;
+  shell_dep_error_t status = dep_sair_declare_one_local(
+      script, &argv->tokens[1], equals, offset, length);
+  if (status != SHELL_DEP_OK)
+    return status;
+  script->operations[script->operation_count - 1u].detail = UINT32_MAX;
+  script->observed_status = 1u;
+  return SHELL_DEP_OK;
+}
+
 static bool dep_sair_return_request_shape(const dep_token_list_t *argv) {
   return (argv->count == 1u || argv->count == 2u) && !argv->malformed &&
          dep_token_static_equals(&argv->tokens[0], "return") &&
@@ -48876,7 +48952,8 @@ static bool dep_sair_function_tail(const char *source,
     size_t equals;
     assignments &= dep_loop_assignment(&argv.tokens[j], &equals, false);
   }
-  if (assignments) {
+  size_t local_equals;
+  if (assignments || dep_sair_local_shape(&argv, &local_equals)) {
     if (last->modifiers)
       return false;
     tail->assignment_terminal = true;
@@ -48980,6 +49057,8 @@ dep_loop_activate_function(dep_loop_lowering_t *script, size_t function,
   script->active_function = (uint32_t)function + 1u;
   script->active_function_mask |= UINT64_C(1) << function;
   ++script->active_function_depth;
+  dep_sair_local_save_t *caller_locals = script->locals;
+  script->locals = NULL;
   bool caller_pending = script->return_pending;
   uint16_t caller_raw = script->return_raw;
   uint32_t caller_transfer = script->transfer_target;
@@ -49032,6 +49111,14 @@ dep_loop_activate_function(dep_loop_lowering_t *script, size_t function,
         last->source_offset + last->source_length == tail.last_end)
       tail.raw = (uint16_t)last->detail;
   }
+  while (status == SHELL_DEP_OK && script->locals) {
+    dep_sair_local_save_t *save = script->locals;
+    status = dep_loop_bind_owned(
+        script, save->variable, save->saved, save->source_offset,
+        save->source_length, SHELL_SAIR_LOCAL_RESTORE, save->assignment + 1u);
+    script->locals = save->previous;
+  }
+  script->locals = caller_locals;
   script->active_function = parent_function;
   script->active_function_mask &= ~(UINT64_C(1) << function);
   --script->active_function_depth;
@@ -49077,6 +49164,28 @@ static SHELL_NONNULL(1) shell_dep_error_t
       dep_token_list_t argv;
       if (scan_tokens(source, offset, r->len, r->kind, &argv) || argv.malformed)
         return SHELL_DEP_EUNMODELED;
+      if (script->active_function && argv.count &&
+          dep_token_static_equals(&argv.tokens[0], "local")) {
+        if (plan->body.group_count || r->modifiers ||
+            (r->features & SHELL_FEAT_BACKGROUND) ||
+            (r->type != SHELL_TYPE_SIMPLE && r->type != SHELL_TYPE_SEMICOLON) ||
+            (j + 1u < plan->body.count &&
+             plan->body.cmds[j + 1u].type != SHELL_TYPE_SIMPLE &&
+             plan->body.cmds[j + 1u].type != SHELL_TYPE_SEMICOLON))
+          return SHELL_DEP_EUNMODELED;
+        status = dep_loop_record_reached_segment(script, cursor, offset,
+                                                 DEP_LOOP_TRANSFER_NONE);
+        if (status != SHELL_DEP_OK)
+          return status;
+        status = dep_sair_declare_exact_local(script, &argv, offset, r->len);
+        if (status != SHELL_DEP_OK)
+          return status;
+        cursor = shell_source_skip_inline_continuations(source, end,
+                                                        offset + r->len);
+        if (cursor < end && source[cursor] == ';')
+          ++cursor;
+        continue;
+      }
       if (script->active_function && argv.count &&
           dep_token_static_equals(&argv.tokens[0], "return")) {
         if (plan->body.group_count || r->modifiers ||
@@ -54315,7 +54424,8 @@ static SHELL_NONNULL(1) shell_dep_error_t
       status = dep_loop_analyze_and_append_segment(
           build, &script->segments[op->index]);
     } else {
-      if (op->kind == SHELL_SAIR_SCALAR_ASSIGNMENT) {
+      if (op->kind == SHELL_SAIR_SCALAR_ASSIGNMENT ||
+          op->kind == SHELL_SAIR_LOCAL_RESTORE) {
         uint32_t variable = script->assignments[op->index].variable_index;
         script->variables[variable].value =
             script->assignment_values[op->index];
@@ -61542,8 +61652,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void dep_validate_lowered_argument_paths(
     uint16_t command_raw = 0u;
     while (journal_cursor < g->sair_operation_count && r->valid) {
       const shell_sair_operation_t *op = &g->sair_operations[journal_cursor++];
-      if (op->kind == SHELL_SAIR_SCALAR_ASSIGNMENT) {
-        if (op->detail == SHELL_SAIR_ASSIGNMENT_COMMAND_END)
+      if (op->kind == SHELL_SAIR_SCALAR_ASSIGNMENT ||
+          op->kind == SHELL_SAIR_LOCAL_RESTORE) {
+        if (op->kind == SHELL_SAIR_LOCAL_RESTORE) {
+          /* A scope restoration is not a new shell command status. */
+        } else if (op->detail == SHELL_SAIR_ASSIGNMENT_COMMAND_END)
           variable_view.observed_status = 1u;
         else {
           size_t eq;
@@ -62244,6 +62357,9 @@ typedef struct {
   uint8_t function_guard_truth;
   bool boundary_status_available;
   uint16_t last_status; /* independently replayed completed list byte */
+  const shell_sair_operation_t
+      *local_saves[SHELL_MAX_GROUPS * DEP_SAIR_CALL_DEPTH];
+  unsigned local_count;
   bool return_pending;
   uint16_t return_raw;
   bool fixed_function_errexit, observe_root_status;
@@ -62372,6 +62488,42 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
     uint16_t incoming_byte = r->last_status;
     r->last_status = 0u;
     if (r->active_function &&
+        dep_token_static_equals(&tokens.tokens[0], "local")) {
+      size_t equals;
+      if (guard || range->modifiers ||
+          (range->features & SHELL_FEAT_BACKGROUND) ||
+          (range->type != SHELL_TYPE_SIMPLE &&
+           range->type != SHELL_TYPE_SEMICOLON) ||
+          (j + 1u < parsed.count &&
+           parsed.cmds[j + 1u].type != SHELL_TYPE_SIMPLE &&
+           parsed.cmds[j + 1u].type != SHELL_TYPE_SEMICOLON) ||
+          !dep_sair_local_shape(&tokens, &equals) ||
+          r->local_count == sizeof r->local_saves / sizeof *r->local_saves)
+        return false;
+      if (last) {
+        ++r->ordinal;
+        last = NULL;
+      }
+      size_t location = start + range->start;
+      const shell_sair_operation_t *save = dep_sair_journal_take(
+          r, SHELL_SAIR_LOCAL_SAVE, location, location + range->len, false);
+      const dep_token_t *word = &tokens.tokens[1];
+      const shell_sair_operation_t *assign = dep_sair_journal_take(
+          r, SHELL_SAIR_SCALAR_ASSIGNMENT, word->start - source,
+          word->start - source + word->len, true);
+      if (!save || !assign ||
+          assign->index >= r->graph->scalar_assignment_count ||
+          assign->detail != SHELL_SAIR_ASSIGNMENT_COMMAND_END ||
+          save->detail != assign->index ||
+          save->index !=
+              r->graph->scalar_assignments[assign->index].variable_index)
+        return false;
+      r->local_saves[r->local_count++] = save;
+      r->last_status = 1u;
+      status_available = true;
+      continue;
+    }
+    if (r->active_function &&
         dep_token_static_equals(&tokens.tokens[0], "return")) {
       if (guard || range->modifiers ||
           (range->features & SHELL_FEAT_BACKGROUND) ||
@@ -62448,6 +62600,7 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       if (tested)
         ++r->tested_depth;
       r->last_status = incoming_byte;
+      unsigned caller_locals = r->local_count;
       bool caller_pending = r->return_pending;
       uint16_t caller_raw = r->return_raw;
       uint32_t caller_transfer = r->transfer_target;
@@ -62511,6 +62664,16 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
             last->source_offset == tail.last_start &&
             last->source_offset + last->source_length == tail.last_end)
           tail.raw = (uint16_t)last->detail;
+      }
+      while (ok && r->local_count > caller_locals) {
+        const shell_sair_operation_t *save = r->local_saves[--r->local_count];
+        const shell_sair_operation_t *restored = dep_sair_journal_take(
+            r, SHELL_SAIR_LOCAL_RESTORE, save->source_offset,
+            save->source_offset + save->source_length, false);
+        ok = restored && restored->detail == save->detail + 1u &&
+             restored->index < r->graph->scalar_assignment_count &&
+             r->graph->scalar_assignments[restored->index].variable_index ==
+                 save->index;
       }
       r->active_function = parent_function;
       r->active_function_mask &= ~(UINT64_C(1) << function);
@@ -63414,7 +63577,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     observation_count += op->kind == SHELL_SAIR_SCALAR_READ ||
                          op->kind == SHELL_SAIR_VALUE_COMPOSITION;
     if (op->kind < SHELL_SAIR_SCALAR_READ ||
-        op->kind > SHELL_SAIR_FUNCTION_STATUS || !op->before_ordinal ||
+        op->kind > SHELL_SAIR_LOCAL_RESTORE || !op->before_ordinal ||
         op->before_ordinal > final_ordinal + 1 ||
         (i &&
          op->before_ordinal < graph->sair_operations[i - 1].before_ordinal) ||
@@ -63569,8 +63732,15 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     dep_sair_function_tail_t tail;
     const dep_sair_positional_frame_t *caller;
     size_t owner;
+    unsigned local_start;
     bool request;
   } activations[DEP_SAIR_CALL_DEPTH];
+  struct dep_local_replay_save {
+    const shell_sair_operation_t *declaration;
+    const char *bytes;
+    size_t length;
+  } *local_saves = NULL;
+  unsigned local_count = 0;
   unsigned activation_depth = 0;
   uint64_t active_functions = 0;
   dep_sair_loop_state_t loop_state[SHELL_MAX_GROUPS] = {0};
@@ -63599,6 +63769,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
             owner->end <= definition->body_end) {
           control_offset = d + 1u < activation_depth
                                ? activations[d + 1u].call->source_offset
+                           : op->kind == SHELL_SAIR_LOCAL_RESTORE
+                               ? activations[d].call->source_offset
                                : op->source_offset;
           break;
         }
@@ -63683,6 +63855,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     }
     if (op->kind != SHELL_SAIR_VALUE_COMPOSITION &&
         op->kind != SHELL_SAIR_SCALAR_ASSIGNMENT &&
+        op->kind != SHELL_SAIR_LOCAL_RESTORE &&
         op->value_kind != SHELL_SAIR_VALUE_NONE)
       ok = false;
     switch (op->kind) {
@@ -63726,6 +63899,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
         activations[depth].caller = variable_view.positionals;
         activations[depth].call = op;
         activations[depth].owner = owner;
+        activations[depth].local_start = local_count;
         activations[depth].request = false;
         ok &= dep_sair_build_call_frame(&argv, &variable_view, true,
                                         &variable_view.positionals) ==
@@ -63737,6 +63911,36 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
           ++activation_depth;
         }
       }
+      break;
+    }
+    case SHELL_SAIR_LOCAL_SAVE: {
+      if (!activation_depth ||
+          local_count >= SHELL_MAX_GROUPS * DEP_SAIR_CALL_DEPTH ||
+          op->index >= SHELL_MAX_GROUPS || op->detail != assignment) {
+        ok = false;
+        break;
+      }
+      const dep_loop_variable_t *prior = &variables[op->index];
+      dep_token_list_t argv;
+      size_t equals;
+      ok &= prior->kind == SHELL_DEP_SCALAR_EXACT && prior->value &&
+            prior->value->word.first &&
+            !scan_tokens(graph->sair_source, op->source_offset,
+                         op->source_length, SHELL_COMMAND_SIMPLE, &argv) &&
+            dep_sair_local_shape(&argv, &equals) &&
+            prior->name_length == equals &&
+            !memcmp(prior->name, argv.tokens[1].start, equals);
+      for (unsigned j = activations[activation_depth - 1u].local_start;
+           ok && j < local_count; ++j)
+        ok &= local_saves[j].declaration->index != op->index;
+      if (ok && !local_saves)
+        local_saves = shell_source_stack_push(
+            sizeof(*local_saves) * SHELL_MAX_GROUPS * DEP_SAIR_CALL_DEPTH,
+            _Alignof(struct dep_local_replay_save));
+      ok &= local_saves != NULL;
+      if (ok)
+        local_saves[local_count++] = (struct dep_local_replay_save){
+            op, prior->value->word.first, prior->value->word.first_length};
       break;
     }
     case SHELL_SAIR_FUNCTION_RETURN_REQUEST: {
@@ -63789,8 +63993,13 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       unsigned depth = activation_depth - 1u;
       const shell_sair_operation_t *call = activations[depth].call;
       dep_sair_function_tail_t *tail = &activations[depth].tail;
+      uint32_t terminal = i;
+      while (terminal && graph->sair_operations[terminal - 1u].kind ==
+                             SHELL_SAIR_LOCAL_RESTORE)
+        --terminal;
       const shell_sair_operation_t *preceding =
-          i ? &graph->sair_operations[i - 1u] : NULL;
+          terminal ? &graph->sair_operations[terminal - 1u] : NULL;
+      ok &= local_count == activations[depth].local_start;
       bool terminal_call =
           !tail->request_end && !tail->raw && preceding &&
           (preceding->kind == SHELL_SAIR_FUNCTION_RETURN ||
@@ -63810,8 +64019,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
       if (tail->request_end)
         ok &= activations[depth].request;
       else if (tail->assignment_terminal) {
-        const shell_sair_operation_t *last =
-            i ? &graph->sair_operations[i - 1u] : NULL;
+        const shell_sair_operation_t *last = preceding;
         ok &= !activations[depth].request && last &&
               last->kind == SHELL_SAIR_SCALAR_ASSIGNMENT &&
               last->detail == SHELL_SAIR_ASSIGNMENT_COMMAND_END &&
@@ -64054,10 +64262,12 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
                                      observes_reads));
       break;
     }
+    case SHELL_SAIR_LOCAL_RESTORE:
     case SHELL_SAIR_SCALAR_ASSIGNMENT: {
+      bool restoring = op->kind == SHELL_SAIR_LOCAL_RESTORE;
       if (assignment >= graph->scalar_assignment_count ||
           op->index != assignment ||
-          op->detail > SHELL_SAIR_ASSIGNMENT_COMMAND_END) {
+          (!restoring && op->detail > SHELL_SAIR_ASSIGNMENT_COMMAND_END)) {
         ok = false;
         break;
       }
@@ -64070,7 +64280,21 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
              !memcmp(op->value, event->value, event->value_len));
       dep_token_t word = {source, op->source_length};
       size_t eq;
-      if (dep_loop_assignment(&word, &eq, false)) {
+      if (restoring) {
+        if (!activation_depth ||
+            local_count <= activations[activation_depth - 1u].local_start) {
+          ok = false;
+          break;
+        }
+        const struct dep_local_replay_save *save = &local_saves[--local_count];
+        const shell_sair_operation_t *decl = save->declaration;
+        ok &= decl->index == event->variable_index &&
+              decl->detail + 1u == op->detail &&
+              decl->source_offset == op->source_offset &&
+              decl->source_length == op->source_length &&
+              save->length == event->value_len &&
+              shell_test_span_equal(save->bytes, event->value, save->length);
+      } else if (dep_loop_assignment(&word, &eq, false)) {
         if (op->detail == SHELL_SAIR_ASSIGNMENT_COMMAND_END)
           variable_view.observed_status = 1u;
         ok &= eq == event->name_len && !memcmp(source, event->name, eq) &&

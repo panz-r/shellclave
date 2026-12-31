@@ -1869,6 +1869,13 @@ typedef enum {
    * retains its raw byte. index is the exact lexical negation count;
    * detail is the completed aggregate status encoding. */
   SHELL_SAIR_FUNCTION_STATUS,
+  /* A named local declaration saves one preexisting exact binding.
+   * SAVE index is the variable slot; detail is the declaration assignment
+   * index. RESTORE index is the restoring assignment index; detail is one
+   * plus the owning declaration assignment index. Its source is the local
+   * declaration, not a second invocation of the declaration. */
+  SHELL_SAIR_LOCAL_SAVE,
+  SHELL_SAIR_LOCAL_RESTORE,
 } shell_sair_operation_kind_t;
 
 typedef enum {
