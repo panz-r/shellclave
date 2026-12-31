@@ -25719,6 +25719,32 @@ TEST(lowered_function_implicit_return_keeps_unknown_result_distinct) {
   pass_count++;
 }
 
+TEST(lowered_function_result_query_uses_activation_identity) {
+  shell_dep_graph_t graph;
+  const char *source =
+      "inner() { return \"$1\"; }; outer() { inner 2; return 7; }; outer; "
+      "inner 3; opaque() { logtool unknown; }; opaque";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const unsigned expected[] = {7, 2, 3, 0};
+  unsigned calls = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    if (graph.sair_operations[j].kind != SHELL_SAIR_FUNCTION_CALL)
+      continue;
+    shell_sair_function_result_t result;
+    ASSERT(calls < 4 && shell_flow_sair_function_result(&graph, j, &result));
+    ASSERT(result.raw_known == (calls != 3) &&
+           result.raw_byte == expected[calls]);
+    ASSERT(result.return_operation > j &&
+           graph.sair_operations[result.return_operation].kind ==
+               SHELL_SAIR_FUNCTION_RETURN);
+    ++calls;
+  }
+  ASSERT(calls == 4);
+  pass_count++;
+}
+
 TEST(lowered_loop_redirect_before_transfer) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x y; do >out echo \"$i\"; break; done", &graph) ==
@@ -44784,6 +44810,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_mixed_actual_vector_contributions);
   RUN(lowered_nested_nonrecursive_function_activation_stack);
   RUN(lowered_function_implicit_return_keeps_unknown_result_distinct);
+  RUN(lowered_function_result_query_uses_activation_identity);
   RUN(lowered_loop_redirect_before_transfer);
   RUN(lowered_loop_timed_command_before_transfer);
   RUN(lowered_loop_adjacent_duplication_and_logical_fd);

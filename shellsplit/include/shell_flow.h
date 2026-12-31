@@ -499,6 +499,20 @@ bool shell_flow_sair_raw_status_byte(const shell_dep_graph_t *dep,
                                      uint8_t owner, uint8_t *byte)
     SHELL_NONNULL(1, 3);
 
+/* A function activation is named by its distinct CALL operation index,
+ * not by a lexical definition shared across invocations. Unknown raw status
+ * is a completed activation with raw_known=false, not an absent invocation. */
+typedef struct {
+  uint32_t return_operation;
+  uint8_t raw_byte;
+  bool raw_known;
+} shell_sair_function_result_t;
+
+bool shell_flow_sair_function_result(const shell_dep_graph_t *dep,
+                                     uint32_t call_operation,
+                                     shell_sair_function_result_t *result)
+    SHELL_NONNULL(1, 3);
+
 /* Sparse status-case observations by byte. Heads and next links are biased
  * by one; zero ends the list. Only a certified producer appears. Entries
  * are in increasing control-point order within each byte's list. */

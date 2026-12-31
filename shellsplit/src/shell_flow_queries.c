@@ -879,6 +879,37 @@ bool shell_flow_sair_raw_status_byte(const shell_dep_graph_t *dep,
   return false;
 }
 
+bool shell_flow_sair_function_result(const shell_dep_graph_t *dep,
+                                     uint32_t call_operation,
+                                     shell_sair_function_result_t *result) {
+  *result = (shell_sair_function_result_t){0};
+  if (!dep->sair_source || !dep->sair_operations ||
+      dep->sair_operation_count > SHELL_SAIR_MAX_OPERATIONS ||
+      call_operation >= dep->sair_operation_count)
+    return false;
+  const shell_sair_operation_t *call = &dep->sair_operations[call_operation];
+  if (call->kind != SHELL_SAIR_FUNCTION_CALL)
+    return false;
+  unsigned depth = 1u;
+  for (uint32_t j = call_operation + 1u; j < dep->sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &dep->sair_operations[j];
+    if (op->kind == SHELL_SAIR_FUNCTION_CALL)
+      ++depth;
+    else if (op->kind == SHELL_SAIR_FUNCTION_RETURN && !--depth) {
+      if (op->index != call->index ||
+          op->source_offset != call->source_offset ||
+          op->source_length != call->source_length || op->detail > 256u)
+        return false;
+      *result = (shell_sair_function_result_t){
+          .return_operation = j,
+          .raw_byte = op->detail ? (uint8_t)(op->detail - 1u) : 0u,
+          .raw_known = op->detail != 0};
+      return true;
+    }
+  }
+  return false;
+}
+
 void shell_flow_status_guard_index_build(const shell_dep_graph_t *dep,
                                          const shell_flow_graph_t *flow,
                                          const shell_flow_reverse_t *reverse,
