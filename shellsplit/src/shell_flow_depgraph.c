@@ -1836,6 +1836,14 @@ static bool control_positional_string_path(const char *bytes, size_t length,
   return true;
 }
 
+static bool control_positional_equal_pair(const char *left, size_t ln,
+                                          const char *right, size_t rn,
+                                          size_t *value, void *context) {
+  (void)context;
+  *value = ln == rn && (!ln || !memcmp(left, right, ln));
+  return true;
+}
+
 static bool control_positional_numeric_path(const char *bytes, size_t length,
                                             size_t *value, void *context) {
   uint8_t selected =
@@ -2118,10 +2126,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) unsigned control_refine_positional_returns(
                 sizeof right, &rn, &known, &remaining,
                 control_positional_named_lookup, &bindings) ||
             !known) {
-          result |= CONTROL_GUARDS_UNRESOLVED;
-          continue;
-        }
-        equal = ln == rn && !memcmp(left, right, ln);
+          size_t relation;
+          bool agreed;
+          if (!shell_reached_positional_pair_project_limited(
+                  dep, flow, &schedule, owner, indices[0], indices[1],
+                  &relation, &agreed, &remaining, control_positional_equal_pair,
+                  NULL) ||
+              !agreed) {
+            result |= CONTROL_GUARDS_UNRESOLVED;
+            continue;
+          }
+          equal = relation != 0u;
+        } else
+          equal = ln == rn && !memcmp(left, right, ln);
       }
       uint8_t selected = equal == equal_on_success ? SHELL_STATUS_SUCCESS
                                                    : SHELL_STATUS_FAILURE;

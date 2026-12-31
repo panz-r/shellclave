@@ -5221,6 +5221,119 @@ static bool flow_positional_field_impl(
   return true;
 }
 
+bool shell_reached_positional_pair_project_limited(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule, uint8_t owner, unsigned left,
+    unsigned right, size_t *value, bool *known, uint32_t *remaining,
+    shell_reached_positional_pair_project_fn project, void *context) {
+  *known = false;
+  if (!schedule->acyclic || !left || !right || left > SHELL_DEP_MAX_TOKENS ||
+      right > SHELL_DEP_MAX_TOKENS)
+    return true;
+  unsigned low = left < right ? left : right;
+  unsigned delta = left < right ? right - left : left - right;
+  unsigned ceiling = SHELL_DEP_MAX_TOKENS - delta;
+  uint64_t valid = (UINT64_C(1) << ceiling) - 1u;
+  uint64_t demand[SHELL_FLOW_MAX_POINTS] = {0};
+  uint32_t charge = 3u * flow->point_count;
+  if (charge > *remaining)
+    return false;
+  *remaining -= charge;
+  bool candidate = false, observed = false;
+  size_t selected = 0u;
+  for (uint16_t j = schedule->order.count; j; --j) {
+    uint16_t at = schedule->order.points[j - 1u];
+    const shell_flow_point_t *point = &flow->points[at];
+    uint64_t needed = 0u;
+    for (uint8_t e = 0; e < point->successor_count; ++e)
+      needed |= demand[point->successor[e]];
+    const shell_dep_cmd_t *cmd =
+        point->owner < dep->node_count &&
+                dep->nodes[point->owner].type == SHELL_NODE_CMD
+            ? &dep->nodes[point->owner].cmd
+            : NULL;
+    if (needed) {
+      unsigned shift, first, fixed, vectors, slices;
+      bool shifting = cmd && shell_dep_literal_positional_shift(cmd, &shift);
+      switch (point->kind) {
+      case SHELL_FLOW_INVOKE:
+        if (!flow_positional_invocation_preserves(cmd, shifting) &&
+            !(cmd &&
+              shell_dep_positional_set_shape(cmd, &fixed, &vectors, &slices)))
+          return true;
+        break;
+      case SHELL_FLOW_RETURN_FAILURE:
+        if (cmd &&
+            shell_dep_positional_set_shape(cmd, &fixed, &vectors, &slices))
+          return true;
+        break;
+      case SHELL_FLOW_RETURN_SUCCESS:
+        if (shifting) {
+          if (shift >= ceiling || (needed & ~(valid >> shift)))
+            return true;
+          needed <<= shift;
+        } else if (cmd && flow_positional_mutator(cmd)) {
+          if (!shell_dep_literal_positional_set(cmd, &first)) {
+            if (!shell_dep_positional_set_shape(cmd, &fixed, &vectors,
+                                                &slices) ||
+                vectors || slices)
+              return true;
+            first = cmd->effective_command_token + 2u;
+          }
+          while (needed) {
+            unsigned index = shell_ctz64(needed);
+            needed &= needed - 1u;
+            unsigned a = first + index + (left > right ? delta : 0u);
+            unsigned b = first + index + (left < right ? delta : 0u);
+            if (a >= cmd->token_count || b >= cmd->token_count)
+              return true;
+            uint64_t cost =
+                (uint64_t)cmd->token_lens[a] + cmd->token_lens[b] + 1u;
+            if (cost > *remaining)
+              return false;
+            *remaining -= (uint32_t)cost;
+            char x[SHELL_REACHED_VECTOR_CAPACITY],
+                y[SHELL_REACHED_VECTOR_CAPACITY];
+            size_t xn, yn, verdict;
+            if (!shell_word_write_static_argument(
+                    cmd->tokens[a], cmd->token_lens[a], x, sizeof x, &xn) ||
+                !shell_word_write_static_argument(
+                    cmd->tokens[b], cmd->token_lens[b], y, sizeof y, &yn) ||
+                !project(x, xn, y, yn, &verdict, context) ||
+                (candidate && selected != verdict))
+              return true;
+            candidate = true;
+            selected = verdict;
+          }
+        }
+        break;
+      case SHELL_FLOW_FILE_SETUP:
+        if (!cmd || !shell_dep_literal_setup_preserves_scalars(cmd))
+          return true;
+        break;
+      case SHELL_FLOW_SCOPE_ENTRY:
+      case SHELL_FLOW_SCOPE_RESTORE:
+      case SHELL_FLOW_PIPELINE_STATUS:
+        return true;
+      default:
+        break;
+      }
+    }
+    if (cmd && point->owner == owner &&
+        (point->kind == SHELL_FLOW_INVOKE ||
+         point->kind == SHELL_FLOW_PREDICATE)) {
+      observed = true;
+      needed |= UINT64_C(1) << (low - 1u);
+    }
+    demand[at] = needed;
+  }
+  if (observed && candidate && !demand[SHELL_FLOW_ENTRY_ID]) {
+    *known = true;
+    *value = selected;
+  }
+  return true;
+}
+
 bool shell_flow_positional_field_with_frames_limited(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_schedule_t *schedule,
