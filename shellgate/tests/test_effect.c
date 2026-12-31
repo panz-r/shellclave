@@ -20528,6 +20528,16 @@ test_byte_policy_respects_attested_character_guard_reachability(void) {
   check(gate, "[[ $# -ge 2 ]] && [[ ! -v 2 ]] && label 'éé'",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate,
+        "[[ $# -ge 5 ]] && set -- \"${@: -2}\" && [[ $# -ne 2 ]] && label 'éé'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "[[ $# -le 1 ]] && set -- \"${@: -4}\" && [[ $# -gt 0 ]] && label 'éé'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "set --; set -- \"${@: -1}\" && [[ $# -ne 1 ]] && label 'éé'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "set -- a; set -- \"${@: -2:1}\" && [[ $# -ne 1 ]] && label 'éé'",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
         "[[ $# -ge 5 ]] && set -- \"${@:2:2}\" && [[ $# -ne 2 ]] && label 'éé'",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "set -- \"${@:2:2}\" && [[ $# -gt 2 ]] && label 'éé'",

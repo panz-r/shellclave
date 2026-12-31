@@ -2790,12 +2790,19 @@ bool shell_reached_positional_frames_bound_limited(
                                              : UINT8_MAX;
               flow_positional_add_range(&lo, &hi, lower, upper);
             } else {
-              shell_flow_positional_frame_t selected = frame;
-              if (shell_reached_positional_slice_frame(&selected, slice))
-                flow_positional_add_range(&lo, &hi, selected.count,
-                                          selected.count);
-              else
-                flow_positional_add_range(&lo, &hi, 0u, UINT8_MAX);
+              /* Negative offsets measure from one past the last argument.
+               * Exactly -(N+1) includes the independent $0. Its bytes are
+               * unavailable, but its single field is counted accurately. */
+              size_t fields = slice.offset;
+              if (slice.bounded && slice.limit < fields)
+                fields = slice.limit;
+              size_t lower =
+                  slice.offset <= (size_t)input_lo + 1u ? fields : 0u;
+              size_t upper =
+                  input_hi == UINT8_MAX || slice.offset <= (size_t)input_hi + 1u
+                      ? fields
+                      : 0u;
+              flow_positional_add_range(&lo, &hi, lower, upper);
             }
           }
           frame = (shell_flow_positional_frame_t){
