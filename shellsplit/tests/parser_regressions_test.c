@@ -10268,6 +10268,31 @@ static bool arithmetic_for_control_preserves_completed_body_status(void) {
   return true;
 }
 
+static bool
+arithmetic_for_private_body_inventory_is_not_source_admission(void) {
+  const char *source = "for ((i=0;i<2;++i)); do for j in a; do :; done; done";
+  shell_loop_span_t spans[2];
+  size_t count;
+  bool heredoc;
+  CHECK(shell_tokenizer_analysis_spans(source, strlen(source), spans, 2, &count,
+                                       &heredoc, false) == SHELL_OK);
+  CHECK(count == 2u && !heredoc);
+  CHECK(spans[0].kind == SHELL_LOOP_FOR_ARITHMETIC && spans[0].start == 0u &&
+        spans[0].end == strlen(source));
+  shell_arithmetic_for_source_t header;
+  CHECK(shell_tokenizer_arithmetic_for_source(source, strlen(source), 0,
+                                              &header));
+  CHECK(spans[0].guard_start == header.header_start &&
+        spans[0].guard_end == header.header_end);
+  CHECK(spans[0].body_start ==
+            (size_t)(strstr(source, "do for") - source) + 2u &&
+        spans[1].kind == SHELL_LOOP_FOR_LIST);
+  CHECK(shell_tokenizer_loop_spans(source, strlen(source), spans, 2, &count) ==
+            SHELL_OK &&
+        count == 1u);
+  return true;
+}
+
 static bool arithmetic_for_absolute_source_coordinates(void) {
   const char *source = ":; for (( i=0 ; i<3 ; ++i )); do :; done";
   shell_arithmetic_for_source_t header;
@@ -18873,6 +18898,8 @@ int main(void) {
        arithmetic_for_phase_value_and_store_are_separate},
       {"arithmetic for phase control and status",
        arithmetic_for_control_preserves_completed_body_status},
+      {"arithmetic for private body inventory",
+       arithmetic_for_private_body_inventory_is_not_source_admission},
       {"arithmetic for absolute source coordinates",
        arithmetic_for_absolute_source_coordinates},
       {"audit arithmetic blank work", audit_arithmetic_blank_work},

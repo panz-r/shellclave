@@ -4821,7 +4821,8 @@ static void tokenizer_test_canonical_control_compounds_rejected(void) {
     const char *source;
     shell_process_status_t sequence_status;
   } cases[] = {
-      {"for ((i = 0; i < 2; i++)); do echo \"$i\"; done", SHELL_PROCESS_EPARSE},
+      {"for ((i = 0; i < 2; i++)); do echo \"$i\"; done",
+       SHELL_PROCESS_EUNMODELED},
       {"for value in \"$items\"; do echo \"$value\"; done",
        SHELL_PROCESS_EUNMODELED},
       {"for f in a; do > \"$f\"; done", SHELL_PROCESS_EUNMODELED},

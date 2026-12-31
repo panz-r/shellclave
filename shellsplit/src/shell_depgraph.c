@@ -57665,6 +57665,12 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
                                       : SHELL_DEP_EPARSE);
   if (opening == length || (count && spans[0].start < opening))
     return dep_stop_graph_construction(out, SHELL_DEP_EPARSE);
+  /* Private lexical ownership is intentionally earlier than source
+   * admission. Until the header journal and both replays are integrated,
+   * even an unreachable arithmetic-for remains outside this parser lane. */
+  for (size_t j = 0; j < count; ++j)
+    if (spans[j].kind == SHELL_LOOP_FOR_ARITHMETIC)
+      return dep_stop_graph_construction(out, SHELL_DEP_EUNMODELED);
   bool fixed_function_errexit = false;
   if (limits->entry_fixed_errexit)
     for (size_t j = 0; j < count; ++j)
@@ -67241,6 +67247,11 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
     dep_validation_error(result, "invalid SAIR source spans");
     goto finish;
   }
+  for (size_t j = 0; j < span_count; ++j)
+    if (spans[j].kind == SHELL_LOOP_FOR_ARITHMETIC) {
+      dep_validation_error(result, "arithmetic for source not admitted");
+      goto finish;
+    }
   dep_loop_redirects_t redirects[SHELL_DEP_MAX_NODES];
   for (uint32_t i = 0; i < graph->node_count; ++i) {
     redirects[i].heredoc = NULL;

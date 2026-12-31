@@ -4878,8 +4878,13 @@ static shell_error_t shell_list_validate_substitutions(
             control_list_start(&tokenizer, token.position + token.length);
       }
       if (loops && arithmetic_for && loop_count) {
-        if (previous_for_phase == LIST_FOR_NAME &&
-            for_phase == LIST_FOR_AFTER_NAME) {
+        if (loops->analysis && previous_for_phase == LIST_FOR_NAME &&
+            for_phase == LIST_FOR_AFTER_ARITHMETIC) {
+          for_header_span.kind = SHELL_LOOP_FOR_ARITHMETIC;
+          for_header_span.guard_start = token.position;
+          for_header_span.guard_end = token.position + token.length;
+        } else if (previous_for_phase == LIST_FOR_NAME &&
+                   for_phase == LIST_FOR_AFTER_NAME) {
           for_header_span.name_start = token.position;
           for_header_span.name_end = token.position + token.length;
         } else if (previous_for_phase == LIST_FOR_AFTER_NAME && continues &&
@@ -4892,11 +4897,15 @@ static shell_error_t shell_list_validate_substitutions(
                    for_phase == LIST_FOR_BODY) {
           for_header_span.words_end = token.position;
         } else if (for_header && for_phase == LIST_FOR_NONE &&
-                   for_header_span.name_end && word == SHELL_KEYWORD_DO) {
+                   (for_header_span.name_end ||
+                    for_header_span.kind == SHELL_LOOP_FOR_ARITHMETIC) &&
+                   word == SHELL_KEYWORD_DO) {
           if (loops->count == loops->capacity)
             return SHELL_ETRUNC;
           for_header_span.body_start = token.position + token.length;
-          for_header_span.literal = for_list_literal(input, &for_header_span);
+          for_header_span.literal =
+              for_header_span.kind == SHELL_LOOP_FOR_LIST &&
+              for_list_literal(input, &for_header_span);
           loops->open_indices[loop_count - 1] = loops->count;
           loops->spans[loops->count++] = for_header_span;
         }

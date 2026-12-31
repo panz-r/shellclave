@@ -264,6 +264,7 @@ typedef enum {
   SHELL_LOOP_CASE_ARM,
   SHELL_LOOP_BRACE,
   SHELL_LOOP_FUNCTION, /* declaration in the private SAIR source inventory */
+  SHELL_LOOP_FOR_ARITHMETIC, /* private header/body inventory, not admission */
 } shell_loop_kind_t;
 
 typedef struct {
@@ -274,8 +275,9 @@ typedef struct {
   size_t literal_word_count;     /* meaningful only for a literal list */
   bool literal;
   shell_loop_kind_t kind;
-  size_t guard_start, guard_end; /* after while/until/if, before do/then */
-  size_t else_start, else_end;   /* after else to before fi; zero if absent */
+  size_t guard_start,
+      guard_end; /* while/until/if guard or exact arithmetic-for header */
+  size_t else_start, else_end; /* after else to before fi; zero if absent */
   bool has_elif;      /* else list contains a synthetic if beginning at elif */
   size_t elif_parent; /* parent span index plus one; zero for real if */
   /* End of the first direct transfer in a loop body or then list, if any.
