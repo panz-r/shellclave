@@ -36549,11 +36549,17 @@ dep_sair_build_frame(const dep_token_list_t *tokens, unsigned first,
 }
 
 static shell_dep_error_t
+dep_sair_build_argument_frame(const dep_token_list_t *argv, unsigned first,
+                              const dep_loop_variable_view_t *incoming,
+                              bool replay,
+                              const dep_sair_positional_frame_t **out);
+
+static shell_dep_error_t
 dep_sair_set_frame(const dep_token_list_t *tokens,
                    const dep_loop_variable_view_t *variables, bool replay,
                    const dep_sair_positional_frame_t **out) {
   return dep_sair_set_argv_shape(tokens)
-             ? dep_sair_build_frame(tokens, 2u, variables, replay, out)
+             ? dep_sair_build_argument_frame(tokens, 2u, variables, replay, out)
              : dep_composition_status(SHELL_DEP_EUNMODELED);
 }
 
@@ -43014,6 +43020,7 @@ static SHELL_NONNULL(1, 2, 3, 10) shell_dep_error_t
     if (command_word && dep_loop_is_test_command(&tokens.tokens[command_word]))
       goto failed;
     bool require_data = false;
+    bool set_vector = false;
     if (terminal_transfer) {
       if (range->type == SHELL_TYPE_PIPELINE ||
           range->pipeline_negation_count ||
@@ -43041,7 +43048,7 @@ static SHELL_NONNULL(1, 2, 3, 10) shell_dep_error_t
       } else if (dep_token_static_equals(&tokens.tokens[command_word], "set")) {
         if (!dep_set_literal_return(&tokens, command_word) &&
             !(positional_edit && plan->body.count == 1u && !command_word &&
-              dep_sair_set_argv_shape(&tokens)))
+              (set_vector = dep_sair_set_argv_shape(&tokens))))
           goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "shift")) {
@@ -43165,7 +43172,8 @@ static SHELL_NONNULL(1, 2, 3, 10) shell_dep_error_t
             (require_data ? 1u : 0u) |
             (dep_sair_argument_vector_word(arg) && !require_data &&
                      !dep_loop_is_test_command(&tokens.tokens[command_word]) &&
-                     !positional_edit && word != preceding_operand
+                     (!positional_edit || (set_vector && word >= 2u)) &&
+                     word != preceding_operand
                  ? 2u
                  : 0u);
         uint64_t bit = UINT64_C(1) << word;
@@ -49007,11 +49015,18 @@ static bool dep_sair_call_has_vector(const dep_token_list_t *argv) {
 }
 
 static shell_dep_error_t
-dep_sair_build_call_frame(const dep_token_list_t *argv,
-                          const dep_loop_variable_view_t *incoming, bool replay,
-                          const dep_sair_positional_frame_t **out) {
-  if (!dep_sair_call_has_vector(argv))
-    return dep_sair_build_frame(argv, 1u, incoming, replay, out);
+dep_sair_build_argument_frame(const dep_token_list_t *argv, unsigned first,
+                              const dep_loop_variable_view_t *incoming,
+                              bool replay,
+                              const dep_sair_positional_frame_t **out) {
+  bool vector = false;
+  for (unsigned j = first; j < argv->count; ++j) {
+    shell_word_positional_slice_t slice;
+    bool sliced;
+    vector |= dep_sair_call_word_vector(&argv->tokens[j], &slice, &sliced);
+  }
+  if (!vector)
+    return dep_sair_build_frame(argv, first, incoming, replay, out);
   const dep_sair_positional_frame_t *frame = incoming->positionals;
   if (!frame)
     return SHELL_DEP_EUNMODELED;
@@ -49025,7 +49040,7 @@ dep_sair_build_call_frame(const dep_token_list_t *argv,
   } words[SHELL_DEP_MAX_TOKENS];
   const unsigned argc = argv->count;
   size_t total = 0;
-  for (unsigned j = 1u; j < argc; ++j) {
+  for (unsigned j = first; j < argc; ++j) {
     shell_word_positional_slice_t slice;
     bool sliced;
     words[j].vector =
@@ -49041,7 +49056,7 @@ dep_sair_build_call_frame(const dep_token_list_t *argv,
       return dep_composition_status(SHELL_DEP_EUNMODELED);
     total += words[j].count;
   }
-  if (argc == 2u && words[1].vector && !words[1].first &&
+  if (argc == first + 1u && words[first].vector && !words[first].first &&
       total == frame->count) {
     *out = frame;
     return SHELL_DEP_OK;
@@ -49052,7 +49067,7 @@ dep_sair_build_call_frame(const dep_token_list_t *argv,
   if (!activation)
     return SHELL_DEP_EWORKSPACE;
   size_t at = 0;
-  for (unsigned j = 1u; j < argc; ++j) {
+  for (unsigned j = first; j < argc; ++j) {
     if (words[j].vector) {
       if (!shell_source_work_charge(words[j].count))
         return SHELL_DEP_ETRUNC;
@@ -49068,6 +49083,13 @@ dep_sair_build_call_frame(const dep_token_list_t *argv,
   }
   *out = activation;
   return SHELL_DEP_OK;
+}
+
+static shell_dep_error_t
+dep_sair_build_call_frame(const dep_token_list_t *argv,
+                          const dep_loop_variable_view_t *incoming, bool replay,
+                          const dep_sair_positional_frame_t **out) {
+  return dep_sair_build_argument_frame(argv, 1u, incoming, replay, out);
 }
 
 static bool dep_sair_function_argv_shape(const dep_token_list_t *argv) {

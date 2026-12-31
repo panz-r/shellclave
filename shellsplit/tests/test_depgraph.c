@@ -27066,6 +27066,33 @@ TEST(lowered_function_actual_command_vector_path_occurrences) {
   pass_count++;
 }
 
+TEST(lowered_function_set_rebuilds_actual_mixed_positional_vector) {
+  shell_dep_graph_t graph;
+  const char *source = "work() { set -- pre \"$@\" \"${@:2:1}\" tail; for i; "
+                       "do logtool \"$i\"; done; :; }; work a b";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const char *expected[] = {"pre", "a", "b", "b", "tail"};
+  unsigned observed = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_VALUE_COMPOSITION &&
+        j + 1u < graph.sair_operation_count &&
+        graph.sair_operations[j + 1u].kind == SHELL_SAIR_COMMAND_OCCURRENCE) {
+      ASSERT(observed < 5 && op->value_len == strlen(expected[observed]) &&
+             !memcmp(op->value, expected[observed], op->value_len));
+      ++observed;
+    }
+  }
+  ASSERT(observed == 5);
+  source = "work() { set -- \"$@\"; return \"$#\"; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -46357,6 +46384,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_actual_command_vector_cardinality);
   RUN(lowered_function_actual_command_vector_selected_slices);
   RUN(lowered_function_actual_command_vector_path_occurrences);
+  RUN(lowered_function_set_rebuilds_actual_mixed_positional_vector);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);
