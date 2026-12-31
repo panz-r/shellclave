@@ -530,7 +530,8 @@ static void only_complete_bound_programs_are_prepared(void) {
   shell_record_program_t p;
   CHECK(shell_record_prepare(queue_source, strlen(queue_source), &in, &p) ==
             SHELL_RECORD_OK &&
-        p.input.input.length == 4 && p.redirects.count == 1);
+        p.initial.opens[p.guard_open - 1u].input.length == 4 &&
+        p.redirects.count == 1);
   CHECK(shell_record_prepare(shared_source, strlen(shared_source), &in, &p) ==
             SHELL_RECORD_OK &&
         p.redirects.actions[0].kind == SHELL_RECORD_DUP);
@@ -906,6 +907,33 @@ static void descriptor_selected_read_has_real_shared_cursor(void) {
   st_policy_free(p);
 }
 
+static void two_opens_of_queue_are_not_a_duplicate(void) {
+  shell_record_inputs_t in = queue_inputs();
+  st_policy_t *p = make_shape("worker *");
+  sg_record_rule_t rule = {
+      .form = {.shape = p,
+               .contract = {.mode = SHELL_RECORD_TAKE_RECORDS,
+                            .delimiter = '\n',
+                            .demand = 1}},
+      .delimiter = '\n'};
+  const char *independent =
+      "while read -r -u 3 job; do worker \"$job\"; done 3<queue <queue";
+  const char *alias =
+      "while read -r -u 3 job; do worker \"$job\"; done 3<queue <&3";
+  sg_record_result_t r =
+      sg_record_evaluate(independent, strlen(independent), &in, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH &&
+        r.coverage.summary.private_bytes == 4 &&
+        !r.coverage.summary.short_reads);
+  r = sg_record_evaluate(alias, strlen(alias), &in, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.coverage.missing == 2 &&
+        r.coverage.summary.shared_bytes == 2);
+  const char *bad = "while read -u 3 job; do worker \"$job\"; done <&3 3<queue";
+  CHECK(sg_record_evaluate(bad, strlen(bad), &in, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -937,6 +965,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  two_opens_of_queue_are_not_a_duplicate();
   descriptor_selected_read_has_real_shared_cursor();
   last_assignment_is_the_reached_scalar();
   implicit_reply_is_not_an_explicit_ifs_target();

@@ -346,7 +346,10 @@ typedef struct {
 typedef struct {
   shell_record_guard_plan_t guard;
   shell_record_command_t command;
-  shell_record_redirect_t input;
+  /* Compound redirections persist across iterations. The guard index
+   * identifies the selected open, not necessarily descriptor zero. */
+  shell_record_table_t initial;
+  unsigned guard_open;
   shell_record_redirects_t redirects;
 } shell_record_program_t;
 shell_record_status_t shell_record_prepare(const char *source, size_t length,

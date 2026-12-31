@@ -122,7 +122,9 @@ sg_record_result_t sg_record_evaluate(const char *source, size_t length,
   r.analysis = shell_record_prepare(source, length, inputs, &program);
   if (r.analysis != SHELL_RECORD_OK)
     return r;
-  observation_t obs = {.rule = rule, .input = program.input.input};
+  observation_t obs = {
+      .rule = rule,
+      .input = program.initial.opens[program.guard_open - 1u].input};
   if (rule->check_manifest) {
     size_t count;
     if (rule->manifest.length > SHELL_RECORD_INPUT_LIMIT) {

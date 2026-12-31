@@ -774,6 +774,34 @@ shell_record_status_t shell_record_redirects(shell_record_bytes_t tail,
   return SHELL_RECORD_OK;
 }
 
+static shell_record_status_t
+compound_inputs(shell_record_bytes_t tail, const shell_record_inputs_t *inputs,
+                shell_record_table_t *table) {
+  shell_record_redirects_t list;
+  shell_record_status_t st =
+      shell_record_redirects(tail, inputs->files, inputs->file_count, &list);
+  if (st != SHELL_RECORD_OK)
+    return st;
+  for (unsigned i = 0; i < list.count; ++i) {
+    const shell_record_redirect_t *a = &list.actions[i];
+    switch (a->kind) {
+    case SHELL_RECORD_FRESH:
+      st = shell_record_open(table, a->dst, a->input);
+      break;
+    case SHELL_RECORD_CLOSE:
+      st = shell_record_close(table, a->dst);
+      break;
+    case SHELL_RECORD_DUP:
+    case SHELL_RECORD_MOVE:
+      st = shell_record_duplicate(table, a->dst, a->src,
+                                  a->kind == SHELL_RECORD_MOVE);
+      break;
+    }
+    if (st != SHELL_RECORD_OK)
+      return st;
+  }
+  return SHELL_RECORD_OK;
+}
 shell_record_status_t shell_record_prepare(const char *source, size_t length,
                                            const shell_record_inputs_t *inputs,
                                            shell_record_program_t *out) {
@@ -790,11 +818,11 @@ shell_record_status_t shell_record_prepare(const char *source, size_t length,
     return st;
   if (!equal_bytes(p.command.command, inputs->external))
     return SHELL_RECORD_UNKNOWN;
-  st = shell_record_bind_file(f.tail, inputs->files, inputs->file_count,
-                              &p.input);
+  st = compound_inputs(f.tail, inputs, &p.initial);
   if (st != SHELL_RECORD_OK)
     return st;
-  if (p.input.dst != p.guard.loop.fd)
+  p.guard_open = p.initial.fd[p.guard.loop.fd];
+  if (!p.guard_open)
     return SHELL_RECORD_UNKNOWN;
   st = shell_record_redirects(p.command.redirects, inputs->files,
                               inputs->file_count, &p.redirects);
@@ -802,13 +830,9 @@ shell_record_status_t shell_record_prepare(const char *source, size_t length,
     return st;
   /* A duplicate must have a source at the point where it is taken, even
    * when a later redirect would overwrite the target. */
-  shell_record_table_t t = {0};
   shell_record_route_t route;
-  st = shell_record_open(&t, p.input.dst, p.input.input);
-  if (st != SHELL_RECORD_OK)
-    return st;
-  st =
-      shell_record_route(&t, 0, p.redirects.actions, p.redirects.count, &route);
+  st = shell_record_route(&p.initial, 0, p.redirects.actions, p.redirects.count,
+                          &route);
   if (st != SHELL_RECORD_OK)
     return st;
   *out = p;
@@ -851,12 +875,8 @@ shell_record_status_t shell_record_analyze(const shell_record_program_t *p,
                                            shell_record_model_fn model,
                                            void *context,
                                            shell_record_coverage_t *out) {
-  shell_record_table_t table = {0};
+  shell_record_table_t table = p->initial;
   program_ctx_t ctx = {p, model, context};
-  shell_record_status_t st =
-      shell_record_open(&table, p->input.dst, p->input.input);
-  if (st != SHELL_RECORD_OK)
-    return st;
   return shell_record_cover(&table, &p->guard.loop, delimiter, reached_request,
                             &ctx, out);
 }
