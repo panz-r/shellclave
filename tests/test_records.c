@@ -43,7 +43,32 @@ static void stable_open_aliases(void) {
   CHECK(shell_record_open(&t, 0, b) == SHELL_RECORD_LIMITED && t.fd[0] == 2);
 }
 
+static void failed_read_commits_assignment(void) {
+  shell_record_table_t t = {0};
+  shell_record_bytes_t b = {"A\nB", 3};
+  shell_record_read_t r;
+  CHECK(shell_record_open(&t, 0, b) == SHELL_RECORD_OK &&
+        shell_record_duplicate(&t, 3, 0, false) == SHELL_RECORD_OK);
+  CHECK(shell_record_open(&t, 4, b) == SHELL_RECORD_OK);
+  CHECK(shell_record_read(&t, 3, '\n', &r) == SHELL_RECORD_OK && !r.status &&
+        r.end == 2);
+  CHECK(shell_record_read(&t, 0, '\n', &r) == SHELL_RECORD_OK &&
+        r.status == 1 && r.begin == 2 && r.end == 3 &&
+        r.assigned.fields[0].length == 1 && r.assigned.bytes[0] == 'B');
+  CHECK(shell_record_read(&t, 3, '\n', &r) == SHELL_RECORD_OK &&
+        r.status == 1 && r.begin == r.end && !r.assigned.fields[0].length);
+  CHECK(shell_record_read(&t, 4, '\n', &r) == SHELL_RECORD_OK &&
+        r.identity == 2 && r.assigned.bytes[0] == 'A');
+  char big[SHELL_DEP_READ_LITERAL_BYTES + 1];
+  memset(big, 'x', sizeof big);
+  CHECK(shell_record_open(&t, 7, (shell_record_bytes_t){big, sizeof big}) ==
+        SHELL_RECORD_OK);
+  CHECK(shell_record_read(&t, 7, '\n', &r) != SHELL_RECORD_OK &&
+        !t.opens[2].offset && r.identity == 2);
+}
+
 int main(void) {
+  failed_read_commits_assignment();
   stable_open_aliases();
   physical_extent_inventory();
   return 0;

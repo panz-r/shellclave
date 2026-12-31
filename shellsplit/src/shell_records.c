@@ -51,3 +51,35 @@ shell_record_status_t shell_record_close(shell_record_table_t *table,
   table->fd[fd] = 0;
   return SHELL_RECORD_OK;
 }
+
+static shell_record_status_t
+read_transfer(shell_record_table_t *table, unsigned fd,
+              const shell_dep_literal_read_request_t *request, const char *ifs,
+              size_t length, const shell_dep_read_target_index_t *targets,
+              shell_record_read_t *out) {
+  if (fd >= SHELL_RECORD_DESCRIPTORS || !table->fd[fd])
+    return SHELL_RECORD_UNKNOWN;
+  unsigned id = table->fd[fd];
+  shell_record_open_t *open = &table->opens[id - 1u];
+  shell_record_read_t r = {.identity = id, .begin = open->offset};
+  shell_dep_literal_read_step_t step;
+  if (!shell_dep_literal_read_counted_fields_step(
+          open->input.length ? open->input.data : "", open->input.length,
+          open->offset, request, ifs, length, targets, &step, &r.assigned))
+    return SHELL_RECORD_UNKNOWN;
+  r.end = step.next;
+  r.status = step.terminated ? 0u : 1u;
+  open->offset = r.end;
+  *out = r;
+  return SHELL_RECORD_OK;
+}
+shell_record_status_t shell_record_read(shell_record_table_t *table,
+                                        unsigned fd, unsigned char delimiter,
+                                        shell_record_read_t *out) {
+  const shell_dep_literal_read_request_t request = {
+      .delimiter = delimiter,
+      .raw = true,
+      .character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX};
+  const shell_dep_read_target_index_t target = {.implicit = true};
+  return read_transfer(table, fd, &request, "", 0, &target, out);
+}

@@ -56,6 +56,20 @@ shell_record_status_t shell_record_duplicate(shell_record_table_t *table,
                                              bool move) SHELL_NONNULL(1);
 shell_record_status_t shell_record_close(shell_record_table_t *table,
                                          unsigned fd) SHELL_NONNULL(1);
+
+/* One completed read, including a failed EOF assignment. begin/end
+ * delimit consumed input, not decoded payload. A failed transfer of the
+ * analysis itself publishes neither an offset nor an observation. */
+typedef struct {
+  unsigned identity;
+  size_t begin, end;
+  unsigned char status;
+  shell_dep_read_literal_fields_t assigned;
+} shell_record_read_t;
+shell_record_status_t shell_record_read(shell_record_table_t *table,
+                                        unsigned fd, unsigned char delimiter,
+                                        shell_record_read_t *out)
+    SHELL_NONNULL(1, 4);
 #ifdef __cplusplus
 }
 #endif
