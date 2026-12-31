@@ -48626,7 +48626,7 @@ typedef struct {
   size_t execution_end, request_start, request_end;
   size_t last_start, last_end;
   uint16_t raw;
-  bool assignment_terminal;
+  bool assignment_terminal, negated_terminal;
 } dep_sair_function_tail_t;
 
 /* A direct literal return is a control transfer, not an external launch.
@@ -48749,14 +48749,17 @@ static bool dep_sair_function_tail(const char *source,
   const shell_range_t *last = &plan.body.cmds[plan.body.count - 1u];
   dep_token_list_t argv;
   size_t start = def->body_start + last->start;
-  if (last->kind != SHELL_COMMAND_SIMPLE || last->modifiers ||
+  if (last->kind != SHELL_COMMAND_SIMPLE ||
+      (last->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) ||
       (last->type != SHELL_TYPE_SIMPLE && last->type != SHELL_TYPE_SEMICOLON) ||
       scan_tokens(source, start, last->len, last->kind, &argv) ||
       argv.malformed || !argv.count)
     return false;
-  *tail = (dep_sair_function_tail_t){.execution_end = def->body_end,
-                                     .last_start = start,
-                                     .last_end = start + last->len};
+  *tail = (dep_sair_function_tail_t){
+      .execution_end = def->body_end,
+      .last_start = start,
+      .last_end = start + last->len,
+      .negated_terminal = (last->pipeline_negation_count & 1u) != 0};
   /* A fully admitted scalar assignment, explicit positional replacement,
    * or successful untested shift has a known result independently of a
    * preceding external command's status. */
@@ -48766,12 +48769,16 @@ static bool dep_sair_function_tail(const char *source,
     assignments &= dep_loop_assignment(&argv.tokens[j], &equals, false);
   }
   if (assignments) {
+    if (last->modifiers)
+      return false;
     tail->assignment_terminal = true;
     tail->raw = 1u;
     return true;
   }
   unsigned count;
   if (dep_sair_set_argv_shape(&argv) || dep_sair_shift_shape(&argv, &count)) {
+    if (last->modifiers)
+      return false;
     tail->raw = 1u;
     return true;
   }
@@ -48785,6 +48792,8 @@ static bool dep_sair_function_tail(const char *source,
     else if (dep_token_static_equals(&argv.tokens[0], "false"))
       tail->raw = 2u;
   }
+  if (tail->raw && tail->negated_terminal)
+    tail->raw = tail->raw == 1u ? 2u : 1u;
   /* A passive ordinary command body may have an exact reached effect
    * inventory but no exact exit byte. For an untested call in the default
    * option lane, retain that unknown result instead of fabricating success.
@@ -63246,8 +63255,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
             last_command_op != UINT32_MAX
                 ? &graph->sair_operations[last_command_op]
                 : NULL;
-        ok &= !activations[depth].request && last &&
-              last->detail == tail->raw &&
+        uint16_t result = last ? (uint16_t)last->detail : 0u;
+        if (result && tail->negated_terminal)
+          result = result == 1u ? 2u : 1u;
+        ok &= !activations[depth].request && last && result == tail->raw &&
               last->source_offset >= tail->last_start &&
               last->source_offset + last->source_length <= tail->last_end;
       }

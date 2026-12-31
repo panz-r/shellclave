@@ -25913,6 +25913,34 @@ TEST(lowered_function_post_negation_status_observation) {
   pass_count++;
 }
 
+TEST(lowered_function_implicit_negated_terminal_result) {
+  shell_dep_graph_t graph;
+  const char *source =
+      "work() { ! false; }; work; if work; then echo reached; else echo wrong; "
+      "fi; flip() { ! true; }; flip; echo \"$?\"";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  static const unsigned expected[] = {1, 1, 2};
+  unsigned count = 0;
+  shell_sair_operation_t *ops = (shell_sair_operation_t *)graph.sair_operations;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    if (ops[j].kind == SHELL_SAIR_FUNCTION_RETURN) {
+      ASSERT(count < 3 && ops[j].detail == expected[count]);
+      ++count;
+    }
+  }
+  ASSERT(count == 3);
+  source = "work() { ! logtool unknown; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", NULL, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+    if (graph.sair_operations[j].kind == SHELL_SAIR_FUNCTION_RETURN)
+      ASSERT(!graph.sair_operations[j].detail);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -45159,6 +45187,7 @@ int main(int argc, char **argv) {
   RUN(lowered_function_direct_builtin_status_observation);
   RUN(lowered_function_frame_transition_status_observation);
   RUN(lowered_function_post_negation_status_observation);
+  RUN(lowered_function_implicit_negated_terminal_result);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);
