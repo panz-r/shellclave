@@ -227,7 +227,7 @@ shell_record_walk(shell_record_table_t *table, const shell_record_loop_t *loop,
  * physical record i; zero records require zero visits. */
 typedef struct {
   shell_record_summary_t summary;
-  uint64_t visited, missing;
+  uint64_t visited, missing, overlap;
   unsigned unaligned;
   unsigned records;
   bool partial;
@@ -237,6 +237,27 @@ shell_record_cover(shell_record_table_t *table, const shell_record_loop_t *loop,
                    unsigned char delimiter, shell_record_body_fn body,
                    void *context, shell_record_coverage_t *out)
     SHELL_NONNULL(1, 2, 4, 6);
+
+/* Explain the first missing record without storing an input copy or an
+ * iteration log. The summary distinguishes terminal assignment from
+ * worker consumption, and partial overlap from a complete skipped read.
+ * Query a domain built over the same original input and delimiter. */
+typedef enum {
+  SHELL_RECORD_NO_GAP,
+  SHELL_RECORD_STOPPED_GUARD,
+  SHELL_RECORD_PARTIAL_OVERLAP,
+  SHELL_RECORD_NOT_VISITED
+} shell_record_gap_t;
+typedef struct {
+  shell_record_gap_t kind;
+  unsigned index;
+  size_t begin, end;
+  bool unterminated;
+} shell_record_witness_t;
+shell_record_witness_t
+shell_record_first_gap(const shell_record_domain_t *domain,
+                       const shell_record_coverage_t *coverage)
+    SHELL_NONNULL(1, 2);
 #ifdef __cplusplus
 }
 #endif

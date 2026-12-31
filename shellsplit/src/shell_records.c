@@ -328,6 +328,7 @@ typedef struct {
   shell_record_body_fn body;
   void *context;
   shell_record_coverage_t *result;
+  unsigned cursor;
 } coverage_ctx_t;
 static shell_record_status_t coverage_body(unsigned n,
                                            const shell_record_read_t *r,
@@ -338,8 +339,19 @@ static shell_record_status_t coverage_body(unsigned n,
   unsigned index;
   if (shell_record_identify(ctx->domain, r->begin, r->end, &index))
     ctx->result->visited |= UINT64_C(1) << index;
-  else
+  else {
     ++ctx->result->unaligned;
+    /* Guard extents are monotonic: never rewind the physical search for a
+     * later overlapping fragment. */
+    while (ctx->cursor < ctx->domain->count &&
+           ctx->domain->end[ctx->cursor] <= r->begin)
+      ++ctx->cursor;
+    for (unsigned j = ctx->cursor;
+         j < ctx->domain->count && (j ? ctx->domain->end[j - 1u] : 0) < r->end;
+         ++j)
+      if (r->begin < r->end)
+        ctx->result->overlap |= UINT64_C(1) << j;
+  }
   return ctx->body(n, r, branch, effect, ctx->context);
 }
 shell_record_status_t
@@ -356,7 +368,7 @@ shell_record_cover(shell_record_table_t *table, const shell_record_loop_t *loop,
   if (st != SHELL_RECORD_OK)
     return st;
   shell_record_coverage_t result = {.records = d.count, .partial = d.partial};
-  coverage_ctx_t ctx = {&d, body, context, &result};
+  coverage_ctx_t ctx = {&d, body, context, &result, 0};
   st = shell_record_walk(table, loop, coverage_body, &ctx, &result.summary);
   if (st != SHELL_RECORD_OK)
     return st;
@@ -364,4 +376,27 @@ shell_record_cover(shell_record_table_t *table, const shell_record_loop_t *loop,
   result.missing = all & ~result.visited;
   *out = result;
   return SHELL_RECORD_OK;
+}
+
+shell_record_witness_t
+shell_record_first_gap(const shell_record_domain_t *d,
+                       const shell_record_coverage_t *coverage) {
+  shell_record_witness_t w = {0};
+  if (!coverage->missing)
+    return w;
+  unsigned j = 0;
+  while (!(coverage->missing & (UINT64_C(1) << j)))
+    ++j;
+  w.index = j;
+  w.begin = j ? d->end[j - 1u] : 0;
+  w.end = d->end[j];
+  w.unterminated = d->partial && j + 1u == d->count;
+  const shell_record_summary_t *s = &coverage->summary;
+  w.kind = SHELL_RECORD_NOT_VISITED;
+  if (s->exit == SHELL_RECORD_NEXT && s->last.begin == w.begin &&
+      s->last.end == w.end)
+    w.kind = SHELL_RECORD_STOPPED_GUARD;
+  else if (coverage->overlap & (UINT64_C(1) << j))
+    w.kind = SHELL_RECORD_PARTIAL_OVERLAP;
+  return w;
 }

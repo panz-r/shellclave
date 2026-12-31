@@ -347,6 +347,28 @@ static void coverage_uses_original_offsets(void) {
         c.unaligned == 1 && c.missing == 3);
 }
 
+static void missing_witness_distinguishes_terminal_failure(void) {
+  shell_record_bytes_t input = {"aa\nb", 4};
+  shell_record_domain_t d;
+  shell_record_table_t t = {0};
+  shell_record_loop_t l = {.reader = {.raw = true, .delimiter = '\n'}};
+  shell_record_coverage_t c;
+  shell_record_effect_t e = {0};
+  CHECK(shell_record_domain(input, '\n', &d) == SHELL_RECORD_OK &&
+        shell_record_open(&t, 0, input) == SHELL_RECORD_OK);
+  CHECK(shell_record_cover(&t, &l, '\n', fixed_body, &e, &c) ==
+        SHELL_RECORD_OK);
+  shell_record_witness_t w = shell_record_first_gap(&d, &c);
+  CHECK(w.kind == SHELL_RECORD_STOPPED_GUARD && w.index == 1 &&
+        w.unterminated && w.begin == 3 && w.end == 4);
+  CHECK(shell_record_open(&t, 0, input) == SHELL_RECORD_OK);
+  l.reader.counted = true;
+  l.reader.count = 1;
+  CHECK(shell_record_cover(&t, &l, '\n', fixed_body, &e, &c) ==
+            SHELL_RECORD_OK &&
+        shell_record_first_gap(&d, &c).kind == SHELL_RECORD_PARTIAL_OVERLAP);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -378,6 +400,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  missing_witness_distinguishes_terminal_failure();
   coverage_uses_original_offsets();
   transfer_owns_the_last_record();
   worker_and_guard_interleave_actual_offsets();
