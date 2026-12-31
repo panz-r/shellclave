@@ -26,3 +26,26 @@ shell_record_status_t sg_record_contract(const shell_record_request_t *request,
   *out = form->contract;
   return SHELL_RECORD_OK;
 }
+
+static shell_record_status_t model_request(const shell_record_request_t *r,
+                                           shell_record_contract_t *out,
+                                           void *opaque) {
+  const sg_record_rule_t *rule = opaque;
+  return sg_record_contract(r, &rule->form, out);
+}
+sg_record_result_t sg_record_evaluate(const char *source, size_t length,
+                                      const shell_record_inputs_t *inputs,
+                                      const sg_record_rule_t *rule) {
+  sg_record_result_t r = {.status = SG_EFFECT_UNKNOWN, .rule_id = rule->id};
+  shell_record_program_t program;
+  r.analysis = shell_record_prepare(source, length, inputs, &program);
+  if (r.analysis != SHELL_RECORD_OK)
+    return r;
+  r.analysis = shell_record_analyze(&program, rule->delimiter, model_request,
+                                    (void *)rule, &r.coverage);
+  if (r.analysis != SHELL_RECORD_OK)
+    return r;
+  r.status = r.coverage.missing || r.coverage.unaligned ? SG_EFFECT_MATCH
+                                                        : SG_EFFECT_NO_MATCH;
+  return r;
+}

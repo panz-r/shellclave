@@ -638,6 +638,44 @@ static void only_exact_trie_forms_supply_consumption(void) {
   st_policy_free(p);
 }
 
+static void effect_queue_consumption_and_tail_recovery(void) {
+  st_policy_t *worker = make_shape("worker *"),
+              *ingest = make_shape("ingest *");
+  shell_record_inputs_t in = queue_inputs();
+  sg_record_rule_t rule = {
+      .id = 50,
+      .delimiter = '\n',
+      .form = {.shape = worker,
+               .contract = {.mode = SHELL_RECORD_TAKE_RECORDS,
+                            .demand = 1,
+                            .delimiter = '\n'}}};
+  sg_record_result_t r =
+      sg_record_evaluate(queue_source, strlen(queue_source), &in, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.coverage.visited == 3);
+  r = sg_record_evaluate(shared_source, strlen(shared_source), &in, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.rule_id == 50 &&
+        r.coverage.missing == 2 && r.coverage.summary.iterations == 1);
+  rule.id = 57;
+  in.external = SPAN("ingest");
+  CHECK(
+      sg_record_evaluate(tail_source, strlen(tail_source), &in, &rule).status ==
+      SG_EFFECT_UNKNOWN);
+  rule.form = (sg_record_form_t){.shape = ingest};
+  r = sg_record_evaluate(tail_source, strlen(tail_source), &in, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.coverage.visited == 3 &&
+        r.coverage.summary.guards == 3);
+  r = sg_record_evaluate(lost_source, strlen(lost_source), &in, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.rule_id == 57 &&
+        r.coverage.missing == 2 && r.coverage.summary.last.status == 1 &&
+        r.coverage.summary.last.assigned.bytes[0] == 'B');
+  in.file_count = 0;
+  CHECK(
+      sg_record_evaluate(lost_source, strlen(lost_source), &in, &rule).status ==
+      SG_EFFECT_UNKNOWN);
+  st_policy_free(worker);
+  st_policy_free(ingest);
+}
+
 static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
   static const struct {
     const char *bytes, *expected, *ifs;
@@ -669,6 +707,7 @@ static void dequoted_remainder_uses_distinct_trailing_ifs_rules(void) {
 
 int main(void) {
   dequoted_remainder_uses_distinct_trailing_ifs_rules();
+  effect_queue_consumption_and_tail_recovery();
   only_exact_trie_forms_supply_consumption();
   canonical_argv_preserves_empty_and_punctuation();
   real_requests_advance_the_loop_input();

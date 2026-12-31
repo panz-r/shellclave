@@ -21,6 +21,27 @@ shell_record_status_t sg_record_contract(const shell_record_request_t *request,
                                          const sg_record_form_t *form,
                                          shell_record_contract_t *out)
     SHELL_NONNULL(1, 2, 3);
+
+/* A bounded source effect query, independent of general graph admission.
+ * NO_MATCH proves only this record obligation. MATCH is a witnessed
+ * violation. UNKNOWN must block a require-proof rule, never authorize
+ * execution. Analysis and cursor evidence refer to the supplied immutable
+ * bytes, not a file identity assertion. The rule and inputs are borrowed. */
+typedef struct {
+  uint64_t id;
+  sg_record_form_t form;
+  unsigned char delimiter;
+} sg_record_rule_t;
+typedef struct {
+  sg_effect_status_t status;
+  uint64_t rule_id;
+  shell_record_status_t analysis; /* coverage is valid exactly when OK */
+  shell_record_coverage_t coverage;
+} sg_record_result_t;
+sg_record_result_t sg_record_evaluate(const char *source, size_t length,
+                                      const shell_record_inputs_t *inputs,
+                                      const sg_record_rule_t *rule)
+    SHELL_NONNULL(1, 3, 4);
 #ifdef __cplusplus
 }
 #endif
