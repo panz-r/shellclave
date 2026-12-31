@@ -47743,6 +47743,8 @@ typedef struct {
   unsigned active_function_depth;
   bool return_pending;
   uint16_t return_raw;
+  bool fixed_function_errexit;
+  unsigned tested_depth;
   const dep_refinement_observer_t *refinement;
   dep_loop_segment_span_t segments[DEP_SCRIPT_UNROLL_LIMIT];
   size_t segment_count, remaining_stages;
@@ -48183,6 +48185,32 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   shell_dep_error_t status;
   if (!plan->event_count)
     return SHELL_DEP_EUNMODELED;
+  if (script->fixed_function_errexit && !script->tested_depth) {
+    /* Until the terminating parent lane is modeled, only a fully
+     * proven successful direct statement may remain outside a tested
+     * activation. Never assume an arbitrary external command succeeds. */
+    for (uint32_t j = 0; j < plan->body.count; ++j) {
+      const shell_range_t *range = &plan->body.cmds[j];
+      dep_token_list_t argv;
+      unsigned shift;
+      if (range->kind != SHELL_COMMAND_SIMPLE || range->modifiers ||
+          (range->features & SHELL_FEAT_BACKGROUND) ||
+          (range->type != SHELL_TYPE_SIMPLE &&
+           range->type != SHELL_TYPE_SEMICOLON) ||
+          scan_tokens(script->source + start, range->start, range->len,
+                      range->kind, &argv) ||
+          argv.malformed || !argv.count)
+        return SHELL_DEP_EUNMODELED;
+      for (unsigned k = 1u; k < argv.count; ++k)
+        if (classify_redirect(&argv.tokens[k]) != DEP_REDIRECT_NONE)
+          return SHELL_DEP_EUNMODELED;
+      if (!dep_token_static_equals(&argv.tokens[0], "true") &&
+          !dep_token_static_equals(&argv.tokens[0], ":") &&
+          !dep_sair_set_argv_shape(&argv) &&
+          !dep_sair_shift_shape(&argv, &shift))
+        return SHELL_DEP_EUNMODELED;
+    }
+  }
   status = dep_loop_charge_segment_visits(1, plan, &script->remaining_stages);
   if (status != SHELL_DEP_OK)
     return status;
@@ -48980,6 +49008,8 @@ dep_loop_activate_function(dep_loop_lowering_t *script, size_t function,
                             SHELL_SAIR_VALUE_NONE, NULL, 0);
   if (status != SHELL_DEP_OK)
     return status;
+  if (script->fixed_function_errexit && !script->tested_depth && tail.raw != 1u)
+    return SHELL_DEP_EUNMODELED;
   script->observed_status = guard ? 0u : tail.raw;
   *raw = tail.raw;
   return SHELL_DEP_OK;
@@ -50907,9 +50937,9 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
  * negated. Admit only fixed-status builtins or proved pure scalar tests.
  * Retain all reached guard command occurrences. */
 static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
-    dep_loop_evaluate_and_lower_guard(dep_loop_lowering_t *script,
-                                      const shell_loop_span_t *span,
-                                      bool *success) {
+    dep_loop_evaluate_and_lower_guard_impl(dep_loop_lowering_t *script,
+                                           const shell_loop_span_t *span,
+                                           bool *success) {
   const char *source = script->source;
   if (!span->body_start)
     return SHELL_DEP_EPARSE;
@@ -51016,6 +51046,19 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
       span->guard_end - span->guard_start, (uint32_t)script->segment_count,
       *success ? SHELL_CONDITIONAL_TRUE : SHELL_CONDITIONAL_FALSE,
       SHELL_SAIR_VALUE_NONE, NULL, 0);
+}
+
+/* The tested context applies to the complete function activation and all
+ * reached nested calls, not merely the terminal predicate command. */
+static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
+    dep_loop_evaluate_and_lower_guard(dep_loop_lowering_t *script,
+                                      const shell_loop_span_t *span,
+                                      bool *success) {
+  ++script->tested_depth;
+  shell_dep_error_t status =
+      dep_loop_evaluate_and_lower_guard_impl(script, span, success);
+  --script->tested_depth;
+  return status;
 }
 
 /* A whole quoted vector has actual cardinality, not a joined scalar.
@@ -54336,10 +54379,11 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
                                       : SHELL_DEP_EPARSE);
   if (opening == length || (count && spans[0].start < opening))
     return dep_stop_graph_construction(out, SHELL_DEP_EPARSE);
+  bool fixed_function_errexit = false;
   if (limits->entry_fixed_errexit)
     for (size_t j = 0; j < count; ++j)
       if (spans[j].kind == SHELL_LOOP_FUNCTION)
-        return dep_stop_graph_construction(out, SHELL_DEP_EUNMODELED);
+        fixed_function_errexit = true;
   if (has_heredoc) {
     dep_loop_documents_t docs;
     if (!dep_loop_literal_documents(cmd, length, spans, count, &docs))
@@ -54352,20 +54396,21 @@ static SHELL_NONNULL(1, 5, 6, 7) shell_dep_error_t
   dep_route_workspace_t *workspace = limits->workspace;
   workspace->loop_words.count = workspace->loop_words.root = 0;
   memset(workspace->loop_words.recent, 0, sizeof(workspace->loop_words.recent));
-  dep_loop_lowering_t script = {.source = cmd,
-                                .spans = spans,
-                                .span_count = count,
-                                .refinement = refinement,
-                                .remaining_stages = DEP_SCRIPT_UNROLL_LIMIT,
-                                .segment_plans = workspace->loop_segment_plans,
-                                .word_cache = &workspace->loop_words,
-                                .allow_abstract = allow_abstract,
-                                .allow_abstract_case = allow_abstract_case,
-                                .operations = workspace->loop_plan_ops,
-                                .loop_target = SHELL_SAIR_NO_SELECTION,
-                                .assignments = workspace->loop_assignments,
-                                .assignment_values =
-                                    workspace->loop_assignment_values};
+  dep_loop_lowering_t script = {
+      .source = cmd,
+      .spans = spans,
+      .span_count = count,
+      .fixed_function_errexit = fixed_function_errexit,
+      .refinement = refinement,
+      .remaining_stages = DEP_SCRIPT_UNROLL_LIMIT,
+      .segment_plans = workspace->loop_segment_plans,
+      .word_cache = &workspace->loop_words,
+      .allow_abstract = allow_abstract,
+      .allow_abstract_case = allow_abstract_case,
+      .operations = workspace->loop_plan_ops,
+      .loop_target = SHELL_SAIR_NO_SELECTION,
+      .assignments = workspace->loop_assignments,
+      .assignment_values = workspace->loop_assignment_values};
   shell_dep_error_t lowering_status =
       dep_loop_initialize_entry_bindings(&script, entry, entry_count);
   if (lowering_status != SHELL_DEP_OK)
@@ -62138,6 +62183,8 @@ typedef struct {
   uint16_t last_status; /* independently replayed completed list byte */
   bool return_pending;
   uint16_t return_raw;
+  bool fixed_function_errexit;
+  unsigned tested_depth;
   uint32_t cursor, ordinal, transfer_target;
   const dep_loop_documents_t *documents;
   uint32_t last_heredoc; /* marked span index plus one */
@@ -62334,6 +62381,8 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       r->active_function = (uint32_t)function + 1u;
       r->active_function_mask |= UINT64_C(1) << function;
       ++r->active_function_depth;
+      if (guard)
+        ++r->tested_depth;
       r->last_status = incoming_byte;
       bool caller_pending = r->return_pending;
       uint16_t caller_raw = r->return_raw;
@@ -62401,12 +62450,16 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
       r->active_function = parent_function;
       r->active_function_mask &= ~(UINT64_C(1) << function);
       --r->active_function_depth;
+      if (guard)
+        --r->tested_depth;
       if (!ok)
         return false;
       const shell_sair_operation_t *returned = dep_sair_journal_take(
           r, SHELL_SAIR_FUNCTION_RETURN, call_start, call_end, false);
       if (!returned || returned->index != def->start ||
-          returned->detail != tail.raw)
+          returned->detail != tail.raw ||
+          (r->fixed_function_errexit && !guard && !r->tested_depth &&
+           returned->detail != 1u))
         return false;
       status_available = !guard && returned->detail != 0u;
       r->last_status = status_available ? (uint16_t)returned->detail : 0u;
@@ -62597,6 +62650,10 @@ static SHELL_NONNULL(1) bool dep_sair_journal_segment(
                                  (size_t)(tail->start - source) + tail->len,
                                  false);
     if (!last)
+      return false;
+    if (r->fixed_function_errexit && !r->tested_depth && !guard &&
+        (range->modifiers || last->detail != 1u ||
+         (!positional_edit && dep_sair_fixed_simple_raw(cmd) != 1u)))
       return false;
     status_available = !guard &&
                        !(range->modifiers & ~SHELL_CMD_MOD_PIPE_NEGATED) &&
@@ -63563,8 +63620,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
             spans[j].end - spans[j].start == op->source_length)
           definition = dep_sair_register_function(graph->sair_source, spans, j,
                                                   &function_definitions);
-      ok &= definition && !graph->entry_fixed_errexit &&
-            op->index == op->source_offset && op->detail == 1u &&
+      ok &= definition && op->index == op->source_offset && op->detail == 1u &&
             op->value_kind == SHELL_SAIR_VALUE_NONE;
       break;
     }
@@ -64538,6 +64594,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) void dep_validate_sair_operations(
                                   .index = index,
                                   .spans = spans,
                                   .span_count = span_count,
+                                  .fixed_function_errexit =
+                                      graph->entry_fixed_errexit &&
+                                      function_definitions != 0,
                                   .ordinal = 1,
                                   .case_paths = case_paths,
                                   .case_path_count = case_path_count};

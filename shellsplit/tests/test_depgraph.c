@@ -26406,6 +26406,62 @@ TEST(lowered_function_return_abandons_only_callee_iterations) {
   pass_count++;
 }
 
+TEST(lowered_function_fixed_errexit_tested_activation_lane) {
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  limits.entry_fixed_errexit = true;
+  const char *source =
+      "helper() { false; :; return 7; }; work() { helper; return \"$?\"; }; if "
+      "work; then : missed; else : taken; fi";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(graph.entry_fixed_errexit && shell_dep_graph_validate(&graph).valid);
+  unsigned count = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j) {
+    const shell_sair_operation_t *op = &graph.sair_operations[j];
+    if (op->kind == SHELL_SAIR_FUNCTION_RETURN) {
+      ASSERT(op->detail == 8u);
+      ++count;
+    }
+  }
+  ASSERT(count == 2);
+  source = "work() { false; return 7; }; work";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  source = "work() { return 7; }; if ! work; then logtool unknown; fi";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
+TEST(lowered_function_fixed_errexit_untested_proved_success_lane) {
+  shell_dep_graph_t graph;
+  shell_dep_limits_t limits;
+  ASSERT(shellsplit_test_dep_limits(NULL, &limits));
+  limits.entry_fixed_errexit = true;
+  const char *source = "helper() { :; return 0; }; work() { helper; if false; "
+                       "then false; fi; }; work; : after";
+  ASSERT(parse_function_entry(source, strlen(source), ".", &limits, NULL, 0,
+                              &graph) == SHELL_DEP_OK);
+  ASSERT(graph.entry_fixed_errexit && shell_dep_graph_validate(&graph).valid);
+  unsigned count = 0;
+  for (uint32_t j = 0; j < graph.sair_operation_count; ++j)
+    if (graph.sair_operations[j].kind == SHELL_SAIR_FUNCTION_RETURN) {
+      ASSERT(graph.sair_operations[j].detail == 1u);
+      ++count;
+    }
+  ASSERT(count == 2);
+  static const char *bad[] = {"work() { return 7; }; work",
+                              "work() { false; return 0; }; work",
+                              "work() { logtool unknown; return 0; }; work",
+                              "work() { : >/tmp/unproved; return 0; }; work"};
+  for (unsigned j = 0; j < sizeof bad / sizeof *bad; ++j)
+    ASSERT(parse_function_entry(bad[j], strlen(bad[j]), ".", &limits, NULL, 0,
+                                &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(lowered_function_implicit_state_transition_return) {
   shell_dep_graph_t graph;
   static const char *cases[] = {
@@ -45670,6 +45726,8 @@ int main(int argc, char **argv) {
   RUN(lowered_function_guard_preserves_nonzero_byte_before_branch);
   RUN(lowered_function_reached_nested_return_unwinds_only_activation);
   RUN(lowered_function_return_abandons_only_callee_iterations);
+  RUN(lowered_function_fixed_errexit_tested_activation_lane);
+  RUN(lowered_function_fixed_errexit_untested_proved_success_lane);
   RUN(lowered_function_implicit_state_transition_return);
   RUN(lowered_function_calls_in_reached_iteration_and_branch_bodies);
   RUN(lowered_function_guard_uses_actual_return_and_negation);
