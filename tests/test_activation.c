@@ -19084,7 +19084,37 @@ static void escaped_lines_are_one_record_but_raw_lines_are_two(void) {
   st_policy_free(p);
 }
 
+static void column_join_preserves_explicit_empties(void) {
+  const char *s = "encode a '' c";
+  shell_act_entry_t e = clean;
+  shell_act_io_t io = {.print_stream = true,
+                       .read_mask = 1,
+                       .write_mask = 6,
+                       .resolve = io_answer};
+  e.io = &io;
+  e.scalar_output = true;
+  e.extended_loops = true;
+  e.brace_groups = true;
+  sg_act_transcript_t stream = {.external = true, .exact = {"a::c\n", 5}};
+  sg_act_rule_t rule = {.stream = &stream};
+  st_policy_t *p = shape("encode * * *");
+  sg_act_output_t out = {.field = 1};
+  sg_act_form_t f = {.shape = p, .output = &out};
+  rule.forms = &f;
+  rule.count = 1;
+  sg_act_encoder_t enc = {
+      .columns = 3, .separator = {":", 1}, .suffix = {"\n", 1}};
+  out.encode = &enc;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  enc.columns = 4;
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  column_join_preserves_explicit_empties();
   escaped_lines_are_one_record_but_raw_lines_are_two();
   encoder_terminator_belongs_to_each_actual_call();
   direct_output_needs_an_explicit_declaration();

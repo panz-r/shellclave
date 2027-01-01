@@ -2354,9 +2354,10 @@ static SHELL_NONNULL(1, 2) bool encode_span(shell_act_bytes_t *out,
   }
   return true;
 }
-static SHELL_NONNULL(1, 2) shell_dep_error_t
+static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
     direct_print(audit_t *a, const shell_act_request_t *r,
-                 shell_source_span_t span, const sg_act_encoder_t *encode) {
+                 shell_source_span_t span, const sg_act_output_t *spec) {
+  const sg_act_encoder_t *encode = spec->encode;
   if (span.start > a->bank_size || span.length > a->bank_size - span.start)
     return SHELL_DEP_EUNMODELED;
   if (span.length > SHELL_ACT_BYTES)
@@ -2364,9 +2365,21 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   if (r->worker || r->stage || !r->fds || !r->fds->slot[1].writable)
     return SHELL_DEP_EUNMODELED;
   shell_act_bytes_t bytes = {0};
+  unsigned cursor = spec->field;
   if (encode && !put_span(&bytes, encode->prefix))
     return SHELL_DEP_ETRUNC;
-  if (!encode_span(&bytes, r->source + span.start, span.length, encode))
+  if (encode && encode->columns) {
+    if (!spec->field || encode->columns > r->args.count - cursor + 1u)
+      return SHELL_DEP_EUNMODELED;
+    for (unsigned j = 0; j < encode->columns; ++j) {
+      if (j && !put_span(&bytes, encode->separator))
+        return SHELL_DEP_ETRUNC;
+      shell_source_span_t x = r->args.fields[cursor - 1 + j];
+      if (!encode_span(&bytes, r->source + x.start, x.length, encode))
+        return SHELL_DEP_ETRUNC;
+    }
+  } else if (!encode_span(&bytes, r->source + span.start, span.length,
+                          encode))
     return SHELL_DEP_ETRUNC;
   if (encode && !put_span(&bytes, encode->suffix))
     return SHELL_DEP_ETRUNC;
@@ -2882,7 +2895,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                                        : f.output->bytes};
   }
   if (direct.known) {
-    st = direct_print(a, r, direct.bytes, f.output->encode);
+    st = direct_print(a, r, direct.bytes, f.output);
     if (st)
       return st;
   }

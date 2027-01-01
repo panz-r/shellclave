@@ -442,6 +442,10 @@ typedef struct {
   /* Optional 256-entry binary mapping. NULL data means identity; non-NULL empty
    * deletes. No recursive substitution or affix transformation. */
   const sg_effect_operand_bytes_t *map;
+  /* When nonzero, take this many consecutive actual fields starting at
+   * output.field. */
+  unsigned columns;
+  sg_effect_operand_bytes_t separator;
 } sg_act_encoder_t;
 /* Exact stdout of the corresponding admitted form, covering all raw
  * results unless explicitly partitioned. Source-bank span is borrowed. */
