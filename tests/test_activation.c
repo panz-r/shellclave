@@ -6548,7 +6548,30 @@ static void case_witness_is_dynamic_not_just_a_site(void) {
         seen.forced[1]);
 }
 
+static void case_headers_keep_their_own_boundaries(void) {
+  const char *s = "case A in (A|B) ;& C) : ;;& D) :; esac";
+  shell_loop_span_t spans[8];
+  size_t count;
+  bool doc;
+  CHECK(shell_tokenizer_analysis_spans(s, strlen(s), spans, 8, &count, &doc,
+                                       true) == SHELL_OK &&
+        count == 4);
+  act_op_t op;
+  CHECK(act_arm_header(s, spans + 1, &op) == SHELL_DEP_OK &&
+        op.value == ACT_ARM_FORCE && op.head.length == 4);
+  CHECK(act_arm_header(s, spans + 2, &op) == SHELL_DEP_OK &&
+        op.value == ACT_ARM_RETEST);
+  CHECK(act_arm_header(s, spans + 3, &op) == SHELL_DEP_OK &&
+        op.value == ACT_ARM_STOP);
+  s = "case x in @(x|a)) alpha ;; esac";
+  CHECK(shell_tokenizer_analysis_spans(s, strlen(s), spans, 8, &count, &doc,
+                                       true) == SHELL_OK &&
+        count == 2);
+  CHECK(act_arm_header(s, spans + 1, &op) == SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  case_headers_keep_their_own_boundaries();
   case_witness_is_dynamic_not_just_a_site();
   empty_arm_resets_result_but_not_incoming_status();
   retest_miss_preserves_prior_failure();

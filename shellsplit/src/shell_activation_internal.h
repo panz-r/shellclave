@@ -536,4 +536,8 @@ shell_dep_error_t act_clause(const char *s, shell_source_span_t patterns,
 shell_dep_error_t act_next_arm(const act_program_t *p, unsigned at,
                                unsigned end, const act_subject_t *subject,
                                unsigned *out) SHELL_NONNULL(1, 4, 5);
+
+/* A direct CASE_ARM span in the original immutable tokenizer input. */
+shell_dep_error_t act_arm_header(const char *s, const shell_loop_span_t *span,
+                                 act_op_t *out) SHELL_NONNULL(1, 2, 3);
 #endif
