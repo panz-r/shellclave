@@ -1016,17 +1016,19 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       }
       unsigned from = branch.byte ? op->else_start : op->then_start,
                until = branch.byte ? op->end : op->else_start;
+      shell_act_decision_t selected = {.outer = m->decision,
+                                       .site = op->site,
+                                       .identity = ++m->report.decisions,
+                                       .producer = branch.forwarded,
+                                       .compared = branch.compared,
+                                       .status = branch.byte,
+                                       .positive = !branch.byte};
       if (from < until) {
-        shell_act_decision_t selected = {.outer = m->decision,
-                                         .site = op->site,
-                                         .identity = ++m->report.decisions,
-                                         .producer = branch.forwarded,
-                                         .compared = branch.compared,
-                                         .status = branch.byte,
-                                         .positive = !branch.byte};
         m->decision = &selected;
         st = walk(m, from, until, context.tested, iterator, &branch);
         m->decision = selected.outer;
+        if (st == SHELL_DEP_OK && p->on_branch && branch.reason != ACT_BLOCKED)
+          p->on_branch(m->context, &selected, m->report.requests, branch);
         if (st != SHELL_DEP_OK)
           return st;
         if (branch.reason != ACT_FALLTHROUGH) {
@@ -1035,8 +1037,12 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         }
         raw = branch.byte;
         forwarded = branch.forwarded;
-      } else
+      } else {
         raw = 0;
+        if (p->on_branch)
+          p->on_branch(m->context, &selected, m->report.requests,
+                       (act_completion_t){0});
+      }
     } else if (op->kind == ACT_WHILE || op->kind == ACT_UNTIL) {
       shell_act_iteration_t visit = {
           .owner = ++m->report.loops, .site = op->site, .outer = m->iteration};
@@ -1076,6 +1082,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         m->iteration = visit.outer;
         if (st != SHELL_DEP_OK)
           return st;
+        if (p->on_branch && edge.reason != ACT_BLOCKED)
+          p->on_branch(m->context, &selected, m->report.requests, edge);
         if (p->on_pass && edge.reason != ACT_BLOCKED)
           p->on_pass(m->context, &visit, m->worker, m->report.requests, edge);
         /* A terminating guard is not the status of the loop. */

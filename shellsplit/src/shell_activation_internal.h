@@ -187,6 +187,8 @@ typedef struct {
       void *, const shell_act_stage_t *); /* NULL stage ends the scope. */
   shell_dep_error_t (*before_pipeline)(void *, const shell_act_pipeline_t *);
   shell_dep_error_t (*on_pipeline)(void *, const shell_act_pipeline_t *);
+  void (*on_branch)(void *, const shell_act_decision_t *, unsigned,
+                    act_completion_t);
   void (*on_case_end)(void *, const shell_act_case_t *, unsigned);
   unsigned case_probe_limit;
   unsigned lexical_loops; /* Lowering only, reset at definition boundaries. */

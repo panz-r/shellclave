@@ -172,6 +172,7 @@ typedef struct {
   size_t *remaining;
   sg_act_result_t result;
   uint16_t handled[ACT_STEPS + 1];
+  uint16_t branch_events[ACT_STEPS + 1];
   evidence_t evidence[2 * SHELL_ACT_EVENTS];
   unsigned evidence_count;
   uint16_t events[ACT_STEPS + 1], successes[ACT_STEPS + 1];
@@ -1622,6 +1623,21 @@ static bool branch_allowed(const sg_act_branch_t *q,
   return !q->statuses || (q->statuses->bits[d->status / 64u] &
                           (UINT64_C(1) << (d->status % 64u)));
 }
+static void close_branch(void *opaque, const shell_act_decision_t *d,
+                         unsigned n, act_completion_t edge) {
+  audit_t *a = opaque;
+  const sg_act_branch_t *q = a->rule->branch;
+  (void)edge;
+  if (q->owner.length &&
+      (d->site.start != q->owner.start || d->site.length != q->owner.length))
+    return;
+  if (q->require_event && branch_allowed(q, d) &&
+      !a->branch_events[d->identity]) {
+    if (a->result.finding == SG_ACT_CLEAR)
+      a->result.prior_status = d->status;
+    note(a, SG_ACT_BRANCH_MISSING, d->site, n);
+  }
+}
 static shell_dep_error_t input_event(audit_t *a, const shell_act_request_t *r,
                                      const sg_act_selection_t *form) {
   const sg_act_input_t *q = a->rule->input;
@@ -1952,6 +1968,8 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     const shell_act_decision_t *d = governing(r, q->owner);
     if (!d || !branch_allowed(q, d))
       note(a, SG_ACT_BRANCH_SCOPE, r->site, r->ordinal);
+    else
+      ++a->branch_events[d->identity];
   }
   if (f.input_event && a->rule->input) {
     st = input_event(a, r, &f);
@@ -2505,6 +2523,8 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
     p.on_pipeline = close_pipeline;
     p.on_open = audit_open;
     p.observer = &a;
+    if (rule->branch)
+      p.on_branch = close_branch;
     if (rule->input && rule->input->resume_suffix)
       p.on_remaining = audit_remaining;
     if (rule->pass)
@@ -2592,6 +2612,8 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
     p.on_pipeline = close_pipeline;
     p.on_open = audit_open;
     p.observer = &a;
+    if (rule->branch)
+      p.on_branch = close_branch;
     if (rule->input && rule->input->resume_suffix)
       p.on_remaining = audit_remaining;
     p.choose_open = choose_open;

@@ -291,7 +291,8 @@ typedef struct {
   /* Dynamic loop executions include reached zero-pass owners. Iterations
    * count actual body entries, even those ending in immediate transfer. */
   unsigned loops, iterations, guard_visits;
-  unsigned decisions; /* Reached guard completions with selected bodies. */
+  unsigned decisions; /* Includes implicit empty else, excludes terminating loop
+                         tests. */
   unsigned
       fixed_used; /* Reached true, false and colon; not arbitrary builtins. */
   shell_source_span_t fixed_site[3]; /* First site indexed by bit number. */

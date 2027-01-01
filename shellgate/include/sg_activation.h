@@ -674,6 +674,10 @@ typedef struct {
 typedef struct {
   shell_source_span_t owner;
   const sg_act_outcomes_t *statuses;
+  /* Each qualifying decision requires a selected request. Includes
+   * a failed if without else, and early transfers. A terminating
+   * loop guard has no selected body. Blocked is not completion. */
+  bool require_event;
 } sg_act_branch_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -895,6 +899,7 @@ typedef enum {
   SG_ACT_FRAME_RESULT,
   SG_ACT_INPUT_KEY,
   SG_ACT_BRANCH_SCOPE,
+  SG_ACT_BRANCH_MISSING,
   SG_ACT_INPUT_SUFFIX,
   SG_ACT_INPUT_ORDER,
   SG_ACT_INPUT_SHAPE,
