@@ -274,7 +274,23 @@ static void tested_call_does_not_suppress_then_branch(void) {
         r.aborted && r.status == 7);
 }
 
+static void whole_operands_reject_partial_evaluation(void) {
+  act_word_t w;
+  CHECK(act_operand("'a b'", FIELD(0, 5), FIELD(0, 0), &w) &&
+        w.bytes.length == 3 && w.bytes.start == 1);
+  CHECK(act_operand("\"$1\"", FIELD(0, 4), FIELD(0, 0), &w) &&
+        w.role == ACT_INDEX && w.index == 1);
+  CHECK(act_operand("\"$x\"x", FIELD(0, 4), FIELD(4, 1), &w) &&
+        w.role == ACT_ITERATOR);
+  CHECK(act_operand("\"$@\"", FIELD(0, 4), FIELD(0, 0), &w) &&
+        w.role == ACT_VECTOR);
+  CHECK(!act_operand("\"$12\"", FIELD(0, 5), FIELD(0, 0), &w));
+  CHECK(!act_operand("$1", FIELD(0, 2), FIELD(0, 0), &w));
+  CHECK(!act_operand("\"x$1\"", FIELD(0, 5), FIELD(0, 0), &w));
+}
+
 int main(void) {
+  whole_operands_reject_partial_evaluation();
   tested_call_does_not_suppress_then_branch();
   implicit_for_takes_snapshot_and_last_completed_status();
   recursive_base_stops_before_missing_argument();

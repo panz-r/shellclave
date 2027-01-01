@@ -93,4 +93,10 @@ typedef struct {
 shell_dep_error_t act_analyze(const act_program_t *program,
                               shell_act_model_fn model, void *context,
                               shell_act_report_t *out) SHELL_NONNULL(1, 2, 4);
+
+/* Decode only one complete word. Literal values are source substrings,
+ * not quote-containing token spellings. Empty iterator means no binding. */
+bool act_operand(const char *source, shell_source_span_t word,
+                 shell_source_span_t iterator, act_word_t *out)
+    SHELL_NONNULL(1, 4);
 #endif

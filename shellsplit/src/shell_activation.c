@@ -1,6 +1,8 @@
 #include "shell_activation_internal.h"
 #include "shell_ascii.h"
+#include "shell_builtin_internal.h"
 #include "shell_netstring.h"
+#include "shell_tokenizer_full_internal.h"
 #include <string.h>
 
 shell_dep_error_t shell_act_slice(shell_act_args_t args, int offset,
@@ -280,4 +282,71 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
   m.report.aborted = result.reason == ACT_ABORT;
   *out = m.report;
   return SHELL_DEP_OK;
+}
+
+static bool same(const char *src, shell_source_span_t a,
+                 shell_source_span_t b) {
+  return a.length == b.length &&
+         !memcmp(src + a.start, src + b.start, a.length);
+}
+static bool spelling(const char *src, shell_source_span_t a, const char *s) {
+  return a.length == strlen(s) && !memcmp(src + a.start, s, a.length);
+}
+static bool atom(const char *src, shell_source_span_t w) {
+  if (!w.length)
+    return false;
+  for (unsigned i = 0; i < w.length; ++i) {
+    unsigned char c = (unsigned char)src[w.start + i];
+    if (!shell_ascii_alnum(c) && !shell_ascii_in("_./:+-", c))
+      return false;
+  }
+  return true;
+}
+bool act_operand(const char *s, shell_source_span_t w,
+                 shell_source_span_t iterator, act_word_t *out) {
+  if (!w.length)
+    return false;
+  char quote = s[w.start];
+  act_word_t result = {.role = ACT_LITERAL, .bytes = w};
+  if (quote == '\'' || quote == '"') {
+    if (w.length < 2 || s[w.start + w.length - 1u] != quote)
+      return false;
+    ++w.start;
+    w.length -= 2;
+    result.bytes = w;
+    if (memchr(s + w.start, quote, w.length))
+      return false;
+    if (quote == '"' && w.length && s[w.start] == '$') {
+      ++w.start;
+      --w.length;
+      bool braced = w.length >= 2 && s[w.start] == '{' &&
+                    s[w.start + w.length - 1u] == '}';
+      if (braced) {
+        ++w.start;
+        w.length -= 2;
+      }
+      if (spelling(s, w, "@"))
+        result = (act_word_t){.role = ACT_VECTOR, .index = 1};
+      else if (iterator.length && same(s, w, iterator))
+        result = (act_word_t){.role = ACT_ITERATOR};
+      else {
+        if (!w.length || w.length > (braced ? 2u : 1u) || s[w.start] == '0')
+          return false;
+        int index = 0;
+        for (unsigned j = 0; j < w.length; ++j) {
+          unsigned char digit = (unsigned char)s[w.start + j];
+          if (!shell_ascii_digit(digit))
+            return false;
+          index = index * 10 + digit - '0';
+        }
+        result = (act_word_t){.role = ACT_INDEX, .index = index};
+      }
+    } else if (quote == '"' && (memchr(s + w.start, '\\', w.length) ||
+                                memchr(s + w.start, '$', w.length) ||
+                                memchr(s + w.start, 96, w.length)))
+      return false;
+  } else if (!atom(s, w))
+    return false;
+  *out = result;
+  return true;
 }
