@@ -988,6 +988,15 @@ typedef struct {
   unsigned stride;
   unsigned field, group;
 } sg_act_match_use_t;
+/* After the invocation trie matches, partition the actual arguments
+ * from one-based first through count-footer into nonempty fixed-width
+ * records. Match each complete record against the borrowed tuple trie,
+ * using its first field as the trie head, with no synthetic command.
+ * Zero first or width is an invalid contract. */
+typedef struct {
+  unsigned first, width, footer;
+  const st_policy_t *allowed;
+} sg_act_tuples_t;
 struct sg_act_companion {
   bool dispatched, by_argument; /* Innermost case must match this option
                                  * destination (or its OPTARG with by_argument),
@@ -1039,6 +1048,7 @@ typedef struct {
   /* Nonzero: require all arguments starting at this one-based data
    * field to preserve the original suffix of a terminal option scan.
    * The suffix may be empty; source occurrences, not only bytes, count. */
+  const sg_act_tuples_t *tuples;       /* Optional borrowed record policy. */
   const sg_act_match_use_t *match_use; /* NULL without a capture requirement. */
   unsigned parser_tail;
   const sg_act_companion_t *companion; /* Optional borrowed option handler. */
@@ -1144,6 +1154,7 @@ typedef struct {
   /* Nonzero: require all arguments starting at this one-based data
    * field to preserve the original suffix of a terminal option scan.
    * The suffix may be empty; source occurrences, not only bytes, count. */
+  const sg_act_tuples_t *tuples;       /* Optional borrowed record policy. */
   const sg_act_match_use_t *match_use; /* NULL without a capture requirement. */
   unsigned parser_tail;
   const sg_act_companion_t *companion; /* Optional borrowed option handler. */
@@ -2074,6 +2085,8 @@ typedef enum {
   SG_ACT_CAPTURE_ROW,
   SG_ACT_CAPTURE_VALIDATION,
   SG_ACT_CAPTURE_RETURN,
+  SG_ACT_TUPLE_WIDTH,
+  SG_ACT_TUPLE_DENIED,
   SG_ACT_CAPTURE_PRODUCER,
   SG_ACT_CAPTURE_REQUIRED,
   SG_ACT_PARSER_CLASS,
@@ -2202,7 +2215,9 @@ typedef struct {
   unsigned selected_hits, selected_misses; /* Dynamic occurrences, not sites. */
   unsigned
       consumed_hits; /* Distinct selected successes with an accepted use. */
-  unsigned rejected_uses;   /* Valid origin, non-settling status. */
+  unsigned rejected_uses; /* Valid origin, non-settling status. */
+  unsigned checked_tuples,
+      tuple_field; /* Reached checks and first offending one-based field. */
   unsigned capture_uses;    /* Reached fields with a proven capture. */
   unsigned handled_options; /* Distinct demanded scans handled. */
   sg_act_outcomes_t

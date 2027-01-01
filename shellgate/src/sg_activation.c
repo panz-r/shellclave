@@ -47,6 +47,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
         f->key > request->args.count ||
         (selected &&
          (f->revoke_account != selected->revoke_account ||
+          f->tuples != selected->tuples ||
           f->match_use != selected->match_use ||
           f->parser_tail != selected->parser_tail ||
           f->companion != selected->companion ||
@@ -90,6 +91,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
   sg_act_selection_t found = {.parser_tail = selected->parser_tail,
+                              .tuples = selected->tuples,
                               .match_use = selected->match_use,
                               .companion = selected->companion,
                               .create = selected->create,
@@ -3453,6 +3455,58 @@ static shell_dep_error_t companion_event(audit_t *a,
   }
   return SHELL_DEP_OK;
 }
+static void tuple_note(audit_t *a, const shell_act_request_t *r,
+                       sg_act_finding_t why, unsigned field) {
+  if (a->result.finding != SG_ACT_CLEAR)
+    return;
+  note(a, why, r->site, r->ordinal);
+  a->result.tuple_field = field;
+  if (field && field <= r->args.count)
+    a->result.origin = r->args.fields[field - 1u];
+}
+static shell_dep_error_t tuple_match(const char *s, shell_source_span_t first,
+                                     shell_act_args_t rest,
+                                     const st_policy_t *allowed, bool *ok) {
+  char net[SG_EFFECT_MAX_PATH];
+  size_t n;
+  shell_act_request_t record = {.source = s, .command = first, .args = rest};
+  shell_dep_error_t st = shell_act_netargv(&record, net, sizeof net, &n);
+  if (st)
+    return st;
+  st_error_t err =
+      st_policy_match_view(allowed, (st_netargv_view_t){net, n}, ok);
+  return err == ST_OK          ? SHELL_DEP_OK
+         : err == ST_ERR_LIMIT ? SHELL_DEP_ETRUNC
+                               : SHELL_DEP_EUNMODELED;
+}
+static shell_dep_error_t tuple_event(audit_t *a, const shell_act_request_t *r,
+                                     const sg_act_tuples_t *q) {
+  if (!q->first || !q->width || !q->allowed)
+    return SHELL_DEP_EUNMODELED;
+  unsigned end = q->footer <= r->args.count ? r->args.count - q->footer : 0;
+  if (end < q->first || (end - q->first + 1u) % q->width) {
+    tuple_note(a, r, SG_ACT_TUPLE_WIDTH, q->first);
+    return SHELL_DEP_OK;
+  }
+  for (unsigned at = q->first - 1u; at < end; at += q->width) {
+    if (a->remaining) {
+      if (!*a->remaining)
+        return SHELL_DEP_ETRUNC;
+      --*a->remaining;
+    }
+    bool ok;
+    shell_dep_error_t st =
+        tuple_match(r->source, r->args.fields[at],
+                    (shell_act_args_t){r->args.fields + at + 1u, q->width - 1u},
+                    q->allowed, &ok);
+    if (st)
+      return st;
+    ++a->result.checked_tuples;
+    if (!ok)
+      tuple_note(a, r, SG_ACT_TUPLE_DENIED, at + 1u);
+  }
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
@@ -3465,6 +3519,11 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   shell_dep_error_t st = sg_act_select(r, a->rule->forms, a->rule->count, &f);
   if (st != SHELL_DEP_OK)
     return st;
+  if (f.tuples) {
+    st = tuple_event(a, r, f.tuples);
+    if (st)
+      return st;
+  }
   if (f.create) {
     st = check_create(a, r, &f, a->rule->cwd);
     if (st)
@@ -3607,6 +3666,12 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     sg_act_selection_t nested;
 
     st = sg_act_helper_select(r, f.helper, &child, &nested);
+    if (st == SHELL_DEP_OK && nested.tuples) {
+      bool clear = a->result.finding == SG_ACT_CLEAR;
+      st = tuple_event(a, &child, nested.tuples);
+      if (clear && a->result.finding != SG_ACT_CLEAR)
+        a->result.helper = child.executable;
+    }
     if (st == SHELL_DEP_OK && nested.match_use) {
       /* The parent's result domain cannot decide a nested outcome. */
       if (nested.match_use->accepted && nested.width != 1u)

@@ -30454,7 +30454,44 @@ static void getopts_consumes_expanded_data_and_keeps_source_offset(void) {
         report.scans == 3);
 }
 
+static void region_policy_catches_unapproved_cross_product_members(void) {
+  char bank[4096] = "provision {east,west}-{small,large}";
+  unsigned n = strlen(bank);
+  shell_source_span_t words[] = {FIELD(10, 25)};
+  shell_product_t records[1];
+  shell_product_table_t table = {0};
+  CHECK(shell_product_prepare(bank, n, sizeof bank, words, 1, records,
+                              &table) == SHELL_DEP_OK);
+  shell_act_entry_t e = clean;
+  e.products = &table;
+  e.bank_size = table.used;
+  st_policy_t *b = shape("provision * * * *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = b}, {.shape = z}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  st_policy_t *allow = shape("east-small");
+  {
+    st_netpattern_t line = {0};
+    CHECK(st_netpattern_from_cpl_owned("west-large", &line) == ST_OK);
+    CHECK(st_policy_add_netpattern_view(
+              allow, (st_netpattern_view_t){line.data, line.length}) == ST_OK);
+    st_netpattern_free(&line);
+  }
+  sg_act_tuples_t tuples = {.first = 1, .width = 1, .allowed = allow};
+  f[0].tuples = &tuples;
+  sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_TUPLE_DENIED && got.tuple_field == 2 &&
+        got.origin.start == records[0].offsets[1] && got.checked_tuples == 4);
+  tuples.footer = 3;
+  CHECK(sg_act_evaluate(bank, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  tuples.width = 2;
+  CHECK(sg_act_evaluate(bank, n, &e, &rule).finding == SG_ACT_TUPLE_WIDTH);
+  st_policy_free(allow);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  region_policy_catches_unapproved_cross_product_members();
   getopts_consumes_expanded_data_and_keeps_source_offset();
   brace_printf_checks_each_pass_not_source_word_count();
   brace_loop_repeats_identical_bytes_at_distinct_ranks();
