@@ -1476,3 +1476,34 @@ shell_dep_error_t act_writer_select(const act_jobs_t *state, const char *s,
   *token = b->token;
   return SHELL_DEP_OK;
 }
+
+shell_dep_error_t act_writer_duplicate(act_jobs_t *state, const char *s,
+                                       shell_source_span_t dst,
+                                       shell_source_span_t src, bool move) {
+  unsigned token;
+  shell_dep_error_t st = act_writer_select(state, s, src, &token);
+  if (st != SHELL_DEP_OK)
+    return st;
+  if (state->pipe.issued == 32u)
+    return SHELL_DEP_ETRUNC;
+  unsigned next = state->pipe.issued + 1u;
+  st = act_store(
+      state, s,
+      (act_binding_t){.name = dst, .kind = ACT_BIND_WRITER, .token = next});
+  if (st != SHELL_DEP_OK)
+    return st;
+  state->pipe.issued = next;
+  state->pipe.writers |= UINT32_C(1) << (next - 1u);
+  if (move)
+    state->pipe.writers &= ~(UINT32_C(1) << (token - 1u));
+  return SHELL_DEP_OK;
+}
+shell_dep_error_t act_writer_close(act_jobs_t *state, const char *s,
+                                   shell_source_span_t name) {
+  unsigned token;
+  shell_dep_error_t st = act_writer_select(state, s, name, &token);
+  if (st != SHELL_DEP_OK)
+    return st;
+  state->pipe.writers &= ~(UINT32_C(1) << (token - 1u));
+  return SHELL_DEP_OK;
+}

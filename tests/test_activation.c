@@ -1660,7 +1660,29 @@ static void descriptor_spellings_are_not_descriptor_duplicates(void) {
   CHECK(act_select_job(&jobs, s, FIELD(1, 1), &token) == SHELL_DEP_EUNMODELED);
 }
 
+static void closing_the_original_leaves_duplicated_writers(void) {
+  act_jobs_t jobs = {.pipe = {.issued = 1, .writers = 1}};
+  const char *s = "abcd";
+  CHECK(act_writer_bind(&jobs, s, FIELD(0, 1), 1) == SHELL_DEP_OK &&
+        act_writer_bind(&jobs, s, FIELD(1, 1), 1) == SHELL_DEP_OK);
+  CHECK(act_writer_duplicate(&jobs, s, FIELD(2, 1), FIELD(0, 1), false) ==
+            SHELL_DEP_OK &&
+        jobs.pipe.writers == 3);
+  CHECK(act_writer_close(&jobs, s, FIELD(1, 1)) == SHELL_DEP_OK &&
+        jobs.pipe.writers == 2);
+  CHECK(act_writer_close(&jobs, s, FIELD(0, 1)) == SHELL_DEP_EUNMODELED);
+  CHECK(act_writer_duplicate(&jobs, s, FIELD(3, 1), FIELD(2, 1), true) ==
+            SHELL_DEP_OK &&
+        jobs.pipe.writers == 4);
+  CHECK(act_writer_duplicate(&jobs, s, FIELD(3, 1), FIELD(3, 1), false) ==
+            SHELL_DEP_OK &&
+        jobs.pipe.writers == 12);
+  CHECK(act_writer_close(&jobs, s, FIELD(3, 1)) == SHELL_DEP_OK &&
+        jobs.pipe.writers == 4);
+}
+
 int main(void) {
+  closing_the_original_leaves_duplicated_writers();
   descriptor_spellings_are_not_descriptor_duplicates();
   submitted_key_and_action_status_are_independent();
   explicit_exit_sees_the_exiting_function();

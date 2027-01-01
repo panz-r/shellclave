@@ -290,4 +290,15 @@ shell_dep_error_t act_writer_bind(act_jobs_t *state, const char *s,
 shell_dep_error_t act_writer_select(const act_jobs_t *state, const char *s,
                                     shell_source_span_t name, unsigned *token)
     SHELL_NONNULL(1, 2, 4);
+
+/* Descriptor actions under successful setup. Destination is the
+ * variable receiving the newly allocated descriptor, not a close of
+ * whatever descriptor it previously named. */
+shell_dep_error_t act_writer_duplicate(act_jobs_t *state, const char *s,
+                                       shell_source_span_t dst,
+                                       shell_source_span_t src, bool move)
+    SHELL_NONNULL(1, 2);
+shell_dep_error_t act_writer_close(act_jobs_t *state, const char *s,
+                                   shell_source_span_t name)
+    SHELL_NONNULL(1, 2);
 #endif
