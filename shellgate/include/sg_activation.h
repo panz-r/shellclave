@@ -1503,9 +1503,9 @@ typedef struct {
   bool preserve_body; /* No observed store to the entry binding, even if
                          restored. */
   /* pass_event selects a request. Descendants may traverse nested
-   * loops.
+   * loops. Exclusive excludes selected requests outside this owner.
    * Key uses body-entry bytes. */
-  bool descendants, key_is_counter;
+  bool descendants, exclusive, key_is_counter;
 } sg_act_counter_t;
 /* One exact loop site in the same immutable source bank. A dynamic
  * body entry starts fresh evidence. Guard probes are not body entries.
@@ -2301,6 +2301,7 @@ typedef enum {
   SG_ACT_COUNTER_GUARD,
   SG_ACT_COUNTER_ADVANCE,
   SG_ACT_COUNTER_OVERWRITE,
+  SG_ACT_COUNTER_OUTSIDE,
   SG_ACT_COUNTER_KEY,
   SG_ACT_PASS_DOMAIN,
   SG_ACT_PASS_ELEMENT,

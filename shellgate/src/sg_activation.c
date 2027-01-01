@@ -1092,8 +1092,11 @@ static shell_dep_error_t counter_request(audit_t *a,
   if (q->descendants)
     while (v && (!v->counted || !counter_site(q, v)))
       v = v->outer;
-  if (!v || !v->counted || !counter_site(q, v))
+  if (!v || !v->counted || !counter_site(q, v)) {
+    if (q->exclusive)
+      note(a, SG_ACT_COUNTER_OUTSIDE, r->site, r->ordinal);
     return SHELL_DEP_OK;
+  }
   if (q->key_is_counter && !f->keyed)
     return SHELL_DEP_EUNMODELED;
   if (q->key_is_counter && !key_equal(a->bank, v->counter_value, f->key))
