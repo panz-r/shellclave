@@ -2937,7 +2937,43 @@ static void traversal_cannot_cross_the_owner_boundary(void) {
   st_policy_free(p);
 }
 
+static void walk_writes_conflict_only_until_join(void) {
+  st_policy_t *p = shape("walk *");
+  sg_effect_operand_bytes_t targets[] = {{"/a/y", 4}, {"/a/z", 4}};
+  sg_act_tree_t tree = {
+      .start = {"/a/x", 4}, .complete = true, .targets = targets, .count = 2};
+  sg_act_walk_t walk = {
+      .field = 1, .operations = SG_ACT_REMOVE, .trees = &tree, .count = 1};
+  sg_act_access_t access = {.walk = &walk};
+  sg_act_form_t f = {.shape = p, .writes_known = true, .access = &access};
+  sg_act_grant_t grant = {.root = {"/a", 2}, .operations = SG_ACT_REMOVE};
+  sg_act_rule_t rule = {.forms = &f,
+                        .count = 1,
+                        .check_access = true,
+                        .grants = &grant,
+                        .grant_count = 1};
+  st_policy_t *other = shape("emit *");
+  sg_act_form_t forms[] = {
+      f, {.shape = other, .writes_known = true, .write_fields = 1}};
+  walk.operations = SG_ACT_WRITE;
+  rule.forms = forms;
+  rule.count = 2;
+  rule.check_access = false;
+  rule.disjoint_outputs = true;
+  sg_act_result_t r = job_proof("emit /a/z & walk /a/x & wait", &rule);
+  CHECK(r.finding == SG_ACT_OUTPUT_CONFLICT && r.target == 2 &&
+        r.other_ordinal == 0 && r.ordinal == 1);
+  r = job_proof("walk /a/x & wait; emit /a/z & wait", &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.output_count == 2);
+  walk.operations = SG_ACT_READ;
+  CHECK(job_proof("emit /a/z & walk /a/x & wait", &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  st_policy_free(other);
+  st_policy_free(p);
+}
+
 int main(void) {
+  walk_writes_conflict_only_until_join();
   traversal_cannot_cross_the_owner_boundary();
   contained_start_does_not_prove_contained_walk();
   traversal_cannot_borrow_a_nearby_closure();

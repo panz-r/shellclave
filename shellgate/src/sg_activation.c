@@ -175,8 +175,7 @@ static shell_dep_error_t footprint(audit_t *a, const shell_act_request_t *r,
   shell_dep_error_t st;
   bool workspace = r->worker && scope->workspace_access;
   if (f.access && f.access->walk) {
-    if (r->worker && scope->disjoint_outputs)
-      return SHELL_DEP_EUNMODELED;
+
     const sg_act_walk_t *walk = f.access->walk;
     const sg_act_tree_t *tree;
     st = sg_act_tree_select(r, walk, scope->cwd, &tree);
@@ -208,6 +207,19 @@ static shell_dep_error_t footprint(audit_t *a, const shell_act_request_t *r,
         if (!inside && a->result.finding == SG_ACT_CLEAR) {
           note(a, SG_ACT_WORKSPACE_ESCAPE, r->site, r->ordinal);
           a->result.output_field = walk->field;
+        }
+      }
+      if (r->worker && scope->disjoint_outputs &&
+          (walk->operations & SG_ACT_WRITE)) {
+        bool conflict;
+        unsigned prior;
+        st = sg_act_write(&a->writes, &path, r, &conflict, &prior);
+        if (st != SHELL_DEP_OK)
+          return st;
+        if (conflict && a->result.finding == SG_ACT_CLEAR) {
+          note(a, SG_ACT_OUTPUT_CONFLICT, r->site, r->ordinal);
+          a->result.output_field = walk->field;
+          a->result.other_ordinal = prior;
         }
       }
       if (clear && a->result.finding != SG_ACT_CLEAR)
