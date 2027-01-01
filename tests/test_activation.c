@@ -10241,7 +10241,22 @@ static void choice_decoder_excludes_effectful_or_composite_words(void) {
     CHECK(!act_choice_decode(bad[i], FIELD(0, strlen(bad[i])), &w));
 }
 
+static void nested_reference_syntax_keeps_parameter_boundaries(void) {
+  act_word_t w;
+  const char *s = "\"\x24{X:-$Y}\"";
+  CHECK(act_choice_decode(s, FIELD(0, strlen(s)), &w) && w.other == ACT_NAMED &&
+        w.fallback.length == 1);
+  s = "\"\x24{1:+\x24{12}}\"";
+  CHECK(act_choice_decode(s, FIELD(0, strlen(s)), &w) && w.other == ACT_INDEX &&
+        w.other_index == 12);
+  s = "\"\x24{X:-$12}\"";
+  CHECK(!act_choice_decode(s, FIELD(0, strlen(s)), &w));
+  s = "\"\x24{X:-\x24{Y:-a}}\"";
+  CHECK(!act_choice_decode(s, FIELD(0, strlen(s)), &w));
+}
+
 int main(void) {
+  nested_reference_syntax_keeps_parameter_boundaries();
   choice_decoder_excludes_effectful_or_composite_words();
   redirect_choice_uses_the_caller_not_the_fallback_spelling();
   fallback_selection_cannot_borrow_a_glob();

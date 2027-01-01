@@ -104,6 +104,21 @@ bool act_choice_decode(const char *s, shell_source_span_t word,
     return false;
   w.alternate = s[at++] == '+';
   w.fallback = (shell_source_span_t){at, end - at};
+  if (at < end && s[at] == '$') {
+    ++at;
+    bool braced = at < end && s[at] == '{' && s[end - 1] == '}';
+    if (braced) {
+      ++at;
+      --end;
+    }
+    w.fallback = (shell_source_span_t){at, end - at};
+    if (!parameter(s, w.fallback, &w.other_index) ||
+        (!braced && w.other_index >= 10))
+      return false;
+    w.other = w.other_index ? ACT_INDEX : ACT_NAMED;
+    *out = w;
+    return true;
+  }
   for (; at < end; at++) {
     unsigned char c = (unsigned char)s[at];
     if (!shell_ascii_alnum(c) && !shell_ascii_in(" _./:+-", c))
