@@ -6376,7 +6376,19 @@ static void case_subject_is_stable_across_reassignment(void) {
         *value.bytes == 'B');
 }
 
+static void case_alternatives_preserve_quoted_literals(void) {
+  act_subject_t v = {.bytes = "urgent", .length = 6};
+  bool hit;
+  CHECK(act_clause("hold|ur*)", FIELD(0, 9), &v, &hit) == SHELL_DEP_OK && hit);
+  CHECK(act_clause("'ur*')", FIELD(0, 6), &v, &hit) == SHELL_DEP_OK && !hit);
+  CHECK(act_clause("a|b)", FIELD(0, 4), &v, &hit) == SHELL_DEP_OK && !hit);
+  v.bytes = "";
+  v.length = 0;
+  CHECK(act_clause("'')", FIELD(0, 3), &v, &hit) == SHELL_DEP_OK && hit);
+}
+
 int main(void) {
+  case_alternatives_preserve_quoted_literals();
   case_subject_is_stable_across_reassignment();
   distinct_effect_budget_is_path_local();
   helper_retry_joins_the_direct_key_history();

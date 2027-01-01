@@ -517,4 +517,9 @@ typedef struct {
 shell_dep_error_t act_subject(const char *s, const act_jobs_t *state,
                               const act_word_t *word, shell_act_args_t args,
                               act_subject_t *out) SHELL_NONNULL(1, 2, 3, 5);
+
+/* The tokenizer has framed one arm from first pattern through ')'. */
+shell_dep_error_t act_clause(const char *s, shell_source_span_t patterns,
+                             const act_subject_t *subject, bool *hit)
+    SHELL_NONNULL(1, 3, 4);
 #endif

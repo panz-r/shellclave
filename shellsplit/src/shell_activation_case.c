@@ -15,4 +15,16 @@ shell_dep_error_t act_subject(const char *s, const act_jobs_t *state,
   *out = (act_subject_t){.bytes = s + field.start, .length = field.length};
   return SHELL_DEP_OK;
 }
+shell_dep_error_t act_clause(const char *s, shell_source_span_t patterns,
+                             const act_subject_t *subject, bool *hit) {
+  shell_case_match_t verdict = shell_case_clause_match(
+      s, patterns.start, patterns.start + patterns.length, subject->bytes,
+      subject->length);
+  if (verdict == SHELL_CASE_MATCH_LIMIT)
+    return SHELL_DEP_ETRUNC;
+  if (verdict != SHELL_CASE_MATCH && verdict != SHELL_CASE_NO_MATCH)
+    return SHELL_DEP_EUNMODELED;
+  *hit = verdict == SHELL_CASE_MATCH;
+  return SHELL_DEP_OK;
+}
 /* Case transfers. */
