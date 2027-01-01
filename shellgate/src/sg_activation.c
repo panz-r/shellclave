@@ -3549,6 +3549,16 @@ static void product_claim(audit_t *a, const shell_act_request_t *r,
       return;
     }
   }
+  if (a->rule->product->entry_slot) {
+    unsigned index = a->rule->product->entry_slot - 1u;
+    shell_source_span_t value = r->args.fields[field - 1];
+    if (!r->call || index >= r->call->entry.count ||
+        r->call->entry.fields[index].start != value.start ||
+        r->call->entry.fields[index].length != value.length) {
+      tuple_note(a, r, SG_ACT_PRODUCT_FRAME, field);
+      return;
+    }
+  }
   uint64_t bit = UINT64_C(1) << ref.rank;
   if (a->rule->product->attempts &&
       ++a->rank_attempts[ref.rank] > a->rule->product->attempts &&
