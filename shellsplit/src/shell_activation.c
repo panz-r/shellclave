@@ -664,7 +664,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     if (op->kind == ACT_UNSET) {
       const act_binding_t *b = act_lookup(&m->jobs, p->source, op->head);
       if (b) {
-        if (b->scope || m->jobs.pipe.child)
+        if (b->kind == ACT_BIND_ARRAY || b->scope || m->jobs.pipe.child)
           return SHELL_DEP_EUNMODELED;
         m->jobs.saved[b - m->jobs.saved] =
             (act_binding_t){.name = op->head, .kind = ACT_BIND_UNSET};
@@ -736,7 +736,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       } else if (rhs->role == ACT_NAMED) {
         const act_binding_t *source =
             act_lookup(&m->jobs, p->source, rhs->bytes);
-        if (!source || source->kind == ACT_BIND_UNSET)
+        if (!source || source->kind == ACT_BIND_ARRAY ||
+            source->kind == ACT_BIND_UNSET)
           return SHELL_DEP_EUNMODELED;
         b = *source;
         b.name = op->head;
@@ -3184,6 +3185,8 @@ shell_dep_error_t act_store(act_jobs_t *state, const char *s, act_binding_t b) {
   const act_binding_t *prior = act_lookup(state, s, b.name);
   /* Scope is a property of the destination, never the source of a copy. */
   if (prior) {
+    if (prior->kind == ACT_BIND_ARRAY)
+      return SHELL_DEP_EUNMODELED;
     b.scope = prior->scope;
     b.exported = prior->exported;
     state->saved[prior - state->saved] = b;
@@ -3914,6 +3917,8 @@ shell_dep_error_t act_export(act_jobs_t *state, const char *s,
                              shell_source_span_t name, bool enabled) {
   const act_binding_t *b = act_lookup(state, s, name);
   if (b) {
+    if (b->kind == ACT_BIND_ARRAY)
+      return SHELL_DEP_EUNMODELED;
     state->saved[b - state->saved].exported = enabled;
     return SHELL_DEP_OK;
   }

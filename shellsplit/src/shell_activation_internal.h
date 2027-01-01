@@ -282,6 +282,7 @@ shell_dep_error_t act_compile(const char *source, size_t length,
 enum { ACT_JOBS = 32 };
 typedef enum {
   ACT_BIND_BYTES,
+  ACT_BIND_ARRAY,
   ACT_BIND_RESULT,
   ACT_BIND_UNSET,
   ACT_BIND_JOB,
@@ -313,7 +314,11 @@ typedef struct {
   unsigned count;
   act_cell_t cells[SHELL_ACT_ARGS];
 } act_array_t;
+
+enum { ACT_ARRAYS = 8 };
 typedef struct {
+  unsigned array_count;
+  act_array_t arrays[ACT_ARRAYS];
   uint32_t live, completed;
   /* One named regular-input drain. Bits denote distinct parent writer
    * descriptors, not variables which happen to contain their numbers.
@@ -720,5 +725,10 @@ shell_dep_error_t act_array_put(act_array_t *, const char *,
 /* A NULL hit on success proves a hole, not an empty stored element. */
 shell_dep_error_t act_array_find(const act_array_t *, const char *,
                                  shell_source_span_t, const act_cell_t **)
+    SHELL_NONNULL(1, 2, 4);
+
+/* Arrays have stable slot IDs, not indices into the compacted binding table. */
+shell_dep_error_t act_array_install(act_jobs_t *, const char *,
+                                    shell_source_span_t, const act_array_t *)
     SHELL_NONNULL(1, 2, 4);
 #endif

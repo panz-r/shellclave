@@ -13428,7 +13428,25 @@ static void sparse_negative_offsets_count_holes(void) {
   CHECK(act_array_find(&a, s, FIELD(13, 1), &v) == SHELL_DEP_OK && !v);
 }
 
+static void indexed_storage_cannot_be_coerced_to_scalar(void) {
+  const char *s = "A 9 2 B C i 5 0";
+  act_array_t map = {0};
+  act_jobs_t jobs = {0};
+  CHECK(act_array_put(&map, s, FIELD(2, 1), FIELD(6, 1)) == SHELL_DEP_OK &&
+        act_array_put(&map, s, FIELD(4, 1), FIELD(8, 1)) == SHELL_DEP_OK);
+  CHECK(act_array_install(&jobs, s, FIELD(0, 1), &map) == SHELL_DEP_OK);
+  CHECK(jobs.array_count == 1 && jobs.arrays[0].count == 2);
+  map.count = 0;
+  CHECK(act_store(&jobs, s, (act_binding_t){.name = FIELD(0, 1)}) ==
+        SHELL_DEP_EUNMODELED);
+  CHECK(act_export(&jobs, s, FIELD(0, 1), true) == SHELL_DEP_EUNMODELED);
+  CHECK(jobs.arrays[0].count == 2);
+  CHECK(act_array_install(&jobs, s, FIELD(0, 1), &map) == SHELL_DEP_OK &&
+        jobs.array_count == 1 && jobs.arrays[0].count == 0);
+}
+
 int main(void) {
+  indexed_storage_cannot_be_coerced_to_scalar();
   sparse_negative_offsets_count_holes();
   sparse_cells_preserve_order_and_replacement();
   branch_failure_transfer_rejects_literal_and_masked_exits();

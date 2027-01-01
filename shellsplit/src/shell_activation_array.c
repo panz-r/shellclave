@@ -71,3 +71,25 @@ shell_dep_error_t act_array_put(act_array_t *map, const char *s,
   map->cells[j] = (act_cell_t){n, key, value};
   return SHELL_DEP_OK;
 }
+
+shell_dep_error_t act_array_install(act_jobs_t *state, const char *s,
+                                    shell_source_span_t name,
+                                    const act_array_t *map) {
+  const act_binding_t *b = act_lookup(state, s, name);
+  if (b && b->kind == ACT_BIND_ARRAY) {
+    state->arrays[b->token] = *map;
+    return SHELL_DEP_OK;
+  }
+  if (b && (b->kind != ACT_BIND_UNSET || b->scope || b->latent || b->exported))
+    return SHELL_DEP_EUNMODELED;
+  if (state->array_count == ACT_ARRAYS)
+    return SHELL_DEP_ETRUNC;
+  shell_dep_error_t st = act_store(
+      state, s,
+      (act_binding_t){
+          .name = name, .kind = ACT_BIND_ARRAY, .token = state->array_count});
+  if (st != SHELL_DEP_OK)
+    return st;
+  state->arrays[state->array_count++] = *map;
+  return SHELL_DEP_OK;
+}
