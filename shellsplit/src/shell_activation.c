@@ -230,10 +230,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         act_context(op->incoming, next, tested, current.byte);
     if (!context.run)
       continue;
-    if (frame && frame->trace.count) {
-      if (op->kind == ACT_INCLUDE)
-        return SHELL_DEP_EUNMODELED;
-    }
+
     if (op->background && !m->worker) {
       /* Only single top-level submissions. Parent assignment and wait
        * ownership never migrate into the forked application. */
@@ -602,12 +599,18 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         return SHELL_DEP_EUNMODELED;
       raw = args.count ? 0u : 1u;
     } else if (op->kind == ACT_INCLUDE) {
-      act_values_t values;
-      shell_dep_error_t st =
-          act_expand_bound(&m->jobs, p->source, p->words + op->words, op->count,
-                           args, iterator, &values);
+      act_globs_t projection;
+      shell_dep_error_t st = act_glob_args(
+          p->source, &m->jobs, p->words + op->words, op->count, args, iterator,
+          p->directory, m->options, frame, &projection);
       if (st != SHELL_DEP_OK)
         return st;
+      act_values_t values = projection.values;
+      /* Only plain inherited frames keep their caller's positional metadata.
+       * Never reinterpret a new source argument list as that old frame. */
+      if (projection.used ||
+          (frame && frame->trace.count && (values.count != 1 || m->reading)))
+        return SHELL_DEP_EUNMODELED;
       if (!values.count)
         return SHELL_DEP_EUNMODELED;
       unsigned file;

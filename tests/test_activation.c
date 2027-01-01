@@ -5320,7 +5320,29 @@ static void deferred_action_checks_the_exiting_filename(void) {
   st_policy_free(p);
 }
 
+static void source_inherits_the_exact_caller_trace(void) {
+  const char *s = "f(){ . /i; }; f *.z"
+                  "/i"
+                  "op \"$@\"";
+  unsigned n = (unsigned)(strstr(s, "/iop") - s);
+  shell_act_file_t file = {
+      .path = FIELD(n, 2), .body = FIELD(n + 2, 7), .object = 1, .version = 1};
+  shell_act_directory_t dir = {0};
+  shell_act_entry_t e = clean;
+  e.files = &file;
+  e.file_count = 1;
+  e.directory = &dir;
+  e.bank_size = strlen(s);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  st_policy_t *p = shape("op *");
+  sg_act_form_t f = {.shape = p, .destructive = true};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .check_globs = true};
+  CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_UNMATCHED);
+  st_policy_free(p);
+}
+
 int main(void) {
+  source_inherits_the_exact_caller_trace();
   deferred_action_checks_the_exiting_filename();
   worker_failure_is_not_parent_expansion_failure();
   failed_replacement_does_not_run_a_handler();
