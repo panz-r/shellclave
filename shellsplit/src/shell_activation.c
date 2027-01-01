@@ -351,7 +351,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           return setup;
         if (!ok) {
           m->fds = save;
-          current = act_complete(1, p->errexit, context.tested, false);
+          current = act_complete(op->negated ? 0 : 1, p->errexit,
+                                 context.tested, false);
           if (current.reason != ACT_FALLTHROUGH)
             break;
           continue;
@@ -2327,10 +2328,15 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
     }
     bool invert_group = false;
     unsigned marker = at;
-    if (p->subshells && s[at] == '!' && at + 1u < end &&
+    if ((p->subshells || p->braces) && s[at] == '!' && at + 1u < end &&
         (s[at + 1] == ' ' || s[at + 1] == '\t')) {
       unsigned pos = blanks(s, at + 1, end);
-      if (pos < end && s[pos] == '(') {
+      bool eligible = pos < end && p->subshells && s[pos] == '(';
+      if (p->braces)
+        for (size_t j = 0; j < inv->count; ++j)
+          if (inv->spans[j].start == pos)
+            eligible = true;
+      if (eligible) {
         at = pos;
         invert_group = true;
       }
@@ -2341,7 +2347,8 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
         span = inv->spans + j;
         break;
       }
-    if (invert_group && (!span || span->kind != SHELL_LOOP_CHILD))
+    if (invert_group &&
+        (!span || (!p->braces && span->kind != SHELL_LOOP_CHILD)))
       return SHELL_DEP_EUNMODELED;
     if (span) {
       bool guarded =
@@ -2362,6 +2369,7 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       shell_dep_error_t err;
       unsigned after = (unsigned)span->end;
       act_op_t *wrapper = NULL;
+      owner->negated = invert_group;
       if (p->braces && p->io && span->kind != SHELL_LOOP_CHILD &&
           span->kind != SHELL_LOOP_BRACE) {
         err = compound_setup(p, owner, end, &after);
