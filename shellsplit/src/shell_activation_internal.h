@@ -163,6 +163,7 @@ typedef struct {
   act_word_t words[SHELL_ACT_ARGS];
   unsigned count, after;
   bool save, assign, local, override_path, exporting;
+  shell_source_span_t environment_name;
   act_word_t prefix;
   act_link_t next;
   bool background;

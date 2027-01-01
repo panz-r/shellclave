@@ -153,7 +153,8 @@ typedef struct {
   bool clean_entry, ordinary_bindings;
   /* Optional trusted projection of ordinary entry scalars. Borrow the
    * unique names and their bank storage through the query. A zero count
-   * needs no array. Unlisted names have no environment evidence. */
+   * needs no array. Unlisted names have no environment evidence.
+   * Command-local ordinary assignments require a tracked name. */
   const shell_act_initial_t *initial;
   unsigned initial_count;
   /* Optional stable search catalog. path is the initial PATH value;

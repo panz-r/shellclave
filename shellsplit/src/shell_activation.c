@@ -639,6 +639,12 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                .depth = m->stack.depth,
                                .tested = context.tested};
       if (op->environment_name.length) {
+        unsigned slot = 0;
+        while (slot < p->initial_count &&
+               !same(p->source, p->initial[slot].name, op->environment_name))
+          ++slot;
+        if (slot == p->initial_count)
+          return SHELL_DEP_EUNMODELED;
         act_values_t local;
         st = act_expand_bound(&m->jobs, p->source, &op->prefix, 1, args,
                               iterator, &local);
@@ -965,11 +971,14 @@ shell_dep_error_t act_request(const char *s, unsigned start, unsigned end,
         after > end)
       return SHELL_DEP_EUNMODELED;
     shell_source_span_t w = {at, (unsigned)after - at};
-    if (r.assign && !r.local && spelling(s, r.head, "PATH")) {
+    if (r.assign && !r.local && !r.exporting &&
+        !spelling(s, r.head, "LC_ALL")) {
       if (!atom(s, w) || shell_source_word_is_builtin(s + w.start, w.length) ||
           spelling(s, w, "local"))
         return SHELL_DEP_EUNMODELED;
-      r.override_path = true;
+      r.override_path = spelling(s, r.head, "PATH");
+      if (!r.override_path)
+        r.environment_name = r.head;
       r.prefix = r.words[0];
       r.head = w;
       r.count = 0;
@@ -1144,11 +1153,12 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       op.definition = d;
       break;
     }
-  if (r->override_path) {
+  if (r->override_path || r->environment_name.length) {
     if (op.kind != ACT_REQUEST || (!function && r->prefix.role != ACT_LITERAL &&
                                    r->prefix.role != ACT_NAMED))
       return SHELL_DEP_EUNMODELED;
-    op.override_path = true;
+    op.override_path = r->override_path;
+    op.environment_name = r->environment_name;
     op.prefix = r->prefix;
   }
   if (r->exporting) {
@@ -1542,7 +1552,8 @@ shell_dep_error_t act_compile(const char *s, size_t length,
     st = emit_request(&p, &header.child, ACT_ALWAYS, false);
     if (st != SHELL_DEP_OK)
       return st;
-    if (p.ops[0].kind != ACT_REQUEST || p.ops[0].override_path)
+    if (p.ops[0].kind != ACT_REQUEST || p.ops[0].override_path ||
+        p.ops[0].environment_name.length)
       return SHELL_DEP_EUNMODELED;
     p.ops[0].kind = ACT_DRAIN;
     p.ops[0].site = header.site;
