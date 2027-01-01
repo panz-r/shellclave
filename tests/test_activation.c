@@ -112,6 +112,7 @@ typedef struct {
   uint64_t executables[128];
   uint32_t masks[128];
   unsigned char status[128];
+  unsigned opened, accepted;
   unsigned modes[128], in_fd[128], out_fd[128], err_fd[128];
   unsigned depth[128], arg[128], head[128];
   bool tested[128];
@@ -7674,7 +7675,34 @@ static void worker_null_input_is_not_parent_stdin(void) {
         seen.in_fd[0] == 11 && seen.in_fd[1] == 1);
 }
 
+static shell_dep_error_t record_open(void *opaque, const shell_act_open_t *q,
+                                     bool ok) {
+  seen_t *s = opaque;
+  CHECK(q->serial == ++s->opened);
+  s->accepted += ok;
+  return SHELL_DEP_OK;
+}
+static void overwritten_opens_remain_observable(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  act_program_t p = {.source = "okbad", .io = &io, .count = 2};
+  seen_t seen = {0};
+  shell_act_report_t report;
+  p.ops[0] = (act_op_t){.kind = ACT_REQUEST, .actions = 1};
+  p.ops[1].kind = ACT_REQUEST;
+  p.redirect[0] = (act_redir_t){
+      .dst = 1, .mode = SHELL_ACT_TRUNCATE, .target = {.bytes = FIELD(0, 2)}};
+  p.on_open = record_open;
+  p.observer = &seen;
+  p.ops[0].actions = 2;
+  p.redirect[1] = p.redirect[0];
+  p.redirect[1].target.bytes = FIELD(2, 3);
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.opened == 2 && seen.accepted == 1 && seen.count == 1 &&
+        seen.out_fd[0] == 2);
+}
+
 int main(void) {
+  overwritten_opens_remain_observable();
   worker_null_input_is_not_parent_stdin();
   failed_builtin_setup_never_credits_true();
   call_io_is_inherited_and_restored();

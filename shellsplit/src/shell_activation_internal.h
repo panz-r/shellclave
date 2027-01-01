@@ -188,6 +188,8 @@ typedef struct {
     unsigned begin, end;
   } defs[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS];
   const shell_act_io_t *io; /* NULL without descriptor analysis. */
+  shell_dep_error_t (*on_open)(void *, const shell_act_open_t *, bool);
+  void *observer; /* Borrowed setup consumer state when on_open is set. */
   act_redir_t redirect[ACT_WORDS];
   unsigned redirects;
   act_op_t ops[ACT_OPS];
