@@ -154,6 +154,7 @@ typedef struct {
 } evidence_t;
 typedef struct {
   const sg_act_rule_t *rule;
+  size_t bank_size;
   const shell_act_args_t *inputs;
   unsigned latest_read;
   struct {
@@ -2329,6 +2330,25 @@ static shell_dep_error_t delivery_event(audit_t *a,
   }
   return SHELL_DEP_OK;
 }
+static void audit_print(void *, const act_print_t *);
+static SHELL_NONNULL(1, 2) shell_dep_error_t
+    direct_print(audit_t *a, const shell_act_request_t *r,
+                 shell_source_span_t span) {
+  if (span.start > a->bank_size || span.length > a->bank_size - span.start)
+    return SHELL_DEP_EUNMODELED;
+  if (span.length > SHELL_ACT_BYTES)
+    return SHELL_DEP_ETRUNC;
+  if (r->worker || r->stage || !r->fds || !r->fds->slot[1].writable)
+    return SHELL_DEP_EUNMODELED;
+  shell_act_bytes_t bytes = {.length = span.length};
+  memcpy(bytes.bytes, r->source + span.start, span.length);
+  audit_print(a, &(act_print_t){.source = r->source,
+                                .site = r->site,
+                                .output = &r->fds->slot[1],
+                                .bytes = &bytes,
+                                .ordinal = r->ordinal});
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
@@ -2770,7 +2790,12 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     a->receipts[r->ordinal].shell = r->child ? r->child->identity : 0;
     a->receipts[r->ordinal].raw = f.raw;
   }
-  if (r->output) {
+  shell_act_output_t direct = {0};
+  shell_act_output_t *destination =
+      r->output                                      ? r->output
+      : a->rule->stream && a->rule->stream->external ? &direct
+                                                     : NULL;
+  if (destination) {
     if (a->rule->write && a->rule->write->forbid_masking &&
         r->masks_output_status && f.raw && a->result.finding == SG_ACT_CLEAR) {
       a->result.prior_status = f.raw;
@@ -2791,13 +2816,13 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
         return st;
       if (!present && !f.output->absent_known)
         return SHELL_DEP_EUNMODELED;
-      *r->output = (shell_act_output_t){
+      *destination = (shell_act_output_t){
           .known = true, .bytes = present ? value : f.output->alternate};
     } else if (f.output->when) {
       if (!a->rule->service || r->stage || r->worker || f.output->field ||
           f.output->cases || f.output->separate_failure)
         return SHELL_DEP_EUNMODELED;
-      *r->output = (shell_act_output_t){
+      *destination = (shell_act_output_t){
           .known = true,
           .bytes = (prior_state & f.output->when) == f.output->when
                        ? f.output->bytes
@@ -2811,22 +2836,27 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
         const sg_act_output_case_t *row = f.output->cases + i;
         if (!(row->statuses.bits[f.raw / 64u] & (UINT64_C(1) << (f.raw % 64u))))
           continue;
-        if (r->output->known)
+        if (destination->known)
           return SHELL_DEP_EUNMODELED;
-        *r->output = (shell_act_output_t){.known = true, .bytes = row->bytes};
+        *destination = (shell_act_output_t){.known = true, .bytes = row->bytes};
       }
-      if (!r->output->known)
+      if (!destination->known)
         return SHELL_DEP_EUNMODELED;
     } else if (f.output->field) {
       if (f.output->separate_failure || f.output->field > r->args.count)
         return SHELL_DEP_EUNMODELED;
-      *r->output = (shell_act_output_t){
+      *destination = (shell_act_output_t){
           .known = true, .bytes = r->args.fields[f.output->field - 1u]};
     } else
-      *r->output = (shell_act_output_t){
+      *destination = (shell_act_output_t){
           .known = true,
           .bytes = f.raw && f.output->separate_failure ? f.output->failure
                                                        : f.output->bytes};
+  }
+  if (direct.known) {
+    st = direct_print(a, r, direct.bytes);
+    if (st)
+      return st;
   }
   if (r->cursor) {
     if (!f.consume || f.helper)
@@ -3318,10 +3348,10 @@ static void audit_print(void *opaque, const act_print_t *event) {
       a->result.longest_record = a->result.tail_bytes;
   if (q->bound_record && a->result.longest_record > q->max_record)
     note(a, SG_ACT_STREAM_WIDTH, event->site, event->ordinal);
-  if (q->exact_arity &&
+  if (event->actual.count && q->exact_arity &&
       (bytes->missing || bytes->consumed + 1 != event->actual.count))
     note(a, SG_ACT_STREAM_ARITY, event->site, event->ordinal);
-  if (q->deny_format &&
+  if (event->actual.count && q->deny_format &&
       (sg_act_classes(a->rule->data, event->actual.fields[0]) & q->deny_format))
     note(a, SG_ACT_STREAM_FORMAT, event->site, event->ordinal);
   if (q->deny_operand)
@@ -3620,6 +3650,8 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
                                 const sg_act_rule_t *rule) {
   shell_record_domain_t domain;
   audit_t a = {.domain = &domain,
+               .bank_size =
+                   length > entry->bank_size ? length : entry->bank_size,
                .inputs = entry->positionals,
                .rule = rule,
                .result = {.id = rule->id,
@@ -3751,6 +3783,7 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
   for (;;) {
     audit_t a = {
         .domain = &domain,
+        .bank_size = length > entry->bank_size ? length : entry->bank_size,
         .inputs = entry->positionals,
         .rule = rule,
         .choices = choices,

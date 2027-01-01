@@ -318,6 +318,9 @@ typedef struct {
   uint64_t deny_format;  /* Forbidden marks on the actual format. */
   uint64_t deny_operand; /* All consumed operands, including width and
                             precision, not just emitted bytes. */
+  bool external; /* Include synchronous direct tool stdout. Every reached form
+                    requires exact output, including explicit silence. Format,
+                    operand and arity constraints remain builtin-only. */
 } sg_act_transcript_t;
 /* Policy over successfully materialized scalar outputs, not arbitrary
  * shell assignments. Names and values borrow the source bank. */

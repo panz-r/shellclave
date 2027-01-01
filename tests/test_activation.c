@@ -18991,7 +18991,38 @@ static void failed_opens_are_separate_transcripts(void) {
   CHECK(!paths.complete && paths.witness.finding == SG_ACT_STREAM_FRAME);
 }
 
+static void direct_output_needs_an_explicit_declaration(void) {
+  const char *s = "printf head; encode val; printf tail";
+  shell_act_entry_t e = clean;
+  shell_act_io_t io = {.print_stream = true,
+                       .read_mask = 1,
+                       .write_mask = 6,
+                       .resolve = io_answer};
+  e.io = &io;
+  e.scalar_output = true;
+  e.extended_loops = true;
+  e.brace_groups = true;
+  sg_act_transcript_t stream = {.external = true, .exact = {"headvaltail", 11}};
+  sg_act_rule_t rule = {.stream = &stream};
+  st_policy_t *p = shape("encode *");
+  sg_act_output_t out = {.field = 1};
+  sg_act_form_t f = {.shape = p, .output = &out};
+  rule.forms = &f;
+  rule.count = 1;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.emissions == 3);
+  f.output = NULL;
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_UNKNOWN);
+  out = (sg_act_output_t){.bytes = FIELD(100, 2)};
+  f.output = &out;
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  direct_output_needs_an_explicit_declaration();
   failed_opens_are_separate_transcripts();
   cancellation_limits_source_demands();
   transcript_follows_format_origin();
