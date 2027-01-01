@@ -19627,7 +19627,23 @@ static void conditional_length_units_follow_locale(void) {
   CHECK(!r.status && seen.count == 1);
 }
 
+static void arithmetic_guard_refuses_mutating_names(void) {
+  const char *s = "[[ 2+3 -eq 5 ]] && hit; [[ 010 -eq 8 ]]";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(!r.status && seen.count == 1);
+  s = "[[ x++ -eq 0 ]]";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) !=
+        SHELL_DEP_OK);
+}
+
 int main(void) {
+  arithmetic_guard_refuses_mutating_names();
   conditional_length_units_follow_locale();
   logical_guards_skip_unreached_unknowns();
   conditional_sparse_values_follow_mutation();

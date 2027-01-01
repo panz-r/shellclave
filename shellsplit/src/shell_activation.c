@@ -610,6 +610,13 @@ static SHELL_NONNULL(1, 2, 5, 6) shell_dep_error_t
       return SHELL_DEP_EUNMODELED;
     return SHELL_DEP_OK;
   }
+  if (shell_conditional_numeric(q->predicate) &&
+      !shell_conditional_word_dynamic(s + q->operands[0],
+                                      q->operand_lengths[0]) &&
+      !shell_conditional_word_dynamic(s + q->operands[1],
+                                      q->operand_lengths[1]) &&
+      shell_conditional_evaluate_intrinsic_numeric(s, q, truth))
+    return SHELL_DEP_OK;
   act_subject_t numbers[2];
   unsigned sources[2] = {0};
   shell_conditional_value_t values[2] = {{0}};
