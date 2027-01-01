@@ -586,6 +586,7 @@ typedef struct {
    * Require complete records. Peer is absolute on the first record
    * and advances in parallel. Incompatible with logging or seal. */
   unsigned stride;
+  bool latest_fill; /* Same most recent mapfile or read -a, any member. */
   unsigned peer, peer_column; /* Optional second field from this very read. */
   bool terminated; /* Require raw read success, not just a true guard. */
   bool latest;     /* Most recent read of this feed, including empty EOF. */
@@ -1792,6 +1793,7 @@ typedef enum {
   SG_ACT_QUEUE_WIDTH,
   SG_ACT_QUEUE_DISCARD,
   SG_ACT_QUEUE_TARGET,
+  SG_ACT_QUEUE_FILL,
   SG_ACT_QUEUE_UNSETTLED,
   SG_ACT_QUEUE_SEAL,
   SG_ACT_QUEUE_WINDOW,

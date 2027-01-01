@@ -244,6 +244,7 @@ typedef struct {
   bool split_array; /* Actual read -a fields, not fixed target slots. */
   bool partial; /* Unterminated bulk item, independent of builtin success. */
   shell_source_span_t target; /* Writable array name, absent on scalar read. */
+  unsigned bulk; /* First input event in this fill, zero on scalar read. */
   const shell_act_record_t *record;
   shell_source_span_t site;
   unsigned feed, origin, identity, ordinal, fd;

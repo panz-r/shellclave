@@ -196,6 +196,7 @@ typedef struct {
     uint16_t owner, pass;
   } guard_reads[ACT_STEPS + 1];
   unsigned char row_attempts[SHELL_RECORD_LIMIT];
+  unsigned active_fill; /* First event in the latest observed batch. */
   unsigned queue_origin;
   bool read_failed[ACT_STEPS + 1];
   unsigned char row_number[ACT_STEPS + 1];
@@ -2549,6 +2550,8 @@ static shell_dep_error_t delivery_event(audit_t *a,
     note(a, SG_ACT_QUEUE_PAYLOAD, r->site, r->ordinal);
   else if (d->terminated && a->read_failed[ref.identity])
     note(a, SG_ACT_QUEUE_PARTIAL, r->site, r->ordinal);
+  else if (d->latest_fill && (!a->active_fill || ref.identity < a->active_fill))
+    note(a, SG_ACT_QUEUE_FILL, r->site, r->ordinal);
   else if (d->latest && ref.identity != a->latest_read)
     note(a, SG_ACT_QUEUE_STALE, r->site, r->ordinal);
   else if (d->guard_pass &&
@@ -5001,6 +5004,7 @@ static void audit_record(void *opaque, const act_record_event_t *event) {
       a->result.origin = event->target;
     }
   }
+  a->active_fill = event->bulk;
   if (event->discarded) {
     size_t cursor = r->start;
     for (unsigned j = 0; j < a->domain->count; ++j) {
