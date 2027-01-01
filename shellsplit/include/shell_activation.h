@@ -510,6 +510,9 @@ typedef struct {
    * guard executes only after the preceding guards fail. The default profile
    * remains unchanged. Unsupported transfers and exhausted budgets never imply
    * success. */
+  /* Opt-in bounded [[ ]] predicates. Ordinary mutable scalars, nounset and
+   * nocasematch off. No alias, command or arithmetic side effects. */
+  bool conditions;
   bool extended_loops;
   /* Opt-in whole quoted default and alternate expansions over ordinary
    * scalars or positive positional indices. Root positional list empty unless

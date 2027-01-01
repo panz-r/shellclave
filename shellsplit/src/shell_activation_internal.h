@@ -1,6 +1,7 @@
 #ifndef SHELL_ACTIVATION_INTERNAL_H
 #define SHELL_ACTIVATION_INTERNAL_H
 #include "shell_activation.h"
+#include "shell_conditional_internal.h"
 #include "shell_tokenizer_full_internal.h"
 
 /* Typed operand roles. Expansion is deliberately independent of the
@@ -162,6 +163,7 @@ typedef enum {
   ACT_ARG_LENGTH,
   ACT_ARITY,
   ACT_ARITY_COMPARE,
+  ACT_CONDITION,
   ACT_TEST,
   ACT_RETURN_LAST
 } act_kind_t;
@@ -224,6 +226,7 @@ typedef struct {
   void (*on_print)(void *, const act_print_t *);
   void (*on_write)(void *, const char *, const act_write_t *);
   size_t bank_size;
+  bool conditions;
   bool scalar_output;
   bool indexed_arrays;
   bool subshells, has_children, braces;
@@ -281,6 +284,8 @@ typedef struct {
   void *observer; /* Borrowed setup consumer state when on_open is set. */
   act_redir_t redirect[ACT_WORDS];
   unsigned redirects;
+  unsigned nodes;
+  shell_condition_node_t predicates[ACT_OPS];
   act_op_t ops[ACT_OPS];
   unsigned count;
   act_word_t words[ACT_WORDS];

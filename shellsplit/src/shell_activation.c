@@ -576,6 +576,32 @@ static SHELL_NONNULL(1, 2, 4, 6) shell_dep_error_t
   m->report.printed_bytes += bytes.length;
   return SHELL_DEP_OK;
 }
+static bool job_ref(const char *, shell_source_span_t, bool,
+                    shell_source_span_t *) SHELL_NONNULL(1, 4);
+static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
+    primary_truth(const act_machine_t *m, const shell_conditional_primary_t *q,
+                  bool *truth) {
+  const act_program_t *p = m->program;
+  const char *s = p->source;
+  shell_conditional_value_t values[2] = {{0}};
+  for (unsigned j = 0; j < q->operand_count; ++j) {
+    shell_source_span_t x = {(unsigned)q->operands[j],
+                             (unsigned)q->operand_lengths[j]},
+                        name;
+    if (job_ref(s, x, true, &name) && name.length) {
+      const act_binding_t *b = act_lookup(&m->jobs, s, name);
+      if (!b || b->kind != ACT_BIND_BYTES)
+        return SHELL_DEP_EUNMODELED;
+      values[j] = (shell_conditional_value_t){s + b->value.start,
+                                              b->value.length, true};
+    } else if (shell_conditional_word_dynamic(s + x.start, x.length))
+      return SHELL_DEP_EUNMODELED;
+  }
+  return shell_conditional_evaluate(s, q, values, truth,
+                                    SHELL_BASH_OPTION_CLEAN_DEPENDENCY)
+             ? SHELL_DEP_OK
+             : SHELL_DEP_EUNMODELED;
+}
 static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                               bool tested, const shell_source_span_t *iterator,
                               act_completion_t *out) {
@@ -1788,6 +1814,13 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       raw = 0;
     } else if (op->kind == ACT_GLOB_TEST) {
       raw = (m->options & op->value) == op->value ? 0u : 1u;
+    } else if (op->kind == ACT_CONDITION) {
+      bool truth;
+      shell_dep_error_t st =
+          primary_truth(m, &p->predicates[op->definition].primary, &truth);
+      if (st)
+        return st;
+      raw = truth ? 0 : 1;
     } else if (op->kind == ACT_TEST && op->prefix.role == ACT_ELEMENT) {
       const act_cell_t *hit;
       shell_dep_error_t st =
@@ -3307,6 +3340,35 @@ static shell_dep_error_t compound_setup(act_program_t *p, act_op_t *op,
   }
   return SHELL_DEP_OK;
 }
+static SHELL_NONNULL(1, 6) shell_dep_error_t
+    condition(act_program_t *p, unsigned at, unsigned end, bool negate,
+              act_link_t link, act_request_t *tail) {
+  shell_conditional_t tree;
+  shell_conditional_parse_into(p->source, end, at, &tree);
+  if (tree.frame == SHELL_CONDITIONAL_LIMIT || p->count == ACT_OPS ||
+      tree.count > ACT_OPS - p->nodes)
+    return SHELL_DEP_ETRUNC;
+  if (tree.frame != SHELL_CONDITIONAL_COMPLETE || tree.count != 1)
+    return SHELL_DEP_EUNMODELED;
+  for (unsigned j = 0; j < tree.count; ++j) {
+    shell_condition_node_t node = tree.nodes[j];
+    shell_conditional_predicate_t pred = node.primary.predicate;
+    if (node.operation != SHELL_CONDITION_PRIMARY ||
+        (pred != SHELL_CONDITIONAL_STRING_EQUAL &&
+         pred != SHELL_CONDITIONAL_STRING_NOT_EQUAL))
+      return SHELL_DEP_EUNMODELED;
+    p->predicates[p->nodes + j] = node;
+  }
+  p->ops[p->count++] = (act_op_t){.kind = ACT_CONDITION,
+                                  .site = {at, (unsigned)tree.after - at},
+                                  .negated = negate,
+                                  .incoming = link,
+                                  .definition = p->nodes + tree.root};
+  p->nodes += tree.count;
+  shell_dep_error_t st = connector(p->source, (unsigned)tree.after, end, tail);
+  return st == SHELL_DEP_OK && !tail->background ? SHELL_DEP_OK
+                                                 : SHELL_DEP_EUNMODELED;
+}
 static shell_dep_error_t record_test(act_program_t *p, unsigned at,
                                      unsigned end, bool negate, act_link_t link,
                                      act_request_t *tail) {
@@ -3784,6 +3846,14 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
                   (s[at + 1u] == ' ' || s[at + 1u] == '\t');
     if (negate)
       at = blanks(s, at + 1u, end);
+    if (p->conditions && end - at >= 2 && !memcmp(s + at, "[[", 2)) {
+      shell_dep_error_t st = condition(p, at, end, negate, link, &request);
+      if (st)
+        return st;
+      at = newlines(s, request.after, end);
+      link = request.next;
+      continue;
+    }
     if (p->io && p->io->inputs && p->extended_loops && end - at >= 2u &&
         !memcmp(s + at, "[[", 2)) {
       shell_dep_error_t st = record_test(p, at, end, negate, link, &request);
@@ -3859,18 +3929,18 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
 }
 static bool drain_reserved(const char *s, shell_source_span_t n,
                            shell_source_span_t owner);
-static shell_dep_error_t compile_profile(bool output, bool arrays, bool results,
-                                         const shell_act_args_t *positionals,
-                                         bool children, bool braces,
-                                         bool extended, bool cases, bool pipes,
-                                         bool choices, const shell_act_io_t *io,
-                                         const char *s, size_t length,
-                                         act_program_t *out) {
+static shell_dep_error_t
+compile_profile(bool conditions, bool output, bool arrays, bool results,
+                const shell_act_args_t *positionals, bool children, bool braces,
+                bool extended, bool cases, bool pipes, bool choices,
+                const shell_act_io_t *io, const char *s, size_t length,
+                act_program_t *out) {
   act_inventory_t inv;
   shell_dep_error_t st = inventory(children, braces, s, length, &inv);
   if (st != SHELL_DEP_OK)
     return st;
   act_program_t p = {.source = s,
+                     .conditions = conditions,
                      .scalar_output = output,
                      .indexed_arrays = arrays,
                      .results = results,
@@ -4265,10 +4335,10 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
     }
   }
   shell_dep_error_t st = compile_profile(
-      entry->scalar_output, entry->indexed_arrays, entry->saved_results,
-      entry->positionals, entry->subshells, entry->brace_groups,
-      entry->extended_loops, entry->case_dispatch, entry->foreground_pipes,
-      entry->parameter_choices, entry->io, s, n, out);
+      entry->conditions, entry->scalar_output, entry->indexed_arrays,
+      entry->saved_results, entry->positionals, entry->subshells,
+      entry->brace_groups, entry->extended_loops, entry->case_dispatch,
+      entry->foreground_pipes, entry->parameter_choices, entry->io, s, n, out);
   if (st != SHELL_DEP_OK)
     return st;
   out->bank_size = entry->bank_size > n ? entry->bank_size : n;
@@ -4937,8 +5007,8 @@ shell_dep_error_t act_list_words(act_program_t *p, unsigned at, unsigned end,
 
 shell_dep_error_t act_compile(const char *s, size_t length,
                               act_program_t *out) {
-  return compile_profile(false, false, false, NULL, false, false, false, false,
-                         false, false, NULL, s, length, out);
+  return compile_profile(false, false, false, false, NULL, false, false, false,
+                         false, false, false, NULL, s, length, out);
 }
 
 static bool test_is(act_field_t v, const char *q) {

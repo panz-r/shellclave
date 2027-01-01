@@ -19417,7 +19417,41 @@ static void ack_cannot_borrow_a_later_repaired_transcript(void) {
   st_policy_free(b);
 }
 
+static void conditional_selects_one_exact_scalar(void) {
+  const char *s = "eligible=yes; if [[ $eligible == yes ]]; then award; fi; "
+                  "eligible='a b'; [[ $eligible != a ]]";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && !r.status);
+  e.conditions = false;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
+static void quoted_star_and_dynamic_rhs_are_literals(void) {
+  const char *s = "x='*'; y='a b'; [[ $y == \"$x\" ]] && wrong; [[ $x == '*' "
+                  "]] && [[ \"$y\" == 'a b' ]]";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(!r.status && !seen.count);
+  s = "x=a; y='*'; [[ $x == $y ]]";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  quoted_star_and_dynamic_rhs_are_literals();
+  conditional_selects_one_exact_scalar();
   ack_cannot_borrow_a_later_repaired_transcript();
   successful_journal_cannot_contain_uncredited_bytes();
   queue_verbatim_detects_ifs_loss();
