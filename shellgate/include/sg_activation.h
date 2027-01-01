@@ -557,6 +557,8 @@ typedef struct {
   bool logged; /* Require direct output.field to select this delivery field and
                   emit exactly one selected, independently framed record on
                   attempt. */
+  bool verbatim; /* Requires logged. Compare the entire selected output with the
+                    original physical interval, including its delimiter. */
 } sg_act_delivery_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1273,6 +1275,7 @@ typedef enum {
   SG_ACT_QUEUE_MISSING,
   SG_ACT_QUEUE_COLUMN,
   SG_ACT_QUEUE_LOG,
+  SG_ACT_QUEUE_BYTES,
   SG_ACT_QUEUE_SOURCE,
   SG_ACT_QUEUE_REOPEN,
   SG_ACT_QUEUE_DRAIN,

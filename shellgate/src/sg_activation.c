@@ -2358,7 +2358,8 @@ static SHELL_NONNULL(1, 2) bool encode_span(shell_act_bytes_t *out,
 }
 static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
     direct_print(audit_t *a, const shell_act_request_t *r,
-                 shell_source_span_t span, const sg_act_output_t *spec) {
+                 shell_source_span_t span, const sg_act_output_t *spec,
+                 const sg_act_delivery_t *delivery) {
   const sg_act_encoder_t *encode = spec->encode;
   if (span.start > a->bank_size || span.length > a->bank_size - span.start)
     return SHELL_DEP_EUNMODELED;
@@ -2392,6 +2393,19 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
       break;
     cursor += encode->columns;
   } while (cursor <= r->args.count);
+  if (delivery && delivery->verbatim && r->rows &&
+      a->result.finding == SG_ACT_CLEAR) {
+    unsigned row = a->row_number[r->rows[delivery->field - 1].identity];
+    if (row) {
+      size_t start = row == 1 ? 0 : a->domain->end[row - 2],
+             end = a->domain->end[row - 1];
+      if (bytes.length != end - start ||
+          memcmp(a->domain->input.data + start, bytes.bytes, bytes.length)) {
+        a->result.row = row;
+        note(a, SG_ACT_QUEUE_BYTES, r->site, r->ordinal);
+      }
+    }
+  }
   audit_print(a, &(act_print_t){.source = r->source,
                                 .site = r->site,
                                 .output = &r->fds->slot[1],
@@ -2822,6 +2836,8 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
         ++a->frames[d].credit;
     }
   }
+  if (f.delivery && f.delivery->verbatim && !f.delivery->logged)
+    return SHELL_DEP_EUNMODELED;
   bool logged = f.delivery && f.delivery->logged;
   if (logged && (!a->rule->stream || !a->rule->stream->external ||
                  f.delivery->action != SG_ACT_ROW_DELIVER))
@@ -2911,7 +2927,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     uint64_t prior = a->result.records;
     unsigned calls = a->result.emissions;
     bool partial = a->result.partial_record;
-    st = direct_print(a, r, direct.bytes, f.output);
+    st = direct_print(a, r, direct.bytes, f.output, f.delivery);
     if (st)
       return st;
     if (logged &&
