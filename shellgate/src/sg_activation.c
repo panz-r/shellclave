@@ -4912,6 +4912,28 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     if (!x || !x->status || !x->result_source ||
         a->stage_keys[x->result_source - 1].family != q->status_family)
       note(a, SG_ACT_EXIT_BINDING, r->site, r->ordinal);
+    else {
+      unsigned src = x->result_source - 1;
+      if (q->keyed_result) {
+        if (!a->stage_keys[src].known || !f.keyed)
+          return SHELL_DEP_EUNMODELED;
+        if (!f.key.length || !key_equal(a->bank, f.key, a->stage_keys[src].key))
+          note(a, SG_ACT_EXIT_BINDING, r->site, r->ordinal);
+      }
+      if (q->latest_result)
+        for (unsigned j = src + 1; j < r->ordinal; ++j) {
+          if (a->stage_keys[j].family != q->status_family)
+            continue;
+          if (q->keyed_result) {
+            if (!a->stage_keys[j].known)
+              return SHELL_DEP_EUNMODELED;
+            if (!key_equal(a->bank, f.key, a->stage_keys[j].key))
+              continue;
+          }
+          note(a, SG_ACT_EXIT_BINDING, r->site, r->ordinal);
+          break;
+        }
+    }
   }
   if (a->rule->require_exit_capture && r->exit_action) {
     if (f.role != SG_ACT_EXIT_FIELD || !f.keyed || !a->rule->exit_name_length)
@@ -6275,6 +6297,10 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->exit_rule &&
+      (rule->exit_rule->latest_result || rule->exit_rule->keyed_result) &&
+      !rule->exit_rule->status_field)
+    return true;
   if (rule->exit_rule &&
       (!!rule->exit_rule->status_field != !!rule->exit_rule->status_family ||
        rule->exit_rule->status_field > SHELL_ACT_ARGS))

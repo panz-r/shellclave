@@ -1846,6 +1846,10 @@ typedef struct {
    * from this direct request family. Literal decimal bytes never count. */
   unsigned status_field;
   uint64_t status_family;
+  /* With status_family, compare actual producer and receipt keys.
+   * latest_result excludes a newer family occurrence, restricted to
+   * the same key if keyed_result is enabled. */
+  bool keyed_result, latest_result;
 } sg_act_exit_rule_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.

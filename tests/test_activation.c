@@ -33890,7 +33890,63 @@ static void exit_result_family(void) {
   }
 }
 
+static void exit_result_freshness(void) {
+  const char *s = "probe A; rc=$?; trap \"ack A $rc\" EXIT; probe B017";
+  unsigned n = 46;
+  shell_act_entry_t e = exit_entry;
+  shell_source_span_t pool[] = {FIELD(46, 1), FIELD(47, 1), FIELD(48, 1)};
+  e.bank_size = 49;
+  e.exit_pool = pool;
+  e.exit_pool_count = 3;
+  st_policy_t *a = shape("ack * *");
+  sg_act_form_t f = {.shape = a};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  st_policy_t *produce = shape("probe *");
+  sg_act_exit_rule_t policy = {.status_field = 2, .status_family = 9};
+  rule.exit_rule = &policy;
+  sg_act_form_t fs[] = {
+      {.shape = produce, .key = 1, .raw = 7, .result_family = 9},
+      {.shape = a, .key = 1}};
+  rule.forms = fs;
+  rule.count = 2;
+  e.saved_results = true;
+  policy.keyed_result = policy.latest_result = true;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  policy.keyed_result = false;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_EXIT_BINDING);
+  st_policy_free(produce);
+  st_policy_free(a);
+  {
+    const char *s = "probe A; rc=$?; trap \"ack A $rc\" EXIT; probe A017";
+    unsigned n = 46;
+    shell_act_entry_t e = exit_entry;
+    shell_source_span_t pool[] = {FIELD(46, 1), FIELD(47, 1), FIELD(48, 1)};
+    e.bank_size = 49;
+    e.exit_pool = pool;
+    e.exit_pool_count = 3;
+    st_policy_t *a = shape("ack * *");
+    sg_act_form_t f = {.shape = a};
+    sg_act_rule_t rule = {.forms = &f, .count = 1};
+    st_policy_t *produce = shape("probe *");
+    sg_act_exit_rule_t policy = {.status_field = 2, .status_family = 9};
+    rule.exit_rule = &policy;
+    sg_act_form_t fs[] = {
+        {.shape = produce, .key = 1, .raw = 7, .result_family = 9},
+        {.shape = a, .key = 1}};
+    rule.forms = fs;
+    rule.count = 2;
+    e.saved_results = true;
+    policy.keyed_result = policy.latest_result = true;
+    sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+    CHECK(got.finding == SG_ACT_EXIT_BINDING);
+    st_policy_free(produce);
+    st_policy_free(a);
+  }
+}
+
 int main(void) {
+  exit_result_freshness();
   exit_result_family();
   exit_dedicated_forms();
   exit_request_boundary();
