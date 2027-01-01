@@ -31918,7 +31918,25 @@ static void case_group_components(void) {
   CHECK(seen.count == 1 && !seen.case_match[0]);
 }
 
+static void case_measure_parts(void) {
+  const char *s =
+      "f(){ x=é; case \"${#x}:${#1}\" in 1:3) hit ;; *) miss ;; esac; }; f xyz";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.case_dispatch = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && s[seen.head[0]] == 'h');
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_EITHER;
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  case_measure_parts();
   case_group_components();
   case_array_parts();
   case_lazy_choice_parts();

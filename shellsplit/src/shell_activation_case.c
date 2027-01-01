@@ -62,6 +62,16 @@ shell_dep_error_t act_case_parts(act_program_t *p, shell_source_span_t span,
           at = close + 1;
           continue;
         }
+        if (close < end && s[close] == '}' && close > at + 1 && s[at] == '#' &&
+            piece_ref(s, (shell_source_span_t){at + 1, close - at - 1},
+                      positional, &w) &&
+            (w.role == ACT_INDEX || w.role == ACT_NAMED)) {
+          w.other = w.role;
+          w.role = ACT_CASE_LENGTH;
+          p->words[p->used++] = w;
+          at = close + 1;
+          continue;
+        }
         if (close < end && s[close] == '}' && p->indexed_arrays &&
             act_array_subject(s, (shell_source_span_t){at - 2, close - at + 3},
                               &w)) {
@@ -112,6 +122,8 @@ shell_dep_error_t act_case_parts(act_program_t *p, shell_source_span_t span,
 static shell_dep_error_t piece_value(const act_program_t *p, act_word_t w,
                                      const act_subject_t *frame,
                                      act_subject_t *out) {
+  if (w.role == ACT_CASE_LENGTH)
+    w.role = w.other;
   if (w.role == ACT_SIZE) {
     const act_array_t *map = act_array_get(frame->bindings, p->source, w.bytes);
     if (!map)
@@ -168,6 +180,27 @@ shell_dep_error_t act_case_render(const act_program_t *p, unsigned start,
     shell_dep_error_t st = piece_value(p, p->words[start + i], frame, &part);
     if (st)
       return st;
+    char digits[3 * sizeof(size_t)];
+    if (p->words[start + i].role == ACT_CASE_LENGTH) {
+      size_t n = part.length;
+      if (frame->mode != SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) {
+        shell_scalar_character_bounds_t bounds;
+        if (!shell_scalar_character_bounds(part.bytes, n, &bounds))
+          return SHELL_DEP_ETRUNC;
+        if (!bounds.utf8_valid ||
+            (frame->mode == SHELL_DEP_ENTRY_CHARACTERS_EITHER &&
+             bounds.lower != n))
+          return SHELL_DEP_EUNMODELED;
+        n = bounds.lower;
+      }
+      size_t pos = sizeof digits;
+      do {
+        digits[--pos] = (char)('0' + n % 10);
+        n /= 10;
+      } while (n);
+      part.bytes = digits + pos;
+      part.length = sizeof digits - pos;
+    }
     if (part.length > ACT_CASE_BYTES - used)
       return SHELL_DEP_ETRUNC;
     memcpy(buf + used, part.bytes, part.length);
