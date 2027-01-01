@@ -2417,6 +2417,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
         a->result.helper = child.executable;
     }
   }
+  uint64_t prior_state = a->result.state;
   if (a->rule->service && f.change && f.change->probe) {
     if (r->stage || r->worker || f.width != 2u || !f.alternative)
       return SHELL_DEP_EUNMODELED;
@@ -2586,7 +2587,16 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     }
     if (!f.output || f.helper)
       return SHELL_DEP_EUNMODELED;
-    if (f.output->cases) {
+    if (f.output->when) {
+      if (!a->rule->service || r->stage || r->worker || f.output->field ||
+          f.output->cases || f.output->separate_failure)
+        return SHELL_DEP_EUNMODELED;
+      *r->output = (shell_act_output_t){
+          .known = true,
+          .bytes = (prior_state & f.output->when) == f.output->when
+                       ? f.output->bytes
+                       : f.output->alternate};
+    } else if (f.output->cases) {
       if (f.output->field || f.output->separate_failure)
         return SHELL_DEP_EUNMODELED;
       if (f.output->case_count > 256)

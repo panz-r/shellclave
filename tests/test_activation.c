@@ -16406,7 +16406,39 @@ static void three_way_query_distinguishes_empty_from_failure(void) {
   st_policy_free(b);
 }
 
+static void entry_getter_can_restore_each_distinct_snapshot(void) {
+  const char *s = "x=$(fetch); emit \"$x\"bluegreen";
+  unsigned n = 21;
+  shell_act_entry_t e = clean;
+  e.scalar_output = true;
+  e.bank_size = strlen(s);
+  st_policy_t *p = shape("fetch"), *b = shape("emit *");
+  sg_act_output_t output = {.bytes = FIELD(n, 9)};
+  sg_act_form_t f[] = {{.shape = p, .output = &output}, {.shape = b}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  uint64_t worlds[] = {0, 1};
+  sg_act_service_t service = {.worlds = worlds, .world_count = 2, .restore = 1};
+  rule.service = &service;
+  sg_act_item_t items[] = {{.name = {"blue", 4}, .set = 1},
+                           {.name = {"green", 5}, .clear = 1}};
+  sg_act_change_t setter = {.items = items, .item_count = 2, .field = 1},
+                  getter = {.clear = 1};
+  f[0].change = &getter;
+  f[1].change = &setter;
+  output.bytes.length = 4;
+  output.alternate = FIELD(n + 4, 5);
+  output.when = 1;
+  sg_act_paths_t got = sg_act_paths(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && (got.routes == 2 && got.complete));
+  output.when = 0;
+  CHECK(sg_act_paths(s, n, &e, &rule).witness.finding ==
+        SG_ACT_SERVICE_RESTORE);
+  st_policy_free(p);
+  st_policy_free(b);
+}
+
 int main(void) {
+  entry_getter_can_restore_each_distinct_snapshot();
   three_way_query_distinguishes_empty_from_failure();
   masked_capture_policy_keeps_original_raw_byte();
   declaration_success_is_distinct_from_producer_success();

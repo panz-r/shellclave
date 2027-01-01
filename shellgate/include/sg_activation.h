@@ -414,6 +414,10 @@ typedef struct {
    * required. Mutually exclusive with other selectors. */
   const sg_act_output_case_t *cases;
   size_t case_count;
+  /* When nonzero, emit bytes if all selected live facts hold before
+   * commit, otherwise emit alternate. Sequential service scope only. */
+  uint64_t when;
+  shell_source_span_t alternate;
 } sg_act_output_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
