@@ -138,7 +138,8 @@ static shell_dep_error_t make_plan(const char *word, size_t len,
         size_t start = pos;
         while (pos < len && atom_byte((unsigned char)word[pos]))
           ++pos;
-        if (start == pos || pos == len || span_count == SHELL_PRODUCT_SPANS)
+        if ((!ranges && start == pos) || pos == len ||
+            span_count == SHELL_PRODUCT_SPANS)
           return SHELL_DEP_EUNMODELED;
         spans[span_count++] = (shell_product_atom_t){
             .start = (uint16_t)start, .length = (uint16_t)(pos - start)};
@@ -149,6 +150,8 @@ static shell_dep_error_t make_plan(const char *word, size_t len,
           return SHELL_DEP_EUNMODELED;
       }
       if (ranges && span_count == head + 1u) {
+        if (!spans[head].length)
+          return SHELL_DEP_EUNMODELED;
         shell_dep_error_t st = sequence(word, spans, head, &span_count);
         if (st)
           return st;
@@ -289,14 +292,14 @@ unsigned shell_product_project(const shell_product_table_t *t,
   const shell_product_plan_t *p = &ref.site->plan;
   unsigned first = ref.offset, last = first + field.length, axis = 0, used = 0,
            at = 0;
-  for (unsigned j = 0; j < p->width && at < last; j++) {
+  for (unsigned j = 0; j < p->width && (at < last || ref.whole); j++) {
     shell_product_piece_t d = p->pieces[j];
     shell_product_atom_t atom = selected(p, ref.rank, j);
     bool variable = d.count > 1 || atom.generated;
     if (variable)
       ++axis;
     unsigned end = at + atom_size(atom);
-    if (end > first) {
+    if ((end > first && at < last) || (ref.whole && end == at)) {
       unsigned lo = first > at ? first : at, hi = end < last ? end : last;
       out[used++] = (shell_product_source_t){
           .bytes = {ref.site->word.start + atom.start +

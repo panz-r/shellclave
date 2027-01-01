@@ -58,7 +58,9 @@ typedef struct {
  * Supply count scratch records disjoint from bank, words and out.
  * Failure leaves bank and out unchanged; scratch is unspecified.
  * Preparation also supports decimal and same-case ASCII letter
- * sequences with optional signed step.
+ * sequences with optional signed step, and empty list alternatives.
+ * Raw ranks include null products; unquoted argv omits zero-byte
+ * results after composition. Whole-field projections keep empty axes.
  * Each generated number depends on its entire range expression.
  * On success use out->used as the new immutable bank size. */
 shell_dep_error_t

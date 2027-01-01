@@ -6030,12 +6030,14 @@ shell_dep_error_t act_expand_bound(const act_jobs_t *state, const char *s,
     const act_word_t *w = words + k;
     if (w->role == ACT_PRODUCT) {
       const shell_product_t *site = state->products->items + w->index;
-      if (site->plan.count > SHELL_ACT_ARGS - width)
-        return SHELL_DEP_ETRUNC;
-      for (unsigned j = 0; j < site->plan.count; ++j)
-        plan[width++] =
-            (act_word_t){.bytes = {site->offsets[j],
-                                   site->offsets[j + 1u] - site->offsets[j]}};
+      for (unsigned j = 0; j < site->plan.count; ++j) {
+        unsigned length = site->offsets[j + 1u] - site->offsets[j];
+        if (!length)
+          continue;
+        if (width == SHELL_ACT_ARGS)
+          return SHELL_DEP_ETRUNC;
+        plan[width++] = (act_word_t){.bytes = {site->offsets[j], length}};
+      }
       continue;
     }
     if (w->role == ACT_MATCH && w->limited) {
