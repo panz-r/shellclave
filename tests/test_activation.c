@@ -5370,7 +5370,29 @@ static void missing_listing_is_not_an_empty_directory(void) {
   CHECK(act_locate(s, FIELD(0, 3), &dir, &out, &skip) == SHELL_DEP_EUNMODELED);
 }
 
+static void dot_filter_starts_after_the_directory(void) {
+  const char *s = "a/*a/.xa/y";
+  shell_source_span_t names[] = {FIELD(3, 4), FIELD(7, 3)};
+  shell_act_location_t loc = {
+      .prefix = FIELD(0, 2), .names = names, .count = 2};
+  shell_act_directory_t dir = {.locations = &loc, .location_count = 1};
+  act_values_t values;
+  shell_act_glob_t event;
+  CHECK(act_glob_word(s, FIELD(0, 3), &dir, 0, &values, &event) ==
+            SHELL_DEP_OK &&
+        values.count == 1 && values.fields[0].start == 7 &&
+        values.fields[0].length == 3);
+  CHECK(act_glob_word(s, FIELD(0, 3), &dir, SHELL_ACT_DOT, &values, &event) ==
+            SHELL_DEP_OK &&
+        values.count == 2 && values.fields[0].start == 3);
+  loc.count = 0;
+  CHECK(act_glob_word(s, FIELD(0, 3), &dir, 0, &values, &event) ==
+            SHELL_DEP_OK &&
+        event.action == SHELL_ACT_RETAINED && values.fields[0].length == 3);
+}
+
 int main(void) {
+  dot_filter_starts_after_the_directory();
   missing_listing_is_not_an_empty_directory();
   prefixed_entries_need_the_same_parent();
   source_inherits_the_exact_caller_trace();

@@ -56,8 +56,17 @@ shell_dep_error_t act_matches(const char *s, shell_source_span_t pattern,
                               const shell_act_directory_t *dir, bool dot,
                               act_values_t *out) {
   act_values_t values = {0};
-  for (unsigned j = 0; j < dir->count; ++j) {
-    shell_source_span_t name = dir->names[j];
+  shell_act_directory_t scoped;
+  unsigned skip;
+  shell_dep_error_t resolved = act_locate(s, pattern, dir, &scoped, &skip);
+  if (resolved != SHELL_DEP_OK)
+    return resolved;
+  pattern.start += skip;
+  pattern.length -= skip;
+  for (unsigned j = 0; j < scoped.count; ++j) {
+    shell_source_span_t name = scoped.names[j];
+    name.start += skip;
+    name.length -= skip;
     if (!dot && s[name.start] == '.' && s[pattern.start] != '.')
       continue;
     bool match;
@@ -68,7 +77,7 @@ shell_dep_error_t act_matches(const char *s, shell_source_span_t pattern,
       continue;
     if (values.count == SHELL_ACT_ARGS)
       return SHELL_DEP_ETRUNC;
-    values.fields[values.count++] = name;
+    values.fields[values.count++] = scoped.names[j];
   }
   *out = values;
   return SHELL_DEP_OK;
