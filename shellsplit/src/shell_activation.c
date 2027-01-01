@@ -2003,10 +2003,15 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       } else if (rhs->role == ACT_NAMED) {
         const act_binding_t *source =
             act_lookup(&m->jobs, p->source, rhs->bytes);
-        if (!source || source->kind == ACT_BIND_ARRAY ||
-            source->kind == ACT_BIND_UNSET)
-          return SHELL_DEP_EUNMODELED;
-        b = *source;
+        if (source && source->kind == ACT_BIND_UNSET && !source->latent &&
+            p->parser && same(p->source, rhs->bytes, p->parser->optarg)) {
+          b = (act_binding_t){.value = {rhs->bytes.start, 0}};
+        } else {
+          if (!source || source->kind == ACT_BIND_ARRAY ||
+              source->kind == ACT_BIND_UNSET)
+            return SHELL_DEP_EUNMODELED;
+          b = *source;
+        }
         b.name = op->head;
       } else {
         act_values_t expanded;
@@ -2694,6 +2699,17 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (st)
         return st;
       raw = truth ? 0 : 1;
+    } else if (p->parser && op->kind == ACT_TEST && op->count == 2 &&
+               p->words[op->words].role == ACT_LITERAL &&
+               spelling(p->source, p->words[op->words].bytes, "-v") &&
+               p->words[op->words + 1].role == ACT_LITERAL &&
+               spelling(p->source, p->words[op->words + 1].bytes, "OPTARG")) {
+      const act_binding_t *b =
+          act_lookup(&m->jobs, p->source, p->parser->optarg);
+      if (!b || b->latent ||
+          (b->kind != ACT_BIND_BYTES && b->kind != ACT_BIND_UNSET))
+        return SHELL_DEP_EUNMODELED;
+      raw = b->kind == ACT_BIND_UNSET;
     } else if (op->kind == ACT_TEST && op->prefix.role == ACT_ELEMENT) {
       const act_cell_t *hit;
       shell_dep_error_t st =
@@ -4391,6 +4407,7 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   }
   for (unsigned i = 0; i < r->count; ++i) {
     if (i == 0 && p->indexed_arrays && op.kind == ACT_TEST && op.count == 2 &&
+        !spelling(p->source, r->words[1].bytes, "OPTARG") &&
         r->words[0].role == ACT_LITERAL &&
         spelling(p->source, r->words[0].bytes, "-v") &&
         r->words[1].role == ACT_LITERAL) {
@@ -5499,6 +5516,11 @@ shell_dep_error_t act_expand_bound(const act_jobs_t *state, const char *s,
     if (plan[i].role != ACT_NAMED)
       continue;
     const act_binding_t *binding = act_lookup(state, s, plan[i].bytes);
+    if (binding && binding->kind == ACT_BIND_UNSET && !binding->latent &&
+        state->parser && same(s, plan[i].bytes, state->parser->optarg)) {
+      plan[i] = (act_word_t){.bytes = {plan[i].bytes.start, 0}};
+      continue;
+    }
     if (!binding || binding->kind != ACT_BIND_BYTES)
       return SHELL_DEP_EUNMODELED;
     plan[i] = (act_word_t){.role = ACT_LITERAL, .bytes = binding->value};

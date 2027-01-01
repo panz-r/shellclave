@@ -26486,7 +26486,27 @@ index_projection_distinguishes_held_clusters_saved_bytes_and_live_values(void) {
         !seen.count);
 }
 
+static void
+empty_option_argument_and_unset_flag_expand_but_differ_in_presence(void) {
+  const char *s =
+      "f(){ getopts ab: o; test -v OPTARG && had \"$OPTARG\"; getopts ab: o; "
+      "x=\"$OPTARG\"; test -v OPTARG || gone \"$x\"; }; f -b \"\" -aOPTARG?";
+  unsigned n = 123;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(seen.count == 2 && seen.fields[0] == 1 && seen.fields[1] == 1 &&
+        seen.head[1] == (unsigned)(strstr(s, "gone") - s) && r.scans == 2);
+}
+
 int main(void) {
+  empty_option_argument_and_unset_flag_expand_but_differ_in_presence();
   index_projection_distinguishes_held_clusters_saved_bytes_and_live_values();
   shift_after_getopts_keeps_the_first_operand_and_all_empty_fields();
   numeric_cursor_assignments_clear_partial_clusters_without_overreading();
