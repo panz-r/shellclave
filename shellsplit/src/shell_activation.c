@@ -1161,7 +1161,30 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   }
   if (op.kind == ACT_REQUEST) {
     const char *s = p->source;
-    if (spelling(s, r->head, "command")) {
+    if (spelling(s, r->head, "export")) {
+      unsigned first = 0;
+      op.value = 1;
+      if (r->count && r->words[0].role == ACT_LITERAL &&
+          spelling(s, r->words[0].bytes, "-n")) {
+        first = 1;
+        op.value = 0;
+      }
+      if (first < r->count && r->words[first].role == ACT_LITERAL &&
+          spelling(s, r->words[first].bytes, "--"))
+        ++first;
+      if (first == r->count)
+        return SHELL_DEP_EUNMODELED;
+      for (unsigned k = first; k < r->count; ++k) {
+        shell_source_span_t n = r->words[k].bytes;
+        if (r->words[k].role != ACT_LITERAL || !identifier(s, n) ||
+            !shell_builtin_plain_scalar_name(s + n.start, n.length) ||
+            spelling(s, n, "PATH") || spelling(s, n, "LC_ALL"))
+          return SHELL_DEP_EUNMODELED;
+      }
+      op.kind = ACT_ATTRIBUTE;
+      op.words += first;
+      op.count -= first;
+    } else if (spelling(s, r->head, "command")) {
       unsigned first = 0;
       if (r->count && r->words[0].role == ACT_LITERAL &&
           spelling(s, r->words[0].bytes, "--"))
