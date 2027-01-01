@@ -492,7 +492,14 @@ static shell_dep_error_t record_attempt(audit_t *a,
     unsigned mid = lo + (hi - lo) / 2;
     int cmp = attempt_order(r->source, item, a->inventory[mid]);
     if (!cmp) {
-      const attempt_t *prior = a->inventory + mid;
+      attempt_t *prior = a->inventory + mid;
+      if (form->idempotent) {
+        /* Any incompatible history destroys the common-token proof. */
+        if (prior->domain != item.domain ||
+            !key_equal(r->source, prior->token, item.token))
+          prior->domain = 0;
+        return SHELL_DEP_OK;
+      }
       if (item.domain && item.domain == prior->domain &&
           key_equal(r->source, item.token, prior->token))
         return SHELL_DEP_OK;

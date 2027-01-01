@@ -6255,7 +6255,31 @@ static void retry_tokens_must_be_stable_and_nonempty(void) {
   st_policy_free(p);
 }
 
+static void idempotent_forms_cannot_protect_an_unrelated_retry(void) {
+  const char *s = "submit A; submit A";
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  st_policy_t *p = shape("submit *");
+  sg_act_attempt_t contract = {.family = 1, .field = 1};
+  sg_act_form_t f = {.shape = p, .attempt = &contract, .raw = 17};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .check_attempts = true};
+  contract.idempotent = true;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_t *q = shape("publish *");
+  sg_act_attempt_t other = {.family = 1, .field = 1};
+  sg_act_form_t forms[] = {f, {.shape = q, .attempt = &other}};
+  rule.forms = forms;
+  rule.count = 2;
+  s = "submit A; publish A";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding == SG_ACT_RETRY);
+  other.family = 2;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+  st_policy_free(q);
+}
+
 int main(void) {
+  idempotent_forms_cannot_protect_an_unrelated_retry();
   retry_tokens_must_be_stable_and_nonempty();
   failed_attempts_still_count_on_each_route();
   body_balance_cannot_be_repaired_after_break();
