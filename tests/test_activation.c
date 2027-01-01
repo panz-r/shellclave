@@ -7738,7 +7738,20 @@ static void descriptor_operands_are_not_filenames(void) {
   CHECK(!act_fd_parse(">&$x", 0, 4, &a, &end));
 }
 
+static void joint_open_is_not_a_background_marker(void) {
+  act_redir_t a;
+  unsigned end;
+  CHECK(act_fd_parse("&>log", 0, 5, &a, &end) && a.both && a.dst == 1 &&
+        a.mode == SHELL_ACT_TRUNCATE);
+  CHECK(act_fd_parse("&>>log", 0, 6, &a, &end) && a.both &&
+        a.mode == SHELL_ACT_APPEND);
+  CHECK(!act_fd_parse("& >log", 0, 6, &a, &end));
+  CHECK(!act_fd_parse("&>&2", 0, 4, &a, &end));
+  CHECK(!act_fd_parse("&>|x", 0, 4, &a, &end));
+}
+
 int main(void) {
+  joint_open_is_not_a_background_marker();
   descriptor_operands_are_not_filenames();
   file_actions_retain_access_and_exact_target();
   detached_numbers_are_arguments();

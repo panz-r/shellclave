@@ -130,7 +130,14 @@ bool act_fd_parse(const char *s, unsigned start, unsigned end, act_redir_t *out,
                   unsigned *after) {
   act_redir_t r = {0};
   unsigned pos;
-  if (!act_fd_prefix(s, start, end, &pos, &r.dst))
+  if (start < end && s[start] == '&' && start + 1 < end &&
+      s[start + 1] == '>') {
+    r.both = true;
+    r.dst = 1;
+    pos = start + 1;
+    if (pos + 1 < end && (s[pos + 1] == '&' || s[pos + 1] == '|'))
+      return false;
+  } else if (!act_fd_prefix(s, start, end, &pos, &r.dst))
     return false;
   bool input = s[pos++] == '<';
   bool duplicate = pos < end && s[pos] == '&';
