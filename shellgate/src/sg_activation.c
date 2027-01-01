@@ -3517,7 +3517,8 @@ static void product_begin(audit_t *a, const shell_act_entry_t *e) {
       a->result.required_ranks |= UINT64_C(1) << j;
 }
 static void product_claim(audit_t *a, const shell_act_request_t *r,
-                          unsigned field, unsigned char raw) {
+                          unsigned field, unsigned char raw,
+                          const sg_act_tuples_t *contract) {
   shell_product_ref_t ref;
   if (!r->products ||
       !shell_product_find(r->products, r->args.fields[field - 1], &ref) ||
@@ -3560,6 +3561,13 @@ static void product_claim(audit_t *a, const shell_act_request_t *r,
     }
   }
   uint64_t bit = UINT64_C(1) << ref.rank;
+  if (contract->dependent) {
+    if (!(a->result.claimed_ranks & bit) && a->result.finding == SG_ACT_CLEAR) {
+      tuple_note(a, r, SG_ACT_PRODUCT_DEPENDENCY, field);
+      a->result.product_rank = ref.rank + 1u;
+    }
+    return;
+  }
   if (a->rule->product->attempts &&
       ++a->rank_attempts[ref.rank] > a->rule->product->attempts &&
       a->result.finding == SG_ACT_CLEAR) {
@@ -3585,6 +3593,8 @@ static void product_claim(audit_t *a, const shell_act_request_t *r,
 static shell_dep_error_t tuple_event(audit_t *a, const shell_act_request_t *r,
                                      const sg_act_tuples_t *q,
                                      unsigned char raw) {
+  if ((q->dependent && !q->claim) || (q->claim && (r->worker || r->stage)))
+    return SHELL_DEP_EUNMODELED;
   if (q->claim && (!a->product_site || q->claim > q->width))
     return SHELL_DEP_EUNMODELED;
   if (!q->first || !q->width || !q->allowed)
@@ -3666,7 +3676,7 @@ static shell_dep_error_t tuple_event(audit_t *a, const shell_act_request_t *r,
       }
     }
     if (ok && q->claim)
-      product_claim(a, r, at + q->claim, raw);
+      product_claim(a, r, at + q->claim, raw, q);
     ++a->result.checked_tuples;
     if (!ok)
       tuple_note(a, r, SG_ACT_TUPLE_DENIED, at + 1u);
@@ -3827,6 +3837,8 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     sg_act_selection_t nested;
 
     st = sg_act_helper_select(r, f.helper, &child, &nested);
+    if (st == SHELL_DEP_OK && nested.tuples && nested.tuples->claim && r->stage)
+      return SHELL_DEP_EUNMODELED;
     if (st == SHELL_DEP_OK && nested.tuples) {
       bool clear = a->result.finding == SG_ACT_CLEAR;
       if (nested.tuples->claim && a->rule->product &&

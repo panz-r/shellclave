@@ -1008,6 +1008,9 @@ typedef struct {
                        * coverage. */
   unsigned first, width, footer;
   const st_policy_t *allowed;
+  /* With claim, test earlier settlement instead of adding credit.
+   * Checked on the attempt. Temporal claims are synchronous only. */
+  bool dependent;
   unsigned claim; /* One-based column within each tuple to charge against
                      rule.product. */
 } sg_act_tuples_t;
@@ -2127,6 +2130,7 @@ typedef enum {
   SG_ACT_PRODUCT_PASS,
   SG_ACT_PRODUCT_CELL,
   SG_ACT_PRODUCT_FRAME,
+  SG_ACT_PRODUCT_DEPENDENCY,
   SG_ACT_TUPLE_WIDTH,
   SG_ACT_TUPLE_DENIED,
   SG_ACT_TUPLE_AXES,
