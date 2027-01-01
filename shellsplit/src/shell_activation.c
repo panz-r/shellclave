@@ -2190,11 +2190,11 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
             return st;
           continue;
         }
-        if (w->role == ACT_SIZE || w->role == ACT_COUNT ||
-            w->role == ACT_RESULT || w->role == ACT_CHOICE ||
-            w->role == ACT_MATCH || w->role == ACT_VECTOR ||
-            w->role == ACT_VALUES || w->role == ACT_KEYS ||
-            w->role == ACT_ELEMENT) {
+        if (w->role == ACT_COMPOSED || w->role == ACT_SIZE ||
+            w->role == ACT_COUNT || w->role == ACT_RESULT ||
+            w->role == ACT_CHOICE || w->role == ACT_MATCH ||
+            w->role == ACT_VECTOR || w->role == ACT_VALUES ||
+            w->role == ACT_KEYS || w->role == ACT_ELEMENT) {
           a.name = (shell_source_span_t){0};
           a.kind = ACT_EXIT_LOOKUP;
           *slot = (act_registration_t){.action = a, .window = w};
@@ -3947,6 +3947,31 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
     unsigned total = 0;
     for (unsigned k = 0; k < m.registration.count; ++k) {
       const act_registration_t *slot = m.registration.slots + k;
+      if (slot->window && slot->window->role == ACT_COMPOSED) {
+        if (p->uses_read)
+          return SHELL_DEP_EUNMODELED;
+        if (total == SHELL_ACT_ARGS)
+          return SHELL_DEP_ETRUNC;
+        const act_frame_t *last = m.terminal_args ? m.terminal_args : &m.root;
+        act_subject_t frame = {
+            .positional = {last->values.fields + last->offset,
+                           last->values.count - last->offset},
+            .bindings = &m.jobs,
+            .live_status = result.byte,
+            .mode = m.mode};
+        char text[ACT_CASE_BYTES];
+        size_t n;
+        st = act_case_render(p, (unsigned)slot->window->index,
+                             slot->window->length, &frame, text, &n);
+        if (st)
+          return st;
+        st = exit_intern(p, text, n, fields + total);
+        if (st)
+          return st;
+        evidence[total++] = (shell_act_exit_field_t){
+            .phase = SHELL_ACT_EXIT_LATE, .synthetic = true};
+        continue;
+      }
       if (slot->window && slot->window->role == ACT_RESULT) {
         if (total == SHELL_ACT_ARGS)
           return SHELL_DEP_ETRUNC;
@@ -4891,6 +4916,7 @@ static shell_dep_error_t exit_words(act_program_t *p, shell_source_span_t word,
     ++at;
   a->command = (shell_source_span_t){start, at - start};
   a->kind = ACT_EXIT_LIST;
+  act_word_t fields[SHELL_ACT_ARGS];
   op->count = 0;
   while ((at = blanks(s, at, end)) < end) {
     if (op->count == SHELL_ACT_ARGS || p->used == ACT_WORDS)
@@ -4918,7 +4944,7 @@ static shell_dep_error_t exit_words(act_program_t *p, shell_source_span_t word,
         act_operand(s, part, (shell_source_span_t){0}, &literal) &&
         literal.role == ACT_LITERAL) {
       field.bytes = literal.bytes;
-      p->words[p->used++] = field;
+      fields[op->count] = field;
       ++op->count;
       continue;
     }
@@ -4926,7 +4952,7 @@ static shell_dep_error_t exit_words(act_program_t *p, shell_source_span_t word,
     if (s[word.start] == 39 &&
         act_operand(s, part, (shell_source_span_t){0}, &window) &&
         window.role == ACT_VECTOR) {
-      p->words[p->used++] = window;
+      fields[op->count] = window;
       ++op->count;
       continue;
     }
@@ -4934,37 +4960,37 @@ static shell_dep_error_t exit_words(act_program_t *p, shell_source_span_t word,
         act_array_word(s, part, &window) &&
         (window.role == ACT_VALUES || window.role == ACT_KEYS ||
          window.role == ACT_ELEMENT || window.role == ACT_SIZE)) {
-      p->words[p->used++] = window;
+      fields[op->count] = window;
       ++op->count;
       continue;
     }
     if (s[word.start] == 39 && act_match_word(s, part, true, &window)) {
       p->uses_matches = true;
-      p->words[p->used++] = window;
+      fields[op->count] = window;
       ++op->count;
       continue;
     }
     if (s[word.start] == 39 && p->choices &&
         act_choice_decode(s, part, &window)) {
-      p->words[p->used++] = window;
+      fields[op->count] = window;
       ++op->count;
       continue;
     }
     if (s[word.start] == 39 &&
         (spelling(s, part, "\"$?\"") || spelling(s, part, "\"${?}\""))) {
-      p->words[p->used++] = (act_word_t){.role = ACT_RESULT};
+      fields[op->count] = (act_word_t){.role = ACT_RESULT};
       ++op->count;
       continue;
     }
     if (s[word.start] == '"' &&
         (spelling(s, ref, "$?") || spelling(s, ref, "${?}"))) {
-      p->words[p->used++] = (act_word_t){.role = ACT_RESULT, .limited = true};
+      fields[op->count] = (act_word_t){.role = ACT_RESULT, .limited = true};
       ++op->count;
       continue;
     }
     if (s[word.start] == 39 &&
         (spelling(s, part, "\"$#\"") || spelling(s, part, "\"${#}\""))) {
-      p->words[p->used++] = (act_word_t){.role = ACT_COUNT};
+      fields[op->count] = (act_word_t){.role = ACT_COUNT};
       ++op->count;
       continue;
     }
@@ -4999,9 +5025,17 @@ static shell_dep_error_t exit_words(act_program_t *p, shell_source_span_t word,
           return SHELL_DEP_EUNMODELED;
         field.index = ACT_EXIT_LOOKUP;
       } else if (s[word.start] == 39 && s[part.start] == '"') {
-        if (!job_ref(s, part, false, &field.bytes) || !field.bytes.length)
-          return SHELL_DEP_EUNMODELED;
-        field.index = ACT_EXIT_LOOKUP;
+        if (job_ref(s, part, false, &field.bytes) && field.bytes.length)
+          field.index = ACT_EXIT_LOOKUP;
+        else {
+          act_op_t expr = {0};
+          shell_dep_error_t st = act_case_parts(p, part, true, &expr);
+          if (st)
+            return st;
+          field = (act_word_t){.role = ACT_COMPOSED,
+                               .index = (int)expr.words,
+                               .length = expr.count};
+        }
       } else {
         if (s[word.start] != '"' || s[part.start] != '$' ||
             !job_ref(s, part, true, &field.bytes) || !field.bytes.length)
@@ -5009,9 +5043,14 @@ static shell_dep_error_t exit_words(act_program_t *p, shell_source_span_t word,
         field.index = ACT_EXIT_CAPTURE;
       }
     }
-    p->words[p->used++] = field;
+    fields[op->count] = field;
     ++op->count;
   }
+  if (op->count > ACT_WORDS - p->used)
+    return SHELL_DEP_ETRUNC;
+  op->words = p->used;
+  memcpy(p->words + p->used, fields, sizeof *fields * op->count);
+  p->used += op->count;
   return SHELL_DEP_OK;
 }
 static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,

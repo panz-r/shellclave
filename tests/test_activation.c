@@ -33245,7 +33245,27 @@ static void exit_live_counts(void) {
   st_policy_free(a);
 }
 
+static void exit_composite_values(void) {
+  const char *s = "x=old; trap 'ack -- \"out/${x##*/}\" \"$x:$?\" done' EXIT; "
+                  "x=a/b; exit 19a/b:19out/b";
+  unsigned n = 69;
+  shell_act_entry_t e = exit_entry;
+  shell_source_span_t pool[] = {FIELD(69, 6), FIELD(75, 5)};
+  e.bank_size = 80;
+  e.exit_pool = pool;
+  e.exit_pool_count = 2;
+  st_policy_t *a = shape("ack -- out/b a/b:19 done");
+  sg_act_form_t f = {.shape = a};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.report.status == 19);
+  e.exit_pool_count = 1;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(a);
+}
+
 int main(void) {
+  exit_composite_values();
   exit_live_counts();
   exit_status_time();
   exit_status_vocabulary();

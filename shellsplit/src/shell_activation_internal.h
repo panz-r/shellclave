@@ -11,6 +11,7 @@ typedef enum {
   ACT_LITERAL,
   ACT_PRODUCT,
   ACT_AUTO_KEY,
+  ACT_COMPOSED, /* One bounded expression in the instruction arena. */
   ACT_CASE_LENGTH,
   ACT_CASE_SLICE,
   ACT_CASE_TRIM,
