@@ -36,7 +36,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
       return SHELL_DEP_EUNMODELED;
     selected = f;
   }
-  if (!selected)
+  if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
   sg_act_selection_t found = {.role = selected->role,
                               .raw = selected->raw,
@@ -227,6 +227,15 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   return SHELL_DEP_OK;
 }
 static void finish_audit(audit_t *a) {
+  if (a->result.report.blocked) {
+    if (a->rule->close_before_join) {
+      note(a, SG_ACT_RETAINED_WRITER, a->result.report.wait_site,
+           a->result.report.requests);
+      a->result.status = SG_EFFECT_MATCH;
+    } else
+      a->result.status = SG_EFFECT_UNKNOWN;
+    return;
+  }
   if (a->rule->require_exit_capture && !a->exit_selected)
     note(a, SG_ACT_EXIT_MISSING, (shell_source_span_t){0},
          a->result.report.requests);
@@ -279,6 +288,14 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
     result.analysis = act_analyze(&p, apply_request, &a, &a.result.report);
     if (result.analysis != SHELL_DEP_OK)
       return result;
+    if (a.result.report.blocked) {
+      finish_audit(&a);
+      result.status = a.result.status;
+      result.witness = a.result;
+      if (result.status == SG_EFFECT_UNKNOWN)
+        result.analysis = SHELL_DEP_EUNMODELED;
+      return result;
+    }
     ++result.routes;
     const shell_act_report_t *report = &a.result.report;
     uint64_t *plane = report->aborted ? aborted : normal;

@@ -1769,7 +1769,26 @@ static void only_released_drain_supplies_raw_wait_byte(void) {
         report.steps == 4);
 }
 
+static void drain_contract_cannot_be_borrowed_by_regular_requests(void) {
+  st_policy_t *p = shape("sink");
+  sg_act_form_t f = {.shape = p, .role = SG_ACT_DRAIN, .raw = 7};
+  shell_act_request_t r = {
+      .source = "sink", .command = FIELD(0, 4), .drain = true, .worker = 1};
+  sg_act_selection_t selected;
+  CHECK(sg_act_select(&r, &f, 1, &selected) == SHELL_DEP_OK &&
+        selected.raw == 7);
+  r.drain = false;
+  CHECK(sg_act_select(&r, &f, 1, &selected) == SHELL_DEP_EUNMODELED);
+  r.drain = true;
+  f.role = SG_ACT_OTHER;
+  CHECK(sg_act_select(&r, &f, 1, &selected) == SHELL_DEP_EUNMODELED);
+  f.role = SG_ACT_JOB;
+  CHECK(sg_act_select(&r, &f, 1, &selected) == SHELL_DEP_EUNMODELED);
+  st_policy_free(p);
+}
+
 int main(void) {
+  drain_contract_cannot_be_borrowed_by_regular_requests();
   only_released_drain_supplies_raw_wait_byte();
   no_request_after_a_blocked_barrier();
   writer_blocks_only_waits_selecting_its_reader();
