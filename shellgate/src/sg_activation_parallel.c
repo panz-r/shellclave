@@ -71,6 +71,13 @@ shell_dep_error_t sg_parallel_apply(sg_parallel_t *p,
                            .family = x->family,
                            .scale = x->scale,
                            .offset = x->offset};
+  if (x->partition) {
+    if (x->partition > r->args.count)
+      return SHELL_DEP_EUNMODELED;
+    e.partition = r->args.fields[x->partition - 1];
+    if (!e.partition.length)
+      return SHELL_DEP_EUNMODELED;
+  }
   if (x->flags) {
     if (x->map || x->scale || x->offset || x->value ||
         (x->flags->set & x->flags->clear))
@@ -105,6 +112,12 @@ shell_dep_error_t sg_parallel_apply(sg_parallel_t *p,
         other->family != e.family || other->key.length != e.key.length ||
         memcmp(r->source + other->key.start, r->source + e.key.start,
                e.key.length))
+      continue;
+    if (!!other->partition.length != !!e.partition.length)
+      return SHELL_DEP_EUNMODELED;
+    if (other->partition.length != e.partition.length ||
+        memcmp(r->source + other->partition.start,
+               r->source + e.partition.start, e.partition.length))
       continue;
     if (!!other->flags != !!e.flags || !!other->map != !!e.map ||
         (e.map && (e.map->count != other->map->count ||

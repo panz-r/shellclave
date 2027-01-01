@@ -774,6 +774,8 @@ typedef struct sg_act_update {
       *otherwise; /* Optional noncommit transformation in the same family.
                      Cannot nest or select statuses. */
   const sg_act_flags_t *flags; /* Alternative to both map and affine. */
+  unsigned partition; /* Optional nonempty second key field. Use the same key
+                         arity across a family. */
 } sg_act_update_t;
 /* Check possible overlap until a proved join. The comparison covers
 final state under both serializations, not return values, intermediate
