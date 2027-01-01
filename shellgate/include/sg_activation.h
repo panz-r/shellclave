@@ -727,6 +727,8 @@ typedef struct {
                        wait, including no-child. */
   bool limit_backlog;
   unsigned backlog; /* Maximum reported results awaiting credit. */
+  bool by_guard; /* Use the immediate branch's exact wait result instead of the
+                    latest wait. */
 } sg_act_reap_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {

@@ -244,6 +244,8 @@ typedef struct {
   struct {
     shell_source_span_t site;
     unsigned ordinal;
+    unsigned char status;
+    bool next;
   } launches[ACT_JOBS];
   struct {
     unsigned activation, pass, shell;
@@ -2479,6 +2481,10 @@ static void audit_retire(void *opaque, const shell_act_join_t *join,
     a->result.peak_backlog = pending;
   if (q->limit_backlog && pending > q->backlog)
     note(a, SG_ACT_REAP_BACKLOG, join->site, ordinal);
+  if (selected & owner) {
+    a->launches[join->owner - 1].status = join->raw;
+    a->launches[join->owner - 1].next = join->next;
+  }
   uint32_t lost = selected & ~owner;
   a->result.reported |= selected & owner;
   a->result.discarded |= lost;
@@ -2496,8 +2502,11 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     return SHELL_DEP_EUNMODELED;
   const shell_act_join_t *join = r->join;
   unsigned token = join ? join->owner : 0;
+  if (q->by_guard)
+    token = r->decision ? r->decision->joined : 0;
   uint32_t bit = token ? UINT32_C(1) << (token - 1) : 0;
-  if (!(a->jobs & bit) || (q->next_only && !join->next)) {
+  if (!(a->result.reported & bit) ||
+      (q->next_only && !a->launches[token - 1].next)) {
     if (a->result.finding == SG_ACT_CLEAR)
       a->result.joined_worker = token;
     note(a, SG_ACT_REAP_SOURCE, r->site, r->ordinal);
@@ -2512,10 +2521,10 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     note(a, SG_ACT_REAP_KEY, r->site, r->ordinal);
     return SHELL_DEP_OK;
   }
-  if (q->accepted && !(q->accepted->bits[join->raw / 64u] &
-                       (UINT64_C(1) << (join->raw % 64u)))) {
+  unsigned char selected_status = a->launches[token - 1].status;
+  if (!permits_byte(q->accepted, selected_status)) {
     if (a->result.finding == SG_ACT_CLEAR) {
-      a->result.prior_status = join->raw;
+      a->result.prior_status = selected_status;
       a->result.joined_worker = token;
     }
     note(a, SG_ACT_REAP_STATUS, r->site, r->ordinal);
