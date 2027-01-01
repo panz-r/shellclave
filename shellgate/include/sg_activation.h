@@ -473,6 +473,7 @@ typedef struct {
   unsigned attempts; /* Per physical record. */
   bool retire_once; /* No re-dispatch of a retired row or backward/repeated ACK.
                      */
+  bool retire_on_success; /* All rows retired at zero shell exit. */
 } sg_act_queue_t;
 typedef enum {
   SG_ACT_ROW_DELIVER,
@@ -1190,6 +1191,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_QUEUE_UNRETIRED,
   SG_ACT_QUEUE_REPLAY,
   SG_ACT_QUEUE_RETIRED,
   SG_ACT_QUEUE_GAP,
