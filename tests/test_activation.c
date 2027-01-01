@@ -12058,7 +12058,25 @@ static void function_input_shape_uses_expanded_call_not_body(void) {
   st_policy_free(allow);
 }
 
+static void caller_constraint_does_not_skip_intermediate_frames(void) {
+  const char *s = "f(){ :; }; g(){ f; }; g";
+  shell_act_entry_t e = clean;
+  sg_act_frame_t frame = {.definition = FIELD(0, 1)};
+  sg_act_rule_t rule = {.frame = &frame};
+  frame.check_caller = true;
+  frame.caller = FIELD(11, 1);
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "f(){ :; }; g(){ h; }; h(){ f; }; g";
+  sg_act_result_t result = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(result.finding == SG_ACT_FRAME_CALLER);
+  CHECK(result.frame_id == 3);
+  frame.caller = FIELD(0, 0);
+  s = "f(){ :; }; f";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+}
+
 int main(void) {
+  caller_constraint_does_not_skip_intermediate_frames();
   function_input_shape_uses_expanded_call_not_body();
   function_contract_observes_unmodified_completion();
   child_failglob_is_not_parent_expansion_failure();

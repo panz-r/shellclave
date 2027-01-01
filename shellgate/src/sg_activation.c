@@ -2143,6 +2143,14 @@ static shell_dep_error_t start_call(void *opaque, const char *source,
   const sg_act_frame_t *f = a->rule->frame;
   if (!selected_frame(f, call))
     return SHELL_DEP_OK;
+  if (f->check_caller) {
+    const shell_act_call_t *parent = call->caller;
+    bool ok = parent ? (parent->name.length == f->caller.length &&
+                        parent->name.start == f->caller.start)
+                     : !f->caller.length;
+    if (!ok)
+      frame_note(a, call, SG_ACT_FRAME_CALLER, 0);
+  }
   return frame_vector(a, source, call, call->entry, f->arguments,
                       SG_ACT_FRAME_INPUT);
 }

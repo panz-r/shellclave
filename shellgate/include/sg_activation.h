@@ -560,6 +560,10 @@ typedef struct {
   const sg_act_outcomes_t *returns;
   /* Optional borrowed trie over function name and expanded entry argv. */
   const st_policy_t *arguments;
+  /* Exact immediate calling definition span, or length zero for no
+   * active function. This does not imply execution in the root process. */
+  bool check_caller;
+  shell_source_span_t caller;
 } sg_act_frame_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -775,6 +779,7 @@ typedef enum {
   SG_ACT_FUNCTION,
   SG_ACT_FRAME_RESULT,
   SG_ACT_FRAME_INPUT,
+  SG_ACT_FRAME_CALLER,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
   SG_ACT_EXIT_FAILED,
