@@ -148,6 +148,8 @@ typedef struct {
 typedef struct {
   const sg_act_rule_t *rule;
   const shell_act_args_t *inputs;
+  uint32_t reserved[ACT_JOBS];
+  uint64_t stage_units;
   uint64_t stage_end;
   uint64_t clock, finish[ACT_JOBS];
   bool concurrent_inputs;
@@ -1368,6 +1370,7 @@ static shell_dep_error_t begin_pipeline(void *opaque,
   if (a->rule->window) {
     if (!a->rule->window->simultaneous)
       return SHELL_DEP_EUNMODELED;
+    a->stage_units = 0;
     a->stage_end = a->clock;
   }
   a->peer_count = 0;
@@ -2032,6 +2035,21 @@ static shell_dep_error_t measure(audit_t *a, const shell_act_request_t *r,
   const sg_act_cost_t *cost = form->cost;
   if (!cost || r->drain)
     return SHELL_DEP_EUNMODELED;
+  if (a->rule->window->bound_units) {
+    if (r->worker && a->reserved[r->worker - 1u] < cost->units)
+      a->reserved[r->worker - 1u] = cost->units;
+    uint64_t units = r->worker ? 0 : cost->units;
+    if (r->stage) {
+      a->stage_units += cost->units;
+      units = a->stage_units;
+    }
+    for (uint32_t m = r->live; m; m &= m - 1u)
+      units += a->reserved[shell_ctz64(m)];
+    if (units > a->result.peak_units)
+      a->result.peak_units = units;
+    if (units > a->rule->window->capacity)
+      note(a, SG_ACT_CAPACITY, r->site, r->ordinal);
+  }
   uint64_t *at = r->worker ? &a->finish[r->worker - 1u] : &a->clock;
   uint32_t ticks = form->raw && cost->separate_failure ? cost->failure_duration
                                                        : cost->duration;

@@ -250,6 +250,8 @@ typedef struct {
   uint64_t due;
   /* Earliest start under a fixed release schedule, in window units. */
   uint32_t release;
+  /* Resource units reserved for this invocation. */
+  uint32_t units;
 } sg_act_cost_t;
 typedef struct {
   /* Dedicated workers launch immediately; waits retire only selected
@@ -265,6 +267,10 @@ typedef struct {
   uint32_t submission;
   /* Fixed post-wait overhead only if a job was retired. */
   uint32_t barrier;
+  /* Reserve each unjoined worker's peak plus the current foreground
+   * demand. This is a conservative capacity rule, not a schedule. */
+  bool bound_units;
+  uint64_t capacity;
 } sg_act_window_t;
 /* Borrow immutable service declarations throughout analysis. Each bit
  * denotes one independent policy fact, not a shell or filesystem fact.
@@ -1026,6 +1032,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_CAPACITY,
   SG_ACT_WORK,
   SG_ACT_DEADLINE,
   SG_ACT_WINDOW,
@@ -1160,6 +1167,7 @@ typedef struct {
   sg_effect_status_t status;
   shell_dep_error_t analysis;
   uint64_t work;        /* Sum of reached request bounds. */
+  uint64_t peak_units;  /* With bound_units only. */
   uint64_t elapsed;     /* Route makespan under declared upper bounds. */
   uint64_t entry_state; /* Route-local volatile snapshot. */
   uint64_t durable;     /* Surviving service facts. */
