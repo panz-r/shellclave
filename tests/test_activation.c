@@ -18365,7 +18365,27 @@ static void format_accepts_actual_bytes_only(void) {
         b.length == 5);
 }
 
+static void reuse_distinguishes_empty_from_missing(void) {
+  const char *s = "%s:%s;ab";
+  shell_source_span_t fields[] = {FIELD(0, 6), FIELD(6, 1), FIELD(7, 0),
+                                  FIELD(7, 1)};
+  shell_act_bytes_t b = {.length = 42};
+  CHECK(shell_act_format(s, strlen(s), (shell_act_args_t){fields, 4}, &b) ==
+        SHELL_DEP_OK);
+  CHECK(b.length == 6 && !memcmp(b.bytes, "a:;b:;", 6) &&
+        (b.cycles == 2 && b.consumed == 3 && b.missing == 1));
+  {
+    const char *s = "xyza";
+    shell_source_span_t fields[] = {FIELD(0, 3), FIELD(3, 1)};
+    shell_act_bytes_t b = {.length = 42};
+    CHECK(shell_act_format(s, strlen(s), (shell_act_args_t){fields, 2}, &b) ==
+          SHELL_DEP_OK);
+    CHECK(b.length == 3 && !memcmp(b.bytes, "xyz", 3) && (!b.consumed));
+  }
+}
+
 int main(void) {
+  reuse_distinguishes_empty_from_missing();
   format_accepts_actual_bytes_only();
   a_late_dispatch_cannot_repair_the_previous_read_boundary();
   queue_ack_outcome_projection_distinguishes_masked_failures();
