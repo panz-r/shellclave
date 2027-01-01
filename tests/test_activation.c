@@ -24212,6 +24212,23 @@ static void exec_setup_failure_can_recover_but_successor_failure_cannot(void) {
         seen.head[0] == (unsigned)(strstr(s, "recover") - s));
 }
 
+static void pipeline_stage_exec_is_not_root_replacement(void) {
+  const char *s = "exec left | exec right";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.handoffs = true;
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  e.foreground_pipes = true;
+  e.pipefail = true;
+  seen.status[0] = 19;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(!r.replaced && r.status == 19 && r.last_pipeline.handoffs == 3 &&
+        r.last_pipeline.bytes[0] == 19 && !r.last_pipeline.bytes[1]);
+}
+
 static void exec_cannot_hide_a_lost_positional_record(void) {
   const char *s = "shift; exec workerAB";
   unsigned n = (unsigned)strlen(s) - 2;
@@ -24232,6 +24249,7 @@ static void exec_cannot_hide_a_lost_positional_record(void) {
 
 int main(void) {
   exec_cannot_hide_a_lost_positional_record();
+  pipeline_stage_exec_is_not_root_replacement();
   exec_setup_failure_can_recover_but_successor_failure_cannot();
   exec_in_a_worker_returns_through_wait_only();
   subshell_consumes_only_its_own_handoff();

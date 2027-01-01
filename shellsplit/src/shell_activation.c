@@ -1165,7 +1165,9 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         m->fds = caller;
         if (st != SHELL_DEP_OK)
           return st;
-        if (leaf.reason != ACT_FALLTHROUGH)
+        if (leaf.reason == ACT_HANDOFF)
+          run.handoffs |= 1u << j;
+        else if (leaf.reason != ACT_FALLTHROUGH)
           return SHELL_DEP_EUNMODELED;
         if (m->report.setup_failures != before)
           run.setup_failed |= 1u << j;
@@ -3373,9 +3375,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       op.words += first;
       op.count -= first;
     } else if (spelling(s, r->head, "exec")) {
-      if (!p->handoffs || r->capture.length || p->foreground_pipes ||
-          r->environment_name.length || r->override_path || !r->count ||
-          r->words[0].role != ACT_LITERAL)
+      if (!p->handoffs || r->capture.length || r->environment_name.length ||
+          r->override_path || !r->count || r->words[0].role != ACT_LITERAL)
         return SHELL_DEP_EUNMODELED;
       shell_source_span_t target = r->words[0].bytes;
       if (!atom(s, target) || s[target.start] == '-')
