@@ -3240,6 +3240,8 @@ static shell_dep_error_t compile_record(act_program_t *p, unsigned at,
   shell_record_entry_t entry = {.ordinary_targets = true,
                                 .character_mode =
                                     SHELL_DEP_ENTRY_CHARACTERS_C_POSIX};
+  entry.known_ifs = p->io->inputs->known_ifs;
+  entry.ifs = p->io->inputs->ifs;
   shell_record_guard_plan_t plan;
   shell_record_status_t decoded = shell_record_guard_plan(
       (shell_record_bytes_t){s + at, stop - at}, &entry, &plan);

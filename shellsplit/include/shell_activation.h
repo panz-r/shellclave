@@ -175,6 +175,10 @@ shell_dep_error_t shell_act_feed(const char *bank, size_t size,
 typedef struct {
   const shell_act_feed_t *feeds;
   unsigned count;
+  /* Absent evidence does not imply default whitespace. Borrow exact
+   * entry bytes; temporary IFS applies to that read only. */
+  bool known_ifs;
+  shell_record_bytes_t ifs;
 } shell_act_inputs_t;
 typedef struct shell_act_cursor shell_act_cursor_t;
 typedef struct {
