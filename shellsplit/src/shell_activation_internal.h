@@ -66,11 +66,13 @@ typedef enum {
   ACT_RETURN,
   ACT_ABORT,
   ACT_TERMINATE,
-  ACT_BLOCKED
+  ACT_BLOCKED,
+  ACT_BREAKING
 } act_exit_t;
 typedef struct {
   unsigned char byte;
   act_exit_t reason;
+  unsigned levels;
 } act_completion_t;
 act_completion_t act_complete(unsigned char raw, bool errexit, bool tested,
                               bool returning);
@@ -113,6 +115,7 @@ typedef enum {
   ACT_IF,
   ACT_FOR,
   ACT_LIST,
+  ACT_BREAK,
   ACT_REPLACE,
   ACT_SHIFT,
   ACT_LOCALE,

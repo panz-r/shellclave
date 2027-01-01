@@ -106,7 +106,7 @@ act_completion_t act_complete(unsigned char raw, bool errexit, bool tested,
   act_exit_t reason = returning                   ? ACT_RETURN
                       : raw && errexit && !tested ? ACT_ABORT
                                                   : ACT_FALLTHROUGH;
-  return (act_completion_t){raw, reason};
+  return (act_completion_t){.byte = raw, .reason = reason};
 }
 
 shell_dep_error_t shell_act_netargv(const shell_act_request_t *r, char *bytes,
@@ -437,6 +437,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       current = act_complete(raw, p->errexit, context.tested, true);
       break;
     }
+    if (op->kind == ACT_BREAK) {
+      current = (act_completion_t){.reason = ACT_BREAKING, .levels = op->value};
+      break;
+    }
     if (op->kind == ACT_IF) {
       act_completion_t branch = current;
       shell_dep_error_t st =
@@ -511,6 +515,12 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
             walk(m, body, op->end, context.tested, snapshot + j, &last);
         if (st != SHELL_DEP_OK)
           return st;
+        if (last.reason == ACT_BREAKING) {
+          if (--last.levels == 0) {
+            last.reason = ACT_FALLTHROUGH;
+            break;
+          }
+        }
         if (last.reason != ACT_FALLTHROUGH) {
           *out = last;
           return SHELL_DEP_OK;
@@ -718,6 +728,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       act_leave(&m->stack);
       if (st != SHELL_DEP_OK)
         return st;
+      if (child.reason == ACT_BREAKING)
+        return SHELL_DEP_EUNMODELED;
       if (child.reason == ACT_ABORT || child.reason == ACT_TERMINATE) {
         current = child;
         break;
@@ -847,6 +859,8 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
            &result);
   if (st != SHELL_DEP_OK)
     return st;
+  if (result.reason == ACT_BREAKING)
+    return SHELL_DEP_EUNMODELED;
   m.report.glob_options = m.options;
   m.report.explicit_exit = result.reason == ACT_TERMINATE;
   m.report.launches = m.jobs.issued;
