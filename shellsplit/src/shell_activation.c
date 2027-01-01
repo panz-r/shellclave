@@ -269,9 +269,23 @@ static bool scalar_format(const char *s, shell_source_span_t fmt,
     *out = fmt;
     return true;
   }
-  if (fmt.length != 2 || memcmp(bytes, "%s", 2) || count > 1)
+  if (fmt.length < 2 || bytes[0] != '%' || bytes[fmt.length - 1] != 's' ||
+      count > 1)
     return false;
+  unsigned limit = UINT32_MAX;
+  if (fmt.length > 2) {
+    if (bytes[1] != '.')
+      return false;
+    limit = 0;
+    for (unsigned j = 2; j < fmt.length - 1u; j++) {
+      if (!shell_ascii_digit((unsigned char)bytes[j]) || limit > 6553u)
+        return false;
+      limit = limit * 10u + (unsigned)(bytes[j] - '0');
+    }
+  }
   *out = count ? fields[0] : (shell_source_span_t){fmt.start, 0};
+  if (out->length > limit)
+    out->length = limit;
   return true;
 }
 

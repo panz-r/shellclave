@@ -15843,7 +15843,26 @@ static void printf_string_preserves_the_operand_source_not_the_format(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void printf_precision_truncates_bytes_not_characters(void) {
+  const char *s = "printf -v x '%.2s' 'éé'; test \"$x\" = 'é' && emit \"$x\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.scalar_output = true;
+  e.extended_loops = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(!r.status && seen.count == 1 &&
+        seen.arg[0] == (unsigned)(strstr(s, "éé") - s));
+  s = "printf -v x '%100s' a";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  printf_precision_truncates_bytes_not_characters();
   printf_string_preserves_the_operand_source_not_the_format();
   printf_writes_the_nearest_local_and_restores_the_parent();
   uninitialized_local_shadows_without_assignment();
