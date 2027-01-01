@@ -53,6 +53,13 @@ shell_dep_error_t sg_trace_request(sg_trace_t *t, const shell_act_request_t *r,
     if (st)
       return st;
   }
+  if (q->classes) {
+    if (q->raw)
+      return SHELL_DEP_EUNMODELED;
+    st = sg_trace_put(t, 4, q->classes + form->raw, 1);
+    if (st)
+      return st;
+  }
   return SHELL_DEP_OK;
 }
 void sg_trace_close(sg_trace_t *t) { t->end[t->count++] = t->used; }
