@@ -232,6 +232,8 @@ typedef enum {
  * and clear masks commit together on raw success, before shell negation. */
 typedef struct {
   uint64_t need, forbid, set, clear;
+  /* Optional complete committing raw byte set; NULL selects zero. */
+  const sg_act_outcomes_t *commits;
 } sg_act_change_t;
 /* Each active trigger requires every dependency and excludes each
  * conflict. Checked on the committed map with no intermediate state. */

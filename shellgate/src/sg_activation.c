@@ -1888,7 +1888,9 @@ static shell_dep_error_t service_event(audit_t *a, const shell_act_request_t *r,
   uint64_t old = a->result.state;
   if ((old & x->need) != x->need || (old & x->forbid))
     note(a, SG_ACT_SERVICE_PRE, r->site, r->ordinal);
-  if (!form->raw)
+  if (x->commits ? (x->commits->bits[form->raw / 64u] &
+                    (UINT64_C(1) << (form->raw % 64u)))
+                 : !form->raw)
     a->result.state = (old & ~x->clear) | x->set;
   return service_check(a, r);
 }
