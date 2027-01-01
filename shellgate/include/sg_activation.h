@@ -314,6 +314,7 @@ typedef struct {
   bool bound_record;
   uint64_t max_record; /* Payload bytes, delimiter excluded. */
   bool nonempty;       /* Reject zero-length completed records. */
+  bool exact_arity;    /* Neither defaulted nor ignored arguments. */
 } sg_act_transcript_t;
 /* Policy over successfully materialized scalar outputs, not arbitrary
  * shell assignments. Names and values borrow the source bank. */
@@ -1264,6 +1265,7 @@ typedef enum {
   SG_ACT_STREAM_ROWS,
   SG_ACT_STREAM_WIDTH,
   SG_ACT_STREAM_EMPTY,
+  SG_ACT_STREAM_ARITY,
   SG_ACT_TRANSCRIPT,
   SG_ACT_WRITE_ARGUMENT,
   SG_ACT_WRITE_BUDGET,

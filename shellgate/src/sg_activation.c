@@ -3318,6 +3318,9 @@ static void audit_print(void *opaque, const act_print_t *event) {
       a->result.longest_record = a->result.tail_bytes;
   if (q->bound_record && a->result.longest_record > q->max_record)
     note(a, SG_ACT_STREAM_WIDTH, event->site, event->ordinal);
+  if (q->exact_arity &&
+      (bytes->missing || bytes->consumed + 1 != event->actual.count))
+    note(a, SG_ACT_STREAM_ARITY, event->site, event->ordinal);
   uint64_t offset = a->result.emitted;
   a->result.emitted += bytes->length;
   if (q->limit_bytes && a->result.emitted > q->max_bytes)
