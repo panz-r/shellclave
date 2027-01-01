@@ -16100,7 +16100,24 @@ static void format_origin_not_equal_format_text(void) {
   CHECK(got.finding == SG_ACT_WRITE_FORMAT);
 }
 
+static void precision_removes_only_unemitted_marked_bytes(void) {
+  const char *s = "x=abXY; printf -v y '%.2s' \"$x\"";
+  shell_act_entry_t e = clean;
+  e.scalar_output = true;
+  sg_act_scalar_write_t policy = {0};
+  sg_act_rule_t rule = {.write = &policy};
+  sg_act_mark_t mark = {FIELD(4, 2), 1};
+  sg_act_data_t data = {.marks = &mark, .count = 1};
+  rule.data = &data;
+  policy.deny_value = 1;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "x=abXY; printf -v y '%.3s' \"$x\"";
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_WRITE_VALUE);
+}
+
 int main(void) {
+  precision_removes_only_unemitted_marked_bytes();
   format_origin_not_equal_format_text();
   output_budget_counts_actual_bytes_not_characters();
   exported_shadow_is_not_private_output();
