@@ -7181,6 +7181,34 @@ static void presence_observe_process(const char *word, size_t length,
   (void)length;
   (void)context;
 }
+static bool observe_wait_selector(const char *word, size_t length,
+                                  void *context) {
+  CHECK(length == 6 && !memcmp(word, "\"$pid\"", length));
+  ++*(unsigned *)context;
+  return true;
+}
+
+static void wait_selector_observation(void) {
+  static const char source[] = "wait \"$pid\"";
+  size_t length = strlen(source), bytes;
+  CHECK(shell_source_workspace_size(length, &bytes));
+  void *scratch = malloc(bytes);
+  CHECK(scratch);
+  shell_source_operation_begin(source, length);
+  shell_source_workspace_scope_t previous;
+  shell_source_workspace_begin(&previous, source, length, scratch, bytes);
+  unsigned calls = 0;
+  CHECK(shell_tokenizer_inspect_semantics_with_wait_observer(
+            source, length, presence_observe_token, presence_observe_read,
+            presence_observe_process, NULL, NULL, &calls, NULL,
+            SHELL_BASH_OPTION_UNSPECIFIED,
+            observe_wait_selector) == SHELL_SEMANTIC_OK);
+  CHECK(calls == 1);
+  shell_source_workspace_end(&previous);
+  shell_source_operation_end();
+  free(scratch);
+}
+
 typedef struct {
   unsigned queries, programs;
 } presence_observed_test_t;
@@ -8180,6 +8208,7 @@ static int run_presence(int argc, char **argv) {
   presence_check_inspection_outcomes();
   presence_check_observation_capacity();
   presence_check_recursive_routes();
+  wait_selector_observation();
   presence_check_parenthesized_tests();
   presence_check_chained_group_progress();
   presence_check_high_read_targets();
