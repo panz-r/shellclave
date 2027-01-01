@@ -713,6 +713,8 @@ typedef struct {
   bool next_only; /* Require wait -n rather than a named wait. */
   const sg_act_outcomes_t
       *accepted; /* Optional allowed status set for the wait owner. */
+  const sg_act_outcomes_t
+      *produced; /* Optional accepted raw command results inside the worker. */
 } sg_act_reap_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1650,6 +1652,7 @@ typedef enum {
   SG_ACT_REAP_SOURCE,
   SG_ACT_REAP_KEY,
   SG_ACT_REAP_STATUS,
+  SG_ACT_REAP_PRODUCER,
   SG_ACT_JOB_LIMIT,
   SG_ACT_MISSING_JOIN,
   SG_ACT_UNBALANCED

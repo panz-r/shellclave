@@ -2489,6 +2489,17 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     note(a, SG_ACT_REAP_STATUS, r->site, r->ordinal);
     return SHELL_DEP_OK;
   }
+  unsigned char produced = a->stage_keys[src].raw;
+  if (q->produced && !(q->produced->bits[produced / 64u] &
+                       (UINT64_C(1) << (produced % 64u)))) {
+    if (a->result.finding == SG_ACT_CLEAR) {
+      a->result.prior_status = produced;
+      a->result.other_ordinal = src;
+      a->result.joined_worker = token;
+    }
+    note(a, SG_ACT_REAP_PRODUCER, r->site, r->ordinal);
+    return SHELL_DEP_OK;
+  }
   a->result.collected |= bit;
   return SHELL_DEP_OK;
 }
@@ -3145,6 +3156,8 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       (!worker_bit || !f.keyed || !f.key.length || f.helper ||
        (a->jobs & worker_bit)))
     return SHELL_DEP_EUNMODELED;
+  if (a->rule->reap && f.role == SG_ACT_JOB)
+    a->stage_keys[r->ordinal].raw = f.raw;
   if (worker_bit && f.role == SG_ACT_JOB) {
     if (!(a->jobs & worker_bit)) {
       a->launches[r->worker - 1u].site = r->launch;

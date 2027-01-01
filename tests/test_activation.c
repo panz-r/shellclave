@@ -22966,7 +22966,43 @@ static void inverted_wait_does_not_authorize_failed_output(void) {
   st_policy_free(z);
 }
 
+static void worker_tail_cannot_hide_a_failed_render(void) {
+  const char *s = "f(){ failjob B; true; }; f & wait -n && inspect B";
+  shell_act_entry_t e = job_entry;
+  e.next_jobs = true;
+  e.saved_results = true;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  st_policy_t *p = shape("render *"), *b = shape("inspect *"),
+              *z = shape("failjob *");
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .role = SG_ACT_JOB},
+                       {.shape = b, .key = 1},
+                       {.shape = z, .key = 1, .role = SG_ACT_JOB, .raw = 7}};
+  sg_act_rule_t rule = {.forms = f, .count = 3};
+  sg_act_reap_t reap = {0};
+  rule.reap = &reap;
+  f[1].collect = true;
+  sg_act_outcomes_t ok = {{1}};
+  reap.accepted = &ok;
+  sg_act_paths_t paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.status == SG_EFFECT_NO_MATCH);
+  reap.produced = &ok;
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_MATCH &&
+        paths.witness.finding == SG_ACT_REAP_PRODUCER &&
+        (paths.witness.prior_status == 7));
+  s = "f(){ render A; render B; }; f & wait -n && inspect B";
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_UNKNOWN && (true));
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  worker_tail_cannot_hide_a_failed_render();
   inverted_wait_does_not_authorize_failed_output();
   next_result_inspects_only_its_completed_worker();
   loop_result_keeps_last_reached_wait_owner();
