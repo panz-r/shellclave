@@ -149,7 +149,7 @@ typedef struct {
   shell_act_args_t read_args;
   act_values_t *read_storage;
   bool temporary, inherited_frame;
-  unsigned mode;
+  unsigned mode, options;
   shell_source_span_t path;
   shell_source_span_t prefix_name, prefix_value;
   bool path_set;
@@ -225,7 +225,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (st != SHELL_DEP_OK)
         return st;
       act_completion_t child = current;
-      unsigned parent_mode = m->mode;
+      unsigned parent_mode = m->mode, parent_options = m->options;
       shell_source_span_t parent_path = m->path;
       bool parent_set = m->path_set;
       unsigned saved = m->jobs.bindings;
@@ -236,6 +236,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       memcpy(m->jobs.saved, m->parent, saved * sizeof *m->parent);
       m->jobs.bindings = saved;
       m->mode = parent_mode;
+      m->options = parent_options;
       m->path = parent_path;
       m->path_set = parent_set;
       if (st != SHELL_DEP_OK)
@@ -520,6 +521,12 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           act_length_test(&m->jobs, p->source, &q, m->mode, &raw);
       if (st != SHELL_DEP_OK)
         return st;
+    } else if (op->kind == ACT_GLOB_SET || op->kind == ACT_GLOB_CLEAR) {
+      if (op->kind == ACT_GLOB_SET)
+        m->options |= op->value;
+      else
+        m->options &= ~(unsigned)op->value;
+      raw = 0;
     } else if (op->kind == ACT_ARITY) {
       if (!m->stack.depth && !m->reading)
         return SHELL_DEP_EUNMODELED;
@@ -631,7 +638,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       act_globs_t projected;
       shell_dep_error_t st =
           act_glob_args(p->source, &m->jobs, p->words + op->words, op->count,
-                        args, iterator, p->directory, p->options, &projected);
+                        args, iterator, p->directory, m->options, &projected);
       if (st != SHELL_DEP_OK)
         return st;
       if (projected.failed) {
@@ -732,7 +739,8 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
   act_machine_t m = {.program = p,
                      .model = model,
                      .context = context,
-                     .mode = p->character_mode};
+                     .mode = p->character_mode,
+                     .options = p->options};
   for (unsigned i = 0; i < p->initial_count; ++i) {
     const shell_act_initial_t *seed = p->initial + i;
     if (!seed->absent)
@@ -745,6 +753,7 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
            &result);
   if (st != SHELL_DEP_OK)
     return st;
+  m.report.glob_options = m.options;
   m.report.explicit_exit = result.reason == ACT_TERMINATE;
   m.report.launches = m.jobs.issued;
   m.report.pending = m.jobs.live;

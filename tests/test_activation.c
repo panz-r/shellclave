@@ -4681,7 +4681,30 @@ static void nullglob_needs_empty_safe_actual_form(void) {
   st_policy_free(one);
 }
 
+static void typed_mode_write_is_worker_local(void) {
+  const char *s = "f(){ true; op *.z; }; f & wait; op *.z"
+                  "a.xb.x";
+  unsigned n = 38;
+  shell_source_span_t names[] = {FIELD(38, 3), FIELD(41, 3)};
+  shell_act_directory_t dir = {.names = names, .count = 2};
+  shell_act_entry_t e = clean;
+  e.directory = &dir;
+  e.bank_size = strlen(s);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  act_program_t p;
+  e.fixed_jobs = true;
+  CHECK(act_prepare(s, n, &e, &p) == SHELL_DEP_OK);
+  p.ops[0].kind = ACT_GLOB_SET;
+  p.ops[0].value = SHELL_ACT_NULL;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 2 && !seen.fields[0] && seen.fields[1] == 1 &&
+        !report.glob_options);
+}
+
 int main(void) {
+  typed_mode_write_is_worker_local();
   nullglob_needs_empty_safe_actual_form();
   a_quoted_star_is_not_a_fallback();
   public_globs_use_bank_values_not_host_files();

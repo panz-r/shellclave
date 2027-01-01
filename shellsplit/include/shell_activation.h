@@ -118,6 +118,7 @@ typedef struct {
   uint32_t pending;
   unsigned char status;
   bool aborted;
+  unsigned glob_options; /* Parent options at the last reached boundary. */
   bool glob_failed;
   shell_source_span_t failed_glob; /* Expansion, not a launch. */
   /* A modeled EOF dependency can stop analysis at a blocking wait.
