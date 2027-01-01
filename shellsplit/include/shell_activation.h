@@ -72,6 +72,18 @@ typedef struct shell_act_iteration {
   unsigned owner, pass, id;
   bool guard; /* Prospective pass only. id is zero on guard probes. */
 } shell_act_iteration_t;
+/* Callback-lifetime dynamic case context. The same frozen subject
+ * backs all arm visits for a dispatch. An unconditional fall-through
+ * is not a pattern match. Identity and entry are one-based. */
+typedef struct shell_act_case {
+  const struct shell_act_case *outer;
+  shell_source_span_t site, arm;
+  const char *subject;
+  size_t length;
+  unsigned identity, entry;
+  unsigned char incoming;
+  bool status_subject, forced;
+} shell_act_case_t;
 /* The provider receives only a reached request. The source and argv
  * borrow immutable storage for this callback. Supply a known raw byte
  * under an explicit invocation contract, or return EUNMODELED. This
@@ -81,6 +93,7 @@ typedef struct {
   shell_source_span_t site, command;
   shell_act_args_t args;
   unsigned ordinal, depth;
+  const shell_act_case_t *dispatch;       /* NULL outside case execution. */
   const shell_act_iteration_t *iteration; /* NULL outside active loops. */
   /* Borrowed trace of direct or positionally forwarded expansions,
    * never an inference from matching field text. */
@@ -128,6 +141,7 @@ enum {
  * manufacture successful completion. */
 typedef struct {
   unsigned requests, steps, calls, peak_depth;
+  unsigned dispatches, arms, forced_arms;
   /* Dynamic loop executions include reached zero-pass owners. Iterations
    * count actual body entries, even those ending in immediate transfer. */
   unsigned loops, iterations, guard_visits;

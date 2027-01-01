@@ -143,6 +143,7 @@ static bool length_compare(size_t n, act_compare_t op, unsigned limit);
 typedef struct {
   const act_program_t *program;
   const shell_act_iteration_t *iteration;
+  const shell_act_case_t *dispatch;
   shell_act_model_fn model;
   void *context;
   shell_act_report_t report;
@@ -189,6 +190,7 @@ static shell_dep_error_t dispatch(act_machine_t *m, shell_act_request_t *r,
   shell_act_environment_t view = {.machine = m};
   r->environment = &view;
   r->iteration = m->iteration;
+  r->dispatch = m->dispatch;
   return m->model(r, raw, m->context);
 }
 static bool identifier(const char *s, shell_source_span_t n);
@@ -514,6 +516,13 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         if (st != SHELL_DEP_OK)
           return st;
       }
+      shell_act_case_t active = {.outer = m->dispatch,
+                                 .identity = ++m->report.dispatches,
+                                 .site = op->site,
+                                 .subject = selector.bytes,
+                                 .length = selector.length,
+                                 .incoming = current.byte,
+                                 .status_subject = op->status_subject};
       unsigned at;
       st = act_next_arm(p, body, op->end, &selector, &at);
       if (st != SHELL_DEP_OK)
@@ -522,7 +531,14 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       act_completion_t branch = current;
       while (at < op->end) {
         const act_op_t *arm = p->ops + at;
+        active.arm = arm->site;
+        ++active.entry;
+        ++m->report.arms;
+        if (active.forced)
+          ++m->report.forced_arms;
+        m->dispatch = &active;
         st = walk(m, at + 1u, arm->end, context.tested, iterator, &branch);
+        m->dispatch = active.outer;
         if (st != SHELL_DEP_OK)
           return st;
         if (branch.reason != ACT_FALLTHROUGH) {
@@ -532,6 +548,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         raw = arm->end == at + 1u ? 0 : branch.byte;
         if (arm->value == ACT_ARM_STOP)
           break;
+        active.forced = arm->value == ACT_ARM_FORCE;
         at = arm->end;
         if (arm->value == ACT_ARM_RETEST) {
           st = act_next_arm(p, at, op->end, &selector, &at);

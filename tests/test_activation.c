@@ -104,7 +104,8 @@ static void canonical_call_fields_do_not_reparse_values(void) {
 
 typedef struct {
   unsigned count;
-  unsigned workers[128];
+  unsigned workers[128], arm[128];
+  bool forced[128];
   bool guard[128];
   unsigned pass[128], item[128], parent[128];
   unsigned fields[128], globs[128];
@@ -121,6 +122,10 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
   unsigned n = s->count++;
   CHECK(r->ordinal == n && n < 128);
   s->workers[n] = r->worker;
+  if (r->dispatch) {
+    s->arm[n] = r->dispatch->entry;
+    s->forced[n] = r->dispatch->forced;
+  }
   if (r->iteration) {
     s->pass[n] = r->iteration->pass;
     s->guard[n] = r->iteration->guard;
@@ -6525,7 +6530,26 @@ static void empty_arm_resets_result_but_not_incoming_status(void) {
         report.status == 46 && report.explicit_exit);
 }
 
+static void case_witness_is_dynamic_not_just_a_site(void) {
+  act_program_t p = {.source = "ABA)B)xy",
+                     .count = 5,
+                     .ops = {{.kind = ACT_CASE, .end = 5},
+                             {.kind = ACT_ARM, .head = FIELD(2, 2), .end = 3},
+                             {.head = FIELD(6, 1)},
+                             {.kind = ACT_ARM, .head = FIELD(4, 2), .end = 5},
+                             {.head = FIELD(7, 1)}},
+                     .words = {{.bytes = FIELD(0, 1)}}};
+  seen_t seen = {.status = {27, 63}};
+  shell_act_report_t report;
+  p.ops[1].value = ACT_ARM_FORCE;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        report.dispatches == 1 && report.arms == 2 && report.forced_arms == 1 &&
+        seen.arm[0] == 1 && seen.arm[1] == 2 && !seen.forced[0] &&
+        seen.forced[1]);
+}
+
 int main(void) {
+  case_witness_is_dynamic_not_just_a_site();
   empty_arm_resets_result_but_not_incoming_status();
   retest_miss_preserves_prior_failure();
   forced_case_skips_an_incompatible_pattern();
