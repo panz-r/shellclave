@@ -629,6 +629,8 @@ typedef struct {
   bool freeze;       /* No posting or reversal attempt follows a successful
                         reconciliation. */
   bool compensate;   /* On nonzero exit require zero credited units per key. */
+  bool limit_outstanding;
+  uint64_t outstanding; /* Maximum outstanding units, not number of keys. */
 } sg_act_ledger_t;
 typedef struct {
   uint64_t need, forbid; /* Checked on attempt. */
@@ -1475,6 +1477,7 @@ typedef enum {
   SG_ACT_RESOURCE_SEAL,
   SG_ACT_RESOURCE_FROZEN,
   SG_ACT_RESOURCE_COMPENSATE,
+  SG_ACT_RESOURCE_EXPOSURE,
   SG_ACT_RESOURCE_PRECONDITION,
   SG_ACT_FLOW_MISSING,
   SG_ACT_FLOW_DISPATCH,
@@ -1612,6 +1615,8 @@ typedef struct {
   uint64_t resource_bits; /* Missing or forbidden facts at that witness. */
   unsigned targeted;      /* Distinct resources reached by keyed attempts. */
   uint64_t expected_units, posted_units; /* At first invoice witness. */
+  uint64_t outstanding,
+      peak_outstanding; /* Across credited invoice quantities. */
   unsigned peak_saved, peak_selected;
   size_t largest_payload;
   unsigned payloads;

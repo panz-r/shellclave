@@ -200,12 +200,21 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
   if (commits && x->reverse) {
     if (row->posted < reverse)
       witness(result, r, row->key, SG_ACT_RESOURCE_UNDERFLOW, 0);
-    else
+    else {
       row->posted -= reverse;
+      result->outstanding -= reverse;
+    }
   }
   if (commits) {
     if (add > UINT64_MAX - row->posted)
       return SHELL_DEP_ETRUNC;
+    if (add > UINT64_MAX - result->outstanding)
+      return SHELL_DEP_ETRUNC;
+    result->outstanding += add;
+    if (result->outstanding > result->peak_outstanding)
+      result->peak_outstanding = result->outstanding;
+    if (q->limit_outstanding && result->outstanding > q->outstanding)
+      witness(result, r, row->key, SG_ACT_RESOURCE_EXPOSURE, 0);
     row->posted += add;
   }
   if (q->no_excess && row->posted > row->expected &&
