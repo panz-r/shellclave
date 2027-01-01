@@ -232,9 +232,10 @@ typedef struct {
   unsigned pattern_limit; /* Optional nonzero cap per word. */
   bool require_pattern;   /* A direct expansion occurrence, even if omitted. */
   const sg_act_attempt_t *attempt; /* NULL declares no selected effect. */
-  bool input_event; /* Direct request references submitted input. */
-  bool frame_event; /* Select the direct command for call-local checks. */
-  bool pass_event;  /* Select an actual occurrence for pass-local policy. */
+  bool decision_event; /* Direct request selected for branch checking. */
+  bool input_event;    /* Direct request references submitted input. */
+  bool frame_event;    /* Select the direct command for call-local checks. */
+  bool pass_event;     /* Select an actual occurrence for pass-local policy. */
   const st_policy_t *shape;
   /* Optional identity restriction; zero means this contract applies
    * to every resolution of these precise arguments. */
@@ -300,8 +301,9 @@ typedef struct {
   unsigned pattern_limit; /* Optional nonzero cap per word. */
   bool require_pattern;   /* A direct expansion occurrence, even if omitted. */
   const sg_act_attempt_t *attempt; /* NULL declares no selected effect. */
-  bool input_event; /* Direct request references submitted input. */
-  bool frame_event; /* Select the direct command for call-local checks. */
+  bool decision_event; /* Direct request selected for branch checking. */
+  bool input_event;    /* Direct request references submitted input. */
+  bool frame_event;    /* Select the direct command for call-local checks. */
   bool pass_event;
   /* With a domain, raw and other are just the first two members.
    * width is the number of possible results, never a status byte. */
@@ -665,6 +667,14 @@ typedef struct {
    * equal the unprocessed suffix. Includes explicit exit and errexit. */
   bool resume_suffix;
 } sg_act_input_t;
+/* Restrict each selected request to a reached if/elif or while/until
+ * body. Optional exact owner span; zero length selects innermost.
+ * The borrowed result set qualifies the guard completion, not the
+ * outcome of the selected command. NULL accepts any guard byte. */
+typedef struct {
+  shell_source_span_t owner;
+  const sg_act_outcomes_t *statuses;
+} sg_act_branch_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
  * Form array, tries, source and entry remain immutable during the call.
@@ -720,8 +730,9 @@ typedef struct {
   /* Borrow exact definition name spans in this same immutable source.
    * A call-site spelling, even with equal bytes, cannot grant a body. */
   bool check_functions;
-  const sg_act_input_t *input; /* Optional borrowed root obligation. */
-  const sg_act_frame_t *frame; /* Optional borrowed function contract. */
+  const sg_act_branch_t *branch; /* Optional borrowed branch rule. */
+  const sg_act_input_t *input;   /* Optional borrowed root obligation. */
+  const sg_act_frame_t *frame;   /* Optional borrowed function contract. */
   /* Scope only true, false and colon. Use SHELL_ACT_FIXED_* bits. */
   bool check_fixed;
   unsigned fixed_allowed;
@@ -883,6 +894,7 @@ typedef enum {
   SG_ACT_FUNCTION,
   SG_ACT_FRAME_RESULT,
   SG_ACT_INPUT_KEY,
+  SG_ACT_BRANCH_SCOPE,
   SG_ACT_INPUT_SUFFIX,
   SG_ACT_INPUT_ORDER,
   SG_ACT_INPUT_SHAPE,

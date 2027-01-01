@@ -13244,7 +13244,33 @@ static void consumer_requires_real_comparison_of_latest_lookup(void) {
   st_policy_free(b);
 }
 
+static void selected_events_require_active_branch_not_prior_guard(void) {
+  shell_act_entry_t e = clean;
+  e.saved_results = e.extended_loops = true;
+  st_policy_t *a = shape("probe *"), *b = shape("emit *");
+  sg_act_form_t forms[] = {{.shape = a, .key = 1},
+                           {.shape = b, .key = 1, .decision_event = true}};
+  sg_act_branch_t branch = {0};
+  sg_act_rule_t rule = {.forms = forms, .count = 2, .branch = &branch};
+  const char *s = "if probe A; then :; else emit A; fi";
+  sg_act_outcomes_t statuses = {{2}};
+  branch.statuses = &statuses;
+  forms[0].raw = 1;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "if probe A; then :; fi; emit A";
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_BRANCH_SCOPE);
+  forms[0].alternative = true;
+  forms[0].other = 2;
+  s = "if probe A; then :; else emit A; fi";
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).witness.finding ==
+        SG_ACT_BRANCH_SCOPE);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  selected_events_require_active_branch_not_prior_guard();
   consumer_requires_real_comparison_of_latest_lookup();
   comparison_identity_is_not_the_boolean_status();
   targeted_guard_is_not_implicitly_the_innermost();

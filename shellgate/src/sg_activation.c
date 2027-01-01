@@ -46,6 +46,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
           f->handler != selected->handler ||
           f->flow_role != selected->flow_role ||
           f->attempt != selected->attempt ||
+          f->decision_event != selected->decision_event ||
           f->input_event != selected->input_event ||
           f->frame_event != selected->frame_event ||
           f->pass_event != selected->pass_event ||
@@ -77,6 +78,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
                               .handler = selected->handler,
                               .flow_role = selected->flow_role,
                               .attempt = selected->attempt,
+                              .decision_event = selected->decision_event,
                               .input_event = selected->input_event,
                               .frame_event = selected->frame_event,
                               .pass_event = selected->pass_event,
@@ -1615,6 +1617,11 @@ static shell_dep_error_t data_event(audit_t *a, const shell_act_request_t *r,
 static bool selected_frame(const sg_act_frame_t *, const shell_act_call_t *);
 static void frame_note(audit_t *, const shell_act_call_t *, sg_act_finding_t,
                        unsigned char);
+static bool branch_allowed(const sg_act_branch_t *q,
+                           const shell_act_decision_t *d) {
+  return !q->statuses || (q->statuses->bits[d->status / 64u] &
+                          (UINT64_C(1) << (d->status % 64u)));
+}
 static shell_dep_error_t input_event(audit_t *a, const shell_act_request_t *r,
                                      const sg_act_selection_t *form) {
   const sg_act_input_t *q = a->rule->input;
@@ -1940,6 +1947,12 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   st = pass_event(a, r, &f);
   if (st != SHELL_DEP_OK)
     return st;
+  if (f.decision_event && a->rule->branch) {
+    const sg_act_branch_t *q = a->rule->branch;
+    const shell_act_decision_t *d = governing(r, q->owner);
+    if (!d || !branch_allowed(q, d))
+      note(a, SG_ACT_BRANCH_SCOPE, r->site, r->ordinal);
+  }
   if (f.input_event && a->rule->input) {
     st = input_event(a, r, &f);
     if (st != SHELL_DEP_OK)
