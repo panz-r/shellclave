@@ -1484,6 +1484,22 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           shell_source_span_t control = data.fields[pos.index - 1u];
           control.length = scan.marker ? 2u : pos.offset + 1u;
           m->jobs.scanner.event.control = control;
+          const shell_act_glob_t *events = actual.events;
+          unsigned count = actual.used, slot = pos.index - 1u;
+          if (!explicit_data.count && frame &&
+              data.fields == frame->values.fields + frame->offset) {
+            events = frame->trace.events;
+            count = frame->trace.count;
+            slot += frame->offset;
+          }
+          for (unsigned j = 0; j < count; j++) {
+            if (slot < events[j].first ||
+                slot - events[j].first >= events[j].count)
+              continue;
+            if (m->jobs.scanner.event.control_pattern.length)
+              return SHELL_DEP_EUNMODELED;
+            m->jobs.scanner.event.control_pattern = events[j].pattern;
+          }
         }
         if (p->on_scan) {
           st = p->on_scan(m->context, p->source, &m->jobs.scanner.event,

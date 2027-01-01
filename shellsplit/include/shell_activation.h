@@ -355,8 +355,9 @@ typedef struct {
   shell_act_scan_pos_t incoming;
   shell_source_span_t site, spec, target;
   shell_source_span_t
-      control; /* Dash and consumed cluster prefix, or
-                * the two-byte end marker. Excludes an attached argument. */
+      control;                         /* Dash and consumed cluster prefix, or
+                                        * the two-byte end marker. Excludes an attached argument. */
+  shell_source_span_t control_pattern; /* Original pattern if known. */
   unsigned identity, activation, worker, child, extent;
   unsigned ordinal; /* Number of external requests before this scan. */
   bool explicit_data;

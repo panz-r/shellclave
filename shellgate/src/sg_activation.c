@@ -2946,9 +2946,14 @@ static shell_dep_error_t parser_visit(void *opaque, const char *s,
     if (!a->rule->data)
       return SHELL_DEP_EUNMODELED;
     uint64_t bad = sg_act_classes(a->rule->data, v->control) & q->deny_control;
+    shell_source_span_t origin = v->control;
+    if (!bad && a->rule->data->include_patterns && v->control_pattern.length) {
+      bad = sg_act_classes(a->rule->data, v->control_pattern) & q->deny_control;
+      origin = v->control_pattern;
+    }
     if (bad && a->result.finding == SG_ACT_CLEAR) {
       note(a, SG_ACT_PARSER_CLASS, v->site, v->ordinal);
-      a->result.origin = v->control;
+      a->result.origin = origin;
       a->result.classes = bad;
     }
   }

@@ -27229,7 +27229,30 @@ parser_grammar_trust_requires_every_byte_of_the_actual_binding(void) {
   st_policy_free(z);
 }
 
+static void untrusted_glob_can_supply_a_real_switch_or_end_marker(void) {
+  const char *s = "f(){ getopts q o; }; f *OPTARG?-q";
+  unsigned n = (unsigned)strlen(s) - 9;
+  shell_source_span_t field = FIELD(n + 7, 2);
+  shell_act_directory_t dir = {.names = &field, .count = 1};
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.directory = &dir;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.bank_size = strlen(s);
+  sg_act_mark_t mark = {.span = FIELD(n - 1, 1), .classes = 4};
+  sg_act_data_t data = {.marks = &mark, .count = 1, .include_patterns = true};
+  sg_act_parser_rule_t q = {.deny_control = 4};
+  sg_act_rule_t rule = {.parser = &q, .data = &data};
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_PARSER_CLASS && got.origin.start == n - 1);
+  data.include_patterns = false;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+}
+
 int main(void) {
+  untrusted_glob_can_supply_a_real_switch_or_end_marker();
   parser_grammar_trust_requires_every_byte_of_the_actual_binding();
   parser_marks_separate_the_option_prefix_from_its_attached_payload();
   one_shot_option_is_not_rearmed_by_a_second_reset_in_the_same_call();
