@@ -11918,7 +11918,21 @@ static void child_setup_precedes_body_and_does_not_escape(void) {
         seen.out_fd[0] == 11 && seen.err_fd[1] == 11 && seen.out_fd[2] == 2);
 }
 
+static void brace_groups_do_not_fork_function_state(void) {
+  const char *s = "f(){ { shift; X=\"$1\"; }; leaf \"$X\"; { return 7; }; "
+                  "skip; }; f A B || recover \"$X\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.brace_groups = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && !r.children && s[seen.arg[0]] == 'B' &&
+        seen.arg[0] == seen.arg[1] && seen.depth[0] == 1 && !seen.depth[1]);
+}
+
 int main(void) {
+  brace_groups_do_not_fork_function_state();
   child_setup_precedes_body_and_does_not_escape();
   child_exit_is_a_result_not_a_parent_termination();
   negated_children_suppress_inner_errexit();

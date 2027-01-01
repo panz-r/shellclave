@@ -340,6 +340,20 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     unsigned forwarded = 0;
     bool setup_failed = false;
     unsigned char raw = op->value;
+    if (op->kind == ACT_GROUP) {
+      act_completion_t edge = current;
+      shell_dep_error_t st =
+          walk(m, body, op->end, context.tested, iterator, &edge);
+      if (st != SHELL_DEP_OK)
+        return st;
+      if (edge.reason != ACT_FALLTHROUGH) {
+        *out = edge;
+        return SHELL_DEP_OK;
+      }
+      raw = edge.byte;
+      forwarded = edge.forwarded;
+      goto complete_command;
+    }
     if (op->kind == ACT_CHILD) {
       /* Only the reached path pays for a bounded snapshot. Keep policy
        * observers and route budgets shared, not dynamic shell mutations. */
@@ -1302,9 +1316,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
   complete_command:
     if (op->negated)
       raw = raw ? 0u : 1u;
-    bool compound = op->kind == ACT_CASE || op->kind == ACT_IF ||
-                    op->kind == ACT_FOR || op->kind == ACT_LIST ||
-                    op->kind == ACT_WHILE || op->kind == ACT_UNTIL;
+    bool compound = op->kind == ACT_GROUP || op->kind == ACT_CASE ||
+                    op->kind == ACT_IF || op->kind == ACT_FOR ||
+                    op->kind == ACT_LIST || op->kind == ACT_WHILE ||
+                    op->kind == ACT_UNTIL;
     current = act_complete(raw, p->errexit,
                            context.tested || compound || m->stage, false);
     if (op->kind == ACT_REQUEST && !op->negated && !setup_failed)
@@ -1806,8 +1821,8 @@ static unsigned newlines(const char *s, unsigned i, unsigned end) {
     i = blanks(s, i + 1u, end);
   return i;
 }
-static shell_dep_error_t inventory(bool children, const char *s, size_t length,
-                                   act_inventory_t *out) {
+static shell_dep_error_t inventory(bool children, bool braces, const char *s,
+                                   size_t length, act_inventory_t *out) {
   if (length > 65536u)
     return SHELL_DEP_ETRUNC;
   act_inventory_t inv = {0};
@@ -1836,7 +1851,8 @@ static shell_dep_error_t inventory(bool children, const char *s, size_t length,
       if (f->kind != SHELL_LOOP_IF && f->kind != SHELL_LOOP_FOR_LIST &&
           f->kind != SHELL_LOOP_WHILE && f->kind != SHELL_LOOP_UNTIL &&
           f->kind != SHELL_LOOP_CASE && f->kind != SHELL_LOOP_CASE_ARM &&
-          f->kind != SHELL_LOOP_CHILD)
+          f->kind != SHELL_LOOP_CHILD &&
+          !(braces && f->kind == SHELL_LOOP_BRACE))
         return SHELL_DEP_EUNMODELED;
       continue;
     }
@@ -1873,7 +1889,7 @@ static shell_dep_error_t inventory(bool children, const char *s, size_t length,
 
 shell_dep_error_t act_inventory(const char *s, size_t length,
                                 act_inventory_t *out) {
-  return inventory(false, s, length, out);
+  return inventory(false, false, s, length, out);
 }
 static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
                                       act_link_t incoming, bool function) {
@@ -2314,7 +2330,8 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
           span->kind == SHELL_LOOP_WHILE || span->kind == SHELL_LOOP_UNTIL;
       if (span->end > end || span->has_elif ||
           (guarded ? !p->extended_loops
-                   : (span->kind != SHELL_LOOP_CHILD &&
+                   : (span->kind != SHELL_LOOP_BRACE &&
+                      span->kind != SHELL_LOOP_CHILD &&
                       span->kind != SHELL_LOOP_FOR_LIST &&
                       span->kind != SHELL_LOOP_IF &&
                       !(p->case_dispatch && span->kind == SHELL_LOOP_CASE))))
@@ -2325,7 +2342,14 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       *owner =
           (act_op_t){.incoming = link, .site = {at, (unsigned)span->end - at}};
       shell_dep_error_t err;
-      if (span->kind == SHELL_LOOP_CHILD) {
+      if (span->kind == SHELL_LOOP_BRACE) {
+        owner->kind = ACT_GROUP;
+        err = compile_list(p, inv, (unsigned)span->body_start,
+                           (unsigned)span->body_end, function, iterator,
+                           depth + 1u);
+        if (err != SHELL_DEP_OK)
+          return err;
+      } else if (span->kind == SHELL_LOOP_CHILD) {
         p->has_children = true;
         owner->negated = invert_group;
         owner->site =
@@ -2546,17 +2570,18 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
 }
 static bool drain_reserved(const char *s, shell_source_span_t n,
                            shell_source_span_t owner);
-static shell_dep_error_t compile_profile(bool children, bool extended,
-                                         bool cases, bool pipes, bool choices,
-                                         const shell_act_io_t *io,
+static shell_dep_error_t compile_profile(bool children, bool braces,
+                                         bool extended, bool cases, bool pipes,
+                                         bool choices, const shell_act_io_t *io,
                                          const char *s, size_t length,
                                          act_program_t *out) {
   act_inventory_t inv;
-  shell_dep_error_t st = inventory(children, s, length, &inv);
+  shell_dep_error_t st = inventory(children, braces, s, length, &inv);
   if (st != SHELL_DEP_OK)
     return st;
   act_program_t p = {.source = s,
                      .subshells = children,
+                     .braces = braces,
                      .extended_loops = extended,
                      .case_dispatch = cases,
                      .foreground_pipes = pipes,
@@ -2582,7 +2607,8 @@ static shell_dep_error_t compile_profile(bool children, bool extended,
   }
   p.entry = p.count;
   unsigned root = inv.root;
-  if (inv.count && inv.spans[0].kind == SHELL_LOOP_BRACE) {
+  if (inv.count && inv.spans[0].kind == SHELL_LOOP_BRACE &&
+      length - root >= 6u && !memcmp(s + root, "coproc", 6)) {
     if (p.definitions)
       return SHELL_DEP_EUNMODELED;
     act_drain_header_t header;
@@ -2876,8 +2902,9 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
       entry->character_mode > SHELL_DEP_ENTRY_CHARACTERS_UTF8)
     return SHELL_DEP_EUNMODELED;
   shell_dep_error_t st = compile_profile(
-      entry->subshells, entry->extended_loops, entry->case_dispatch,
-      entry->foreground_pipes, entry->parameter_choices, entry->io, s, n, out);
+      entry->subshells, entry->brace_groups, entry->extended_loops,
+      entry->case_dispatch, entry->foreground_pipes, entry->parameter_choices,
+      entry->io, s, n, out);
   if (st != SHELL_DEP_OK)
     return st;
   if (entry->initial_count) {
@@ -3517,8 +3544,8 @@ shell_dep_error_t act_list_words(act_program_t *p, unsigned at, unsigned end,
 
 shell_dep_error_t act_compile(const char *s, size_t length,
                               act_program_t *out) {
-  return compile_profile(false, false, false, false, false, NULL, s, length,
-                         out);
+  return compile_profile(false, false, false, false, false, false, NULL, s,
+                         length, out);
 }
 
 shell_dep_error_t act_predicate(const char *s, const shell_source_span_t *v,
