@@ -1451,6 +1451,32 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       current = (act_completion_t){0};
       continue;
     }
+    if (op->kind == ACT_CAPTURE_PWD) {
+      shell_source_span_t value = m->jobs.cwd;
+      if (!value.length)
+        return SHELL_DEP_EUNMODELED;
+      unsigned lost;
+      shell_dep_error_t st =
+          shell_act_capture(p->source, p->bank_size, value, &value, &lost);
+      if (st)
+        return st;
+      act_binding_t b = {.name = op->capture, .value = value};
+      st = op->declare_capture
+               ? act_declare(&m->jobs, p->source, b, m->stack.depth)
+               : act_store(&m->jobs, p->source, b);
+      if (!st && op->exporting)
+        st = act_export(&m->jobs, p->source, op->capture, true);
+      if (st)
+        return st;
+      ++m->report.captures;
+      m->report.captured_bytes += (uint64_t)m->jobs.cwd.length + 1u;
+      m->report.trimmed += (uint64_t)lost + 1u;
+      write_event(m, op, op->capture, (shell_source_span_t){0},
+                  (uint64_t)lost + 1u, 0);
+      binding_event(m, op->capture);
+      current = (act_completion_t){0};
+      continue;
+    }
     if (op->kind == ACT_CAPTURE_PRINT) {
       act_values_t values;
       shell_dep_error_t st =
@@ -3570,7 +3596,10 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   }
   if (op.kind == ACT_REQUEST) {
     const char *s = p->source;
-    if (r->capture.length) {
+    if (r->capture.length && spelling(s, r->head, "pwd") && !r->count) {
+      op.kind = ACT_CAPTURE_PWD;
+      op.capture = r->capture;
+    } else if (r->capture.length) {
       if (!spelling(s, r->head, "printf") || !r->count)
         return SHELL_DEP_EUNMODELED;
       op.kind = ACT_CAPTURE_PRINT;
@@ -4255,7 +4284,8 @@ static shell_dep_error_t capture_word(act_program_t *p, unsigned at,
     return SHELL_DEP_EUNMODELED;
   if (local && !function)
     return SHELL_DEP_EUNMODELED;
-  bool builtin = spelling(s, inner.head, "printf");
+  bool pwd = spelling(s, inner.head, "pwd");
+  bool builtin = pwd || spelling(s, inner.head, "printf");
   if (!builtin && p->io)
     return SHELL_DEP_EUNMODELED;
   if (builtin)
@@ -4263,7 +4293,9 @@ static shell_dep_error_t capture_word(act_program_t *p, unsigned at,
   st = emit_request(p, &inner, link, function);
   if (st != SHELL_DEP_OK)
     return st;
-  if (p->ops[p->count - 1u].kind != (builtin ? ACT_CAPTURE_PRINT : ACT_REQUEST))
+  if (p->ops[p->count - 1u].kind != (pwd       ? ACT_CAPTURE_PWD
+                                     : builtin ? ACT_CAPTURE_PRINT
+                                               : ACT_REQUEST))
     return SHELL_DEP_EUNMODELED;
   p->ops[p->count - 1u].capture = name;
   p->ops[p->count - 1u].declare_capture = local;

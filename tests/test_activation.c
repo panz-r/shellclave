@@ -25385,7 +25385,25 @@ pwd_assignment_is_not_a_directory_change_and_failure_keeps_oldpwd(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void pwd_capture_freezes_the_directory_before_later_changes(void) {
+  const char *s =
+      "f(){ local x=$(pwd); cd /after; show \"$x\"; }; cd /start; f/work";
+  unsigned n = 58;
+  shell_act_navigation_t loc = {.cwd = FIELD(n, 5)};
+  shell_act_entry_t e = clean;
+  e.location = &loc;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  loc.change = nav_answer;
+  e.scalar_output = true;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(seen.count == 1 && seen.arg[0] == (unsigned)(strstr(s, "/start") - s) &&
+        r.captures == 1 && r.trimmed == 1 && r.captured_bytes == 7);
+}
+
 int main(void) {
+  pwd_capture_freezes_the_directory_before_later_changes();
   pwd_assignment_is_not_a_directory_change_and_failure_keeps_oldpwd();
   pipefail_observes_failed_cd_but_not_its_peer_directory();
   cd_opens_in_the_old_directory_and_failed_setup_cancels_the_change();
