@@ -3143,6 +3143,9 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         visit.counter_touched = false;
         act_watch_t watch = {m->watch, &visit, m->child, m->worker};
         m->watch = &watch;
+        visit.invocation = m->call          ? m->call->entry
+                           : p->positionals ? *p->positionals
+                                            : (shell_act_args_t){0};
         visit.previous_measured = visit.measured;
         visit.previous_index = visit.index;
         ++visit.pass;

@@ -1085,10 +1085,11 @@ static bool pass_field(const shell_act_request_t *r, unsigned n,
          (!origin || actual.start == expected.start);
 }
 static shell_dep_error_t counter_request(audit_t *a,
+                                         const shell_act_request_t *owner,
                                          const shell_act_request_t *r,
                                          const sg_act_selection_t *f) {
   const sg_act_counter_t *q = a->rule->counter;
-  const shell_act_iteration_t *v = r->iteration;
+  const shell_act_iteration_t *v = owner->iteration;
   if (q->descendants)
     while (v && (!v->counted || !counter_site(q, v)))
       v = v->outer;
@@ -1097,11 +1098,19 @@ static shell_dep_error_t counter_request(audit_t *a,
       note(a, SG_ACT_COUNTER_OUTSIDE, r->site, r->ordinal);
     return SHELL_DEP_OK;
   }
+  if (q->input_field) {
+    unsigned base = q->one_based ? 1u : 0u;
+    if (v->index < (int64_t)base ||
+        (uint64_t)v->index - base >= v->invocation.count ||
+        !pass_field(r, q->input_field,
+                    v->invocation.fields[(unsigned)v->index - base], q->origin))
+      counter_note(a, v, r->ordinal, v->pass, SG_ACT_COUNTER_INPUT);
+  }
   if (q->key_is_counter && !f->keyed)
     return SHELL_DEP_EUNMODELED;
   if (q->key_is_counter && !key_equal(a->bank, v->counter_value, f->key))
     counter_note(a, v, r->ordinal, v->pass, SG_ACT_COUNTER_KEY);
-  if (q->current && !shell_act_counter_current(r, v))
+  if (q->current && !shell_act_counter_current(owner, v))
     counter_note(a, v, r->ordinal, v->pass, SG_ACT_COUNTER_STALE);
   return SHELL_DEP_OK;
 }
@@ -1112,7 +1121,7 @@ static shell_dep_error_t pass_event(audit_t *a,
   const sg_act_pass_t *rule = a->rule->pass;
   const shell_act_iteration_t *visit = r->iteration;
   if (form->pass_event && a->rule->counter) {
-    shell_dep_error_t st = counter_request(a, owner, form);
+    shell_dep_error_t st = counter_request(a, owner, r, form);
     if (st)
       return st;
   }
