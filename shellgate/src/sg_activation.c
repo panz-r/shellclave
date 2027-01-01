@@ -338,6 +338,7 @@ typedef struct {
     unsigned char cursor_raw;
     unsigned retry_width;
     uint32_t boundaries;
+    bool sealed, delegated_ok;
     unsigned events, credit, last, failed, progress;
     unsigned char first_error;
   } frames[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
@@ -4968,6 +4969,8 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
               owner->fds->slot[j].origin != r->fds->slot[j].origin)
             frame_note(a, owner, SG_ACT_FRAME_HANDLE, f.raw);
       }
+      if (a->frames[d].sealed)
+        frame_note(a, owner, SG_ACT_FRAME_DELEGATE, f.raw);
       a->frames[d].last_raw = f.raw;
       if (contract->cursor && contract->cursor->acknowledged) {
         if (contract->cursor->fixed_retry) {
@@ -6346,6 +6349,8 @@ static shell_dep_error_t audit_position(void *opaque, const act_position_t *v) {
   const sg_act_frame_t *f = a->rule->frame;
   if (!selected_frame(f, v->call) || !f->cursor)
     return SHELL_DEP_OK;
+  if (a->frames[v->call->depth].sealed)
+    frame_note(a, v->call, SG_ACT_FRAME_DELEGATE, v->raw);
   const sg_act_cursor_t *q = f->cursor;
   if ((q->advance && !v->replace && (v->raw || !v->amount)) ||
       v->after.count < q->reserve)
@@ -6538,6 +6543,24 @@ static shell_dep_error_t start_call(void *opaque, const char *source,
   a->frames[call->depth].began =
       call->worker ? a->finish[call->worker - 1] : a->clock;
   a->frames[call->depth].work_base = a->result.work;
+  if (f->cursor && f->cursor->delegate_suffix) {
+    const shell_act_call_t *x = enclosing_frame(f, call);
+    if (x) {
+      unsigned d = x->depth, at = a->frames[d].retired;
+      bool ok = !a->frames[d].sealed && x->shell == call->shell &&
+                x->worker == call->worker && at == a->frames[d].acknowledged &&
+                at < x->entry.count && call->entry.count == x->entry.count - at;
+      for (unsigned j = 0; ok && j < call->entry.count; ++j) {
+        shell_source_span_t given = call->entry.fields[j],
+                            expected = x->entry.fields[j + at];
+        ok = key_equal(source, given, expected) &&
+             (!f->same_origin || given.start == expected.start);
+      }
+      if (!ok)
+        frame_note(a, call, SG_ACT_FRAME_DELEGATE, 0);
+      a->frames[d].sealed = true;
+    }
+  }
   ++a->result.selected_calls;
   if (f->limit_calls && a->result.selected_calls > f->maximum_calls)
     frame_note(a, call, SG_ACT_FRAME_COUNT, 0);
@@ -6694,8 +6717,19 @@ close_call(void *opaque, const char *source, const shell_act_call_t *call,
     if (frame->cursor && frame->cursor->finish_success && !completion.byte &&
         (completion.reason == ACT_RETURN ||
          completion.reason == ACT_FALLTHROUGH) &&
-        a->frames[d].retired != call->entry.count)
+        !a->frames[d].delegated_ok && a->frames[d].retired != call->entry.count)
       frame_note(a, call, SG_ACT_FRAME_PARTIAL, 0);
+  }
+  if (selected_frame(frame, call)) {
+    unsigned d = call->depth;
+    (void)d;
+    if (frame->cursor && frame->cursor->delegate_suffix && !completion.byte &&
+        (completion.reason == ACT_RETURN ||
+         completion.reason == ACT_FALLTHROUGH)) {
+      const shell_act_call_t *x = enclosing_frame(frame, call);
+      if (x)
+        a->frames[x->depth].delegated_ok = true;
+    }
   }
   if (selected_frame(frame, call) && frame->ordered_sweep &&
       a->frames[call->depth].events != call->entry.count)
@@ -7017,6 +7051,11 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->frame && rule->frame->cursor &&
+      (rule->frame->cursor->delegate_suffix &&
+       (!rule->frame->cursor->acknowledged ||
+        !rule->frame->cursor->finish_success)))
+    return true;
   if (rule->frame && rule->frame->cursor &&
       (rule->frame->cursor->whole_batches &&
        !rule->frame->cursor->acknowledged))

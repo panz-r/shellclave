@@ -38660,7 +38660,80 @@ static void atomic_retirement(void) {
   }
 }
 
+static void cursor_recursive_handoff(void) {
+  {
+    char bank[4096] =
+        "f(){ hit \"$1\"; shift; if (( $# )); then f \"$@\"; fi; }; f A B C";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    st_policy_t *a = shape("hit *");
+    sg_act_form_t f = {.shape = a};
+    sg_act_rule_t rule = {.forms = &f, .count = 1};
+    sg_act_frame_t q = {.definition = FIELD(0, 1)};
+    rule.frame = &q;
+    f.frame_event = true;
+    f.key = 1;
+    sg_act_cursor_t cursor = {0};
+    q.cursor = &cursor;
+    cursor.acknowledged = cursor.finish_success = cursor.delegate_suffix = true;
+    q.same_origin = true;
+    sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
+    CHECK(got.status == SG_EFFECT_NO_MATCH);
+    {
+      char other[4096] =
+          "f(){ hit \"$1\"; shift; if (( $# )); then f \"$1\"; fi; }; f A B C";
+      unsigned length = (unsigned)strlen(other);
+      shell_act_numbers_t alt;
+      shell_source_span_t slots[41];
+      CHECK(shell_act_prepare_numbers(other, length, sizeof other, -8, 41,
+                                      slots, &alt) == SHELL_DEP_OK);
+      shell_act_entry_t view = e;
+      view.bank_size = alt.used;
+      view.numbers = &alt;
+      sg_act_result_t bad = sg_act_evaluate(other, length, &view, &rule);
+      CHECK(bad.finding == SG_ACT_FRAME_DELEGATE);
+    }
+    {
+      char other[4096] = "f(){ hit \"$1\"; shift; if (( $# )); then f \"$@\"; "
+                         "shift; fi; }; f A B";
+      unsigned length = (unsigned)strlen(other);
+      shell_act_numbers_t alt;
+      shell_source_span_t slots[41];
+      CHECK(shell_act_prepare_numbers(other, length, sizeof other, -8, 41,
+                                      slots, &alt) == SHELL_DEP_OK);
+      shell_act_entry_t view = e;
+      view.bank_size = alt.used;
+      view.numbers = &alt;
+      sg_act_result_t bad = sg_act_evaluate(other, length, &view, &rule);
+      CHECK(bad.finding == SG_ACT_FRAME_DELEGATE);
+    }
+    {
+      char other[4096] = "f(){ hit \"$1\"; shift; if (( $# )); then f \"$@\"; "
+                         ":; else return 7; fi; }; f A B";
+      unsigned length = (unsigned)strlen(other);
+      shell_act_numbers_t alt;
+      shell_source_span_t slots[41];
+      CHECK(shell_act_prepare_numbers(other, length, sizeof other, -8, 41,
+                                      slots, &alt) == SHELL_DEP_OK);
+      shell_act_entry_t view = e;
+      view.bank_size = alt.used;
+      view.numbers = &alt;
+      sg_act_result_t bad = sg_act_evaluate(other, length, &view, &rule);
+      CHECK(bad.finding == SG_ACT_FRAME_PARTIAL);
+    }
+    st_policy_free(a);
+  }
+}
+
 int main(void) {
+  cursor_recursive_handoff();
   atomic_retirement();
   retry_same_batch();
   vector_acknowledgment();

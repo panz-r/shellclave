@@ -1732,6 +1732,11 @@ typedef struct {
   /* With acknowledged, retire only on a complete credit
    * boundary. Multiple intact groups may be retired together. */
   bool whole_batches;
+  /* With acknowledged and finish_success: transfer the exact
+   * unretired suffix once to the next selected recursive frame, after
+   * settling all pending credits. Parent work then stops. Only a
+   * successful child can cover that suffix on parent success. */
+  bool delegate_suffix;
 } sg_act_cursor_t;
 /* Per actual activation of the exact definition name span in this
  * immutable source. Setup failures do not enter a function. */
@@ -2542,6 +2547,7 @@ typedef enum {
   SG_ACT_FRAME_VECTOR_BATCH,
   SG_ACT_FRAME_RETRY_WIDTH,
   SG_ACT_FRAME_SPLIT,
+  SG_ACT_FRAME_DELEGATE,
   SG_ACT_FRAME_ESCAPE,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
