@@ -621,6 +621,13 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                  .incoming = current.byte,
                                  .producer = current.producer,
                                  .status_subject = op->status_subject};
+      if (op->stage_index && !op->stage_count) {
+        const shell_act_pipeline_t *last = &m->report.last_pipeline;
+        active.pipeline = last->identity;
+        active.stage = op->stage_reverse ? last->count - op->stage_index + 1u
+                                         : op->stage_index;
+        active.stage_producer = last->requests[active.stage - 1u];
+      }
       unsigned at;
       selector.bindings = &m->jobs;
       selector.probes = &m->report.probes;

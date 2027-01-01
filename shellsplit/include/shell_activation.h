@@ -83,6 +83,10 @@ typedef struct shell_act_case {
   unsigned identity, entry;
   /* One plus the direct external request ordinal supplying incoming.
    * Zero after negation, compound results or any intervening write. */
+  unsigned pipeline, stage,
+      stage_producer; /* Direct PIPESTATUS selector only:
+                       * one-based group, member and external request. Zero for
+                       * absent evidence. */
   unsigned producer;
   unsigned char incoming;
   bool status_subject, forced;

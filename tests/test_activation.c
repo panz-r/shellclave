@@ -108,7 +108,7 @@ typedef struct {
   bool forced[128];
   bool guard[128];
   unsigned pass[128], item[128], parent[128];
-  unsigned fields[128], globs[128], stage[128], group[128];
+  unsigned fields[128], globs[128], stage[128], group[128], stage_source[128];
   uint64_t executables[128];
   uint32_t masks[128];
   unsigned char status[128];
@@ -135,6 +135,7 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
   if (r->dispatch) {
     s->arm[n] = r->dispatch->entry;
     s->producer[n] = r->dispatch->producer;
+    s->stage_source[n] = r->dispatch->stage_producer;
     s->forced[n] = r->dispatch->forced;
   }
   if (r->iteration) {
@@ -9152,7 +9153,34 @@ static void function_local_options_do_not_change_caller_pipefail(void) {
         report.status == 1 && report.last_pipeline.pipefail);
 }
 
+static void case_stage_producer_is_not_the_pipeline_tail(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  e.foreground_pipes = true;
+  const char *s;
+  e.case_dispatch = true;
+  s = "alpha | beta; case \"${PIPESTATUS[0]}\" in 0) gamma ;; esac";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 3 && seen.stage_source[2] == 1 && !seen.producer[2]);
+  s = "alpha <bad | beta; case \"${PIPESTATUS[0]}\" in 1) gamma ;; esac";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 2 && !seen.stage_source[1]);
+  s = "alpha | beta; case \"${PIPESTATUS[-1]}\" in 0) gamma ;; esac";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.stage_source[2] == 2);
+}
+
 int main(void) {
+  case_stage_producer_is_not_the_pipeline_tail();
   function_local_options_do_not_change_caller_pipefail();
   stage_count_and_tail_dispatch_follow_actual_width();
   direct_stage_cases_refuse_stale_arrays();
