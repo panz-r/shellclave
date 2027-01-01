@@ -4,6 +4,7 @@
 #include "shell_netstring.h"
 #include "shell_test_internal.h"
 #include "shell_tokenizer_full_internal.h"
+#include <stdlib.h>
 #include <string.h>
 
 shell_dep_error_t shell_act_slice(shell_act_args_t args, int offset,
@@ -142,6 +143,7 @@ static bool slice_decimal(const char *s, unsigned n, unsigned *cursor,
 static bool length_compare(size_t n, act_compare_t op, unsigned limit);
 typedef struct {
   const act_program_t *program;
+  const shell_act_child_t *child;
   const shell_act_call_t *call;
   shell_act_fds_t fds;
   const shell_act_iteration_t *iteration;
@@ -200,6 +202,7 @@ static shell_dep_error_t dispatch(act_machine_t *m, shell_act_request_t *r,
   }
   shell_act_environment_t view = {.machine = m};
   r->environment = &view;
+  r->child = m->child;
   r->call = m->call;
   r->iteration = m->iteration;
   r->dispatch = m->dispatch;
@@ -337,6 +340,41 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     unsigned forwarded = 0;
     bool setup_failed = false;
     unsigned char raw = op->value;
+    if (op->kind == ACT_CHILD) {
+      /* Only the reached path pays for a bounded snapshot. Keep policy
+       * observers and route budgets shared, not dynamic shell mutations. */
+      if (m->child && m->child->depth >= ACT_CHILDREN)
+        return SHELL_DEP_ETRUNC;
+      if (m->worker || m->reading || m->stage || p->uses_jobs || p->uses_exit ||
+          p->uses_patterns || p->uses_read)
+        return SHELL_DEP_EUNMODELED;
+      act_machine_t *sub = malloc(sizeof *sub);
+      if (!sub)
+        return SHELL_DEP_EWORKSPACE;
+      *sub = *m;
+      shell_act_child_t scope = {.parent = m->child,
+                                 .depth = m->child ? m->child->depth + 1u : 1u,
+                                 .identity = ++sub->report.children,
+                                 .site = op->site,
+                                 .tested = context.tested,
+                                 .activation = m->activations[m->stack.depth]};
+      sub->child = &scope;
+      if (scope.depth > sub->report.peak_children)
+        sub->report.peak_children = scope.depth;
+      act_completion_t edge = current;
+      shell_dep_error_t st =
+          walk(sub, body, op->end, context.tested, iterator, &edge);
+      m->report = sub->report;
+      free(sub);
+      if (st != SHELL_DEP_OK)
+        return st;
+      if (edge.reason != ACT_FALLTHROUGH && edge.reason != ACT_ABORT &&
+          edge.reason != ACT_TERMINATE && edge.reason != ACT_RETURN)
+        return SHELL_DEP_EUNMODELED;
+      raw = edge.byte;
+      forwarded = edge.forwarded;
+      goto complete_command;
+    }
     if (op->kind == ACT_PIPE_QUERY) {
       raw = (unsigned char)!m->pipefail;
       goto complete_command;

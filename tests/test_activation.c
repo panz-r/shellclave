@@ -115,6 +115,7 @@ typedef struct {
   unsigned opened, accepted;
   unsigned modes[128], in_fd[128], out_fd[128], err_fd[128];
   unsigned first_arg[128], entry_count[128];
+  unsigned child[128], outer_shell[128];
   unsigned caller[128], call[128];
   unsigned depth[128], arg[128], head[128];
   bool tested[128];
@@ -125,6 +126,11 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
   unsigned n = s->count++;
   CHECK(r->ordinal == n && n < 128);
   s->workers[n] = r->worker;
+  if (r->child) {
+    s->child[n] = r->child->identity;
+    if (r->child->parent)
+      s->outer_shell[n] = r->child->parent->identity;
+  }
   if (r->stage) {
     s->stage[n] = r->stage->number;
     s->group[n] = r->stage->identity;
@@ -11754,7 +11760,46 @@ static void handler_credit_expires_before_the_caller_resumes(void) {
   st_policy_free(b);
 }
 
+static void child_snapshot_preserves_parent_bindings(void) {
+  act_program_t p = {
+      .source = "X A B a",
+      .count = 5,
+      .ops = {{.kind = ACT_ASSIGN, .head = FIELD(0, 1), .count = 1},
+              {.kind = ACT_CHILD, .end = 4},
+              {.kind = ACT_ASSIGN, .head = FIELD(0, 1), .count = 1, .words = 1},
+              {.head = FIELD(6, 1), .count = 1, .words = 2},
+              {.head = FIELD(6, 1), .count = 1, .words = 2}},
+      .words = {{.bytes = FIELD(2, 1)},
+                {.bytes = FIELD(4, 1)},
+                {.role = ACT_NAMED, .bytes = FIELD(0, 1)}}};
+  seen_t seen = {0};
+  shell_act_report_t r;
+  CHECK(act_analyze(&p, observe, &seen, &r) == SHELL_DEP_OK &&
+        seen.count == 2 && seen.arg[0] == 4 && seen.arg[1] == 2 &&
+        r.children == 1 && r.steps == 5);
+}
+
+static void child_scopes_follow_nesting_and_reentry(void) {
+  act_program_t p = {.source = "a",
+                     .count = 7,
+                     .ops = {{.kind = ACT_CHILD, .end = 4},
+                             {.kind = ACT_CHILD, .end = 3},
+                             {.head = FIELD(0, 1)},
+                             {.head = FIELD(0, 1)},
+                             {.kind = ACT_CHILD, .end = 6},
+                             {.head = FIELD(0, 1)},
+                             {.head = FIELD(0, 1)}}};
+  seen_t seen = {0};
+  shell_act_report_t r;
+  CHECK(act_analyze(&p, observe, &seen, &r) == SHELL_DEP_OK &&
+        r.children == 3 && r.peak_children == 2 && seen.child[0] == 2 &&
+        seen.outer_shell[0] == 1 && seen.child[1] == 1 && seen.child[2] == 3 &&
+        !seen.child[3]);
+}
+
 int main(void) {
+  child_scopes_follow_nesting_and_reentry();
+  child_snapshot_preserves_parent_bindings();
   handler_credit_expires_before_the_caller_resumes();
   loop_status_uses_final_body_not_guard();
   selected_arms_forward_only_executed_commands();

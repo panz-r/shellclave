@@ -2503,6 +2503,7 @@ shell_dep_error_t sg_act_child(const shell_act_request_t *parent,
       .launch = parent->launch,
       .activation = parent->activation,
       .call = parent->call,
+      .child = parent->child,
       .depth = parent->depth};
   return SHELL_DEP_OK;
 }

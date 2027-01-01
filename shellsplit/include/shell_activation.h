@@ -153,6 +153,14 @@ typedef struct {
   unsigned identity, number, count;
   bool pipefail, negated;
 } shell_act_stage_t;
+/* Synchronous shells in one route. Parent NULL denotes creation in the
+ * outer shell. All pointers borrow storage only during the callback. */
+typedef struct shell_act_child {
+  const struct shell_act_child *parent;
+  unsigned identity, depth, activation;
+  shell_source_span_t site;
+  bool tested;
+} shell_act_child_t;
 /* Synchronous dynamic call chain, innermost first. Borrowed only for
  * this callback. No synthetic root; unwound EXIT contexts have no chain. */
 typedef struct shell_act_call {
@@ -174,6 +182,7 @@ typedef struct {
       *fds; /* Borrowed during callback, NULL outside IO profile. */
   shell_act_args_t args;
   unsigned ordinal, depth;
+  const shell_act_child_t *child;   /* NULL outside explicit subshells. */
   const shell_act_call_t *call;     /* NULL without a live call. */
   const shell_act_stage_t *stage;   /* NULL outside a foreground pipeline. */
   const shell_act_case_t *dispatch; /* NULL outside case execution. */
@@ -238,6 +247,8 @@ typedef struct {
   shell_act_pipeline_t last_pipeline; /* Only if pipelines is nonzero. */
   unsigned masked_pipelines;
   unsigned requests, steps, calls, peak_depth;
+  /* Synchronous child shells only. Counts exclude skipped groups. */
+  unsigned children, peak_children;
   unsigned pipelines,
       stages; /* Reached foreground groups and attempted leaves. */
   unsigned actions;
