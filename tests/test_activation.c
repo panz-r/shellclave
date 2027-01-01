@@ -34573,7 +34573,68 @@ static void counter_sparse_dimensions(void) {
   }
 }
 
+static void counter_ordered_phases(void) {
+  {
+    char bank[4096] = "for ((i=0,j=i+3;i<j;++i,j--)); do hit \"$j\"; continue; "
+                      "done; (( j=i, i=0 )) || hit \"$j\"";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    seen_t seen = {0};
+    shell_act_report_t report = {0};
+    CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+          SHELL_DEP_OK);
+    CHECK(seen.count == 3 && bank[seen.arg[0]] == '3' &&
+          bank[seen.arg[2]] == '2');
+  }
+  {
+    {
+      char bank[4096] = "i=3; (( i=1,j=$i ))";
+      unsigned n = (unsigned)strlen(bank);
+      shell_source_span_t storage[1024];
+      shell_act_numbers_t numbers;
+      CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                      &numbers) == SHELL_DEP_OK);
+      shell_act_entry_t e = clean;
+      e.extended_loops = true;
+      e.numbers = &numbers;
+      e.bank_size = numbers.used;
+      seen_t seen = {0};
+      shell_act_report_t report = {0};
+      CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+            SHELL_DEP_EUNMODELED);
+      CHECK(!seen.count);
+    }
+  }
+  {
+    {
+      char bank[4096] = "(( a=1, ))";
+      unsigned n = (unsigned)strlen(bank);
+      shell_source_span_t storage[1024];
+      shell_act_numbers_t numbers;
+      CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                      &numbers) == SHELL_DEP_OK);
+      shell_act_entry_t e = clean;
+      e.extended_loops = true;
+      e.numbers = &numbers;
+      e.bank_size = numbers.used;
+      seen_t seen = {0};
+      shell_act_report_t report = {0};
+      CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+            SHELL_DEP_EUNMODELED);
+      CHECK(!seen.count);
+    }
+  }
+}
+
 int main(void) {
+  counter_ordered_phases();
   counter_sparse_dimensions();
   counter_length_mode();
   counter_parameter_digits();

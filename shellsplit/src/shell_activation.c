@@ -1217,6 +1217,42 @@ static shell_dep_error_t exit_positional(const act_frame_t *frame, unsigned pos,
   }
   return SHELL_DEP_OK;
 }
+/* A comma sequence publishes only its last expression. No expansion
+ * within a sequence: Bash would expand the entire word before writes. */
+static shell_dep_error_t number_sequence(act_machine_t *m,
+                                         shell_source_span_t span,
+                                         shell_arithmetic_for_phase_t phase,
+                                         act_number_frame_t frame,
+                                         shell_arithmetic_for_result_t *out) {
+  const char *s = m->program->source;
+  unsigned at = span.start, end = at + span.length;
+  bool many = memchr(s + at, ',', span.length) != NULL;
+  if (many &&
+      (memchr(s + at, '$', span.length) || memchr(s + at, '?', span.length)))
+    return SHELL_DEP_EUNMODELED;
+  for (;;) {
+    unsigned next = at;
+    while (next < end && s[next] != ',')
+      ++next;
+    shell_dep_error_t st = act_number_eval(m->program, &m->jobs,
+                                           (shell_source_span_t){at, next - at},
+                                           phase, frame, out);
+    if (st)
+      return st;
+    if (many && out->empty)
+      return SHELL_DEP_EUNMODELED;
+    if (out->store)
+      binding_event(m,
+                    (shell_source_span_t){(unsigned)(out->update.name - s),
+                                          (unsigned)out->update.name_length});
+    if (next == end)
+      return SHELL_DEP_OK;
+    if (m->report.steps == ACT_STEPS)
+      return SHELL_DEP_ETRUNC;
+    ++m->report.steps;
+    at = next + 1;
+  }
+}
 static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                               bool tested, const shell_source_span_t *iterator,
                               act_completion_t *out) {
@@ -3022,17 +3058,13 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           else if (frame)
             args = (shell_act_args_t){frame->values.fields + frame->offset,
                                       frame->values.count - frame->offset};
-          shell_dep_error_t st = act_number_eval(
-              p, &m->jobs, p->words[op->words + phase].bytes, phase,
+          shell_dep_error_t st = number_sequence(
+              m, p->words[op->words + phase].bytes, phase,
               (act_number_frame_t){
                   .args = args, .byte = edge.byte, .mode = m->mode},
               &value);
           if (st)
             return st;
-          if (value.store)
-            binding_event(m, (shell_source_span_t){
-                                 (unsigned)(value.update.name - p->source),
-                                 (unsigned)value.update.name_length});
           if (!shell_arithmetic_for_control_expression(&ctl, phase, &value))
             return SHELL_DEP_EUNMODELED;
           continue;
@@ -3428,17 +3460,13 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         return st;
     } else if (op->kind == ACT_NUMBER) {
       shell_arithmetic_for_result_t value;
-      shell_dep_error_t st = act_number_eval(
-          p, &m->jobs, op->head, SHELL_ARITH_FOR_INITIALIZE,
+      shell_dep_error_t st = number_sequence(
+          m, op->head, SHELL_ARITH_FOR_INITIALIZE,
           (act_number_frame_t){
               .args = args, .byte = current.byte, .mode = m->mode},
           &value);
       if (st)
         return st;
-      if (value.store)
-        binding_event(
-            m, (shell_source_span_t){(unsigned)(value.update.name - p->source),
-                                     (unsigned)value.update.name_length});
       raw = value.value ? 0u : 1u;
     } else if (op->kind == ACT_ARITY_COMPARE) {
       if (!frame && !m->reading)
