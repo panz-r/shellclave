@@ -121,6 +121,13 @@ typedef struct shell_act_iteration {
   unsigned
       cell_version; /* Only meaningful within this dynamic shell lineage. */
   bool guard;       /* Prospective pass only. id is zero on guard probes. */
+  /* Arithmetic for only. The optional single initializer destination
+   * names a sampled binding, not a proof of monotonic progress. index
+   * is valid only when measured. Never use pass
+   * ordinal as an arithmetic value. */
+  bool counted, measured;
+  shell_source_span_t counter;
+  int64_t index;
 } shell_act_iteration_t;
 /* Callback-lifetime dynamic case context. The same frozen subject
  * backs all arm visits for a dispatch. An unconditional fall-through

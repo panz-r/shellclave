@@ -122,6 +122,8 @@ typedef struct {
   bool forced[128];
   bool guard[128];
   bool live_cell[128];
+  int64_t index[128];
+  bool measured[128];
   unsigned pass[128], item[128], parent[128], map_key[128], map_value[128],
       population[128];
   unsigned fields[128], globs[128], stage[128], group[128], stage_source[128];
@@ -198,6 +200,8 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
     s->forced[n] = r->dispatch->forced;
   }
   if (r->iteration) {
+    s->measured[n] = r->iteration->measured;
+    s->index[n] = r->iteration->index;
     s->pass[n] = r->iteration->pass;
     s->guard[n] = r->iteration->guard;
     s->item[n] = r->iteration->item.start;
@@ -34999,7 +35003,47 @@ static void counter_option_fields(void) {
   }
 }
 
+static void counter_entry_snapshot(void) {
+  {
+    char bank[4096] =
+        "for ((i=3;i>0;i--)); do hit \"$i\"; ((--i)); hit \"$i\"; done";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    seen_t seen = {0};
+    shell_act_report_t report = {0};
+    CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+          SHELL_DEP_OK);
+    CHECK(seen.count == 4 && seen.measured[0] && seen.index[0] == 3 &&
+          seen.index[1] == 3 && seen.index[2] == 1 && bank[seen.arg[3]] == '0');
+  }
+  {
+    char bank[4096] = "for ((i=0;i++<2;)); do hit; done";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    seen_t seen = {0};
+    shell_act_report_t report = {0};
+    CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+          SHELL_DEP_OK);
+    CHECK(seen.count == 2 && seen.index[0] == 1 && seen.index[1] == 2);
+  }
+}
+
 int main(void) {
+  counter_entry_snapshot();
   counter_option_fields();
   counter_let_sequence();
   counter_dispatch_conditions();

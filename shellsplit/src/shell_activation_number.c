@@ -66,6 +66,17 @@ static bool decimal_value(const char *s, unsigned n, int64_t *out) {
                                          : (int64_t)magnitude;
   return true;
 }
+void act_counter_sample(const act_jobs_t *jobs, const char *s,
+                        shell_act_iteration_t *v) {
+  v->measured = false;
+  if (!v->counter.length)
+    return;
+  const act_binding_t *b = act_lookup(jobs, s, v->counter);
+  if (!b || b->kind != ACT_BIND_BYTES ||
+      !decimal_value(s + b->value.start, b->value.length, &v->index))
+    return;
+  v->measured = true;
+}
 static bool number_read(const char *name, size_t n, int64_t *out,
                         void *opaque) {
   const number_context_t *ctx = opaque;

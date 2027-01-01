@@ -1087,4 +1087,7 @@ shell_dep_error_t act_number_span(const shell_act_numbers_t *, int64_t,
 shell_dep_error_t act_number_field(const act_jobs_t *, shell_act_args_t,
                                    shell_source_span_t, shell_source_span_t *)
     SHELL_NONNULL(1, 4);
+
+void act_counter_sample(const act_jobs_t *, const char *,
+                        shell_act_iteration_t *) SHELL_NONNULL(1, 2, 3);
 #endif

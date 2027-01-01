@@ -3095,6 +3095,16 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
               &value);
           if (st)
             return st;
+          visit.counted = true;
+          if (phase == SHELL_ARITH_FOR_INITIALIZE && value.store) {
+            shell_source_span_t init = p->words[op->words].bytes;
+            if (!memchr(p->source + init.start, ',', init.length))
+              visit.counter = (shell_source_span_t){
+                  (unsigned)(value.update.name - p->source),
+                  (unsigned)value.update.name_length};
+          }
+          if (phase == SHELL_ARITH_FOR_CONDITION)
+            act_counter_sample(&m->jobs, p->source, &visit);
           if (!shell_arithmetic_for_control_expression(&ctl, phase, &value))
             return SHELL_DEP_EUNMODELED;
           continue;
