@@ -273,13 +273,33 @@ static bool scalar_format(const char *s, shell_source_span_t fmt,
     return false;
   unsigned limit = UINT32_MAX;
   if (fmt.length > 2) {
-    if (bytes[1] != '.')
-      return false;
-    limit = 0;
-    for (unsigned j = 2; j < fmt.length - 1u; j++) {
-      if (!shell_ascii_digit((unsigned char)bytes[j]) || limit > 6553u)
+    if (fmt.length == 4 && !memcmp(bytes, "%.*s", 4)) {
+      if (count > 2)
         return false;
-      limit = limit * 10u + (unsigned)(bytes[j] - '0');
+      limit = 0;
+      if (count) {
+        shell_source_span_t size = fields[0];
+        if (!size.length || size.length > 5 ||
+            (size.length > 1 && s[size.start] == '0'))
+          return false;
+        for (unsigned j = 0; j < size.length; j++) {
+          unsigned char c = (unsigned char)s[size.start + j];
+          if (!shell_ascii_digit(c))
+            return false;
+          limit = limit * 10u + (unsigned)(c - '0');
+        }
+        ++fields;
+        --count;
+      }
+    } else {
+      if (bytes[1] != '.')
+        return false;
+      limit = 0;
+      for (unsigned j = 2; j < fmt.length - 1u; j++) {
+        if (!shell_ascii_digit((unsigned char)bytes[j]) || limit > 6553u)
+          return false;
+        limit = limit * 10u + (unsigned)(bytes[j] - '0');
+      }
     }
   }
   *out = count ? fields[0] : (shell_source_span_t){fmt.start, 0};
