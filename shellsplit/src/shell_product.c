@@ -16,10 +16,17 @@ static bool decimal_part(const char *word, unsigned n, unsigned *pos,
       return false;
     x = x * 10 + (word[(*pos)++] - '0');
   }
-  if (at == *pos || (*pos - at > 1 && word[at] == '0'))
+  if (at == *pos)
     return false;
   *value = negative ? -x : x;
   return true;
+}
+static bool padded(const char *s, unsigned length) {
+  if (*s == '-') {
+    ++s;
+    --length;
+  }
+  return length > 1 && *s == '0';
 }
 static shell_dep_error_t sequence(const char *word, shell_product_atom_t *atoms,
                                   unsigned head, unsigned *used) {
@@ -29,9 +36,16 @@ static shell_dep_error_t sequence(const char *word, shell_product_atom_t *atoms,
   if (!decimal_part(word, end, &at, &from) || end - at < 2u ||
       memcmp(word + at, "..", 2))
     return SHELL_DEP_EUNMODELED;
+  unsigned left = at - source.start;
   at += 2u;
+  unsigned right = at;
   if (!decimal_part(word, end, &at, &to))
     return SHELL_DEP_EUNMODELED;
+  unsigned second = at - right;
+  unsigned pad =
+      padded(word + source.start, left) || padded(word + right, second)
+          ? (left > second ? left : second)
+          : 0;
   int32_t step = 1;
   if (at < end) {
     if (end - at < 3u || memcmp(word + at, "..", 2))
@@ -56,7 +70,8 @@ static shell_dep_error_t sequence(const char *word, shell_product_atom_t *atoms,
         (shell_product_atom_t){.start = (uint16_t)(source.start - 1u),
                                .length = (uint16_t)(source.length + 2u),
                                .number = from + (int32_t)j * delta,
-                               .generated = 1};
+                               .generated = 1,
+                               .padding = (uint8_t)pad};
   *used = head + count;
   return SHELL_DEP_OK;
 }
@@ -67,7 +82,7 @@ static unsigned atom_size(shell_product_atom_t a) {
   for (unsigned x = (unsigned)(a.number < 0 ? -a.number : a.number); x >= 10;
        x /= 10)
     ++width;
-  return width;
+  return width < a.padding ? a.padding : width;
 }
 static unsigned emit_atom(const char *word, shell_product_atom_t a, char *out) {
   unsigned width = atom_size(a);

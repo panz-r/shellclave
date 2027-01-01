@@ -30687,7 +30687,27 @@ static void signed_range_steps_include_only_reachable_endpoints(void) {
                               &guard) == SHELL_DEP_ETRUNC);
 }
 
+static void range_padding_includes_endpoint_sign_width(void) {
+  char bank[4096] = "show {-03..3..2} {1..5..02}";
+  unsigned n = strlen(bank);
+  shell_source_span_t words[] = {FIELD(5, 11), FIELD(17, 10)};
+  shell_product_t records[2];
+  shell_product_table_t table = {0};
+  CHECK(shell_product_prepare(bank, n, sizeof bank, words, 2, records,
+                              &table) == SHELL_DEP_OK);
+  shell_act_entry_t e = clean;
+  e.products = &table;
+  e.bank_size = table.used;
+  seen_t seen = {0};
+  shell_act_report_t report = {0};
+  CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+        SHELL_DEP_OK);
+  CHECK(seen.fields[0] == 7 && seen.width[0] == 3 &&
+        !memcmp(bank + n, "-03-01001003135", 15));
+}
+
 int main(void) {
+  range_padding_includes_endpoint_sign_width();
   signed_range_steps_include_only_reachable_endpoints();
   numeric_axes_emit_canonical_values_and_keep_expression_ownership();
   record_must_not_borrow_the_next_products_first_field();
