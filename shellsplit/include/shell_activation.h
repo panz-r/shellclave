@@ -442,6 +442,7 @@ typedef struct {
   unsigned reads; /* Successful source bindings, not external requests. */
   unsigned joins;
   shell_act_join_t last_join; /* Valid when joins is nonzero. */
+  uint32_t worker_handoffs;   /* Bit token-1 for each replaced worker. */
   unsigned launches, peak_pending;
   uint32_t pending;
   unsigned char status;

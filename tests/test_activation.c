@@ -24176,6 +24176,20 @@ static void subshell_consumes_only_its_own_handoff(void) {
         seen.child[0] && !seen.child[1] && seen.count == 3 && !r.status);
 }
 
+static void exec_in_a_worker_returns_through_wait_only(void) {
+  const char *s = "exec worker & x=$!; parent; wait \"$x\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.handoffs = true;
+  e.fixed_jobs = true;
+  seen.status[0] = 37;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && seen.workers[0] == 1 && !seen.workers[1] &&
+        r.worker_handoffs == 1 && !r.replaced && r.status == 37 && !r.pending);
+}
+
 static void exec_cannot_hide_a_lost_positional_record(void) {
   const char *s = "shift; exec workerAB";
   unsigned n = (unsigned)strlen(s) - 2;
@@ -24196,6 +24210,7 @@ static void exec_cannot_hide_a_lost_positional_record(void) {
 
 int main(void) {
   exec_cannot_hide_a_lost_positional_record();
+  exec_in_a_worker_returns_through_wait_only();
   subshell_consumes_only_its_own_handoff();
   handoff_crosses_tested_call_and_discards_exit_registration();
   exec_forms_do_not_authorize_an_ordinary_call();
