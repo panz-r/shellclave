@@ -7886,7 +7886,37 @@ static void interleaved_actions_do_not_occupy_fields(void) {
         report.status == 1 && !seen.count && report.setup_failures == 1);
 }
 
+static void leading_opens_preserve_command_coordinates(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  const char *s;
+  s = ">log alpha 2>&1";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.head[0] == 5 && seen.err_fd[0] == 11);
+  s = "2>&1 >log alpha";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.head[0] == 10 && seen.err_fd[0] == 2 && seen.out_fd[0] == 11);
+  s = ">bad alpha || beta";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && seen.head[0] == 14);
+  s = ">log";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) !=
+            SHELL_DEP_OK &&
+        !seen.count);
+}
+
 int main(void) {
+  leading_opens_preserve_command_coordinates();
   interleaved_actions_do_not_occupy_fields();
   builtin_opens_survive_without_child_requests();
   function_targets_use_the_outer_frame();

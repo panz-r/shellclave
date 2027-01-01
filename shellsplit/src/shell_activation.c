@@ -1396,8 +1396,6 @@ read_request(bool patterns, act_program_t *plan, const char *s, unsigned start,
     if (plan) {
       unsigned pos, dst;
       if (joint || act_fd_prefix(s, at, end, &pos, &dst)) {
-        if (!r.head.length)
-          return SHELL_DEP_EUNMODELED;
         if (plan->redirects == ACT_WORDS)
           return SHELL_DEP_ETRUNC;
         if (!act_fd_parse(s, at, end, &plan->redirect[plan->redirects], &at))
