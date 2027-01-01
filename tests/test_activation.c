@@ -18918,7 +18918,34 @@ static void empty_number_writes_zero_but_fails(void) {
         got.status == SG_EFFECT_NO_MATCH);
 }
 
+static void transcript_follows_format_origin(void) {
+  const char *s = "x='%s'; printf '%s' \"$x\"";
+  shell_act_entry_t e = clean;
+  shell_act_io_t io = {.print_stream = true,
+                       .read_mask = 1,
+                       .write_mask = 6,
+                       .resolve = io_answer};
+  e.io = &io;
+  e.scalar_output = true;
+  e.extended_loops = true;
+  e.brace_groups = true;
+  sg_act_transcript_t stream = {.deny_format = 1};
+  sg_act_rule_t rule = {.stream = &stream};
+  sg_act_mark_t m = {FIELD(3, 2), 1};
+  sg_act_data_t data = {.marks = &m, .count = 1};
+  rule.data = &data;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "x='%s'; printf \"$x\" data";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_STREAM_FORMAT);
+  rule.data = NULL;
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_UNKNOWN);
+}
+
 int main(void) {
+  transcript_follows_format_origin();
   empty_number_writes_zero_but_fails();
   explicit_empty_is_not_implicit_padding();
   empty_record_between_calls_is_visible();
