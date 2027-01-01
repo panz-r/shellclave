@@ -13887,7 +13887,32 @@ static void same_bytes_cannot_exchange_array_owners(void) {
   st_policy_free(p);
 }
 
+static void complete_array_policy_cannot_be_vacuous_on_omitted_slots(void) {
+  const char *s = "A=([2]=a [9]=b); for x in \"${A[@]}\"; do emit \"$x\"; done";
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = true;
+  st_policy_t *p = shape("emit *");
+  sg_act_form_t f = {.shape = p, .pass_event = true, .key = 1};
+  sg_act_pass_t pass = {.minimum = 1, .exclusive = true};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .pass = &pass};
+  unsigned at = (unsigned)(strstr(s, "for ") - s);
+  pass.site = FIELD(at, (unsigned)strlen(s) - at);
+  pass.whole_array = (sg_effect_operand_bytes_t){"A", 1};
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "A=([2]=a [9]=b); for x in \"${A[@]:12}\"; do emit \"$x\"; done";
+  at = (unsigned)(strstr(s, "for ") - s);
+  pass.site = FIELD(at, (unsigned)strlen(s) - at);
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_PASS_DOMAIN);
+  s = "A=([2]=a [9]=b); for x in \"${A[@]}\"; do emit \"$x\"; break; done";
+  pass.site.length = (unsigned)strlen(s) - at;
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).witness.finding ==
+        SG_ACT_PASS_DOMAIN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  complete_array_policy_cannot_be_vacuous_on_omitted_slots();
   same_bytes_cannot_exchange_array_owners();
   dispatch_must_use_the_value_paired_with_the_visited_key();
   array_iteration_context_is_a_snapshot_not_a_live_lookup();

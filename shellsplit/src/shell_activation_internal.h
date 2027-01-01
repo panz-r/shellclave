@@ -218,6 +218,8 @@ typedef struct {
                                  bool);
   /* Called after a completed body, including a nonlocal transfer.
    * A blocked or unproved body supplies no completion evidence. */
+  void (*on_list)(void *, const char *, const shell_act_iteration_t *,
+                  unsigned);
   void (*on_pass)(void *, const shell_act_iteration_t *, unsigned, unsigned,
                   act_completion_t);
   const shell_act_search_t *search;

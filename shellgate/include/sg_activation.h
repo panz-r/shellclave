@@ -487,6 +487,10 @@ typedef struct {
    * range on either selected field with cell_origin. */
   unsigned subscript_field;
   bool cell_origin;
+  /* A nonempty array name requires a complete single-vector traversal
+   * of that exact name at the selected site, including zero-trip loops.
+   * Use require_entry to reject a wholly empty or unreached loop. */
+  sg_effect_operand_bytes_t whole_array;
 } sg_act_pass_t;
 /* One declared producer/consumer relation per rule. The most recent
  * reached producer in this worker must have returned an accepted raw
@@ -908,6 +912,7 @@ typedef enum {
   SG_ACT_PASS_OUTSIDE,
   SG_ACT_PASS_MISSING,
   SG_ACT_PASS_KEY,
+  SG_ACT_PASS_DOMAIN,
   SG_ACT_PASS_ELEMENT,
   SG_ACT_SOURCE_VERSION,
   SG_ACT_TOOL,

@@ -1186,6 +1186,15 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           memcpy(snapshot, args.fields, count * sizeof *snapshot);
       }
       unsigned owner = ++m->report.loops;
+      if (p->on_list) {
+        shell_act_iteration_t list = {.site = op->site,
+                                      .owner = owner,
+                                      .extent = count,
+                                      .array = array,
+                                      .population = population,
+                                      .by_key = keys};
+        p->on_list(m->context, p->source, &list, m->report.requests);
+      }
       act_completion_t last = current;
       for (unsigned j = 0; j < count; ++j) {
         shell_act_iteration_t visit = {.site = op->site,

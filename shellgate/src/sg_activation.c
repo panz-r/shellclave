@@ -671,6 +671,17 @@ static bool same_owner(const sg_act_pass_t *rule,
   return visit->site.start == rule->site.start &&
          visit->site.length == rule->site.length;
 }
+static void audit_list(void *opaque, const char *s,
+                       const shell_act_iteration_t *list, unsigned ordinal) {
+  audit_t *a = opaque;
+  const sg_act_pass_t *rule = a->rule->pass;
+  sg_effect_operand_bytes_t name = rule->whole_array;
+  if (same_owner(rule, list) && name.length &&
+      (list->array.length != name.length ||
+       memcmp(s + list->array.start, name.data, name.length) ||
+       list->extent != list->population))
+    note(a, SG_ACT_PASS_DOMAIN, list->site, ordinal);
+}
 static void close_pass(void *opaque, const shell_act_iteration_t *visit,
                        unsigned worker, unsigned ordinal,
                        act_completion_t completion) {
@@ -679,6 +690,14 @@ static void close_pass(void *opaque, const shell_act_iteration_t *visit,
   const sg_act_pass_t *rule = a->rule->pass;
   if (same_owner(rule, visit)) {
     ++a->result.completed_passes;
+    if (rule->whole_array.length &&
+        (!visit->array.length ||
+         (visit->pass < visit->extent && completion.reason != ACT_FALLTHROUGH &&
+          !(completion.reason == ACT_CONTINUING && completion.levels == 1u))) &&
+        a->result.finding == SG_ACT_CLEAR) {
+      note(a, SG_ACT_PASS_DOMAIN, visit->site, ordinal);
+      a->result.pass_id = visit->id;
+    }
     if (rule->balance_body && a->top[worker] &&
         a->result.finding == SG_ACT_CLEAR) {
       const saved_t *top = &a->stack[a->top[worker] - 1u];
@@ -2585,6 +2604,8 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
       p.on_remaining = audit_remaining;
     if (rule->pass)
       p.on_pass = close_pass;
+    if (rule->pass && rule->pass->whole_array.length)
+      p.on_list = audit_list;
     if (rule->check_handlers && rule->required_case.length)
       p.on_case_end = close_case;
     if (rule->check_functions)
@@ -2630,6 +2651,8 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
     return result;
   if (rule->pass)
     p.on_pass = close_pass;
+  if (rule->pass && rule->pass->whole_array.length)
+    p.on_list = audit_list;
   if (rule->check_handlers && rule->required_case.length)
     p.on_case_end = close_case;
   if (rule->check_functions)
