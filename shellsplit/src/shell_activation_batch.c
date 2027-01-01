@@ -62,6 +62,16 @@ shell_dep_error_t act_batch_parse(const char *s, const act_word_t *words,
       ++pos;
       break;
     }
+    if (batch_eq(s, option, "-d")) {
+      if (++pos == count)
+        return SHELL_DEP_EUNMODELED;
+      shell_source_span_t delim = words[pos++].bytes;
+      if (delim.length > 1 ||
+          (delim.length && (unsigned char)s[delim.start] >= 128u))
+        return SHELL_DEP_EUNMODELED;
+      plan.delimiter = delim.length ? (unsigned char)s[delim.start] : 0;
+      continue;
+    }
     if (batch_eq(s, option, "-t")) {
       plan.trim = true;
       ++pos;

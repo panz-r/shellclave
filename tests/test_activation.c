@@ -28695,7 +28695,48 @@ static void mapfile_limit_and_skip_share_read_cursor(void) {
   }
 }
 
+static void nul_mapfile_and_custom_separator_keep_distinct_boundaries(void) {
+  {
+    const char *s = "mapfile -d \"\" a; show \"${a[0]}\"; show \"${a[1]}\"; "
+                    "show \"${a[2]}\"ab\000\000z0123456789101112131415";
+    unsigned n = 63;
+    shell_act_entry_t e = clean;
+    e.indexed_arrays = e.extended_loops = e.conditions = true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    e.bank_size = n + 5 + 22;
+    shell_act_feed_t feed = {.bytes = FIELD(n, 5), .seekable = true};
+    shell_act_inputs_t input = {
+        .feeds = &feed, .count = 1, .array_indices = FIELD(n + 5, 22)};
+    shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+    e.io = &io;
+    seen_t seen = {0};
+    shell_act_report_t r = {0};
+    CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+    CHECK(seen.count == 3 && seen.width[0] == 2 && !seen.width[1] &&
+          seen.arg[2] == n + 4 && r.record_bytes == 5);
+  }
+  {
+    const char *s = "readarray -d ':' -n 1 a; show \"${a[0]}\"; mapfile -t -d "
+                    ": a; show \"${a[0]}\"ab:c:0123456789101112131415";
+    unsigned n = 74;
+    shell_act_entry_t e = clean;
+    e.indexed_arrays = e.extended_loops = e.conditions = true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    e.bank_size = n + 5 + 22;
+    shell_act_feed_t feed = {.bytes = FIELD(n, 5), .seekable = true};
+    shell_act_inputs_t input = {
+        .feeds = &feed, .count = 1, .array_indices = FIELD(n + 5, 22)};
+    shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+    e.io = &io;
+    seen_t seen = {0};
+    shell_act_report_t r = {0};
+    CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+    CHECK(seen.width[0] == 3 && seen.width[1] == 1 && r.batches == 2);
+  }
+}
+
 int main(void) {
+  nul_mapfile_and_custom_separator_keep_distinct_boundaries();
   mapfile_limit_and_skip_share_read_cursor();
   mapfile_clears_and_installs_real_members();
   batch_skip_accounts_for_physical_bytes();
