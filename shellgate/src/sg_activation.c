@@ -3479,6 +3479,31 @@ static shell_dep_error_t tuple_match(const char *s, shell_source_span_t first,
          : err == ST_ERR_LIMIT ? SHELL_DEP_ETRUNC
                                : SHELL_DEP_EUNMODELED;
 }
+static shell_dep_error_t tuple_axes(const shell_act_request_t *r, unsigned at,
+                                    const sg_act_tuples_t *q, bool *ok) {
+  shell_source_span_t fields[SHELL_ACT_ARGS];
+  unsigned count = 0;
+  *ok = false;
+  for (unsigned j = 0; j < q->width; j++) {
+    shell_product_source_t pieces[SHELL_PRODUCT_PIECES];
+    shell_product_ref_t ref;
+    shell_source_span_t field = r->args.fields[at + j];
+    if (!r->products || !shell_product_find(r->products, field, &ref) ||
+        !ref.whole)
+      return SHELL_DEP_OK;
+    unsigned n = shell_product_project(r->products, field, pieces);
+    for (unsigned k = 0; k < n; k++)
+      if (pieces[k].axis) {
+        if (count == SHELL_ACT_ARGS)
+          return SHELL_DEP_ETRUNC;
+        fields[count++] = pieces[k].bytes;
+      }
+  }
+  if (!count)
+    return SHELL_DEP_OK;
+  return tuple_match(r->source, fields[0],
+                     (shell_act_args_t){fields + 1, count - 1u}, q->axes, ok);
+}
 static shell_dep_error_t tuple_event(audit_t *a, const shell_act_request_t *r,
                                      const sg_act_tuples_t *q) {
   if (!q->first || !q->width || !q->allowed)
@@ -3501,6 +3526,14 @@ static shell_dep_error_t tuple_event(audit_t *a, const shell_act_request_t *r,
                     q->allowed, &ok);
     if (st)
       return st;
+    if (ok && q->axes) {
+      bool allowed;
+      st = tuple_axes(r, at, q, &allowed);
+      if (st)
+        return st;
+      if (!allowed)
+        tuple_note(a, r, SG_ACT_TUPLE_AXES, at + 1u);
+    }
     ++a->result.checked_tuples;
     if (!ok)
       tuple_note(a, r, SG_ACT_TUPLE_DENIED, at + 1u);

@@ -994,6 +994,10 @@ typedef struct {
  * using its first field as the trie head, with no synthetic command.
  * Zero first or width is an invalid contract. */
 typedef struct {
+  /* Additional trie over the ordered variable alternatives of all
+   * fields in each record. Fixed text is checked only by allowed.
+   * Requires complete product occurrences, never a separator split. */
+  const st_policy_t *axes;
   unsigned first, width, footer;
   const st_policy_t *allowed;
 } sg_act_tuples_t;
@@ -2087,6 +2091,7 @@ typedef enum {
   SG_ACT_CAPTURE_RETURN,
   SG_ACT_TUPLE_WIDTH,
   SG_ACT_TUPLE_DENIED,
+  SG_ACT_TUPLE_AXES,
   SG_ACT_CAPTURE_PRODUCER,
   SG_ACT_CAPTURE_REQUIRED,
   SG_ACT_PARSER_CLASS,
