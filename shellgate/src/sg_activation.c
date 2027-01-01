@@ -1868,6 +1868,16 @@ static shell_dep_error_t service_check(audit_t *a,
       note(a, SG_ACT_SERVICE_MISSING, r->site, r->ordinal);
     }
   }
+  if (q->durable_backing && a->result.finding == SG_ACT_CLEAR) {
+    if (!q->dependencies)
+      return SHELL_DEP_EUNMODELED;
+    uint64_t missing =
+        backing(q->dependencies, a->result.retained) & ~a->result.durable;
+    if (missing) {
+      a->result.missing = missing;
+      note(a, SG_ACT_SERVICE_BACKING, r->site, r->ordinal);
+    }
+  }
   if (q->recovery_count > SG_EFFECT_MAX_RULES)
     return SHELL_DEP_ETRUNC;
   for (size_t j = 0; j < q->recovery_count; ++j) {

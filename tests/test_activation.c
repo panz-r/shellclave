@@ -15008,7 +15008,39 @@ static void retention_vectors_resolve_names_under_function_forwarding(void) {
   st_policy_free(p2);
 }
 
+static void volatile_repair_does_not_restore_durable_backups(void) {
+  shell_act_entry_t e = clean;
+  st_policy_t *p0 = shape("put");
+  st_policy_t *p1 = shape("drop");
+  st_policy_t *p2 = shape("check");
+  sg_act_change_t x[3] = {{.set = 1}, {.clear = 1}, {.need = 1}};
+  sg_act_form_t f[] = {{.shape = p0, .change = &x[0]},
+                       {.shape = p1, .change = &x[1]},
+                       {.shape = p2, .change = &x[2]}};
+  sg_act_service_t q = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .service = &q};
+  uint64_t deps[64] = {0, 1, 2, 2};
+  q.dependencies = deps;
+  q.roots = 12;
+  q.initial = 31;
+  q.durable_backing = true;
+  q.durable = 30;
+  q.roots = 0;
+  x[0].flush = 1;
+  x[2].retain = 4;
+  const char *s = "put; check";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "check; put";
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_SERVICE_BACKING);
+  CHECK(got.missing == 1 && got.durable == 31);
+  st_policy_free(p0);
+  st_policy_free(p1);
+  st_policy_free(p2);
+}
+
 int main(void) {
+  volatile_repair_does_not_restore_durable_backups();
   retention_vectors_resolve_names_under_function_forwarding();
   retiring_one_shared_root_preserves_other_dependencies();
   shared_backup_dependencies_are_not_one_hop();

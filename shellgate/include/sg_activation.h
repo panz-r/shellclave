@@ -299,6 +299,9 @@ typedef struct {
    * Check the complete reachable set including retained roots. */
   const uint64_t *dependencies;
   uint64_t roots;
+  /* Also require all currently retained payloads durable. Requires
+   * dependencies; retention itself is an immediate policy promise. */
+  bool durable_backing;
 } sg_act_service_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -984,6 +987,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_SERVICE_BACKING,
   SG_ACT_SERVICE_MISSING,
   SG_ACT_SERVICE_DUPLICATE,
   SG_ACT_SERVICE_DIRTY,
