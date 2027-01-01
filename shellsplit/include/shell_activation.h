@@ -899,6 +899,7 @@ shell_act_option_step(const char *bank, shell_source_span_t spec,
  * limit reads to EOF. A NUL separator cannot be stored in a shell
  * variable and is removed even without trim. */
 typedef struct {
+  unsigned skip; /* Consume up to this many records before applying limit. */
   unsigned limit;
   unsigned char delimiter;
   bool trim;
@@ -909,6 +910,7 @@ typedef struct {
  * no bytes left, not that an additional read has occurred. */
 typedef struct {
   shell_source_span_t values[SHELL_ACT_ARGS];
+  unsigned skipped, first; /* Actual skipped count and post-skip cursor. */
   unsigned count, next;
   uint32_t terminated;
   bool exhausted;

@@ -28618,7 +28618,23 @@ static void batch_framing_distinguishes_limit_empty_and_eof(void) {
         got.count == 3);
 }
 
+static void batch_skip_accounts_for_physical_bytes(void) {
+  shell_act_batch_plan_t p = {
+      .skip = 2, .limit = 1, .delimiter = ':', .trim = true};
+  shell_act_batch_t v = {0};
+  const char *s = "_A::BB:C";
+  CHECK(shell_act_batch(s, 8, FIELD(0, 8), 1, &p, &v) == SHELL_DEP_OK &&
+        v.skipped == 2 && v.first == 4 && v.next == 7 && v.count == 1 &&
+        v.values[0].length == 2 && !v.exhausted);
+  p.skip = UINT32_MAX;
+  CHECK(shell_act_batch(s, 8, FIELD(0, 8), 1, &p, &v) == SHELL_DEP_OK &&
+        v.skipped == 4 && v.first == 8 && !v.count && v.exhausted);
+  CHECK(shell_act_batch(s, 8, FIELD(1, 7), 8, &p, &v) == SHELL_DEP_EUNMODELED &&
+        v.first == 8);
+}
+
 int main(void) {
+  batch_skip_accounts_for_physical_bytes();
   batch_framing_distinguishes_limit_empty_and_eof();
   equal_match_control_can_disclose_different_digits();
   outstanding_range_is_correlated_per_route();

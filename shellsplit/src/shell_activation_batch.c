@@ -11,6 +11,15 @@ shell_dep_error_t shell_act_batch(const char *bank, size_t size,
     return SHELL_DEP_EUNMODELED;
   const char *base = bank + input.start;
   shell_act_batch_t result = {.next = offset};
+  /* Skipping is physical, not indexing the already materialized window.
+   * Even a short final item consumes bytes. No slots per skipped row. */
+  while (result.next < input.length && result.skipped < plan->skip) {
+    const char *stop =
+        memchr(base + result.next, plan->delimiter, input.length - result.next);
+    result.next = stop ? (unsigned)(stop - base) + 1u : input.length;
+    ++result.skipped;
+  }
+  result.first = result.next;
   while (result.next < input.length &&
          (!plan->limit || result.count < plan->limit)) {
     if (result.count == SHELL_ACT_ARGS)
