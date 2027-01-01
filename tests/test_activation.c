@@ -21543,7 +21543,45 @@ static void stable_token_spends_one_logical_operation(void) {
   st_policy_free(z);
 }
 
+static void success_closes_only_the_selected_retry_chain(void) {
+  const char *s = "issue a xx || use a xx";
+  shell_act_entry_t e = clean;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  e.brace_groups = true;
+  st_policy_t *p = shape("issue * *"), *b = shape("use * *"),
+              *z = shape("drop *");
+  sg_act_resource_t issue = {.set = 1}, use = {.need = 1}, drop = {.clear = 1};
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .resource = &issue},
+                       {.shape = b, .key = 1, .resource = &use},
+                       {.shape = z, .key = 1, .resource = &drop}};
+  sg_act_ledger_t ledger = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .ledger = &ledger};
+  issue.counted = true;
+  issue.token = 2;
+  issue.family = 4;
+  use = issue;
+  f[0].raw = 3;
+  ledger.stop_on_commit = true;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "issue a xx || use a xx; use a xx";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH &&
+        got.finding == SG_ACT_RESOURCE_REPLAY && (true));
+  s = "issue a xx || use a xx; use a yy";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && (true));
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  success_closes_only_the_selected_retry_chain();
   stable_token_spends_one_logical_operation();
   retry_cannot_change_payload_under_one_token();
   token_cannot_migrate_across_keys();

@@ -636,6 +636,7 @@ typedef struct {
   bool limit_operations;
   unsigned operations; /* Per-key ceiling on distinct family/token pairs plus
                           each untagged counted request. */
+  bool stop_on_commit; /* Reject a further attempt with a committed token. */
 } sg_act_ledger_t;
 typedef struct {
   uint64_t need, forbid; /* Checked on attempt. */
@@ -1493,6 +1494,7 @@ typedef enum {
   SG_ACT_RESOURCE_TOKEN,
   SG_ACT_RESOURCE_PAYLOAD,
   SG_ACT_RESOURCE_OPERATIONS,
+  SG_ACT_RESOURCE_REPLAY,
   SG_ACT_RESOURCE_PRECONDITION,
   SG_ACT_FLOW_MISSING,
   SG_ACT_FLOW_DISPATCH,

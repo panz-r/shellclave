@@ -161,6 +161,7 @@ typedef struct {
   unsigned owner;
   shell_source_span_t payload;
   bool bound;
+  bool committed;
 } sg_resource_token_t;
 typedef struct {
   sg_resource_slot_t rows[SHELL_ACT_EVENTS];
