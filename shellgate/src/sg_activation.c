@@ -2632,6 +2632,14 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   a->result.collected |= bit;
   return SHELL_DEP_OK;
 }
+static shell_dep_error_t audit_persist(void *opaque,
+                                       const shell_act_request_t *snapshot) {
+  audit_t *a = opaque;
+  sg_act_selection_t f = {.channels = a->rule->persistent};
+  if (f.channels->protect_inputs && (snapshot->worker || snapshot->stage))
+    return SHELL_DEP_EUNMODELED;
+  return check_channels(a, snapshot, &f);
+}
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
@@ -4073,6 +4081,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
   act_program_t p;
   shell_dep_error_t st =
       missing_ledger(rule) ||
+              (rule->persistent && (!entry->io || !entry->io->persist)) ||
               (rule->ledger && rule->ledger->revoke_opens && !entry->io) ||
               (rule->stream && (!entry->io || !entry->io->print_stream)) ||
               ((rule->require_setup || rule->required_open) && !entry->io) ||
@@ -4099,6 +4108,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
     p.stage_scope = stage_scope;
     p.before_pipeline = begin_pipeline;
     p.on_pipeline = close_pipeline;
+    if (rule->persistent)
+      p.on_persist = audit_persist;
     p.on_open = audit_open;
     if (rule->stream)
       p.on_print = audit_print;
@@ -4152,6 +4163,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
                            .analysis = SHELL_DEP_EUNMODELED};
   act_program_t p;
   if (missing_ledger(rule) ||
+      (rule->persistent && (!entry->io || !entry->io->persist)) ||
       (rule->ledger && rule->ledger->revoke_opens && !entry->io) ||
       (rule->stream && (!entry->io || !entry->io->print_stream)) ||
       ((rule->require_setup || rule->required_open) && !entry->io) ||
@@ -4240,6 +4252,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
     p.stage_scope = stage_scope;
     p.before_pipeline = begin_pipeline;
     p.on_pipeline = close_pipeline;
+    if (rule->persistent)
+      p.on_persist = audit_persist;
     p.on_open = audit_open;
     if (rule->stream)
       p.on_print = audit_print;

@@ -1384,6 +1384,10 @@ typedef struct {
    * evidence is unknown. A matched command trie alone never suffices. */
   bool check_tools;
   const sg_act_pipeline_rule_t *pipeline; /* NULL refuses reached groups. */
+  /* Borrow an optional invariant on every successful commandless
+   * exec redirection, including inside children. No argument selectors.
+   * Requires io.persist. Failed setups create no committed snapshot. */
+  const sg_act_channels_t *persistent;
   bool check_channels; /* Demand explicit channels on every reached form. */
   const sg_act_data_t
       *data; /* Non-NULL demands a data contract for each reached form. */

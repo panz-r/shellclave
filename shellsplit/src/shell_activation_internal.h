@@ -231,6 +231,7 @@ typedef struct {
   /* Definition ranges precede the root entry point. */
   unsigned entry, definitions, root_end;
   void (*on_record)(void *, const act_record_event_t *);
+  shell_dep_error_t (*on_persist)(void *, const shell_act_request_t *);
   void (*on_print)(void *, const act_print_t *);
   void (*on_write)(void *, const char *, const act_write_t *);
   size_t bank_size;

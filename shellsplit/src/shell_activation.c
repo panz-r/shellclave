@@ -972,8 +972,22 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (st)
         return st;
       if (ok) {
-        if (op->kind == ACT_PERSIST)
+        if (op->kind == ACT_PERSIST) {
           m->fds = changed;
+          if (p->on_persist && op->actions) {
+            shell_act_request_t snapshot = {.source = p->source,
+                                            .site = op->site,
+                                            .fds = &m->fds,
+                                            .ordinal = m->report.requests,
+                                            .call = m->call,
+                                            .child = m->child,
+                                            .stage = m->stage,
+                                            .worker = m->worker};
+            st = p->on_persist(m->context, &snapshot);
+            if (st)
+              return st;
+          }
+        }
         if (m->stage)
           stage_masks(m, &changed);
       }
