@@ -958,6 +958,8 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
     p.on_call = audit_function;
   uint64_t normal[4] = {0}, aborted[4] = {0};
   unsigned minimum = SHELL_ACT_EVENTS, maximum = 0, peak = 0;
+  unsigned min_dispatches = UINT32_MAX, max_dispatches = 0,
+           min_arms = UINT32_MAX, max_arms = 0, max_forced = 0;
   unsigned char choices[SHELL_ACT_EVENTS] = {0};
   size_t remaining = 1u << 22;
   for (;;) {
@@ -988,6 +990,16 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
     const shell_act_report_t *report = &a.result.report;
     uint64_t *plane = report->aborted ? aborted : normal;
     plane[report->status / 64u] |= UINT64_C(1) << (report->status % 64u);
+    if (report->dispatches < min_dispatches)
+      min_dispatches = report->dispatches;
+    if (report->dispatches > max_dispatches)
+      max_dispatches = report->dispatches;
+    if (report->arms < min_arms)
+      min_arms = report->arms;
+    if (report->arms > max_arms)
+      max_arms = report->arms;
+    if (report->forced_arms > max_forced)
+      max_forced = report->forced_arms;
     if (report->requests < minimum)
       minimum = report->requests;
     if (report->requests > maximum)
@@ -1010,6 +1022,11 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
       result.complete = true;
       memcpy(result.normal, normal, sizeof normal);
       memcpy(result.aborted, aborted, sizeof aborted);
+      result.min_dispatches = min_dispatches;
+      result.max_dispatches = max_dispatches;
+      result.min_arms = min_arms;
+      result.max_arms = max_arms;
+      result.max_forced = max_forced;
       result.min_requests = minimum;
       result.max_requests = maximum;
       result.peak_pending = peak;

@@ -528,6 +528,7 @@ typedef struct {
   bool complete;
   uint64_t normal[4], aborted[4];
   unsigned min_requests, max_requests, peak_pending;
+  unsigned min_dispatches, max_dispatches, min_arms, max_arms, max_forced;
   sg_act_result_t witness;
 } sg_act_paths_t;
 sg_act_paths_t sg_act_paths(const char *source, size_t length,

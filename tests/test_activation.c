@@ -6864,7 +6864,27 @@ static void three_way_lookup_dispatch_is_exhaustive(void) {
   st_policy_free(p);
 }
 
+static void dispatch_ranges_are_not_a_single_route_report(void) {
+  sg_act_outcomes_t outcomes = {{7, 0, 0, 0}};
+  st_policy_t *p = shape("lookup");
+  sg_act_form_t f = {.shape = p, .outcomes = &outcomes};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  shell_act_entry_t e = clean;
+  e.case_dispatch = true;
+  sg_act_paths_t r =
+      sg_act_paths("lookup && case A in A) true ;; esac",
+                   strlen("lookup && case A in A) true ;; esac"), &e, &rule);
+  CHECK(r.complete && r.routes == 3 && r.min_dispatches == 0 &&
+        r.max_dispatches == 1 && r.min_arms == 0 && r.max_arms == 1);
+  const char *s = "lookup; case $? in 1) true ;& 2) true ;; esac";
+  r = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(r.complete && r.min_dispatches == 1 && r.max_arms == 2 &&
+        r.min_arms == 0 && r.max_forced == 1);
+  st_policy_free(p);
+}
+
 int main(void) {
+  dispatch_ranges_are_not_a_single_route_report();
   three_way_lookup_dispatch_is_exhaustive();
   domain_selection_is_not_a_sample();
   sparse_status_domain_round_trips();
