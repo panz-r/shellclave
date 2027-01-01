@@ -149,6 +149,7 @@ typedef struct {
   const sg_act_rule_t *rule;
   const shell_act_args_t *inputs;
   uint32_t reserved[ACT_JOBS];
+  unsigned char disk[64];
   unsigned char blocks[64];
   uint64_t stage_units;
   uint64_t stage_end;
@@ -1874,6 +1875,17 @@ static shell_dep_error_t service_check(audit_t *a,
       return SHELL_DEP_ETRUNC;
     *a->remaining -= q->relation_count + q->recovery_count;
   }
+  if ((q->published & a->result.durable) && q->recover_slice &&
+      a->result.finding == SG_ACT_CLEAR) {
+    const sg_act_slice_t *part = q->recover_slice;
+    for (unsigned j = 0; j < part->count; j++) {
+      if (a->disk[part->destination + j] != part->source + j) {
+        a->result.block = part->destination + j + 1u;
+        note(a, SG_ACT_SERVICE_DISK, r->site, r->ordinal);
+        break;
+      }
+    }
+  }
   if (q->dependencies && a->result.finding == SG_ACT_CLEAR) {
     uint64_t missing =
         backing(q->dependencies, a->result.retained) & ~a->result.state;
@@ -2044,6 +2056,10 @@ static shell_dep_error_t service_event(audit_t *a, const shell_act_request_t *r,
     }
     for (uint64_t m = x->overwrite; m; m &= m - 1u)
       a->blocks[shell_ctz64(m)] = 64;
+    for (uint64_t m = x->flush_blocks; m; m &= m - 1u) {
+      unsigned i = shell_ctz64(m);
+      a->disk[i] = a->blocks[i];
+    }
     a->result.state = (old & ~x->clear) | x->set;
     a->result.state =
         (a->result.state & ~x->reset) | (a->result.entry_state & x->reset);
@@ -3047,6 +3063,8 @@ static shell_dep_error_t service_start(audit_t *a) {
     return SHELL_DEP_OK;
   if (q->final_slice && !valid_slice(q->final_slice))
     return SHELL_DEP_EUNMODELED;
+  if (q->recover_slice && !valid_slice(q->recover_slice))
+    return SHELL_DEP_EUNMODELED;
   if (q->world_count > 256)
     return SHELL_DEP_ETRUNC;
   if (q->world_count) {
@@ -3059,7 +3077,7 @@ static shell_dep_error_t service_start(audit_t *a) {
   }
   a->result.retained = q->roots;
   for (unsigned i = 0; i < 64; i++)
-    a->blocks[i] = (unsigned char)i;
+    a->disk[i] = a->blocks[i] = (unsigned char)i;
   a->result.entry_state = a->result.state;
   if (q->check_entry)
     return service_check(a, &(shell_act_request_t){0});

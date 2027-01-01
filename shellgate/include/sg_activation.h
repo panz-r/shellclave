@@ -327,6 +327,9 @@ typedef struct {
   /* Committing non-copy replacements after any ordered move.
    * These blocks no longer carry an entry token. */
   uint64_t overwrite;
+  /* Persist selected post-commit block identities, independent of
+   * the ordinary fact flush. Both planes start with entry tokens. */
+  uint64_t flush_blocks;
 } sg_act_change_t;
 /* Each active trigger requires every dependency and excludes each
  * conflict. Checked on the committed map with no intermediate state. */
@@ -371,6 +374,10 @@ typedef struct {
    * against this route's entry, including early exits. */
   uint64_t publish, rollback;
   const sg_act_slice_t *final_slice; /* Optional completed-route contract. */
+  /* While any of these durable flags are active, require the given
+   * crash-surviving slice after each command, not just at exit. */
+  uint64_t published;
+  const sg_act_slice_t *recover_slice;
 } sg_act_service_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1059,6 +1066,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_SERVICE_DISK,
   SG_ACT_SERVICE_SLICE,
   SG_ACT_SERVICE_CLOBBER,
   SG_ACT_CAPACITY,

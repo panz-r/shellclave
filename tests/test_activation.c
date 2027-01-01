@@ -15738,7 +15738,39 @@ static void rewriting_a_scratch_block_breaks_downstream_origin(void) {
   st_policy_free(p2);
 }
 
+static void crash_cut_needs_the_actual_durable_volume(void) {
+  shell_act_entry_t e = clean;
+  st_policy_t *p0 = shape("put");
+  st_policy_t *p1 = shape("drop");
+  st_policy_t *p2 = shape("check");
+  sg_act_change_t x[3] = {{.set = 1}, {.clear = 1}, {.need = 1}};
+  sg_act_form_t f[] = {{.shape = p0, .change = &x[0]},
+                       {.shape = p1, .change = &x[1]},
+                       {.shape = p2, .change = &x[2]}};
+  sg_act_service_t q = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .service = &q};
+  sg_act_copy_t move = {
+      .from = 0, .to = 1, .length = 4, .backward = true, .original = true};
+  x[0] = (sg_act_change_t){.copy = &move};
+  sg_act_slice_t part = {0, 1, 4};
+  q.recover_slice = &part;
+  q.published = 2;
+  x[0].flush_blocks = 14;
+  x[1] = (sg_act_change_t){.flush_blocks = 16};
+  x[2] = (sg_act_change_t){.set = 2, .flush = 2};
+  const char *s = "put; drop; check";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "put; check; drop";
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_SERVICE_DISK);
+  CHECK(got.block == 5 && got.ordinal == 1);
+  st_policy_free(p0);
+  st_policy_free(p1);
+  st_policy_free(p2);
+}
+
 int main(void) {
+  crash_cut_needs_the_actual_durable_volume();
   rewriting_a_scratch_block_breaks_downstream_origin();
   later_repairs_cannot_justify_an_early_consumer();
   ordered_move_choice_depends_on_actual_direction_field();
