@@ -9,7 +9,7 @@ extern "C" {
  * Storage for source and spans is borrowed through the last use. No
  * quoting syntax, invented separators or NUL terminators are part of
  * these values. The empty vector is distinct from one empty argument. */
-enum { SHELL_ACT_ARGS = 16, SHELL_ACT_EVENTS = 128 };
+enum { SHELL_ACT_ARGS = 16, SHELL_ACT_EVENTS = 128, SHELL_ACT_FILES = 16 };
 typedef struct {
   const shell_source_span_t *fields;
   unsigned count;
@@ -58,6 +58,10 @@ shell_dep_error_t shell_act_netargv(const shell_act_request_t *request,
  * manufacture successful completion. */
 typedef struct {
   unsigned requests, steps, calls, peak_depth;
+  /* Bit j and first_read[j] identify a reached bank entry, not a
+   * lexical mention. Site offsets are in the same source bank. */
+  uint32_t read_set;
+  shell_source_span_t first_read[SHELL_ACT_FILES];
   unsigned reads; /* Successful source bindings, not external requests. */
   unsigned launches, peak_pending;
   uint32_t pending;

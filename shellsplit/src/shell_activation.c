@@ -443,6 +443,9 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       m->active_files |= bit;
       unsigned prior = m->reading, depth = m->read_depth;
       shell_act_args_t old = m->read_args;
+      if (!(m->report.read_set & bit))
+        m->report.first_read[file] = op->site;
+      m->report.read_set |= bit;
       ++m->report.reads;
       m->reading = file + 1u;
       m->read_depth = m->stack.depth;

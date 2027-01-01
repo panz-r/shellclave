@@ -2200,7 +2200,29 @@ static void nested_includes_restore_source_positionals(void) {
   CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_EUNMODELED);
 }
 
+static void only_reached_bindings_receive_sites(void) {
+  const char *s = "false && load /i; load /i; load /i"
+                  "/i"
+                  "true";
+  unsigned n = 34;
+  shell_act_file_t file = {FIELD(n, 2), FIELD(n + 2, 4), 23, 42};
+  act_program_t p;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(act_compile(s, n, &p) == SHELL_DEP_OK &&
+        act_bank_compile(&p, &file, 1) == SHELL_DEP_OK);
+  for (unsigned j = 1; j <= 3; ++j)
+    p.ops[j].kind = ACT_INCLUDE;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        report.reads == 2 && report.read_set == 1 &&
+        report.first_read[0].start == 18);
+  p.ops[0].value = 0;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        report.reads == 3 && report.first_read[0].start == 9);
+}
+
 int main(void) {
+  only_reached_bindings_receive_sites();
   nested_includes_restore_source_positionals();
   include_arguments_do_not_rebind_caller();
   included_return_and_exit_are_different();
