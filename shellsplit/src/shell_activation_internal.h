@@ -352,4 +352,8 @@ shell_dep_error_t act_writer_statement(const char *source, unsigned start,
 shell_dep_error_t act_read_index(const char *source, shell_source_span_t path,
                                  const shell_act_file_t *files, unsigned count,
                                  unsigned *out) SHELL_NONNULL(1, 5);
+
+shell_dep_error_t act_bank_check(const char *source, size_t size,
+                                 const shell_act_file_t *files, unsigned count)
+    SHELL_NONNULL(1);
 #endif

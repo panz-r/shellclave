@@ -2092,7 +2092,22 @@ static void read_binding_needs_exact_evidence(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void bank_bounds_and_version_consistency(void) {
+  const char *s = "/a/A/a/B";
+  shell_act_file_t f[] = {{FIELD(0, 2), FIELD(3, 1), 2, 3},
+                          {FIELD(4, 2), FIELD(7, 1), 2, 3}};
+  CHECK(act_bank_check(s, 8, f, 2) == SHELL_DEP_EUNMODELED);
+  f[1].body = f[0].body;
+  CHECK(act_bank_check(s, 8, f, 2) == SHELL_DEP_OK);
+  f[1].path.start = UINT32_MAX;
+  CHECK(act_bank_check(s, 8, f, 2) == SHELL_DEP_EUNMODELED);
+  f[1].path = FIELD(0, 2);
+  f[1].body.length = 6;
+  CHECK(act_bank_check(s, 8, f, 2) == SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  bank_bounds_and_version_consistency();
   read_binding_needs_exact_evidence();
   workspace_belongs_to_the_launch_not_the_callee();
   overlapping_workers_need_disjoint_complete_writes();

@@ -1871,3 +1871,23 @@ shell_dep_error_t act_read_index(const char *s, shell_source_span_t path,
   *out = found;
   return SHELL_DEP_OK;
 }
+
+shell_dep_error_t act_bank_check(const char *s, size_t size,
+                                 const shell_act_file_t *files,
+                                 unsigned count) {
+  if (size > 65536u || count > ACT_FILES)
+    return SHELL_DEP_ETRUNC;
+  for (unsigned j = 0; j < count; ++j) {
+    const shell_act_file_t *f = files + j;
+    if (f->path.start > size || f->path.length > size - f->path.start ||
+        f->body.start > size || f->body.length > size - f->body.start ||
+        memchr(s + f->body.start, 0, f->body.length) ||
+        memchr(s + f->path.start, 0, f->path.length))
+      return SHELL_DEP_EUNMODELED;
+    for (unsigned k = 0; k < j; ++k)
+      if (f->object == files[k].object &&
+          (f->version != files[k].version || !same(s, f->body, files[k].body)))
+        return SHELL_DEP_EUNMODELED;
+  }
+  return SHELL_DEP_OK;
+}
