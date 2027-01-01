@@ -728,6 +728,31 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       current = (act_completion_t){0};
       continue;
     }
+    if (op->kind == ACT_PRINT_SET) {
+      act_values_t values;
+      shell_dep_error_t st =
+          act_expand_bound(&m->jobs, p->source, p->words + op->words, op->count,
+                           args, iterator, &values);
+      if (st != SHELL_DEP_OK)
+        return st;
+      if (values.count != 3)
+        return SHELL_DEP_EUNMODELED;
+      shell_source_span_t name = values.fields[1], fmt = values.fields[2];
+      if (!identifier(p->source, name) ||
+          !shell_builtin_plain_scalar_name(p->source + name.start,
+                                           name.length) ||
+          !fmt.length || p->source[fmt.start] == '-' ||
+          memchr(p->source + fmt.start, '%', fmt.length) ||
+          memchr(p->source + fmt.start, '\\', fmt.length))
+        return SHELL_DEP_EUNMODELED;
+      st = act_store(&m->jobs, p->source,
+                     (act_binding_t){.name = name, .value = fmt});
+      if (st != SHELL_DEP_OK)
+        return st;
+      binding_event(m, name);
+      current = (act_completion_t){0};
+      continue;
+    }
     if (op->kind == ACT_SHADOW) {
       shell_source_span_t name = p->words[op->words].bytes;
       const act_binding_t *b = act_lookup(&m->jobs, p->source, name);
@@ -2419,11 +2444,14 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   }
   if (op.kind == ACT_REQUEST) {
     const char *s = p->source;
-    if (p->scalar_output && function && spelling(s, r->head, "local") &&
-        r->count == 1 && r->words->role == ACT_LITERAL &&
-        identifier(s, r->words->bytes) &&
-        shell_builtin_plain_scalar_name(s + r->words->bytes.start,
-                                        r->words->bytes.length)) {
+    if (p->scalar_output && spelling(s, r->head, "printf") && r->count == 3 &&
+        r->words->role == ACT_LITERAL && spelling(s, r->words[0].bytes, "-v")) {
+      op.kind = ACT_PRINT_SET;
+    } else if (p->scalar_output && function && spelling(s, r->head, "local") &&
+               r->count == 1 && r->words->role == ACT_LITERAL &&
+               identifier(s, r->words->bytes) &&
+               shell_builtin_plain_scalar_name(s + r->words->bytes.start,
+                                               r->words->bytes.length)) {
       op.kind = ACT_SHADOW;
     } else if (spelling(s, r->head, "[")) {
       if (!p->extended_loops || !r->count ||
@@ -3659,6 +3687,8 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
   if (out->uses_locale && !entry->mutable_locale)
     return SHELL_DEP_EUNMODELED;
   if (out->indexed_arrays && out->uses_jobs)
+    return SHELL_DEP_EUNMODELED;
+  if (out->scalar_output && (out->coprocess.length || out->uses_patterns))
     return SHELL_DEP_EUNMODELED;
   if (out->uses_jobs && !entry->fixed_jobs)
     return SHELL_DEP_EUNMODELED;

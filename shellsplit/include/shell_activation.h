@@ -414,6 +414,8 @@ typedef struct {
   /* Opt in to ordinary local declarations without an initializer.
    * Require localvar_inherit off, nounset off, no namerefs, arrays or
    * special attributes for declared names. */
+  /* Also selects bounded printf -v. Only ordinary writable scalar
+   * destinations; assume successful internal buffer allocation. */
   bool scalar_output;
   bool saved_results;
   /* Opt-in ordinary indexed arrays with initially absent, writable,

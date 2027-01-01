@@ -15799,7 +15799,30 @@ static void uninitialized_local_shadows_without_assignment(void) {
         env.length[1] == 3 && env.length[2] == 4);
 }
 
+static void printf_writes_the_nearest_local_and_restores_the_parent(void) {
+  const char *s = "f(){ local target; printf -v \"$1\" red; emit \"$target\"; "
+                  "}; target=blue; f target; emit \"$target\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.scalar_output = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && !memcmp(s + seen.arg[0], "red", 3) &&
+        !memcmp(s + seen.arg[1], "blue", 4));
+  s = "printf -v PATH bad";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+  s = "printf -v 'x[1]' bad";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  printf_writes_the_nearest_local_and_restores_the_parent();
   uninitialized_local_shadows_without_assignment();
   crash_cut_needs_the_actual_durable_volume();
   rewriting_a_scratch_block_breaks_downstream_origin();
