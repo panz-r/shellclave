@@ -175,7 +175,7 @@ static shell_dep_error_t footprint(audit_t *a, const shell_act_request_t *r,
   shell_dep_error_t st;
   bool workspace = r->worker && scope->workspace_access;
   if (f.access && f.access->walk) {
-    if (!scope->check_access || r->worker)
+    if (r->worker && scope->disjoint_outputs)
       return SHELL_DEP_EUNMODELED;
     const sg_act_walk_t *walk = f.access->walk;
     const sg_act_tree_t *tree;
@@ -193,10 +193,23 @@ static shell_dep_error_t footprint(audit_t *a, const shell_act_request_t *r,
           return SHELL_DEP_ETRUNC;
         *a->remaining -= key.length;
       }
-      st = access_grants(a, r, &path, walk->field, walk->operations,
-                         scope->grants, scope->grant_count);
-      if (st != SHELL_DEP_OK)
-        return st;
+      if (scope->check_access) {
+        st = access_grants(a, r, &path, walk->field, walk->operations,
+                           scope->grants, scope->grant_count);
+        if (st != SHELL_DEP_OK)
+          return st;
+      }
+      if (workspace || (r->worker && scope->workspace_outputs &&
+                        (walk->operations & SG_ACT_WRITE))) {
+        bool inside;
+        st = workspace_output(scope, r, &path, &inside);
+        if (st != SHELL_DEP_OK)
+          return st;
+        if (!inside && a->result.finding == SG_ACT_CLEAR) {
+          note(a, SG_ACT_WORKSPACE_ESCAPE, r->site, r->ordinal);
+          a->result.output_field = walk->field;
+        }
+      }
       if (clear && a->result.finding != SG_ACT_CLEAR)
         a->result.target = (unsigned)i + 1u;
     }
