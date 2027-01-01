@@ -2843,8 +2843,16 @@ static shell_dep_error_t credit_handler(audit_t *a, const sg_act_selection_t *f,
   if (id && a->stage_keys[id - 1].due) {
     if (f->alternative && f->handler->credit)
       return SHELL_DEP_EUNMODELED;
-    if (permits_byte(f->handler->credit, f->raw))
+    if (permits_byte(f->handler->credit, f->raw)) {
+      if (a->rule->ordered_results)
+        for (unsigned j = 0; j < id - 1; ++j)
+          if (a->stage_keys[j].due && a->result.finding == SG_ACT_CLEAR) {
+            note(a, SG_ACT_RESULT_ORDER, a->stage_keys[id - 1].site, id - 1);
+            a->result.other_ordinal = j;
+            break;
+          }
       a->stage_keys[id - 1].due = false;
+    }
   }
   return SHELL_DEP_OK;
 }
@@ -5817,6 +5825,8 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->ordered_results && !rule->required_family)
+    return true;
   if (rule->settle_before_return && !rule->required_family)
     return true;
   if (rule->settle_before_repeat && !rule->required_family)

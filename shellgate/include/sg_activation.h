@@ -1933,6 +1933,9 @@ typedef struct {
   /* Require all direct required_family results produced by a call
    * to be settled before its normal return, including return N. */
   bool settle_before_return;
+  /* No credited retirement past an earlier outstanding result.
+   * Non-demanded bytes and uncredited attempts do not advance order. */
+  bool ordered_results;
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
@@ -2065,6 +2068,7 @@ typedef enum {
   SG_ACT_CLOBBER,
   SG_ACT_HANDLER,
   SG_ACT_EXTRA_HANDLER,
+  SG_ACT_RESULT_ORDER,
   SG_ACT_MISSING_HANDLER,
   SG_ACT_RESOURCE_BARRIER,
   SG_ACT_RESOURCE_EXIT,
