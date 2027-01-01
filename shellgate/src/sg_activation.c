@@ -2186,8 +2186,27 @@ static shell_dep_error_t use_receipt(audit_t *a, const shell_act_request_t *r,
       note(a, SG_ACT_RECEIPT_STATUS, r->site, r->ordinal);
     }
   }
+  if (need->latest && id && a->result.finding == SG_ACT_CLEAR) {
+    if (r->worker || r->stage)
+      return SHELL_DEP_EUNMODELED;
+    for (unsigned j = id; j < r->ordinal; ++j) {
+      if (a->receipts[j].family != need->family)
+        continue;
+      if (need->same_key) {
+        if (!a->stage_keys[j].known)
+          return SHELL_DEP_EUNMODELED;
+        if (!key_equal(r->source, a->stage_keys[j].key,
+                       a->stage_keys[id - 1u].key))
+          continue;
+      }
+      a->result.other_ordinal = j;
+      note(a, SG_ACT_RECEIPT_STALE, r->site, r->ordinal);
+      break;
+    }
+  }
   return SHELL_DEP_OK;
 }
+
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
