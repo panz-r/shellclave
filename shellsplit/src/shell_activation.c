@@ -593,6 +593,20 @@ static bool job_ref(const char *s, shell_source_span_t w, bool assignment,
   *out = w;
   return true;
 }
+/* Bare scalar assignment words can contain multibyte text, but no
+ * ASCII expansion or list syntax. This permission never applies to
+ * a command head or a positional parameter expression. */
+static bool multibyte_rhs(const char *s, shell_source_span_t w) {
+  bool high = false;
+  for (unsigned j = 0; j < w.length; ++j) {
+    unsigned char c = (unsigned char)s[w.start + j];
+    if (c >= 128)
+      high = true;
+    else if (!shell_scalar_inert_byte(c))
+      return false;
+  }
+  return high && shell_scalar_valid_literal_utf8(s + w.start, w.length);
+}
 shell_dep_error_t act_request(const char *s, unsigned start, unsigned end,
                               shell_source_span_t iterator,
                               act_request_t *out) {
@@ -625,7 +639,7 @@ shell_dep_error_t act_request(const char *s, unsigned start, unsigned end,
           }
         } else {
           r.assign = true;
-          if (!rhs.length)
+          if (!rhs.length || multibyte_rhs(s, rhs))
             r.words[0].bytes = rhs;
           else if (!act_operand(s, rhs, (shell_source_span_t){0}, r.words) ||
                    r.words[0].role == ACT_VECTOR)

@@ -1288,7 +1288,22 @@ static void all_queries_share_entry_character_contract(void) {
   CHECK(act_prepare("alpha & wait", 12, &e, &p) == SHELL_DEP_EUNMODELED);
 }
 
+static void multibyte_assignment_is_one_exact_field(void) {
+  const char *s = "s=éé; x=$s; alpha \"$x\"";
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &clean, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && !memcmp(s + seen.arg[0], "éé", 4));
+  const char *bad[] = {"s=é$missing; alpha \"$s\"", "s=é*; alpha \"$s\"",
+                       "s=\xc3; alpha \"$s\"", "s=é:~; alpha \"$s\""};
+  for (unsigned i = 0; i < sizeof bad / sizeof *bad; ++i)
+    CHECK(shell_act_analyze(bad[i], strlen(bad[i]), &clean, observe, &seen,
+                            &report) != SHELL_DEP_OK);
+}
+
 int main(void) {
+  multibyte_assignment_is_one_exact_field();
   all_queries_share_entry_character_contract();
   length_guard_preserves_raw_and_errexit();
   length_agreement_is_relation_specific();
