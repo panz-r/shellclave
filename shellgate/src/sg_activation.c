@@ -4001,6 +4001,32 @@ static shell_dep_error_t seal_product(audit_t *a,
   }
   return SHELL_DEP_OK;
 }
+/* One source of resource state: compare against the existing
+ * ledger before the action, then check residual demand at completion. */
+static void cleanup_gap(audit_t *a, const sg_resource_slot_t *row,
+                        shell_source_span_t site, unsigned ordinal) {
+  if (a->result.finding != SG_ACT_CLEAR)
+    return;
+  note(a, SG_ACT_EXIT_UNCOVERED, site, ordinal);
+  a->result.resource_key = row->key;
+  a->result.resource_bits = row->facts & a->rule->exit_rule->protect;
+}
+static void cleanup_due(audit_t *a, const shell_act_request_t *r,
+                        const sg_act_selection_t *f) {
+  const sg_act_exit_rule_t *q = a->rule->exit_rule;
+  if (!q || !q->protect)
+    return;
+  for (unsigned j = 0; j < a->ledger->count; ++j) {
+    const sg_resource_slot_t *row = a->ledger->rows + j;
+    if (!(row->facts & q->protect))
+      continue;
+    if (r && f->keyed && key_equal(a->bank, f->key, row->key))
+      continue;
+    cleanup_gap(a, row, r ? r->site : row->key,
+                r ? r->ordinal : a->result.report.requests);
+    break;
+  }
+}
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
@@ -4437,6 +4463,8 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   } else if (f.update)
     return SHELL_DEP_EUNMODELED;
   if (a->rule->ledger) {
+    if (r->exit_action)
+      cleanup_due(a, r, &f);
     st = sg_ledger_apply(a->ledger, a->rule->ledger, r, &f, &a->result);
     if (st)
       return st;
@@ -5013,6 +5041,8 @@ static void parser_close(audit_t *a, const shell_act_call_t *call,
          ordinal);
 }
 static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
+  if (!a->result.report.blocked)
+    cleanup_due(a, NULL, NULL);
   if (a->rule->required_family && !a->result.report.blocked)
     for (unsigned j = 0; j < a->result.report.requests; ++j)
       if (a->stage_keys[j].due && a->result.finding == SG_ACT_CLEAR) {
@@ -6124,6 +6154,8 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->exit_rule && rule->exit_rule->protect && !rule->ledger)
+    return true;
   if (rule->exit_rule && rule->exit_rule->only_required &&
       !rule->exit_rule->required)
     return true;

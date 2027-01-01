@@ -1800,6 +1800,11 @@ typedef struct {
   /* Compare actual execution context to the winning installation.
    * Require tracked exact values on both sides. */
   bool same_mask, same_directory;
+  /* Nonzero requires rule.ledger. Every outstanding key carrying
+   * these facts needs the EXIT request's declared primary key and
+   * the selected bits cleared by its actual declared outcome. Explicit
+   * ordinary cleanup before exit can remove demand. No disk claim. */
+  uint64_t protect;
 } sg_act_exit_rule_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -2328,6 +2333,7 @@ typedef enum {
   SG_ACT_TRANSFER_KEY,
   SG_ACT_TRANSFER_ACCOUNT,
   SG_ACT_EXIT_WRITE,
+  SG_ACT_EXIT_UNCOVERED,
   SG_ACT_EXIT_MISSING,
   SG_ACT_EXIT_BINDING,
   SG_ACT_PAYLOAD_LIMIT,
