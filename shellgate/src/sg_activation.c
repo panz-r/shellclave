@@ -383,6 +383,15 @@ static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
                                     bool ok) {
   audit_t *a = opaque;
   const sg_act_rule_t *rule = a->rule;
+  if (a->trace && (a->trace->view->opens & (1u << q->dst))) {
+    unsigned state[] = {q->dst, q->mode, ok};
+    shell_dep_error_t st = sg_trace_put(a->trace, 25, state, sizeof state);
+    if (st)
+      return st;
+    st = sg_trace_put(a->trace, 26, q->source + q->path.start, q->path.length);
+    if (st)
+      return st;
+  }
   if (rule->data && a->result.finding == SG_ACT_CLEAR) {
     uint64_t mask =
         q->mode == SHELL_ACT_INPUT ? 0 : rule->data->deny_output_path;
