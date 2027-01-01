@@ -29982,7 +29982,35 @@ static void printf_cycle_arity_uses_consumed_not_defaulted_values(void) {
   CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
 }
 
+static void printf_cycle_needs_one_read_identity_not_equal_bytes(void) {
+  const char *s =
+      "IFS=: read -ra a; IFS=: read -ra b; printf -- '%s=%s\\n' \"${a[@]}\" "
+      "\"${a[0]}\" \"${b[1]}\"x:1\nx:1\n0123456789101112131415";
+  unsigned n = 85;
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = e.conditions = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.bank_size = n + 8 + 22;
+  shell_act_feed_t feed = {.bytes = FIELD(n, 8), .seekable = true};
+  shell_act_inputs_t input = {
+      .feeds = &feed, .count = 1, .array_indices = FIELD(n + 8, 22)};
+  shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+  e.io = &io;
+  io.print_stream = true;
+  sg_act_queue_t queue = {
+      .delimiter = '\n', .require_reads = true, .aligned = true};
+  sg_act_transcript_t stream = {.delimiter = '\n'};
+  sg_act_rule_t rule = {.queue = &queue, .stream = &stream};
+  stream.row_cycles = true;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_STREAM_ROW && got.cycle == 2);
+  stream.row_cycles = false;
+  stream.supplied = 2;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+}
+
 int main(void) {
+  printf_cycle_needs_one_read_identity_not_equal_bytes();
   printf_cycle_arity_uses_consumed_not_defaulted_values();
   quoted_separator_bytes_are_not_reinterpreted_as_empty_ifs();
   array_tail_recovery_checks_real_element_after_failed_read();

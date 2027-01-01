@@ -238,6 +238,8 @@ typedef struct {
   const shell_act_bytes_t *bytes;
   shell_act_args_t actual;
   unsigned ordinal;
+  const shell_act_row_ref_t
+      *rows; /* Borrowed parallel to actual, or NULL for non-printf output. */
 } act_print_t;
 /* One reached array installation, prior to notifying individual rows. */
 typedef struct {

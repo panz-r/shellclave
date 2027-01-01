@@ -611,21 +611,27 @@ static SHELL_NONNULL(1, 2, 4, 6) shell_dep_error_t
   const act_program_t *p = m->program;
   if (!fds->slot[1].writable || m->worker || m->stage)
     return SHELL_DEP_EUNMODELED;
-  act_values_t expanded;
+  act_globs_t projection;
+  const act_frame_t *frame = m->stack.depth
+                                 ? m->stack.frames + m->stack.depth - 1u
+                             : p->positionals ? &m->root
+                                              : NULL;
   shell_dep_error_t st =
-      act_expand_bound(&m->jobs, p->source, p->words + op->words, op->count,
-                       args, iterator, &expanded);
+      act_glob_args(p->source, &m->jobs, p->words + op->words, op->count, args,
+                    iterator, p->directory, m->options, frame, &projection);
   if (st)
     return st;
-  if (!expanded.count)
+  if (!projection.values.count || projection.failed)
     return SHELL_DEP_EUNMODELED;
-  shell_act_args_t actual = {expanded.fields, expanded.count};
+  shell_act_args_t actual = {projection.values.fields, projection.values.count};
+  const shell_act_row_ref_t *rows = projection.rows;
   shell_source_span_t first = actual.fields[0];
   if (first.length > 1 && p->source[first.start] == '-') {
     if (first.length != 2 || p->source[first.start + 1] != '-' ||
         actual.count == 1)
       return SHELL_DEP_EUNMODELED;
     ++actual.fields;
+    ++rows;
     --actual.count;
   }
   shell_act_bytes_t bytes;
@@ -633,8 +639,9 @@ static SHELL_NONNULL(1, 2, 4, 6) shell_dep_error_t
   if (st)
     return st;
   if (p->on_print)
-    p->on_print(m->context, &(act_print_t){p->source, op->site, &fds->slot[1],
-                                           &bytes, actual, m->report.requests});
+    p->on_print(m->context,
+                &(act_print_t){p->source, op->site, &fds->slot[1], &bytes,
+                               actual, m->report.requests, rows});
   *raw = bytes.status;
   ++m->report.prints;
   m->report.printed_bytes += bytes.length;
@@ -1085,7 +1092,8 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
                                            &fds->slot[1],
                                            &bytes,
                                            {0},
-                                           m->report.requests});
+                                           m->report.requests,
+                                           NULL});
   ++m->report.prints;
   m->report.printed_bytes += bytes.length;
   return SHELL_DEP_OK;
@@ -1136,7 +1144,8 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
                                            &fds->slot[1],
                                            &bytes,
                                            {0},
-                                           m->report.requests});
+                                           m->report.requests,
+                                           NULL});
   ++m->report.prints;
   m->report.printed_bytes += bytes.length;
   return SHELL_DEP_OK;

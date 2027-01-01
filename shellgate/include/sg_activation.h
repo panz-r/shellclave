@@ -348,6 +348,8 @@ typedef struct {
                                 columns 1..64. */
   unsigned supplied; /* Nonzero: require exactly this many actual operands per
                         builtin printf pass. */
+  bool row_cycles;   /* Each builtin printf cycle uses supplied fields from one
+                        actual read of rule.queue. Defaults cannot count. */
   bool frame_cycles; /* Builtins: require exactly one terminated record per
                         actual format pass. */
 } sg_act_transcript_t;
@@ -1857,6 +1859,7 @@ typedef enum {
   SG_ACT_STREAM_ROWS,
   SG_ACT_STREAM_WIDTH,
   SG_ACT_STREAM_EMPTY,
+  SG_ACT_STREAM_ROW,
   SG_ACT_STREAM_ARITY,
   SG_ACT_STREAM_FORMAT,
   SG_ACT_STREAM_OPERAND,

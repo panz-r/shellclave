@@ -4690,6 +4690,24 @@ static void audit_print(void *opaque, const act_print_t *event) {
       a->result.longest_record = a->result.tail_bytes;
   if (q->bound_record && a->result.longest_record > q->max_record)
     note(a, SG_ACT_STREAM_WIDTH, event->site, event->ordinal);
+  if (event->actual.count && q->row_cycles) {
+    unsigned at = 1;
+    for (unsigned j = 0; j < bytes->cycles; ++j) {
+      unsigned width = bytes->supplied[j];
+      unsigned id = width ? event->rows[at].identity : 0;
+      bool valid = a->row_number[id] && !bytes->cancelled;
+      for (unsigned k = 0; k < width; k++)
+        if (event->rows[at + k].identity != id)
+          valid = false;
+      if ((!valid || (bytes->missing && j + 1u == bytes->cycles)) &&
+          a->result.finding == SG_ACT_CLEAR) {
+        note(a, SG_ACT_STREAM_ROW, event->site, event->ordinal);
+        a->result.cycle = j + 1u;
+        break;
+      }
+      at += width;
+    }
+  }
   if (event->actual.count && q->supplied) {
     for (unsigned j = 0; j < bytes->cycles; j++)
       if (bytes->supplied[j] != q->supplied &&
@@ -5163,6 +5181,8 @@ static bool missing_ledger(const sg_act_rule_t *rule) {
     return true;
   if (rule->queue && (rule->queue->journal || rule->queue->journal_ack) &&
       (!rule->stream || !rule->stream->external))
+    return true;
+  if (rule->stream && rule->stream->row_cycles && !rule->queue)
     return true;
   if (rule->stream && rule->stream->required_columns) {
     unsigned n = rule->stream->columns;
