@@ -16057,7 +16057,21 @@ static void output_policy_requires_the_resolved_name(void) {
   CHECK(got.write_name.start == 2);
 }
 
+static void exported_shadow_is_not_private_output(void) {
+  const char *s = "f(){ local x; printf -v x red; }; f";
+  shell_act_entry_t e = clean;
+  e.scalar_output = true;
+  sg_act_scalar_write_t policy = {0};
+  sg_act_rule_t rule = {.write = &policy};
+  policy.private_only = true;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "f(){ local -x x; printf -v x red; }; f";
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_WRITE_EXPORTED);
+}
+
 int main(void) {
+  exported_shadow_is_not_private_output();
   output_policy_requires_the_resolved_name();
   output_policy_compares_actual_writer_and_target_owner();
   negated_output_assignment_is_not_rolled_back();
