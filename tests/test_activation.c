@@ -1917,7 +1917,24 @@ static void forced_wait_uses_the_same_ownership_boundary(void) {
   st_policy_free(p);
 }
 
+static void unjoined_is_distinct_from_blocked(void) {
+  st_policy_t *p = shape("drain");
+  sg_act_form_t f = {.shape = p, .role = SG_ACT_DRAIN};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .join_drains = true};
+  const char *s = "coproc C { drain; }; fd=${C[1]}; exec {fd}>&-";
+  sg_act_result_t r = drain_proof(s, &rule);
+  CHECK(r.finding == SG_ACT_UNJOINED_DRAIN && !r.report.writers &&
+        r.report.pending == 1 && !r.report.blocked && r.site.start == 0);
+  CHECK(drain_proof(blocked_source, &rule).finding == SG_ACT_RETAINED_WRITER);
+  CHECK(drain_proof(released_source, &rule).status == SG_EFFECT_NO_MATCH);
+  rule.join_drains = false;
+  rule.close_before_join = true;
+  CHECK(drain_proof(s, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+}
+
 int main(void) {
+  unjoined_is_distinct_from_blocked();
   forced_wait_uses_the_same_ownership_boundary();
   fixed_writer_replacement_retires_only_the_destination();
   named_descriptor_duplicates_need_their_own_close();

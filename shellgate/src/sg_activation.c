@@ -65,6 +65,7 @@ typedef struct {
    * Recursive calls in a worker share its stack, not the parent's. */
   unsigned used, top[ACT_JOBS + 1], depth[ACT_JOBS + 1];
   uint32_t jobs;
+  uint32_t drain;
   bool exit_selected;
   sg_act_order_t order;
   struct {
@@ -161,6 +162,11 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       a->result.other_ordinal = other;
     }
   }
+  if (r->drain) {
+    a->drain = UINT32_C(1) << (r->worker - 1u);
+    a->launches[r->worker - 1u].site = r->launch;
+    a->launches[r->worker - 1u].ordinal = r->ordinal;
+  }
   if (r->worker && f.role == SG_ACT_JOB) {
     if (!(a->jobs & (UINT32_C(1) << (r->worker - 1u)))) {
       a->launches[r->worker - 1u].site = r->launch;
@@ -228,13 +234,17 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
 }
 static void finish_audit(audit_t *a) {
   if (a->result.report.blocked) {
-    if (a->rule->close_before_join) {
+    if (a->rule->close_before_join || a->rule->join_drains) {
       note(a, SG_ACT_RETAINED_WRITER, a->result.report.wait_site,
            a->result.report.requests);
       a->result.status = SG_EFFECT_MATCH;
     } else
       a->result.status = SG_EFFECT_UNKNOWN;
     return;
+  }
+  if (a->rule->join_drains && (a->drain & a->result.report.pending)) {
+    unsigned i = shell_ctz64(a->drain);
+    note(a, SG_ACT_UNJOINED_DRAIN, a->launches[i].site, a->launches[i].ordinal);
   }
   if (a->rule->require_exit_capture && !a->exit_selected)
     note(a, SG_ACT_EXIT_MISSING, (shell_source_span_t){0},

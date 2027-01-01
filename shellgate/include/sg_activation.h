@@ -61,6 +61,9 @@ typedef struct {
    * writer before joining that worker. A blocked witness has no exit
    * byte and cannot contribute to a complete outcome set. */
   bool close_before_join;
+  /* An optional stronger obligation: a reached drain must also be
+   * joined. Final closure by process teardown is not a join. */
+  bool join_drains;
   /* A matching EXIT_FIELD form must observe the named captured
    * scalar as its actual selected payload at shell exit. Equal bytes
    * from a deferred read are not proof of registration-time binding.
@@ -106,6 +109,7 @@ typedef enum {
   SG_ACT_EXIT_MISSING,
   SG_ACT_EXIT_BINDING,
   SG_ACT_PAYLOAD_LIMIT,
+  SG_ACT_UNJOINED_DRAIN,
   SG_ACT_RETAINED_WRITER,
   SG_ACT_UNDERFLOW,
   SG_ACT_ORDER,
