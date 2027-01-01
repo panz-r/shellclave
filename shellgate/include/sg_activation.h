@@ -1035,6 +1035,7 @@ typedef struct {
                          key. */
   unsigned
       entry_slot; /* One-based argument on entry to the innermost function. */
+  bool close_success; /* Require full retirement at successful exit. */
 } sg_act_product_rule_t;
 struct sg_act_companion {
   bool dispatched, by_argument; /* Innermost case must match this option
@@ -2135,6 +2136,7 @@ typedef enum {
   SG_ACT_PRODUCT_FRAME,
   SG_ACT_PRODUCT_DEPENDENCY,
   SG_ACT_PRODUCT_GAP,
+  SG_ACT_PRODUCT_OPEN,
   SG_ACT_TUPLE_WIDTH,
   SG_ACT_TUPLE_DENIED,
   SG_ACT_TUPLE_AXES,

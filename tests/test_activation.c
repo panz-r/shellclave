@@ -31353,7 +31353,59 @@ static void product_prefix_is_checked_on_attempt_before_raw_credit(void) {
   }
 }
 
+static void successful_exit_requires_an_acknowledged_frontier(void) {
+  char bank[4096] =
+      "f(){ send \"$1\"; ack \"$1\"; send \"$1\"; send \"$2\"; }; f {x,y}";
+  unsigned n = strlen(bank);
+  shell_source_span_t words[] = {FIELD(53, 5)};
+  shell_product_t records[1];
+  shell_product_table_t table = {0};
+  CHECK(shell_product_prepare(bank, n, sizeof bank, words, 1, records,
+                              &table) == SHELL_DEP_OK);
+  shell_act_entry_t e = clean;
+  e.products = &table;
+  e.bank_size = table.used;
+  st_policy_t *b = shape("send *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = b}, {.shape = z}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  st_policy_t *allow = shape("x");
+  {
+    st_netpattern_t line = {0};
+    CHECK(st_netpattern_from_cpl_owned("y", &line) == ST_OK);
+    CHECK(st_policy_add_netpattern_view(
+              allow, (st_netpattern_view_t){line.data, line.length}) == ST_OK);
+    st_netpattern_free(&line);
+  }
+  {
+    st_netpattern_t line = {0};
+    CHECK(st_netpattern_from_cpl_owned("z", &line) == ST_OK);
+    CHECK(st_policy_add_netpattern_view(
+              allow, (st_netpattern_view_t){line.data, line.length}) == ST_OK);
+    st_netpattern_free(&line);
+  }
+  sg_act_tuples_t tuples = {.first = 1, .width = 1, .allowed = allow};
+  f[0].tuples = &tuples;
+  sg_act_product_rule_t product = {.word = words[0], .complete = true};
+  rule.product = &product;
+  tuples.claim = 1;
+  e.extended_loops = true;
+  st_policy_t *ack = shape("ack *");
+  f[1].shape = ack;
+  sg_act_tuples_t receipt = tuples;
+  f[1].tuples = &receipt;
+  receipt.acknowledge = true;
+  product.close_success = true;
+  sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_PRODUCT_OPEN && got.product_rank == 2 &&
+        got.retired_ranks == 1);
+  st_policy_free(ack);
+  st_policy_free(allow);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  successful_exit_requires_an_acknowledged_frontier();
   product_prefix_is_checked_on_attempt_before_raw_credit();
   later_success_cannot_repair_an_early_rank_dependency();
   function_slot_not_equal_text_owns_rank();

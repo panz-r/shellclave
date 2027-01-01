@@ -4610,6 +4610,16 @@ static void parser_close(audit_t *a, const shell_act_call_t *call,
          ordinal);
 }
 static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
+  if (a->rule->product && a->rule->product->close_success &&
+      !a->result.report.blocked && !a->result.report.status &&
+      a->result.finding == SG_ACT_CLEAR) {
+    uint64_t due = a->result.required_ranks & ~a->result.retired_ranks;
+    if (due) {
+      note(a, SG_ACT_PRODUCT_OPEN, a->product_site->word,
+           a->result.report.requests);
+      a->result.product_rank = shell_ctz64(due) + 1u;
+    }
+  }
   if (a->rule->product && a->rule->product->complete &&
       !a->result.report.blocked && a->result.finding == SG_ACT_CLEAR) {
     uint64_t due = a->result.required_ranks & ~a->result.claimed_ranks;
