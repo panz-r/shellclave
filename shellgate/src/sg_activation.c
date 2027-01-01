@@ -1382,7 +1382,21 @@ static shell_dep_error_t data_event(audit_t *a, const shell_act_request_t *r,
       data_note(a, r, SG_ACT_DATA_BOUNDARY, j + 1, r->args.fields[j],
                 v->fields[j] & spec->roles->after_stop);
     }
-    /* Scanned role checks. */
+    for (unsigned bits = scan.operands | scan.code; bits; bits &= bits - 1u) {
+      unsigned j = shell_ctz64(bits);
+      bool code = (scan.code & (1u << j)) != 0;
+      shell_source_span_t value = code ? scan.values[j] : r->args.fields[j];
+      uint64_t classes =
+          code ? (v->patterns[j] | sg_act_classes(a->rule->data, value))
+               : v->fields[j];
+      unsigned mask =
+          code ? spec->roles->code_outputs : spec->roles->operand_outputs;
+      for (; mask; mask &= mask - 1u) {
+        st = data_route(a, r, shell_ctz64(mask), classes, j + 1, value);
+        if (st != SHELL_DEP_OK)
+          return st;
+      }
+    }
   }
   if (spec->environment_count > SHELL_ACT_EVENTS)
     return SHELL_DEP_ETRUNC;

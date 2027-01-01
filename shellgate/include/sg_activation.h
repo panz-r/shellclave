@@ -158,6 +158,9 @@ typedef struct {
                              disables. */
   uint64_t after_stop;    /* Selected ordinary operands need an unconsumed hard
                              marker. */
+  unsigned operand_outputs,
+      code_outputs; /* Output fd masks for positional
+                     * data and consumed code option values, respectively. */
   uint64_t deny_control;
 } sg_act_roles_t;
 /* Exact monitored launch names. A present empty export is not
