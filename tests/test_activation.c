@@ -14004,7 +14004,38 @@ static void element_length_preserves_locale_uncertainty(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void array_source_selection_keeps_version_and_temporary_argument(void) {
+  const char *s = "A[2]=/i; B=([1]=a [3]=b); . \"${A[2]}\" \"${B[@]}\"/ialpha "
+                  "\"$2\"; return 7";
+  unsigned n = 47;
+  shell_act_file_t file = {FIELD(n, 2), FIELD(n + 2, 20), 23, 42};
+  shell_act_entry_t e = clean;
+  e.subshells = true;
+  e.files = &file;
+  e.file_count = 1;
+  e.bank_size = strlen(s);
+  e.indexed_arrays = true;
+  seen_t seen = {0};
+  shell_act_report_t r;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(seen.count == 1 && r.status == 7 && r.read_set == 1 &&
+        s[seen.arg[0]] == 'b');
+  st_policy_t *p = shape("alpha b");
+  sg_act_form_t f = {.shape = p};
+  sg_act_version_t allow = {23, 42};
+  sg_act_rule_t rule = {.forms = &f,
+                        .count = 1,
+                        .check_sources = true,
+                        .versions = &allow,
+                        .version_count = 1};
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  allow.version++;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_SOURCE_VERSION);
+  st_policy_free(p);
+}
+
 int main(void) {
+  array_source_selection_keeps_version_and_temporary_argument();
   element_length_preserves_locale_uncertainty();
   arithmetic_array_guard_reloads_after_each_removal();
   local_array_shadows_for_descendants_and_unwinds_on_return();
