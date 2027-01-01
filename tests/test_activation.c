@@ -31059,7 +31059,35 @@ static void array_initializer_reads_original_map_not_partial_stores(void) {
   CHECK(seen.arg[0] == records[0].offsets[0] && seen.arg[1] == seen.arg[0]);
 }
 
+static void implicit_cells_preserve_subgroup_identity_and_default_bytes(void) {
+  char bank[4096] =
+      "[[ inv42 =~ inv([0-9]+) ]]; x=; a=(\"${BASH_REMATCH[@]}\" {a,b} "
+      "\"${x:-fallback}\"); emit \"${a[1]}\"; emit \"${a[4]}\"";
+  unsigned n = strlen(bank);
+  shell_source_span_t words[] = {FIELD(56, 5)};
+  shell_product_t records[1];
+  shell_product_table_t table = {0};
+  memcpy(bank + n, "0123456789101112131415", 22);
+  CHECK(shell_product_prepare(bank, n + 22, sizeof bank, words, 1, records,
+                              &table) == SHELL_DEP_OK);
+  shell_act_entry_t e = clean;
+  e.products = &table;
+  e.bank_size = table.used;
+  seen_t seen = {0};
+  shell_act_report_t report = {0};
+  e.indexed_arrays = true;
+  e.array_indices = FIELD(n, 22);
+  e.conditions = e.decimal_matches = e.parameter_choices = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && seen.match[0].identity == 1 &&
+        seen.match[0].group == 1 && !seen.match[1].identity &&
+        seen.width[1] == 8);
+}
+
 int main(void) {
+  implicit_cells_preserve_subgroup_identity_and_default_bytes();
   array_initializer_reads_original_map_not_partial_stores();
   array_product_splice_keeps_empty_argument_and_duplicates();
   sparse_append_starts_after_max_and_explicit_rewinds();

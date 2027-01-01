@@ -295,7 +295,12 @@ shell_dep_error_t act_array_compile(act_program_t *p, unsigned start,
         pair[1] = (act_word_t){.role = ACT_PRODUCT,
                                .bytes = rhs,
                                .index = (int)(product - p->products->items)};
-      else if (act_array_word(s, rhs, pair + 1)) {
+      else if (act_match_word(s, rhs, true, pair + 1))
+        p->uses_matches = true;
+      else if (p->choices && act_choice_decode(s, rhs, pair + 1)) {
+        if (pair[1].other == ACT_INDEX && !p->positionals)
+          return SHELL_DEP_EUNMODELED;
+      } else if (act_array_word(s, rhs, pair + 1)) {
         if (pair[1].role == ACT_SIZE)
           return SHELL_DEP_EUNMODELED;
       } else if (!act_operand(s, rhs, (shell_source_span_t){0}, pair + 1))
