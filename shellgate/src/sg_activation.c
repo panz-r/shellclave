@@ -4985,7 +4985,31 @@ static void audit_record(void *opaque, const act_record_event_t *event) {
   const shell_act_record_t *r = event->record;
   if (q->feed != event->feed)
     return;
+  if (r->start != r->next) {
+    if (!a->queue_origin)
+      a->queue_origin = event->origin;
+    else if (q->single_open && a->queue_origin != event->origin)
+      note(a, SG_ACT_QUEUE_REOPEN, event->site, event->ordinal);
+  }
   if (event->discarded) {
+    size_t cursor = r->start;
+    for (unsigned j = 0; j < a->domain->count; ++j) {
+      size_t start = j ? a->domain->end[j - 1u] : 0, stop = a->domain->end[j];
+      if (start < r->start || stop > r->next)
+        continue;
+      uint64_t bit = UINT64_C(1) << j;
+      if (q->unique_reads &&
+          ((a->result.read_rows | a->result.skipped_rows) & bit) &&
+          a->result.finding == SG_ACT_CLEAR) {
+        note(a, SG_ACT_QUEUE_REREAD, event->site, event->ordinal);
+        a->result.row = j + 1u;
+      }
+      a->result.skipped_rows |= bit;
+      if (start == cursor)
+        cursor = stop;
+    }
+    if (q->aligned && cursor != r->next)
+      note(a, SG_ACT_QUEUE_FRAGMENT, event->site, event->ordinal);
     a->result.discarded_bytes += r->next - r->start;
     if (q->forbid_skip)
       note(a, SG_ACT_QUEUE_DISCARD, event->site, event->ordinal);
@@ -5014,15 +5038,13 @@ static void audit_record(void *opaque, const act_record_event_t *event) {
     note(a, SG_ACT_QUEUE_ARITY, event->site, event->ordinal);
     a->result.supplied_columns = r->count;
   }
-  if (!a->queue_origin)
-    a->queue_origin = event->origin;
-  else if (q->single_open && a->queue_origin != event->origin)
-    note(a, SG_ACT_QUEUE_REOPEN, event->site, event->ordinal);
+
   for (unsigned j = 0; j < a->domain->count; ++j) {
     if (a->domain->end[j] != r->next ||
         (j ? a->domain->end[j - 1u] : 0) != r->start)
       continue;
-    if (q->unique_reads && (a->result.read_rows & (UINT64_C(1) << j)) &&
+    if (q->unique_reads &&
+        ((a->result.read_rows | a->result.skipped_rows) & (UINT64_C(1) << j)) &&
         a->result.finding == SG_ACT_CLEAR) {
       a->result.row = j + 1u;
       note(a, SG_ACT_QUEUE_REREAD, event->site, event->ordinal);

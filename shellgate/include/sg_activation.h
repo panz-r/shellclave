@@ -2096,6 +2096,7 @@ typedef struct {
   uint64_t delivered;    /* Physical queue rows sent to selected tools. */
   unsigned supplied_columns; /* Offending width for QUEUE_ARITY. */
   uint64_t discarded_bytes;  /* Selected feed, not assignment credit. */
+  uint64_t skipped_rows;     /* Whole discarded rows. Never settlement. */
   uint64_t read_rows;        /* Bit i is a matching physical record read. */
   unsigned row; /* One plus queue witness index, zero when unavailable. */
   uint64_t entry_state; /* Route-local volatile snapshot. */
