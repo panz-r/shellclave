@@ -2012,6 +2012,11 @@ static shell_dep_error_t service_event(audit_t *a, const shell_act_request_t *r,
       touched |= it->exclusive;
       bound.retain |= it->retain;
       bound.release |= it->release;
+      if (it->copy) {
+        if (bound.copy)
+          return SHELL_DEP_EUNMODELED;
+        bound.copy = it->copy;
+      }
       bound.clear |= it->clear;
     }
     x = &bound;

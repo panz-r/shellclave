@@ -253,6 +253,8 @@ typedef struct {
   /* Nonzero labels identify exclusive resource groups per request. */
   uint64_t exclusive;
   uint64_t retain, release; /* Same commit as the other fields. */
+  /* At most one move across the form and all selected items. */
+  const sg_act_copy_t *copy;
 } sg_act_item_t;
 /* Time units are policy-defined. Supply a complete upper bound per
  * direct request including any helper. Shell-only actions are free.
