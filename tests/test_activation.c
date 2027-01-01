@@ -6570,7 +6570,24 @@ static void case_headers_keep_their_own_boundaries(void) {
   CHECK(act_arm_header(s, spans + 1, &op) == SHELL_DEP_EUNMODELED);
 }
 
+static void case_selector_is_never_an_argv_list(void) {
+  const char *s = "$state \"$1\" \"$@\" $? 'a b'";
+  act_op_t op = {0};
+  act_program_t p = {.source = s};
+  CHECK(act_selector(&p, FIELD(0, 6), false, &op) == SHELL_DEP_OK &&
+        p.words[0].role == ACT_NAMED && p.words[0].bytes.start == 1);
+  CHECK(act_selector(&p, FIELD(7, 4), true, &op) == SHELL_DEP_OK &&
+        p.words[1].role == ACT_INDEX);
+  CHECK(act_selector(&p, FIELD(12, 4), true, &op) == SHELL_DEP_EUNMODELED &&
+        p.used == 2);
+  CHECK(act_selector(&p, FIELD(17, 2), false, &op) == SHELL_DEP_OK &&
+        op.status_subject && p.used == 2);
+  CHECK(act_selector(&p, FIELD(20, 5), false, &op) == SHELL_DEP_OK &&
+        !op.status_subject && p.words[2].bytes.length == 3);
+}
+
 int main(void) {
+  case_selector_is_never_an_argv_list();
   case_headers_keep_their_own_boundaries();
   case_witness_is_dynamic_not_just_a_site();
   empty_arm_resets_result_but_not_incoming_status();

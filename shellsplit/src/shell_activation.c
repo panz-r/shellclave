@@ -3015,3 +3015,41 @@ shell_dep_error_t act_status_operand(const char *s, shell_source_span_t span,
   *out = (unsigned char)value.integer;
   return SHELL_DEP_OK;
 }
+
+shell_dep_error_t act_selector(act_program_t *p, shell_source_span_t selector,
+                               bool positional, act_op_t *op) {
+  const char *s = p->source;
+  if (spelling(s, selector, "$?") || spelling(s, selector, "\"$?\"") ||
+      spelling(s, selector, "${?}") || spelling(s, selector, "\"${?}\"")) {
+    op->status_subject = true;
+    return SHELL_DEP_OK;
+  }
+  act_word_t word = {0};
+  if (!act_operand(s, selector, (shell_source_span_t){0}, &word)) {
+    if (selector.length < 2 || s[selector.start] != '$')
+      return SHELL_DEP_EUNMODELED;
+    ++selector.start;
+    --selector.length;
+    if (selector.length >= 2 && s[selector.start] == '{' &&
+        s[selector.start + selector.length - 1] == '}') {
+      ++selector.start;
+      selector.length -= 2;
+    }
+    if (selector.length == 1 && s[selector.start] >= '1' &&
+        s[selector.start] <= '9') {
+      word.role = ACT_INDEX;
+      word.index = s[selector.start] - '0';
+    } else if (scalar_name(s, selector))
+      word = (act_word_t){.role = ACT_NAMED, .bytes = selector};
+    else
+      return SHELL_DEP_EUNMODELED;
+  }
+  if (word.role == ACT_VECTOR || (!positional && word.role == ACT_INDEX))
+    return SHELL_DEP_EUNMODELED;
+  if (p->used == ACT_WORDS)
+    return SHELL_DEP_ETRUNC;
+  op->status_subject = false;
+  op->words = p->used;
+  p->words[p->used++] = word;
+  return SHELL_DEP_OK;
+}
