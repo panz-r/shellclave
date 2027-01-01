@@ -250,6 +250,7 @@ typedef struct {
   /* Sorted by dynamic match identity, independent of interleaved misses. */
   act_match_event_t hits[SHELL_ACT_EVENTS];
   bool used_hit[SHELL_ACT_EVENTS];
+  const shell_product_t *product_site;
   sg_act_result_t result;
   uint16_t handled[ACT_STEPS + 1];
   uint16_t branch_events[ACT_STEPS + 1], branch_attempts[ACT_STEPS + 1];
@@ -3504,8 +3505,32 @@ static shell_dep_error_t tuple_axes(const shell_act_request_t *r, unsigned at,
   return tuple_match(r->source, fields[0],
                      (shell_act_args_t){fields + 1, count - 1u}, q->axes, ok);
 }
+static void product_begin(audit_t *a, const shell_act_entry_t *e) {
+  if (!a->rule->product)
+    return;
+  const shell_product_t *p =
+      shell_product_site(e->products, a->rule->product->word);
+  a->product_site = p;
+  for (unsigned j = 0; j < p->plan.count; ++j)
+    if (p->offsets[j] != p->offsets[j + 1u])
+      a->result.required_ranks |= UINT64_C(1) << j;
+}
+static void product_claim(audit_t *a, const shell_act_request_t *r,
+                          unsigned field) {
+  shell_product_ref_t ref;
+  if (!r->products ||
+      !shell_product_find(r->products, r->args.fields[field - 1], &ref) ||
+      !ref.whole || ref.site != a->product_site) {
+    tuple_note(a, r, SG_ACT_PRODUCT_ORIGIN, field);
+    return;
+  }
+  uint64_t bit = UINT64_C(1) << ref.rank;
+  a->result.claimed_ranks |= bit;
+}
 static shell_dep_error_t tuple_event(audit_t *a, const shell_act_request_t *r,
                                      const sg_act_tuples_t *q) {
+  if (q->claim && (!a->product_site || q->claim > q->width))
+    return SHELL_DEP_EUNMODELED;
   if (!q->first || !q->width || !q->allowed)
     return SHELL_DEP_EUNMODELED;
   unsigned end = q->footer <= r->args.count ? r->args.count - q->footer : 0;
@@ -3584,6 +3609,8 @@ static shell_dep_error_t tuple_event(audit_t *a, const shell_act_request_t *r,
           first_ref = ref;
       }
     }
+    if (ok && q->claim)
+      product_claim(a, r, at + q->claim);
     ++a->result.checked_tuples;
     if (!ok)
       tuple_note(a, r, SG_ACT_TUPLE_DENIED, at + 1u);
@@ -4495,6 +4522,18 @@ static void parser_close(audit_t *a, const shell_act_call_t *call,
          ordinal);
 }
 static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
+  if (a->rule->product && a->rule->product->complete &&
+      !a->result.report.blocked && a->result.finding == SG_ACT_CLEAR) {
+    uint64_t due = a->result.required_ranks & ~a->result.claimed_ranks;
+    if (due) {
+      unsigned k = shell_ctz64(due);
+      const shell_product_t *p = a->product_site;
+      note(a, SG_ACT_PRODUCT_MISSING, p->word, a->result.report.requests);
+      a->result.product_rank = k + 1u;
+      a->result.origin = (shell_source_span_t){
+          p->offsets[k], p->offsets[k + 1] - p->offsets[k]};
+    }
+  }
   if (a->rule->matches && !a->result.report.blocked &&
       a->result.selected_hits < a->rule->matches->minimum)
     note(a, SG_ACT_CAPTURE_BUDGET, (shell_source_span_t){0},
@@ -5451,6 +5490,9 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
   act_program_t p;
   shell_dep_error_t st =
       missing_ledger(rule) ||
+              (rule->product &&
+               (!entry->products ||
+                !shell_product_site(entry->products, rule->product->word))) ||
               (rule->data && rule->data->products != entry->products) ||
               (rule->frame && rule->frame->restore_parser && !entry->parser) ||
               (rule->matches && !entry->decimal_matches) ||
@@ -5495,6 +5537,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
       p.on_terminal = audit_terminal;
     if (rule->changes || rule->workspace_changes)
       p.on_directory = directory_visit;
+    product_begin(&a, entry);
     a.bank = source;
     if (rule->always_mask)
       p.on_mask = audit_mask;
@@ -5566,6 +5609,9 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       !rule->parser)
     return result;
   if (missing_ledger(rule) ||
+      (rule->product &&
+       (!entry->products ||
+        !shell_product_site(entry->products, rule->product->word))) ||
       (rule->data && rule->data->products != entry->products) ||
       (rule->frame && rule->frame->restore_parser && !entry->parser) ||
       (rule->matches && !entry->decimal_matches) ||
@@ -5687,6 +5733,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       p.on_terminal = audit_terminal;
     if (rule->changes || rule->workspace_changes)
       p.on_directory = directory_visit;
+    product_begin(&a, entry);
     a.bank = source;
     if (rule->always_mask)
       p.on_mask = audit_mask;

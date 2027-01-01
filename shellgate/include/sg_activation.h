@@ -1008,7 +1008,16 @@ typedef struct {
                        * coverage. */
   unsigned first, width, footer;
   const st_policy_t *allowed;
+  unsigned claim; /* One-based column within each tuple to charge against
+                     rule.product. */
 } sg_act_tuples_t;
+/* One static source site, one route-wide inventory, even when
+ * reached repeatedly. Null ranks create no demand. Credit refers to
+ * observed command fields, not external execution or persistence. */
+typedef struct {
+  shell_source_span_t word;
+  bool complete;
+} sg_act_product_rule_t;
 struct sg_act_companion {
   bool dispatched, by_argument; /* Innermost case must match this option
                                  * destination (or its OPTARG with by_argument),
@@ -1665,8 +1674,9 @@ typedef struct {
    * Direct evaluation requires a singleton. */
   const unsigned *initial_masks;
   unsigned mask_count;
-  const sg_act_matches_t *matches;    /* Optional reached-match contract. */
-  const sg_act_parser_rule_t *parser; /* Optional borrowed parser contract. */
+  const sg_act_product_rule_t *product; /* Optional borrowed inventory. */
+  const sg_act_matches_t *matches;      /* Optional reached-match contract. */
+  const sg_act_parser_rule_t *parser;   /* Optional borrowed parser contract. */
   bool check_sources;
   const sg_act_transfer_t *transfer; /* Optional root handoff contract. */
   /* Optional external-tool scope. Borrow a strictly increasing set
@@ -2097,6 +2107,8 @@ typedef enum {
   SG_ACT_CAPTURE_ROW,
   SG_ACT_CAPTURE_VALIDATION,
   SG_ACT_CAPTURE_RETURN,
+  SG_ACT_PRODUCT_MISSING,
+  SG_ACT_PRODUCT_ORIGIN,
   SG_ACT_TUPLE_WIDTH,
   SG_ACT_TUPLE_DENIED,
   SG_ACT_TUPLE_AXES,
@@ -2232,6 +2244,8 @@ typedef struct {
   unsigned
       consumed_hits; /* Distinct selected successes with an accepted use. */
   unsigned rejected_uses; /* Valid origin, non-settling status. */
+  uint64_t required_ranks, claimed_ranks; /* Bit j names raw rank j. */
+  unsigned product_rank;                  /* First problematic rank plus one. */
   unsigned checked_tuples,
       tuple_field; /* Reached checks and first offending one-based field. */
   unsigned capture_uses;    /* Reached fields with a proven capture. */
