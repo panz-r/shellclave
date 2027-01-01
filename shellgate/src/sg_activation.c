@@ -336,6 +336,14 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
           f.helper->search->directory, f.helper->search->directory_length};
       scope.grants = scope.helper_grants;
       scope.grant_count = scope.helper_grant_count;
+      if (scope.check_access && scope.pair_scopes && j < scope.pair_count) {
+        for (size_t k = j + 1; k < scope.pair_count; ++k)
+          if (scope.pairs[k].wrapper == r->executable &&
+              scope.pairs[k].helper == child.executable)
+            return SHELL_DEP_EUNMODELED;
+        scope.grants = scope.pair_scopes[j].grants;
+        scope.grant_count = scope.pair_scopes[j].count;
+      }
       bool clear = a->result.finding == SG_ACT_CLEAR;
       st = footprint(a, &child, nested, &scope);
       if (st != SHELL_DEP_OK)

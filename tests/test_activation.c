@@ -3214,7 +3214,62 @@ static void relative_helper_targets_require_child_context(void) {
   st_policy_free(inner);
 }
 
+static void per_pair_grants_cover_transitive_targets(void) {
+  st_policy_t *parent = shape("wrap * *"), *inner = shape("tool *");
+  shell_act_candidate_t table[] = {{"/a/wrap", 7, 11}, {"/b/tool", 7, 22}};
+  shell_act_search_t outer = {
+      .candidates = table, .count = 2, .path = "/a", .length = 2};
+  shell_act_search_t nested = outer;
+  nested.path = "/b";
+  shell_act_entry_t e = clean;
+  e.search = &outer;
+  sg_act_access_t empty = {0};
+  sg_act_form_t child = {.shape = inner,
+                         .executable = 22,
+                         .access = &empty,
+                         .writes_known = true,
+                         .write_fields = 1};
+  sg_act_helper_t spec = {
+      .field = 1, .forms = &child, .count = 1, .search = &nested};
+  sg_act_form_t f = {.shape = parent,
+                     .helper = &spec,
+                     .raw = 6,
+                     .access = &empty,
+                     .writes_known = true};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  const char *s = "wrap tool /a/x";
+  sg_act_pair_t pair = {11, 22};
+  rule.check_helpers = true;
+  rule.pairs = &pair;
+  rule.pair_count = 1;
+  sg_act_pair_t pairs[] = {pair, {11, 33}};
+  sg_act_grant_t grants[] = {{{"/a", 2}, SG_ACT_WRITE, false},
+                             {{"/b", 2}, SG_ACT_WRITE, false}};
+  sg_act_scope_t scopes[] = {{grants, 1}, {grants + 1, 1}};
+  rule.pairs = pairs;
+  rule.pair_count = 2;
+  rule.check_helper_access = true;
+  rule.pair_scopes = scopes;
+  sg_effect_operand_bytes_t target = {"/b/z", 4};
+  sg_act_tree_t tree = {
+      .start = {"/a/x", 4}, .complete = true, .targets = &target, .count = 1};
+  sg_act_walk_t walk = {
+      .field = 1, .operations = SG_ACT_WRITE, .trees = &tree, .count = 1};
+  sg_act_access_t extra = {.walk = &walk};
+  child.access = &extra;
+  sg_act_result_t r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.helper == 22 && r.target == 1 &&
+        r.denied == SG_ACT_WRITE);
+  target.data = "/a/y";
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).complete);
+  pairs[1] = pair;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(parent);
+  st_policy_free(inner);
+}
+
 int main(void) {
+  per_pair_grants_cover_transitive_targets();
   relative_helper_targets_require_child_context();
   worker_helper_uses_parent_workspace_and_lifetime();
   helper_grants_do_not_leak_between_actors();

@@ -122,6 +122,10 @@ typedef struct {
 typedef struct {
   uint64_t wrapper, helper;
 } sg_act_pair_t;
+typedef struct {
+  const sg_act_grant_t *grants;
+  size_t count;
+} sg_act_scope_t;
 /* Exact pair, not independent sets of objects and versions. */
 typedef struct {
   uint64_t object, version;
@@ -148,6 +152,10 @@ typedef struct {
   bool check_helper_access;
   const sg_act_grant_t *helper_grants;
   size_t helper_grant_count;
+  /* Optional borrowed array parallel to pairs. For checked helper
+   * access, replace the common grants with the unique pair's grants,
+   * including its traversal effects. Duplicate matches are ambiguous. */
+  const sg_act_scope_t *pair_scopes;
   const sg_act_pair_t *pairs;
   size_t pair_count;
   /* Borrow exact definition name spans in this same immutable source.
