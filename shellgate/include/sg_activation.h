@@ -226,6 +226,16 @@ typedef enum {
   SG_ACT_CHECK_ACK,
   SG_ACT_CHECK_SEAL
 } sg_act_checkpoint_t;
+/* Borrow immutable service declarations throughout analysis. Each bit
+ * denotes one independent policy fact, not a shell or filesystem fact.
+ * Preconditions hold on entry even if the request fails. Disjoint set
+ * and clear masks commit together on raw success, before shell negation. */
+typedef struct {
+  uint64_t need, forbid, set, clear;
+} sg_act_change_t;
+typedef struct {
+  uint64_t initial;
+} sg_act_service_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
   /* NULL declares no nested invocation; otherwise a single successful
@@ -249,6 +259,9 @@ typedef struct {
   unsigned pattern_limit; /* Optional nonzero cap per word. */
   bool require_pattern;   /* A direct expansion occurrence, even if omitted. */
   const sg_act_attempt_t *attempt; /* NULL declares no selected effect. */
+  /* NULL denotes an inert form. Direct foreground changes only;
+   * no inferred ordering for concurrent or wrapped changes. */
+  const sg_act_change_t *change;
   bool decision_event; /* Direct request selected for branch checking. */
   sg_act_checkpoint_t checkpoint; /* Mutually exclusive with input_event. */
   bool input_event; /* Direct request references submitted input. */
@@ -319,6 +332,9 @@ typedef struct {
   unsigned pattern_limit; /* Optional nonzero cap per word. */
   bool require_pattern;   /* A direct expansion occurrence, even if omitted. */
   const sg_act_attempt_t *attempt; /* NULL declares no selected effect. */
+  /* NULL denotes an inert form. Direct foreground changes only;
+   * no inferred ordering for concurrent or wrapped changes. */
+  const sg_act_change_t *change;
   bool decision_event; /* Direct request selected for branch checking. */
   sg_act_checkpoint_t checkpoint; /* Mutually exclusive with input_event. */
   bool input_event; /* Direct request references submitted input. */
@@ -797,9 +813,10 @@ typedef struct {
   /* Borrow exact definition name spans in this same immutable source.
    * A call-site spelling, even with equal bytes, cannot grant a body. */
   bool check_functions;
-  const sg_act_branch_t *branch; /* Optional borrowed branch rule. */
-  const sg_act_input_t *input;   /* Optional borrowed root obligation. */
-  const sg_act_frame_t *frame;   /* Optional borrowed function contract. */
+  const sg_act_service_t *service; /* NULL disables state analysis. */
+  const sg_act_branch_t *branch;   /* Optional borrowed branch rule. */
+  const sg_act_input_t *input;     /* Optional borrowed root obligation. */
+  const sg_act_frame_t *frame;     /* Optional borrowed function contract. */
   /* Scope only true, false and colon. Use SHELL_ACT_FIXED_* bits. */
   bool check_fixed;
   unsigned fixed_allowed;
@@ -903,6 +920,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_SERVICE_PRE,
   SG_ACT_DATA_ARITY,
   SG_ACT_DATA_TRUST,
   SG_ACT_DATA_BODY,
@@ -1019,6 +1037,7 @@ typedef struct {
   uint64_t id;
   sg_effect_status_t status;
   shell_dep_error_t analysis;
+  uint64_t state; /* Last committed service bits on this route. */
   sg_act_finding_t finding;
   unsigned
       handlers; /* Number of eligible direct and delegated handler events. */

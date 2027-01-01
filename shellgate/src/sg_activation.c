@@ -45,7 +45,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
           f->channels != selected->channels ||
           f->handler != selected->handler ||
           f->flow_role != selected->flow_role ||
-          f->attempt != selected->attempt ||
+          f->change != selected->change || f->attempt != selected->attempt ||
           f->decision_event != selected->decision_event ||
           f->checkpoint != selected->checkpoint ||
           f->input_event != selected->input_event ||
@@ -78,6 +78,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
                               .channels = selected->channels,
                               .handler = selected->handler,
                               .flow_role = selected->flow_role,
+                              .change = selected->change,
                               .attempt = selected->attempt,
                               .decision_event = selected->decision_event,
                               .checkpoint = selected->checkpoint,
@@ -1841,6 +1842,20 @@ static shell_dep_error_t input_event(audit_t *a, const shell_act_request_t *r,
        r->ordinal);
   return SHELL_DEP_OK;
 }
+static shell_dep_error_t service_event(audit_t *a, const shell_act_request_t *r,
+                                       const sg_act_selection_t *form) {
+  const sg_act_change_t *x = form->change;
+  if (!x)
+    return SHELL_DEP_OK;
+  if (r->worker || r->stage || form->helper || (x->set & x->clear))
+    return SHELL_DEP_EUNMODELED;
+  uint64_t old = a->result.state;
+  if ((old & x->need) != x->need || (old & x->forbid))
+    note(a, SG_ACT_SERVICE_PRE, r->site, r->ordinal);
+  if (!form->raw)
+    a->result.state = (old & ~x->clear) | x->set;
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
@@ -1976,7 +1991,10 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     shell_act_request_t child;
     shell_act_fds_t forwarded;
     sg_act_selection_t nested;
+
     st = sg_act_helper_select(r, f.helper, &child, &nested);
+    if (st == SHELL_DEP_OK && a->rule->service && nested.change)
+      return SHELL_DEP_EUNMODELED;
     if (st != SHELL_DEP_OK)
       return st;
     if (a->rule->check_channels || a->rule->data) {
@@ -2119,6 +2137,11 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   }
   if (a->rule->branch && a->rule->branch->source_statuses)
     a->stage_keys[r->ordinal].raw = f.raw;
+  if (a->rule->service) {
+    st = service_event(a, r, &f);
+    if (st != SHELL_DEP_OK)
+      return st;
+  }
   st = flow_event(a, r, &f, false);
   if (st != SHELL_DEP_OK)
     return st;
@@ -2703,8 +2726,10 @@ static bool missing_ledger(const sg_act_rule_t *rule) {
 sg_act_result_t sg_act_evaluate(const char *source, size_t length,
                                 const shell_act_entry_t *entry,
                                 const sg_act_rule_t *rule) {
-  audit_t a = {
-      .inputs = entry->positionals, .rule = rule, .result = {.id = rule->id}};
+  audit_t a = {.inputs = entry->positionals,
+               .rule = rule,
+               .result = {.id = rule->id,
+                          .state = rule->service ? rule->service->initial : 0}};
   act_program_t p;
   shell_dep_error_t st =
       missing_ledger(rule) ||
@@ -2802,11 +2827,13 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
            must_retire = UINT32_MAX;
   size_t remaining = 1u << 22;
   for (;;) {
-    audit_t a = {.inputs = entry->positionals,
-                 .rule = rule,
-                 .choices = choices,
-                 .remaining = &remaining,
-                 .result = {.id = rule->id}};
+    audit_t a = {
+        .inputs = entry->positionals,
+        .rule = rule,
+        .choices = choices,
+        .remaining = &remaining,
+        .result = {.id = rule->id,
+                   .state = rule->service ? rule->service->initial : 0}};
     if (rule->forbidden_glob_options) {
       if (!entry->directory) {
         result.analysis = SHELL_DEP_EUNMODELED;

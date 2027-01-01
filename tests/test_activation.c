@@ -14395,7 +14395,31 @@ static void prefix_coverage_is_not_merged_into_impossible_witnesses(void) {
   st_policy_free(end);
 }
 
+static void service_preconditions_follow_actual_function_calls(void) {
+  shell_act_entry_t e = clean;
+  st_policy_t *p0 = shape("put");
+  st_policy_t *p1 = shape("drop");
+  st_policy_t *p2 = shape("check");
+  sg_act_change_t x[3] = {{.set = 1}, {.clear = 1}, {.need = 1}};
+  sg_act_form_t f[] = {{.shape = p0, .change = &x[0]},
+                       {.shape = p1, .change = &x[1]},
+                       {.shape = p2, .change = &x[2]}};
+  sg_act_service_t q = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .service = &q};
+
+  const char *s = "f(){ put; }; f; check";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "put; drop; check";
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_SERVICE_PRE);
+  CHECK(got.ordinal == 2 && !got.state);
+  st_policy_free(p0);
+  st_policy_free(p1);
+  st_policy_free(p2);
+}
+
 int main(void) {
+  service_preconditions_follow_actual_function_calls();
   prefix_coverage_is_not_merged_into_impossible_witnesses();
   failed_acknowledgement_does_not_authorize_publication();
   later_acknowledgement_cannot_repair_a_missed_pass_deadline();
