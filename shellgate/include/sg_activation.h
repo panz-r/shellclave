@@ -256,6 +256,9 @@ typedef struct {
   /* Opt into simultaneous stages with end-to-end bounds including
    * any blocking. Otherwise pipeline timing is unmodeled. */
   bool simultaneous;
+  /* Sum request durations even when they overlap. */
+  bool bound_work;
+  uint64_t work_limit;
 } sg_act_window_t;
 /* Borrow immutable service declarations throughout analysis. Each bit
  * denotes one independent policy fact, not a shell or filesystem fact.
@@ -1017,6 +1020,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_WORK,
   SG_ACT_DEADLINE,
   SG_ACT_WINDOW,
   SG_ACT_SERVICE_UNFLUSHED,
@@ -1149,6 +1153,7 @@ typedef struct {
   uint64_t id;
   sg_effect_status_t status;
   shell_dep_error_t analysis;
+  uint64_t work;        /* Sum of reached request bounds. */
   uint64_t elapsed;     /* Route makespan under declared upper bounds. */
   uint64_t entry_state; /* Route-local volatile snapshot. */
   uint64_t durable;     /* Surviving service facts. */

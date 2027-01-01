@@ -2021,6 +2021,10 @@ static shell_dep_error_t measure(audit_t *a, const shell_act_request_t *r,
   uint64_t *at = r->worker ? &a->finish[r->worker - 1u] : &a->clock;
   uint32_t ticks = form->raw && cost->separate_failure ? cost->failure_duration
                                                        : cost->duration;
+  a->result.work += ticks;
+  if (a->rule->window->bound_work &&
+      a->result.work > a->rule->window->work_limit)
+    note(a, SG_ACT_WORK, r->site, r->ordinal);
   uint64_t end = *at + ticks;
   if (r->stage) {
     if (end > a->stage_end)
