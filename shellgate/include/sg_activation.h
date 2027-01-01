@@ -471,6 +471,8 @@ typedef struct {
   bool ordered;     /* No earlier uncredited row at dispatch. */
   bool bound_attempts;
   unsigned attempts; /* Per physical record. */
+  bool retire_once; /* No re-dispatch of a retired row or backward/repeated ACK.
+                     */
 } sg_act_queue_t;
 typedef enum {
   SG_ACT_ROW_DELIVER,
@@ -1188,6 +1190,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_QUEUE_REPLAY,
   SG_ACT_QUEUE_RETIRED,
   SG_ACT_QUEUE_GAP,
   SG_ACT_QUEUE_ATTEMPTS,

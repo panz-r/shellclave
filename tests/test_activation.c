@@ -18090,7 +18090,56 @@ static void physical_revision_cannot_rely_on_old_success(void) {
   st_policy_free(b);
 }
 
+static void retired_rows_cannot_be_resubmitted_on_a_failing_retry(void) {
+  const char *s = "IFS= read -r a; IFS= read -r b; emit \"$a\"; ack \"$a\"; "
+                  "emit \"$b\"; ack \"$b\"A\nB\n";
+  unsigned n = 72;
+  shell_act_entry_t e = clean;
+  shell_act_feed_t feed = {.bytes = FIELD(n, 4)};
+  shell_act_inputs_t inputs = {.feeds = &feed, .count = 1};
+  shell_act_io_t io = {
+      .resolve = io_answer, .read_mask = 1, .write_mask = 6, .inputs = &inputs};
+  e.io = &io;
+  e.extended_loops = true;
+  e.brace_groups = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.bank_size = sizeof("IFS= read -r a; IFS= read -r b; emit \"$a\"; ack "
+                       "\"$a\"; emit \"$b\"; ack \"$b\"A\nB\n") -
+                1u;
+  st_policy_t *p = shape("ack *"), *b = shape("emit *");
+  sg_act_consume_t take = {.count = 1}, none = {0};
+  sg_act_form_t f[] = {{.shape = p, .consume = &take},
+                       {.shape = b, .consume = &none}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_queue_t queue = {.delimiter = '\n'};
+  rule.queue = &queue;
+  sg_act_delivery_t delivery = {.field = 1};
+  f[1].delivery = &delivery;
+  sg_act_delivery_t ack = {.field = 1, .action = SG_ACT_ROW_ACK};
+  take.count = 0;
+  f[0].delivery = &ack;
+  sg_act_outcomes_t accepted = {{1}};
+  delivery.credit = &accepted;
+  queue.retire_once = true;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && (true));
+  s = "IFS= read -r a; IFS= read -r b; emit \"$a\"; ack \"$a\"; emit \"$a\"; "
+      "trueA\nB\n";
+  n = 68;
+  e.bank_size = strlen(s);
+  feed.bytes.start = n;
+  got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_QUEUE_REPLAY);
+  CHECK(got.acknowledged == 1 && got.ordinal == 2);
+  f[1].alternative = true;
+  f[1].other = 7;
+  CHECK(sg_act_paths(s, n, &e, &rule).witness.finding == SG_ACT_QUEUE_REPLAY);
+  st_policy_free(p);
+  st_policy_free(b);
+}
+
 int main(void) {
+  retired_rows_cannot_be_resubmitted_on_a_failing_retry();
   physical_revision_cannot_rely_on_old_success();
   physical_ack_requires_the_whole_prefix_not_a_high_water_mark();
   exhaustive_delivery_masks_exclude_uncredited_routes();

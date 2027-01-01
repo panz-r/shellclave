@@ -2274,6 +2274,8 @@ static shell_dep_error_t delivery_event(audit_t *a,
     }
     if (d->action == SG_ACT_ROW_ACK) {
       uint64_t prefix = UINT64_MAX >> (64u - number);
+      if (a->rule->queue->retire_once && !(prefix & ~a->result.acknowledged))
+        note(a, SG_ACT_QUEUE_REPLAY, r->site, r->ordinal);
       uint64_t missing = prefix & ~a->result.delivered;
       if (missing) {
         if (a->result.finding == SG_ACT_CLEAR) {
@@ -2286,6 +2288,9 @@ static shell_dep_error_t delivery_event(audit_t *a,
     }
     if (d->action != SG_ACT_ROW_DELIVER)
       return SHELL_DEP_EUNMODELED;
+    if (a->rule->queue->retire_once &&
+        (a->result.acknowledged & (UINT64_C(1) << (number - 1u))))
+      note(a, SG_ACT_QUEUE_REPLAY, r->site, r->ordinal);
     if (a->rule->queue->bound_attempts &&
         ++a->row_attempts[number - 1u] > a->rule->queue->attempts &&
         a->result.finding == SG_ACT_CLEAR) {
