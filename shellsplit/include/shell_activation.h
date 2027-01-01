@@ -367,7 +367,8 @@ typedef struct {
    * shell diagnostic bytes are modeled. */
   const shell_act_io_t *io;
   /* Opt in to bounded loop lowering. While and until guards are tested.
-   * Explicit for lists are expanded once before iteration. The default profile
+   * Explicit for lists are expanded once before iteration. Each elif
+   * guard executes only after the preceding guards fail. The default profile
    * remains unchanged. Unsupported transfers and exhausted budgets never imply
    * success. */
   bool extended_loops;

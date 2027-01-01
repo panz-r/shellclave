@@ -2561,7 +2561,7 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
     if (span) {
       bool guarded =
           span->kind == SHELL_LOOP_WHILE || span->kind == SHELL_LOOP_UNTIL;
-      if (span->end > end || span->has_elif ||
+      if (span->end > end || (span->has_elif && !p->extended_loops) ||
           (guarded ? !p->extended_loops
                    : (span->kind != SHELL_LOOP_BRACE &&
                       span->kind != SHELL_LOOP_CHILD &&
@@ -2678,6 +2678,19 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
           return err;
         owner->else_start = p->count;
         if (span->else_start) {
+          /* An elif is a synthetic nested if sharing the closing fi. A
+           * misaligned alternative must not become an ordinary command. */
+          if (span->has_elif) {
+            bool found = false;
+            for (size_t k = (size_t)(span - inv->spans) + 1u;
+                 k < inv->count && inv->spans[k].start <= span->else_start; ++k)
+              if (inv->spans[k].start == span->else_start &&
+                  inv->spans[k].kind == SHELL_LOOP_IF &&
+                  inv->spans[k].end == span->else_end)
+                found = true;
+            if (!found)
+              return SHELL_DEP_EUNMODELED;
+          }
           err = compile_list(p, inv, (unsigned)span->else_start,
                              (unsigned)span->else_end, function, iterator,
                              depth + 1u);

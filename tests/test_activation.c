@@ -12971,7 +12971,26 @@ static void arity_test_sees_each_shifted_root_and_function_count(void) {
         !report.status);
 }
 
+static void elif_suppresses_errexit_only_in_reached_guards(void) {
+  const char *s =
+      "set -e; if alpha; then wrong; elif beta; then wrong; elif true; then "
+      "gamma; else wrong; fi; case $? in 0) after;; esac";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.extended_loops = true;
+  seen.status[0] = 1;
+  seen.status[1] = 7;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(!r.aborted && seen.count == 4 && seen.tested[0] && seen.tested[1] &&
+        !seen.tested[2] && seen.forwarded[3] == 3);
+}
+
 int main(void) {
+  elif_suppresses_errexit_only_in_reached_guards();
   arity_test_sees_each_shifted_root_and_function_count();
   quoted_exit_and_return_forward_actual_status();
   immediate_status_test_is_not_a_saved_or_previous_guard();
