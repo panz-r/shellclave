@@ -1384,6 +1384,12 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         ++m->report.mask_failures;
       else {
         ++m->report.mask_changes;
+        if (p->on_mask) {
+          shell_dep_error_t checked =
+              p->on_mask(m->context, after, op->site, m->report.requests);
+          if (checked)
+            return checked;
+        }
         if (symbolic) {
           shell_dep_error_t output =
               mask_output(m, op, &local, after, true, false);
@@ -3109,6 +3115,14 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
   if (p->location)
     m.jobs.cwd = p->location->cwd;
   m.jobs.creation = p->entry_mask;
+  if (p->on_mask) {
+    if (!p->entry_mask)
+      return SHELL_DEP_EUNMODELED;
+    shell_dep_error_t checked =
+        p->on_mask(context, p->entry_mask - 1u, (shell_source_span_t){0}, 0);
+    if (checked)
+      return checked;
+  }
   m.jobs.initial = p->initial;
   m.jobs.initial_count = p->initial_count;
   for (unsigned i = 0; i < p->initial_count; ++i) {

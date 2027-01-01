@@ -25980,7 +25980,32 @@ static void mask_restore_compares_each_call_to_its_dynamic_entry(void) {
   st_policy_free(p);
 }
 
+static void restoring_a_mask_cannot_hide_a_temporary_exposure(void) {
+  const char *s = "emit key; ( umask 0; umask 077 ); umask 077";
+  shell_act_entry_t e = clean;
+  e.track_mask = true;
+  e.initial_mask = 022;
+  st_policy_t *p = shape("emit *");
+  sg_act_form_t f = {.shape = p, .key = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_mask_t limit = {.required = 077};
+  e.initial_mask = 077;
+  e.subshells = true;
+  rule.always_mask = &limit;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_MASK && got.ordinal == 1 && !got.observed_mask &&
+        got.report.mask == 077);
+  s = "umask 078 || umask 077";
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).complete);
+  e.initial_mask = 022;
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_MASK && !got.site.length &&
+        got.observed_mask == 022);
+  st_policy_free(p);
+}
+
 int main(void) {
+  restoring_a_mask_cannot_hide_a_temporary_exposure();
   mask_restore_compares_each_call_to_its_dynamic_entry();
   late_mask_tightening_does_not_change_an_earlier_open();
   mask_checks_follow_only_the_protected_creation_operand();

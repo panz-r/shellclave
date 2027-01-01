@@ -251,6 +251,7 @@ typedef struct {
   shell_dep_error_t (*on_directory)(void *, const shell_act_request_t *);
   const shell_source_span_t *mask_spellings;
   unsigned spelling_count;
+  shell_dep_error_t (*on_mask)(void *, unsigned, shell_source_span_t, unsigned);
   bool uses_mask;
   unsigned entry_mask; /* Encoded as value + 1; zero disables tracking. */
   bool uses_cd;

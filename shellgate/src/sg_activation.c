@@ -468,6 +468,12 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   }
   return SHELL_DEP_OK;
 }
+static shell_dep_error_t audit_mask(void *opaque, unsigned mask,
+                                    shell_source_span_t site,
+                                    unsigned ordinal) {
+  audit_t *a = opaque;
+  return check_mask(a, a->rule->always_mask, true, mask, site, ordinal);
+}
 static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
                                     bool ok) {
   audit_t *a = opaque;
@@ -4409,6 +4415,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
     if (rule->changes || rule->workspace_changes)
       p.on_directory = directory_visit;
     a.bank = source;
+    if (rule->always_mask)
+      p.on_mask = audit_mask;
     p.on_open = audit_open;
     if (rule->stream)
       p.on_print = audit_print;
@@ -4565,6 +4573,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
     if (rule->changes || rule->workspace_changes)
       p.on_directory = directory_visit;
     a.bank = source;
+    if (rule->always_mask)
+      p.on_mask = audit_mask;
     p.on_open = audit_open;
     if (rule->stream)
       p.on_print = audit_print;

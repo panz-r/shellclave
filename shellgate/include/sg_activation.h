@@ -1453,6 +1453,8 @@ typedef struct {
   /* Every successful shell open capable of creation, even when
    * a later setup operation prevents the intended command. */
   const sg_act_mask_t *open_mask;
+  const sg_act_mask_t
+      *always_mask; /* Entry and every successful setter in every shell. */
   const sg_act_place_t *protected_open; /* Optional path filter for open_mask.
     Compare the complete resolved name using the open-time base. */
   bool check_sources;
