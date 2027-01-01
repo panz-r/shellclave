@@ -5687,7 +5687,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       unsigned value = 1, cursor = 0;
       if (r->count &&
           !(p->extended_loops &&
-            (r->words->role == ACT_INDEX || r->words->role == ACT_NAMED ||
+            (r->words->role == ACT_CALC || r->words->role == ACT_INDEX ||
+             r->words->role == ACT_NAMED ||
              (r->words->role == ACT_CHOICE ||
               r->words->role == ACT_ELEMENT)))) {
         const act_word_t *arg = r->words;
@@ -5762,7 +5763,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
     if (r->words[i].role == ACT_CALC) {
       if (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL &&
           op.kind != ACT_REQUEST && op.kind != ACT_CALL &&
-          op.kind != ACT_REPLACE)
+          op.kind != ACT_REPLACE && op.kind != ACT_SHIFT &&
+          op.kind != ACT_RETURN_VALUE && op.kind != ACT_TERMINATE_VALUE)
         return SHELL_DEP_EUNMODELED;
     } else if (r->words[i].role == ACT_MATCH) {
       if (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL &&
