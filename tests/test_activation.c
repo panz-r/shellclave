@@ -12872,7 +12872,42 @@ static void decimal_lengths_use_canonical_unsigned_bytes(void) {
   CHECK(seen.count == 4 && !r.status);
 }
 
+static void status_shift_handles_zero_and_failure_atomically(void) {
+  const char *s = "f(){ alpha; X=$?; shift \"$X\" || beta \"$1\"; gamma; Y=$?; "
+                  "shift \"$Y\"; after \"$1\"; }; f A B";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.extended_loops = true;
+  seen.status[0] = 8;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 4 && seen.arg[1] == seen.arg[3] && s[seen.arg[3]] == 'A');
+}
+
+static void saved_transfer_traverses_two_loop_owners(void) {
+  const char *s = "alpha; X=$?; for a in A B; do for b in C D; do beta; "
+                  "continue \"$X\"; done; wrong; done; gamma";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.extended_loops = true;
+  seen.status[0] = 2;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 4 && r.iterations == 4 && s[seen.head[3]] == 'g');
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  saved_transfer_traverses_two_loop_owners();
+  status_shift_handles_zero_and_failure_atomically();
   decimal_lengths_use_canonical_unsigned_bytes();
   handler_partition_observes_saved_status();
   literal_and_negated_zero_cannot_forge_saved_external_handler();

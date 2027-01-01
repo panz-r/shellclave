@@ -270,6 +270,18 @@ control_count(const act_machine_t *m, const act_op_t *op, shell_act_args_t args,
               const shell_source_span_t *iterator, unsigned *amount) {
   const act_program_t *p = m->program;
   act_word_t word = p->words[op->words];
+  if (word.role == ACT_CHOICE) {
+    shell_dep_error_t pick = act_choose(&m->jobs, p->source, word, args, &word);
+    if (pick != SHELL_DEP_OK)
+      return pick;
+  }
+  if (word.role == ACT_NAMED) {
+    const act_binding_t *b = act_lookup(&m->jobs, p->source, word.bytes);
+    if (b && b->kind == ACT_BIND_RESULT) {
+      *amount = b->result.byte;
+      return SHELL_DEP_OK;
+    }
+  }
   act_values_t values;
   unsigned cursor = 0;
   shell_dep_error_t st =
