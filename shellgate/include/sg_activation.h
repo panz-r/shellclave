@@ -1522,6 +1522,8 @@ typedef struct {
    * within each selected body. NULL credit accepts any raw result. */
   unsigned attempts, minimum_credit;
   const sg_act_outcomes_t *credit;
+  /* Close this pass to further attempts after a credited outcome. */
+  bool stop_on_credit;
 } sg_act_counter_t;
 /* One exact loop site in the same immutable source bank. A dynamic
  * body entry starts fresh evidence. Guard probes are not body entries.
@@ -2326,6 +2328,7 @@ typedef enum {
   SG_ACT_COUNTER_SCOPE,
   SG_ACT_COUNTER_CREDIT,
   SG_ACT_COUNTER_LIMIT,
+  SG_ACT_COUNTER_RETRY,
   SG_ACT_PASS_DOMAIN,
   SG_ACT_PASS_ELEMENT,
   SG_ACT_SOURCE_VERSION,

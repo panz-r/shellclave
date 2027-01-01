@@ -1131,6 +1131,9 @@ static shell_dep_error_t counter_request(audit_t *a,
     counter_note(a, v, r->ordinal, v->pass, SG_ACT_COUNTER_SCOPE);
   if (q->credit && f->alternative)
     return SHELL_DEP_EUNMODELED;
+  if (q->stop_on_credit && a->counted_credit[v->id])
+    counter_note(a, v, r->ordinal, v->pass, SG_ACT_COUNTER_RETRY);
+
   unsigned attempts = ++a->counted_attempts[v->id];
   if (q->attempts && attempts > q->attempts)
     counter_note(a, v, r->ordinal, v->pass, SG_ACT_COUNTER_LIMIT);
