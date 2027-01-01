@@ -3535,6 +3535,20 @@ static void product_claim(audit_t *a, const shell_act_request_t *r,
       return;
     }
   }
+  if (a->rule->product->live_cell || a->rule->product->subscript) {
+    const shell_act_iteration_t *it = r->iteration;
+    unsigned key = a->rule->product->subscript;
+    shell_source_span_t value = r->args.fields[field - 1];
+    if (!it || !it->array.length || it->guard ||
+        it->element.start != value.start ||
+        it->element.length != value.length ||
+        (a->rule->product->live_cell && !shell_act_cell_current(r, it)) ||
+        (key && (key > r->args.count || !key_equal(r->source, it->subscript,
+                                                   r->args.fields[key - 1])))) {
+      tuple_note(a, r, SG_ACT_PRODUCT_CELL, field);
+      return;
+    }
+  }
   uint64_t bit = UINT64_C(1) << ref.rank;
   if (a->rule->product->attempts &&
       ++a->rank_attempts[ref.rank] > a->rule->product->attempts &&
