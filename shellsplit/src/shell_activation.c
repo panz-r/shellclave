@@ -2752,6 +2752,11 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           return st;
       }
       raw = amount > args.count ? 1u : 0u;
+      if (p->on_shift && !m->child && !m->worker && !local_args && frame) {
+        p->on_shift(m->context, m->call, m->jobs.scanner.event.identity, amount,
+                    !raw && !frame->replaced && !frame->offset, op->site,
+                    m->report.requests);
+      }
       if (!raw) {
         if (local_args) {
           m->read_args.fields += amount;

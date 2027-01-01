@@ -262,6 +262,8 @@ typedef struct {
   shell_dep_error_t (*on_scan)(void *, const char *,
                                const shell_act_parse_event_t *,
                                const shell_act_call_t *);
+  void (*on_shift)(void *, const shell_act_call_t *, unsigned, unsigned, bool,
+                   shell_source_span_t, unsigned);
   bool uses_parser;
   bool uses_mask;
   unsigned entry_mask; /* Encoded as value + 1; zero disables tracking. */

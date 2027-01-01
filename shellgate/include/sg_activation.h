@@ -873,6 +873,10 @@ typedef struct {
                             * have all required classes, not merely intersect
                             * one mark. */
   bool entry_vector; /* Require original unshifted, unreplaced positions. */
+  /* For each terminal scan require the original frame and a single
+   * matching successful shift of its consumed prefix when nonempty.
+   * Pair with exhaust to reject a missing terminal scan. */
+  bool retire;
 } sg_act_parser_rule_t;
 struct sg_act_companion {
   bool dispatched, by_argument; /* Innermost case must match this option
@@ -1916,6 +1920,7 @@ typedef enum {
   SG_ACT_PARSER_INCOMPLETE,
   SG_ACT_PARSER_SKIPPED,
   SG_ACT_PARSER_CLASS,
+  SG_ACT_PARSER_SHIFT,
   SG_ACT_PARSER_FORM,
   SG_ACT_PARSER_STALE,
   SG_ACT_DIRECTORY,

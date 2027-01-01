@@ -288,6 +288,9 @@ typedef struct {
   } due_option[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
   uint64_t retired_scans[ACT_STEPS / 64];
   sg_act_outcomes_t parsed_bytes[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
+  struct {
+    unsigned scan, amount;
+  } shift_due[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
 } audit_t;
 static void note(audit_t *a, sg_act_finding_t finding, shell_source_span_t site,
                  unsigned ordinal) {
@@ -2982,6 +2985,14 @@ static shell_dep_error_t parser_visit(void *opaque, const char *s,
   else
     a->partial_scans[k] |= bit;
   unsigned depth = call ? call->depth : 0u;
+  if (q->retire) {
+    if (a->shift_due[depth].scan || (v->step.raw && !v->entry_vector))
+      note(a, SG_ACT_PARSER_SHIFT, v->site, v->ordinal);
+    if (v->step.raw && v->step.after.index > 1u) {
+      a->shift_due[depth].scan = v->identity;
+      a->shift_due[depth].amount = v->step.after.index - 1u;
+    }
+  }
   if (!v->step.raw && q->once && permits_byte(q->once, v->step.option)) {
     unsigned j = v->step.option / 64u;
     uint64_t one = UINT64_C(1) << (v->step.option % 64u);
@@ -3005,6 +3016,18 @@ static shell_dep_error_t parser_visit(void *opaque, const char *s,
       note(a, SG_ACT_PARSER_STALE, v->site, v->ordinal);
   }
   return SHELL_DEP_OK;
+}
+static void audit_shift(void *opaque, const shell_act_call_t *call,
+                        unsigned scan, unsigned amount, bool original,
+                        shell_source_span_t site, unsigned ordinal) {
+  audit_t *a = opaque;
+  unsigned depth = call ? call->depth : 0u;
+  if (!a->shift_due[depth].scan)
+    return;
+  if (!original || a->shift_due[depth].scan != scan ||
+      a->shift_due[depth].amount != amount)
+    note(a, SG_ACT_PARSER_SHIFT, site, ordinal);
+  a->shift_due[depth].scan = 0;
 }
 static shell_dep_error_t companion_event(audit_t *a,
                                          const shell_act_request_t *r,
@@ -3904,6 +3927,11 @@ static void parser_close(audit_t *a, const shell_act_call_t *call,
   if (!q || (call && (call->worker || call->shell)) || !parser_owner(q, call))
     return;
   unsigned d = call ? call->depth : 0;
+  if (a->shift_due[d].scan) {
+    note(a, SG_ACT_PARSER_SHIFT, call ? call->site : (shell_source_span_t){0},
+         ordinal);
+    a->shift_due[d].scan = 0;
+  }
   a->parsed_bytes[d] = (sg_act_outcomes_t){0};
   if (a->due_option[d].id) {
     note(a, SG_ACT_OPTION_OMITTED, a->due_option[d].site,
@@ -4686,6 +4714,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
       p.on_mask = audit_mask;
     if (rule->parser)
       p.on_scan = parser_visit;
+    if (rule->parser && rule->parser->retire)
+      p.on_shift = audit_shift;
     p.on_open = audit_open;
     if (rule->stream)
       p.on_print = audit_print;
@@ -4849,6 +4879,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       p.on_mask = audit_mask;
     if (rule->parser)
       p.on_scan = parser_visit;
+    if (rule->parser && rule->parser->retire)
+      p.on_shift = audit_shift;
     p.on_open = audit_open;
     if (rule->stream)
       p.on_print = audit_print;

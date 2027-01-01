@@ -27286,7 +27286,47 @@ static void same_bytes_after_set_do_not_restore_entry_vector_ownership(void) {
   st_policy_free(z);
 }
 
+static void
+only_a_matching_shift_of_the_original_vector_discharges_the_prefix(void) {
+  const char *s = "f(){ while getopts q o; do quiet; done; shift "
+                  "\"$((OPTIND-1))\"; emit \"$1\"; }; f -q -- AOPTARG?";
+  unsigned n = 86;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.scalar_output = true;
+  e.case_dispatch = true;
+  e.bank_size = strlen(s);
+  st_policy_t *p = shape("quiet"), *b = shape("emit *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = p}, {.shape = b, .key = 1}, {.shape = z}};
+  sg_act_parser_rule_t policy = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .parser = &policy};
+  policy.retire = true;
+  policy.exhaust = true;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.report.requests == 2);
+  s = "f(){ while getopts q o; do quiet; done; shift; }; f -q -- AOPTARG?";
+  n = 59;
+  parser.optarg.start = n;
+  parser.question.start = n + 6;
+  e.bank_size = strlen(s);
+  CHECK(sg_act_paths(s, n, &e, &rule).witness.finding == SG_ACT_PARSER_SHIFT);
+  s = "f(){ while getopts q o; do quiet; done; set -- A B; shift; }; f -q "
+      "AOPTARG?";
+  n = 68;
+  parser.optarg.start = n;
+  parser.question.start = n + 6;
+  e.bank_size = strlen(s);
+  CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_PARSER_SHIFT);
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  only_a_matching_shift_of_the_original_vector_discharges_the_prefix();
   same_bytes_after_set_do_not_restore_entry_vector_ownership();
   untrusted_glob_can_supply_a_real_switch_or_end_marker();
   parser_grammar_trust_requires_every_byte_of_the_actual_binding();
