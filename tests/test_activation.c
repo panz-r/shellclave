@@ -3560,7 +3560,37 @@ static void operand_boundary_respects_consumed_payloads(void) {
   st_policy_free(p);
 }
 
+static void fixed_footer_cannot_complete_a_dangling_option(void) {
+  st_policy_t *p = shape("fetch * * *");
+  sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
+  sg_act_form_t f = {.shape = p, .settings = &cfg, .raw = 18};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .check_settings = true};
+  sg_act_choice_t choices[] = {{{"yes", 3}, {.mask = 3, .on = 3}},
+                               {{"no", 2}, {.mask = 3}}};
+  sg_act_values_t map = {.choices = choices, .count = 2, .footprint = 3};
+  sg_act_option_t option = {
+      .word = {"--mode", 6}, .values = &map, .equals = true};
+  cfg.options = &option;
+  cfg.option_count = 1;
+  cfg.skip = 1;
+  cfg.footer = 1;
+  const char *s = "fetch --bad dst --bad";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  s = "fetch dst --mode yes";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  s = "fetch dst '--mode=no' yes";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).setting_bits == 3);
+  cfg.skip = 3;
+  s = "fetch dst a b";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  fixed_footer_cannot_complete_a_dangling_option();
   operand_boundary_respects_consumed_payloads();
   terminators_belong_to_the_current_parse_role();
   optional_argument_never_swallows_next_switch();

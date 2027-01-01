@@ -52,7 +52,10 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
                               sg_act_layers_t *l) {
   if (spec->option_count > SG_EFFECT_MAX_RULES)
     return SHELL_DEP_ETRUNC;
-  for (unsigned i = 0; i < r->args.count; ++i) {
+  if (spec->skip > r->args.count || spec->footer > r->args.count - spec->skip)
+    return SHELL_DEP_EUNMODELED;
+  unsigned end = r->args.count - spec->footer;
+  for (unsigned i = spec->skip; i < end; ++i) {
     shell_source_span_t arg = r->args.fields[i];
     const char *word = r->source + arg.start;
     if (spec->stop.length && spec->stop.length == arg.length &&
@@ -88,7 +91,7 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
         value.start += width;
         value.length -= width;
       } else {
-        if (++i == r->args.count)
+        if (++i == end)
           return SHELL_DEP_EUNMODELED;
         value = r->args.fields[i];
       }

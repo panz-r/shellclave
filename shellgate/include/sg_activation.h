@@ -143,7 +143,8 @@ struct sg_act_settings {
   sg_act_delta_t defaults;
   /* A nonempty grammar processes all dash-led fields except lone '-'.
    * Ordinary data does not stop scanning. No implicit options. */
-  bool stop_at_data;              /* Includes empty operands and a lone dash. */
+  unsigned skip, footer; /* Non-option fields before and after the grammar. */
+  bool stop_at_data;     /* Includes empty operands and a lone dash. */
   sg_effect_operand_bytes_t stop; /* Optional nonempty hard marker. */
   const sg_act_option_t *options;
   size_t option_count;
