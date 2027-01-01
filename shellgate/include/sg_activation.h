@@ -130,6 +130,9 @@ typedef struct {
   /* Borrow up to SG_EFFECT_MAX_RULES nonoverlapping ranges with
    * strictly increasing starts. Empty marks select only an exact
    * empty anchor. NULL is allowed for an empty table. */
+  bool include_patterns; /* Also label delivered fields by the
+                          * originating glob expression where expansion metadata
+                          * is present. */
   const sg_act_mark_t *marks;
   size_t count;
 } sg_act_data_t;

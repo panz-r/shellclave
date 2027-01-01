@@ -43,4 +43,18 @@ shell_dep_error_t sg_act_marks_check(const sg_act_data_t *data, size_t size) {
   }
   return SHELL_DEP_OK;
 }
+void sg_act_project(const sg_act_data_t *data, const shell_act_request_t *r,
+                    sg_act_projection_t *out) {
+  sg_act_projection_t v = {.head = sg_act_classes(data, r->command)};
+  for (unsigned i = 0; i < r->args.count; i++)
+    v.fields[i] = sg_act_classes(data, r->args.fields[i]);
+  if (data->include_patterns)
+    for (unsigned j = 0; j < r->glob_count; j++) {
+      const shell_act_glob_t *event = r->globs + j;
+      uint64_t classes = sg_act_classes(data, event->pattern);
+      for (unsigned i = 0; i < event->count; i++)
+        v.fields[event->first + i] |= classes;
+    }
+  *out = v;
+}
 /* Data projection. */

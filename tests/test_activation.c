@@ -10515,7 +10515,26 @@ static void empty_origin_is_not_a_neighboring_nonempty_label(void) {
   CHECK(sg_act_marks_check(&d, 5) == SHELL_DEP_EUNMODELED);
 }
 
+static void omitted_globs_do_not_mark_the_next_field(void) {
+  sg_act_mark_t marks[] = {
+      {FIELD(0, 1), 1}, {FIELD(3, 1), 2}, {FIELD(7, 1), 4}};
+  sg_act_data_t d = {.marks = marks, .count = 3, .include_patterns = true};
+  shell_source_span_t fields[] = {FIELD(3, 1), FIELD(5, 1), FIELD(7, 1)};
+  shell_act_glob_t event = {.pattern = FIELD(0, 1), .first = 0, .count = 2};
+  shell_act_request_t r = {.command = FIELD(9, 1),
+                           .args = {fields, 3},
+                           .globs = &event,
+                           .glob_count = 1};
+  sg_act_projection_t v;
+  sg_act_project(&d, &r, &v);
+  CHECK(v.fields[0] == 3 && v.fields[1] == 1 && v.fields[2] == 4 && !v.head);
+  event.count = 0;
+  sg_act_project(&d, &r, &v);
+  CHECK(v.fields[0] == 2 && !v.fields[1] && v.fields[2] == 4);
+}
+
 int main(void) {
+  omitted_globs_do_not_mark_the_next_field();
   empty_origin_is_not_a_neighboring_nonempty_label();
   mark_lookup_separates_equal_bytes_and_partial_ranges();
   explicit_unset_creates_a_real_absence_witness();

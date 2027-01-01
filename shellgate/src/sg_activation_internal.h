@@ -106,4 +106,9 @@ uint64_t sg_act_classes(const sg_act_data_t *data, shell_source_span_t value)
     SHELL_NONNULL(1);
 shell_dep_error_t sg_act_marks_check(const sg_act_data_t *data, size_t size)
     SHELL_NONNULL(1);
+typedef struct {
+  uint64_t head, fields[SHELL_ACT_ARGS];
+} sg_act_projection_t;
+void sg_act_project(const sg_act_data_t *data, const shell_act_request_t *r,
+                    sg_act_projection_t *out) SHELL_NONNULL(1, 2, 3);
 #endif
