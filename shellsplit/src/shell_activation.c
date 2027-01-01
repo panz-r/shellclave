@@ -318,7 +318,7 @@ static bool scalar_format(const char *s, shell_source_span_t fmt,
 
 static void write_event(act_machine_t *m, const act_op_t *op,
                         shell_source_span_t name, shell_source_span_t format,
-                        uint64_t lost) {
+                        uint64_t lost, unsigned supplied) {
   if (!m->program->on_write)
     return;
   const char *s = m->program->source;
@@ -332,6 +332,11 @@ static void write_event(act_machine_t *m, const act_op_t *op,
                        .depth = m->stack.depth,
                        .owner = b->scope,
                        .ordinal = m->report.requests};
+  if (format.length && s[format.start] == '%') {
+    unsigned need =
+        format.length >= 4 && !memcmp(s + format.start, "%.*s", 4) ? 2u : 1u;
+    event.missing = supplied < need;
+  }
   m->program->on_write(m->context, s, &event);
 }
 /* Ordinary binding observation for frame contracts. */
@@ -851,7 +856,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       m->report.captured_bytes += (uint64_t)value.length + lost + escapes;
       m->report.trimmed += (uint64_t)lost + escapes;
       write_event(m, op, op->capture, values.fields[first],
-                  (uint64_t)lost + escapes);
+                  (uint64_t)lost + escapes, values.count - first - 1);
       binding_event(m, op->capture);
       current = (act_completion_t){0};
       continue;
@@ -886,7 +891,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                      (act_binding_t){.name = name, .value = fmt});
       if (st != SHELL_DEP_OK)
         return st;
-      write_event(m, op, name, values.fields[format], 0);
+      write_event(m, op, name, values.fields[format], 0,
+                  values.count - format - 1);
       binding_event(m, name);
       current = (act_completion_t){.byte = op->negated};
       continue;
@@ -1889,7 +1895,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         ++m->report.captures;
         m->report.captured_bytes += output.bytes.length;
         m->report.trimmed += lost;
-        write_event(m, op, op->capture, (shell_source_span_t){0}, lost);
+        write_event(m, op, op->capture, (shell_source_span_t){0}, lost, 0);
         binding_event(m, op->capture);
       }
       ++m->report.requests;

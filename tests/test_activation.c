@@ -16484,7 +16484,22 @@ static void capture_budget_charges_bytes_discarded_by_the_shell(void) {
   st_policy_free(b);
 }
 
+static void
+missing_string_and_explicit_empty_do_not_share_supply_evidence(void) {
+  const char *s = "printf -v x '%s' ''";
+  shell_act_entry_t e = clean;
+  e.scalar_output = true;
+  sg_act_scalar_write_t policy = {0};
+  sg_act_rule_t rule = {.write = &policy};
+  policy.complete_format = true;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "printf -v x '%s'";
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_WRITE_ARGUMENT);
+}
+
 int main(void) {
+  missing_string_and_explicit_empty_do_not_share_supply_evidence();
   capture_budget_charges_bytes_discarded_by_the_shell();
   captured_environment_observes_export_visibility();
   entry_getter_can_restore_each_distinct_snapshot();

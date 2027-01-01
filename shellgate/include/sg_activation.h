@@ -309,6 +309,7 @@ typedef struct {
   /* Sum over all actual substitutions, before trimming. */
   bool bound_capture;
   uint64_t capture_limit;
+  bool complete_format; /* No defaulted string or precision slots. */
 } sg_act_scalar_write_t;
 /* Borrow immutable service declarations throughout analysis. Each bit
  * denotes one independent policy fact, not a shell or filesystem fact.
@@ -1116,6 +1117,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_WRITE_ARGUMENT,
   SG_ACT_WRITE_BUDGET,
   SG_ACT_WRITE_MASKED,
   SG_ACT_WRITE_TRIM,

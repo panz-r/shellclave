@@ -3042,6 +3042,11 @@ static void audit_write(void *opaque, const char *s, const act_write_t *event) {
     note(a, SG_ACT_WRITE_TRIM, event->site, event->ordinal);
     return;
   }
+  if (q->complete_format && event->missing) {
+    a->result.write_name = event->name;
+    note(a, SG_ACT_WRITE_ARGUMENT, event->site, event->ordinal);
+    return;
+  }
   if (q->local_only && (!event->depth || event->owner != event->depth)) {
     a->result.write_name = event->name;
     note(a, SG_ACT_WRITE_ESCAPE, event->site, event->ordinal);
