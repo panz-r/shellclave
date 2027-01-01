@@ -80,8 +80,8 @@ shell_dep_error_t act_batch_parse(const char *s,
       else
         return SHELL_DEP_EUNMODELED;
       if (kind == 'd') {
-        if (arg.length > 1 ||
-            (arg.length && (unsigned char)s[arg.start] >= 128u))
+        /* Bash uses the first byte only. An empty option selects NUL. */
+        if (arg.length && (unsigned char)s[arg.start] >= 128u)
           return SHELL_DEP_EUNMODELED;
         plan.delimiter = arg.length ? (unsigned char)s[arg.start] : 0;
       } else {

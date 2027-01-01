@@ -29464,7 +29464,28 @@ static void batch_delivery_walks_the_entire_expanded_tail(void) {
   st_policy_free(z);
 }
 
+static void mapfile_delimiter_is_not_a_substring(void) {
+  const char *s = "readarray -tn1 -d , a; show \"${a[0]}\"; mapfile -td,tail "
+                  "a; show \"${a[@]}\"one,x,y0123456789101112131415";
+  unsigned n = 73;
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = e.conditions = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.bank_size = n + 7 + 22;
+  shell_act_feed_t feed = {.bytes = FIELD(n, 7), .seekable = true};
+  shell_act_inputs_t input = {
+      .feeds = &feed, .count = 1, .array_indices = FIELD(n + 7, 22)};
+  shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+  e.io = &io;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(r.batches == 2 && seen.width[0] == 3 && seen.fields[1] == 2 &&
+        seen.arg[1] == n + 4);
+}
+
 int main(void) {
+  mapfile_delimiter_is_not_a_substring();
   batch_delivery_walks_the_entire_expanded_tail();
   trimmed_and_verbatim_deliveries_are_different_contracts();
   array_schema_counts_present_empty_but_not_omitted_columns();

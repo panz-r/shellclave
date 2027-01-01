@@ -4248,6 +4248,22 @@ read_request(bool arrays, bool results, bool patterns, bool choices,
                   spelling(s, w, "\"$((OPTIND - 1))\"") ||
                   spelling(s, w, "$((OPTIND-1))"))) {
         r.words[r.count] = (act_word_t){.bytes = w, .limited = true};
+      } else if (arrays &&
+                 (spelling(s, r.head, "mapfile") ||
+                  spelling(s, r.head, "readarray")) &&
+                 memchr(s + w.start, ',', w.length)) {
+        /* Unquoted comma is inert outside a brace expression. Keep the
+         * option payload intact but do not reinterpret a shell expression. */
+        bool inert = true;
+        for (unsigned j = 0; j < w.length; ++j) {
+          unsigned char ch = (unsigned char)s[w.start + j];
+          if (!shell_ascii_alnum(ch) && !shell_ascii_in("_./:+-,", ch))
+            inert = false;
+        }
+        if (inert)
+          r.words[r.count].bytes = w;
+        else if (!act_operand(s, w, iterator, &r.words[r.count]))
+          return SHELL_DEP_EUNMODELED;
       } else if (act_match_word(s, w, true,
                                 &r.words[r.count])) { /* Checked in lowering. */
       } else if (arrays && act_array_word(s, w, &r.words[r.count])) {
