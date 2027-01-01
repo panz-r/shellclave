@@ -687,7 +687,8 @@ typedef struct {
   bool require_join; /* Include actual errexit and empty final lists. */
   unsigned pending_limit;
   /* A failed preparation invalidates prior credit. No sibling or child
-   * call may supply the parent activation's evidence. */
+   * call may supply the parent activation's evidence. Explicit child
+   * shells begin with independent credit even inside a function. */
   bool prepared;
   /* When enabled with prepared, require the most recent preparation to
    * refer to this actual nonempty key. A use may consume the credit. */

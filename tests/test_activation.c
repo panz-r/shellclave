@@ -11850,7 +11850,33 @@ static void scope_flow_does_not_confuse_siblings(void) {
   st_policy_free(b);
 }
 
+static void preparation_survives_but_does_not_enter_child(void) {
+  const char *s = "lookup A; ( lookup B; create B ); create A";
+  shell_act_entry_t e = clean;
+  st_policy_t *a = shape("lookup *"), *b = shape("create *");
+  sg_act_form_t forms[] = {{.shape = a, .flow_role = SG_ACT_PRODUCE, .key = 1},
+                           {.shape = b, .flow_role = SG_ACT_CONSUME, .key = 1}};
+  sg_act_flow_t flow = {.accepted = {{1}}, .keyed = true};
+  sg_act_rule_t rule = {.forms = forms, .count = 2, .flow = &flow};
+  e.subshells = true;
+  forms[0].role = SG_ACT_PREPARE;
+  forms[1].role = SG_ACT_USE;
+  rule.flow = NULL;
+  rule.prepared = true;
+  rule.same_prepared_key = true;
+  rule.consume_preparation = true;
+  (void)flow;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "lookup A; ( create A )";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding == SG_ACT_UNPREPARED);
+  s = "( lookup A ); ( create A )";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding == SG_ACT_UNPREPARED);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  preparation_survives_but_does_not_enter_child();
   scope_flow_does_not_confuse_siblings();
   child_profile_is_opt_in_and_lowers_entire_source();
   subshell_inventory_ignores_case_closers_and_quotes();

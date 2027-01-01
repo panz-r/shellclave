@@ -189,10 +189,10 @@ typedef struct {
     unsigned ordinal;
   } launches[ACT_JOBS];
   struct {
-    unsigned activation, pass;
+    unsigned activation, pass, shell;
     bool prepared;
     shell_source_span_t key;
-  } credit[ACT_JOBS + SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
+  } credit[ACT_JOBS + SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1 + ACT_CHILDREN];
 } audit_t;
 static void note(audit_t *a, sg_act_finding_t finding, shell_source_span_t site,
                  unsigned ordinal) {
@@ -1923,10 +1923,17 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   }
   if (a->rule->prepared) {
     unsigned d = r->depth ? ACT_JOBS + r->depth : r->worker;
+    /* A function entered after the fork has its own live depth. Only
+     * the inherited activation needs another slot per nested child. */
+    unsigned shell = r->child ? r->child->identity : 0;
+    if (r->child && r->child->activation == r->activation)
+      d = ACT_JOBS + SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + r->child->depth;
     unsigned pass = a->rule->pass && a->rule->pass->fresh_prepare
                         ? selected_pass(a->rule->pass, r)
                         : 0;
-    if (a->credit[d].activation != r->activation || a->credit[d].pass != pass) {
+    if (a->credit[d].shell != shell ||
+        a->credit[d].activation != r->activation || a->credit[d].pass != pass) {
+      a->credit[d].shell = shell;
       a->credit[d].pass = pass;
       a->credit[d].activation = r->activation;
       a->credit[d].prepared = false;
