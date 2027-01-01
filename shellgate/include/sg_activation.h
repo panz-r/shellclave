@@ -1641,6 +1641,8 @@ typedef struct {
                      length framed. */
   bool coalesce;  /* With output, ignore empty writes and join adjacent visible
                      chunks within one route. */
+  bool shape; /* Terminal selected byte count, record count and partial suffix
+                 length. */
 } sg_act_view_t;
 typedef struct {
   sg_effect_status_t status;

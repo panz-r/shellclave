@@ -195,6 +195,12 @@ shell_dep_error_t sg_trace_close(sg_trace_t *t, const sg_act_result_t *r) {
       return st;
   }
   t->continuing = false;
+  if (t->view->shape) {
+    uint64_t dimensions[] = {r->emitted, r->records, r->tail_bytes};
+    shell_dep_error_t st = sg_trace_put(t, 28, dimensions, sizeof dimensions);
+    if (st)
+      return st;
+  }
   t->end[t->count++] = t->used;
   return SHELL_DEP_OK;
 }
@@ -260,7 +266,7 @@ sg_act_difference_t sg_act_compare(const sg_act_world_t *left,
       d.analysis = SHELL_DEP_EUNMODELED;
       goto done;
     }
-    if (view->output && !w->rule->stream) {
+    if ((view->output || view->shape) && !w->rule->stream) {
       d.analysis = SHELL_DEP_EUNMODELED;
       goto done;
     }
