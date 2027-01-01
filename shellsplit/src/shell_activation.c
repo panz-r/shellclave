@@ -2630,6 +2630,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           return expansion_failure(m, &list, out);
         count = list.values.count;
         memcpy(snapshot, list.values.fields, count * sizeof *snapshot);
+        memcpy(origins.matches, list.matches, sizeof origins.matches);
         memcpy(origins.rows, list.rows, sizeof origins.rows);
         memcpy(origins.suppliers, list.suppliers, sizeof origins.suppliers);
         origins.count = list.used;
@@ -2638,6 +2639,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         if (frame) {
           origins = frame->trace;
           if (args.fields != frame->values.fields + frame->offset) {
+            memset(origins.matches, 0, sizeof origins.matches);
             memset(origins.rows, 0, sizeof origins.rows);
             memset(origins.suppliers, 0, sizeof origins.suppliers);
           }
@@ -2678,6 +2680,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           act_binding_t b = {.name = op->head, .value = snapshot[j]};
           if (offset + j < SHELL_ACT_ARGS) {
             b.supplier = origins.suppliers[offset + j];
+            b.match = origins.matches[offset + j];
             b.row = origins.rows[offset + j];
           }
           if (origins.count) {
@@ -6549,9 +6552,11 @@ shell_dep_error_t act_list_words(act_program_t *p, unsigned at, unsigned end,
       return SHELL_DEP_ETRUNC;
     shell_source_span_t word = {at, (unsigned)after - at};
     act_word_t *w = p->words + p->used + count;
-    if (!(p->indexed_arrays && act_array_word(s, word, w)) &&
-        !act_operand(s, word, (shell_source_span_t){0}, w) &&
-        !(p->choices && act_choice_decode(s, word, w))) {
+    if (act_match_word(s, word, true, w))
+      p->uses_matches = true;
+    else if (!(p->indexed_arrays && act_array_word(s, word, w)) &&
+             !act_operand(s, word, (shell_source_span_t){0}, w) &&
+             !(p->choices && act_choice_decode(s, word, w))) {
       if (!act_pattern_word(s, word))
         return SHELL_DEP_EUNMODELED;
       *w = (act_word_t){.role = ACT_PATHNAME, .bytes = word};

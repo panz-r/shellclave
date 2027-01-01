@@ -27609,7 +27609,25 @@ static void match_vector_preserves_field_membership(void) {
   }
 }
 
+static void loop_matches_belong_to_list_not_current_register(void) {
+  const char *s =
+      "[[ inv42 =~ inv([0-9]+) ]]; for x in \"${BASH_REMATCH[@]}\"; do [[ "
+      "zone7 =~ zone([0-9]+) ]]; bill \"$x\"; done";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = e.decimal_matches = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && seen.match[0].identity == 1 &&
+        !seen.match[0].group && seen.match[1].identity == 1 &&
+        seen.match[1].group == 1 && r.match_hits == 3);
+}
+
 int main(void) {
+  loop_matches_belong_to_list_not_current_register();
   match_vector_preserves_field_membership();
   callee_keeps_entry_capture_after_global_clobber();
   capture_identity_is_not_byte_equality();
