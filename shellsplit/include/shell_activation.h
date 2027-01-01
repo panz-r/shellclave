@@ -123,10 +123,10 @@ typedef struct shell_act_iteration {
   bool guard;       /* Prospective pass only. id is zero on guard probes. */
   /* Arithmetic for only. The optional single initializer destination
    * names a sampled binding, not a proof of monotonic progress. index
-   * is valid only when measured. Never use pass
+   * and counter_value are valid only when measured. Never use pass
    * ordinal as an arithmetic value. */
   bool counted, measured;
-  shell_source_span_t counter;
+  shell_source_span_t counter, counter_value;
   int64_t index;
   unsigned counter_scope;
   /* Previous arithmetic body entry, not the value after the body. */

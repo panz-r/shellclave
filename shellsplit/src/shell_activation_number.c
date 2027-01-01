@@ -69,6 +69,7 @@ static bool decimal_value(const char *s, unsigned n, int64_t *out) {
 void act_counter_sample(const act_jobs_t *jobs, const char *s,
                         shell_act_iteration_t *v) {
   v->measured = false;
+  v->counter_value = (shell_source_span_t){0};
   if (!v->counter.length)
     return;
   const act_binding_t *b = act_lookup(jobs, s, v->counter);
@@ -76,6 +77,7 @@ void act_counter_sample(const act_jobs_t *jobs, const char *s,
       !decimal_value(s + b->value.start, b->value.length, &v->index))
     return;
   v->counter_scope = b->scope;
+  v->counter_value = b->value;
   v->measured = true;
 }
 static bool number_read(const char *name, size_t n, int64_t *out,

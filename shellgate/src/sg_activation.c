@@ -1084,12 +1084,33 @@ static bool pass_field(const shell_act_request_t *r, unsigned n,
   return key_equal(r->source, expected, actual) &&
          (!origin || actual.start == expected.start);
 }
+static shell_dep_error_t counter_request(audit_t *a,
+                                         const shell_act_request_t *r,
+                                         const sg_act_selection_t *f) {
+  const sg_act_counter_t *q = a->rule->counter;
+  const shell_act_iteration_t *v = r->iteration;
+  if (q->descendants)
+    while (v && (!v->counted || !counter_site(q, v)))
+      v = v->outer;
+  if (!v || !v->counted || !counter_site(q, v))
+    return SHELL_DEP_OK;
+  if (q->key_is_counter && !f->keyed)
+    return SHELL_DEP_EUNMODELED;
+  if (q->key_is_counter && !key_equal(a->bank, v->counter_value, f->key))
+    counter_note(a, v, r->ordinal, v->pass, SG_ACT_COUNTER_KEY);
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t pass_event(audit_t *a,
                                     const shell_act_request_t *owner,
                                     const shell_act_request_t *r,
                                     const sg_act_selection_t *form) {
   const sg_act_pass_t *rule = a->rule->pass;
   const shell_act_iteration_t *visit = r->iteration;
+  if (form->pass_event && a->rule->counter) {
+    shell_dep_error_t st = counter_request(a, owner, form);
+    if (st)
+      return st;
+  }
   if (!rule || !form->pass_event)
     return SHELL_DEP_OK;
   if (rule->descendants)
@@ -4480,9 +4501,9 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       if (clear && a->result.finding != SG_ACT_CLEAR)
         a->result.helper = child.executable;
     }
-    if (a->rule->pass && nested.pass_event) {
-      if (nested.alternative && a->rule->pass->success_minimum &&
-          (!nested.raw != !nested.other))
+    if ((a->rule->pass || a->rule->counter) && nested.pass_event) {
+      if (nested.alternative && a->rule->pass &&
+          a->rule->pass->success_minimum && (!nested.raw != !nested.other))
         return SHELL_DEP_EUNMODELED;
       st = pass_event(a, r, &child, &nested);
       if (st != SHELL_DEP_OK)
