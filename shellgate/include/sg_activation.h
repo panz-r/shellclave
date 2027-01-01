@@ -123,6 +123,9 @@ typedef struct {
   /* With source_family, retain invocation and committed loop
    * occurrence identity from the producer through selection. */
   bool local_source, pass_source;
+  /* Optional exact raw outcomes that retire a required_family
+   * obligation. An attempt can still consume one-shot eligibility. */
+  const sg_act_outcomes_t *credit;
 } sg_act_handler_t;
 /* Bit i addresses final descriptor i (0..9). Unset bits impose no
  * condition. A grant describes a capability, never actual byte use. */

@@ -32348,7 +32348,38 @@ static void case_source_settlement(void) {
   st_policy_free(b);
 }
 
+static void case_outcome_credit(void) {
+  const char *s = "probe A; case $? in 1) hit A ;; esac";
+  shell_act_entry_t e = clean;
+  e.case_dispatch = e.extended_loops = true;
+  e.saved_results = true;
+  st_policy_t *a = shape("probe *"), *b = shape("hit *");
+  sg_effect_operand_bytes_t subject = {"1", 1};
+  sg_act_handler_t h = {.subjects = &subject, .count = 1};
+  sg_act_form_t f[] = {{.shape = a}, {.shape = b, .handler = &h}};
+  sg_act_rule_t rule = {.forms = f, .count = 2, .check_handlers = true};
+  f[0].result_family = 77;
+  f[0].raw = 1;
+  f[0].key = f[1].key = 1;
+  h.source_family = 77;
+  rule.required_family = 77;
+  sg_act_outcomes_t ok = {{1}};
+  h.credit = &ok;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  f[1].raw = 7;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_MISSING_HANDLER);
+  f[1].alternative = true;
+  f[1].other = 0;
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).witness.finding ==
+        SG_ACT_MISSING_HANDLER);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  case_outcome_credit();
   case_source_settlement();
   case_source_locality();
   case_source_consumption();

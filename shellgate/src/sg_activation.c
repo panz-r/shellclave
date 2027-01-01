@@ -262,6 +262,9 @@ typedef struct {
   unsigned fanout[SHELL_PRODUCT_SPANS];
   const shell_product_t *product_site;
   sg_act_result_t result;
+  /* Provisional producer references local to the current request
+   * and its possible helper. Finalize after their separate choices. */
+  unsigned retiring[2];
   uint16_t handled[ACT_STEPS + 1];
   uint16_t branch_events[ACT_STEPS + 1], branch_attempts[ACT_STEPS + 1];
   uint16_t last_failure[ACT_STEPS + 1];
@@ -1547,7 +1550,7 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
     else
       allowed = key_equal(r->source, form->key, v->item);
   }
-  if (((h->local_source || h->pass_source || h->consume_source ||
+  if (((h->credit || h->local_source || h->pass_source || h->consume_source ||
         h->latest_source || h->source_key || h->stored_source ||
         h->forwarded_source) &&
        !h->source_family) ||
@@ -1629,7 +1632,7 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
     if (h->consume_source)
       a->stage_keys[witness - 1].spent = true;
     if (witness)
-      a->stage_keys[witness - 1].due = false;
+      a->retiring[delegated ? 1 : 0] = witness;
     ++a->result.handlers;
     if (++a->handled[visit->identity] > 1 && a->rule->single_handler &&
         a->result.finding == SG_ACT_CLEAR) {
@@ -2832,6 +2835,18 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
 }
 static bool permits_byte(const sg_act_outcomes_t *set, unsigned char raw) {
   return !set || (set->bits[raw / 64u] & (UINT64_C(1) << (raw % 64u)));
+}
+static shell_dep_error_t credit_handler(audit_t *a, const sg_act_selection_t *f,
+                                        bool delegated) {
+  unsigned slot = delegated ? 1u : 0u, id = a->retiring[slot];
+  a->retiring[slot] = 0;
+  if (id && a->stage_keys[id - 1].due) {
+    if (f->alternative && f->handler->credit)
+      return SHELL_DEP_EUNMODELED;
+    if (permits_byte(f->handler->credit, f->raw))
+      a->stage_keys[id - 1].due = false;
+  }
+  return SHELL_DEP_OK;
 }
 static void audit_retire(void *opaque, const char *s,
                          const shell_act_join_t *join, unsigned ordinal) {
@@ -4166,6 +4181,9 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       if (st != SHELL_DEP_OK)
         return st;
     }
+    st = credit_handler(a, &nested, true);
+    if (st)
+      return st;
     if (a->rule->flow && nested.flow_role != SG_ACT_NO_FLOW) {
       if (nested.alternative)
         return SHELL_DEP_EUNMODELED;
@@ -4253,6 +4271,9 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   }
   st = choose_result(a, &f);
   if (st != SHELL_DEP_OK)
+    return st;
+  st = credit_handler(a, &f, false);
+  if (st)
     return st;
   if (a->rule->required_family && f.result_family == a->rule->required_family &&
       permits_byte(a->rule->demand_results, f.raw)) {
