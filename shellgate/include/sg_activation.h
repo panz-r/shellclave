@@ -1500,6 +1500,8 @@ typedef struct {
    * observed counter, with an exact delta since body entry. */
   bool exact_advance;
   int64_t advance;
+  bool preserve_body; /* No observed store to the entry binding, even if
+                         restored. */
 } sg_act_counter_t;
 /* One exact loop site in the same immutable source bank. A dynamic
  * body entry starts fresh evidence. Guard probes are not body entries.
@@ -2294,6 +2296,7 @@ typedef enum {
   SG_ACT_COUNTER_FINAL,
   SG_ACT_COUNTER_GUARD,
   SG_ACT_COUNTER_ADVANCE,
+  SG_ACT_COUNTER_OVERWRITE,
   SG_ACT_PASS_DOMAIN,
   SG_ACT_PASS_ELEMENT,
   SG_ACT_SOURCE_VERSION,

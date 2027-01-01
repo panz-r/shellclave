@@ -173,7 +173,14 @@ static shell_dep_error_t measured(const char *, shell_source_span_t,
 struct shell_act_cursor {
   unsigned offset[SHELL_ACT_FDS + ACT_STEPS + 1];
 };
+typedef struct act_watch {
+  struct act_watch *outer;
+  shell_act_iteration_t *visit;
+  const shell_act_child_t *child;
+  unsigned worker;
+} act_watch_t;
 typedef struct {
+  act_watch_t *watch;
   shell_act_cursor_t *cursor;
   const act_program_t *program;
   const shell_act_child_t *child;
@@ -485,6 +492,15 @@ static SHELL_NONNULL(1, 2, 3) void fill_event(act_machine_t *m,
   m->program->on_fill(m->context, &v);
 }
 static void binding_event(act_machine_t *m, shell_source_span_t name) {
+  for (act_watch_t *w = m->watch; w; w = w->outer) {
+    shell_act_iteration_t *v = w->visit;
+    if (!v->measured || w->child != m->child || w->worker != m->worker ||
+        m->stage || !same(m->program->source, name, v->counter))
+      continue;
+    const act_binding_t *b = act_lookup(&m->jobs, m->program->source, name);
+    if (!b || b->scope == v->counter_scope)
+      v->counter_touched = true;
+  }
   if (!m->program->on_binding || !m->call)
     return;
   const char *s = m->program->source;
@@ -3124,6 +3140,9 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
             return SHELL_DEP_EUNMODELED;
           continue;
         }
+        visit.counter_touched = false;
+        act_watch_t watch = {m->watch, &visit, m->child, m->worker};
+        m->watch = &watch;
         visit.previous_measured = visit.measured;
         visit.previous_index = visit.index;
         ++visit.pass;
@@ -3131,6 +3150,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         m->iteration = &visit;
         shell_dep_error_t st =
             walk(m, body, op->end, context.tested, iterator, &edge);
+        m->watch = watch.outer;
         m->iteration = visit.outer;
         if (st)
           return st;

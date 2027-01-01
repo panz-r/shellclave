@@ -1023,6 +1023,9 @@ static void close_pass(void *opaque, const shell_act_iteration_t *visit,
       completion.reason != ACT_FALLTHROUGH &&
       !(completion.reason == ACT_CONTINUING && completion.levels == 1))
     counter_note(a, visit, ordinal, visit->pass, SG_ACT_COUNTER_EARLY);
+  if (counter && counter->preserve_body && visit->counted &&
+      counter_site(counter, visit) && visit->counter_touched)
+    counter_note(a, visit, ordinal, visit->pass, SG_ACT_COUNTER_OVERWRITE);
   if (a->rule->exit_rule && a->rule->exit_rule->before_pass &&
       (completion.reason == ACT_FALLTHROUGH ||
        completion.reason == ACT_BREAKING ||
