@@ -865,6 +865,9 @@ typedef struct {
   bool single; /* At most one accepted handler per parser event. */
 } sg_act_parser_rule_t;
 struct sg_act_companion {
+  bool dispatched, by_argument; /* Innermost case must match this option
+                                 * destination (or its OPTARG with by_argument),
+                                 * not forced entry. */
   bool guarded; /* Inside a decision on this direct getopts result. */
   const sg_act_outcomes_t *accepted; /* NULL accepts any raw handler
                                       * outcome. Other attempts leave the
@@ -1896,6 +1899,7 @@ typedef enum {
   SG_ACT_OPTION_ARGUMENT,
   SG_ACT_OPTION_DUPLICATE,
   SG_ACT_OPTION_GUARD,
+  SG_ACT_OPTION_DISPATCH,
   SG_ACT_OPTION_HANDLER,
   SG_ACT_OPTION_OMITTED,
   SG_ACT_PARSER_INCOMPLETE,

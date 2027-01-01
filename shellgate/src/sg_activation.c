@@ -2988,6 +2988,15 @@ static shell_dep_error_t companion_event(audit_t *a,
       return SHELL_DEP_OK;
     }
   }
+  if (f->companion->dispatched || f->companion->by_argument) {
+    const shell_act_case_t *arm = r->dispatch;
+    if (!arm || arm->forced ||
+        (f->companion->by_argument ? arm->parsed_argument
+                                   : arm->parsed_option) != v->identity) {
+      note(a, SG_ACT_OPTION_DISPATCH, r->site, r->ordinal);
+      return SHELL_DEP_OK;
+    }
+  }
   if (f->companion->guarded) {
     const shell_act_decision_t *d = r->decision;
     while (d && d->parsed != v->identity)
