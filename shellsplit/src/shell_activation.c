@@ -5001,7 +5001,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
           op.kind != ACT_TERMINATE_VALUE)
         return SHELL_DEP_EUNMODELED;
     } else if (r->words[i].role == ACT_PRODUCT) {
-      if (!p->products || op.kind != ACT_REQUEST)
+      if (!p->products || (op.kind != ACT_REQUEST && op.kind != ACT_CALL &&
+                           op.kind != ACT_REPLACE))
         return SHELL_DEP_EUNMODELED;
       const shell_product_t *site =
           shell_product_site(p->products, r->words[i].bytes);

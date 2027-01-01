@@ -30365,7 +30365,29 @@ static void product_marks_do_not_bleed_across_siblings(void) {
   st_policy_free(z);
 }
 
+static void product_argv_survives_shift_and_replacement(void) {
+  char bank[4096] = "f(){ shift; show \"$@\"; set -- {x,y} \"$1\"; show "
+                    "\"$@\"; }; f drop {a,a}";
+  unsigned n = strlen(bank);
+  shell_source_span_t words[] = {FIELD(30, 5), FIELD(63, 5)};
+  shell_product_t records[2];
+  shell_product_table_t table = {0};
+  CHECK(shell_product_prepare(bank, n, sizeof bank, words, 2, records,
+                              &table) == SHELL_DEP_OK);
+  shell_act_entry_t e = clean;
+  e.products = &table;
+  e.bank_size = table.used;
+  seen_t seen = {0};
+  shell_act_report_t report = {0};
+  CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && seen.fields[0] == 2 &&
+        seen.arg[0] == records[1].offsets[0] && seen.fields[1] == 3 &&
+        seen.arg[1] == records[0].offsets[0]);
+}
+
 int main(void) {
+  product_argv_survives_shift_and_replacement();
   product_marks_do_not_bleed_across_siblings();
   actual_trie_sees_all_four_regions_not_a_zip();
   projection_clips_both_edges_of_a_composed_argument();
