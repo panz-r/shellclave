@@ -42,7 +42,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
         ((uint32_t)f->write_fields >> request->args.count) ||
         f->key > request->args.count ||
         (selected &&
-         (f->resource != selected->resource || f->expose != selected->expose ||
+         (f->collect != selected->collect ||
+          f->resource != selected->resource || f->expose != selected->expose ||
           f->data != selected->data || f->stream != selected->stream ||
           f->channels != selected->channels ||
           f->handler != selected->handler ||
@@ -79,6 +80,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
   sg_act_selection_t found = {.resource = selected->resource,
+                              .collect = selected->collect,
                               .expose = selected->expose,
                               .data = selected->data,
                               .stream = selected->stream,
@@ -2453,6 +2455,34 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
                                 .ordinal = r->ordinal});
   return SHELL_DEP_OK;
 }
+static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
+    collect_job(audit_t *a, const shell_act_request_t *r,
+                const sg_act_selection_t *f) {
+  const sg_act_reap_t *q = a->rule->reap;
+  if (!q || !f->keyed || !f->key.length || f->helper || r->stage || r->worker ||
+      f->role == SG_ACT_JOB)
+    return SHELL_DEP_EUNMODELED;
+  const shell_act_join_t *join = r->join;
+  unsigned token = join ? join->owner : 0;
+  uint32_t bit = token ? UINT32_C(1) << (token - 1) : 0;
+  if (!(a->jobs & bit) || (q->next_only && !join->next)) {
+    if (a->result.finding == SG_ACT_CLEAR)
+      a->result.joined_worker = token;
+    note(a, SG_ACT_REAP_SOURCE, r->site, r->ordinal);
+    return SHELL_DEP_OK;
+  }
+  unsigned src = a->launches[token - 1].ordinal;
+  if (!key_equal(r->source, f->key, a->stage_keys[src].key)) {
+    if (a->result.finding == SG_ACT_CLEAR) {
+      a->result.joined_worker = token;
+      a->result.other_ordinal = src;
+    }
+    note(a, SG_ACT_REAP_KEY, r->site, r->ordinal);
+    return SHELL_DEP_OK;
+  }
+  a->result.collected |= bit;
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
@@ -2473,8 +2503,8 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       return st;
   }
 
-  if (r->output || f.receipt || r->stage ||
-      (a->rule->branch && a->rule->branch->producer_key)) {
+  if ((a->rule->reap && f.role == SG_ACT_JOB) || r->output || f.receipt ||
+      r->stage || (a->rule->branch && a->rule->branch->producer_key)) {
     a->stage_keys[r->ordinal].site = r->site;
     a->stage_keys[r->ordinal].known = f.keyed;
     a->stage_keys[r->ordinal].key = f.key;
@@ -3091,17 +3121,27 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       a->result.other_ordinal = other;
     }
   }
-  if (r->drain) {
-    a->drain = UINT32_C(1) << (r->worker - 1u);
+  uint32_t worker_bit = r->worker ? UINT32_C(1) << (r->worker - 1u) : 0;
+  if (worker_bit && r->drain) {
+    a->drain = worker_bit;
     a->launches[r->worker - 1u].site = r->launch;
     a->launches[r->worker - 1u].ordinal = r->ordinal;
   }
-  if (r->worker && f.role == SG_ACT_JOB) {
-    if (!(a->jobs & (UINT32_C(1) << (r->worker - 1u)))) {
+  if (f.collect) {
+    st = collect_job(a, r, &f);
+    if (st)
+      return st;
+  }
+  if (a->rule->reap && f.role == SG_ACT_JOB &&
+      (!worker_bit || !f.keyed || !f.key.length || f.helper ||
+       (a->jobs & worker_bit)))
+    return SHELL_DEP_EUNMODELED;
+  if (worker_bit && f.role == SG_ACT_JOB) {
+    if (!(a->jobs & worker_bit)) {
       a->launches[r->worker - 1u].site = r->launch;
       a->launches[r->worker - 1u].ordinal = r->ordinal;
     }
-    a->jobs |= UINT32_C(1) << (r->worker - 1u);
+    a->jobs |= worker_bit;
     uint32_t live = r->live & a->jobs;
     unsigned n = 0;
     while (live) {

@@ -705,6 +705,13 @@ typedef struct {
                       only on commit. Cannot issue in the same step. */
   const sg_act_peer_t *peer; /* Optional second key read at the same attempt. */
 } sg_act_resource_t;
+/* Each selected worker has one explicitly keyed SG_ACT_JOB command.
+A direct foreground collector requires the latest wait to identify
+that worker and checks the actual nonempty key. Keys are byte labels,
+not file identities. No modeled job is inferred from a program name. */
+typedef struct {
+  bool next_only; /* Require wait -n rather than a named wait. */
+} sg_act_reap_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
   /* NULL declares no nested invocation; otherwise a single successful
@@ -735,6 +742,7 @@ typedef struct {
       *expose; /* Borrowed; NULL omits this request from paired observations. */
   const sg_act_resource_t
       *resource; /* Borrow through evaluation; NULL without a ledger. */
+  bool collect;  /* Foreground keyed completion handler. Requires rule.reap. */
   const sg_act_delivery_t *delivery; /* NULL without a delivery. */
   const sg_act_consume_t *consume;   /* Required under IO inputs. */
   const sg_act_receipt_t *receipt;   /* NULL without a use condition. */
@@ -817,6 +825,7 @@ typedef struct {
       *expose; /* Borrowed; NULL omits this request from paired observations. */
   const sg_act_resource_t
       *resource; /* Borrow through evaluation; NULL without a ledger. */
+  bool collect;  /* Foreground keyed completion handler. Requires rule.reap. */
   const sg_act_delivery_t *delivery; /* NULL without a delivery. */
   const sg_act_consume_t *consume;   /* Required under IO inputs. */
   const sg_act_receipt_t *receipt;   /* NULL without a use condition. */
@@ -1389,7 +1398,8 @@ typedef struct {
   /* A matched job counts its enclosing asynchronous submission once,
    * not each request and not each lexical source site. */
   bool bound_pending;
-  bool require_join; /* Include actual errexit and empty final lists. */
+  const sg_act_reap_t *reap; /* Borrowed, NULL disables completion checks. */
+  bool require_join;         /* Include actual errexit and empty final lists. */
   unsigned pending_limit;
   /* A failed preparation invalidates prior credit. No sibling or child
    * call may supply the parent activation's evidence. Explicit child
@@ -1635,6 +1645,8 @@ typedef enum {
   SG_ACT_UNPREPARED,
   SG_ACT_LOCK_OWNERSHIP,
   SG_ACT_LOCK_CYCLE,
+  SG_ACT_REAP_SOURCE,
+  SG_ACT_REAP_KEY,
   SG_ACT_JOB_LIMIT,
   SG_ACT_MISSING_JOIN,
   SG_ACT_UNBALANCED
@@ -1723,7 +1735,10 @@ typedef struct {
   unsigned denied; /* Missing operation bits at the first access witness. */
   unsigned other_ordinal; /* Earlier lock edge or conflicting write. */
   unsigned output_count,
-      output_field; /* Distinct keys and one-based witness. */
+      output_field;   /* Distinct keys and one-based witness. */
+  uint32_t collected; /* Bit i denotes a matching handler for submission i+1. */
+  unsigned joined_worker; /* One-based worker at a completion violation, zero if
+                             absent. */
   uint32_t pending_selected;
   shell_act_report_t report;
 } sg_act_result_t;
