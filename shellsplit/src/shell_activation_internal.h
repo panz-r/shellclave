@@ -612,4 +612,11 @@ bool act_input_redirect(const act_program_t *p, const act_op_t *op)
 /* Nonempty complete vector in lexical order, before negation. */
 unsigned char act_pipe_result(const unsigned char *v, unsigned n, bool pipefail)
     SHELL_NONNULL(1);
+
+typedef struct {
+  unsigned count, failures;
+  unsigned char bytes[SHELL_ACT_STAGES], raw, exposed;
+  bool negated, pipefail, masked;
+} act_pipe_run_t;
+void act_pipe_finish(act_pipe_run_t *run) SHELL_NONNULL(1);
 #endif

@@ -95,7 +95,7 @@ typedef enum {
   SHELL_ACT_UPDATE,
   SHELL_ACT_ASYNC_NULL /* Implicit stdin, no pathname open witness. */
 } shell_act_access_t;
-enum { SHELL_ACT_FDS = 10 };
+enum { SHELL_ACT_FDS = 10, SHELL_ACT_STAGES = 8 };
 /* Descriptor state at callback time does not imply a read or write.
  * Origin zero denotes a closed descriptor. Origins 1 through 10 denote
  * independent inherited handles. Higher values identify handles within

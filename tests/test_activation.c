@@ -8669,7 +8669,23 @@ static void rightmost_failure_is_not_the_largest_byte(void) {
   CHECK(!act_pipe_result((unsigned char[]){0, 0}, 2, true));
 }
 
+static void pipe_outcome_keeps_raw_and_exposed_status(void) {
+  act_pipe_run_t p = {.count = 3, .bytes = {7, 1, 0}};
+  act_pipe_finish(&p);
+  CHECK(p.masked && p.failures == 3 && !p.raw && !p.exposed);
+  p.pipefail = true;
+  act_pipe_finish(&p);
+  CHECK(!p.masked && p.raw == 1 && p.exposed == 1);
+  p.negated = true;
+  act_pipe_finish(&p);
+  CHECK(p.masked && p.raw == 1 && !p.exposed);
+  p.bytes[0] = p.bytes[1] = 0;
+  act_pipe_finish(&p);
+  CHECK(!p.masked && !p.failures && p.exposed == 1);
+}
+
 int main(void) {
+  pipe_outcome_keeps_raw_and_exposed_status();
   rightmost_failure_is_not_the_largest_byte();
   append_obligation_cannot_be_vacuous();
   declared_outputs_cannot_reuse_protected_input();
