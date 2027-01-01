@@ -243,10 +243,19 @@ typedef struct {
   unsigned feed, origin, identity, ordinal, fd;
   const shell_act_iteration_t *iteration;
 } act_record_event_t;
+/* One reached primary, after updating the register. Bank spans
+ * remain stable, including across nested calls. Group length zero
+ * denotes a failed match, independent of Boolean negation. */
+typedef struct {
+  shell_source_span_t pattern, whole, group;
+  unsigned ordinal;
+} act_match_event_t;
 typedef struct {
   const char *source;
   /* Definition ranges precede the root entry point. */
   unsigned entry, definitions, root_end;
+  shell_dep_error_t (*on_match)(void *, const char *,
+                                const act_match_event_t *);
   void (*on_record)(void *, const act_record_event_t *);
   shell_dep_error_t (*on_terminal)(void *, const shell_act_request_t *);
   shell_dep_error_t (*on_persist)(void *, const shell_act_request_t *);

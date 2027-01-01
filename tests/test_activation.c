@@ -27866,7 +27866,35 @@ static void invoice_pattern_not_equal_region_digits(void) {
   st_policy_free(z);
 }
 
+static void skipped_tests_do_not_spend_capture_budget(void) {
+  const char *s =
+      "for x in inv1 no inv2; do [[ \"$x\" =~ inv([0-9]+) ]] || probe; done";
+  unsigned n = strlen(s);
+  shell_act_entry_t e = clean;
+  e.conditions = e.decimal_matches = e.extended_loops = e.case_dispatch = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  st_policy_t *b = shape("bill *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = b, .key = 1}, {.shape = z}};
+  sg_act_match_use_t use = {.field = 1, .group = 1};
+  f[0].match_use = &use;
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_matches_t spec = {.pattern = {"inv([0-9]+)", 11}};
+  rule.matches = &spec;
+  spec.maximum = 1;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_CAPTURE_BUDGET && got.selected_hits == 2 &&
+        got.selected_misses == 1);
+  spec.maximum = 0;
+  spec.minimum = 3;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_CAPTURE_BUDGET);
+  spec.minimum = 2;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  skipped_tests_do_not_spend_capture_budget();
   invoice_pattern_not_equal_region_digits();
   capture_sink_rejects_literal_lookalikes();
   match_vector_printf_repeats_and_misses_omit_fields();

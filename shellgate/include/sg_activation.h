@@ -881,6 +881,13 @@ typedef struct {
                                       * returned in each visited activation, not
                                       * just somewhere in the route. */
 } sg_act_parser_rule_t;
+/* All reached primaries, including children. Select by exact ERE
+ * or all if empty. Count hits independently of negation; zero
+ * maximum disables the upper bound. Borrow through evaluation. */
+typedef struct {
+  sg_effect_operand_bytes_t pattern;
+  unsigned minimum, maximum;
+} sg_act_matches_t;
 /* A borrowed direct-form constraint. Field is one-based after
  * expansion, group is 0 for the entire match or 1 for the subgroup.
  * No origin certificate (including an equal literal) fails REQUIRE. */
@@ -1544,6 +1551,7 @@ typedef struct {
    * Direct evaluation requires a singleton. */
   const unsigned *initial_masks;
   unsigned mask_count;
+  const sg_act_matches_t *matches;    /* Optional reached-match contract. */
   const sg_act_parser_rule_t *parser; /* Optional borrowed parser contract. */
   bool check_sources;
   const sg_act_transfer_t *transfer; /* Optional root handoff contract. */
@@ -1944,6 +1952,7 @@ typedef enum {
   SG_ACT_OPTION_OMITTED,
   SG_ACT_PARSER_INCOMPLETE,
   SG_ACT_PARSER_SKIPPED,
+  SG_ACT_CAPTURE_BUDGET,
   SG_ACT_CAPTURE_PRODUCER,
   SG_ACT_CAPTURE_REQUIRED,
   SG_ACT_PARSER_CLASS,
@@ -2060,7 +2069,8 @@ typedef struct {
   unsigned projected_mode; /* Requested permissions less masked bits. */
   unsigned observed_mask;  /* At a mask violation. */
   shell_source_span_t
-      offending_option;     /* Actual byte, not the diagnostic marker. */
+      offending_option; /* Actual byte, not the diagnostic marker. */
+  unsigned selected_hits, selected_misses; /* Dynamic occurrences, not sites. */
   unsigned capture_uses;    /* Reached fields with a proven capture. */
   unsigned handled_options; /* Distinct demanded scans handled. */
   sg_act_outcomes_t

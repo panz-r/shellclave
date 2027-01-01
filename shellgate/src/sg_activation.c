@@ -3073,6 +3073,23 @@ static shell_dep_error_t parser_suffix(audit_t *a, const shell_act_request_t *r,
     note(a, SG_ACT_PARSER_SUFFIX, r->site, r->ordinal);
   return SHELL_DEP_OK;
 }
+static shell_dep_error_t match_visit(void *opaque, const char *s,
+                                     const act_match_event_t *v) {
+  audit_t *a = opaque;
+  const sg_act_matches_t *spec = a->rule->matches;
+  if (spec->pattern.length &&
+      (spec->pattern.length != v->pattern.length ||
+       memcmp(spec->pattern.data, s + v->pattern.start, v->pattern.length)))
+    return SHELL_DEP_OK;
+  if (!v->group.length) {
+    ++a->result.selected_misses;
+    return SHELL_DEP_OK;
+  }
+  ++a->result.selected_hits;
+  if (spec->maximum && a->result.selected_hits > spec->maximum)
+    note(a, SG_ACT_CAPTURE_BUDGET, v->pattern, v->ordinal);
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t require_capture(audit_t *a,
                                          const shell_act_request_t *r,
                                          const sg_act_match_use_t *use) {
@@ -4038,6 +4055,10 @@ static void parser_close(audit_t *a, const shell_act_call_t *call,
          ordinal);
 }
 static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
+  if (a->rule->matches && !a->result.report.blocked &&
+      a->result.selected_hits < a->rule->matches->minimum)
+    note(a, SG_ACT_CAPTURE_BUDGET, (shell_source_span_t){0},
+         a->result.report.requests);
   if (!a->result.report.blocked)
     parser_close(a, NULL, a->result.report.requests);
   if (a->rule->final_directory && !a->result.report.blocked) {
@@ -4765,6 +4786,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
   shell_dep_error_t st =
       missing_ledger(rule) ||
               (rule->frame && rule->frame->restore_parser && !entry->parser) ||
+              (rule->matches && !entry->decimal_matches) ||
               (rule->parser && !entry->parser) ||
               (rule->protected_open && !rule->open_mask) ||
               ((rule->changes || rule->workspace_changes) &&
@@ -4809,6 +4831,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
     a.bank = source;
     if (rule->always_mask)
       p.on_mask = audit_mask;
+    if (rule->matches)
+      p.on_match = match_visit;
     if (rule->parser)
       p.on_scan = parser_visit;
     if (rule->parser && rule->parser->retire)
@@ -4870,6 +4894,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
     return result;
   if (missing_ledger(rule) ||
       (rule->frame && rule->frame->restore_parser && !entry->parser) ||
+      (rule->matches && !entry->decimal_matches) ||
       (rule->parser && !entry->parser) ||
       (rule->protected_open && !rule->open_mask) ||
       ((rule->changes || rule->workspace_changes) && !entry->location) ||
@@ -4984,6 +5009,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
     a.bank = source;
     if (rule->always_mask)
       p.on_mask = audit_mask;
+    if (rule->matches)
+      p.on_match = match_visit;
     if (rule->parser)
       p.on_scan = parser_visit;
     if (rule->parser && rule->parser->retire)
