@@ -12259,7 +12259,33 @@ static void inherited_activation_is_not_the_same_shell(void) {
   st_policy_free(p);
 }
 
+static void forwarding_does_not_normalize_repeated_or_empty_arguments(void) {
+  const char *s = "f(){ emit tag \"$@\"; }; f A \"\" A";
+  shell_act_entry_t e = clean;
+  sg_act_frame_t frame = {.definition = FIELD(0, 1)};
+  sg_act_rule_t rule = {.frame = &frame};
+  st_policy_t *p = shape("emit *");
+  sg_act_form_t form = {.shape = p, .frame_event = true, .key = 1};
+  rule.forms = &form;
+  rule.count = 1;
+  frame.same_origin = true;
+  frame.forward_from = 2;
+  st_policy_free(p);
+  form.shape = p = shape("emit tag * * *");
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "f(){ emit tag \"$3\" \"$2\" \"$1\"; }; f A \"\" A";
+  sg_act_result_t result = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(result.finding == SG_ACT_FRAME_VECTOR);
+  frame.same_origin = false;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "f(){ emit tag A A A; }; f A A";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_FRAME_VECTOR);
+  st_policy_free(p);
+}
+
 int main(void) {
+  forwarding_does_not_normalize_repeated_or_empty_arguments();
   inherited_activation_is_not_the_same_shell();
   early_failure_is_not_erased_by_later_success();
   frame_forwarding_preserves_the_request_not_its_number();

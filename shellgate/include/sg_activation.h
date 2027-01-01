@@ -596,6 +596,10 @@ typedef struct {
   /* Selected commands must run in the same shell context as the
    * invocation. No nested forks or pipeline members. */
   bool same_shell;
+  /* One-based first data field of an exact forwarded entry vector.
+   * No suffix allowed. same_origin applies to each member, including
+   * empty fields. All entry arguments must be present in order. */
+  unsigned forward_from;
 } sg_act_frame_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -819,6 +823,7 @@ typedef enum {
   SG_ACT_FRAME_MASKED,
   SG_ACT_FRAME_FORWARD,
   SG_ACT_FRAME_KEY,
+  SG_ACT_FRAME_VECTOR,
   SG_ACT_FRAME_ESCAPE,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
