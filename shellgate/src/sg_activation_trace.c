@@ -142,6 +142,15 @@ shell_dep_error_t sg_trace_request(sg_trace_t *t, const shell_act_request_t *r,
     if (st)
       return st;
   }
+  if (q->call_context) {
+    if (!r->call)
+      return SHELL_DEP_EUNMODELED;
+    const shell_act_call_t *call = r->call;
+    unsigned char tag = (unsigned char)(15 + call->tested + 2 * call->errexit);
+    st = sg_trace_put(t, tag, r->source + call->name.start, call->name.length);
+    if (st)
+      return st;
+  }
   return SHELL_DEP_OK;
 }
 void sg_trace_close(sg_trace_t *t) { t->end[t->count++] = t->used; }
