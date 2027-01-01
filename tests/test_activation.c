@@ -26441,7 +26441,28 @@ numeric_cursor_assignments_clear_partial_clusters_without_overreading(void) {
         seen.arg[0] == (unsigned)(strstr(s, "-b") - s) + 1u);
 }
 
+static void
+shift_after_getopts_keeps_the_first_operand_and_all_empty_fields(void) {
+  const char *s =
+      "f(){ local OPTIND=1 o; while getopts q o; do quiet; done; shift "
+      "\"$((OPTIND-1))\"; emit \"$@\"; }; f -q -- -data \"\"OPTARG?";
+  unsigned n = 111;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(seen.count == 2 && seen.fields[1] == 2 &&
+        seen.arg[1] == (unsigned)(strstr(s, "-data") - s) &&
+        r.cursor.index == 1);
+}
+
 int main(void) {
+  shift_after_getopts_keeps_the_first_operand_and_all_empty_fields();
   numeric_cursor_assignments_clear_partial_clusters_without_overreading();
   failed_option_setup_does_not_assign_the_target_or_consume_a_field();
   source_operands_do_not_replace_the_root_positional_frame();

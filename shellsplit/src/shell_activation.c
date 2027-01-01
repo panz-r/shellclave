@@ -2599,14 +2599,18 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                replaced.used * sizeof *replaced.events);
       }
       raw = 0;
-    } else if (op->kind == ACT_SHIFT) {
+    } else if (op->kind == ACT_SHIFT || op->kind == ACT_SHIFT_OPTIONS) {
       bool local_args = m->reading && m->read_depth == m->stack.depth;
       if (local_args && !m->temporary && m->inherited_frame)
         local_args = false;
       if (local_args ? !m->temporary : !frame)
         return SHELL_DEP_EUNMODELED;
       unsigned amount = op->value;
-      if (op->count && p->words[op->words].role != ACT_LITERAL) {
+      if (op->kind == ACT_SHIFT_OPTIONS) {
+        if (!p->parser || m->scanner.pos.offset != 1u)
+          return SHELL_DEP_EUNMODELED;
+        amount = m->scanner.pos.index - 1u;
+      } else if (op->count && p->words[op->words].role != ACT_LITERAL) {
         shell_dep_error_t st = control_count(m, op, args, iterator, &amount);
         if (st != SHELL_DEP_OK)
           return st;
@@ -3807,6 +3811,11 @@ read_request(bool arrays, bool results, bool patterns, bool choices,
           if (!shell_ascii_in("augo=rwxXst,-+", s[w.start + j]))
             return SHELL_DEP_EUNMODELED;
         r.words[r.count].bytes = w;
+      } else if (spelling(s, r.head, "shift") &&
+                 (spelling(s, w, "\"$((OPTIND-1))\"") ||
+                  spelling(s, w, "\"$((OPTIND - 1))\"") ||
+                  spelling(s, w, "$((OPTIND-1))"))) {
+        r.words[r.count] = (act_word_t){.bytes = w, .limited = true};
       } else if (arrays && act_array_word(s, w, &r.words[r.count])) {
         /* Roles checked before lowering. */
       } else if (!act_operand(s, w, iterator, &r.words[r.count]) &&
@@ -4313,6 +4322,12 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
           !spelling(s, r->words[0].bytes, "--"))
         return SHELL_DEP_EUNMODELED;
       op.kind = ACT_REPLACE;
+    } else if (spelling(s, r->head, "shift") && r->count == 1 &&
+               r->words[0].role == ACT_LITERAL && r->words[0].limited) {
+      if (!function && !p->positionals)
+        return SHELL_DEP_EUNMODELED;
+      op.kind = ACT_SHIFT_OPTIONS;
+      p->uses_parser = true;
     } else if (spelling(s, r->head, "shift")) {
       if ((!function && !p->positionals) || r->count > 1)
         return SHELL_DEP_EUNMODELED;
