@@ -394,6 +394,11 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       previous_end = op->end;
       m->report.last_pipeline = run;
       m->report.masked_pipelines += run.masked;
+      if (p->on_pipeline) {
+        st = p->on_pipeline(m->context, &run);
+        if (st != SHELL_DEP_OK)
+          return st;
+      }
       raw = run.raw;
       goto complete_command;
     } else if (op->kind == ACT_LOCAL_FLAGS) {

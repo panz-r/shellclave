@@ -991,6 +991,18 @@ static void pipe_note(audit_t *a, const shell_act_pipeline_t *run,
   a->result.pipeline_id = run->identity;
   a->result.member = member;
 }
+static shell_dep_error_t close_pipeline(void *opaque,
+                                        const shell_act_pipeline_t *run) {
+  audit_t *a = opaque;
+  const sg_act_pipeline_rule_t *rule = a->rule->pipeline;
+  if (rule->no_mask && run->masked && a->result.finding == SG_ACT_CLEAR) {
+    unsigned j = shell_ctz64(run->failures);
+    pipe_note(a, run, SG_ACT_PIPE_MASK, j + 1);
+    a->result.prior_status = run->bytes[j];
+  }
+  /* Stage outcome rules. */
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t begin_pipeline(void *opaque,
                                         const shell_act_pipeline_t *run) {
   audit_t *a = opaque;
@@ -1456,6 +1468,7 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
           : act_prepare(source, length, entry, &p);
   if (st == SHELL_DEP_OK) {
     p.before_pipeline = begin_pipeline;
+    p.on_pipeline = close_pipeline;
     p.on_open = audit_open;
     p.observer = &a;
     if (rule->pass)
@@ -1519,6 +1532,7 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
       audit_options(&a, (shell_source_span_t){0}, entry->glob_options, 0);
     }
     p.before_pipeline = begin_pipeline;
+    p.on_pipeline = close_pipeline;
     p.on_open = audit_open;
     p.observer = &a;
     p.choose_open = choose_open;

@@ -391,6 +391,7 @@ typedef struct {
  * Independent alternatives require explicit Cartesian feasibility. */
 typedef struct {
   bool independent;
+  bool no_mask; /* Forbid a zero group result when any member failed. */
   bool require_pipefail; /* Check before any stage, even for an all-zero run. */
 } sg_act_pipeline_rule_t;
 /* A bounded source proof, not a general command permission. Missing
@@ -546,6 +547,7 @@ typedef struct {
 typedef enum {
   SG_ACT_CLEAR,
   SG_ACT_PIPE_OPTION,
+  SG_ACT_PIPE_MASK,
   SG_ACT_SETUP,
   SG_ACT_OPEN_LIMIT,
   SG_ACT_MISSING_OPEN,
