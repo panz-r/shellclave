@@ -1292,9 +1292,11 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       goto complete_command;
     }
     if (op->kind == ACT_RESET_PARSER) {
-      if (!p->parser || m->stage || m->reading)
+      if (!p->parser || m->stage)
         return SHELL_DEP_EUNMODELED;
       unsigned depth = m->stack.depth;
+      if (op->value && !depth)
+        return SHELL_DEP_EUNMODELED;
       if (op->value && !m->saved_parser[depth].pos.index)
         m->saved_parser[depth] = m->scanner;
       for (unsigned j = 1; j < op->count; j++) {
@@ -1316,7 +1318,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       continue;
     }
     if (op->kind == ACT_OPTIONS) {
-      if (!p->parser || m->stage || m->reading)
+      if (!p->parser || m->stage)
         return SHELL_DEP_EUNMODELED;
       shell_act_args_t data = args;
       act_values_t explicit_data = {0};
@@ -1329,7 +1331,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         if (explicit_data.count)
           data = (shell_act_args_t){explicit_data.fields, explicit_data.count};
       }
-      if (!explicit_data.count && !frame)
+      if (!explicit_data.count && !frame && !(m->reading && m->temporary))
         return SHELL_DEP_EUNMODELED;
       act_values_t grammar;
       shell_dep_error_t bound =

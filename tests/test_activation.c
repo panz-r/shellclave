@@ -26381,7 +26381,29 @@ static void worker_scans_do_not_consume_the_parents_unread_options(void) {
         seen.workers[0] && seen.arg[1] == (unsigned)(strstr(s, "parent") - s));
 }
 
+static void source_operands_do_not_replace_the_root_positional_frame(void) {
+  const char *s =
+      "source /f -q; getopts q x -q || endOPTARG?/fgetopts q x && show \"$x\"";
+  unsigned n = 35;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  shell_act_file_t file = {FIELD(n + 7, 2),
+                           FIELD(n + 9, (unsigned)strlen(s) - n - 9u), 1, 2};
+  e.files = &file;
+  e.file_count = 1;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(r.reads == 1 && r.scans == 2 && r.scan_ends == 1 && seen.count == 2 &&
+        seen.arg[0] == (unsigned)(strstr(s, "-q") - s) + 1u);
+}
+
 int main(void) {
+  source_operands_do_not_replace_the_root_positional_frame();
   worker_scans_do_not_consume_the_parents_unread_options();
   getopts_writes_to_the_selected_dynamic_scope_and_rejects_special_names();
   option_grammar_comes_from_the_current_call_not_the_first_definition();
