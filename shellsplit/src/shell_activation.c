@@ -4696,15 +4696,26 @@ static bool vector_slice(const char *s, unsigned n, act_word_t *out) {
  * :+ are parameter choices, never signed arithmetic offsets. */
 bool act_window_word(const char *s, shell_source_span_t word, act_word_t *out) {
   unsigned start = word.start, end = start + word.length;
-  if (word.length < 8 ||
-      memcmp(s + start,
-             "\"$"
-             "{@:",
-             5) ||
+  if (word.length < 8 || memcmp(s + start, "\"${", 3) ||
       memcmp(s + end - 2, "}\"", 2))
     return false;
-  unsigned at = start + 5;
+  unsigned at = start + 3;
   end -= 2;
+  shell_source_span_t array = {0};
+  if (!memcmp(s + at, "@:", 2))
+    at += 2;
+  else {
+    unsigned begin = at;
+    while (at < end && s[at] != '[')
+      ++at;
+    array = (shell_source_span_t){begin, at - begin};
+    if (end - at <= 4 || memcmp(s + at, "[@]:", 4) || !act_array_name(s, array))
+      return false;
+    act_word_t simple;
+    if (act_array_word(s, word, &simple))
+      return false;
+    at += 4;
+  }
   if (shell_ascii_in("+-?=", s[at]))
     return false;
   unsigned split = at;
@@ -4718,10 +4729,11 @@ bool act_window_word(const char *s, shell_source_span_t word, act_word_t *out) {
       return false;
   }
   act_word_t literal;
-  if (vector_slice(s + start + 3, end - start - 3, &literal))
+  if (!array.length && vector_slice(s + start + 3, end - start - 3, &literal))
     return false;
   *out = (act_word_t){.role = ACT_WINDOW,
-                      .other = ACT_VECTOR,
+                      .other = array.length ? ACT_VALUES : ACT_VECTOR,
+                      .bytes = array,
                       .fallback = {at, split - at},
                       .limited = split < end};
   if (split < end)
@@ -6005,7 +6017,9 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       continue;
     }
     if (r->words[i].role == ACT_WINDOW) {
-      if (!p->numbers || (!function && !p->positionals) ||
+      if (!p->numbers ||
+          (r->words[i].other == ACT_VALUES ? !p->indexed_arrays
+                                           : (!function && !p->positionals)) ||
           (op.kind != ACT_REQUEST && op.kind != ACT_CALL &&
            op.kind != ACT_REPLACE))
         return SHELL_DEP_EUNMODELED;

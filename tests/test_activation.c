@@ -38057,7 +38057,71 @@ static void computed_iteration_window(void) {
   }
 }
 
+static void computed_sparse_selection(void) {
+  {
+    char bank[4096] = "A[1]=a; A[3]=b; A[6]=c; i=2; n=2; hit \"${A[@]:i:n}\"; "
+                      "i=-1; hit \"${A[@]:i}\"";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    e.indexed_arrays = true;
+    seen_t seen = {0};
+    shell_act_report_t report = {0};
+    CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+          SHELL_DEP_OK);
+    CHECK(seen.count == 2 && seen.fields[0] == 2 && seen.fields[1] == 1 &&
+          bank[seen.arg[0]] == 98 && bank[seen.arg[1]] == 99);
+  }
+  {
+    {
+      char bank[4096] = "A[1]=x; i=1; hit \"${A[@]:i++:1}\"";
+      unsigned n = (unsigned)strlen(bank);
+      shell_source_span_t storage[1024];
+      shell_act_numbers_t numbers;
+      CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                      &numbers) == SHELL_DEP_OK);
+      shell_act_entry_t e = clean;
+      e.extended_loops = true;
+      e.numbers = &numbers;
+      e.bank_size = numbers.used;
+      e.indexed_arrays = true;
+      seen_t seen = {0};
+      shell_act_report_t report = {0};
+      CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+            SHELL_DEP_EUNMODELED);
+      CHECK(!seen.count);
+    }
+  }
+  {
+    {
+      char bank[4096] = "A[1]=x; i=1; hit \"${A[@]:i:-1}\"";
+      unsigned n = (unsigned)strlen(bank);
+      shell_source_span_t storage[1024];
+      shell_act_numbers_t numbers;
+      CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                      &numbers) == SHELL_DEP_OK);
+      shell_act_entry_t e = clean;
+      e.extended_loops = true;
+      e.numbers = &numbers;
+      e.bank_size = numbers.used;
+      e.indexed_arrays = true;
+      seen_t seen = {0};
+      shell_act_report_t report = {0};
+      CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+            SHELL_DEP_EUNMODELED);
+      CHECK(!seen.count);
+    }
+  }
+}
+
 int main(void) {
+  computed_sparse_selection();
   computed_iteration_window();
   computed_vector_bounds();
   cursor_retry_budget();
