@@ -594,7 +594,9 @@ typedef enum {
   ACT_EXIT_DEFAULT,
   ACT_EXIT_CAPTURE,
   ACT_EXIT_LOOKUP,
-  ACT_EXIT_IGNORE
+  ACT_EXIT_IGNORE,
+  ACT_EXIT_LIST,
+  ACT_EXIT_LITERAL
 } act_action_kind_t;
 typedef struct {
   act_action_kind_t kind;

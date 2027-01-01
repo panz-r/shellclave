@@ -457,7 +457,8 @@ typedef struct {
   bool empty_environment; /* exec -c: no inherited or prefixed exports. */
   bool handoff; /* A successful exec; model supplies successor status. */
   bool drain;   /* Raw provider byte describes completion after EOF only. */
-  /* Separate registration snapshot and actual execution argument. */
+  /* For a named first field only: separate registration snapshot and actual
+   * execution argument. */
   bool exit_action, captured, registered_known;
   shell_source_span_t action_name, registered;
   unsigned char incoming_exit;

@@ -191,7 +191,11 @@ typedef struct {
   act_frame_t root;
   option_cursor_t saved_parser[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
   act_jobs_t jobs;
-  act_registration_t registration;
+  struct {
+    act_action_t action;
+    unsigned count;
+    act_registration_t slots[SHELL_ACT_ARGS];
+  } registration;
   unsigned exit_depth, exit_activation;
   unsigned reading, read_depth;
   uint32_t active_files;
@@ -2102,15 +2106,30 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     if (op->kind == ACT_TRAP) {
       if (m->worker)
         return SHELL_DEP_EUNMODELED;
-      act_action_t action = {.kind = (act_action_kind_t)op->value,
-                             .name = p->words[op->words].bytes,
-                             .command = op->head,
-                             .site = op->site};
-      shell_dep_error_t st =
-          act_register(&m->jobs, p->source, &action, &m->registration);
+      act_action_kind_t kind = (act_action_kind_t)op->value;
+      m->registration.action =
+          (act_action_t){.kind = kind, .command = op->head, .site = op->site};
+      m->registration.count =
+          kind == ACT_EXIT_LIST
+              ? op->count
+              : (kind == ACT_EXIT_CAPTURE || kind == ACT_EXIT_LOOKUP ? 1u : 0u);
+      shell_dep_error_t st = SHELL_DEP_OK;
+      for (unsigned j = 0; j < m->registration.count; ++j) {
+        const act_word_t *w = p->words + op->words + j;
+        act_action_t a = m->registration.action;
+        a.kind = kind == ACT_EXIT_LIST ? (act_action_kind_t)w->index : kind;
+        a.name = w->bytes;
+        act_registration_t *slot = m->registration.slots + j;
+        if (a.kind == ACT_EXIT_LITERAL) {
+          *slot = (act_registration_t){
+              .action = a, .registered = w->bytes, .known = true};
+          continue;
+        }
+        st = act_register(&m->jobs, p->source, &a, slot);
+        if (st)
+          return st;
+      }
       ++m->report.action_writes;
-      if (st != SHELL_DEP_OK)
-        return st;
       current = (act_completion_t){.byte = op->negated ? 1u : 0u};
       continue;
     }
@@ -3778,7 +3797,7 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
   /* A failed PATH search precedes trap reset. A fatal directory
    * rejection happens after that reset. Returning failures restore traps. */
   if (m.report.fatal_image && result.byte == 126u)
-    m.registration = (act_registration_t){0};
+    m.registration.action.kind = ACT_EXIT_DEFAULT;
   m.report.explicit_exit = result.reason == ACT_TERMINATE;
   m.report.launches = m.jobs.issued;
   m.report.pending = m.jobs.live;
@@ -3800,41 +3819,54 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
     if (st)
       return st;
   }
-  const act_registration_t *reg = &m.registration;
+  const act_action_t *action = &m.registration.action;
   m.report.action_ignored =
-      !m.report.replaced && reg->action.kind == ACT_EXIT_IGNORE;
-  if (!m.report.replaced && (reg->action.kind == ACT_EXIT_CAPTURE ||
-                             reg->action.kind == ACT_EXIT_LOOKUP)) {
+      !m.report.replaced && action->kind == ACT_EXIT_IGNORE;
+  if (!m.report.replaced &&
+      (action->kind == ACT_EXIT_CAPTURE || action->kind == ACT_EXIT_LOOKUP ||
+       action->kind == ACT_EXIT_LIST)) {
     if (m.report.requests == SHELL_ACT_EVENTS || m.report.steps == ACT_STEPS)
       return SHELL_DEP_ETRUNC;
-    shell_source_span_t field;
-    st = act_exit_field(&m.jobs, p->source, reg, &field);
-    if (st != SHELL_DEP_OK)
-      return st;
+    shell_source_span_t fields[SHELL_ACT_ARGS];
+    shell_act_glob_t origins[SHELL_ACT_ARGS];
+    unsigned used = 0;
+    for (unsigned j = 0; j < m.registration.count; ++j) {
+      const act_registration_t *slot = m.registration.slots + j;
+      if (slot->action.kind == ACT_EXIT_LITERAL) {
+        fields[j] = slot->registered;
+        continue;
+      }
+      st = act_exit_field(&m.jobs, p->source, slot, fields + j);
+      if (st)
+        return st;
+      shell_act_glob_t origin = slot->origin;
+      if (slot->action.kind == ACT_EXIT_LOOKUP)
+        origin = act_lookup(&m.jobs, p->source, slot->action.name)->origin;
+      if (origin.pattern.length) {
+        origin.first = j;
+        origin.word = j + 1;
+        origins[used++] = origin;
+      }
+    }
+    const act_registration_t *reg = m.registration.slots;
     shell_act_request_t request = {.source = p->source,
-                                   .site = reg->action.site,
-                                   .command = reg->action.command,
-                                   .args = {&field, 1},
+                                   .site = action->site,
+                                   .command = action->command,
+                                   .args = {fields, m.registration.count},
                                    .ordinal = m.report.requests,
                                    .character_mode = m.mode,
                                    .live = m.jobs.live,
                                    .exit_action = true,
                                    .depth = m.exit_depth,
                                    .activation = m.exit_activation,
-                                   .captured =
-                                       reg->action.kind == ACT_EXIT_CAPTURE,
-                                   .registered_known = reg->known,
-                                   .action_name = reg->action.name,
-                                   .registered = reg->registered,
-                                   .incoming_exit = result.byte};
-    shell_act_glob_t origin = reg->origin;
-    if (reg->action.kind == ACT_EXIT_LOOKUP)
-      origin = act_lookup(&m.jobs, p->source, reg->action.name)->origin;
-    if (origin.pattern.length) {
-      origin.first = 0;
-      origin.word = 1;
-      request.globs = &origin;
-      request.glob_count = 1;
+                                   .incoming_exit = result.byte,
+                                   .globs = used ? origins : NULL,
+                                   .glob_count = used};
+    if (m.registration.count && reg->action.kind != ACT_EXIT_LITERAL) {
+      request.captured = reg->action.kind == ACT_EXIT_CAPTURE;
+      request.registered_known = reg->known;
+      request.action_name = reg->action.name;
+      request.registered = reg->registered;
     }
     m.report.before_action = result.byte;
     st = dispatch(&m, &request, &m.report.action_raw);
@@ -4469,6 +4501,51 @@ shell_dep_error_t act_inventory(const char *s, size_t length,
                                 act_inventory_t *out) {
   return inventory(false, false, s, length, out);
 }
+/* This is a second command language boundary. Refuse shell control
+ * words as well as builtins even inside the outer action quotes. */
+static bool action_head(const char *s, shell_source_span_t head) {
+  static const char *const syntax[] = {
+      "if",   "then",  "else",     "elif", "fi",    "case",
+      "esac", "while", "until",    "for",  "in",    "select",
+      "do",   "done",  "function", "time", "coproc"};
+  if (!atom(s, head) || s[head.start] == '-' ||
+      shell_ascii_digit((unsigned char)s[head.start]) ||
+      shell_source_word_is_builtin(s + head.start, head.length))
+    return false;
+  for (size_t i = 0; i < sizeof syntax / sizeof syntax[0]; ++i)
+    if (spelling(s, head, syntax[i]))
+      return false;
+  return true;
+}
+static shell_dep_error_t exit_words(act_program_t *p, shell_source_span_t word,
+                                    act_op_t *op, act_action_t *a) {
+  const char *s = p->source;
+  unsigned at = word.start, end = at + word.length;
+  if (word.length < 3 || (s[at] != 39 && s[at] != '"') || s[end - 1] != s[at])
+    return SHELL_DEP_EUNMODELED;
+  ++at;
+  --end;
+  unsigned start = at;
+  while (at < end && s[at] != ' ' && s[at] != '\t')
+    ++at;
+  a->command = (shell_source_span_t){start, at - start};
+  a->kind = ACT_EXIT_LIST;
+  op->count = 0;
+  while ((at = blanks(s, at, end)) < end) {
+    if (op->count == SHELL_ACT_ARGS || p->used == ACT_WORDS)
+      return SHELL_DEP_ETRUNC;
+    start = at;
+    while (at < end && s[at] != ' ' && s[at] != '\t')
+      ++at;
+    shell_source_span_t part = {start, at - start};
+    act_word_t field = {.index = ACT_EXIT_LITERAL, .bytes = part};
+    if (!atom(s, part))
+      return SHELL_DEP_EUNMODELED;
+    p->words[p->used++] = field;
+    ++op->count;
+  }
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
                                       act_link_t incoming, bool function) {
   if (p->count == ACT_OPS || r->count > ACT_WORDS - p->used)
@@ -4775,7 +4852,12 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
         action.kind = ACT_EXIT_DEFAULT;
       else if (spelling(s, word, "''") || spelling(s, word, "\"\""))
         action.kind = ACT_EXIT_IGNORE;
-      else if (!act_action_decode(s, word, &action))
+      else if (!act_action_decode(s, word, &action)) {
+        shell_dep_error_t err = exit_words(p, word, &op, &action);
+        if (err)
+          return err;
+      }
+      if (action.command.length && !action_head(s, action.command))
         return SHELL_DEP_EUNMODELED;
       for (unsigned d = 0; d < p->definitions; ++d)
         if (same(s, action.command, p->defs[d].name))
@@ -4783,9 +4865,11 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       op.kind = ACT_TRAP;
       op.head = action.command;
       op.value = (unsigned char)action.kind;
-      op.count = 1;
-      p->words[p->used++] =
-          (act_word_t){.role = ACT_NAMED, .bytes = action.name};
+      if (action.kind != ACT_EXIT_LIST) {
+        op.count = 1;
+        p->words[p->used++] =
+            (act_word_t){.role = ACT_NAMED, .bytes = action.name};
+      }
       p->ops[p->count++] = op;
       p->uses_exit = true;
       return SHELL_DEP_OK;

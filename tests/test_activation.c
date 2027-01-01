@@ -32890,7 +32890,50 @@ static void exit_option_and_status(void) {
         (!seen.count));
 }
 
+static void exit_static_vector(void) {
+  const char *s = "trap 'cleanup -- log tmp' EXIT; exit 23";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.exit_actions = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.action_ran && r.status == 23 && seen.count == 1 &&
+        seen.fields[0] == 3 && seen.width[0] == 2);
+  s = "trap 'flush' EXIT; false";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_OK &&
+        (r.status == 1 && seen.count == 1 && !seen.fields[0]));
+  s = "trap 'if A' EXIT";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_EUNMODELED &&
+        (!seen.count));
+  s = "trap 'cleanup A; run' EXIT";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_EUNMODELED &&
+        (!seen.count));
+  s = "trap 'cleanup *' EXIT";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_EUNMODELED &&
+        (!seen.count));
+  s = "trap 'cleanup 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17' EXIT";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_ETRUNC &&
+        (!seen.count));
+  s = "trap '2' EXIT";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_EUNMODELED &&
+        (!seen.count));
+}
+
 int main(void) {
+  exit_static_vector();
   exit_option_and_status();
   case_path_extrema();
   case_result_observations();
