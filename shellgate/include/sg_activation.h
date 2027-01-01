@@ -90,6 +90,10 @@ typedef struct {
    * completion. A negation or coincident equal byte cannot qualify.
    * Delegated outcomes cannot stand in for shell status. */
   bool propagate_failure;
+  /* Nonempty: borrow this exact sequence of handler labels for
+   * each selected arm. Attempt order counts wrapper before helper. */
+  const uint64_t *sequence;
+  unsigned steps;
 } sg_act_arm_rule_t;
 /* A selected handler requires an active case and an exact subject
  * in this borrowed set. Empty set permits no subject. Byte storage
@@ -146,6 +150,7 @@ typedef struct {
   /* Optional exact raw outcomes that retire a required_family
    * obligation. An attempt can still consume one-shot eligibility. */
   const sg_act_outcomes_t *credit;
+  uint64_t label; /* Policy-authored protocol step, not a command ID. */
 } sg_act_handler_t;
 /* Bit i addresses final descriptor i (0..9). Unset bits impose no
  * condition. A grant describes a capability, never actual byte use. */
@@ -2101,6 +2106,7 @@ typedef enum {
   SG_ACT_RESULT_PEAK,
   SG_ACT_RESULT_FENCE,
   SG_ACT_ARM_MASKED,
+  SG_ACT_ARM_SEQUENCE,
   SG_ACT_RESULT_ORDER,
   SG_ACT_MISSING_HANDLER,
   SG_ACT_RESOURCE_BARRIER,

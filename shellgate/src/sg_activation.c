@@ -1640,6 +1640,16 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
       a->stage_keys[witness - 1].spent = true;
     if (witness)
       a->retiring[delegated ? 1 : 0] = witness;
+    const sg_act_arm_rule_t *policy = a->rule->arms;
+    if (policy && policy->steps && selected_case(policy, visit) &&
+        a->result.finding == SG_ACT_CLEAR) {
+      unsigned step = a->arm_count[visit->identity];
+      if (step >= policy->steps || !h->label ||
+          policy->sequence[step] != h->label) {
+        note(a, SG_ACT_ARM_SEQUENCE, r->site, r->ordinal);
+        a->result.dispatch_id = visit->identity;
+      }
+    }
     if (a->rule->arms)
       ++a->arm_count[visit->identity];
     if (a->rule->arms && selected_case(a->rule->arms, visit)) {
@@ -5217,6 +5227,11 @@ static void close_arm(void *opaque, const shell_act_case_t *v, unsigned ordinal,
     a->result.dispatch_id = id;
     return;
   }
+  if (q->steps && n != q->steps) {
+    note(a, SG_ACT_ARM_SEQUENCE, v->arm, ordinal);
+    a->result.dispatch_id = id;
+    return;
+  }
   if (n < q->minimum || credit < q->minimum_credit ||
       (q->maximum && n > q->maximum)) {
     note(a,
@@ -5913,6 +5928,8 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->arms && rule->arms->steps > 2u * SHELL_ACT_EVENTS)
+    return true;
   if (rule->arms && (rule->arms->kinds & ~7u))
     return true;
   if (rule->arms &&
