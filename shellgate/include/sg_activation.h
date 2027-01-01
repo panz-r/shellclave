@@ -1701,6 +1701,12 @@ typedef struct {
    * original fields removed by shifts and all replacement bytes installed. */
   unsigned transactions, shifted_limit;
   uint64_t installed_limit;
+  /* Consume the original vector in order: each selected event
+   * attempts the next uncredited field. Advance on an accepted raw
+   * result (default zero). Never discard an uncredited field. Use
+   * suffix_only with replacements. same_origin checks ranges too. */
+  bool acknowledged;
+  const sg_act_outcomes_t *credit;
 } sg_act_cursor_t;
 /* Per actual activation of the exact definition name span in this
  * immutable source. Setup failures do not enter a function. */
@@ -2503,6 +2509,7 @@ typedef enum {
   SG_ACT_FRAME_BATCH,
   SG_ACT_FRAME_CHECKPOINT,
   SG_ACT_FRAME_CHURN,
+  SG_ACT_FRAME_SKIP,
   SG_ACT_FRAME_ESCAPE,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,

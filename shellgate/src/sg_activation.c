@@ -333,6 +333,7 @@ typedef struct {
     unsigned char last_raw;
     unsigned transactions, shifted;
     uint64_t installed;
+    unsigned acknowledged, retired;
     unsigned events, credit, last, failed, progress;
     unsigned char first_error;
   } frames[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
@@ -4964,6 +4965,21 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
             frame_note(a, owner, SG_ACT_FRAME_HANDLE, f.raw);
       }
       a->frames[d].last_raw = f.raw;
+      if (contract->cursor && contract->cursor->acknowledged) {
+        if (!f.keyed || f.alternative)
+          return SHELL_DEP_EUNMODELED;
+        unsigned j = a->frames[d].acknowledged;
+        if (r->stage || r->child != owner->shell ||
+            r->worker != owner->worker || j >= owner->entry.count ||
+            !key_equal(r->source, f.key, owner->entry.fields[j]) ||
+            (contract->same_origin &&
+             owner->entry.fields[j].start != f.key.start))
+          frame_note(a, owner, SG_ACT_FRAME_SKIP, f.raw);
+        else if (contract->cursor->credit
+                     ? permits_byte(contract->cursor->credit, f.raw)
+                     : !f.raw)
+          ++a->frames[d].acknowledged;
+      }
       if (contract->forward_from) {
         unsigned base = contract->forward_from - 1u;
         bool ok =
@@ -6331,6 +6347,14 @@ static shell_dep_error_t audit_position(void *opaque, const act_position_t *v) {
       (q->shifted_limit && a->frames[d].shifted > q->shifted_limit) ||
       (q->installed_limit && a->frames[d].installed > q->installed_limit))
     frame_note(a, v->call, SG_ACT_FRAME_CHURN, v->raw);
+  if (q->acknowledged && !v->raw) {
+    if (v->replace && !q->suffix_only)
+      return SHELL_DEP_EUNMODELED;
+    if (v->after.count <= v->before.count)
+      a->frames[d].retired += v->before.count - v->after.count;
+    if (a->frames[d].retired > a->frames[d].acknowledged)
+      frame_note(a, v->call, SG_ACT_FRAME_SKIP, 0);
+  }
   if (q->immutable && (v->replace || (!v->raw && v->amount)))
     frame_note(a, v->call, SG_ACT_FRAME_MUTATED, v->raw);
   return SHELL_DEP_OK;
