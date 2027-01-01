@@ -2278,7 +2278,32 @@ static void approved_source_bytes_drive_subsequent_policy(void) {
   st_policy_free(ok);
 }
 
+static void source_branches_retain_correlated_status(void) {
+  const char *s = ". /i; op \"$v\""
+                  "/i"
+                  "if probe; then v=A; else v=B; fi";
+  unsigned n = 13;
+  shell_act_file_t file = {FIELD(n, 2), FIELD(n + 2, 32), 23, 42};
+  shell_act_entry_t entry = clean;
+  entry.files = &file;
+  entry.file_count = 1;
+  entry.bank_size = strlen(s);
+  st_policy_t *a = shape("probe"), *b = shape("op A"), *c = shape("op B");
+  sg_act_form_t forms[] = {{.shape = a, .alternative = true, .other = 8},
+                           {.shape = b, .raw = 3},
+                           {.shape = c, .raw = 4}};
+  sg_act_rule_t rule = {.forms = forms, .count = 3};
+  sg_act_paths_t paths = sg_act_paths(s, n, &entry, &rule);
+  CHECK(paths.complete && paths.routes == 2 && paths.normal[0] == 24);
+  rule.count = 2;
+  CHECK(!sg_act_paths(s, n, &entry, &rule).complete);
+  st_policy_free(a);
+  st_policy_free(b);
+  st_policy_free(c);
+}
+
 int main(void) {
+  source_branches_retain_correlated_status();
   approved_source_bytes_drive_subsequent_policy();
   version_grants_do_not_cross_pair();
   only_reached_bindings_receive_sites();
