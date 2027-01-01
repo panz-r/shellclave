@@ -2541,7 +2541,38 @@ static void typed_path_changes_do_not_escape_workers(void) {
   st_policy_free(shape_op);
 }
 
+static void path_writes_follow_branches_and_sources(void) {
+  const char *s = "false && PATH=/b; op; . /i; op"
+                  "/i"
+                  "dir=/b; PATH=\"$dir\"";
+  unsigned n = 30;
+  shell_act_file_t file = {FIELD(n, 2), FIELD(n + 2, 19), 23, 42};
+  shell_act_entry_t entry = clean;
+  entry.files = &file;
+  entry.file_count = 1;
+  entry.bank_size = strlen(s);
+  st_policy_t *shape_op = shape("op");
+  shell_act_candidate_t table[] = {{"/a/op", 5, 11}, {"/b/op", 5, 22}};
+  shell_act_search_t search = {
+      .candidates = table, .count = 2, .path = "/a:/b", .length = 5};
+  shell_act_entry_t e = clean;
+  e.search = &search;
+  sg_act_form_t f = {.shape = shape_op, .raw = 7};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  uint64_t ids[] = {11};
+  rule.check_tools = true;
+  rule.tools = ids;
+  rule.tool_count = 1;
+  entry.search = e.search;
+  sg_act_result_t r = sg_act_evaluate(s, n, &entry, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.ordinal == 1 && r.executable == 22);
+  CHECK(sg_act_evaluate("PATH=/b; op", 11, &clean, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  st_policy_free(shape_op);
+}
+
 int main(void) {
+  path_writes_follow_branches_and_sources();
   typed_path_changes_do_not_escape_workers();
   approved_tools_need_the_resolved_identity();
   same_argv_can_have_distinct_executable_contracts();

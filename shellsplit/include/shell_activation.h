@@ -124,7 +124,9 @@ typedef struct {
 typedef struct {
   bool clean_entry, ordinary_bindings;
   /* Optional stable search catalog. path is the initial PATH value;
-   * an empty PATH cannot resolve a bare name. No implicit CWD search. */
+   * an empty PATH cannot resolve a bare name. No implicit CWD search.
+   * PATH must be ordinary and writable. Admitted writes take effect
+   * immediately; the old search hit cannot outlive a PATH assignment. */
   const shell_act_search_t *search;
   /* Optional bank. Source points at bank_size immutable bytes; only
    * its first length bytes are the submitted script. Files borrow spans

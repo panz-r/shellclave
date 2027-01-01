@@ -886,7 +886,7 @@ shell_dep_error_t act_request(const char *s, unsigned start, unsigned end,
         r.head = (shell_source_span_t){w.start, width};
         if (!identifier(s, r.head) ||
             (!shell_builtin_plain_scalar_name(s + w.start, width) &&
-             !spelling(s, r.head, "LC_ALL")))
+             !spelling(s, r.head, "LC_ALL") && !spelling(s, r.head, "PATH")))
           return SHELL_DEP_EUNMODELED;
         shell_source_span_t rhs = {w.start + width + 1u, w.length - width - 1u},
                             ref;
@@ -1049,6 +1049,11 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
     return SHELL_DEP_EUNMODELED;
   if (r->assign)
     op.kind = r->local ? ACT_LOCAL : ACT_ASSIGN;
+  if ((r->assign || r->save) && spelling(p->source, r->head, "PATH")) {
+    if (r->local || r->save)
+      return SHELL_DEP_EUNMODELED;
+    op.kind = ACT_PATH;
+  }
   if ((r->assign || r->save) && spelling(p->source, r->head, "LC_ALL")) {
     if (r->local || r->save || r->words[0].role != ACT_LITERAL)
       return SHELL_DEP_EUNMODELED;
