@@ -6642,7 +6642,20 @@ static void unquoted_selector_is_not_a_pathname_expansion(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void absent_positional_selects_empty_not_missing_branch(void) {
+  const char *s =
+      "f(){ case \"$2\" in \"\") alpha ;; *) beta ;; esac; }; f A; f B C";
+  shell_act_entry_t e = clean;
+  e.case_dispatch = true;
+  seen_t seen = {.status = {0}};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 2 && s[seen.head[0]] == 'a' && s[seen.head[1]] == 'b');
+}
+
 int main(void) {
+  absent_positional_selects_empty_not_missing_branch();
   unquoted_selector_is_not_a_pathname_expansion();
   sourced_case_keeps_the_callers_scope();
   source_case_ownership_is_structural();

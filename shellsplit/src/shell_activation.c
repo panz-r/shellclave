@@ -511,8 +511,12 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (op->status_subject)
         act_status_subject(current.byte, &selector);
       else {
-        st = act_subject(p->source, &m->jobs, p->words + op->words, args,
-                         &selector);
+        const act_word_t *input = p->words + op->words;
+        if (input->role == ACT_INDEX && (unsigned)input->index > args.count) {
+          selector = (act_subject_t){.bytes = ""};
+          st = SHELL_DEP_OK;
+        } else
+          st = act_subject(p->source, &m->jobs, input, args, &selector);
         if (st != SHELL_DEP_OK)
           return st;
       }

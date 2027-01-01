@@ -233,8 +233,8 @@ typedef struct {
    * success. */
   bool extended_loops;
   /* Opt-in case statements over one resolved scalar or status byte.
-   * Require default case options (case-sensitive, extglob disabled).
-   * Unsupported or ambiguous reached matches refuse the proof. */
+   * Require default case options (nounset off, case-sensitive, extglob
+   * disabled). Unsupported or ambiguous reached matches refuse the proof. */
   bool case_dispatch;
   /* Optional complete fixed CWD inventory in the bank. LC_ALL=C,
    * ordinary byte ordering, globskipdots, no GLOBIGNORE, GLOBSORT
