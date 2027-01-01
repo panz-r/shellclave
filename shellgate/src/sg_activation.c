@@ -389,6 +389,8 @@ static void close_pass(void *opaque, const shell_act_iteration_t *visit,
   (void)completion;
   audit_t *a = opaque;
   const sg_act_pass_t *rule = a->rule->pass;
+  if (same_owner(rule, visit))
+    ++a->result.completed_passes;
   unsigned count =
       rule->success_minimum ? a->successes[visit->id] : a->events[visit->id];
   if (same_owner(rule, visit) && count < rule->minimum &&
@@ -726,6 +728,9 @@ static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
       a->result.status = SG_EFFECT_UNKNOWN;
     return;
   }
+  if (a->rule->pass && a->rule->pass->require_entry &&
+      !a->result.completed_passes)
+    note(a, SG_ACT_PASS_ABSENT, a->rule->pass->site, a->result.report.requests);
   if (a->rule->join_drains && (a->drain & a->result.report.pending)) {
     unsigned i = shell_ctz64(a->drain);
     note(a, SG_ACT_UNJOINED_DRAIN, a->launches[i].site, a->launches[i].ordinal);

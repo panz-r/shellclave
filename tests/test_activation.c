@@ -6117,7 +6117,25 @@ static void wrapped_events_use_their_own_key_and_raw_result(void) {
   st_policy_free(inner);
 }
 
+static void zero_pass_is_not_proof_of_participation(void) {
+  const char *s = "for x in; do op unused; done";
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  st_policy_t *p = shape("op *");
+  sg_act_form_t f = {.shape = p, .key = 1, .pass_event = true};
+  sg_act_pass_t scope = {
+      .site = FIELD(0, strlen(s)), .minimum = 1, .require_entry = true};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .pass = &scope};
+  sg_act_result_t r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_PASS_ABSENT && !r.report.iterations &&
+        !r.report.requests);
+  scope.require_entry = false;
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).complete);
+  st_policy_free(p);
+}
+
 int main(void) {
+  zero_pass_is_not_proof_of_participation();
   wrapped_events_use_their_own_key_and_raw_result();
   pass_success_and_attempts_are_independent();
   nested_events_can_be_scoped_to_the_outer_item();

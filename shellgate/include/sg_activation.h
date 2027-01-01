@@ -278,6 +278,7 @@ typedef struct {
   bool descendants;     /* Charge nested work to the nearest selected owner. */
   bool success_minimum; /* Minimum counts raw successes. Max always counts
                            attempts. */
+  bool require_entry;   /* Require at least one completed selected body. */
 } sg_act_pass_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -404,6 +405,7 @@ typedef struct {
 typedef enum {
   SG_ACT_CLEAR,
   SG_ACT_PASS_LIMIT,
+  SG_ACT_PASS_ABSENT,
   SG_ACT_PASS_MISSING,
   SG_ACT_PASS_KEY,
   SG_ACT_SOURCE_VERSION,
@@ -442,6 +444,7 @@ typedef struct {
   sg_effect_status_t status;
   shell_dep_error_t analysis;
   sg_act_finding_t finding;
+  unsigned completed_passes;     /* Only at the selected site. */
   unsigned pass_id, peak_events; /* One-based violation id and observed peak. */
   shell_source_span_t pattern;   /* Offending pathname word. */
   uint32_t setting_bits;         /* Known violated axes at the witness. */
