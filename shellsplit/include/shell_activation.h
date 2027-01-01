@@ -367,10 +367,16 @@ typedef struct {
    * success. */
   bool extended_loops;
   /* Opt-in whole quoted default and alternate expansions over ordinary
-   * scalars or positive positional indices. Root positional list empty,
-   * nounset off. Only an explicit unset or absence premise proves missing.
-   * Fallback is a single literal or simple reference, never shell code. */
+   * scalars or positive positional indices. Root positional list empty unless
+   * supplied, nounset off. Only an explicit unset or absence premise proves
+   * missing. Fallback is a single literal or simple reference, never shell
+   * code. */
   bool parameter_choices;
+  /* Optional borrowed initial positional vector (excluding $0), not
+   * source syntax. Each field must address the immutable source bank;
+   * count zero admits NULL fields. Nounset off. No implicit function
+   * activation. Without this profile root arguments start empty. */
+  const shell_act_args_t *positionals;
   /* Opt-in foreground ( list ) with successful child creation and
    * normal wait. No asynchronous jobs or traps.
    * Pathname expansion uses the same stable directory premise.
@@ -414,7 +420,7 @@ typedef struct {
    * its first length bytes are the submitted script. Files borrow spans
    * through the query. A zero count needs no table or extra storage.
    * Every binding must hold throughout all modeled routes, including
-   * concurrent effects. Root positionals start empty under this profile.
+   * concurrent effects. Root positionals start empty unless supplied.
    * Source and dot require exact absolute paths. Each body is lowered
    * once and evaluated in current scope, including on failure. Unsupported
    * bodies or reached missing bindings refuse the proof. Only direct

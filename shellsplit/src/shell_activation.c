@@ -154,6 +154,7 @@ typedef struct {
   void *context;
   shell_act_report_t report;
   act_stack_t stack;
+  act_frame_t root;
   act_jobs_t jobs;
   act_registration_t registration;
   unsigned exit_depth, exit_activation;
@@ -286,8 +287,9 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
   unsigned previous_end = 0;
   act_completion_t current = *out;
   for (unsigned i = first; i < end; ++i) {
-    act_frame_t *frame =
-        m->stack.depth ? &m->stack.frames[m->stack.depth - 1u] : NULL;
+    act_frame_t *frame = m->stack.depth ? &m->stack.frames[m->stack.depth - 1u]
+                         : p->positionals ? &m->root
+                                          : NULL;
     shell_act_args_t args =
         frame ? (shell_act_args_t){frame->values.fields + frame->offset,
                                    frame->values.count - frame->offset}
@@ -1414,6 +1416,11 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
     if (init != SHELL_DEP_OK)
       return init;
   }
+  if (p->positionals && p->positionals->count) {
+    m.root.values.count = p->positionals->count;
+    memcpy(m.root.values.fields, p->positionals->fields,
+           p->positionals->count * sizeof *p->positionals->fields);
+  }
   m.jobs.initial = p->initial;
   m.jobs.initial_count = p->initial_count;
   for (unsigned i = 0; i < p->initial_count; ++i) {
@@ -2269,8 +2276,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
           op.kind != ACT_CALL)
         return SHELL_DEP_EUNMODELED;
       p->uses_patterns = true;
-    } else if (!function && r->words[i].role != ACT_LITERAL &&
-               r->words[i].role != ACT_NAMED)
+    } else if (!function && !p->positionals &&
+               r->words[i].role != ACT_LITERAL && r->words[i].role != ACT_NAMED)
       return SHELL_DEP_EUNMODELED;
     p->words[p->used++] = r->words[i];
   }
@@ -2662,7 +2669,8 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
 }
 static bool drain_reserved(const char *s, shell_source_span_t n,
                            shell_source_span_t owner);
-static shell_dep_error_t compile_profile(bool children, bool braces,
+static shell_dep_error_t compile_profile(const shell_act_args_t *positionals,
+                                         bool children, bool braces,
                                          bool extended, bool cases, bool pipes,
                                          bool choices, const shell_act_io_t *io,
                                          const char *s, size_t length,
@@ -2672,6 +2680,7 @@ static shell_dep_error_t compile_profile(bool children, bool braces,
   if (st != SHELL_DEP_OK)
     return st;
   act_program_t p = {.source = s,
+                     .positionals = positionals,
                      .subshells = children,
                      .braces = braces,
                      .extended_loops = extended,
@@ -2993,10 +3002,23 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
   if (!entry->clean_entry || !entry->ordinary_bindings ||
       entry->character_mode > SHELL_DEP_ENTRY_CHARACTERS_UTF8)
     return SHELL_DEP_EUNMODELED;
+  if (entry->positionals) {
+    const shell_act_args_t *v = entry->positionals;
+    if (v->count > SHELL_ACT_ARGS || entry->bank_size > 65536u)
+      return SHELL_DEP_ETRUNC;
+    if (n > entry->bank_size)
+      return SHELL_DEP_EUNMODELED;
+    for (unsigned j = 0; j < v->count; ++j) {
+      shell_source_span_t f = v->fields[j];
+      if (f.start > entry->bank_size || f.length > entry->bank_size - f.start ||
+          memchr(s + f.start, 0, f.length))
+        return SHELL_DEP_EUNMODELED;
+    }
+  }
   shell_dep_error_t st = compile_profile(
-      entry->subshells, entry->brace_groups, entry->extended_loops,
-      entry->case_dispatch, entry->foreground_pipes, entry->parameter_choices,
-      entry->io, s, n, out);
+      entry->positionals, entry->subshells, entry->brace_groups,
+      entry->extended_loops, entry->case_dispatch, entry->foreground_pipes,
+      entry->parameter_choices, entry->io, s, n, out);
   if (st != SHELL_DEP_OK)
     return st;
   if (entry->initial_count) {
@@ -3640,8 +3662,8 @@ shell_dep_error_t act_list_words(act_program_t *p, unsigned at, unsigned end,
 
 shell_dep_error_t act_compile(const char *s, size_t length,
                               act_program_t *out) {
-  return compile_profile(false, false, false, false, false, false, NULL, s,
-                         length, out);
+  return compile_profile(NULL, false, false, false, false, false, false, NULL,
+                         s, length, out);
 }
 
 shell_dep_error_t act_predicate(const char *s, const shell_source_span_t *v,

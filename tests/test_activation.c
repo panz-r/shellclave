@@ -12410,7 +12410,30 @@ static void option_contract_distinguishes_local_flags_from_shopt_leaks(void) {
   CHECK(sg_act_paths(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
 }
 
+static void bank_positionals_distinguish_zero_and_one_empty_argument(void) {
+  const char *s = "alpha \"$@\"; beta \"$1\"x y--";
+  unsigned n = 21;
+  shell_source_span_t fields[] = {FIELD(21, 0), FIELD(21, 3), FIELD(24, 2)};
+  shell_act_args_t initial = {fields, 3};
+  shell_act_entry_t e = clean;
+  e.positionals = &initial;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t report = {0};
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &report) == SHELL_DEP_OK);
+  CHECK(!report.calls && seen.count == 2 && seen.fields[0] == 3 &&
+        seen.fields[1] == 1 && seen.arg[1] == n);
+  initial.count = 0;
+  CHECK(shell_act_analyze(s, 10, &e, observe, &(seen_t){0}, &report) ==
+        SHELL_DEP_OK);
+  fields[0] = FIELD(n, 99);
+  initial.count = 1;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &report) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  bank_positionals_distinguish_zero_and_one_empty_argument();
   option_contract_distinguishes_local_flags_from_shopt_leaks();
   dynamic_scope_requires_a_real_local_owner();
   failed_setup_is_not_an_absent_or_successful_command();
