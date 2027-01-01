@@ -91,6 +91,11 @@ typedef struct shell_act_case {
   /* One-based raw source carried unchanged across modeled boundaries.
    * Unlike producer, includes transitively forwarded results. */
   unsigned forwarded;
+  /* Optional captured scalar subject, independent of incoming $?.
+   * saved_source is one plus the proven raw external ordinal, else zero. */
+  bool saved_subject;
+  unsigned saved_source;
+  unsigned char saved_byte;
   unsigned char incoming;
   bool status_subject, forced;
 } shell_act_case_t;

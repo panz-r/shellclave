@@ -756,6 +756,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       break;
     }
     if (op->kind == ACT_CASE) {
+      const act_binding_t *captured = NULL;
       act_subject_t selector;
       shell_dep_error_t st;
       if (op->stage_index) {
@@ -776,8 +777,14 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         act_status_subject(current.byte, &selector);
       else {
         const act_word_t *input = p->words + op->words;
-        if ((input->role == ACT_INDEX && (unsigned)input->index > args.count) ||
-            (input->role == ACT_NAMED && known_unset(m, input->bytes))) {
+        if (input->role == ACT_NAMED)
+          captured = act_lookup(&m->jobs, p->source, input->bytes);
+        if (captured && captured->kind == ACT_BIND_RESULT) {
+          act_status_subject(captured->result.byte, &selector);
+          st = SHELL_DEP_OK;
+        } else if ((input->role == ACT_INDEX &&
+                    (unsigned)input->index > args.count) ||
+                   (input->role == ACT_NAMED && known_unset(m, input->bytes))) {
           selector = (act_subject_t){.bytes = ""};
           st = SHELL_DEP_OK;
         } else
@@ -794,6 +801,11 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                  .producer = current.producer,
                                  .forwarded = current.forwarded,
                                  .status_subject = op->status_subject};
+      if (captured && captured->kind == ACT_BIND_RESULT) {
+        active.saved_subject = true;
+        active.saved_byte = captured->result.byte;
+        active.saved_source = captured->result.source;
+      }
       if (op->stage_index && !op->stage_count) {
         const shell_act_pipeline_t *last = &m->report.last_pipeline;
         active.pipeline = last->identity;

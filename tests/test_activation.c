@@ -104,6 +104,7 @@ static void canonical_call_fields_do_not_reparse_values(void) {
 
 typedef struct {
   unsigned count;
+  unsigned captured[128], saved_byte[128];
   unsigned workers[128], arm[128], producer[128], forwarded[128];
   bool forced[128];
   bool guard[128];
@@ -141,6 +142,8 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
     s->err_fd[n] = r->fds->slot[2].origin;
   }
   if (r->dispatch) {
+    s->captured[n] = r->dispatch->saved_source;
+    s->saved_byte[n] = r->dispatch->saved_byte;
     s->arm[n] = r->dispatch->entry;
     s->producer[n] = r->dispatch->producer;
     s->forwarded[n] = r->dispatch->forwarded;
@@ -12719,7 +12722,23 @@ static void typed_status_is_not_an_empty_source_span(void) {
   CHECK(act_analyze(&p, observe, &(seen_t){0}, &r) == SHELL_DEP_EUNMODELED);
 }
 
+static void
+saved_case_projects_decimal_without_relabeling_current_status(void) {
+  const char *s = "a; X=A; case \"$X\" in 127) alpha;; *) beta;; esac";
+  act_program_t p;
+  shell_act_entry_t e = clean;
+  e.case_dispatch = true;
+  CHECK(act_prepare(s, strlen(s), &e, &p) == SHELL_DEP_OK);
+  p.words[p.ops[1].words].role = ACT_RESULT;
+  seen_t seen = {.status = {127}};
+  shell_act_report_t r;
+  CHECK(act_analyze(&p, observe, &seen, &r) == SHELL_DEP_OK &&
+        seen.count == 2 && seen.captured[1] == 1 && seen.saved_byte[1] == 127 &&
+        !seen.producer[1] && s[seen.head[1]] == 'a');
+}
+
 int main(void) {
+  saved_case_projects_decimal_without_relabeling_current_status();
   typed_status_is_not_an_empty_source_span();
   input_progress_requires_corresponding_shift();
   ordered_input_cannot_skip_a_failed_record();
