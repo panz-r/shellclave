@@ -3760,6 +3760,20 @@ static void helper_settings_do_not_borrow_wrapper_defaults(void) {
   st_policy_free(inner);
 }
 
+static void export_attribute_belongs_to_the_destination(void) {
+  const char *s = "a b c";
+  act_jobs_t jobs = {0};
+  act_binding_t b = {.name = FIELD(0, 1), .value = FIELD(2, 1)};
+  CHECK(act_store(&jobs, s, b) == SHELL_DEP_OK);
+  jobs.saved[0].exported = true;
+  act_binding_t copy = jobs.saved[0];
+  copy.name = FIELD(2, 1);
+  CHECK(act_store(&jobs, s, copy) == SHELL_DEP_OK && !jobs.saved[1].exported);
+  CHECK(act_declare(&jobs, s, b, 1) == SHELL_DEP_OK && jobs.saved[2].exported);
+  act_unbind(&jobs, 1);
+  CHECK(act_store(&jobs, s, b) == SHELL_DEP_OK && jobs.saved[0].exported);
+}
+
 static void short_index_is_scoped_and_demand_driven(void) {
   st_policy_t *p = shape("fetch *");
   sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
@@ -3789,6 +3803,7 @@ static void short_index_is_scoped_and_demand_driven(void) {
 
 int main(void) {
   short_index_is_scoped_and_demand_driven();
+  export_attribute_belongs_to_the_destination();
   helper_settings_do_not_borrow_wrapper_defaults();
   cluster_values_are_not_reparsed_as_switches();
   cluster_order_changes_effective_settings();

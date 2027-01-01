@@ -1645,9 +1645,11 @@ shell_dep_error_t act_store(act_jobs_t *state, const char *s, act_binding_t b) {
   /* Scope is a property of the destination, never the source of a copy. */
   if (prior) {
     b.scope = prior->scope;
+    b.exported = prior->exported;
     state->saved[prior - state->saved] = b;
   } else {
     b.scope = 0;
+    b.exported = false;
     if (state->bindings == ACT_OPS)
       return SHELL_DEP_ETRUNC;
     state->saved[state->bindings++] = b;
@@ -1685,6 +1687,7 @@ shell_dep_error_t act_declare(act_jobs_t *state, const char *s,
   if (state->bindings == ACT_OPS)
     return SHELL_DEP_ETRUNC;
   binding.scope = depth;
+  binding.exported = current && current->exported;
   state->saved[state->bindings++] = binding;
   return SHELL_DEP_OK;
 }
