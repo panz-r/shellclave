@@ -31490,7 +31490,38 @@ static void axis_authority_tracks_the_selected_alternative_only(void) {
   st_policy_free(z);
 }
 
+static void zip_constraint_checks_coordinates_not_just_values(void) {
+  char bank[4096] = "f(){ send \"$1\" \"$3\"; send \"$2\" \"$3\"; }; f "
+                    "{east,east} {small,small}";
+  unsigned n = strlen(bank);
+  shell_source_span_t words[] = {FIELD(42, 11), FIELD(54, 13)};
+  shell_product_t records[2];
+  shell_product_table_t table = {0};
+  CHECK(shell_product_prepare(bank, n, sizeof bank, words, 2, records,
+                              &table) == SHELL_DEP_OK);
+  shell_act_entry_t e = clean;
+  e.products = &table;
+  e.bank_size = table.used;
+  st_policy_t *b = shape("send * *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = b}, {.shape = z}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  st_policy_t *allow = shape("east small");
+  sg_act_tuples_t tuples = {.first = 1, .width = 1, .allowed = allow};
+  f[0].tuples = &tuples;
+  tuples.width = 2;
+  tuples.zip_axis = 1;
+  sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_TUPLE_ZIP && got.tuple_field == 2 &&
+        got.ordinal == 1);
+  tuples.zip_axis = 0;
+  CHECK(sg_act_evaluate(bank, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(allow);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  zip_constraint_checks_coordinates_not_just_values();
   axis_authority_tracks_the_selected_alternative_only();
   nested_lists_and_ranges_form_one_ordered_axis();
   successful_exit_requires_an_acknowledged_frontier();

@@ -1010,6 +1010,9 @@ typedef struct {
    * its entire spelling as evidence. Literal affixes do not count. */
   unsigned axis;
   uint64_t deny_axis, require_axis;
+  /* One-based axis selected independently in each tuple field.
+   * Require equal alternative ordinals even if the bytes repeat. */
+  unsigned zip_axis;
   unsigned first, width, footer;
   const st_policy_t *allowed;
   /* With claim, test earlier settlement instead of adding credit.
@@ -2151,6 +2154,7 @@ typedef enum {
   SG_ACT_TUPLE_WINDOW,
   SG_ACT_TUPLE_SPLICE,
   SG_ACT_TUPLE_AUTHORITY,
+  SG_ACT_TUPLE_ZIP,
   SG_ACT_CAPTURE_PRODUCER,
   SG_ACT_CAPTURE_REQUIRED,
   SG_ACT_PARSER_CLASS,

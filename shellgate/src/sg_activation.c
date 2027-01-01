@@ -3726,6 +3726,27 @@ static shell_dep_error_t tuple_event(audit_t *a, const shell_act_request_t *r,
       product_claim(a, r, at + q->claim, raw, q);
     if (ok && (q->deny_axis || q->require_axis))
       axis_authority(a, r, at, q);
+    if (q->zip_axis) {
+      unsigned prior = 0;
+      for (unsigned j = 0; j < q->width; ++j) {
+        shell_product_ref_t ref;
+        shell_source_span_t value = r->args.fields[at + j];
+        unsigned choice = 0;
+        if (r->products && shell_product_find(r->products, value, &ref) &&
+            ref.whole) {
+          shell_product_source_t pieces[SHELL_PRODUCT_PIECES];
+          unsigned count = shell_product_project(r->products, value, pieces);
+          for (unsigned k = 0; k < count; k++)
+            if (pieces[k].axis == q->zip_axis)
+              choice = pieces[k].choice;
+        }
+        if (!choice || (j && prior != choice)) {
+          tuple_note(a, r, SG_ACT_TUPLE_ZIP, at + j + 1u);
+          break;
+        }
+        prior = choice;
+      }
+    }
     ++a->result.checked_tuples;
     if (!ok)
       tuple_note(a, r, SG_ACT_TUPLE_DENIED, at + 1u);
