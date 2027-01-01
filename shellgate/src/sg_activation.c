@@ -3084,6 +3084,15 @@ static shell_dep_error_t match_visit(void *opaque, const char *s,
       (spec->pattern.length != v->pattern.length ||
        memcmp(spec->pattern.data, s + v->pattern.start, v->pattern.length)))
     return SHELL_DEP_OK;
+  if (spec->before_next && a->result.selected_hits != a->result.consumed_hits &&
+      a->result.finding == SG_ACT_CLEAR) {
+    note(a, SG_ACT_CAPTURE_OUTSTANDING, v->pattern, v->ordinal);
+    for (unsigned i = 0; i < a->result.selected_hits; i++)
+      if (!a->used_hit[i]) {
+        a->result.origin = a->hits[i].group;
+        break;
+      }
+  }
   if (!v->group.length) {
     ++a->result.selected_misses;
     return SHELL_DEP_OK;

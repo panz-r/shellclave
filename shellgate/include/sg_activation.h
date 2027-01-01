@@ -893,6 +893,8 @@ typedef struct {
                      * completed route, including early exit. A blocked prefix
                      * is not an exit. */
   bool fifo;        /* First uses must retire the oldest outstanding success. */
+  bool before_next; /* Prior selected success must be consumed before a new
+                       selected probe, even a miss. */
   unsigned minimum, maximum;
 } sg_act_matches_t;
 /* A borrowed direct-form constraint. Field is one-based after
@@ -1983,6 +1985,7 @@ typedef enum {
   SG_ACT_CAPTURE_REUSED,
   SG_ACT_CAPTURE_UNUSED,
   SG_ACT_CAPTURE_FIFO,
+  SG_ACT_CAPTURE_OUTSTANDING,
   SG_ACT_CAPTURE_PRODUCER,
   SG_ACT_CAPTURE_REQUIRED,
   SG_ACT_PARSER_CLASS,
