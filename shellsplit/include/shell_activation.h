@@ -340,6 +340,15 @@ typedef struct {
                                          * argument still has an occurrence. */
   bool present, marker; /* OPTARG assigned; consumed an explicit --. */
 } shell_act_option_t;
+/* A completed step in this activation, independent of later stores.
+ * identity counts completed scans, including end probes. Incoming
+ * is before correction for a shorter frame. */
+typedef struct {
+  shell_act_option_t step;
+  shell_act_scan_pos_t incoming;
+  shell_source_span_t site;
+  unsigned identity, activation, worker, child, extent;
+} shell_act_parse_event_t;
 /* Fresh OPTIND=1, no pending cluster, ordinary writable OPTARG
  * and option destinations, disabled localvar_inherit and no traps
  * on writes. Supply immutable bank spellings of OPTARG and ?.
@@ -356,6 +365,9 @@ typedef struct {
  * interface never invokes the requested program. */
 typedef struct {
   const char *source;
+  const shell_act_parse_event_t
+      *parsed; /* Latest scan of this activation and shell, or NULL. Borrow only
+                  for callback. */
   bool masks_output_status; /* Local/export declaration, not bare assignment. */
   /* Optional callback-lifetime array parallel to args. One plus
    * supplying external ordinal for proven capture forwarding only.

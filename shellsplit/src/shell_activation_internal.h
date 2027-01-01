@@ -426,6 +426,7 @@ typedef struct {
   shell_act_scan_pos_t pos;
   shell_source_span_t cluster;
   unsigned owner;
+  shell_act_parse_event_t event;
 } option_cursor_t;
 enum { ACT_ARRAYS = 8 };
 typedef struct {

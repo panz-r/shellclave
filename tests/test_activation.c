@@ -105,6 +105,7 @@ static void canonical_call_fields_do_not_reparse_values(void) {
 typedef struct {
   unsigned count;
   unsigned wait_guard[128];
+  unsigned scan[128], scan_field[128];
   unsigned wait_case[128];
   unsigned joined[128];
   unsigned saved_group[128], saved_member[128];
@@ -133,6 +134,10 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
                                  unsigned char *raw, void *opaque) {
   seen_t *s = opaque;
   unsigned n = s->count++;
+  if (r->parsed) {
+    s->scan[n] = r->parsed->identity;
+    s->scan_field[n] = r->parsed->step.argument_field;
+  }
   s->joined[n] = r->join ? r->join->owner : 0;
   CHECK(r->ordinal == n && n < 128);
   if (r->decision) {
@@ -26561,7 +26566,29 @@ parser_diagnostics_retain_the_offending_byte_and_argument_kind(void) {
         r.scan_ends == 2 && seen.count == 3);
 }
 
+static void
+nested_calls_and_child_shells_do_not_inherit_parser_authority(void) {
+  const char *s =
+      "g(){ local OPTIND=1 o; inside; getopts q o; inner; }; f(){ getopts b: "
+      "x; g -q; ( child ); after; }; f -b data; rootOPTARG?";
+  unsigned n = 115;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.subshells = true;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(seen.count == 5 && !seen.scan[0] && seen.scan[1] == 2 &&
+        !seen.scan[2] && seen.scan[3] == 1 && seen.scan_field[3] == 2 &&
+        !seen.scan[4]);
+}
+
 int main(void) {
+  nested_calls_and_child_shells_do_not_inherit_parser_authority();
   parser_diagnostics_retain_the_offending_byte_and_argument_kind();
   sparse_explicit_option_data_preserves_empty_arguments();
   restoring_a_stored_index_restarts_at_an_argument_not_a_hidden_offset();

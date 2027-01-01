@@ -251,6 +251,11 @@ static shell_dep_error_t dispatch(act_machine_t *m, shell_act_request_t *r,
   r->environment = &view;
   r->child = m->child;
   r->call = m->call;
+  const shell_act_parse_event_t *event = &m->jobs.scanner.event;
+  if (event->identity && !r->exit_action && !m->stage && !r->output &&
+      event->activation == r->activation && event->worker == m->worker &&
+      event->child == (m->child ? m->child->identity : 0u))
+    r->parsed = event;
   r->decision = m->decision;
   r->iteration = m->iteration;
   r->dispatch = m->dispatch;
@@ -1406,6 +1411,15 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         return st;
       binding_event(m, name);
       binding_event(m, arg.name);
+      m->jobs.scanner.event =
+          (shell_act_parse_event_t){.incoming = m->jobs.scanner.pos,
+                                    .site = op->site,
+                                    .identity = m->report.scans + 1u,
+                                    .activation = owner,
+                                    .worker = m->worker,
+                                    .child = m->child ? m->child->identity : 0,
+                                    .extent = data.count,
+                                    .step = scan};
       m->jobs.scanner.pos = scan.after;
       m->jobs.scanner.owner = owner;
       if (scan.after.offset != 1u)
