@@ -30942,7 +30942,34 @@ static void settlement_prefix_counts_only_emitted_ranks(void) {
   }
 }
 
+static void product_array_initialization_uses_effective_population(void) {
+  char bank[4096] =
+      "a=(start {a,b}{1,2} end); show \"${a[@]}\"; show \"${a[3]}\"";
+  unsigned n = strlen(bank);
+  shell_source_span_t words[] = {FIELD(9, 10)};
+  shell_product_t records[1];
+  shell_product_table_t table = {0};
+  memcpy(bank + n, "0123456789101112131415", 22);
+  CHECK(shell_product_prepare(bank, n + 22, sizeof bank, words, 1, records,
+                              &table) == SHELL_DEP_OK);
+  shell_act_entry_t e = clean;
+  e.products = &table;
+  e.bank_size = table.used;
+  seen_t seen = {0};
+  shell_act_report_t report = {0};
+  e.indexed_arrays = true;
+  e.array_indices = FIELD(n, 22);
+  CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+        SHELL_DEP_OK);
+  CHECK(seen.fields[0] == 6 && seen.arg[1] == records[0].offsets[2] &&
+        seen.width[1] == 2);
+  e.array_indices.length = 0;
+  CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  product_array_initialization_uses_effective_population();
   settlement_prefix_counts_only_emitted_ranks();
   successful_replay_and_retry_limits_are_separate();
   failed_and_negated_claims_preserve_raw_outcome();

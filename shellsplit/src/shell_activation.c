@@ -6250,6 +6250,15 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
   }
   if (out->has_children && (out->uses_jobs || out->uses_exit))
     return SHELL_DEP_EUNMODELED;
+  if (out->needs_keys) {
+    shell_source_span_t index = entry->array_indices;
+    if (index.start > entry->bank_size ||
+        index.length > entry->bank_size - index.start ||
+        !spelling(s, index, "0123456789101112131415") ||
+        (entry->products && index.start + index.length > entry->products->base))
+      return SHELL_DEP_EUNMODELED;
+    out->array_indices = index;
+  }
   if (out->uses_patterns) {
     if (!entry->directory || entry->bank_size < n ||
         entry->character_mode != SHELL_DEP_ENTRY_CHARACTERS_C_POSIX ||

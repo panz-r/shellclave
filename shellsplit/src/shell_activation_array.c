@@ -153,6 +153,25 @@ shell_dep_error_t act_array_build(act_jobs_t *state, const act_program_t *p,
                                           NULL, p->directory, 0, frame, &value);
     if (err != SHELL_DEP_OK)
       return err;
+    if (key->role == ACT_AUTO_KEY) {
+      if (value.used || value.failed)
+        return SHELL_DEP_EUNMODELED;
+      if (value.values.count > SHELL_ACT_ARGS - next.count)
+        return SHELL_DEP_ETRUNC;
+      for (unsigned k = 0; k < value.values.count; ++k) {
+        shell_source_span_t target =
+            act_index_word(p->array_indices.start, next.count);
+        err = store_cell(&next, p->source,
+                         (act_cell_t){.key = target,
+                                      .value = value.values.fields[k],
+                                      .row = value.rows[k],
+                                      .match = value.matches[k],
+                                      .supplier = value.suppliers[k]});
+        if (err)
+          return err;
+      }
+      continue;
+    }
     /* A scalar assignment must not lose pathname witnesses. */
     if (value.used || value.values.count != 1)
       return SHELL_DEP_EUNMODELED;
@@ -245,6 +264,7 @@ shell_dep_error_t act_array_compile(act_program_t *p, unsigned start,
                  .head = name,
                  .incoming = link,
                  .words = p->used};
+  bool automatic = false;
   unsigned at = (unsigned)prefix + 1u;
   for (;;) {
     while (at < end && shell_ascii_in(" \t\n", s[at]))
@@ -256,6 +276,31 @@ shell_dep_error_t act_array_compile(act_program_t *p, unsigned start,
     if (op.count == SHELL_ACT_ARGS ||
         p->used + 2u * (op.count + 1u) > ACT_WORDS)
       return SHELL_DEP_ETRUNC;
+    if (s[at] != '[') {
+      if (merge || (op.count && !automatic))
+        return SHELL_DEP_EUNMODELED;
+      size_t stop;
+      if (!shell_source_skip_shell_word(s, end, at, &stop) || stop <= at ||
+          stop > end || (stop < end && !shell_ascii_in(" \t\n)", s[stop])))
+        return SHELL_DEP_EUNMODELED;
+      shell_source_span_t rhs = {at, (unsigned)stop - at};
+      act_word_t *pair = p->words + p->used + 2u * op.count++;
+      pair[0] = (act_word_t){.role = ACT_AUTO_KEY};
+      const shell_product_t *product =
+          p->products ? shell_product_site(p->products, rhs) : NULL;
+      if (product)
+        pair[1] = (act_word_t){.role = ACT_PRODUCT,
+                               .bytes = rhs,
+                               .index = (int)(product - p->products->items)};
+      else if (!act_operand(s, rhs, (shell_source_span_t){0}, pair + 1) ||
+               pair[1].role != ACT_LITERAL)
+        return SHELL_DEP_EUNMODELED;
+      p->needs_keys = automatic = true;
+      at = (unsigned)stop;
+      continue;
+    }
+    if (automatic)
+      return SHELL_DEP_EUNMODELED;
     if (s[at++] != '[')
       return SHELL_DEP_EUNMODELED;
     unsigned begin = at;

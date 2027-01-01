@@ -133,8 +133,7 @@ shell_dep_error_t act_batch_store(act_jobs_t *state, const act_program_t *p,
   }
   for (unsigned j = 0; j < view->count; ++j) {
     unsigned k = start + j;
-    shell_source_span_t key = {base + k + (k > 10 ? k - 10 : 0),
-                               k < 10 ? 1u : 2u};
+    shell_source_span_t key = act_index_word(base, k);
     shell_dep_error_t put =
         act_array_put(&next, p->source, key, view->values[j]);
     if (put)

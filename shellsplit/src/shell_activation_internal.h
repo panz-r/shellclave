@@ -10,6 +10,7 @@
 typedef enum {
   ACT_LITERAL,
   ACT_PRODUCT,
+  ACT_AUTO_KEY,
   ACT_PATHNAME,
   ACT_INDEX,
   ACT_VECTOR,
@@ -305,6 +306,8 @@ typedef struct {
   bool uses_next;
   bool conditions;
   bool scalar_output;
+  shell_source_span_t array_indices;
+  bool needs_keys;
   bool indexed_arrays;
   bool subshells, has_children, braces;
   const shell_act_args_t *positionals;
@@ -996,6 +999,11 @@ shell_dep_error_t act_batch_store(act_jobs_t *, const act_program_t *,
     SHELL_NONNULL(1, 2, 3, 4);
 /* Exact ordinary array identifiers and canonical unsigned decimal.
  * Both operate on a proposed bank span; neither evaluates expressions. */
+/* Canonical generated key; n is in [0,SHELL_ACT_ARGS). */
+static inline shell_source_span_t act_index_word(unsigned base, unsigned n) {
+  return (shell_source_span_t){base + n + (n > 10 ? n - 10 : 0),
+                               n < 10 ? 1u : 2u};
+}
 bool act_array_name(const char *, shell_source_span_t) SHELL_NONNULL(1);
 bool act_array_number(const char *, shell_source_span_t, unsigned *)
     SHELL_NONNULL(1, 3);

@@ -755,6 +755,10 @@ typedef struct {
    * in that bank and no other facts occupying the generated suffix.
    * Set bank_size to table.used. Missing or unsupported sites refuse. */
   const shell_product_table_t *products;
+  /* Optional bank spelling 0123456789101112131415 for generated
+   * keys in compound array assignments. Synthetic, not source syntax.
+   * Explicit indexed stores do not require this span. */
+  shell_source_span_t array_indices;
   bool indexed_arrays;
   /* Optional borrowed initial positional vector (excluding $0), not
    * source syntax. Each field must address the immutable source bank;
