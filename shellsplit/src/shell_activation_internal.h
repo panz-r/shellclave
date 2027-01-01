@@ -64,6 +64,8 @@ typedef enum {
   ACT_REQUEST,
   ACT_FIXED,
   ACT_CALL,
+  ACT_SAVE_JOB,
+  ACT_WAIT,
   ACT_RETURN_BYTE,
   ACT_IF,
   ACT_FOR,

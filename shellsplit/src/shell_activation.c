@@ -190,6 +190,27 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       continue;
     }
     unsigned char raw = op->value;
+    if (op->kind == ACT_WAIT || op->kind == ACT_SAVE_JOB) {
+      if (m->worker || m->stack.depth)
+        return SHELL_DEP_EUNMODELED;
+      shell_dep_error_t st;
+      if (op->kind == ACT_SAVE_JOB) {
+        st = act_save_job(&m->jobs, p->source, op->head,
+                          p->words[op->words].bytes);
+        raw = 0;
+      } else {
+        shell_source_span_t selected[SHELL_ACT_ARGS];
+        for (unsigned j = 0; j < op->count; ++j)
+          selected[j] = p->words[op->words + j].bytes;
+        st = act_join(&m->jobs, p->source, selected, op->count, &raw);
+      }
+      if (st != SHELL_DEP_OK)
+        return st;
+      current = act_complete(raw, p->errexit, context.tested, false);
+      if (current.reason == ACT_ABORT)
+        break;
+      continue;
+    }
     if (op->kind == ACT_RETURN_BYTE || op->kind == ACT_RETURN_LAST) {
       if (!m->stack.depth)
         return SHELL_DEP_EUNMODELED;

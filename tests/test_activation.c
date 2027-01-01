@@ -716,7 +716,28 @@ static void aborted_child_does_not_abort_parent(void) {
         seen.workers[2] == 2 && seen.masks[0] == 1 && seen.masks[2] == 3);
 }
 
+static void join_observes_child_failure_and_frees_a_slot(void) {
+  act_program_t p = {.source = "work a",
+                     .count = 6,
+                     .ops = {{.head = FIELD(0, 4), .background = true},
+                             {.kind = ACT_SAVE_JOB, .head = FIELD(5, 1)},
+                             {.head = FIELD(0, 4), .background = true},
+                             {.kind = ACT_WAIT, .words = 1, .count = 1},
+                             {.head = FIELD(0, 4), .background = true},
+                             {.kind = ACT_WAIT}},
+                     .words = {{0}, {.bytes = FIELD(5, 1)}}};
+  seen_t s = {.status = {7, 9, 13}};
+  shell_act_report_t r;
+  CHECK(act_analyze(&p, observe, &s, &r) == SHELL_DEP_OK && r.launches == 3 &&
+        r.peak_pending == 2 && !r.pending && !r.status && s.masks[2] == 6);
+  p.errexit = true;
+  s = (seen_t){.status = {7, 9}};
+  CHECK(act_analyze(&p, observe, &s, &r) == SHELL_DEP_OK && r.launches == 2 &&
+        r.status == 7 && r.aborted && r.pending == 2);
+}
+
 int main(void) {
+  join_observes_child_failure_and_frees_a_slot();
   aborted_child_does_not_abort_parent();
   joins_consume_ownership_not_success();
   saved_handles_are_values_not_live_names();
