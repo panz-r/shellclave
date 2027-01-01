@@ -80,9 +80,22 @@ static void restart(sg_act_state_t *state, sg_act_state_t initial,
   sg_act_overlay(&initial, retained);
   *state = initial;
 }
+static bool charge(size_t *remaining, size_t cost) {
+  if (cost > *remaining)
+    return false;
+  *remaining -= cost;
+  return true;
+}
+static shell_dep_error_t lookup(size_t *remaining, const sg_act_values_t *map,
+                                const char *key, size_t length,
+                                sg_act_delta_t *out) {
+  if (!charge(remaining, map->count) || !charge(remaining, map->fallback_count))
+    return SHELL_DEP_ETRUNC;
+  return sg_act_decode(map, key, length, out);
+}
 static shell_dep_error_t scan(const shell_act_request_t *r,
                               const sg_act_settings_t *spec, sg_act_layers_t *l,
-                              uint32_t *bad) {
+                              uint32_t *bad, size_t *remaining) {
   sg_act_layers_t initial = *l;
   unsigned first = spec->skip, data = 0;
   bool stopped = false, indexed = false;
@@ -126,7 +139,7 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
       if (spec->data_profile && data == spec->data_index) {
         sg_act_delta_t d;
         shell_dep_error_t st =
-            sg_act_decode(spec->data_profile, word, arg.length, &d);
+            lookup(remaining, spec->data_profile, word, arg.length, &d);
         if (st != SHELL_DEP_OK)
           return st;
         sg_act_overlay(&l->config, d);
@@ -136,6 +149,8 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
     bool cluster = spec->cluster && word[1] != '-';
     unsigned member = 1;
     do {
+      if (!charge(remaining, cluster && indexed ? 1 : spec->option_count))
+        return SHELL_DEP_ETRUNC;
       const sg_act_option_t *hit = NULL;
       if (cluster) {
         if (!indexed) {
@@ -193,8 +208,8 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
           value = r->args.fields[i];
         }
         sg_act_delta_t d;
-        shell_dep_error_t st = sg_act_decode(
-            hit->values, r->source + value.start, value.length, &d);
+        shell_dep_error_t st = lookup(
+            remaining, hit->values, r->source + value.start, value.length, &d);
         if (st != SHELL_DEP_OK)
           return st;
         d.mask &= ~frozen;
@@ -216,7 +231,10 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
 }
 shell_dep_error_t sg_act_settings_eval(const shell_act_request_t *r,
                                        const sg_act_settings_t *spec,
-                                       uint32_t *bad) {
+                                       uint32_t *bad, size_t *remaining) {
+  size_t local = 1u << 22;
+  if (!remaining)
+    remaining = &local;
   sg_act_layers_t l = {0};
   sg_act_overlay(&l.base, spec->defaults);
   sg_act_overlay(&l.inherited, spec->inherited);
@@ -237,8 +255,8 @@ shell_dep_error_t sg_act_settings_eval(const shell_act_request_t *r,
       else {
         if (!key.length && b->empty_skips)
           continue;
-        st =
-            sg_act_decode(b->values, r->source + key.start, key.length, &value);
+        st = lookup(remaining, b->values, r->source + key.start, key.length,
+                    &value);
         if (st != SHELL_DEP_OK)
           return st;
       }
@@ -253,14 +271,14 @@ shell_dep_error_t sg_act_settings_eval(const shell_act_request_t *r,
     shell_source_span_t key = r->args.fields[spec->profile_field - 1];
     sg_act_delta_t d;
     shell_dep_error_t st =
-        sg_act_decode(spec->profile, r->source + key.start, key.length, &d);
+        lookup(remaining, spec->profile, r->source + key.start, key.length, &d);
     if (st != SHELL_DEP_OK)
       return st;
     sg_act_overlay(&l.config, d);
   }
   uint32_t prior = 0;
   if (spec->option_count || spec->segment.length || spec->data_profile) {
-    shell_dep_error_t st = scan(r, spec, &l, &prior);
+    shell_dep_error_t st = scan(r, spec, &l, &prior, remaining);
     if (st != SHELL_DEP_OK)
       return st;
   }

@@ -4370,7 +4370,30 @@ static void short_index_is_scoped_and_demand_driven(void) {
   st_policy_free(p);
 }
 
+static void settings_cost_never_truncates_to_success(void) {
+  sg_act_settings_t spec = {.require_on = 3};
+  sg_act_option_t opts[] = {{.word = {"-n", 2}, .delta = {.mask = 3}},
+                            {.word = {"-y", 2}, .delta = {.mask = 3, .on = 3}}};
+  spec.cluster = true;
+  spec.options = opts;
+  spec.option_count = 2;
+  shell_source_span_t field = FIELD(3, 5);
+  shell_act_request_t r = {
+      .source = "op -ynyy", .command = FIELD(0, 2), .args = {&field, 1}};
+  size_t remaining = 1;
+  uint32_t bad = 17;
+  CHECK(sg_act_settings_eval(&r, &spec, &bad, &remaining) == SHELL_DEP_ETRUNC);
+  remaining = 100;
+  CHECK(sg_act_settings_eval(&r, &spec, &bad, &remaining) == SHELL_DEP_OK &&
+        !bad && remaining < 100);
+  remaining = 0;
+  field.length = 1;
+  CHECK(sg_act_settings_eval(&r, &spec, &bad, &remaining) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  settings_cost_never_truncates_to_success();
   short_index_is_scoped_and_demand_driven();
   profile_selected_by_actual_destination();
   effective_mode_may_activate_the_requirement();
