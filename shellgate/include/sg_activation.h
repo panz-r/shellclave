@@ -623,7 +623,9 @@ typedef struct {
       *invoice; /* Optional full multiset of nonempty source-bank keys.
                    Duplicates are independent expected units. */
   bool settle;  /* Exact invoice at successful exit, even with no checkpoint. */
-  bool no_excess; /* Apply invoice bounds at every update. */
+  bool no_excess;    /* Apply invoice bounds at every update. */
+  bool require_seal; /* Successful completion needs a raw-zero reconciliation
+                        after the last change. */
 } sg_act_ledger_t;
 typedef struct {
   uint64_t need, forbid; /* Checked on attempt. */
@@ -1467,6 +1469,7 @@ typedef enum {
   SG_ACT_RESOURCE_INVOICE,
   SG_ACT_RESOURCE_UNDERFLOW,
   SG_ACT_RESOURCE_EXCESS,
+  SG_ACT_RESOURCE_SEAL,
   SG_ACT_RESOURCE_PRECONDITION,
   SG_ACT_FLOW_MISSING,
   SG_ACT_FLOW_DISPATCH,

@@ -48,7 +48,7 @@ static SHELL_NONNULL(1, 2) void witness(sg_act_result_t *result,
 shell_dep_error_t sg_ledger_begin(sg_ledger_t *l, const sg_act_ledger_t *q,
                                   const char *s, size_t size,
                                   sg_act_result_t *result) {
-  if ((q->settle || q->no_excess) && !q->invoice)
+  if ((q->settle || q->no_excess || q->require_seal) && !q->invoice)
     return SHELL_DEP_EUNMODELED;
   if (q->seed_count > SHELL_ACT_EVENTS)
     return SHELL_DEP_ETRUNC;
@@ -86,6 +86,8 @@ shell_dep_error_t sg_ledger_begin(sg_ledger_t *l, const sg_act_ledger_t *q,
 void sg_ledger_finish(const sg_ledger_t *l, const sg_act_ledger_t *q,
                       sg_act_result_t *result) {
   const shell_act_request_t end = {.ordinal = result->report.requests};
+  if (q->require_seal && !result->report.status && !l->sealed)
+    witness(result, &end, (shell_source_span_t){0}, SG_ACT_RESOURCE_SEAL, 0);
   for (unsigned i = 0; i < l->count; ++i) {
     const sg_resource_slot_t *row = l->rows + i;
     if (q->settle && !result->report.status && row->posted != row->expected &&
@@ -159,6 +161,8 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
         break;
       }
     }
+    if (x->reconcile && !form->raw)
+      l->sealed = true;
     return SHELL_DEP_OK;
   }
   sg_resource_slot_t *row;
@@ -182,6 +186,8 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
   bool commits = x->commits ? (x->commits->bits[form->raw / 64u] &
                                (UINT64_C(1) << (form->raw % 64u))) != 0
                             : !form->raw;
+  if (commits && (add || reverse))
+    l->sealed = false;
   if (commits && x->reverse) {
     if (row->posted < reverse)
       witness(result, r, row->key, SG_ACT_RESOURCE_UNDERFLOW, 0);
