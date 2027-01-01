@@ -1116,4 +1116,8 @@ bool act_window_word(const char *, shell_source_span_t, act_word_t *)
 shell_dep_error_t act_number_window(const act_jobs_t *, shell_act_args_t,
                                     const act_word_t *, act_word_t *)
     SHELL_NONNULL(1, 3, 4);
+
+/* Pure arithmetic subscript candidate. Requires numeric profile. */
+bool act_computed_target(const char *, shell_source_span_t, act_word_t *)
+    SHELL_NONNULL(1, 3);
 #endif

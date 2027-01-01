@@ -110,6 +110,8 @@ static shell_dep_error_t key_value(const act_jobs_t *state, const char *s,
                                    act_word_t w, shell_act_args_t args,
                                    shell_source_span_t *out) {
   shell_source_span_t key = w.fallback;
+  if (w.other == ACT_CALC)
+    return act_number_field(state, args, key, out);
   if (w.other == ACT_NAMED) {
     const act_binding_t *b = act_lookup(state, s, key);
     if (!b || b->kind != ACT_BIND_BYTES)
@@ -489,6 +491,31 @@ bool act_array_subject(const char *s, shell_source_span_t w, act_word_t *out) {
 bool act_array_word(const char *s, shell_source_span_t w, act_word_t *out) {
   return w.length >= 2 && s[w.start] == '"' &&
          s[w.start + w.length - 1] == '"' && act_array_subject(s, w, out);
+}
+/* Only one ordinary subscript, with no second shell expansion.
+ * Pure arithmetic and decimal materialization are checked at use. */
+bool act_computed_target(const char *s, shell_source_span_t text,
+                         act_word_t *out) {
+  unsigned at = text.start, end = at + text.length;
+  while (at < end && s[at] != '[')
+    ++at;
+  shell_source_span_t name = {text.start, at - text.start};
+  if (end - at < 3 || s[end - 1] != ']' || !act_array_name(s, name))
+    return false;
+  shell_source_span_t key = {at + 1, end - at - 2};
+  bool operand = false;
+  for (unsigned j = 0; j < key.length; ++j) {
+    unsigned char b = (unsigned char)s[key.start + j];
+    if (shell_ascii_alnum(b) || b == '_')
+      operand = true;
+    else if (!shell_ascii_in("+-*/%() \t", b))
+      return false;
+  }
+  if (!operand)
+    return false;
+  *out = (act_word_t){
+      .role = ACT_ELEMENT, .bytes = name, .other = ACT_CALC, .fallback = key};
+  return true;
 }
 bool act_array_target(const char *s, shell_source_span_t text,
                       act_word_t *out) {

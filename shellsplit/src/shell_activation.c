@@ -4748,6 +4748,13 @@ bool act_window_word(const char *s, shell_source_span_t word, act_word_t *out) {
     out->replacement = (shell_source_span_t){split + 1, end - split - 1};
   return true;
 }
+static bool computed_member(const char *s, shell_source_span_t w,
+                            act_word_t *out) {
+  return w.length >= 9 && !memcmp(s + w.start, "\"${", 3) &&
+         !memcmp(s + w.start + w.length - 2, "}\"", 2) &&
+         act_computed_target(
+             s, (shell_source_span_t){w.start + 3, w.length - 5}, out);
+}
 bool act_operand(const char *s, shell_source_span_t w,
                  shell_source_span_t iterator, act_word_t *out) {
   if (!w.length)
@@ -5200,7 +5207,9 @@ read_request(bool arithmetic, bool arrays, bool results, bool patterns,
                                                       field projection. */
       } else if (act_match_word(s, w, true,
                                 &r.words[r.count])) { /* Checked in lowering. */
-      } else if (arrays && act_array_word(s, w, &r.words[r.count])) {
+      } else if (arrays &&
+                 (act_array_word(s, w, &r.words[r.count]) ||
+                  (arithmetic && computed_member(s, w, &r.words[r.count])))) {
         /* Roles checked before lowering. */
       } else if (!act_operand(s, w, iterator, &r.words[r.count]) &&
                  !(choices && act_choice_decode(s, w, &r.words[r.count]))) {
