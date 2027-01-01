@@ -3714,6 +3714,52 @@ static void cluster_values_are_not_reparsed_as_switches(void) {
   st_policy_free(p);
 }
 
+static void helper_settings_do_not_borrow_wrapper_defaults(void) {
+  st_policy_t *parent = shape("wrap * *"), *inner = shape("tool *");
+  shell_act_candidate_t table[] = {{"/a/wrap", 7, 11}, {"/b/tool", 7, 22}};
+  shell_act_search_t outer = {
+      .candidates = table, .count = 2, .path = "/a", .length = 2};
+  shell_act_search_t nested = outer;
+  nested.path = "/b";
+  shell_act_entry_t e = clean;
+  e.search = &outer;
+  sg_act_access_t empty = {0};
+  sg_act_form_t child = {.shape = inner,
+                         .executable = 22,
+                         .access = &empty,
+                         .writes_known = true,
+                         .write_fields = 1};
+  sg_act_helper_t spec = {
+      .field = 1, .forms = &child, .count = 1, .search = &nested};
+  sg_act_form_t f = {.shape = parent,
+                     .helper = &spec,
+                     .raw = 6,
+                     .access = &empty,
+                     .writes_known = true};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  const char *s = "wrap tool /a/x";
+  sg_act_pair_t pair = {11, 22};
+  rule.check_helpers = true;
+  rule.pairs = &pair;
+  rule.pair_count = 1;
+  sg_act_settings_t parent_cfg = {.defaults = {.mask = 3, .on = 3},
+                                  .require_on = 3};
+  sg_act_settings_t child_cfg = {.defaults = {.mask = 3, .on = 1},
+                                 .require_on = 3};
+  rule.check_settings = true;
+  f.settings = &parent_cfg;
+  child.settings = &child_cfg;
+  sg_act_result_t r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.helper == 22 && r.setting_bits == 2 &&
+        r.report.status == 6);
+  child_cfg.defaults.on = 3;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  child.settings = NULL;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(parent);
+  st_policy_free(inner);
+}
+
 static void short_index_is_scoped_and_demand_driven(void) {
   st_policy_t *p = shape("fetch *");
   sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
@@ -3743,6 +3789,7 @@ static void short_index_is_scoped_and_demand_driven(void) {
 
 int main(void) {
   short_index_is_scoped_and_demand_driven();
+  helper_settings_do_not_borrow_wrapper_defaults();
   cluster_values_are_not_reparsed_as_switches();
   cluster_order_changes_effective_settings();
   conflict_policy_sees_aliases();

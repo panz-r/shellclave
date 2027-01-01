@@ -304,7 +304,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   if (st != SHELL_DEP_OK)
     return st;
   if (a->rule->check_settings) {
-    if (!f.settings || f.helper)
+    if (!f.settings)
       return SHELL_DEP_EUNMODELED;
     uint32_t bad;
     st = sg_act_settings_eval(r, f.settings, &bad);
@@ -332,6 +332,19 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     st = sg_act_helper_select(r, f.helper, &child, &nested);
     if (st != SHELL_DEP_OK)
       return st;
+    if (a->rule->check_settings) {
+      if (!nested.settings)
+        return SHELL_DEP_EUNMODELED;
+      uint32_t bad;
+      st = sg_act_settings_eval(&child, nested.settings, &bad);
+      if (st != SHELL_DEP_OK)
+        return st;
+      if (bad && a->result.finding == SG_ACT_CLEAR) {
+        note(a, SG_ACT_SETTINGS, r->site, r->ordinal);
+        a->result.setting_bits = bad;
+        a->result.helper = child.executable;
+      }
+    }
     size_t j = 0;
     for (; j < a->rule->pair_count; ++j) {
       const sg_act_pair_t *pair = a->rule->pairs + j;
