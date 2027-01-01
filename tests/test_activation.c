@@ -11904,7 +11904,22 @@ static void child_exit_is_a_result_not_a_parent_termination(void) {
         r.child_returns == 1 && r.child_exits == 1);
 }
 
+static void child_setup_precedes_body_and_does_not_escape(void) {
+  const char *s = "( alpha; beta ) >out 2>&1; ( skip ) >ok >bad || gamma";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  e.subshells = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.opens == 3 && r.setup_failures == 1 && seen.count == 3 &&
+        seen.out_fd[0] == 11 && seen.err_fd[1] == 11 && seen.out_fd[2] == 2);
+}
+
 int main(void) {
+  child_setup_precedes_body_and_does_not_escape();
   child_exit_is_a_result_not_a_parent_termination();
   negated_children_suppress_inner_errexit();
   preparation_survives_but_does_not_enter_child();

@@ -362,8 +362,17 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (scope.depth > sub->report.peak_children)
         sub->report.peak_children = scope.depth;
       act_completion_t edge = current;
-      shell_dep_error_t st =
-          walk(sub, body, op->end, context.tested, iterator, &edge);
+      bool ok = true;
+      shell_dep_error_t st = SHELL_DEP_OK;
+      if (op->actions)
+        st =
+            act_setup(p, op, &sub->jobs, args, &sub->report, &sub->fds, 0, &ok);
+      if (st == SHELL_DEP_OK) {
+        if (ok)
+          st = walk(sub, body, op->end, context.tested, iterator, &edge);
+        else
+          edge = (act_completion_t){.byte = 1};
+      }
       m->report = sub->report;
       free(sub);
       if (st != SHELL_DEP_OK)
@@ -2234,6 +2243,28 @@ static bool length_predicate(const char *s, unsigned pos, unsigned end,
   op->count = limit;
   return true;
 }
+/* Compound redirects are parsed once, after the body range. The
+ * resulting actions run at entry, even for an empty selected branch. */
+static shell_dep_error_t compound_setup(act_program_t *p, act_op_t *op,
+                                        unsigned end, unsigned *after) {
+  const char *s = p->source;
+  op->first_action = p->redirects;
+  for (;;) {
+    unsigned at = blanks(s, *after, end), pos, dst;
+    if (at >= end || (!(s[at] == '&' && at + 1u < end && s[at + 1] == '>') &&
+                      !act_fd_prefix(s, at, end, &pos, &dst)))
+      break;
+    if (p->redirects == ACT_WORDS)
+      return SHELL_DEP_ETRUNC;
+    act_redir_t *a = p->redirect + p->redirects;
+    if (!act_fd_parse(s, at, end, a, after) ||
+        (a->target.role == ACT_CHOICE && !p->choices))
+      return SHELL_DEP_EUNMODELED;
+    ++p->redirects;
+    ++op->actions;
+  }
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t
 compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
              unsigned end, bool function, shell_source_span_t iterator,
@@ -2418,7 +2449,13 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       }
       owner->end = p->count;
       act_request_t tail;
-      err = connector(s, (unsigned)span->end, end, &tail);
+      unsigned after = (unsigned)span->end;
+      if (p->io && owner->kind == ACT_CHILD) {
+        err = compound_setup(p, owner, end, &after);
+        if (err != SHELL_DEP_OK)
+          return err;
+      }
+      err = connector(s, after, end, &tail);
       if (err != SHELL_DEP_OK)
         return err;
       if (tail.background)
