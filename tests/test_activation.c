@@ -22866,7 +22866,26 @@ static void function_return_propagates_only_proved_wait_bytes(void) {
   CHECK(seen.count == 4 && seen.wait_guard[1] == 1 && !seen.wait_guard[3]);
 }
 
+static void loop_result_keeps_last_reached_wait_owner(void) {
+  const char *s = "alpha & if for i in a; do wait -n; done; then yes; fi; beta "
+                  "& if { wait -n; }; then ok; fi";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.fixed_jobs = true;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.next_jobs = true;
+  e.brace_groups = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 4 && seen.wait_guard[1] == 1 && seen.wait_guard[3] == 2);
+}
+
 int main(void) {
+  loop_result_keeps_last_reached_wait_owner();
   function_return_propagates_only_proved_wait_bytes();
   saved_case_does_not_inherit_the_latest_join();
   wait_guard_is_not_a_stale_join_snapshot();
