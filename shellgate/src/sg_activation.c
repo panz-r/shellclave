@@ -47,6 +47,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
         f->key > request->args.count ||
         (selected &&
          (f->revoke_account != selected->revoke_account ||
+          f->parser_tail != selected->parser_tail ||
           f->companion != selected->companion ||
           f->create != selected->create || f->mask != selected->mask ||
           f->place != selected->place || f->account != selected->account ||
@@ -87,7 +88,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   }
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
-  sg_act_selection_t found = {.companion = selected->companion,
+  sg_act_selection_t found = {.parser_tail = selected->parser_tail,
+                              .companion = selected->companion,
                               .create = selected->create,
                               .mask = selected->mask,
                               .revoke_account = selected->revoke_account,
@@ -3029,6 +3031,30 @@ static void audit_shift(void *opaque, const shell_act_call_t *call,
     note(a, SG_ACT_PARSER_SHIFT, site, ordinal);
   a->shift_due[depth].scan = 0;
 }
+static shell_dep_error_t parser_suffix(audit_t *a, const shell_act_request_t *r,
+                                       unsigned first) {
+  const sg_act_parser_rule_t *q = a->rule->parser;
+  if (!q)
+    return SHELL_DEP_EUNMODELED;
+  const shell_act_parse_event_t *v = r->parsed;
+  const shell_act_args_t *frame = r->call ? &r->call->entry : a->inputs;
+  bool ok = v && frame && v->entry_vector && v->step.raw && !r->worker &&
+            !r->child && parser_owner(q, r->call) &&
+            first - 1u <= r->args.count;
+  if (ok) {
+    unsigned start = v->step.after.index - 1u;
+    ok = start <= frame->count &&
+         frame->count - start == r->args.count - (first - 1u);
+    for (unsigned j = start; ok && j < frame->count; j++) {
+      shell_source_span_t x = frame->fields[j],
+                          y = r->args.fields[first - 1u + j - start];
+      ok = x.start == y.start && x.length == y.length;
+    }
+  }
+  if (!ok)
+    note(a, SG_ACT_PARSER_SUFFIX, r->site, r->ordinal);
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t companion_event(audit_t *a,
                                          const shell_act_request_t *r,
                                          const sg_act_selection_t *f) {
@@ -3399,6 +3425,11 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     return st;
   if (a->rule->transfer) {
     st = transfer_event(a, r, &f);
+    if (st)
+      return st;
+  }
+  if (f.parser_tail) {
+    st = parser_suffix(a, r, f.parser_tail);
     if (st)
       return st;
   }
@@ -5371,7 +5402,7 @@ shell_dep_error_t sg_act_helper_select(const shell_act_request_t *parent,
 
   if (st != SHELL_DEP_OK)
     return st;
-  if (f.companion || f.helper || f.receipt || f.delivery ||
+  if (f.parser_tail || f.companion || f.helper || f.receipt || f.delivery ||
       f.role != SG_ACT_OTHER)
     return SHELL_DEP_EUNMODELED;
   if (spec->same_channels)

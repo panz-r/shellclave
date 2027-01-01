@@ -926,6 +926,10 @@ typedef struct {
    * describe the new image, never an exec builtin return. An exec -a
    * contract must select both the actual argv and a nonzero executable. */
   bool handoff;
+  /* Nonzero: require all arguments starting at this one-based data
+   * field to preserve the original suffix of a terminal option scan.
+   * The suffix may be empty; source occurrences, not only bytes, count. */
+  unsigned parser_tail;
   const sg_act_companion_t *companion; /* Optional borrowed option handler. */
   const sg_act_create_t *create;       /* Borrowed direct creation guarantee. */
   const sg_act_mask_t *mask;           /* Optional borrowed launch condition. */
@@ -1026,6 +1030,10 @@ typedef struct {
    * describe the new image, never an exec builtin return. An exec -a
    * contract must select both the actual argv and a nonzero executable. */
   bool handoff;
+  /* Nonzero: require all arguments starting at this one-based data
+   * field to preserve the original suffix of a terminal option scan.
+   * The suffix may be empty; source occurrences, not only bytes, count. */
+  unsigned parser_tail;
   const sg_act_companion_t *companion; /* Optional borrowed option handler. */
   const sg_act_create_t *create;       /* Borrowed direct creation guarantee. */
   const sg_act_mask_t *mask;           /* Optional borrowed launch condition. */
@@ -1921,6 +1929,7 @@ typedef enum {
   SG_ACT_PARSER_SKIPPED,
   SG_ACT_PARSER_CLASS,
   SG_ACT_PARSER_SHIFT,
+  SG_ACT_PARSER_SUFFIX,
   SG_ACT_PARSER_FORM,
   SG_ACT_PARSER_STALE,
   SG_ACT_DIRECTORY,
