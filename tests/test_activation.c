@@ -24111,6 +24111,14 @@ static unsigned nav_either(const char *s, shell_source_span_t cwd,
   *next = target;
   return SHELL_ACT_CD_OK | SHELL_ACT_CD_FAIL;
 }
+static shell_dep_error_t mask_open(const shell_act_open_t *q, bool *ok,
+                                   void *context) {
+  unsigned *values = context;
+  CHECK(q->mask_known && q->serial <= 3);
+  values[q->serial - 1] = q->mask;
+  *ok = q->serial != 2;
+  return SHELL_DEP_OK;
+}
 static unsigned nav_answer(const char *s, shell_source_span_t cwd,
                            shell_source_span_t target,
                            shell_source_span_t *next, void *context) {
@@ -25698,7 +25706,27 @@ static void mode_selection_uses_current_positional_and_scalar_values(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void setter_own_redirections_use_the_previous_mask(void) {
+  const char *s = "umask 077 >first; umask 0 >second || check >third";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.track_mask = true;
+  e.initial_mask = 0022;
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  unsigned values[3] = {0};
+  io.resolve = mask_open;
+  io.context = values;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.mask == 077 && r.setup_failures == 1 && !r.mask_failures &&
+        seen.count == 1 && values[0] == 022 && values[1] == 077 &&
+        values[2] == 077);
+}
+
 int main(void) {
+  setter_own_redirections_use_the_previous_mask();
   mode_selection_uses_current_positional_and_scalar_values();
   permission_copies_use_the_original_mask_across_symbolic_actions();
   mask_mutation_is_scoped_to_the_current_shell_and_requires_a_seed();

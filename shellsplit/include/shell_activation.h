@@ -206,6 +206,8 @@ typedef struct {
  * one-based attempt number across the route, including failed opens. */
 typedef struct {
   const char *source;
+  bool mask_known;
+  unsigned mask;           /* Before this open, not after a setter. */
   shell_source_span_t cwd; /* Effective directory before the open. */
   shell_source_span_t site, path;
   shell_act_access_t mode;

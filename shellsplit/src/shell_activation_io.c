@@ -85,7 +85,9 @@ shell_dep_error_t act_setup(const act_program_t *p, const act_op_t *op,
     else if (a->kind == ACT_CLOSE)
       act_fd_close(f, a->dst);
     else {
-      shell_act_open_t q = {.cwd = jobs->cwd,
+      shell_act_open_t q = {.mask_known = jobs->creation != 0,
+                            .mask = jobs->creation ? jobs->creation - 1u : 0,
+                            .cwd = jobs->cwd,
                             .source = p->source,
                             .site = a->site,
                             .dst = a->dst,
