@@ -6280,6 +6280,16 @@ static void check_delegation(audit_t *a, const shell_act_call_t *call) {
   }
   frame_note(a, x, SG_ACT_FRAME_PROTECTION, 0);
 }
+static shell_dep_error_t audit_position(void *opaque, const act_position_t *v) {
+  audit_t *a = opaque;
+  const sg_act_frame_t *f = a->rule->frame;
+  if (!selected_frame(f, v->call) || !f->cursor)
+    return SHELL_DEP_OK;
+  const sg_act_cursor_t *q = f->cursor;
+  if (q->immutable && (v->replace || (!v->raw && v->amount)))
+    frame_note(a, v->call, SG_ACT_FRAME_MUTATED, v->raw);
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t start_call(void *opaque, const char *source,
                                     const shell_act_call_t *call) {
   audit_t *a = opaque;
@@ -7100,8 +7110,10 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
         rule->ledger || rule->frame ||
         (rule->flow && rule->flow->before_unwind))
       p.on_unwind = close_call;
-    if (rule->frame)
+    if (rule->frame) {
       p.on_enter = start_call;
+      p.on_position = audit_position;
+    }
     if (rule->frame && rule->frame->local_name.length)
       p.on_binding = audit_binding;
     if (rule->forbidden_glob_options) {
@@ -7213,8 +7225,10 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
   if (rule->settle_before_return || rule->parser || rule->matches ||
       rule->ledger || rule->frame || (rule->flow && rule->flow->before_unwind))
     p.on_unwind = close_call;
-  if (rule->frame)
+  if (rule->frame) {
     p.on_enter = start_call;
+    p.on_position = audit_position;
+  }
   if (rule->frame && rule->frame->local_name.length)
     p.on_binding = audit_binding;
   uint64_t normal[4] = {0}, aborted[4] = {0}, replaced[4] = {0},

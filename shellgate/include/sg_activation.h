@@ -1679,6 +1679,12 @@ typedef struct {
   bool no_mask;      /* Forbid a zero group result when any member failed. */
   bool require_pipefail; /* Check before any stage, even for an all-zero run. */
 } sg_act_pipeline_rule_t;
+/* Observe the invocation's own positionals. A child shell using
+ * a copy or a temporary source frame does not modify the parent. */
+typedef struct {
+  bool immutable; /* Reject even equal replacement, not shift 0 or a failed
+                     shift. */
+} sg_act_cursor_t;
 /* Per actual activation of the exact definition name span in this
  * immutable source. Setup failures do not enter a function. */
 typedef struct {
@@ -1811,6 +1817,7 @@ typedef struct {
    * absent work. A checked class requires a normal return. */
   const sg_act_outcomes_t *accepted, *after_accept, *after_reject,
       *without_event;
+  const sg_act_cursor_t *cursor; /* Optional borrowed positional contract. */
 } sg_act_frame_t;
 /* A selected direct effect must reference one original argument by
  * its declared key, including empty arguments. Require the exact
@@ -2473,6 +2480,7 @@ typedef enum {
   SG_ACT_FRAME_PUBLISH,
   SG_ACT_FRAME_TIME,
   SG_ACT_FRAME_PARTITION,
+  SG_ACT_FRAME_MUTATED,
   SG_ACT_FRAME_ESCAPE,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,

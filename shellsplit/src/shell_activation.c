@@ -3438,6 +3438,19 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         if (m->reading && m->read_depth == m->stack.depth &&
             !m->inherited_frame)
           return SHELL_DEP_EUNMODELED;
+        if (p->on_position && m->call && m->call->shell == m->child &&
+            m->call->worker == m->worker) {
+          act_position_t event = {.call = m->call,
+                                  .site = op->site,
+                                  .before = args,
+                                  .after = {values.fields, values.count},
+                                  .offset = frame->offset,
+                                  .replace = true,
+                                  .replaced = frame->replaced};
+          st = p->on_position(m->context, &event);
+          if (st)
+            return st;
+        }
         frame->replaced = true;
         frame->values = values;
         frame->offset = 0;
@@ -3468,6 +3481,24 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           return st;
       }
       raw = amount > args.count ? 1u : 0u;
+      if (p->on_position && m->call && !local_args &&
+          m->call->shell == m->child && m->call->worker == m->worker) {
+        act_position_t event = {.call = m->call,
+                                .site = op->site,
+                                .before = args,
+                                .after = args,
+                                .offset = frame->offset,
+                                .amount = amount,
+                                .replaced = frame->replaced,
+                                .raw = raw};
+        if (!raw && amount) {
+          event.after.fields += amount;
+          event.after.count -= amount;
+        }
+        shell_dep_error_t observed = p->on_position(m->context, &event);
+        if (observed)
+          return observed;
+      }
       if (p->on_shift && !m->child && !m->worker && !local_args && frame) {
         p->on_shift(m->context, m->call, m->jobs.scanner.event.identity, amount,
                     !raw && !frame->replaced && !frame->offset, op->site,

@@ -281,6 +281,16 @@ typedef struct {
   shell_act_match_ref_t parent;
   unsigned identity, activation, iteration, child, worker, ordinal;
 } act_match_event_t;
+/* Synchronous position transition. Both vectors are borrowed
+ * until the callback returns. Failed shifts leave the view unchanged. */
+typedef struct {
+  const shell_act_call_t *call;
+  shell_act_args_t before, after;
+  shell_source_span_t site;
+  unsigned amount, offset;
+  unsigned char raw;
+  bool replace, replaced;
+} act_position_t;
 struct act_registration;
 typedef struct {
   const char *source;
@@ -320,6 +330,7 @@ typedef struct {
   shell_dep_error_t (*on_scan)(void *, const char *,
                                const shell_act_parse_event_t *,
                                const shell_act_call_t *);
+  shell_dep_error_t (*on_position)(void *, const act_position_t *);
   void (*on_shift)(void *, const shell_act_call_t *, unsigned, unsigned, bool,
                    shell_source_span_t, unsigned);
   const shell_product_table_t *products;
