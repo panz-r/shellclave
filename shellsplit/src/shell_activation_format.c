@@ -9,13 +9,17 @@ static SHELL_NONNULL(1, 2) bool append(shell_act_bytes_t *b, const char *s,
   return true;
 }
 static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
-    escape(shell_act_bytes_t *b, const char *s, unsigned length, unsigned *at) {
+    escape(shell_act_bytes_t *b, const char *s, unsigned length, unsigned *at,
+           bool operand) {
   unsigned i = *at;
   if (++i == length)
     return SHELL_DEP_EUNMODELED;
   if ((s[i] >= '0' && s[i] <= '7') || s[i] == 'x') {
     unsigned radix = s[i] == 'x' ? 16 : 8, limit = radix == 16 ? 2 : 3;
-    unsigned j = i + (radix == 16), start = j, value = 0;
+    unsigned j = i +
+                 (radix == 16 || (operand && s[i] == '0' && i + 1 < length &&
+                                  s[i + 1] >= '0' && s[i + 1] <= '7')),
+             start = j, value = 0;
     while (j < length && j - start < limit) {
       unsigned char c = (unsigned char)s[j];
       unsigned digit = c >= '0' && c <= '9'   ? c - '0'
@@ -65,7 +69,7 @@ shell_dep_error_t shell_act_format(const char *bank, size_t size,
     ++b.cycles;
     for (unsigned i = 0; i < fmt.length; i++) {
       if (s[i] == '\\') {
-        shell_dep_error_t err = escape(&b, s, fmt.length, &i);
+        shell_dep_error_t err = escape(&b, s, fmt.length, &i, false);
         if (err)
           return err;
         continue;
@@ -82,19 +86,34 @@ shell_dep_error_t shell_act_format(const char *bank, size_t size,
           return SHELL_DEP_ETRUNC;
         continue;
       }
-      if (s[i] != 's')
+      if (s[i] != 's' && s[i] != 'b')
         return SHELL_DEP_EUNMODELED;
       if (next == args.count) {
         b.missing++;
         continue;
       }
       shell_source_span_t arg = args.fields[next++];
-      if (!append(&b, bank + arg.start, arg.length))
+      const char *v = bank + arg.start;
+      if (s[i] == 'b') {
+        for (unsigned j = 0; j < arg.length; ++j) {
+          if (v[j] == '\\' && j + 1 < arg.length && v[j + 1] == 'c') {
+            b.cancelled = true;
+            goto finish;
+          }
+          if (v[j] == '\\') {
+            shell_dep_error_t err = escape(&b, v, arg.length, &j, true);
+            if (err)
+              return err;
+          } else if (!append(&b, v + j, 1))
+            return SHELL_DEP_ETRUNC;
+        }
+      } else if (!append(&b, v, arg.length))
         return SHELL_DEP_ETRUNC;
     }
     if (next == begin)
       break;
   } while (next < args.count);
+finish:
   b.consumed = next - 1;
   *out = b;
   return SHELL_DEP_OK;

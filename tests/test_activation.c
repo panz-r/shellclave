@@ -18410,7 +18410,29 @@ static void format_bytes_keep_nul_boundaries(void) {
   }
 }
 
+static void binary_operands_do_not_reparse_percent(void) {
+  const char *s = "%b;\\0101%s\\0\\n";
+  shell_source_span_t fields[] = {FIELD(0, 3), FIELD(3, 7), FIELD(10, 4)};
+  shell_act_bytes_t b = {.length = 42};
+  CHECK(shell_act_format(s, strlen(s), (shell_act_args_t){fields, 3}, &b) ==
+        SHELL_DEP_OK);
+  CHECK(b.length == 7 && !memcmp(b.bytes, "A%s;\000\n;", 7) && (true));
+}
+
+static void cancellation_drops_the_format_suffix(void) {
+  const char *s = "[%b]\\nab\\cXc";
+  shell_source_span_t fields[] = {FIELD(0, 6), FIELD(6, 1), FIELD(7, 4),
+                                  FIELD(11, 1)};
+  shell_act_bytes_t b = {.length = 42};
+  CHECK(shell_act_format(s, strlen(s), (shell_act_args_t){fields, 4}, &b) ==
+        SHELL_DEP_OK);
+  CHECK(b.length == 6 && !memcmp(b.bytes, "[a]\n[b", 6) &&
+        (b.cancelled && b.consumed == 2));
+}
+
 int main(void) {
+  cancellation_drops_the_format_suffix();
+  binary_operands_do_not_reparse_percent();
   format_bytes_keep_nul_boundaries();
   format_escaping_is_not_a_field();
   reuse_distinguishes_empty_from_missing();
