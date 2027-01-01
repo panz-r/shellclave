@@ -3050,6 +3050,10 @@ static void audit_remaining(void *opaque, const char *s, shell_act_args_t left,
          requests);
 }
 static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
+  if (a->rule->stream && a->rule->stream->count_records &&
+      a->result.records != a->rule->stream->records)
+    note(a, SG_ACT_STREAM_ROWS, (shell_source_span_t){0},
+         a->result.report.requests);
   if (a->rule->stream && a->rule->stream->whole_records &&
       a->result.partial_record)
     note(a, SG_ACT_STREAM_TAIL, (shell_source_span_t){0},
@@ -3304,6 +3308,9 @@ static void audit_print(void *opaque, const act_print_t *event) {
   if (bytes->length)
     a->result.partial_record =
         (unsigned char)bytes->bytes[bytes->length - 1] != q->delimiter;
+  for (unsigned j = 0; j < bytes->length; ++j)
+    if ((unsigned char)bytes->bytes[j] == q->delimiter)
+      ++a->result.records;
   uint64_t offset = a->result.emitted;
   a->result.emitted += bytes->length;
   if (q->limit_bytes && a->result.emitted > q->max_bytes)
