@@ -2226,6 +2226,22 @@ static shell_dep_error_t frame_vector(audit_t *a, const char *source,
   }
   return SHELL_DEP_OK;
 }
+static void audit_binding(void *opaque, const char *s,
+                          const shell_act_call_t *call,
+                          const shell_act_child_t *shell,
+                          shell_source_span_t name, unsigned depth) {
+  audit_t *a = opaque;
+  const sg_act_frame_t *frame = a->rule->frame;
+  if (name.length != frame->local_name.length ||
+      memcmp(s + name.start, frame->local_name.data, name.length))
+    return;
+  for (; call && call->shell == shell && call->depth > depth;
+       call = call->caller)
+    if (selected_frame(frame, call)) {
+      frame_note(a, call, SG_ACT_FRAME_STORE, 0);
+      break;
+    }
+}
 static shell_dep_error_t start_call(void *opaque, const char *source,
                                     const shell_act_call_t *call) {
   audit_t *a = opaque;
@@ -2355,6 +2371,8 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
       p.on_unwind = close_call;
     if (rule->frame)
       p.on_enter = start_call;
+    if (rule->frame && rule->frame->local_name.length)
+      p.on_binding = audit_binding;
     if (rule->forbidden_glob_options) {
       if (!entry->directory)
         st = SHELL_DEP_EUNMODELED;
@@ -2397,6 +2415,8 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
     p.on_unwind = close_call;
   if (rule->frame)
     p.on_enter = start_call;
+  if (rule->frame && rule->frame->local_name.length)
+    p.on_binding = audit_binding;
   uint64_t normal[4] = {0}, aborted[4] = {0};
   unsigned minimum = SHELL_ACT_EVENTS, maximum = 0, peak = 0;
   sg_act_outcomes_t pipe_raw = {0}, pipe_exposed = {0};

@@ -615,6 +615,11 @@ typedef struct {
    * the dynamic body, including nested calls, groups and pipeline stages.
    * Failed setup of the call itself never enters the body. */
   bool no_masked_setup;
+  /* Nonempty ordinary scalar name (not PATH, LC_ALL, job or descriptor
+   * state). Any assignment, unset, export change or loop store inside
+   * this invocation must stay local to it or a descendant. A separate
+   * synchronous child cannot write back to the parent. */
+  sg_effect_operand_bytes_t local_name;
 } sg_act_frame_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -829,6 +834,7 @@ typedef enum {
   SG_ACT_HELPER,
   SG_ACT_FUNCTION,
   SG_ACT_FRAME_RESULT,
+  SG_ACT_FRAME_STORE,
   SG_ACT_FRAME_SETUP,
   SG_ACT_FRAME_HANDLE,
   SG_ACT_FRAME_INPUT,

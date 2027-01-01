@@ -251,6 +251,16 @@ static bool known_unset(const act_machine_t *m, shell_source_span_t name) {
       return true;
   return false;
 }
+/* Observe a successful ordinary scalar store only when a policy
+ * asks. A missing unset target belongs to the outermost scope. */
+static void binding_event(act_machine_t *m, shell_source_span_t name) {
+  if (!m->program->on_binding || !m->call)
+    return;
+  const char *s = m->program->source;
+  const act_binding_t *b = act_lookup(&m->jobs, s, name);
+  m->program->on_binding(m->context, s, m->call, m->child, name,
+                         b ? b->scope : 0);
+}
 static shell_dep_error_t
 control_count(const act_machine_t *m, const act_op_t *op, shell_act_args_t args,
               const shell_source_span_t *iterator, unsigned *amount) {
@@ -564,6 +574,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         if (st != SHELL_DEP_OK)
           return st;
       }
+      binding_event(m, op->head);
       current = (act_completion_t){0};
       continue;
     }
@@ -572,6 +583,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         shell_source_span_t name = p->words[op->words + j].bytes;
         shell_dep_error_t st =
             act_export(&m->jobs, p->source, name, op->value != 0);
+        if (st == SHELL_DEP_OK)
+          binding_event(m, name);
         if (st != SHELL_DEP_OK)
           return st;
       }
@@ -632,6 +645,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
               : act_store(&m->jobs, p->source, b);
       if (st == SHELL_DEP_OK && op->exporting)
         st = act_export(&m->jobs, p->source, op->head, true);
+      if (st == SHELL_DEP_OK)
+        binding_event(m, op->head);
       if (st != SHELL_DEP_OK)
         return st;
       current = (act_completion_t){0};
@@ -941,6 +956,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           shell_dep_error_t bound = act_store(&m->jobs, p->source, b);
           if (bound != SHELL_DEP_OK)
             return bound;
+          binding_event(m, op->head);
         }
         m->iteration = &visit;
         shell_dep_error_t st =

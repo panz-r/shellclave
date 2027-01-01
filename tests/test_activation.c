@@ -12370,7 +12370,27 @@ static void failed_setup_is_not_an_absent_or_successful_command(void) {
   CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
 }
 
+static void dynamic_scope_requires_a_real_local_owner(void) {
+  const char *s = "f(){ local X=A; g; }; g(){ X=B; }; f";
+  shell_act_entry_t e = clean;
+  sg_act_frame_t frame = {.definition = FIELD(0, 1)};
+  sg_act_rule_t rule = {.frame = &frame};
+  frame.local_name = (sg_effect_operand_bytes_t){"X", 1};
+  e.extended_loops = true;
+  e.subshells = true;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "f(){ g; }; g(){ X=B; }; X=A; f; X=A";
+  sg_act_result_t result = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(result.finding == SG_ACT_FRAME_STORE);
+  s = "f(){ for X in A B; do :; done; }; f";
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).witness.finding ==
+        SG_ACT_FRAME_STORE);
+  s = "f(){ ( X=B ); }; X=A; f";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+}
+
 int main(void) {
+  dynamic_scope_requires_a_real_local_owner();
   failed_setup_is_not_an_absent_or_successful_command();
   reopening_the_same_path_does_not_preserve_a_function_handle();
   prefix_can_stop_on_failure_but_cannot_skip_the_failed_item();

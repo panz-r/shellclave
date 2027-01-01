@@ -192,6 +192,8 @@ typedef struct {
   /* Optional synchronous observation in the same context as the
    * external model. Called only on an actual activation. */
   void (*on_call)(void *, shell_source_span_t, shell_source_span_t, unsigned);
+  void (*on_binding)(void *, const char *, const shell_act_call_t *,
+                     const shell_act_child_t *, shell_source_span_t, unsigned);
   shell_dep_error_t (*on_enter)(void *, const char *, const shell_act_call_t *);
   shell_dep_error_t (*on_unwind)(void *, const char *, const shell_act_call_t *,
                                  act_completion_t, shell_act_args_t, unsigned);
