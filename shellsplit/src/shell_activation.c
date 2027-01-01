@@ -645,13 +645,19 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         local_args = false;
       if (local_args ? !m->temporary : !frame)
         return SHELL_DEP_EUNMODELED;
-      raw = op->value > args.count ? 1u : 0u;
+      unsigned amount = op->value;
+      if (op->count && p->words[op->words].role != ACT_LITERAL) {
+        shell_dep_error_t st = control_count(m, op, args, iterator, &amount);
+        if (st != SHELL_DEP_OK)
+          return st;
+      }
+      raw = amount > args.count ? 1u : 0u;
       if (!raw) {
         if (local_args) {
-          m->read_args.fields += op->value;
-          m->read_args.count -= op->value;
+          m->read_args.fields += amount;
+          m->read_args.count -= amount;
         } else
-          frame->offset += op->value;
+          frame->offset += amount;
       }
     } else if (op->kind == ACT_PATH || op->kind == ACT_LOCAL_PATH) {
       if (op->kind == ACT_LOCAL_PATH) {
@@ -1635,7 +1641,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       if (!function || r->count > 1)
         return SHELL_DEP_EUNMODELED;
       unsigned value = 1, cursor = 0;
-      if (r->count) {
+      if (r->count && !(p->extended_loops && (r->words->role == ACT_INDEX ||
+                                              r->words->role == ACT_NAMED))) {
         const act_word_t *arg = r->words;
         if (arg->role != ACT_LITERAL ||
             !slice_decimal(s + arg->bytes.start, arg->bytes.length, &cursor,

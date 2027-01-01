@@ -5908,7 +5908,24 @@ static void dynamic_exit_is_not_ordinary_loop_completion(void) {
         s[seen.arg[0]] == 'A');
 }
 
+static void shift_uses_full_runtime_count(void) {
+  const char *s = "f(){ for n in 256 0 2; do shift \"$n\" || op failed; op "
+                  "\"$1\"; done; }; f A B C";
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  seen_t seen = {.status = {0}};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 4 && s[seen.arg[1]] == 'A' &&
+        seen.arg[1] == seen.arg[2] && s[seen.arg[3]] == 'C');
+  s = "f(){ shift \"$1\"; }; f oops";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  shift_uses_full_runtime_count();
   dynamic_exit_is_not_ordinary_loop_completion();
   return_value_comes_from_the_selected_iteration();
   signed_status_uses_low_byte_and_rejects_overflow();
