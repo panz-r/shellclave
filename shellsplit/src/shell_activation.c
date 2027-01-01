@@ -712,7 +712,11 @@ shell_dep_error_t act_request(const char *s, unsigned start, unsigned end,
         return SHELL_DEP_ETRUNC;
       if (r.save || r.assign)
         return SHELL_DEP_EUNMODELED;
-      if (spelling(s, r.head, "wait")) {
+      if (spelling(s, r.head, "trap")) {
+        /* Keep the exact action-word quotes until both phases have been
+         * classified. It is not a normal one-pass operand expansion. */
+        r.words[r.count].bytes = w;
+      } else if (spelling(s, r.head, "wait")) {
         if (!job_ref(s, w, false, &r.words[r.count].bytes))
           return SHELL_DEP_EUNMODELED;
       } else if (!act_operand(s, w, iterator, &r.words[r.count]))
@@ -846,7 +850,26 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   }
   if (op.kind == ACT_REQUEST) {
     const char *s = p->source;
-    if (spelling(s, r->head, "set")) {
+    if (spelling(s, r->head, "trap")) {
+      if (function || p->errexit || r->count != 2 ||
+          !spelling(s, r->words[1].bytes, "EXIT") || r->background)
+        return SHELL_DEP_EUNMODELED;
+      act_action_t action;
+      if (!act_action_decode(s, r->words[0].bytes, &action))
+        return SHELL_DEP_EUNMODELED;
+      for (unsigned d = 0; d < p->definitions; ++d)
+        if (same(s, action.command, p->defs[d].name))
+          return SHELL_DEP_EUNMODELED;
+      op.kind = ACT_TRAP;
+      op.head = action.command;
+      op.value = (unsigned char)action.kind;
+      op.count = 1;
+      p->words[p->used++] =
+          (act_word_t){.role = ACT_NAMED, .bytes = action.name};
+      p->ops[p->count++] = op;
+      p->uses_exit = true;
+      return SHELL_DEP_OK;
+    } else if (spelling(s, r->head, "set")) {
       if (!function || !r->count || r->words[0].role != ACT_LITERAL ||
           !spelling(s, r->words[0].bytes, "--"))
         return SHELL_DEP_EUNMODELED;
@@ -1325,6 +1348,8 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
   shell_dep_error_t st = act_compile(s, n, out);
   if (st != SHELL_DEP_OK)
     return st;
+  if (out->uses_exit && !entry->exit_actions)
+    return SHELL_DEP_EUNMODELED;
   if (out->uses_locale && !entry->mutable_locale)
     return SHELL_DEP_EUNMODELED;
   if (out->uses_jobs && !entry->fixed_jobs)

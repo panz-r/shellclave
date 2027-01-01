@@ -1467,7 +1467,36 @@ static void typed_exit_dispatch_does_not_replace_script_status(void) {
         seen.arg[0] == 2 && report.status == 19);
 }
 
+static const char early_action[] = "id=A; trap \"receipt $id\" EXIT; id=B";
+static const char late_action[] = "id=A; trap 'receipt \"$id\"' EXIT; id=B";
+static const shell_act_entry_t exit_entry = {
+    .clean_entry = true, .ordinary_bindings = true, .exit_actions = true};
+static void only_reached_registrations_schedule_one_request(void) {
+  seen_t seen = {.status = {9}};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(early_action, strlen(early_action), &clean, observe,
+                          &seen, &report) == SHELL_DEP_EUNMODELED &&
+        !seen.count);
+  CHECK(shell_act_analyze(early_action, strlen(early_action), &exit_entry,
+                          observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 1 && early_action[seen.arg[0]] == 'A' &&
+        report.action_ran && !report.status && report.action_raw == 9);
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(late_action, strlen(late_action), &exit_entry,
+                          observe, &seen, &report) == SHELL_DEP_OK &&
+        late_action[seen.arg[0]] == 'B');
+  const char *bad[] = {"id='a b'; trap \"receipt $id\" EXIT",
+                       "trap \"receipt $unknown\" EXIT",
+                       "trap 'receipt \"$id\"' TERM",
+                       "receipt(){ true; }; id=A; trap \"receipt $id\" EXIT",
+                       "trap 'receipt \"$id\"; true' EXIT"};
+  for (unsigned j = 0; j < sizeof bad / sizeof *bad; ++j)
+    CHECK(shell_act_analyze(bad[j], strlen(bad[j]), &exit_entry, observe, &seen,
+                            &report) != SHELL_DEP_OK);
+}
+
 int main(void) {
+  only_reached_registrations_schedule_one_request();
   typed_exit_dispatch_does_not_replace_script_status();
   registered_value_is_a_snapshot_not_a_live_slot();
   action_decoder_preserves_two_expansion_times();

@@ -87,6 +87,9 @@ typedef struct {
    * C.UTF-8 locale exists, and the executor permits shell locale
    * changes. This models Bash interpretation, not external behavior. */
   bool mutable_locale;
+  /* No inherited EXIT action. The modeled action is a single direct
+   * external request on shell termination, not an arbitrary script. */
+  bool exit_actions;
   /* SHELL_DEP_ENTRY_CHARACTERS_*; zero means both interpretations
    * must agree on each reached test. */
   unsigned character_mode;
