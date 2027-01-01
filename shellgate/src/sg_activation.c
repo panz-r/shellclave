@@ -2725,6 +2725,15 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     if (st != SHELL_DEP_OK)
       return st;
   }
+  if (a->trace && a->trace->view->transitions) {
+    uint64_t mask = a->trace->view->transitions;
+    if ((prior_state ^ a->result.state) & mask) {
+      uint64_t pair[] = {prior_state & mask, a->result.state & mask};
+      st = sg_trace_put(a->trace, 24, pair, sizeof pair);
+      if (st)
+        return st;
+    }
+  }
   st = flow_event(a, r, &f, false);
   if (st != SHELL_DEP_OK)
     return st;

@@ -20370,7 +20370,44 @@ static void visible_live_equality_is_not_durable_equality(void) {
   st_policy_free(b);
 }
 
+static void reverted_changes_can_be_publicly_visible(void) {
+  const char *x = "tick; private", *y = "private";
+  shell_act_entry_t e = clean;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  st_policy_t *p = shape("tick"), *b = shape("private");
+  sg_act_public_t pub = {.label = 1}, second = {.label = 2};
+  (void)second;
+  sg_act_form_t f[] = {{.shape = p, .expose = &pub}, {.shape = b}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_world_t left = {x, strlen(x), &e, &rule},
+                 right = {y, strlen(y), &e, &rule};
+  sg_act_view_t view = {0};
+  sg_act_service_t service = {0};
+  sg_act_change_t x1 = {.set = 1}, x2 = {.clear = 1};
+  f[0].change = &x1;
+  f[1].change = &x2;
+  rule.service = &service;
+  f[0].expose = NULL;
+  view.live = 1;
+  sg_act_difference_t d = sg_act_compare(&left, &right, &view);
+  CHECK(d.status == SG_EFFECT_NO_MATCH);
+  view.transitions = 1;
+  d = sg_act_compare(&left, &right, &view);
+  CHECK(d.status == SG_EFFECT_MATCH);
+  right.source = "tick; tick; private";
+  right.length = strlen(right.source);
+  d = sg_act_compare(&left, &right, &view);
+  CHECK(d.status == SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+  st_policy_free(b);
+}
+
 int main(void) {
+  reverted_changes_can_be_publicly_visible();
   visible_live_equality_is_not_durable_equality();
   matching_trace_sets_do_not_pair_different_inputs();
   equal_public_calls_may_have_different_time_bounds();

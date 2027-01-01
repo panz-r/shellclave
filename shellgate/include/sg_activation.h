@@ -1633,6 +1633,8 @@ typedef struct {
   uint64_t
       initial; /* Keep these service entry bits correlated with each trace. */
   uint64_t live, durable; /* Selected final service fact masks. */
+  uint64_t transitions;   /* Record only changes to these visible volatile bits,
+                             before and after each operation. */
 } sg_act_view_t;
 typedef struct {
   sg_effect_status_t status;
