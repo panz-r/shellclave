@@ -232,6 +232,7 @@ typedef struct {
   uint64_t set, clear;
   /* Checked before any operand commits. */
   uint64_t need, forbid;
+  uint64_t flush; /* Persist the corresponding committed cells. */
 } sg_act_item_t;
 /* Borrow immutable service declarations throughout analysis. Each bit
  * denotes one independent policy fact, not a shell or filesystem fact.

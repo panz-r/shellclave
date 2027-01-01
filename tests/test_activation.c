@@ -14860,7 +14860,40 @@ static void sibling_writes_cannot_supply_vector_preconditions(void) {
   st_policy_free(p2);
 }
 
+static void declarative_flush_distinguishes_payload_from_reference(void) {
+  shell_act_entry_t e = clean;
+  st_policy_t *p0 = shape("flush *");
+  st_policy_t *p1 = shape("drop");
+  st_policy_t *p2 = shape("check");
+  sg_act_change_t x[3] = {{.set = 1}, {.clear = 1}, {.need = 1}};
+  sg_act_form_t f[] = {{.shape = p0, .change = &x[0]},
+                       {.shape = p1, .change = &x[1]},
+                       {.shape = p2, .change = &x[2]}};
+  sg_act_service_t q = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .service = &q};
+  sg_act_item_t items[] = {{.name = {"A", 1}, .set = 1},
+                           {.name = {"B", 1}, .set = 2}};
+  x[0] = (sg_act_change_t){.items = items, .item_count = 2, .field = 1};
+  q.required = 3;
+  q.initial = 3;
+  items[0].flush = 1;
+  items[1].flush = 2;
+  sg_act_relation_t link = {.trigger = 2, .requires_all = 1};
+  q.recovery = &link;
+  q.recovery_count = 1;
+  const char *s = "flush A; flush B";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "flush B; flush A";
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_SERVICE_CRASH);
+  CHECK(!got.ordinal);
+  st_policy_free(p0);
+  st_policy_free(p1);
+  st_policy_free(p2);
+}
+
 int main(void) {
+  declarative_flush_distinguishes_payload_from_reference();
   sibling_writes_cannot_supply_vector_preconditions();
   service_vectors_have_no_intermediate_commit();
   service_updates_bind_dynamic_loop_values();

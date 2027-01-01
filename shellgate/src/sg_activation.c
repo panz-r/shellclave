@@ -1929,6 +1929,7 @@ static shell_dep_error_t service_event(audit_t *a, const shell_act_request_t *r,
       bound.set |= it->set;
       bound.need |= it->need;
       bound.forbid |= it->forbid;
+      bound.flush |= it->flush;
       bound.clear |= it->clear;
     }
     x = &bound;
