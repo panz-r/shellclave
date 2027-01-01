@@ -1789,6 +1789,9 @@ typedef struct {
    * It must receive fresh credit in the parent before another descent
    * or parent completion. A pre-call event cannot settle it. */
   bool restore_child;
+  /* The first nonzero nested return must be forwarded through
+   * each selected ancestor by actual request identity, not byte alone. */
+  bool propagate_child;
 } sg_act_frame_t;
 /* A selected direct effect must reference one original argument by
  * its declared key, including empty arguments. Require the exact
@@ -2445,6 +2448,7 @@ typedef enum {
   SG_ACT_FRAME_CHAIN,
   SG_ACT_FRAME_UNCREDITED,
   SG_ACT_FRAME_RESTORE,
+  SG_ACT_FRAME_CHILD_RESULT,
   SG_ACT_FRAME_ESCAPE,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,

@@ -326,6 +326,8 @@ typedef struct {
     unsigned delegated_credit;
     bool restoring;
     unsigned restore_base;
+    unsigned child_source;
+    unsigned char child_error;
     unsigned events, credit, last, failed, progress;
     unsigned char first_error;
   } frames[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
@@ -6439,6 +6441,24 @@ close_call(void *opaque, const char *source, const shell_act_call_t *call,
       if (x) {
         a->frames[x->depth].restoring = true;
         a->frames[x->depth].restore_base = a->frames[x->depth].credit;
+      }
+    }
+  }
+  if (selected_frame(frame, call)) {
+    unsigned d = call->depth;
+    (void)d;
+    if (frame->propagate_child) {
+      if (a->frames[d].child_error &&
+          (!a->frames[d].child_source ||
+           completion.forwarded != a->frames[d].child_source ||
+           completion.byte != a->frames[d].child_error ||
+           (completion.reason != ACT_RETURN &&
+            completion.reason != ACT_FALLTHROUGH)))
+        frame_note(a, call, SG_ACT_FRAME_CHILD_RESULT, completion.byte);
+      const shell_act_call_t *x = enclosing_frame(frame, call);
+      if (x && completion.byte && !a->frames[x->depth].child_error) {
+        a->frames[x->depth].child_error = completion.byte;
+        a->frames[x->depth].child_source = completion.forwarded;
       }
     }
   }
