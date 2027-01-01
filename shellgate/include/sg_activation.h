@@ -518,6 +518,8 @@ typedef struct {
   /* Require the current body guard to have forwarded this exact
    * producer. The accepted byte set still applies independently. */
   bool guarded;
+  /* Optional exact enclosing decision span for guarded flow. */
+  shell_source_span_t guard_site;
   bool dispatched; /* Consumer in a case on the producer's direct raw byte. */
 } sg_act_flow_t;
 /* A successful shell open, not proof of child execution or bytes written.

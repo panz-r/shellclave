@@ -797,6 +797,14 @@ static shell_dep_error_t record_attempt(audit_t *a,
     note(a, SG_ACT_DISTINCT_LIMIT, r->site, r->ordinal);
   return SHELL_DEP_OK;
 }
+static const shell_act_decision_t *governing(const shell_act_request_t *r,
+                                             shell_source_span_t site) {
+  const shell_act_decision_t *d = r->decision;
+  if (site.length)
+    while (d && (d->site.start != site.start || d->site.length != site.length))
+      d = d->outer;
+  return d;
+}
 static bool owns_call(const shell_act_call_t *call, unsigned id) {
   for (; call; call = call->caller)
     if (call->identity == id)
@@ -858,6 +866,8 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
                     frame->entry.fields[rule->owner_field - 1])))
       note(a, SG_ACT_FLOW_SCOPE, r->site, r->ordinal);
   }
+  const shell_act_decision_t *decision =
+      rule->guarded ? governing(r, rule->guard_site) : NULL;
   if (f->flow_role != SG_ACT_CONSUME && previous->pending)
     note(a, SG_ACT_FLOW_UNHANDLED, previous->site, previous->ordinal);
   if (f->flow_role == SG_ACT_INVALIDATE) {
@@ -888,9 +898,8 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
     if (a->result.finding == SG_ACT_CLEAR)
       a->result.other_ordinal = previous->ordinal;
     note(a, SG_ACT_FLOW_DISPATCH, r->site, r->ordinal);
-  } else if (rule->guarded &&
-             (previous->delegated || !r->decision ||
-              r->decision->producer != previous->ordinal + 1u)) {
+  } else if (rule->guarded && (previous->delegated || !decision ||
+                               decision->producer != previous->ordinal + 1u)) {
     if (a->result.finding == SG_ACT_CLEAR)
       a->result.other_ordinal = previous->ordinal;
     note(a, SG_ACT_FLOW_DISPATCH, r->site, r->ordinal);

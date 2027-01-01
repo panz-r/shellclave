@@ -13181,7 +13181,30 @@ static void guard_source_cannot_be_substituted_by_constant_success(void) {
   st_policy_free(b);
 }
 
+static void targeted_guard_is_not_implicitly_the_innermost(void) {
+  const char *s = "if lookup A; then if true; then create A; fi; fi";
+  shell_act_entry_t e = clean;
+  st_policy_t *a = shape("lookup *"), *b = shape("create *");
+  sg_act_form_t forms[] = {{.shape = a, .flow_role = SG_ACT_PRODUCE, .key = 1},
+                           {.shape = b, .flow_role = SG_ACT_CONSUME, .key = 1}};
+  sg_act_flow_t flow = {.accepted = {{1}}, .keyed = true};
+  sg_act_rule_t rule = {.forms = forms, .count = 2, .flow = &flow};
+  flow.guarded = true;
+  flow.guard_site = FIELD(0, (unsigned)strlen(s));
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "if lookup A; then if true; then create A; fi; fi";
+  flow.guard_site = FIELD(0, 0);
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).witness.finding ==
+        SG_ACT_FLOW_DISPATCH);
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_FLOW_DISPATCH);
+  flow.guard_site = FIELD(0, 3);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  targeted_guard_is_not_implicitly_the_innermost();
   guard_source_cannot_be_substituted_by_constant_success();
   each_iteration_gets_a_fresh_guard_owner();
   decision_chain_inherits_negative_and_positive_guards();
