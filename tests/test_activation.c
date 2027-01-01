@@ -3292,7 +3292,40 @@ static void layer_order_is_per_axis(void) {
   CHECK(s.unknown == 2 && s.on == 5);
 }
 
+static void unresolved_settings_are_not_authorization(void) {
+  sg_act_state_t v = {.written = 7, .on = 1, .unknown = 4};
+  uint32_t bad;
+  CHECK(sg_act_require(v, 1, 2, &bad) == SG_EFFECT_NO_MATCH && !bad);
+  CHECK(sg_act_require(v, 5, 0, &bad) == SG_EFFECT_UNKNOWN && !bad);
+  CHECK(sg_act_require(v, 9, 0, &bad) == SG_EFFECT_UNKNOWN);
+  CHECK(sg_act_require(v, 6, 1, &bad) == SG_EFFECT_MATCH && bad == 3);
+  CHECK(sg_act_require(v, 1, 1, &bad) == SG_EFFECT_UNKNOWN);
+}
+
+static void settings_need_a_declared_effective_state(void) {
+  st_policy_t *p = shape("fetch *");
+  sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
+  sg_act_form_t f = {.shape = p, .settings = &cfg, .raw = 18};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .check_settings = true};
+  const char *s = "fetch dst";
+  sg_act_result_t r = sg_act_evaluate(s, strlen(s), &clean, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.report.status == 18);
+  cfg.defaults.on = 1;
+  r = sg_act_evaluate(s, strlen(s), &clean, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.finding == SG_ACT_SETTINGS &&
+        r.setting_bits == 2 && r.report.status == 18);
+  cfg.defaults.unknown = 2;
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  f.settings = NULL;
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  settings_need_a_declared_effective_state();
+  unresolved_settings_are_not_authorization();
   layer_order_is_per_axis();
   setting_updates_preserve_other_axes();
   per_pair_grants_cover_transitive_targets();

@@ -40,7 +40,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
         ((uint32_t)f->write_fields >> request->args.count) ||
         f->key > request->args.count ||
         (selected &&
-         (f->helper != selected->helper || f->access != selected->access ||
+         (f->settings != selected->settings || f->helper != selected->helper ||
+          f->access != selected->access ||
           f->writes_known != selected->writes_known ||
           f->write_fields != selected->write_fields ||
           f->role != selected->role || f->key != selected->key ||
@@ -51,7 +52,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   }
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
-  sg_act_selection_t found = {.helper = selected->helper,
+  sg_act_selection_t found = {.settings = selected->settings,
+                              .helper = selected->helper,
                               .access = selected->access,
                               .role = selected->role,
                               .writes_known = selected->writes_known,
@@ -301,6 +303,18 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   shell_dep_error_t st = sg_act_select(r, a->rule->forms, a->rule->count, &f);
   if (st != SHELL_DEP_OK)
     return st;
+  if (a->rule->check_settings) {
+    if (!f.settings || f.helper)
+      return SHELL_DEP_EUNMODELED;
+    uint32_t bad;
+    st = sg_act_settings_eval(f.settings, &bad);
+    if (st != SHELL_DEP_OK)
+      return st;
+    if (bad && a->result.finding == SG_ACT_CLEAR) {
+      note(a, SG_ACT_SETTINGS, r->site, r->ordinal);
+      a->result.setting_bits = bad;
+    }
+  }
   if (f.helper) {
     if (!a->rule->check_helpers || !r->executable ||
         (a->rule->check_access && !a->rule->check_helper_access))

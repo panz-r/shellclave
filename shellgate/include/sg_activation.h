@@ -47,6 +47,7 @@ typedef struct {
   uint16_t reads, metadata, removals;
   const sg_act_walk_t *walk; /* NULL for no traversal. */
 } sg_act_access_t;
+typedef struct sg_act_settings sg_act_settings_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
   /* NULL declares no nested invocation; otherwise a single successful
@@ -54,6 +55,9 @@ typedef struct {
    * status and effects remain separate. Share identical declarations. */
   const sg_act_helper_t *helper;
   const sg_act_access_t *access;
+  /* Borrow a complete immutable settings model when required. An
+   * explicit zero model denotes a form outside the monitored family. */
+  const sg_act_settings_t *settings;
   const st_policy_t *shape;
   /* Optional identity restriction; zero means this contract applies
    * to every resolution of these precise arguments. */
@@ -92,6 +96,7 @@ typedef struct {
   uint16_t write_fields;
   const sg_act_access_t *access;
   const sg_act_helper_t *helper;
+  const sg_act_settings_t *settings;
 } sg_act_selection_t;
 /* On success the key span borrows the reached request's source. */
 shell_dep_error_t sg_act_select(const shell_act_request_t *request,
@@ -104,6 +109,13 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
 typedef struct {
   uint32_t mask, on, unknown;
 } sg_act_delta_t;
+/* A complete per-invocation model for the matched trie. Only axes
+ * selected by the requirements matter. Absence of a needed value
+ * is not a known disabled setting. No live service guarantee. */
+struct sg_act_settings {
+  sg_act_delta_t defaults;
+  uint32_t require_on, require_off;
+};
 /* A lexical workspace grant belongs to the exact parent launch site in
  * the submitted source, not a callee spelling, nested operation or
  * scheduler PID. Keep the same immutable source and grant set together. */
@@ -149,6 +161,7 @@ typedef struct {
    * of nonzero approved identities through evaluation. Missing search
    * evidence is unknown. A matched command trie alone never suffices. */
   bool check_tools;
+  bool check_settings; /* Demand explicit models on every reached form. */
   /* Closed set of allowed identity pairs for all declared helper forms.
    * Borrow through evaluation. No field or grant is inferred from names. */
   bool check_helpers;
@@ -252,6 +265,7 @@ typedef enum {
   SG_ACT_CLEAR,
   SG_ACT_SOURCE_VERSION,
   SG_ACT_TOOL,
+  SG_ACT_SETTINGS,
   SG_ACT_HELPER,
   SG_ACT_FUNCTION,
   SG_ACT_FIXED_BUILTIN,
@@ -279,6 +293,7 @@ typedef struct {
   sg_effect_status_t status;
   shell_dep_error_t analysis;
   sg_act_finding_t finding;
+  uint32_t setting_bits; /* Known violated axes at the witness. */
   uint64_t helper;     /* With executable, identifies a refused helper pair. */
   uint64_t executable; /* Disallowed external identity for SG_ACT_TOOL. */
   unsigned ordinal;
