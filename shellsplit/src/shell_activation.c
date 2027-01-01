@@ -5003,11 +5003,15 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
           op.kind != ACT_TERMINATE_VALUE)
         return SHELL_DEP_EUNMODELED;
     } else if (r->words[i].role == ACT_PRODUCT) {
-      if (!p->products ||
+      if ((!p->products && !p->collecting) ||
           (op.kind != ACT_REQUEST && op.kind != ACT_CALL &&
            op.kind != ACT_REPLACE && op.kind != ACT_PRINT_STREAM &&
            op.kind != ACT_OPTIONS))
         return SHELL_DEP_EUNMODELED;
+      if (p->collecting) {
+        p->words[p->used++] = r->words[i];
+        continue;
+      }
       const shell_product_t *site =
           shell_product_site(p->products, r->words[i].bytes);
       if (!site)
@@ -5770,8 +5774,8 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
 static bool drain_reserved(const char *s, shell_source_span_t n,
                            shell_source_span_t owner);
 static shell_dep_error_t
-compile_profile(const shell_product_table_t *products, bool conditions,
-                bool output, bool arrays, bool results,
+compile_profile(const shell_product_table_t *products, bool collecting,
+                bool conditions, bool output, bool arrays, bool results,
                 const shell_act_args_t *positionals, bool children, bool braces,
                 bool extended, bool cases, bool pipes, bool choices,
                 bool handoffs, const shell_act_io_t *io, const char *s,
@@ -5781,6 +5785,7 @@ compile_profile(const shell_product_table_t *products, bool conditions,
   if (st != SHELL_DEP_OK)
     return st;
   act_program_t p = {.source = s,
+                     .collecting = collecting,
                      .products = products,
                      .conditions = conditions,
                      .scalar_output = output,
@@ -6216,7 +6221,7 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
       (entry->products->base < n || entry->products->used != entry->bank_size))
     return SHELL_DEP_EUNMODELED;
   shell_dep_error_t st = compile_profile(
-      entry->products, entry->conditions, entry->scalar_output,
+      entry->products, false, entry->conditions, entry->scalar_output,
       entry->indexed_arrays, entry->saved_results, entry->positionals,
       entry->subshells, entry->brace_groups, entry->extended_loops,
       entry->case_dispatch, entry->foreground_pipes, entry->parameter_choices,
@@ -6954,7 +6959,9 @@ shell_dep_error_t act_list_words(act_program_t *p, unsigned at, unsigned end,
              !(p->choices && act_choice_decode(s, word, w))) {
       const shell_product_t *product =
           p->products ? shell_product_site(p->products, word) : NULL;
-      if (product) {
+      if (p->collecting && memchr(s + word.start, '{', word.length))
+        *w = (act_word_t){.role = ACT_PRODUCT, .bytes = word};
+      else if (product) {
         *w = (act_word_t){.role = ACT_PRODUCT,
                           .bytes = word,
                           .index = (int)(product - p->products->items)};
@@ -6983,9 +6990,9 @@ shell_dep_error_t act_list_words(act_program_t *p, unsigned at, unsigned end,
 
 shell_dep_error_t act_compile(const char *s, size_t length,
                               act_program_t *out) {
-  return compile_profile(NULL, false, false, false, false, NULL, false, false,
-                         false, false, false, false, false, NULL, s, length,
-                         out);
+  return compile_profile(NULL, false, false, false, false, false, NULL, false,
+                         false, false, false, false, false, false, NULL, s,
+                         length, out);
 }
 
 static bool test_is(act_field_t v, const char *q) {
@@ -7176,5 +7183,44 @@ shell_dep_error_t shell_act_umask(const char *text, size_t length,
     return SHELL_DEP_EUNMODELED;
   *raw = invalid ? 1u : 0u;
   *after = bits & 0777u;
+  return SHELL_DEP_OK;
+}
+
+shell_dep_error_t
+shell_act_prepare_products(char *bank, size_t n, size_t capacity,
+                           const shell_act_entry_t *e, shell_product_t *scratch,
+                           unsigned slots, shell_product_table_t *out) {
+  size_t used = e->bank_size ? e->bank_size : n;
+  if (n > used || used > capacity || e->products)
+    return SHELL_DEP_EUNMODELED;
+  if (used > 65536u)
+    return SHELL_DEP_ETRUNC;
+  act_program_t p;
+  shell_dep_error_t st = compile_profile(
+      NULL, true, e->conditions, e->scalar_output, e->indexed_arrays,
+      e->saved_results, e->positionals, e->subshells, e->brace_groups,
+      e->extended_loops, e->case_dispatch, e->foreground_pipes,
+      e->parameter_choices, e->handoffs, e->io, bank, n, &p);
+  if (st)
+    return st;
+  shell_source_span_t words[SHELL_PRODUCT_FIELDS];
+  unsigned count = 0;
+  for (unsigned j = 0; j < p.used; j++) {
+    if (p.words[j].role != ACT_PRODUCT)
+      continue;
+    if (count == slots || count == SHELL_PRODUCT_FIELDS)
+      return SHELL_DEP_ETRUNC;
+    shell_source_span_t word = p.words[j].bytes;
+    unsigned k = count++;
+    while (k && words[k - 1u].start > word.start) {
+      words[k] = words[k - 1u];
+      --k;
+    }
+    words[k] = word;
+  }
+  if (count)
+    return shell_product_prepare(bank, used, capacity, words, count, scratch,
+                                 out);
+  *out = (shell_product_table_t){scratch, 0, (unsigned)used, (unsigned)used};
   return SHELL_DEP_OK;
 }

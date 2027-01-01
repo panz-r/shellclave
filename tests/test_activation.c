@@ -31629,7 +31629,32 @@ static void revision_drops_credit_even_on_failure_but_not_retry_history(void) {
   st_policy_free(z);
 }
 
+static void product_discovery_respects_shell_roles_and_quoted_lookalikes(void) {
+  char bank[1024] = "f(){ show {a,b}; }; f; for x in {1..2}; do show \"$x\"; "
+                    "done; show '{x,y}'";
+  unsigned n = strlen(bank);
+  shell_product_t scratch[2];
+  shell_product_table_t t = {0};
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  CHECK(shell_act_prepare_products(bank, n, sizeof bank, &e, scratch, 1, &t) ==
+            SHELL_DEP_ETRUNC &&
+        !t.count && bank[n] == 0);
+  CHECK(shell_act_prepare_products(bank, n, sizeof bank, &e, scratch, 2, &t) ==
+            SHELL_DEP_OK &&
+        t.count == 2 && t.used == n + 4);
+  e.bank_size = t.used;
+  e.products = &t;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 4 && seen.fields[0] == 2 && seen.arg[1] == n + 2 &&
+        seen.arg[2] == n + 3 && seen.width[3] == 5);
+}
+
 int main(void) {
+  product_discovery_respects_shell_roles_and_quoted_lookalikes();
   revision_drops_credit_even_on_failure_but_not_retry_history();
   per_axis_quota_is_not_a_global_count();
   zip_constraint_checks_coordinates_not_just_values();

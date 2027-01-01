@@ -291,7 +291,10 @@ shell_dep_error_t act_array_compile(act_program_t *p, unsigned start,
       pair[0] = (act_word_t){.role = ACT_AUTO_KEY};
       const shell_product_t *product =
           p->products ? shell_product_site(p->products, rhs) : NULL;
-      if (product)
+      if (p->collecting && s[at] != '"' && s[at] != '\'' &&
+          !memchr(s + at, '$', rhs.length) && memchr(s + at, '{', rhs.length))
+        pair[1] = (act_word_t){.role = ACT_PRODUCT, .bytes = rhs};
+      else if (product)
         pair[1] = (act_word_t){.role = ACT_PRODUCT,
                                .bytes = rhs,
                                .index = (int)(product - p->products->items)};

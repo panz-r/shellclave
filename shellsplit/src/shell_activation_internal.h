@@ -298,6 +298,8 @@ typedef struct {
   void (*on_shift)(void *, const shell_act_call_t *, unsigned, unsigned, bool,
                    shell_source_span_t, unsigned);
   const shell_product_table_t *products;
+  bool collecting; /* Discovery only; never execute unresolved product indices.
+                    */
   bool uses_matches;
   bool uses_parser;
   bool uses_mask;

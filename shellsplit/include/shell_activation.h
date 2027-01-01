@@ -959,6 +959,20 @@ shell_dep_error_t
 shell_act_scan_array(const char *bank, size_t size, shell_source_span_t input,
                      unsigned offset, const shell_record_reader_t *reader,
                      shell_act_record_t *out) SHELL_NONNULL(1, 5, 6);
+
+/* Optional discovery for one primary submission. Supply the same
+ * syntax profile as analysis, with products NULL. The bank contains
+ * length script bytes, then any stable facts through bank_size (zero
+ * defaults to length). No evaluation callbacks are invoked.
+ * Provide slots disjoint scratch records and capacity bytes of bank.
+ * On success borrow out and set entry.products and entry.bank_size
+ * to out and out->used for analysis. On failure only scratch may
+ * change. Secondary sourced files require explicit site registration.
+ * Discovery is not evidence that execution or all effects are modeled. */
+shell_dep_error_t shell_act_prepare_products(
+    char *bank, size_t length, size_t capacity, const shell_act_entry_t *entry,
+    shell_product_t *scratch, unsigned slots, shell_product_table_t *out)
+    SHELL_NONNULL(1, 4, 5, 7);
 #ifdef __cplusplus
 }
 #endif
