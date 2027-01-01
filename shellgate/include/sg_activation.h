@@ -1839,6 +1839,9 @@ typedef struct {
   /* With pledge, require coverage before each subsequent ordinary
    * request. Unlike prearmed, allow a trap directly after creation. */
   bool before_next;
+  /* Require SG_ACT_EXIT_FIELD exactly at direct EXIT requests.
+   * Helper contracts cannot claim this role for the wrapper. */
+  bool dedicated;
 } sg_act_exit_rule_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.

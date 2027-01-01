@@ -4083,6 +4083,9 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   shell_dep_error_t st = sg_act_select(r, a->rule->forms, a->rule->count, &f);
   if (st != SHELL_DEP_OK)
     return st;
+  if (a->rule->exit_rule && a->rule->exit_rule->dedicated &&
+      ((f.role == SG_ACT_EXIT_FIELD) != r->exit_action))
+    note(a, SG_ACT_EXIT_BINDING, r->site, r->ordinal);
   if (f.product_seal) {
     st = seal_product(a, r);
     if (st)
@@ -4358,6 +4361,9 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       if (clear && a->result.finding != SG_ACT_CLEAR)
         a->result.helper = child.executable;
     }
+    if (a->rule->exit_rule && a->rule->exit_rule->dedicated &&
+        nested.role == SG_ACT_EXIT_FIELD)
+      note(a, SG_ACT_EXIT_BINDING, r->site, r->ordinal);
     if (nested.result_fence || nested.result_family)
       return SHELL_DEP_EUNMODELED;
     st = handler_event(a, &child, &nested, true);
