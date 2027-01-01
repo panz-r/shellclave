@@ -1544,7 +1544,8 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
     else
       allowed = key_equal(r->source, form->key, v->item);
   }
-  if (((h->source_key || h->stored_source || h->forwarded_source) &&
+  if (((h->latest_source || h->source_key || h->stored_source ||
+        h->forwarded_source) &&
        !h->source_family) ||
       (h->stored_source && h->forwarded_source))
     return SHELL_DEP_EUNMODELED;
@@ -1561,6 +1562,20 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
         return SHELL_DEP_EUNMODELED;
       allowed = form->key.length &&
                 key_equal(r->source, form->key, a->stage_keys[id - 1].key);
+    }
+    if (allowed && h->latest_source) {
+      for (unsigned prior = id; prior < r->ordinal; ++prior) {
+        if (a->stage_keys[prior].family != h->source_family)
+          continue;
+        if (h->source_key) {
+          if (!a->stage_keys[prior].known)
+            return SHELL_DEP_EUNMODELED;
+          if (!key_equal(r->source, form->key, a->stage_keys[prior].key))
+            continue;
+        }
+        allowed = false;
+        break;
+      }
     }
   }
   if (allowed && h->saved_external &&
