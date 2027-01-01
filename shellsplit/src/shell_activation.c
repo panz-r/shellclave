@@ -166,7 +166,11 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       current = act_complete(raw, p->errexit, context.tested, true);
       break;
     }
-    if (op->kind == ACT_CALL) {
+    if (op->kind == ACT_ARITY) {
+      if (!m->stack.depth)
+        return SHELL_DEP_EUNMODELED;
+      raw = args.count ? 0u : 1u;
+    } else if (op->kind == ACT_CALL) {
       act_values_t values;
       shell_dep_error_t st =
           act_expand(p->words + op->words, op->count, args, iterator, &values);

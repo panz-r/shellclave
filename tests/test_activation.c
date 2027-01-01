@@ -188,7 +188,40 @@ static void return_unwinds_one_frame_not_the_parent(void) {
         r.aborted && s.count == 1);
 }
 
+static void recursive_base_stops_before_missing_argument(void) {
+  act_program_t p = {.source = "A B p q",
+                     .entry = 5,
+                     .count = 6,
+                     .definitions = 1,
+                     .defs = {{.begin = 0, .end = 5}},
+                     .ops = {{.kind = ACT_ARITY},
+                             {.kind = ACT_RETURN_BYTE, .incoming = ACT_OR},
+                             {.head = FIELD(4, 1), .count = 1},
+                             {.kind = ACT_CALL, .words = 1, .count = 1},
+                             {.head = FIELD(6, 1), .count = 1},
+                             {.kind = ACT_CALL, .words = 2, .count = 2}},
+                     .words = {{.role = ACT_INDEX, .index = 1},
+                               {.role = ACT_VECTOR, .index = 2},
+                               {.bytes = FIELD(0, 1)},
+                               {.bytes = FIELD(2, 1)}}};
+  shell_act_report_t r;
+  seen_t s = {.status = {0, 0, 3, 23}};
+  CHECK(act_analyze(&p, observe, &s, &r) == SHELL_DEP_OK && r.peak_depth == 3 &&
+        r.calls == 3 && r.status == 23);
+  CHECK(s.count == 4 && s.arg[0] == 0 && s.arg[1] == 2 && s.arg[2] == 2 &&
+        s.arg[3] == 0);
+  p.words[1].index = 1;
+  s = (seen_t){0};
+  CHECK(act_analyze(&p, observe, &s, &r) == SHELL_DEP_EUNMODELED &&
+        s.count == 1);
+  p.ops[5].count = 0;
+  s = (seen_t){0};
+  CHECK(act_analyze(&p, observe, &s, &r) == SHELL_DEP_OK && !s.count &&
+        !r.status);
+}
+
 int main(void) {
+  recursive_base_stops_before_missing_argument();
   return_unwinds_one_frame_not_the_parent();
   nested_calls_get_their_own_frames();
   only_reached_requests_get_status();

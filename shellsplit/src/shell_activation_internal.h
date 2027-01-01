@@ -64,6 +64,7 @@ typedef enum {
   ACT_FIXED,
   ACT_CALL,
   ACT_RETURN_BYTE,
+  ACT_ARITY,
   ACT_RETURN_LAST
 } act_kind_t;
 typedef struct {
