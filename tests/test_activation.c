@@ -2382,7 +2382,27 @@ static void source_without_arguments_shifts_function(void) {
         seen.count == 2 && s[seen.arg[0]] == 'B' && seen.arg[0] == seen.arg[1]);
 }
 
+static void source_set_replaces_only_the_effective_frame(void) {
+  const char *s = "f(){ . /i A; op \"$1\"; . /i; op \"$1\"; }; f C"
+                  "/i"
+                  "set -- D; op \"$1\"";
+  unsigned n = 43;
+  shell_act_file_t file = {FIELD(n, 2), FIELD(n + 2, 17), 23, 42};
+  shell_act_entry_t entry = clean;
+  entry.files = &file;
+  entry.file_count = 1;
+  entry.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, n, &entry, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 4);
+  CHECK(s[seen.arg[0]] == 'D' && s[seen.arg[1]] == 'C' &&
+        s[seen.arg[2]] == 'D' && s[seen.arg[3]] == 'D');
+}
+
 int main(void) {
+  source_set_replaces_only_the_effective_frame();
   source_without_arguments_shifts_function();
   source_local_expires_at_function_exit();
   shift_in_source_does_not_consume_function_args();
