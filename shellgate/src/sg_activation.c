@@ -2888,6 +2888,8 @@ static shell_dep_error_t service_start(audit_t *a) {
   }
   a->result.retained = q->roots;
   a->result.entry_state = a->result.state;
+  if (q->check_entry)
+    return service_check(a, &(shell_act_request_t){0});
   return SHELL_DEP_OK;
 }
 static bool missing_ledger(const sg_act_rule_t *rule) {

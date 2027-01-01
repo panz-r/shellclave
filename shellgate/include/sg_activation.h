@@ -302,6 +302,8 @@ typedef struct {
   /* Also require all currently retained payloads durable. Requires
    * dependencies; retention itself is an immediate policy promise. */
   bool durable_backing;
+  /* Include entry even when no service change is reached. */
+  bool check_entry;
 } sg_act_service_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
