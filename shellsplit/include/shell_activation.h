@@ -158,6 +158,7 @@ typedef struct {
 typedef struct {
   shell_source_span_t path, bytes;
   unsigned fd;
+  unsigned offset; /* Initial inherited byte offset. Zero for path opens. */
 } shell_act_feed_t;
 /* Select one unambiguous immutable input fact. Only a readable
  * inherited handle or regular input open qualifies. count zero may

@@ -2031,8 +2031,18 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
                      .pipefail = p->pipefail,
                      .options = p->options};
   if (p->io) {
-    if (p->io->inputs)
+    if (p->io->inputs) {
       m.cursor = &cursor;
+      const shell_act_inputs_t *inputs = p->io->inputs;
+      for (unsigned j = 0; j < inputs->count; j++) {
+        const shell_act_feed_t *f = inputs->feeds + j;
+        if (f->offset > f->bytes.length || (f->path.length && f->offset) ||
+            (!f->path.length && f->fd >= SHELL_ACT_FDS))
+          return SHELL_DEP_EUNMODELED;
+        if (!f->path.length)
+          cursor.offset[f->fd + 1u] = f->offset;
+      }
+    }
     shell_dep_error_t init =
         act_fd_seed(p->io->read_mask, p->io->write_mask, &m.fds);
     if (init != SHELL_DEP_OK)
