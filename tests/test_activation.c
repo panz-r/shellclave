@@ -19612,7 +19612,23 @@ static void logical_guards_skip_unreached_unknowns(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void conditional_length_units_follow_locale(void) {
+  const char *s =
+      "x='éé'; [[ ${#x} -le 3 ]] && hit; LC_ALL=C; [[ ${#x} == 4 ]]";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = true;
+  e.extended_loops = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+  e.mutable_locale = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(!r.status && seen.count == 1);
+}
+
 int main(void) {
+  conditional_length_units_follow_locale();
   logical_guards_skip_unreached_unknowns();
   conditional_sparse_values_follow_mutation();
   condition_fallback_does_not_read_unused_name();

@@ -657,6 +657,42 @@ static SHELL_NONNULL(1, 2, 5, 6) shell_dep_error_t
         }
       }
     }
+    shell_source_span_t z = x;
+    if (z.length >= 2 && s[z.start] == '"' &&
+        s[z.start + z.length - 1] == '"') {
+      ++z.start;
+      z.length -= 2;
+    }
+    if (z.length >= 5 && !memcmp(s + z.start, "${#", 3) &&
+        s[z.start + z.length - 1] == '}') {
+      shell_source_span_t key = {z.start + 3, z.length - 4};
+      if (identifier(s, key) &&
+          shell_builtin_plain_scalar_name(s + key.start, key.length)) {
+        const act_binding_t *b = act_lookup(&m->jobs, s, key);
+        unsigned length = 0;
+        if (!known_unset(m, key)) {
+          if (!b || b->kind != ACT_BIND_BYTES)
+            return SHELL_DEP_EUNMODELED;
+          length = b->value.length;
+          if (m->mode != SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) {
+            shell_scalar_character_bounds_t bounds;
+            if (!shell_scalar_character_bounds(s + b->value.start, length,
+                                               &bounds) ||
+                !bounds.utf8_valid ||
+                (m->mode == SHELL_DEP_ENTRY_CHARACTERS_EITHER &&
+                 bounds.lower != length))
+              return SHELL_DEP_EUNMODELED;
+            length = (unsigned)bounds.lower;
+          }
+        }
+        if (length > 255)
+          return SHELL_DEP_ETRUNC;
+        act_status_subject((unsigned char)length, numbers + j);
+        values[j] = (shell_conditional_value_t){numbers[j].bytes,
+                                                numbers[j].length, true};
+        continue;
+      }
+    }
     act_word_t chosen;
     if (p->choices && act_choice_decode(s, x, &chosen)) {
       act_values_t v;
