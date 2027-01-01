@@ -31850,7 +31850,20 @@ static void case_composition_freezes_scalar_parts(void) {
   CHECK(seen.count == 1 && s[seen.head[0]] == 'h' && r.arms == 2);
 }
 
+static void case_frame_coordinates(void) {
+  const char *s = "f(){ shift; case \"$#:$10:${2}:${10}\" in 1:B0::) hit ;; *) "
+                  "miss ;; esac; }; f A B";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.case_dispatch = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && s[seen.head[0]] == 'h');
+}
+
 int main(void) {
+  case_frame_coordinates();
   case_composition_freezes_scalar_parts();
   paired_effects_separate_rank_order_from_rendered_value();
   alternative_product_work_does_not_create_must_claims();

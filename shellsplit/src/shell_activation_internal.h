@@ -1020,8 +1020,8 @@ shell_dep_error_t act_project_cell(const act_jobs_t *, const char *, act_word_t,
 enum { ACT_CASE_BYTES = 256 };
 /* Compile one preframed compound selector. Borrow the instruction
  * arena through dispatch. Render into an independent ACT_CASE_BYTES buffer. */
-shell_dep_error_t act_case_parts(act_program_t *, shell_source_span_t,
-                                 act_op_t *) SHELL_NONNULL(1, 3);
+shell_dep_error_t act_case_parts(act_program_t *, shell_source_span_t, bool,
+                                 act_op_t *) SHELL_NONNULL(1, 4);
 shell_dep_error_t act_case_render(const act_program_t *, unsigned, unsigned,
                                   const act_subject_t *, char *, size_t *)
     SHELL_NONNULL(1, 4, 5, 6);

@@ -2,7 +2,23 @@
 #include "shell_builtin_internal.h"
 #include "shell_case_pattern_internal.h"
 #include <string.h>
-static bool piece_ref(const char *s, shell_source_span_t key, act_word_t *out) {
+static bool piece_ref(const char *s, shell_source_span_t key, bool positional,
+                      act_word_t *out) {
+  if (positional && key.length == 1 && s[key.start] == '#') {
+    *out = (act_word_t){.role = ACT_COUNT};
+    return true;
+  }
+  if (positional && key.length && key.length <= 2 && s[key.start] >= '1' &&
+      s[key.start] <= '9') {
+    int index = s[key.start] - '0';
+    if (key.length == 2) {
+      if (!shell_ascii_digit((unsigned char)s[key.start + 1]))
+        return false;
+      index = 10 * index + s[key.start + 1] - '0';
+    }
+    *out = (act_word_t){.role = ACT_INDEX, .index = index};
+    return true;
+  }
   if (!key.length || shell_ascii_digit((unsigned char)s[key.start]))
     return false;
   for (unsigned j = 0; j < key.length; ++j) {
@@ -16,7 +32,7 @@ static bool piece_ref(const char *s, shell_source_span_t key, act_word_t *out) {
   return true;
 }
 shell_dep_error_t act_case_parts(act_program_t *p, shell_source_span_t span,
-                                 act_op_t *op) {
+                                 bool positional, act_op_t *op) {
   const char *s = p->source;
   unsigned at = span.start, end = at + span.length, first = p->used;
   if (span.length < 3 || s[at++] != '"' || s[--end] != '"')
@@ -31,10 +47,14 @@ shell_dep_error_t act_case_parts(act_program_t *p, shell_source_span_t span,
       if (braces)
         ++at;
       unsigned key = at;
-      while (at < end &&
-             (s[at] == '_' || shell_ascii_alnum((unsigned char)s[at])))
+      if (at < end && (s[at] == '#' ||
+                       (!braces && shell_ascii_digit((unsigned char)s[at]))))
         ++at;
-      if (!piece_ref(s, (shell_source_span_t){key, at - key}, &w))
+      else
+        while (at < end &&
+               (s[at] == '_' || shell_ascii_alnum((unsigned char)s[at])))
+          ++at;
+      if (!piece_ref(s, (shell_source_span_t){key, at - key}, positional, &w))
         return SHELL_DEP_EUNMODELED;
       if (braces && (at == end || s[at++] != '}'))
         return SHELL_DEP_EUNMODELED;
@@ -56,6 +76,10 @@ shell_dep_error_t act_case_parts(act_program_t *p, shell_source_span_t span,
 static shell_dep_error_t piece_value(const act_program_t *p, act_word_t w,
                                      const act_subject_t *frame,
                                      act_subject_t *out) {
+  if (w.role == ACT_COUNT) {
+    act_status_subject((unsigned char)frame->positional.count, out);
+    return SHELL_DEP_OK;
+  }
   if (w.role == ACT_LITERAL) {
     out->bytes = p->source + w.bytes.start;
     out->length = w.bytes.length;

@@ -5479,7 +5479,7 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
             (unsigned)(span->words_end - span->words_start)};
         err = act_selector(p, word, function || p->positionals, owner);
         if (err == SHELL_DEP_EUNMODELED)
-          err = act_case_parts(p, word, owner);
+          err = act_case_parts(p, word, function || p->positionals, owner);
         if (err != SHELL_DEP_OK)
           return err;
         size_t parent = (size_t)(span - inv->spans) + 1u;
