@@ -2238,8 +2238,15 @@ static shell_dep_error_t delivery_event(audit_t *a,
     note(a, SG_ACT_QUEUE_SOURCE, r->site, r->ordinal);
   else if (d->column && d->column != ref.column)
     note(a, SG_ACT_QUEUE_COLUMN, r->site, r->ordinal);
-  else
-    a->result.delivered |= UINT64_C(1) << (number - 1u);
+  else {
+    uint64_t bit = UINT64_C(1) << (number - 1u);
+    if (a->rule->queue->unique && (a->result.delivered & bit) &&
+        a->result.finding == SG_ACT_CLEAR) {
+      a->result.row = number;
+      note(a, SG_ACT_QUEUE_DUPLICATE, r->site, r->ordinal);
+    }
+    a->result.delivered |= bit;
+  }
   return SHELL_DEP_OK;
 }
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
