@@ -6980,7 +6980,38 @@ static void attempted_rewrite_removes_stale_credit(void) {
   st_policy_free(b);
 }
 
+static void single_use_credit_requires_fresh_evidence(void) {
+  const char *s = "lookup A; create A; create A";
+  shell_act_entry_t e = clean;
+  e.case_dispatch = true;
+  e.extended_loops = true;
+  e.fixed_jobs = true;
+  st_policy_t *a = shape("lookup *"), *b = shape("create *");
+  sg_act_outcomes_t outcomes = {{7}};
+  sg_act_form_t forms[] = {{.shape = a,
+                            .flow_role = SG_ACT_PRODUCE,
+                            .outcomes = &outcomes,
+                            .key = 1},
+                           {.shape = b, .flow_role = SG_ACT_CONSUME, .key = 1}};
+  sg_act_flow_t flow = {.accepted = {{2}}};
+  sg_act_rule_t rule = {.forms = forms, .count = 2, .flow = &flow};
+  forms[0].outcomes = NULL;
+  forms[0].raw = 1;
+  forms[1].raw = 7;
+  flow.single_use = true;
+  sg_act_result_t r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_FLOW_MISSING && r.ordinal == 2);
+  flow.on_success = true;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  forms[1].raw = 0;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_FLOW_MISSING);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  single_use_credit_requires_fresh_evidence();
   attempted_rewrite_removes_stale_credit();
   flow_history_is_per_worker_and_key();
   only_absent_lookup_may_create();

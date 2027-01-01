@@ -326,6 +326,8 @@ typedef struct {
 typedef struct {
   sg_act_outcomes_t accepted;
   bool keyed; /* Group by nonempty actual key bytes in addition to worker. */
+  bool single_use; /* A reached consumer exhausts its predecessor. */
+  bool on_success; /* Consume only on raw zero, but check every attempt. */
 } sg_act_flow_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.

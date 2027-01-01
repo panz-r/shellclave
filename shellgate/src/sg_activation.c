@@ -603,6 +603,9 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
     a->result.prior_status = previous->raw;
     a->result.other_ordinal = previous->ordinal;
   }
+  if (f->flow_role == SG_ACT_CONSUME && rule->single_use &&
+      (!rule->on_success || !f->raw))
+    previous->known = false;
   return SHELL_DEP_OK;
 }
 static shell_dep_error_t choose_result(audit_t *a, sg_act_selection_t *f) {
