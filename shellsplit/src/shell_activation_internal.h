@@ -265,6 +265,7 @@ typedef struct {
                                const shell_act_call_t *);
   void (*on_shift)(void *, const shell_act_call_t *, unsigned, unsigned, bool,
                    shell_source_span_t, unsigned);
+  bool uses_matches;
   bool uses_parser;
   bool uses_mask;
   unsigned entry_mask; /* Encoded as value + 1; zero disables tracking. */
@@ -442,6 +443,10 @@ enum { ACT_ARRAYS = 8 };
 typedef struct {
   shell_source_span_t cwd;
   unsigned creation; /* Mask + 1; zero if untracked. */
+  struct {
+    unsigned identity;
+    shell_source_span_t pattern, group[2];
+  } rematch;
   option_cursor_t scanner;
   const shell_act_parser_t *parser;
   unsigned array_count, array_clock;
@@ -896,4 +901,9 @@ typedef struct {
 } act_window_t;
 shell_dep_error_t act_array_window(const act_jobs_t *, const char *, act_word_t,
                                    act_window_t *) SHELL_NONNULL(1, 2, 4);
+
+shell_dep_error_t act_match_decimal(act_jobs_t *, shell_act_report_t *,
+                                    const char *,
+                                    const shell_conditional_primary_t *, bool,
+                                    bool *) SHELL_NONNULL(1, 2, 3, 4, 6);
 #endif

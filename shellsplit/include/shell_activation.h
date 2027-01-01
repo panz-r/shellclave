@@ -551,6 +551,8 @@ typedef struct {
   unsigned mask_changes, mask_failures;
   unsigned stopped_on_data; /* End probes with at least one remaining field. */
   unsigned unknown_options, missing_values, end_markers;
+  unsigned match_attempts,
+      match_hits;            /* Reached primaries, including children. */
   unsigned scans, scan_ends; /* Include failed end probes, not setup failure. */
   shell_act_scan_pos_t cursor; /* Root at completion, zero without parser. */
   unsigned directory_changes, directory_failures; /* Actual cd results. */
@@ -687,6 +689,11 @@ typedef struct {
    * success. */
   /* Opt-in bounded [[ ]] predicates. Ordinary mutable scalars, nounset and
    * nocasematch off. No alias, command or arithmetic side effects. */
+  /* With conditions: opt in to single decimal-group ERE matches.
+   * Require ordinary global BASH_REMATCH, initially unset, no shadows,
+   * hooks or competing writers. C/POSIX character mode must also
+   * certify C/POSIX collation for ranges. Unsupported is not a miss. */
+  bool decimal_matches;
   bool conditions;
   bool extended_loops;
   /* Opt-in whole quoted default and alternate expansions over ordinary

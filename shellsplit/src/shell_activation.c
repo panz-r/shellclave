@@ -862,10 +862,18 @@ static SHELL_NONNULL(1, 2, 5, 6) shell_dep_error_t
 is not itself a comparison of one producer. Retain the incoming byte
 across all reached primaries, including grouped tests. */
 static SHELL_NONNULL(1, 5, 6) shell_dep_error_t
-    condition_truth(const act_machine_t *m, unsigned index,
-                    act_completion_t prior, shell_act_args_t args,
-                    unsigned *compared, bool *truth, bool fresh) {
+    condition_truth(act_machine_t *m, unsigned index, act_completion_t prior,
+                    shell_act_args_t args, unsigned *compared, bool *truth,
+                    bool fresh) {
   const shell_condition_node_t *node = m->program->predicates + index;
+  if (node->operation == SHELL_CONDITION_PRIMARY &&
+      node->primary.predicate == SHELL_CONDITIONAL_DECIMAL_CAPTURE) {
+    if (m->worker || m->stage)
+      return SHELL_DEP_EUNMODELED;
+    return act_match_decimal(
+        &m->jobs, &m->report, m->program->source, &node->primary,
+        m->mode == SHELL_DEP_ENTRY_CHARACTERS_C_POSIX, truth);
+  }
   if (node->operation == SHELL_CONDITION_PRIMARY)
     return primary_truth(m, &node->primary, prior, args, compared, truth,
                          fresh);
@@ -4766,12 +4774,16 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t
   for (unsigned j = 0; j < tree.count; ++j) {
     shell_condition_node_t node = tree.nodes[j];
     shell_conditional_predicate_t pred = node.primary.predicate;
+    if (node.operation == SHELL_CONDITION_PRIMARY &&
+        pred == SHELL_CONDITIONAL_DECIMAL_CAPTURE)
+      p->uses_matches = true;
     if (node.operation != SHELL_CONDITION_PRIMARY) {
       node.left += (uint16_t)p->nodes;
       node.right += (uint16_t)p->nodes;
     }
     if (node.operation == SHELL_CONDITION_PRIMARY &&
-        (pred != SHELL_CONDITIONAL_STRING_NONEMPTY &&
+        (pred != SHELL_CONDITIONAL_DECIMAL_CAPTURE &&
+         pred != SHELL_CONDITIONAL_STRING_NONEMPTY &&
          pred != SHELL_CONDITIONAL_STRING_EMPTY &&
          pred != SHELL_CONDITIONAL_VARIABLE_SET &&
          !shell_conditional_pattern(pred) &&
@@ -5876,6 +5888,8 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
   out->image_outcomes = entry->image_outcomes;
   out->image_context = entry->image_context;
   if (out->uses_mask && !entry->track_mask)
+    return SHELL_DEP_EUNMODELED;
+  if (out->uses_matches && !entry->decimal_matches)
     return SHELL_DEP_EUNMODELED;
   if (out->uses_parser && !entry->parser)
     return SHELL_DEP_EUNMODELED;

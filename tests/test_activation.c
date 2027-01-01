@@ -27493,7 +27493,28 @@ paired_parser_views_keep_same_counts_but_distinguish_order_and_payload(void) {
   st_policy_free(z);
 }
 
+static void decimal_match_status_and_locale_are_distinct(void) {
+  const char *s = "[[ inv42 =~ inv([0-9]+) ]] && ok; [[ bad =~ inv([0-9]+) ]] "
+                  "|| fail; [[ ! z8 =~ z([0-9]+) ]]";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = e.decimal_matches = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && r.status == 1 && r.match_attempts == 3 &&
+        r.match_hits == 2);
+  e.character_mode = 0;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+  e.decimal_matches = false;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  decimal_match_status_and_locale_are_distinct();
   paired_parser_views_keep_same_counts_but_distinguish_order_and_payload();
   conditional_scans_keep_may_and_must_bytes_separate();
   return_with_a_different_cluster_is_not_a_restored_cursor();
