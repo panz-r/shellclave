@@ -3154,6 +3154,18 @@ static shell_dep_error_t require_capture(audit_t *a,
       return SHELL_DEP_OK;
     }
   }
+  if (use->active_pass) {
+    if (!a->rule->matches)
+      return SHELL_DEP_EUNMODELED;
+    unsigned k = capture_index(a, ref->identity);
+    const shell_act_iteration_t *it = r->iteration;
+    while (it && (k == SHELL_ACT_EVENTS || it->id != a->hits[k].iteration))
+      it = it->outer;
+    if (!it) {
+      note(a, SG_ACT_CAPTURE_PASS, r->site, r->ordinal);
+      return SHELL_DEP_OK;
+    }
+  }
   ++a->result.capture_uses;
   return SHELL_DEP_OK;
 }

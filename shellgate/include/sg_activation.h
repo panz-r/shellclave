@@ -898,10 +898,11 @@ typedef struct {
   shell_source_span_t
       occurrence; /* Optional pattern site, not matched bytes. */
   bool selected, first,
-      latest;      /* Require rule.matches membership; first
-                    * and latest are relative to selected successes so far. */
-  bool same_frame; /* Same call, worker and synchronous shell as selected
-                      producer. */
+      latest;       /* Require rule.matches membership; first
+                     * and latest are relative to selected successes so far. */
+  bool same_frame;  /* Same call, worker and synchronous shell as selected
+                       producer. */
+  bool active_pass; /* Producer's innermost iteration must still be active. */
   unsigned field, group;
 } sg_act_match_use_t;
 struct sg_act_companion {
@@ -1962,6 +1963,7 @@ typedef enum {
   SG_ACT_CAPTURE_BUDGET,
   SG_ACT_CAPTURE_ORDER,
   SG_ACT_CAPTURE_FRAME,
+  SG_ACT_CAPTURE_PASS,
   SG_ACT_CAPTURE_PRODUCER,
   SG_ACT_CAPTURE_REQUIRED,
   SG_ACT_PARSER_CLASS,

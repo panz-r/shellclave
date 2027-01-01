@@ -951,6 +951,7 @@ static SHELL_NONNULL(1, 5, 6) shell_dep_error_t
                                .group = hit->group[1],
                                .identity = hit->identity,
                                .activation = m->activations[m->stack.depth],
+                               .iteration = m->iteration ? m->iteration->id : 0,
                                .child = m->child ? m->child->identity : 0,
                                .worker = m->worker,
                                .ordinal = m->report.requests};
