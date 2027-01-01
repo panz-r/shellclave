@@ -2409,6 +2409,11 @@ typedef struct {
   /* Valid only for complete route sets. Peak resident size includes
    * retained siblings at the moment of each reached bulk write. */
   unsigned min_fills, max_fills, min_peak_population, max_peak_population;
+  /* Route-wide product projections. Ranks name occurrences, not
+   * values. Only valid for a complete alternative domain. */
+  uint64_t may_attempt_ranks, must_attempt_ranks, may_claim_ranks,
+      must_claim_ranks, may_retire_ranks, must_retire_ranks;
+  unsigned min_peak_ranks, max_peak_ranks;
   uint64_t may_render, must_render, may_skip, must_skip;
   uint64_t may_read, must_read; /* Physical queue rows, only when complete. */
   uint32_t may_process, must_process, may_retire, must_retire;

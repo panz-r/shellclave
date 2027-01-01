@@ -5880,6 +5880,10 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
   sg_act_outcomes_t may_options = {0},
                     must_options = {.bits = {UINT64_MAX, UINT64_MAX, UINT64_MAX,
                                              UINT64_MAX}};
+  uint64_t may_attempt_ranks = 0, must_attempt_ranks = UINT64_MAX,
+           may_claim_ranks = 0, must_claim_ranks = UINT64_MAX,
+           may_retire_ranks = 0, must_retire_ranks = UINT64_MAX;
+  unsigned min_peak_ranks = UINT32_MAX, max_peak_ranks = 0;
   unsigned min_hits = UINT32_MAX, max_hits = 0, min_settled = UINT32_MAX,
            max_settled = 0, min_unsettled_hits = UINT32_MAX,
            max_unsettled_hits = 0;
@@ -6064,6 +6068,16 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
     may_render |= a.result.rendered_rows;
     must_render &= a.result.rendered_rows;
     may_skip |= a.result.skipped_rows;
+    may_attempt_ranks |= a.result.attempted_ranks;
+    must_attempt_ranks &= a.result.attempted_ranks;
+    may_claim_ranks |= a.result.claimed_ranks;
+    must_claim_ranks &= a.result.claimed_ranks;
+    may_retire_ranks |= a.result.retired_ranks;
+    must_retire_ranks &= a.result.retired_ranks;
+    if (a.result.peak_ranks < min_peak_ranks)
+      min_peak_ranks = a.result.peak_ranks;
+    if (a.result.peak_ranks > max_peak_ranks)
+      max_peak_ranks = a.result.peak_ranks;
     must_skip &= a.result.skipped_rows;
     may_read |= a.result.read_rows;
     must_read &= a.result.read_rows;
@@ -6202,6 +6216,14 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       result.may_render = may_render;
       result.must_render = must_render;
       result.may_skip = may_skip;
+      result.may_attempt_ranks = may_attempt_ranks;
+      result.must_attempt_ranks = must_attempt_ranks;
+      result.may_claim_ranks = may_claim_ranks;
+      result.must_claim_ranks = must_claim_ranks;
+      result.may_retire_ranks = may_retire_ranks;
+      result.must_retire_ranks = must_retire_ranks;
+      result.min_peak_ranks = min_peak_ranks;
+      result.max_peak_ranks = max_peak_ranks;
       result.must_skip = must_skip;
       result.may_read = may_read;
       result.must_read = must_read;
