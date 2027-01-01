@@ -4962,7 +4962,14 @@ shell_dep_error_t sg_act_helper_select(const shell_act_request_t *parent,
   if (st != SHELL_DEP_OK)
     return st;
   sg_act_selection_t f;
-  if (spec->inherit_mask) {
+  if (spec->inherit_mask && spec->set_mask)
+    return SHELL_DEP_EUNMODELED;
+  if (spec->set_mask) {
+    if (spec->child_mask > 0777u)
+      return SHELL_DEP_EUNMODELED;
+    child.mask_known = true;
+    child.mask = spec->child_mask;
+  } else if (spec->inherit_mask) {
     child.mask_known = parent->mask_known;
     child.mask = parent->mask;
   }

@@ -25901,6 +25901,11 @@ helper_mask_requires_a_transfer_contract_not_just_wrapper_success(void) {
   spec.inherit_mask = true;
   sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
   CHECK(got.finding == SG_ACT_MASK && got.helper == 22);
+  spec.inherit_mask = false;
+  spec.set_mask = true;
+  spec.child_mask = 077;
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.report.mask == 022);
   st_policy_free(p);
   st_policy_free(b);
 }
