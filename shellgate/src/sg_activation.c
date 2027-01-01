@@ -2264,6 +2264,20 @@ static shell_dep_error_t delivery_event(audit_t *a,
   else if (d->column && d->column != ref.column)
     note(a, SG_ACT_QUEUE_COLUMN, r->site, r->ordinal);
   else {
+    if (d->action == SG_ACT_ROW_ACK) {
+      uint64_t prefix = UINT64_MAX >> (64u - number);
+      uint64_t missing = prefix & ~a->result.delivered;
+      if (missing) {
+        if (a->result.finding == SG_ACT_CLEAR) {
+          a->result.row = shell_ctz64(missing) + 1u;
+          note(a, SG_ACT_QUEUE_GAP, r->site, r->ordinal);
+        }
+      } else if (!form->raw)
+        a->result.acknowledged |= prefix;
+      return SHELL_DEP_OK;
+    }
+    if (d->action != SG_ACT_ROW_DELIVER)
+      return SHELL_DEP_EUNMODELED;
     if (a->rule->queue->bound_attempts &&
         ++a->row_attempts[number - 1u] > a->rule->queue->attempts &&
         a->result.finding == SG_ACT_CLEAR) {

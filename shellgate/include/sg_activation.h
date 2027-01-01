@@ -472,6 +472,7 @@ typedef struct {
   bool bound_attempts;
   unsigned attempts; /* Per physical record. */
 } sg_act_queue_t;
+typedef enum { SG_ACT_ROW_DELIVER, SG_ACT_ROW_ACK } sg_act_row_action_t;
 /* One-based actual field and optional one-based source column.
  * A delivery needs a whole physical read from rule.queue. */
 typedef struct {
@@ -481,6 +482,9 @@ typedef struct {
   bool terminated; /* Require raw read success, not just a true guard. */
   bool latest;     /* Most recent read of this feed, including empty EOF. */
   bool guard_pass; /* Exact innermost while/until guard to body. */
+  /* ACK checks the inclusive prefix on attempt and retires only on
+   * raw zero. Set delivery credit explicitly for success-only handlers. */
+  sg_act_row_action_t action;
 } sg_act_delivery_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1179,6 +1183,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_QUEUE_GAP,
   SG_ACT_QUEUE_ATTEMPTS,
   SG_ACT_QUEUE_PASS,
   SG_ACT_QUEUE_STALE,
@@ -1356,11 +1361,12 @@ typedef struct {
   uint64_t elapsed;    /* Route makespan under declared upper bounds. */
   unsigned block;      /* One plus first block witness, zero if absent. */
   shell_source_span_t
-      write_name;     /* Resolved destination at first output violation. */
-  uint64_t consumed;  /* External bytes across direct declared demands. */
-  uint64_t delivered; /* Physical queue rows sent to selected tools. */
-  uint64_t read_rows; /* Bit i is a matching physical record read. */
-  unsigned row;       /* One plus queue witness index, zero when unavailable. */
+      write_name;        /* Resolved destination at first output violation. */
+  uint64_t consumed;     /* External bytes across direct declared demands. */
+  uint64_t acknowledged; /* Cumulative retired physical rows. */
+  uint64_t delivered;    /* Physical queue rows sent to selected tools. */
+  uint64_t read_rows;    /* Bit i is a matching physical record read. */
+  unsigned row; /* One plus queue witness index, zero when unavailable. */
   uint64_t entry_state; /* Route-local volatile snapshot. */
   uint64_t durable;     /* Surviving service facts. */
   uint64_t retained;    /* Current roots, not all available data. */
