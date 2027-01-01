@@ -7750,7 +7750,64 @@ static void joint_open_is_not_a_background_marker(void) {
   CHECK(!act_fd_parse("&>|x", 0, 4, &a, &end));
 }
 
+static void ordered_suffixes_control_launch_and_recovery(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  const char *s;
+  s = "alpha >log 2>&1; beta";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 2 && seen.out_fd[0] == 11 && seen.err_fd[0] == 11 &&
+        seen.out_fd[1] == 2);
+  s = "alpha 2>&1 >log";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.err_fd[0] == 2 && seen.out_fd[0] == 11);
+  s = "alpha >ok <bad 2>&1 || beta";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && report.opens == 2 && report.actions == 2 &&
+        report.setup_failures == 1);
+  s = "alpha 2 >ok";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.fields[0] == 1 && seen.out_fd[0] == 11);
+  s = "alpha 2>ok";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        !seen.fields[0] && seen.err_fd[0] == 11);
+  s = "alpha >ok; beta >*.x";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) !=
+            SHELL_DEP_OK &&
+        !seen.count);
+  s = "alpha 10>log";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) !=
+            SHELL_DEP_OK &&
+        !seen.count);
+  s = "alpha 255<source";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) !=
+            SHELL_DEP_OK &&
+        !seen.count);
+  e.io = NULL;
+  s = "alpha >log";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) !=
+        SHELL_DEP_OK);
+}
+
 int main(void) {
+  ordered_suffixes_control_launch_and_recovery();
   joint_open_is_not_a_background_marker();
   descriptor_operands_are_not_filenames();
   file_actions_retain_access_and_exact_target();
