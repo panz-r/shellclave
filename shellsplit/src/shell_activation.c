@@ -584,9 +584,52 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
     return SHELL_DEP_EUNMODELED;
   act_link_t link = ACT_ALWAYS;
   while (at < end) {
+    const shell_loop_span_t *span = NULL;
     for (size_t j = 0; j < inv->count; ++j)
-      if (inv->spans[j].start == at)
+      if (inv->spans[j].start == at) {
+        span = inv->spans + j;
+        break;
+      }
+    if (span) {
+      if (span->end > end)
         return SHELL_DEP_EUNMODELED;
+      if (p->count == ACT_OPS)
+        return SHELL_DEP_ETRUNC;
+      act_op_t *owner = p->ops + p->count++;
+      *owner =
+          (act_op_t){.incoming = link, .site = {at, (unsigned)span->end - at}};
+      shell_dep_error_t err;
+      if (span->kind == SHELL_LOOP_FOR_LIST) {
+        if (span->words_start || !function || iterator.length)
+          return SHELL_DEP_EUNMODELED;
+        owner->kind = ACT_FOR;
+        shell_source_span_t name = {
+            (unsigned)span->name_start,
+            (unsigned)(span->name_end - span->name_start)};
+        if (!identifier(s, name) ||
+            !shell_builtin_plain_scalar_name(s + name.start, name.length))
+          return SHELL_DEP_EUNMODELED;
+        unsigned first = p->count;
+        err =
+            compile_list(p, inv, (unsigned)span->body_start,
+                         (unsigned)span->body_end, function, name, depth + 1u);
+        if (err != SHELL_DEP_OK)
+          return err;
+        /* A nested call could rebind the global iterator. */
+        for (unsigned j = first; j < p->count; ++j)
+          if (p->ops[j].kind == ACT_CALL)
+            return SHELL_DEP_EUNMODELED;
+      } else
+        return SHELL_DEP_EUNMODELED;
+      owner->end = p->count;
+      act_request_t tail;
+      err = connector(s, (unsigned)span->end, end, &tail);
+      if (err != SHELL_DEP_OK)
+        return err;
+      link = tail.next;
+      at = newlines(s, tail.after, end);
+      continue;
+    }
     act_request_t request;
     if (s[at] == '(') {
       size_t start_expr, end_expr, after;

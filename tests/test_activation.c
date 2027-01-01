@@ -382,7 +382,25 @@ static void recursive_source_retains_pop_arguments(void) {
   CHECK(act_compile(s, strlen(s), &p) == SHELL_DEP_EUNMODELED);
 }
 
+static void two_source_loops_do_not_inherit_the_last_binding(void) {
+  const char *s = "run(){ for x; do push_env \"$x\"; done; for x; do pop_env "
+                  "\"$x\"; done; }; run A B";
+  act_program_t p;
+  seen_t seen = {0};
+  shell_act_report_t r;
+  CHECK(act_compile(s, strlen(s), &p) == SHELL_DEP_OK &&
+        act_analyze(&p, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(seen.count == 4 && s[seen.arg[0]] == 'A' && s[seen.arg[1]] == 'B' &&
+        seen.arg[0] == seen.arg[2] && seen.arg[1] == seen.arg[3]);
+  const char *bad[] = {"f(){ for x in; do a; done; }; f A",
+                       "f(){ for x; do g; done; }; g(){ a; }; f A",
+                       "f(){ for IFS; do a; done; }; f A"};
+  for (unsigned i = 0; i < sizeof bad / sizeof *bad; ++i)
+    CHECK(act_compile(bad[i], strlen(bad[i]), &p) == SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  two_source_loops_do_not_inherit_the_last_binding();
   recursive_source_retains_pop_arguments();
   builtins_never_acquire_external_outcomes();
   source_links_forward_calls_and_rejects_bad_suffix();
