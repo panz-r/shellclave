@@ -30330,7 +30330,43 @@ static void actual_trie_sees_all_four_regions_not_a_zip(void) {
   st_policy_free(z);
 }
 
+static void product_marks_do_not_bleed_across_siblings(void) {
+  char bank[4096] = "send pre{A,B}";
+  unsigned n = strlen(bank);
+  shell_source_span_t words[] = {FIELD(5, 8)};
+  shell_product_t records[1];
+  shell_product_table_t table = {0};
+  CHECK(shell_product_prepare(bank, n, sizeof bank, words, 1, records,
+                              &table) == SHELL_DEP_OK);
+  shell_act_entry_t e = clean;
+  e.products = &table;
+  e.bank_size = table.used;
+  st_policy_t *b = shape("send * *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = b}, {.shape = z}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_mark_t marks[] = {
+      {FIELD(5, 3), 4}, {FIELD(9, 1), 4}, {FIELD(11, 1), 1}};
+  sg_act_data_t data = {.products = &table, .marks = marks, .count = 3};
+  sg_act_data_form_t spec = {.deny_argv = 1};
+  f[0].data = &spec;
+  rule.data = &data;
+  sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_DATA_ARGV && got.data_field == 2 &&
+        got.classes == 1);
+  spec.deny_argv = 0;
+  spec.require_code = 4;
+  spec.code_fields = 1;
+  CHECK(sg_act_evaluate(bank, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  spec.code_fields = 2;
+  CHECK(sg_act_evaluate(bank, n, &e, &rule).status == SG_EFFECT_MATCH);
+  data.products = NULL;
+  CHECK(sg_act_evaluate(bank, n, &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  product_marks_do_not_bleed_across_siblings();
   actual_trie_sees_all_four_regions_not_a_zip();
   projection_clips_both_edges_of_a_composed_argument();
   interior_product_lookups_never_cross_field_boundaries();

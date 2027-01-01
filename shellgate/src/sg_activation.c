@@ -5302,7 +5302,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
                           .state = rule->service ? rule->service->initial : 0}};
   act_program_t p;
   shell_dep_error_t st =
-      missing_ledger(rule) || (entry->products && rule->data) ||
+      missing_ledger(rule) ||
+              (rule->data && rule->data->products != entry->products) ||
               (rule->frame && rule->frame->restore_parser && !entry->parser) ||
               (rule->matches && !entry->decimal_matches) ||
               (rule->parser && !entry->parser) ||
@@ -5416,7 +5417,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
   if (trace && (trace->view->parser_steps || trace->view->parser_values) &&
       !rule->parser)
     return result;
-  if (missing_ledger(rule) || (entry->products && rule->data) ||
+  if (missing_ledger(rule) ||
+      (rule->data && rule->data->products != entry->products) ||
       (rule->frame && rule->frame->restore_parser && !entry->parser) ||
       (rule->matches && !entry->decimal_matches) ||
       (rule->parser && !entry->parser) ||

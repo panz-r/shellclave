@@ -12,7 +12,24 @@ static size_t first_mark(const sg_act_data_t *data, shell_source_span_t value) {
   }
   return lo;
 }
+static uint64_t product_classes(const sg_act_data_t *data,
+                                shell_source_span_t value, bool full) {
+  shell_product_source_t pieces[SHELL_PRODUCT_PIECES];
+  unsigned n = shell_product_project(data->products, value, pieces);
+  if (!n)
+    return 0;
+  uint64_t mask = full ? UINT64_MAX : 0;
+  for (unsigned j = 0; j < n; ++j) {
+    if (full)
+      mask &= sg_act_covered(data, pieces[j].bytes);
+    else
+      mask |= sg_act_classes(data, pieces[j].bytes);
+  }
+  return mask;
+}
 uint64_t sg_act_covered(const sg_act_data_t *data, shell_source_span_t value) {
+  if (data->products && value.start >= data->products->base)
+    return product_classes(data, value, true);
   if (!value.length)
     return sg_act_classes(data, value);
   uint64_t end = (uint64_t)value.start + value.length, at = value.start,
@@ -29,6 +46,8 @@ uint64_t sg_act_covered(const sg_act_data_t *data, shell_source_span_t value) {
   return at >= end ? common : 0;
 }
 uint64_t sg_act_classes(const sg_act_data_t *data, shell_source_span_t value) {
+  if (data->products && value.start >= data->products->base)
+    return product_classes(data, value, false);
   size_t lo = first_mark(data, value);
   uint64_t classes = 0;
   for (; lo < data->count; lo++) {
@@ -45,6 +64,11 @@ uint64_t sg_act_classes(const sg_act_data_t *data, shell_source_span_t value) {
   return classes;
 }
 shell_dep_error_t sg_act_marks_check(const sg_act_data_t *data, size_t size) {
+  if (data->products) {
+    if (data->products->used != size)
+      return SHELL_DEP_EUNMODELED;
+    size = data->products->base;
+  }
   if (data->count > SG_EFFECT_MAX_RULES)
     return SHELL_DEP_ETRUNC;
   for (size_t i = 0; i < data->count; i++) {

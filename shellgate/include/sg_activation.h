@@ -177,6 +177,10 @@ typedef struct {
       supplies[SHELL_ACT_FDS]; /* Content by inherited origin, not access. */
   const sg_act_mark_t *marks;
   size_t count;
+  /* For generated fields, borrow the same table as the activation
+   * entry and mark only original bank bytes. A deny sees the union
+   * of selected spans; REQUIRE needs coverage of each contributing byte. */
+  const shell_product_table_t *products;
 } sg_act_data_t;
 /* Uses the matched settings grammar, not a second option table.
  * For these roles a dash-led argument before stop must be modeled. */
