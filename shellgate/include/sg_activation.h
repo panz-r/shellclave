@@ -213,12 +213,16 @@ typedef struct {
  * numerical sorting. ACK names a unique first-column key, checks all
  * rows through it at the attempt and retires only on raw success.
  * SEAL checks the entire manifest without a key and requires unique
- * occurrence accounting. Both require success_only and a sequential history. */
+ * occurrence accounting. All checkpoint roles require success_only and a
+ * sequential history. */
 typedef enum {
   SG_ACT_CHECK_NONE,
   /* A REVISE attempt forgets that unique record even on failure.
    * Already retired work must not be revised. */
   SG_ACT_CHECK_REVISE,
+  /* A dependent request needs an already retired unique record.
+   * It cannot retire the record itself. */
+  SG_ACT_CHECK_USE,
   SG_ACT_CHECK_ACK,
   SG_ACT_CHECK_SEAL
 } sg_act_checkpoint_t;
@@ -961,6 +965,7 @@ typedef enum {
   SG_ACT_FRAME_RESULT,
   SG_ACT_INPUT_KEY,
   SG_ACT_INPUT_GAP,
+  SG_ACT_INPUT_UNCONFIRMED,
   SG_ACT_INPUT_ATTEMPTS,
   SG_ACT_INPUT_RETIRED,
   SG_ACT_INPUT_PENDING,

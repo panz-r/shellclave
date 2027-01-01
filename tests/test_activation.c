@@ -14314,7 +14314,48 @@ static void later_acknowledgement_cannot_repair_a_missed_pass_deadline(void) {
   st_policy_free(end);
 }
 
+static void failed_acknowledgement_does_not_authorize_publication(void) {
+  const char *s = "handle 1; ack 1 && publish 1123";
+  unsigned n = 28;
+  shell_source_span_t rows[] = {FIELD(n + 0, 1), FIELD(n + 1, 1),
+                                FIELD(n + 2, 1)};
+  shell_act_args_t initial = {rows, 3};
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = true;
+  e.positionals = &initial;
+  e.bank_size = strlen(s);
+  st_policy_t *work = shape("handle *"), *end = shape("ack *");
+  sg_act_form_t f[] = {
+      {.shape = work, .key = 1, .input_event = true},
+      {.shape = end, .key = 1, .checkpoint = SG_ACT_CHECK_ACK}};
+  sg_act_input_t input = {.success_only = true};
+  sg_act_rule_t rule = {.forms = f, .count = 2, .input = &input};
+  st_policy_t *dep = shape("publish *");
+  sg_act_form_t all[] = {
+      f[0], f[1], {.shape = dep, .key = 1, .checkpoint = SG_ACT_CHECK_USE}};
+  rule.forms = all;
+  rule.count = 3;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "handle 1; ack 1; publish 1123";
+  n = 26;
+  e.bank_size = strlen(s);
+  for (unsigned j = 0; j < initial.count; ++j)
+    rows[j].start = n + j;
+  all[1].raw = 7;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_INPUT_UNCONFIRMED);
+  CHECK(got.input_mask == 1 && !got.retired_mask);
+  all[1].alternative = true;
+  all[1].other = 0;
+  CHECK(sg_act_paths(s, n, &e, &rule).witness.finding ==
+        SG_ACT_INPUT_UNCONFIRMED);
+  st_policy_free(dep);
+  st_policy_free(work);
+  st_policy_free(end);
+}
+
 int main(void) {
+  failed_acknowledgement_does_not_authorize_publication();
   later_acknowledgement_cannot_repair_a_missed_pass_deadline();
   attempt_limits_are_local_to_manifest_occurrences();
   revision_reopens_exact_record_without_erasing_neighbors();
