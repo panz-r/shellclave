@@ -2184,8 +2184,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         act_registration_t *slot = m->registration.slots + j;
         if (w->role == ACT_RESULT && w->limited) {
           a.kind = ACT_EXIT_CAPTURE;
-          *slot =
-              (act_registration_t){.action = a, .known = true, .status = true};
+          *slot = (act_registration_t){.action = a,
+                                       .known = true,
+                                       .status = true,
+                                       .source = current.forwarded};
           st = exit_number(p, current.byte, &slot->registered);
           if (st)
             return st;
@@ -2225,8 +2227,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         const act_binding_t *b = act_lookup(&m->jobs, p->source, a.name);
         if (a.kind == ACT_EXIT_CAPTURE && b && b->kind == ACT_BIND_RESULT &&
             !b->result.width) {
-          *slot =
-              (act_registration_t){.action = a, .known = true, .status = true};
+          *slot = (act_registration_t){.action = a,
+                                       .known = true,
+                                       .status = true,
+                                       .source = b->result.source};
           st = exit_number(p, b->result.byte, &slot->registered);
           if (st)
             return st;
@@ -4016,8 +4020,11 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
         st = exit_number(p, result.byte, fields + j);
         if (st)
           return st;
-        evidence[j] = (shell_act_exit_field_t){
-            .phase = SHELL_ACT_EXIT_LATE, .synthetic = true, .status = true};
+        evidence[j] =
+            (shell_act_exit_field_t){.phase = SHELL_ACT_EXIT_LATE,
+                                     .synthetic = true,
+                                     .status = true,
+                                     .result_source = result.forwarded};
         continue;
       }
       if (slot->window &&
@@ -4220,12 +4227,14 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
       }
       if (slot->status) {
         evidence[j].synthetic = evidence[j].status = true;
+        evidence[j].result_source = slot->source;
       }
       if (slot->action.kind == ACT_EXIT_LOOKUP) {
         const act_binding_t *b =
             act_lookup(&m.jobs, p->source, slot->action.name);
         if (b && b->kind == ACT_BIND_RESULT && !b->result.width) {
           evidence[j].synthetic = evidence[j].status = true;
+          evidence[j].result_source = b->result.source;
           st = exit_number(p, b->result.byte, fields + j);
           if (st)
             return st;

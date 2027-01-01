@@ -1842,6 +1842,10 @@ typedef struct {
   /* Require SG_ACT_EXIT_FIELD exactly at direct EXIT requests.
    * Helper contracts cannot claim this role for the wrapper. */
   bool dedicated;
+  /* With a one-based status field, require an unmodified result
+   * from this direct request family. Literal decimal bytes never count. */
+  unsigned status_field;
+  uint64_t status_family;
 } sg_act_exit_rule_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.

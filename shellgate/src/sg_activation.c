@@ -4119,7 +4119,8 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       return st;
   }
 
-  if (a->rule->check_handlers || (a->rule->reap && f.role == SG_ACT_JOB) ||
+  if ((a->rule->exit_rule && a->rule->exit_rule->status_field) ||
+      a->rule->check_handlers || (a->rule->reap && f.role == SG_ACT_JOB) ||
       r->output || f.receipt || r->stage ||
       (a->rule->branch && a->rule->branch->producer_key)) {
     a->stage_keys[r->ordinal].activation = r->activation;
@@ -4901,6 +4902,16 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     if ((q->same_mask && t->mask != r->mask) ||
         (q->same_directory && !key_equal(r->source, t->cwd, r->cwd)))
       note(a, SG_ACT_EXIT_VALUE, r->site, r->ordinal);
+  }
+  if (a->rule->exit_rule && a->rule->exit_rule->status_field &&
+      r->exit_action) {
+    const sg_act_exit_rule_t *q = a->rule->exit_rule;
+    const shell_act_exit_field_t *x = q->status_field <= r->args.count
+                                          ? r->exit_fields + q->status_field - 1
+                                          : NULL;
+    if (!x || !x->status || !x->result_source ||
+        a->stage_keys[x->result_source - 1].family != q->status_family)
+      note(a, SG_ACT_EXIT_BINDING, r->site, r->ordinal);
   }
   if (a->rule->require_exit_capture && r->exit_action) {
     if (f.role != SG_ACT_EXIT_FIELD || !f.keyed || !a->rule->exit_name_length)
@@ -6264,6 +6275,10 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->exit_rule &&
+      (!!rule->exit_rule->status_field != !!rule->exit_rule->status_family ||
+       rule->exit_rule->status_field > SHELL_ACT_ARGS))
+    return true;
   if (rule->exit_rule && (rule->exit_rule->before_next) &&
       !rule->exit_rule->pledge)
     return true;

@@ -33837,7 +33837,61 @@ static void exit_dedicated_forms(void) {
   st_policy_free(a);
 }
 
+static void exit_result_family(void) {
+  const char *s = "trap 'ack A \"$?\"' EXIT; probe A017";
+  unsigned n = 31;
+  shell_act_entry_t e = exit_entry;
+  shell_source_span_t pool[] = {FIELD(31, 1), FIELD(32, 1), FIELD(33, 1)};
+  e.bank_size = 34;
+  e.exit_pool = pool;
+  e.exit_pool_count = 3;
+  st_policy_t *a = shape("ack * *");
+  sg_act_form_t f = {.shape = a};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  st_policy_t *produce = shape("probe *");
+  sg_act_exit_rule_t policy = {.status_field = 2, .status_family = 9};
+  rule.exit_rule = &policy;
+  sg_act_form_t fs[] = {
+      {.shape = produce, .key = 1, .raw = 7, .result_family = 9},
+      {.shape = a, .key = 1}};
+  rule.forms = fs;
+  rule.count = 2;
+  e.saved_results = true;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  policy.status_family = 12;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_EXIT_BINDING);
+  st_policy_free(produce);
+  st_policy_free(a);
+  {
+    const char *s = "trap 'ack A 7' EXIT; probe A017";
+    unsigned n = 28;
+    shell_act_entry_t e = exit_entry;
+    shell_source_span_t pool[] = {FIELD(28, 1), FIELD(29, 1), FIELD(30, 1)};
+    e.bank_size = 31;
+    e.exit_pool = pool;
+    e.exit_pool_count = 3;
+    st_policy_t *a = shape("ack * *");
+    sg_act_form_t f = {.shape = a};
+    sg_act_rule_t rule = {.forms = &f, .count = 1};
+    st_policy_t *produce = shape("probe *");
+    sg_act_exit_rule_t policy = {.status_field = 2, .status_family = 9};
+    rule.exit_rule = &policy;
+    sg_act_form_t fs[] = {
+        {.shape = produce, .key = 1, .raw = 7, .result_family = 9},
+        {.shape = a, .key = 1}};
+    rule.forms = fs;
+    rule.count = 2;
+    e.saved_results = true;
+    sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+    CHECK(got.finding == SG_ACT_EXIT_BINDING);
+    st_policy_free(produce);
+    st_policy_free(a);
+  }
+}
+
 int main(void) {
+  exit_result_family();
   exit_dedicated_forms();
   exit_request_boundary();
   exit_peak_live_keys();

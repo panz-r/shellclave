@@ -171,6 +171,7 @@ typedef struct {
   shell_source_span_t array, key;
   bool by_key;
   bool synthetic, status; /* Computed field; status marks an exact byte. */
+  unsigned result_source; /* One plus unmodified external ordinal or zero. */
 } shell_act_exit_field_t;
 typedef enum {
   SHELL_ACT_TRAP_INSTALL,
