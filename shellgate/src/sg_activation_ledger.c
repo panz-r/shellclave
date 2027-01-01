@@ -116,6 +116,8 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
   if ((x->add && (!form->keyed || !q->invoice)) ||
       (x->reconcile && (form->keyed || !q->invoice)))
     return SHELL_DEP_EUNMODELED;
+  if (x->reverse && (x->add || !form->keyed || !q->invoice))
+    return SHELL_DEP_EUNMODELED;
   if (!form->keyed) {
     if (x->set || x->clear || x->commits || x->failure_set || x->failure_clear)
       return SHELL_DEP_EUNMODELED;
@@ -157,6 +159,12 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
   bool commits = x->commits ? (x->commits->bits[form->raw / 64u] &
                                (UINT64_C(1) << (form->raw % 64u))) != 0
                             : !form->raw;
+  if (commits && x->reverse) {
+    if (row->posted < x->reverse)
+      witness(result, r, row->key, SG_ACT_RESOURCE_UNDERFLOW, 0);
+    else
+      row->posted -= x->reverse;
+  }
   if (commits)
     row->posted += x->add;
   if (commits)

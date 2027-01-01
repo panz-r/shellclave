@@ -632,6 +632,8 @@ typedef struct {
   uint64_t failure_set, failure_clear; /* Disjoint updates on noncommit. */
   unsigned add;   /* Credited units on commit, requires invoice and key. */
   bool reconcile; /* Unkeyed barrier checks exact multiplicity on attempt. */
+  unsigned
+      reverse; /* On commit subtract existing units; cannot mix with add. */
 } sg_act_resource_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1460,6 +1462,7 @@ typedef enum {
   SG_ACT_RESOURCE_INVARIANT,
   SG_ACT_RESOURCE_DISTINCT,
   SG_ACT_RESOURCE_INVOICE,
+  SG_ACT_RESOURCE_UNDERFLOW,
   SG_ACT_RESOURCE_PRECONDITION,
   SG_ACT_FLOW_MISSING,
   SG_ACT_FLOW_DISPATCH,
