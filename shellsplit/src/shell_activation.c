@@ -5526,10 +5526,11 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       if (action_start != p->redirects) {
         act_op_t *command = p->ops + p->count - 1;
         if ((command->kind != ACT_REQUEST && command->kind != ACT_CALL &&
-             command->kind != ACT_OPTIONS && command->kind != ACT_MASK &&
-             command->kind != ACT_PWD && command->kind != ACT_CD &&
-             command->kind != ACT_TRANSIENT && command->kind != ACT_PERSIST &&
-             command->kind != ACT_FIXED && command->kind != ACT_PRINT_STREAM) ||
+             command->kind != ACT_BATCH && command->kind != ACT_OPTIONS &&
+             command->kind != ACT_MASK && command->kind != ACT_PWD &&
+             command->kind != ACT_CD && command->kind != ACT_TRANSIENT &&
+             command->kind != ACT_PERSIST && command->kind != ACT_FIXED &&
+             command->kind != ACT_PRINT_STREAM) ||
             command->override_path || command->environment_name.length)
           return SHELL_DEP_EUNMODELED;
         command->first_action = action_start;

@@ -28756,7 +28756,50 @@ static void mapfile_origin_zero_differs_from_omission(void) {
         seen.fields[1] == 3 && seen.arg[2] == n + 2 && r.batch_rows == 2);
 }
 
+static void mapfile_setup_and_descriptor_selection_precede_mutation(void) {
+  {
+    const char *s = "mapfile -t -u 3 a 3<&0; show "
+                    "\"${a[@]}\"one\ntwo0123456789101112131415";
+    unsigned n = 38;
+    shell_act_entry_t e = clean;
+    e.indexed_arrays = e.extended_loops = e.conditions = true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    e.bank_size = n + 7 + 22;
+    shell_act_feed_t feed = {.bytes = FIELD(n, 7), .seekable = true};
+    shell_act_inputs_t input = {
+        .feeds = &feed, .count = 1, .array_indices = FIELD(n + 7, 22)};
+    shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+    e.io = &io;
+    seen_t seen = {0};
+    shell_act_report_t r = {0};
+    CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+    CHECK(seen.fields[0] == 2 && r.batch_rows == 2 && r.record_bytes == 7);
+  }
+  {
+    const char *s = "a=([2]=old); mapfile -t a <bad || show "
+                    "\"${a[2]}\"xx0123456789101112131415";
+    unsigned n = 48;
+    shell_act_entry_t e = clean;
+    e.indexed_arrays = e.extended_loops = e.conditions = true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    e.bank_size = n + 2 + 22;
+    shell_act_feed_t feed = {.bytes = FIELD(n, 2), .seekable = true};
+    shell_act_inputs_t input = {
+        .feeds = &feed, .count = 1, .array_indices = FIELD(n + 2, 22)};
+    shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+    e.io = &io;
+    seen_t seen = {0};
+    shell_act_report_t r = {0};
+    io.resolve = io_answer;
+    io.context = &seen;
+    CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+    CHECK(seen.count == 1 && seen.arg[0] == 7 && !r.batch_rows &&
+          r.setup_failures == 1);
+  }
+}
+
 int main(void) {
+  mapfile_setup_and_descriptor_selection_precede_mutation();
   mapfile_origin_zero_differs_from_omission();
   nul_mapfile_and_custom_separator_keep_distinct_boundaries();
   mapfile_limit_and_skip_share_read_cursor();

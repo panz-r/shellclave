@@ -80,6 +80,14 @@ shell_dep_error_t act_batch_parse(const char *s, const act_word_t *words,
       op->batch_origin = origin + 1u;
       continue;
     }
+    if (batch_eq(s, option, "-u")) {
+      unsigned fd;
+      if (++pos == count || !act_array_number(s, words[pos++].bytes, &fd) ||
+          fd >= SHELL_ACT_FDS)
+        return SHELL_DEP_EUNMODELED;
+      op->input_fd = (unsigned char)fd;
+      continue;
+    }
     if (batch_eq(s, option, "-t")) {
       plan.trim = true;
       ++pos;
