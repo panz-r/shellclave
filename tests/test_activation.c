@@ -18273,7 +18273,47 @@ static void queue_reconciliation_is_a_boundary_not_an_exit_check(void) {
   st_policy_free(b);
 }
 
+static void queue_ack_outcome_projection_distinguishes_masked_failures(void) {
+  const char *s = "IFS= read -r a; IFS= read -r b; emit \"$a\"; emit \"$b\"; "
+                  "ack \"$b\" || trueA\nB\n";
+  unsigned n = 70;
+  shell_act_entry_t e = clean;
+  shell_act_feed_t feed = {.bytes = FIELD(n, 4)};
+  shell_act_inputs_t inputs = {.feeds = &feed, .count = 1};
+  shell_act_io_t io = {
+      .resolve = io_answer, .read_mask = 1, .write_mask = 6, .inputs = &inputs};
+  e.io = &io;
+  e.extended_loops = true;
+  e.brace_groups = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.bank_size = sizeof("IFS= read -r a; IFS= read -r b; emit \"$a\"; emit "
+                       "\"$b\"; ack \"$b\" || trueA\nB\n") -
+                1u;
+  st_policy_t *p = shape("ack *"), *b = shape("emit *");
+  sg_act_consume_t take = {.count = 1}, none = {0};
+  sg_act_form_t f[] = {{.shape = p, .consume = &take},
+                       {.shape = b, .consume = &none}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_queue_t queue = {.delimiter = '\n'};
+  rule.queue = &queue;
+  sg_act_delivery_t ack = {.action = SG_ACT_ROW_ACK, .field = 1},
+                    deliver = {.field = 1};
+  take.count = 0;
+  f[0].delivery = &ack;
+  f[1].delivery = &deliver;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && (got.acknowledged == 3));
+  f[0].alternative = true;
+  f[0].other = 5;
+  sg_act_paths_t paths = sg_act_paths(s, n, &e, &rule);
+  CHECK(paths.complete && paths.routes == 2 && paths.must_deliver == 3 &&
+        paths.may_ack == 3 && !paths.must_ack);
+  st_policy_free(p);
+  st_policy_free(b);
+}
+
 int main(void) {
+  queue_ack_outcome_projection_distinguishes_masked_failures();
   queue_reconciliation_is_a_boundary_not_an_exit_check();
   queue_backpressure_peaks_before_a_late_acknowledgement();
   failed_acknowledgement_is_a_debt_on_exposed_success();
