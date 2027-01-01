@@ -1780,6 +1780,7 @@ typedef struct {
    * cannot satisfy a requirement. declared_width zero means any. */
   uint16_t must_capture, must_defer, must_literal;
   unsigned declared_width;
+  bool scalar_words;
 } sg_act_exit_rule_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.

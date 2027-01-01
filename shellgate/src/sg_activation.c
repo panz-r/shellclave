@@ -5273,8 +5273,8 @@ static shell_dep_error_t audit_install(void *opaque,
   if (t->kind == SHELL_ACT_TRAP_INSTALL) {
     unsigned fixed = ((1u << t->words) - 1u) & ~(t->captured | t->late);
     if ((q->declared_width && q->declared_width != t->words) ||
-        (q->must_capture & ~t->captured) || (q->must_defer & ~t->late) ||
-        (q->must_literal & ~fixed))
+        (q->scalar_words && t->vectors) || (q->must_capture & ~t->captured) ||
+        (q->must_defer & ~t->late) || (q->must_literal & ~fixed))
       note(a, SG_ACT_EXIT_BINDING, t->site, t->requests);
   }
   a->armed = t->kind == SHELL_ACT_TRAP_INSTALL;

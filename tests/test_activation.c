@@ -33347,9 +33347,14 @@ static void exit_action_word_layout(void) {
   policy.must_literal = 1;
   policy.must_capture = 2;
   policy.must_defer = 4;
+  policy.scalar_words = true;
   sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
   CHECK(got.status == SG_EFFECT_NO_MATCH);
   s = "x=A; trap 'ack -- \"$x\" \"$x\"' EXIT";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_EXIT_BINDING);
+  policy = (sg_act_exit_rule_t){.scalar_words = true};
+  s = "trap 'ack -- A \"$@\" A' EXIT";
   got = sg_act_evaluate(s, strlen(s), &e, &rule);
   CHECK(got.finding == SG_ACT_EXIT_BINDING);
   st_policy_free(a);
