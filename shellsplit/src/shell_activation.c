@@ -2111,7 +2111,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       ++m->report.action_writes;
       if (st != SHELL_DEP_OK)
         return st;
-      current = (act_completion_t){0};
+      current = (act_completion_t){.byte = op->negated ? 1u : 0u};
       continue;
     }
     if (op->kind == ACT_DUP_WRITER || op->kind == ACT_MOVE_WRITER) {
@@ -4762,11 +4762,15 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       op.kind = ACT_INCLUDE;
       p->uses_read = true;
     } else if (spelling(s, r->head, "trap")) {
-      if (r->count != 2 || !spelling(s, r->words[1].bytes, "EXIT") ||
-          r->background)
+      unsigned base =
+          r->count && spelling(s, r->words[0].bytes, "--") ? 1u : 0u;
+      if (r->count != base + 2 || r->background || op.override_path ||
+          op.environment_name.length ||
+          (!spelling(s, r->words[base + 1].bytes, "EXIT") &&
+           !spelling(s, r->words[base + 1].bytes, "0")))
         return SHELL_DEP_EUNMODELED;
       act_action_t action = {0};
-      shell_source_span_t word = r->words[0].bytes;
+      shell_source_span_t word = r->words[base].bytes;
       if (spelling(s, word, "-"))
         action.kind = ACT_EXIT_DEFAULT;
       else if (spelling(s, word, "''") || spelling(s, word, "\"\""))
@@ -5787,7 +5791,7 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
            item->kind != ACT_FIXED && item->kind != ACT_SHADOW &&
            item->kind != ACT_PRINT_STREAM && item->kind != ACT_PRINT_SET &&
            item->kind != ACT_TEST && item->kind != ACT_GLOB_TEST &&
-           item->kind != ACT_PIPE_QUERY))
+           item->kind != ACT_PIPE_QUERY && item->kind != ACT_TRAP))
         return SHELL_DEP_EUNMODELED;
       item->negated = true;
     }

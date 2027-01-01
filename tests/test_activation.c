@@ -32868,7 +32868,30 @@ static void case_path_extrema(void) {
   st_policy_free(b);
 }
 
+static void exit_option_and_status(void) {
+  const char *s = "set -e; x=A; ! trap -- \"ack $x\" 0 && trap - EXIT; x=B";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.exit_actions = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.action_writes == 1 && seen.count == 1 && s[seen.arg[0]] == 'A' &&
+        !r.status && !r.aborted);
+  s = "x=A; trap \"ack $x\" EXIT; ! trap -- - 0";
+  seen = (seen_t){0};
+  CHECK(
+      shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) == SHELL_DEP_OK &&
+      (!seen.count && r.status == 1 && !r.action_ran && r.action_writes == 2));
+  s = "trap -- '' 0; trap -- '' INT";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_EUNMODELED &&
+        (!seen.count));
+}
+
 int main(void) {
+  exit_option_and_status();
   case_path_extrema();
   case_result_observations();
   case_arm_observations();
