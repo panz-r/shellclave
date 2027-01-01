@@ -982,6 +982,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (p->on_fork)
         p->on_fork(m->context, token, op->site, m->report.requests);
       act_completion_t child = current;
+      unsigned saved_creation = m->jobs.creation;
       shell_source_span_t saved_cwd = m->jobs.cwd;
       bool saved_execfail = m->execfail;
       unsigned parent_mode = m->mode, parent_options = m->options;
@@ -1001,6 +1002,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       m->fds = parent_fds;
       memcpy(m->jobs.saved, m->parent, saved * sizeof *m->parent);
       m->jobs.bindings = saved;
+      m->jobs.creation = saved_creation;
       m->jobs.cwd = saved_cwd;
       m->execfail = saved_execfail;
       m->mode = parent_mode;
@@ -1246,7 +1248,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           stage_masks(m, &local);
       } else if (m->stage)
         stage_masks(m, &m->fds);
-      if (m->worker || m->stage || !m->jobs.creation)
+      if (!m->jobs.creation)
         return SHELL_DEP_EUNMODELED;
       act_values_t values;
       shell_dep_error_t expanded =
@@ -1271,7 +1273,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         ++m->report.mask_failures;
       else {
         ++m->report.mask_changes;
-        m->jobs.creation = after + 1u;
+        if (!m->stage)
+          m->jobs.creation = after + 1u;
       }
       goto complete_command;
     }

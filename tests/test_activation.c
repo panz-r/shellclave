@@ -25725,7 +25725,35 @@ static void setter_own_redirections_use_the_previous_mask(void) {
         values[2] == 077);
 }
 
+static void
+forked_masks_are_not_parent_state_and_bad_stage_modes_still_fail(void) {
+  const char *s = "f(){ umask 077; work >child; }; f & wait; parent >log";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.track_mask = true;
+  e.initial_mask = 0022;
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  unsigned values[3] = {0};
+  io.resolve = mask_open;
+  io.context = values;
+  e.fixed_jobs = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.mask == 022 && r.mask_changes == 1 && values[0] == 077 &&
+        values[1] == 022);
+  e.fixed_jobs = false;
+  e.foreground_pipes = true;
+  e.pipefail = true;
+  s = "umask 088 | umask 077";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_OK &&
+        r.status == 1 && r.mask == 022 && r.last_pipeline.bytes[0] == 1);
+}
+
 int main(void) {
+  forked_masks_are_not_parent_state_and_bad_stage_modes_still_fail();
   setter_own_redirections_use_the_previous_mask();
   mode_selection_uses_current_positional_and_scalar_values();
   permission_copies_use_the_original_mask_across_symbolic_actions();
