@@ -12,6 +12,22 @@ static size_t first_mark(const sg_act_data_t *data, shell_source_span_t value) {
   }
   return lo;
 }
+uint64_t sg_act_covered(const sg_act_data_t *data, shell_source_span_t value) {
+  if (!value.length)
+    return sg_act_classes(data, value);
+  uint64_t end = (uint64_t)value.start + value.length, at = value.start,
+           common = UINT64_MAX;
+  for (size_t i = first_mark(data, value); i < data->count && at < end; i++) {
+    sg_act_mark_t m = data->marks[i];
+    if (m.span.start > at)
+      return 0;
+    if (!m.span.length)
+      continue;
+    common &= m.classes;
+    at = (uint64_t)m.span.start + m.span.length;
+  }
+  return at >= end ? common : 0;
+}
 uint64_t sg_act_classes(const sg_act_data_t *data, shell_source_span_t value) {
   size_t lo = first_mark(data, value);
   uint64_t classes = 0;

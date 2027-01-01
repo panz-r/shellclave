@@ -121,4 +121,6 @@ shell_dep_error_t sg_act_settings_project(const shell_act_request_t *r,
                                           uint32_t *bad, size_t *remaining,
                                           sg_act_scan_t *positions)
     SHELL_NONNULL(1, 2, 3);
+uint64_t sg_act_covered(const sg_act_data_t *data, shell_source_span_t value)
+    SHELL_NONNULL(1);
 #endif

@@ -11443,7 +11443,22 @@ static void body_file_is_not_its_argument_label(void) {
   st_policy_free(p);
 }
 
+static void partial_or_split_marks_do_not_certify_an_entire_value(void) {
+  sg_act_mark_t marks[] = {
+      {FIELD(1, 2), 3}, {FIELD(3, 3), 5}, {FIELD(6, 0), 7}};
+  sg_act_data_t d = {.marks = marks, .count = 3};
+  CHECK(sg_act_covered(&d, FIELD(2, 3)) == 1 &&
+        sg_act_classes(&d, FIELD(2, 3)) == 7);
+  CHECK(!sg_act_covered(&d, FIELD(0, 5)) && !sg_act_covered(&d, FIELD(2, 5)));
+  CHECK(sg_act_covered(&d, FIELD(6, 0)) == 7 &&
+        !sg_act_covered(&d, FIELD(1, 0)));
+  marks[1].span.start = 4;
+  marks[1].span.length = 2;
+  CHECK(!sg_act_covered(&d, FIELD(2, 3)));
+}
+
 int main(void) {
+  partial_or_split_marks_do_not_certify_an_entire_value();
   body_file_is_not_its_argument_label();
   grammar_selected_outputs_do_not_log_consumed_switches();
   forwarding_depends_on_both_final_endpoints();
