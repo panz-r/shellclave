@@ -120,6 +120,11 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
         memcmp(r->source + r->action_name.start, a->rule->exit_name,
                r->action_name.length))
       note(a, SG_ACT_EXIT_BINDING, r->site, r->ordinal);
+    else if (a->rule->expected_length &&
+             (a->rule->expected_length != f.key.length ||
+              memcmp(r->source + f.key.start, a->rule->expected_exit,
+                     f.key.length)))
+      note(a, SG_ACT_EXIT_VALUE, r->site, r->ordinal);
   }
   if (f.role == SG_ACT_PAYLOAD) {
     if (!f.keyed)

@@ -1613,7 +1613,25 @@ static void explicit_exit_sees_the_exiting_function(void) {
         !report.explicit_exit && report.status == 19);
 }
 
+static void receipt_matches_the_submitted_key(void) {
+  st_policy_t *p = shape("receipt *");
+  sg_act_form_t f = {.shape = p, .role = SG_ACT_EXIT_FIELD, .key = 1, .raw = 7};
+  sg_act_rule_t rule = {.forms = &f,
+                        .count = 1,
+                        .require_exit_capture = true,
+                        .exit_name = "id",
+                        .exit_name_length = 2,
+                        .expected_exit = "A",
+                        .expected_length = 1};
+  const char *s = "id=A; id=B; trap \"receipt $id\" EXIT";
+  f.alternative = false;
+  CHECK(sg_act_evaluate(s, strlen(s), &exit_entry, &rule).finding ==
+        SG_ACT_EXIT_VALUE);
+  st_policy_free(p);
+}
+
 int main(void) {
+  receipt_matches_the_submitted_key();
   explicit_exit_sees_the_exiting_function();
   deferred_action_uses_ordinary_post_unwind_scope();
   action_raw_failure_does_not_replace_a_normal_exit_unconditionally();

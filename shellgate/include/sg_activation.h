@@ -60,6 +60,11 @@ typedef struct {
    * from a deferred read are not proof of registration-time binding.
    * Borrow the nonempty name for the duration of evaluation. */
   bool require_exit_capture;
+  /* Optional stronger obligations for that same action. Nonzero
+   * expected_length compares the captured field with immutable authored
+   * bytes even when another batch was active at registration. */
+  const char *expected_exit;
+  size_t expected_length;
   const char *exit_name;
   size_t exit_name_length;
   /* SG_ACT_PAYLOAD selects a one-based field. Count bytes delivered,
@@ -89,6 +94,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_EXIT_VALUE,
   SG_ACT_EXIT_MISSING,
   SG_ACT_EXIT_BINDING,
   SG_ACT_PAYLOAD_LIMIT,
