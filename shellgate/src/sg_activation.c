@@ -6322,6 +6322,14 @@ static shell_dep_error_t start_call(void *opaque, const char *source,
         frame_note(a, call, SG_ACT_FRAME_DROP, 0);
     }
   }
+  if (f->live_fields) {
+    unsigned fields = 0;
+    for (const shell_act_call_t *x = call; x; x = enclosing_frame(f, x)) {
+      fields += x->entry.count;
+    }
+    if (fields > f->live_fields)
+      frame_note(a, call, SG_ACT_FRAME_PRESSURE, 0);
+  }
   ++a->result.selected_calls;
   if (f->limit_calls && a->result.selected_calls > f->maximum_calls)
     frame_note(a, call, SG_ACT_FRAME_COUNT, 0);

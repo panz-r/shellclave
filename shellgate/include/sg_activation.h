@@ -1772,6 +1772,9 @@ typedef struct {
    * selected entry vector minus this many leading fields. same_origin
    * also binds equal arguments to their supplying spans. */
   unsigned drop_prefix;
+  /* Cap fields across live selected invocations, including empty fields.
+   * Zero disables the cap. Charges end on return. */
+  unsigned live_fields;
 } sg_act_frame_t;
 /* A selected direct effect must reference one original argument by
  * its declared key, including empty arguments. Require the exact
@@ -2424,6 +2427,7 @@ typedef enum {
   SG_ACT_FRAME_LOOP,
   SG_ACT_FRAME_REENTRY,
   SG_ACT_FRAME_DROP,
+  SG_ACT_FRAME_PRESSURE,
   SG_ACT_FRAME_ESCAPE,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
