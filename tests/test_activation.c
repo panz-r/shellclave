@@ -6628,7 +6628,22 @@ static void sourced_case_keeps_the_callers_scope(void) {
         s[seen.arg[0]] == 'A');
 }
 
+static void unquoted_selector_is_not_a_pathname_expansion(void) {
+  const char *s = "case *.x in \"a.x\") alpha ;; \"*.x\") beta ;; esac";
+  shell_act_entry_t e = clean;
+  e.case_dispatch = true;
+  seen_t seen = {.status = {0}};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && s[seen.head[0]] == 'b' && !seen.globs[0]);
+  s = "case $missing in *) alpha ;; esac";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  unquoted_selector_is_not_a_pathname_expansion();
   sourced_case_keeps_the_callers_scope();
   source_case_ownership_is_structural();
   case_selector_is_never_an_argv_list();

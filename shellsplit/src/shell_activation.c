@@ -3065,7 +3065,9 @@ shell_dep_error_t act_selector(act_program_t *p, shell_source_span_t selector,
     return SHELL_DEP_OK;
   }
   act_word_t word = {0};
-  if (!act_operand(s, selector, (shell_source_span_t){0}, &word)) {
+  if (act_pattern_word(s, selector))
+    word = (act_word_t){.bytes = selector};
+  else if (!act_operand(s, selector, (shell_source_span_t){0}, &word)) {
     if (selector.length < 2 || s[selector.start] != '$')
       return SHELL_DEP_EUNMODELED;
     ++selector.start;
