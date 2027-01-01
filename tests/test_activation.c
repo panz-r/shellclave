@@ -26616,7 +26616,27 @@ static void an_attached_slice_does_not_claim_whole_capture_provenance(void) {
         !seen.input_supplier[2] && report.captures == 1);
 }
 
+static void expanded_option_operands_retain_their_pattern_witness(void) {
+  const char *s = "getopts x: o -x *.z; show \"$OPTARG\"OPTARG?a.z";
+  unsigned n = 35;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  shell_source_span_t name = FIELD(n + 7, 3);
+  shell_act_directory_t dir = {.names = &name, .count = 1};
+  e.directory = &dir;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(seen.count == 1 && seen.globs[0] == 1 && seen.arg[0] == n + 7u);
+}
+
 int main(void) {
+  expanded_option_operands_retain_their_pattern_witness();
   an_attached_slice_does_not_claim_whole_capture_provenance();
   nested_calls_and_child_shells_do_not_inherit_parser_authority();
   parser_diagnostics_retain_the_offending_byte_and_argument_kind();

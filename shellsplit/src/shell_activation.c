@@ -1344,6 +1344,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         shell_dep_error_t ex = act_glob_args(
             p->source, &m->jobs, p->words + op->words + 2, op->count - 2u, args,
             iterator, p->directory, m->options, frame, &actual);
+        if (actual.failed)
+          return expansion_failure(m, &actual, out);
         explicit_data = actual.values;
         if (ex)
           return ex;
@@ -1405,6 +1407,29 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                            .value = scan.argument,
                            .kind =
                                scan.present ? ACT_BIND_BYTES : ACT_BIND_UNSET};
+      if (scan.present) {
+        const shell_act_glob_t *events = NULL;
+        unsigned used = 0, slot = scan.argument_field - 1u;
+        if (explicit_data.count) {
+          events = actual.events;
+          used = actual.used;
+        } else if (frame &&
+                   data.fields == frame->values.fields + frame->offset) {
+          events = frame->trace.events;
+          used = frame->trace.count;
+          slot += frame->offset;
+        }
+        for (unsigned j = 0; j < used; j++) {
+          const shell_act_glob_t *event = events + j;
+          if (slot < event->first || slot - event->first >= event->count)
+            continue;
+          if (scan.kind != SHELL_ACT_SEPARATE || arg.origin.pattern.length)
+            return SHELL_DEP_EUNMODELED;
+          arg.origin = *event;
+          arg.origin.first = 0;
+          arg.origin.count = 1;
+        }
+      }
       if (scan.kind == SHELL_ACT_SEPARATE) {
         unsigned index = scan.argument_field - 1u;
         if (explicit_data.count) {
@@ -4537,8 +4562,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
           op.kind != ACT_TERMINATE_VALUE)
         return SHELL_DEP_EUNMODELED;
     } else if (r->words[i].role == ACT_PATHNAME) {
-      if (op.kind != ACT_REQUEST && op.kind != ACT_REPLACE &&
-          op.kind != ACT_CALL)
+      if (op.kind != ACT_OPTIONS && op.kind != ACT_REQUEST &&
+          op.kind != ACT_REPLACE && op.kind != ACT_CALL)
         return SHELL_DEP_EUNMODELED;
       p->uses_patterns = true;
     } else if (!function && !p->positionals &&
