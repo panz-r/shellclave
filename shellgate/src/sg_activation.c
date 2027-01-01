@@ -2500,6 +2500,9 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     note(a, SG_ACT_REAP_PRODUCER, r->site, r->ordinal);
     return SHELL_DEP_OK;
   }
+  if (q->credit &&
+      !(q->credit->bits[f->raw / 64u] & (UINT64_C(1) << (f->raw % 64u))))
+    return SHELL_DEP_OK;
   if (q->once && (a->result.collected & bit)) {
     if (a->result.finding == SG_ACT_CLEAR)
       a->result.joined_worker = token;

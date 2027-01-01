@@ -716,6 +716,8 @@ typedef struct {
   const sg_act_outcomes_t
       *produced; /* Optional accepted raw command results inside the worker. */
   bool once;     /* At most one qualifying collector per dynamic worker. */
+  const sg_act_outcomes_t
+      *credit; /* NULL credits every attempt after key and status checks. */
 } sg_act_reap_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
