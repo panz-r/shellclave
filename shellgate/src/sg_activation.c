@@ -4411,6 +4411,16 @@ static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
       }
     }
   }
+  if (a->rule->stream && a->rule->stream->sweep && !a->result.report.blocked &&
+      a->result.finding == SG_ACT_CLEAR) {
+    for (unsigned k = 0; k < a->domain->count; ++k)
+      if (!(a->result.rendered_rows & (UINT64_C(1) << k))) {
+        note(a, SG_ACT_STREAM_SWEEP, (shell_source_span_t){0},
+             a->result.report.requests);
+        a->result.row = k + 1u;
+        break;
+      }
+  }
   if (a->rule->queue && a->rule->queue->complete && !a->result.report.blocked &&
       a->result.finding == SG_ACT_CLEAR) {
     for (unsigned j = 0; j < a->domain->count; ++j)
@@ -4717,6 +4727,18 @@ static void audit_print(void *opaque, const act_print_t *event) {
           break;
         }
       }
+      if (valid && !bytes->status && !bytes->missing) {
+        unsigned number = a->row_number[id];
+        uint64_t bit = UINT64_C(1) << (number - 1u);
+        if (q->sweep && a->result.rendered_rows != bit - 1u &&
+            a->result.finding == SG_ACT_CLEAR) {
+          note(a, SG_ACT_STREAM_SWEEP, event->site, event->ordinal);
+          a->result.row = number;
+          a->result.cycle = j + 1u;
+        }
+        a->result.rendered_rows |= bit;
+      } else if (q->sweep)
+        note(a, SG_ACT_STREAM_SWEEP, event->site, event->ordinal);
       at += width;
     }
   }
@@ -5197,6 +5219,8 @@ static bool missing_ledger(const sg_act_rule_t *rule) {
       (!rule->stream || !rule->stream->external))
     return true;
   if (rule->stream && rule->stream->source_columns && !rule->stream->row_cycles)
+    return true;
+  if (rule->stream && rule->stream->sweep && !rule->stream->row_cycles)
     return true;
   if (rule->stream && rule->stream->row_cycles && !rule->queue)
     return true;

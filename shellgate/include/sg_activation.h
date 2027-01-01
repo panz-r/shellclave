@@ -353,6 +353,8 @@ typedef struct {
   bool source_columns; /* With row_cycles: consume all actual array
                         * columns exactly once in order. Padded scalar reads do
                         * not qualify. */
+  bool sweep;          /* With row_cycles: require exactly one complete,
+                        * successful printf pass per physical queue record in order. */
   bool frame_cycles;   /* Builtins: require exactly one terminated record per
                           actual format pass. */
 } sg_act_transcript_t;
@@ -1864,6 +1866,7 @@ typedef enum {
   SG_ACT_STREAM_EMPTY,
   SG_ACT_STREAM_ROW,
   SG_ACT_STREAM_COLUMN,
+  SG_ACT_STREAM_SWEEP,
   SG_ACT_STREAM_ARITY,
   SG_ACT_STREAM_FORMAT,
   SG_ACT_STREAM_OPERAND,
@@ -2131,6 +2134,8 @@ typedef struct {
   uint64_t discarded_bytes;  /* Selected feed, not assignment credit. */
   uint64_t skipped_rows;     /* Whole discarded rows. Never settlement. */
   unsigned peak_fill, peak_population; /* Independent reached maxima. */
+  uint64_t rendered_rows; /* Successful row-owned printf passes, not delivery
+                             credit. */
   unsigned fills;     /* Completed selected array writes, including empty. */
   uint64_t read_rows; /* Bit i is a matching physical record read. */
   unsigned row;       /* One plus queue witness index, zero when unavailable. */
