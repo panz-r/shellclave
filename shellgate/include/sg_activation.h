@@ -739,6 +739,12 @@ typedef struct {
   bool ordered; /* Require all older selected jobs credited before this credit.
                  */
 } sg_act_reap_t;
+/* Total transitions over 1..64 states, numbered from zero. The table
+is borrowed immutable through evaluation. Every next state must be in range. */
+typedef struct {
+  unsigned count;
+  const unsigned char *next;
+} sg_act_map_t;
 /* A complete direct invocation model for one atomic operation on an
 exact nonempty form.key. A nonzero family selects an independent
 resource namespace. On raw zero the mathematical integer update is
@@ -751,6 +757,8 @@ typedef struct {
                      signed decimal int32 field. */
   const sg_act_outcomes_t
       *commits; /* NULL selects zero. Noncommitting attempts are identities. */
+  const sg_act_map_t
+      *map; /* Replaces affine parameters; require them all zero. */
 } sg_act_update_t;
 /* Check possible overlap until a proved join. The comparison covers
 final state under both serializations, not return values, intermediate

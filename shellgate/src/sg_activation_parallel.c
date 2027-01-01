@@ -4,6 +4,13 @@
 terms fit in int64_t even for INT32_MIN. Do not subtract them. */
 static SHELL_NONNULL(1, 2) bool commute(const sg_parallel_event_t *a,
                                         const sg_parallel_event_t *b) {
+  if (a->map) {
+    const unsigned char *x = a->map->next, *y = b->map->next;
+    for (unsigned j = 0; j < a->map->count; ++j)
+      if (x[y[j]] != y[x[j]])
+        return false;
+    return true;
+  }
   return (int64_t)a->scale * b->offset + a->offset ==
          (int64_t)b->scale * a->offset + b->offset;
 }
@@ -48,6 +55,16 @@ shell_dep_error_t sg_parallel_apply(sg_parallel_t *p,
                            .family = x->family,
                            .scale = x->scale,
                            .offset = x->offset};
+  if (x->map) {
+    if (x->scale || x->offset || x->value || !x->map->count)
+      return SHELL_DEP_EUNMODELED;
+    if (x->map->count > 64)
+      return SHELL_DEP_ETRUNC;
+    for (unsigned j = 0; j < x->map->count; ++j)
+      if (x->map->next[j] >= x->map->count)
+        return SHELL_DEP_EUNMODELED;
+    e.map = x->map;
+  }
   if (x->value &&
       (x->value > r->args.count ||
        !integer(r->source, r->args.fields[x->value - 1], &e.offset)))
@@ -60,6 +77,8 @@ shell_dep_error_t sg_parallel_apply(sg_parallel_t *p,
         memcmp(r->source + other->key.start, r->source + e.key.start,
                e.key.length))
       continue;
+    if (!!other->map != !!e.map || (e.map && e.map->count != other->map->count))
+      return SHELL_DEP_EUNMODELED;
     ++result->overlaps;
     if (result->finding == SG_ACT_CLEAR &&
         (q->exclusive || !commute(other, &e))) {

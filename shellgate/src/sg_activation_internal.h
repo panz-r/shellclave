@@ -204,6 +204,7 @@ typedef struct {
   unsigned worker, ordinal;
   uint64_t family;
   int32_t scale, offset;
+  const sg_act_map_t *map;
 } sg_parallel_event_t;
 typedef struct {
   sg_parallel_event_t events[SHELL_ACT_EVENTS];
