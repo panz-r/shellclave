@@ -328,6 +328,10 @@ typedef struct {
   shell_dep_error_t (*on_pipeline)(void *, const shell_act_pipeline_t *);
   void (*on_branch)(void *, const shell_act_decision_t *, unsigned,
                     act_completion_t);
+  /* One completion per visited arm, before any subsequent retest.
+   * No completion on blocked paths. */
+  void (*on_arm_end)(void *, const shell_act_case_t *, unsigned,
+                     act_completion_t);
   void (*on_case_end)(void *, const shell_act_case_t *, unsigned);
   unsigned case_probe_limit;
   unsigned lexical_loops; /* Lowering only, reset at definition boundaries. */

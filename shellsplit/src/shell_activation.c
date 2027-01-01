@@ -2750,6 +2750,9 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         m->dispatch = active.outer;
         if (st != SHELL_DEP_OK)
           return st;
+        if (p->on_arm_end && branch.reason != ACT_BLOCKED)
+          p->on_arm_end(m->context, &active, m->report.requests,
+                        arm->end == at + 1u ? (act_completion_t){0} : branch);
         if (branch.reason != ACT_FALLTHROUGH) {
           if (p->on_case_end && branch.reason != ACT_BLOCKED)
             p->on_case_end(m->context, &active, m->report.requests);

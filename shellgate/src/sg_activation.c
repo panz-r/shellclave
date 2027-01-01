@@ -267,6 +267,7 @@ typedef struct {
   /* Provisional producer references local to the current request
    * and its possible helper. Finalize after their separate choices. */
   unsigned retiring[2];
+  uint16_t arm_count[ACT_STEPS + 1];
   uint16_t handled[ACT_STEPS + 1];
   uint16_t branch_events[ACT_STEPS + 1], branch_attempts[ACT_STEPS + 1];
   uint16_t last_failure[ACT_STEPS + 1];
@@ -1635,6 +1636,8 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
       a->stage_keys[witness - 1].spent = true;
     if (witness)
       a->retiring[delegated ? 1 : 0] = witness;
+    if (a->rule->arms)
+      ++a->arm_count[visit->identity];
     ++a->result.handlers;
     if (++a->handled[visit->identity] > 1 && a->rule->single_handler &&
         a->result.finding == SG_ACT_CLEAR) {
@@ -5161,6 +5164,26 @@ static void audit_options(void *opaque, shell_source_span_t site,
   if (options & a->rule->forbidden_glob_options)
     note(a, SG_ACT_GLOB_MODE, site, step);
 }
+static bool selected_case(const sg_act_arm_rule_t *q,
+                          const shell_act_case_t *v) {
+  return !q->owner.length ||
+         (q->owner.start == v->site.start && q->owner.length == v->site.length);
+}
+static void close_arm(void *opaque, const shell_act_case_t *v, unsigned ordinal,
+                      act_completion_t end) {
+  audit_t *a = opaque;
+  const sg_act_arm_rule_t *q = a->rule->arms;
+  unsigned id = v->identity, n = a->arm_count[id];
+  a->arm_count[id] = 0;
+  if (!selected_case(q, v) || a->result.finding != SG_ACT_CLEAR)
+    return;
+  if (n < q->minimum || (q->maximum && n > q->maximum)) {
+    note(a, n < q->minimum ? SG_ACT_MISSING_HANDLER : SG_ACT_EXTRA_HANDLER,
+         v->arm, ordinal);
+    a->result.dispatch_id = id;
+    a->result.prior_status = end.byte;
+  }
+}
 static void close_case(void *opaque, const shell_act_case_t *visit,
                        unsigned ordinal) {
   audit_t *a = opaque;
@@ -5847,6 +5870,10 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->arms &&
+      (!rule->check_handlers ||
+       (rule->arms->maximum && rule->arms->minimum > rule->arms->maximum)))
+    return true;
   if (rule->result_limit && !rule->required_family)
     return true;
   if (rule->ordered_results && !rule->required_family)
@@ -5981,6 +6008,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
       p.on_pass = close_pass;
     if (rule->pass && rule->pass->whole_array.length)
       p.on_list = audit_list;
+    if (rule->arms)
+      p.on_arm_end = close_arm;
     if (rule->check_handlers && rule->required_case.length)
       p.on_case_end = close_case;
     if (rule->write)
@@ -6064,6 +6093,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
     p.on_pass = close_pass;
   if (rule->pass && rule->pass->whole_array.length)
     p.on_list = audit_list;
+  if (rule->arms)
+    p.on_arm_end = close_arm;
   if (rule->check_handlers && rule->required_case.length)
     p.on_case_end = close_case;
   if (rule->write)
