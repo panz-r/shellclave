@@ -88,6 +88,9 @@ typedef struct shell_act_case {
                        * one-based group, member and external request. Zero for
                        * absent evidence. */
   unsigned producer;
+  /* One-based raw source carried unchanged across modeled boundaries.
+   * Unlike producer, includes transitively forwarded results. */
+  unsigned forwarded;
   unsigned char incoming;
   bool status_subject, forced;
 } shell_act_case_t;

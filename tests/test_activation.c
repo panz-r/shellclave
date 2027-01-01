@@ -104,7 +104,7 @@ static void canonical_call_fields_do_not_reparse_values(void) {
 
 typedef struct {
   unsigned count;
-  unsigned workers[128], arm[128], producer[128];
+  unsigned workers[128], arm[128], producer[128], forwarded[128];
   bool forced[128];
   bool guard[128];
   unsigned pass[128], item[128], parent[128];
@@ -137,6 +137,7 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
   if (r->dispatch) {
     s->arm[n] = r->dispatch->entry;
     s->producer[n] = r->dispatch->producer;
+    s->forwarded[n] = r->dispatch->forwarded;
     s->stage_source[n] = r->dispatch->stage_producer;
     s->forced[n] = r->dispatch->forced;
   }
@@ -11641,7 +11642,22 @@ static void original_owner_key_is_not_the_current_positional(void) {
   st_policy_free(b);
 }
 
+static void implicit_results_distinguish_direct_from_forwarded(void) {
+  const char *s = "g(){ leaf; }; f(){ g; }; f; case $? in 9) hit;; esac; ! f; "
+                  "case $? in 1) hit;; esac";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.case_dispatch = true;
+  seen.status[0] = 9;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 4 && !seen.producer[1] && seen.forwarded[1] == 1 &&
+        !seen.forwarded[3]);
+}
+
 int main(void) {
+  implicit_results_distinguish_direct_from_forwarded();
   original_owner_key_is_not_the_current_positional();
   sibling_helpers_share_only_the_selected_scope();
   entry_vector_survives_replacement();

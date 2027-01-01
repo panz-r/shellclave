@@ -334,6 +334,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     }
     if (op->negated)
       context.tested = true;
+    unsigned forwarded = 0;
     bool setup_failed = false;
     unsigned char raw = op->value;
     if (op->kind == ACT_PIPE_QUERY) {
@@ -662,6 +663,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                  .length = selector.length,
                                  .incoming = current.byte,
                                  .producer = current.producer,
+                                 .forwarded = current.forwarded,
                                  .status_subject = op->status_subject};
       if (op->stage_index && !op->stage_count) {
         const shell_act_pipeline_t *last = &m->report.last_pipeline;
@@ -1106,6 +1108,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         break;
       }
       raw = child.byte;
+      forwarded = child.forwarded;
     } else if (op->kind == ACT_REQUEST || op->kind == ACT_DRAIN) {
       if (op->kind == ACT_DRAIN) {
         if (m->worker || m->stack.depth)
@@ -1244,6 +1247,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                            context.tested || compound || m->stage, false);
     if (op->kind == ACT_REQUEST && !op->negated && !setup_failed)
       current.producer = m->report.requests;
+    if (!op->negated)
+      current.forwarded = current.producer ? current.producer : forwarded;
     if (current.reason != ACT_FALLTHROUGH)
       break;
   }

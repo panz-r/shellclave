@@ -78,7 +78,7 @@ typedef enum {
 typedef struct {
   unsigned char byte;
   act_exit_t reason;
-  unsigned levels, producer;
+  unsigned levels, producer, forwarded;
 } act_completion_t;
 act_completion_t act_complete(unsigned char raw, bool errexit, bool tested,
                               bool returning);
