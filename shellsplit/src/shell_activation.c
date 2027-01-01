@@ -1321,6 +1321,30 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       p->ops[p->count++] = op;
       p->uses_exit = true;
       return SHELL_DEP_OK;
+    } else if (spelling(s, r->head, "shopt")) {
+      if (r->count < 2 || r->words[0].role != ACT_LITERAL)
+        return SHELL_DEP_EUNMODELED;
+      shell_source_span_t action = r->words[0].bytes;
+      if (spelling(s, action, "-s"))
+        op.kind = ACT_GLOB_SET;
+      else if (spelling(s, action, "-u"))
+        op.kind = ACT_GLOB_CLEAR;
+      else
+        return SHELL_DEP_EUNMODELED;
+      for (unsigned j = 1; j < r->count; ++j) {
+        const act_word_t *w = r->words + j;
+        if (w->role != ACT_LITERAL)
+          return SHELL_DEP_EUNMODELED;
+        if (spelling(s, w->bytes, "nullglob"))
+          op.value |= SHELL_ACT_NULL;
+        else if (spelling(s, w->bytes, "failglob"))
+          op.value |= SHELL_ACT_FAIL;
+        else if (spelling(s, w->bytes, "dotglob"))
+          op.value |= SHELL_ACT_DOT;
+        else
+          return SHELL_DEP_EUNMODELED;
+      }
+      p->uses_patterns = true;
     } else if (spelling(s, r->head, "set")) {
       if (!function || !r->count || r->words[0].role != ACT_LITERAL ||
           !spelling(s, r->words[0].bytes, "--"))
