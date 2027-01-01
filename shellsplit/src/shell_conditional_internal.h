@@ -553,6 +553,12 @@ typedef struct {
  * A range requires certified C/POSIX collation. Without that contract,
  * admit only explicit digit lists, and only on an ASCII subject. Offsets
  * into the NUL-free subject are half-open and written only on MATCH. */
+/* Per-primary matcher. Literal subjects retain raw source offsets;
+ * resolved ones are already dequoted. Includes overlapping digit affixes. */
+shell_decimal_capture_result_t
+shell_conditional_effect_capture(const char *, size_t, const char *, size_t,
+                                 bool, bool, shell_decimal_capture_t *)
+    SHELL_NONNULL(1, 3, 7);
 shell_decimal_capture_result_t shell_conditional_decimal_capture(
     const char *pattern, size_t pattern_length, const char *text,
     size_t text_length, bool c_locale, shell_decimal_capture_t *capture)

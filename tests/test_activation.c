@@ -28405,7 +28405,22 @@ static void unindexed_match_denotes_whole_not_subgroup(void) {
         seen.width[0] == 5);
 }
 
+static void overlapping_affixes_leave_the_longest_legal_subgroup(void) {
+  const char *s = "[[ x123242y =~ 1([0-9]+)2 ]] && bill "
+                  "\"${BASH_REMATCH[1]}\"; [[ 12 =~ ^1([0-9]+)2$ ]]";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = e.decimal_matches = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && seen.arg[0] == 5 && seen.width[0] == 4 &&
+        r.match_hits == 1 && r.status == 1);
+}
+
 int main(void) {
+  overlapping_affixes_leave_the_longest_legal_subgroup();
   unindexed_match_denotes_whole_not_subgroup();
   optarg_requires_a_complete_captured_field();
   validation_through_rebuilt_shifted_vector();

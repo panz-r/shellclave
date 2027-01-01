@@ -36,14 +36,10 @@ shell_dep_error_t act_match_decimal(act_jobs_t *state,
                                     const shell_source_span_t *resolved) {
   shell_decimal_capture_t hit;
   unsigned base = resolved ? resolved->start : (unsigned)q->operands[0];
-  shell_decimal_capture_result_t result =
-      resolved
-          ? shell_conditional_decimal_capture(s + q->operands[1],
-                                              q->operand_lengths[1], s + base,
-                                              resolved->length, c_locale, &hit)
-          : shell_conditional_source_decimal_capture(
-                s + q->operands[1], q->operand_lengths[1], s + base,
-                q->operand_lengths[0], c_locale, &hit);
+  shell_decimal_capture_result_t result = shell_conditional_effect_capture(
+      s + q->operands[1], q->operand_lengths[1], s + base,
+      resolved ? resolved->length : q->operand_lengths[0], c_locale, !resolved,
+      &hit);
   if (result == SHELL_DECIMAL_CAPTURE_UNCOVERED)
     return SHELL_DEP_EUNMODELED;
   bool found = result == SHELL_DECIMAL_CAPTURE_MATCH;

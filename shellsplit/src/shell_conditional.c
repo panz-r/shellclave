@@ -302,18 +302,19 @@ static SHELL_NONNULL(1, 4, 5) bool conditional_decimal_capture_word(
   return true;
 }
 
-shell_decimal_capture_result_t shell_conditional_decimal_capture(
-    const char *pattern, size_t pattern_length, const char *text,
-    size_t text_length, bool c_locale, shell_decimal_capture_t *capture) {
+static SHELL_NONNULL(1, 3, 6) shell_decimal_capture_result_t
+    decimal_match(const char *pattern, size_t pattern_length, const char *text,
+                  size_t text_length, bool c_locale,
+                  shell_decimal_capture_t *capture, bool effects) {
   conditional_decimal_recipe_t r;
   if (!conditional_decimal_capture_recipe(pattern, pattern_length, 0, &r) ||
       r.end != pattern_length || (!c_locale && r.digit_range))
     return SHELL_DECIMAL_CAPTURE_UNCOVERED;
   size_t pre = r.prefix - r.anchored_start;
   size_t post = r.end - r.suffix - r.anchored_end;
-  /* A numeric affix may need backtracking inside a digit run. This tier
-   * only compares affixes between runs. Refusal is not a failed match. */
-  if (!conditional_decimal_affixes(pattern, &r))
+  /* Aggregate analyses retain their narrower admission contract. */
+  bool overlap = !conditional_decimal_affixes(pattern, &r);
+  if (overlap && !effects)
     return SHELL_DECIMAL_CAPTURE_UNCOVERED;
   SHELL_SOURCE_WORD_SCAN(text_length);
   if (shell_source_work_exhausted())
@@ -333,6 +334,26 @@ shell_decimal_capture_result_t shell_conditional_decimal_capture(
         cursor < text_length &&
         conditional_decimal_member(r.digit_mask, (unsigned char)text[cursor]))
       ++cursor;
+    /* A fixed prefix fixes the group start; a fixed suffix fixes its
+     * end. In this maximal run find the earliest feasible start and
+     * the latest feasible end. If they cross, no shorter choice can
+     * help. Each run is scanned at most twice more; affixes are bounded. */
+    if (overlap) {
+      size_t left = start, right = cursor;
+      while (left < cursor &&
+             (left < pre || (r.anchored_start && left != pre) ||
+              memcmp(text + left - pre, pattern + r.anchored_start, pre)))
+        ++left;
+      while (right > left && (text_length - right < post ||
+                              (r.anchored_end && text_length - right != post) ||
+                              memcmp(text + right, pattern + r.suffix, post)))
+        --right;
+      if (right <= left)
+        continue;
+      *capture =
+          (shell_decimal_capture_t){left - pre, right + post, left, right};
+      return SHELL_DECIMAL_CAPTURE_MATCH;
+    }
     if (start < pre || text_length - cursor < post ||
         (r.anchored_start && start != pre) ||
         (r.anchored_end && text_length - cursor != post) ||
@@ -346,6 +367,29 @@ shell_decimal_capture_result_t shell_conditional_decimal_capture(
   return SHELL_DECIMAL_CAPTURE_MISS;
 }
 
+shell_decimal_capture_result_t
+shell_conditional_decimal_capture(const char *pattern, size_t n, const char *s,
+                                  size_t size, bool c_locale,
+                                  shell_decimal_capture_t *capture) {
+  return decimal_match(pattern, n, s, size, c_locale, capture, false);
+}
+shell_decimal_capture_result_t
+shell_conditional_effect_capture(const char *pattern, size_t n, const char *s,
+                                 size_t size, bool c_locale, bool literal,
+                                 shell_decimal_capture_t *capture) {
+  size_t first = 0, after = size;
+  if (literal && !conditional_decimal_subject_span(s, size, &first, &after))
+    return SHELL_DECIMAL_CAPTURE_UNCOVERED;
+  shell_decimal_capture_result_t result = decimal_match(
+      pattern, n, s + first, after - first, c_locale, capture, true);
+  if (result == SHELL_DECIMAL_CAPTURE_MATCH) {
+    capture->whole_start += first;
+    capture->whole_end += first;
+    capture->group_start += first;
+    capture->group_end += first;
+  }
+  return result;
+}
 shell_decimal_capture_result_t shell_conditional_source_decimal_capture(
     const char *pattern, size_t pattern_length, const char *subject,
     size_t subject_length, bool c_locale, shell_decimal_capture_t *capture) {
@@ -625,7 +669,7 @@ static SHELL_NONNULL(1, 5) shell_conditional_primary_t
         r.operands[1] = p;
         r.operand_lengths[1] = end - p;
         size_t first, after;
-        if (portable_capture && (effects || !inside_group) &&
+        if ((effects || portable_capture) && (effects || !inside_group) &&
             (effects || conditional_decimal_subject_span(s + r.operands[0],
                                                          r.operand_lengths[0],
                                                          &first, &after))) {
