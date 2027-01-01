@@ -357,7 +357,8 @@ static shell_dep_error_t access_grants(audit_t *a, const shell_act_request_t *r,
   return SHELL_DEP_OK;
 }
 static shell_dep_error_t flow_event(audit_t *, const shell_act_request_t *,
-                                    const sg_act_selection_t *, bool);
+                                    const sg_act_selection_t *,
+                                    const shell_act_search_t *);
 /* Per-group lexical path index. A repeated key within one stage
  * is not a concurrency witness. */
 static shell_dep_error_t peer_access(audit_t *a, bool mutation,
@@ -564,7 +565,7 @@ static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
       q->mode != SHELL_ACT_INPUT) {
     sg_act_selection_t invalid = {
         .flow_role = SG_ACT_INVALIDATE, .keyed = true, .key = q->path};
-    shell_dep_error_t st = flow_event(a, &view, &invalid, false);
+    shell_dep_error_t st = flow_event(a, &view, &invalid, NULL);
     if (st != SHELL_DEP_OK)
       return st;
   }
@@ -1071,7 +1072,8 @@ static bool owns_call(const shell_act_call_t *call, unsigned id) {
 }
 static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
                                     const sg_act_selection_t *f,
-                                    bool delegated) {
+                                    const shell_act_search_t *helper) {
+  bool delegated = helper != NULL;
   const sg_act_flow_t *rule = a->rule->flow;
   if (rule && rule->owner_field && (!rule->owner_name.length || !rule->keyed))
     return SHELL_DEP_EUNMODELED;
@@ -1083,11 +1085,15 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
   sg_act_path_t wanted = {.field = {r->source + key.start, key.length},
                           .length = key.length};
   if (rule->lexical) {
-    if (!rule->keyed || delegated)
+    if (!rule->keyed)
       return SHELL_DEP_EUNMODELED;
     shell_act_request_t view = {
         .source = r->source, .cwd = r->cwd, .args = {&key, 1}};
-    if (!sg_act_path_resolve(&view, 0, a->rule->cwd, &wanted))
+    sg_effect_operand_bytes_t base =
+        helper ? (sg_effect_operand_bytes_t){helper->directory,
+                                             helper->directory_length}
+               : a->rule->cwd;
+    if (!sg_act_path_resolve(&view, 0, base, &wanted))
       return SHELL_DEP_EUNMODELED;
   }
   unsigned lo = 0, hi = a->evidence_count;
@@ -3116,7 +3122,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       if (nested.alternative)
         return SHELL_DEP_EUNMODELED;
       bool clear = a->result.finding == SG_ACT_CLEAR;
-      st = flow_event(a, &child, &nested, true);
+      st = flow_event(a, &child, &nested, f.helper->search);
       if (st != SHELL_DEP_OK)
         return st;
       if (clear && a->result.finding != SG_ACT_CLEAR)
@@ -3255,7 +3261,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
         return st;
     }
   }
-  st = flow_event(a, r, &f, false);
+  st = flow_event(a, r, &f, NULL);
   if (st != SHELL_DEP_OK)
     return st;
   st = pass_event(a, r, r, &f);

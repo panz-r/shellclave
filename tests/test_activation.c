@@ -26159,7 +26159,41 @@ entry_relative_keys_survive_cd_only_when_the_effect_still_names_the_same_file(
   st_policy_free(b);
 }
 
+static void
+wrapper_and_helper_do_not_share_an_implicit_working_directory(void) {
+  st_policy_t *p = shape("wrap * *"), *b = shape("tool *"), *u = shape("use *");
+  shell_act_candidate_t table[] = {
+      {"/a/use", 6, 33}, {"/a/wrap", 7, 11}, {"/b/tool", 7, 22}};
+  shell_act_search_t outer = {table, 3, "/a", 2, NULL, 0},
+                     inner = {table, 3, "/b", 2, "/child", 6};
+  shell_act_entry_t e = clean;
+  e.search = &outer;
+  sg_act_form_t child = {.shape = b, .key = 1, .flow_role = SG_ACT_PRODUCE};
+  sg_act_helper_t spec = {
+      .field = 1, .forms = &child, .count = 1, .search = &inner};
+  sg_act_form_t f[] = {{.shape = p, .helper = &spec},
+                       {.shape = u, .key = 1, .flow_role = SG_ACT_CONSUME}};
+  sg_act_pair_t pair = {11, 22};
+  sg_act_flow_t flow = {.accepted = {{1}}, .keyed = true, .lexical = true};
+  sg_act_rule_t rule = {.forms = f,
+                        .count = 2,
+                        .check_helpers = true,
+                        .pairs = &pair,
+                        .pair_count = 1,
+                        .flow = &flow,
+                        .cwd = {"/parent", 7}};
+  const char *s = "wrap tool file; use file";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_FLOW_MISSING);
+  s = "wrap tool file; use /child/file";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(u);
+}
+
 int main(void) {
+  wrapper_and_helper_do_not_share_an_implicit_working_directory();
   entry_relative_keys_survive_cd_only_when_the_effect_still_names_the_same_file();
   relative_artifacts_neither_cross_directories_nor_survive_absolute_rewrites();
   mask_sets_do_not_mix_aborted_and_successful_exits();
