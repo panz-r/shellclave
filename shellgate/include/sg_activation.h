@@ -80,6 +80,11 @@ typedef struct {
    * of nonzero approved identities through evaluation. Missing search
    * evidence is unknown. A matched command trie alone never suffices. */
   bool check_tools;
+  /* Borrow exact definition name spans in this same immutable source.
+   * A call-site spelling, even with equal bytes, cannot grant a body. */
+  bool check_functions;
+  const shell_source_span_t *functions;
+  size_t function_count;
   const uint64_t *tools;
   size_t tool_count;
   const sg_act_version_t *versions;
@@ -151,6 +156,7 @@ typedef enum {
   SG_ACT_CLEAR,
   SG_ACT_SOURCE_VERSION,
   SG_ACT_TOOL,
+  SG_ACT_FUNCTION,
   SG_ACT_EXIT_VALUE,
   SG_ACT_EXIT_FAILED,
   SG_ACT_EXIT_MISSING,

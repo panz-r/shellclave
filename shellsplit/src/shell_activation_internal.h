@@ -121,6 +121,9 @@ typedef struct {
   const char *source;
   /* Definition ranges precede the root entry point. */
   unsigned entry, definitions, root_end;
+  /* Optional synchronous observation in the same context as the
+   * external model. Called only on an actual activation. */
+  void (*on_call)(void *, shell_source_span_t, shell_source_span_t, unsigned);
   const shell_act_search_t *search;
   const shell_act_file_t *files;
   unsigned file_count;

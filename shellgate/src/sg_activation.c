@@ -381,12 +381,27 @@ static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
   a->result.status =
       a->result.finding == SG_ACT_CLEAR ? SG_EFFECT_NO_MATCH : SG_EFFECT_MATCH;
 }
+static void audit_function(void *opaque, shell_source_span_t site,
+                           shell_source_span_t definition, unsigned ordinal) {
+  audit_t *a = opaque;
+  for (size_t i = 0; i < a->rule->function_count; ++i) {
+    shell_source_span_t grant = a->rule->functions[i];
+    if (grant.start == definition.start && grant.length == definition.length)
+      return;
+  }
+  note(a, SG_ACT_FUNCTION, site, ordinal);
+}
 sg_act_result_t sg_act_evaluate(const char *source, size_t length,
                                 const shell_act_entry_t *entry,
                                 const sg_act_rule_t *rule) {
   audit_t a = {.rule = rule, .result = {.id = rule->id}};
-  shell_dep_error_t st = shell_act_analyze(source, length, entry, apply_request,
-                                           &a, &a.result.report);
+  act_program_t p;
+  shell_dep_error_t st = act_prepare(source, length, entry, &p);
+  if (st == SHELL_DEP_OK) {
+    if (rule->check_functions)
+      p.on_call = audit_function;
+    st = act_analyze(&p, apply_request, &a, &a.result.report);
+  }
   if (st != SHELL_DEP_OK)
     return (sg_act_result_t){
         .id = rule->id, .status = SG_EFFECT_UNKNOWN, .analysis = st};
@@ -403,6 +418,8 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
   result.analysis = act_prepare(source, length, entry, &p);
   if (result.analysis != SHELL_DEP_OK)
     return result;
+  if (rule->check_functions)
+    p.on_call = audit_function;
   uint64_t normal[4] = {0}, aborted[4] = {0};
   unsigned minimum = SHELL_ACT_EVENTS, maximum = 0, peak = 0;
   bool choices[SHELL_ACT_EVENTS] = {0};

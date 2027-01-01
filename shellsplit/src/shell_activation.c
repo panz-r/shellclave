@@ -555,6 +555,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       st = act_enter(&m->stack, d, &values, context.tested);
       if (st != SHELL_DEP_OK)
         return st;
+      if (p->on_call)
+        p->on_call(m->context, op->site, p->defs[d].name, m->report.calls);
       ++m->report.calls;
       m->activations[m->stack.depth] = m->report.calls;
       if (m->stack.depth > m->report.peak_depth)
