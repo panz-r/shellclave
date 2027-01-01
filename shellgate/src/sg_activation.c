@@ -510,6 +510,16 @@ static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
   if (a->trace && (a->trace->view->opens & (1u << q->dst))) {
     if (q->worker)
       return SHELL_DEP_EUNMODELED;
+    if (a->trace->view->open_context) {
+      if (!q->cwd.length || !q->mask_known)
+        return SHELL_DEP_EUNMODELED;
+      shell_dep_error_t ctx =
+          sg_trace_put(a->trace, 44, q->source + q->cwd.start, q->cwd.length);
+      if (!ctx)
+        ctx = sg_trace_put(a->trace, 45, &q->mask, sizeof q->mask);
+      if (ctx)
+        return ctx;
+    }
     unsigned state[] = {q->dst, q->mode, ok};
     shell_dep_error_t st = sg_trace_put(a->trace, 25, state, sizeof state);
     if (st)

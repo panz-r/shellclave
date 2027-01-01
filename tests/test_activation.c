@@ -26027,6 +26027,17 @@ hidden_context_is_not_an_observation_but_projected_creation_state_is(void) {
   CHECK(sg_act_compare(&a, &b, &view).status == SG_EFFECT_MATCH);
   pub.mask = false;
   CHECK(sg_act_compare(&a, &b, &view).status == SG_EFFECT_NO_MATCH);
+  const char *v = "emit key >file/work";
+  shell_act_navigation_t loc = {.cwd = FIELD(14, 5)};
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  other.io = e.io = &io;
+  other.location = e.location = &loc;
+  other.bank_size = e.bank_size = strlen(v);
+  a.source = b.source = v;
+  a.length = b.length = 14;
+  view.opens = 2;
+  view.open_context = true;
+  CHECK(sg_act_compare(&a, &b, &view).status == SG_EFFECT_MATCH);
   st_policy_free(p);
 }
 

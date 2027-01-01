@@ -2069,12 +2069,13 @@ typedef struct {
   uint64_t live, durable; /* Selected final service fact masks. */
   uint64_t transitions;   /* Record only changes to these visible volatile bits,
                              before and after each operation. */
-  unsigned opens; /* Destination descriptor mask for ordered open attempts,
-                     modes, paths and success. */
-  bool output;    /* Include each emission selected by rule.stream, binary and
-                     length framed. */
-  bool coalesce;  /* With output, ignore empty writes and join adjacent visible
-                     chunks within one route. */
+  bool open_context; /* Include certified cwd and mask on selected opens. */
+  unsigned opens;    /* Destination descriptor mask for ordered open attempts,
+                        modes, paths and success. */
+  bool output;   /* Include each emission selected by rule.stream, binary and
+                    length framed. */
+  bool coalesce; /* With output, ignore empty writes and join adjacent visible
+                    chunks within one route. */
   bool shape; /* Terminal selected byte count, record count and partial suffix
                  length. */
   bool
