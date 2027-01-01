@@ -28460,7 +28460,45 @@ static void capture_window_only_forwards_selected_groups(void) {
         !seen.last_match[0].group && seen.last_match[0].identity == 1);
 }
 
+static void helper_capture_uses_child_coordinates_and_outcomes(void) {
+  st_policy_t *p = shape("wrap * *"), *b = shape("tool *");
+  shell_act_candidate_t table[] = {{"/a/wrap", 7, 11}, {"/b/tool", 7, 22}};
+  shell_act_search_t outer = {table, 2, "/a", 2, NULL, 0},
+                     inner = {table, 2, "/b", 2, NULL, 0};
+  shell_act_entry_t e = clean;
+  e.conditions = e.decimal_matches = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.search = &outer;
+  sg_act_match_use_t use = {.field = 1, .group = 1};
+  sg_act_form_t child = {.shape = b, .match_use = &use};
+  sg_act_helper_t spec = {
+      .field = 1, .forms = &child, .count = 1, .search = &inner};
+  sg_act_form_t f = {.shape = p, .helper = &spec};
+  sg_act_pair_t pair = {11, 22};
+  sg_act_rule_t rule = {.forms = &f,
+                        .count = 1,
+                        .check_helpers = true,
+                        .pairs = &pair,
+                        .pair_count = 1};
+  const char *s =
+      "[[ inv42 =~ inv([0-9]+) ]]; wrap tool \"${BASH_REMATCH[1]}\"";
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.capture_uses == 1);
+  use.group = 0;
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_CAPTURE_REQUIRED && got.helper == 22);
+  use.group = 1;
+  sg_act_outcomes_t accepted = {{1}};
+  use.accepted = &accepted;
+  child.alternative = true;
+  child.other = 9;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+  st_policy_free(b);
+}
+
 int main(void) {
+  helper_capture_uses_child_coordinates_and_outcomes();
   capture_window_only_forwards_selected_groups();
   match_fallback_never_borrows_a_hidden_origin();
   overlapping_affixes_leave_the_longest_legal_subgroup();

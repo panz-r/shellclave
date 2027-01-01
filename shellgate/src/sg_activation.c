@@ -3512,6 +3512,15 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     sg_act_selection_t nested;
 
     st = sg_act_helper_select(r, f.helper, &child, &nested);
+    if (st == SHELL_DEP_OK && nested.match_use) {
+      /* The parent's result domain cannot decide a nested outcome. */
+      if (nested.match_use->accepted && nested.width != 1u)
+        return SHELL_DEP_EUNMODELED;
+      bool clear = a->result.finding == SG_ACT_CLEAR;
+      st = require_capture(a, &child, nested.match_use, nested.raw);
+      if (clear && a->result.finding != SG_ACT_CLEAR)
+        a->result.helper = child.executable;
+    }
     if (st == SHELL_DEP_OK && nested.place) {
       sg_effect_operand_bytes_t dir = {f.helper->search->directory,
                                        f.helper->search->directory_length};
@@ -5698,6 +5707,8 @@ shell_dep_error_t sg_act_child(const shell_act_request_t *parent,
       .source = parent->source,
       .site = parent->site,
       .ordinal = parent->ordinal,
+      .matches = parent->matches ? parent->matches + field : NULL,
+      .rows = parent->rows ? parent->rows + field : NULL,
       .args = {parent->args.fields + field, parent->args.count - field},
       .worker = parent->worker,
       .live = parent->live,

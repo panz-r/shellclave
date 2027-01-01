@@ -933,6 +933,8 @@ typedef struct {
   sg_effect_operand_bytes_t validated; /* If nonempty, require a
                                         * later selected successful ERE on this
                                         * exact producer and group. */
+  /* On an approved helper these coordinates are relative to its own head.
+   * Outcome-filtered settlement requires a unique nested status. */
   unsigned field, group;
 } sg_act_match_use_t;
 struct sg_act_companion {
