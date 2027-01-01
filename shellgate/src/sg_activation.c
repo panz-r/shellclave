@@ -3982,8 +3982,11 @@ sg_act_paths_t sg_trace_walk(const char *source, size_t length,
         result.analysis = SHELL_DEP_EUNMODELED;
       return result;
     }
-    if (trace)
-      sg_trace_close(trace);
+    if (trace) {
+      result.analysis = sg_trace_close(trace, &a.result);
+      if (result.analysis)
+        return result;
+    }
     ++result.routes;
     may_live |= a.result.state;
     must_live &= a.result.state;

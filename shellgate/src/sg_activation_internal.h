@@ -136,7 +136,8 @@ shell_dep_error_t sg_trace_put(sg_trace_t *, unsigned char, const void *,
 shell_dep_error_t sg_trace_request(sg_trace_t *, const shell_act_request_t *,
                                    const sg_act_selection_t *)
     SHELL_NONNULL(1, 2, 3);
-void sg_trace_close(sg_trace_t *) SHELL_NONNULL(1);
+shell_dep_error_t sg_trace_close(sg_trace_t *, const sg_act_result_t *)
+    SHELL_NONNULL(1, 2);
 sg_act_paths_t sg_trace_walk(const char *, size_t, const shell_act_entry_t *,
                              const sg_act_rule_t *, sg_trace_t *)
     SHELL_NONNULL(1, 3, 4);

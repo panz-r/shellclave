@@ -153,7 +153,15 @@ shell_dep_error_t sg_trace_request(sg_trace_t *t, const shell_act_request_t *r,
   }
   return SHELL_DEP_OK;
 }
-void sg_trace_close(sg_trace_t *t) { t->end[t->count++] = t->used; }
+shell_dep_error_t sg_trace_close(sg_trace_t *t, const sg_act_result_t *r) {
+  if (t->view->result) {
+    shell_dep_error_t st = sg_trace_put(t, 19, &r->report.status, 1);
+    if (st)
+      return st;
+  }
+  t->end[t->count++] = t->used;
+  return SHELL_DEP_OK;
+}
 typedef struct {
   const unsigned char *data;
   size_t n;

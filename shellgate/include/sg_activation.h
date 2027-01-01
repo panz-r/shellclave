@@ -1627,6 +1627,7 @@ typedef struct {
   bool invariant;    /* Require all routes in both worlds to agree. Overrides
                         refinement. */
   bool multiplicity; /* Count enumerated outcome paths per projection. */
+  bool result;       /* Include the final shell byte. */
 } sg_act_view_t;
 typedef struct {
   sg_effect_status_t status;
