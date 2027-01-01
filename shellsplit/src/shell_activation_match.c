@@ -10,6 +10,11 @@ bool act_match_word(const char *s, shell_source_span_t w, bool quoted,
     n -= 2;
   } else if (quoted)
     return false;
+  if (quoted && n == sizeof "${BASH_REMATCH[@]}" - 1 &&
+      !memcmp(p, "${BASH_REMATCH[@]}", n)) {
+    *out = (act_word_t){.role = ACT_MATCH, .limited = true, .bytes = w};
+    return true;
+  }
   static const char ref[] = "${BASH_REMATCH[0]}";
   unsigned at = sizeof ref - 4;
   if (n != sizeof ref - 1 || memcmp(p, ref, at) ||

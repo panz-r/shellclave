@@ -5658,6 +5658,15 @@ shell_dep_error_t act_expand_bound(const act_jobs_t *state, const char *s,
   unsigned width = 0;
   for (unsigned k = 0; k < count; k++) {
     const act_word_t *w = words + k;
+    if (w->role == ACT_MATCH && w->limited) {
+      if (!state->rematch.group[0].length)
+        continue;
+      if (width > SHELL_ACT_ARGS - 2u)
+        return SHELL_DEP_ETRUNC;
+      for (unsigned j = 0; j < 2; ++j)
+        plan[width++] = (act_word_t){.bytes = state->rematch.group[j]};
+      continue;
+    }
     if (w->role == ACT_KEYS || w->role == ACT_VALUES) {
       act_window_t view;
       shell_dep_error_t st = act_array_window(state, s, *w, &view);

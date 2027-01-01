@@ -161,9 +161,11 @@ shell_dep_error_t act_glob_args(const char *s, const act_jobs_t *state,
       if (st != SHELL_DEP_OK)
         return st;
       if (w->role == ACT_MATCH) {
-        if (v.values.count == SHELL_ACT_ARGS)
+        if (part.count > SHELL_ACT_ARGS - v.values.count)
           return SHELL_DEP_ETRUNC;
-        v.matches[v.values.count] = act_match_origin(state, (unsigned)w->index);
+        for (unsigned j = 0; j < part.count; j++)
+          v.matches[v.values.count + j] =
+              act_match_origin(state, (unsigned)w->index + j);
       }
       if (w->role == ACT_NAMED) {
         const act_binding_t *b = act_lookup(state, s, w->bytes);

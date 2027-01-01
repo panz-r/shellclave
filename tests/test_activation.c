@@ -27582,7 +27582,35 @@ static void callee_keeps_entry_capture_after_global_clobber(void) {
         seen.last_match[0].identity == 1 && r.match_hits == 2);
 }
 
+static void match_vector_preserves_field_membership(void) {
+  {
+    const char *s = "show \"${BASH_REMATCH[@]}\"; [[ inv42 =~ inv([0-9]+) ]]; "
+                    "show \"${BASH_REMATCH[@]}\"";
+    shell_act_entry_t e = clean;
+    seen_t seen = {0};
+    shell_act_report_t r = {0};
+    e.conditions = e.decimal_matches = true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+          SHELL_DEP_OK);
+    CHECK(seen.count == 2 && !seen.fields[0] && seen.fields[1] == 2 &&
+          !seen.match[1].group && seen.last_match[1].group == 1);
+  }
+  {
+    const char *s = "[[ x =~ x([0-9]+) ]]; show \"${BASH_REMATCH[@]}\" tail";
+    shell_act_entry_t e = clean;
+    seen_t seen = {0};
+    shell_act_report_t r = {0};
+    e.conditions = e.decimal_matches = true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+          SHELL_DEP_OK);
+    CHECK(seen.fields[0] == 1 && !seen.match[0].identity);
+  }
+}
+
 int main(void) {
+  match_vector_preserves_field_membership();
   callee_keeps_entry_capture_after_global_clobber();
   capture_identity_is_not_byte_equality();
   saved_invoice_survives_another_pattern();
