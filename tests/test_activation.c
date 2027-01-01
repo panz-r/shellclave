@@ -26298,7 +26298,28 @@ static void each_function_batch_owns_its_local_cursor_and_companion(void) {
         seen.count == 1 && r.scans == 3 && r.cursor.index == 2);
 }
 
+static void
+empty_explicit_vector_reverts_to_positionals_but_empty_field_does_not(void) {
+  const char *s =
+      "f(){ local OPTIND=1; getopts a x \"${@:2}\" && one; OPTIND=1; getopts a "
+      "x \"\" || two; }; f -a; getopts b: y -b data; show \"$OPTARG\"OPTARG?";
+  unsigned n = 128;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(seen.count == 3 && r.scans == 3 && r.scan_ends == 1 &&
+        seen.arg[2] == (unsigned)(strstr(s, "data") - s) &&
+        r.cursor.index == 3);
+}
+
 int main(void) {
+  empty_explicit_vector_reverts_to_positionals_but_empty_field_does_not();
   each_function_batch_owns_its_local_cursor_and_companion();
   local_cursor_restores_the_parent_cluster_while_global_reset_discards_it();
   reached_getopts_assigns_actual_values_and_returns_one_only_at_end();

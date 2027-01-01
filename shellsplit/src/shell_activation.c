@@ -1314,9 +1314,21 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       continue;
     }
     if (op->kind == ACT_OPTIONS) {
-      if (!p->parser || m->worker || m->stage || m->reading || !frame)
+      if (!p->parser || m->worker || m->stage || m->reading)
         return SHELL_DEP_EUNMODELED;
       shell_act_args_t data = args;
+      act_values_t explicit_data = {0};
+      if (op->count > 2) {
+        shell_dep_error_t ex =
+            act_expand_bound(&m->jobs, p->source, p->words + op->words + 2,
+                             op->count - 2u, args, iterator, &explicit_data);
+        if (ex)
+          return ex;
+        if (explicit_data.count)
+          data = (shell_act_args_t){explicit_data.fields, explicit_data.count};
+      }
+      if (!explicit_data.count && !frame)
+        return SHELL_DEP_EUNMODELED;
       shell_source_span_t spec = p->words[op->words].bytes;
       shell_source_span_t name = p->words[op->words + 1u].bytes;
       shell_act_scan_pos_t pos = m->scanner.pos;
@@ -4113,7 +4125,7 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
                !r->count) {
       op.kind = ACT_PWD;
     } else if (spelling(s, r->head, "getopts")) {
-      if (r->count != 2 || op.override_path || op.environment_name.length ||
+      if (r->count < 2 || op.override_path || op.environment_name.length ||
           r->words[0].role != ACT_LITERAL || r->words[1].role != ACT_LITERAL)
         return SHELL_DEP_EUNMODELED;
       op.kind = ACT_OPTIONS;
@@ -4334,12 +4346,13 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
           (op.kind != ACT_REQUEST && op.kind != ACT_CALL &&
            op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL &&
            op.kind != ACT_PATH && op.kind != ACT_LOCAL_PATH &&
-           op.kind != ACT_MASK && op.kind != ACT_CD && op.kind != ACT_TEST &&
-           op.kind != ACT_REPLACE && op.kind != ACT_PRINT_SET &&
-           op.kind != ACT_PRINT_STREAM && op.kind != ACT_CAPTURE_PRINT &&
-           op.kind != ACT_INCLUDE && op.kind != ACT_RETURN_VALUE &&
-           op.kind != ACT_TERMINATE_VALUE && op.kind != ACT_SHIFT &&
-           op.kind != ACT_BREAK && op.kind != ACT_CONTINUE))
+           op.kind != ACT_OPTIONS && op.kind != ACT_MASK && op.kind != ACT_CD &&
+           op.kind != ACT_TEST && op.kind != ACT_REPLACE &&
+           op.kind != ACT_PRINT_SET && op.kind != ACT_PRINT_STREAM &&
+           op.kind != ACT_CAPTURE_PRINT && op.kind != ACT_INCLUDE &&
+           op.kind != ACT_RETURN_VALUE && op.kind != ACT_TERMINATE_VALUE &&
+           op.kind != ACT_SHIFT && op.kind != ACT_BREAK &&
+           op.kind != ACT_CONTINUE))
         return SHELL_DEP_EUNMODELED;
     } else if (r->words[i].role == ACT_VALUES || r->words[i].role == ACT_KEYS) {
       if (!p->indexed_arrays ||
@@ -4370,10 +4383,10 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
     } else if (r->words[i].role == ACT_CHOICE) {
       if (op.kind != ACT_PRINT_SET && op.kind != ACT_PRINT_STREAM &&
           op.kind != ACT_CAPTURE_PRINT && op.kind != ACT_ASSIGN &&
-          op.kind != ACT_MASK && op.kind != ACT_CD && op.kind != ACT_LOCAL &&
-          op.kind != ACT_REQUEST && op.kind != ACT_CALL &&
-          op.kind != ACT_REPLACE && op.kind != ACT_TEST &&
-          op.kind != ACT_SHIFT && op.kind != ACT_BREAK &&
+          op.kind != ACT_OPTIONS && op.kind != ACT_MASK && op.kind != ACT_CD &&
+          op.kind != ACT_LOCAL && op.kind != ACT_REQUEST &&
+          op.kind != ACT_CALL && op.kind != ACT_REPLACE &&
+          op.kind != ACT_TEST && op.kind != ACT_SHIFT && op.kind != ACT_BREAK &&
           op.kind != ACT_CONTINUE && op.kind != ACT_RETURN_VALUE &&
           op.kind != ACT_TERMINATE_VALUE)
         return SHELL_DEP_EUNMODELED;
