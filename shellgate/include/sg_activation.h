@@ -483,6 +483,9 @@ typedef struct {
   /* Nonempty: confine both endpoints to one nearest invocation of
    * the named function. Borrow name bytes throughout evaluation. */
   sg_effect_operand_bytes_t owner_name;
+  /* With keyed and owner_name, require this one-based entry field at
+   * both endpoints. Missing fields are policy failures. Zero disables. */
+  unsigned owner_field;
   bool same_activation; /* Check dynamic invocation, not definition. */
   bool same_pass; /* Both requests must be inside one innermost loop body. */
   bool invalidate_outputs; /* IO output attempts invalidate the current worker

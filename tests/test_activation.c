@@ -11624,7 +11624,25 @@ static void sibling_helpers_share_only_the_selected_scope(void) {
   st_policy_free(b);
 }
 
+static void original_owner_key_is_not_the_current_positional(void) {
+  const char *s = "run(){ shift; lookup A; create A; }; run A B";
+  shell_act_entry_t e = clean;
+  st_policy_t *a = shape("lookup *"), *b = shape("create *");
+  sg_act_form_t forms[] = {{.shape = a, .flow_role = SG_ACT_PRODUCE, .key = 1},
+                           {.shape = b, .flow_role = SG_ACT_CONSUME, .key = 1}};
+  sg_act_flow_t flow = {.accepted = {{1}}, .keyed = true};
+  sg_act_rule_t rule = {.forms = forms, .count = 2, .flow = &flow};
+  flow.owner_name = (sg_effect_operand_bytes_t){"run", 3};
+  flow.owner_field = 1;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "run(){ shift; lookup B; create B; }; run A B";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding == SG_ACT_FLOW_SCOPE);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  original_owner_key_is_not_the_current_positional();
   sibling_helpers_share_only_the_selected_scope();
   entry_vector_survives_replacement();
   live_function_must_still_own_authority();

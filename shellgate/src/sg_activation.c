@@ -797,6 +797,8 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
                                     const sg_act_selection_t *f,
                                     bool delegated) {
   const sg_act_flow_t *rule = a->rule->flow;
+  if (rule && rule->owner_field && (!rule->owner_name.length || !rule->keyed))
+    return SHELL_DEP_EUNMODELED;
   if (!rule || f->flow_role == SG_ACT_NO_FLOW)
     return SHELL_DEP_OK;
   if (rule->keyed && (!f->keyed || !f->key.length))
@@ -840,6 +842,11 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
       note(a, SG_ACT_FLOW_SCOPE, r->site, r->ordinal);
     if (frame)
       owner = frame->identity;
+    if (frame && rule->owner_field &&
+        (rule->owner_field > frame->entry.count ||
+         !key_equal(r->source, key,
+                    frame->entry.fields[rule->owner_field - 1])))
+      note(a, SG_ACT_FLOW_SCOPE, r->site, r->ordinal);
   }
   if (f->flow_role != SG_ACT_CONSUME && previous->pending)
     note(a, SG_ACT_FLOW_UNHANDLED, previous->site, previous->ordinal);
