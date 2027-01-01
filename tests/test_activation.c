@@ -104,7 +104,7 @@ static void canonical_call_fields_do_not_reparse_values(void) {
 
 typedef struct {
   unsigned count;
-  unsigned workers[128], arm[128];
+  unsigned workers[128], arm[128], producer[128];
   bool forced[128];
   bool guard[128];
   unsigned pass[128], item[128], parent[128];
@@ -124,6 +124,7 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
   s->workers[n] = r->worker;
   if (r->dispatch) {
     s->arm[n] = r->dispatch->entry;
+    s->producer[n] = r->dispatch->producer;
     s->forced[n] = r->dispatch->forced;
   }
   if (r->iteration) {
@@ -7100,7 +7101,25 @@ static void lookup_cannot_authorize_a_later_iteration(void) {
   st_policy_free(b);
 }
 
+static void intervening_builtin_removes_direct_result_identity(void) {
+  const char *s = "alpha; case $? in 1) beta ;; esac; alpha; false; case $? in "
+                  "1) gamma ;; esac";
+  shell_act_entry_t e = clean;
+  e.case_dispatch = true;
+  seen_t seen = {.status = {1, 0, 1, 7}};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 4 && seen.producer[1] == 1 && !seen.producer[3]);
+  s = "! alpha; case $? in 1) beta ;; esac";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 2 && !seen.producer[1]);
+}
+
 int main(void) {
+  intervening_builtin_removes_direct_result_identity();
   lookup_cannot_authorize_a_later_iteration();
   lookup_in_a_sibling_does_not_authorize_creation();
   accepted_status_must_be_handled_before_overwrite();

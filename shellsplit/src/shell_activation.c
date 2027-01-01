@@ -539,6 +539,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                  .subject = selector.bytes,
                                  .length = selector.length,
                                  .incoming = current.byte,
+                                 .producer = current.producer,
                                  .status_subject = op->status_subject};
       unsigned at;
       selector.bindings = &m->jobs;
@@ -1046,6 +1047,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                     op->kind == ACT_FOR || op->kind == ACT_LIST ||
                     op->kind == ACT_WHILE || op->kind == ACT_UNTIL;
     current = act_complete(raw, p->errexit, context.tested || compound, false);
+    if (op->kind == ACT_REQUEST && !op->negated)
+      current.producer = m->report.requests;
     if (current.reason != ACT_FALLTHROUGH)
       break;
   }

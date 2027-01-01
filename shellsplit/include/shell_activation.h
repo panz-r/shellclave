@@ -81,6 +81,9 @@ typedef struct shell_act_case {
   const char *subject;
   size_t length;
   unsigned identity, entry;
+  /* One plus the direct external request ordinal supplying incoming.
+   * Zero after negation, compound results or any intervening write. */
+  unsigned producer;
   unsigned char incoming;
   bool status_subject, forced;
 } shell_act_case_t;
