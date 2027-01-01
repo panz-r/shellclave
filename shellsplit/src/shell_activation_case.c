@@ -54,6 +54,15 @@ shell_dep_error_t act_next_arm(const act_program_t *p, unsigned at,
       act_status_subject(subject->live_status, &status);
       hit = status.length == subject->length &&
             !memcmp(status.bytes, subject->bytes, status.length);
+    } else if (arm->prefix.role == ACT_ELEMENT) {
+      act_values_t values;
+      st = act_expand_bound(subject->bindings, p->source, &arm->prefix, 1,
+                            subject->positional, NULL, &values);
+      if (st != SHELL_DEP_OK)
+        return st;
+      shell_source_span_t v = values.fields[0];
+      hit = subject->length == v.length &&
+            !memcmp(subject->bytes, p->source + v.start, v.length);
     } else if (arm->prefix.role == ACT_INDEX) {
       unsigned n = (unsigned)arm->prefix.index;
       if (n > subject->positional.count)
@@ -122,8 +131,11 @@ shell_dep_error_t act_arm_header(const char *s, const shell_loop_span_t *span,
     if ((w.length == 2 && !memcmp(s + w.start, "$?", 2)) ||
         (w.length == 4 && !memcmp(s + w.start, "\"$?\"", 4)))
       status = true;
-    else if (!act_operand(s, w, (shell_source_span_t){0}, &dynamic) ||
-             (dynamic.role != ACT_NAMED && dynamic.role != ACT_INDEX))
+    else if (act_array_word(s, w, &dynamic)) {
+      if (dynamic.role != ACT_ELEMENT)
+        return SHELL_DEP_EUNMODELED;
+    } else if (!act_operand(s, w, (shell_source_span_t){0}, &dynamic) ||
+               (dynamic.role != ACT_NAMED && dynamic.role != ACT_INDEX))
       return SHELL_DEP_EUNMODELED;
   }
   act_op_t arm = {

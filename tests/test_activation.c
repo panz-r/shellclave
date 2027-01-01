@@ -13770,7 +13770,22 @@ static void indexed_transfer_counts_do_not_reparse_shell_code(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void quoted_array_pattern_is_literal_and_reloaded_on_retest(void) {
+  const char *s = "A[2]=\"*\"; case yes in \"${A[2]}\") wrong;; yes) "
+                  "A[2]=yes;;& \"${A[2]}\") alpha;; esac";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.indexed_arrays = true;
+  e.extended_loops = true;
+  e.case_dispatch = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && r.arms == 2 && s[seen.head[0]] == 'a');
+}
+
 int main(void) {
+  quoted_array_pattern_is_literal_and_reloaded_on_retest();
   indexed_transfer_counts_do_not_reparse_shell_code();
   negative_sparse_slices_recompute_after_deletion();
   array_slice_uses_subscripts_for_offset_and_members_for_length();
