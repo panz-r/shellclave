@@ -679,6 +679,16 @@ static SHELL_NONNULL(1, 2, 5, 6) shell_dep_error_t
   }
   if (q->operand_count == 2 && !!sources[0] != !!sources[1])
     *compared = sources[0] ? sources[0] : sources[1];
+  if (shell_conditional_numeric(q->predicate)) {
+    for (unsigned k = 0; k < 2; k++) {
+      const char *v = values[k].known ? values[k].data : s + q->operands[k];
+      unsigned width = (unsigned)(values[k].known ? values[k].length
+                                                  : q->operand_lengths[k]);
+      unsigned cursor = 0, x;
+      if (!slice_decimal(v, width, &cursor, &x) || cursor != width)
+        return SHELL_DEP_EUNMODELED;
+    }
+  }
   return shell_conditional_evaluate(s, q, values, truth,
                                     SHELL_BASH_OPTION_CLEAN_DEPENDENCY)
              ? SHELL_DEP_OK
@@ -3442,6 +3452,7 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t
          pred != SHELL_CONDITIONAL_VARIABLE_SET &&
          !shell_conditional_pattern(pred) &&
          pred != SHELL_CONDITIONAL_POSITIONAL_SET &&
+         !shell_conditional_numeric(pred) &&
          pred != SHELL_CONDITIONAL_STRING_EQUAL &&
          pred != SHELL_CONDITIONAL_STRING_NOT_EQUAL))
       return SHELL_DEP_EUNMODELED;

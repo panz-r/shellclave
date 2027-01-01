@@ -19546,7 +19546,25 @@ static void present_empty_is_not_past_end(void) {
   CHECK(r.status == 1 && seen.count == 1);
 }
 
+static void conditional_numbers_are_not_test_strings(void) {
+  const char *s = "f(){ [[ $# -ge 2 ]] && [[ $1 -lt $2 ]]; }; f 9 10 && hit; "
+                  "false; [[ $? -eq 1 ]]";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(!r.status && seen.count == 1);
+  s = "x=08; [[ $x -eq 8 ]]";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  conditional_numbers_are_not_test_strings();
   present_empty_is_not_past_end();
   shift_changes_conditional_arity_and_values();
   saved_status_survives_intervening_success();
