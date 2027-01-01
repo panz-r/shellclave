@@ -663,4 +663,7 @@ shell_dep_error_t act_presence(const act_jobs_t *jobs, const char *s,
 shell_dep_error_t act_choose(const act_jobs_t *jobs, const char *s,
                              act_word_t choice, shell_act_args_t args,
                              act_word_t *out) SHELL_NONNULL(1, 2, 5);
+
+bool act_choice_decode(const char *s, shell_source_span_t word, act_word_t *out)
+    SHELL_NONNULL(1, 3);
 #endif

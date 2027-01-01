@@ -10226,7 +10226,23 @@ static void redirect_choice_uses_the_caller_not_the_fallback_spelling(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void choice_decoder_excludes_effectful_or_composite_words(void) {
+  act_word_t w;
+  const char *s = "\"\x24{NAME:-two words}\"";
+  CHECK(act_choice_decode(s, FIELD(0, strlen(s)), &w) && w.nonempty &&
+        !w.alternate && w.fallback.length == 9 && w.bytes.length == 4);
+  s = "\"\x24{12+}\"";
+  CHECK(act_choice_decode(s, FIELD(0, strlen(s)), &w) && w.alternate &&
+        w.index == 12 && !w.fallback.length);
+  const char *bad[] = {"\"\x24{X:=v}\"",      "\"\x24{0:-v}\"",
+                       "\"\x24{X:-$(x)}\"",   "\"\x24{X+v}\"x",
+                       "\"\x24{RANDOM:-v}\"", "\"\x24{X:?no}\""};
+  for (unsigned i = 0; i < 6; i++)
+    CHECK(!act_choice_decode(bad[i], FIELD(0, strlen(bad[i])), &w));
+}
+
 int main(void) {
+  choice_decoder_excludes_effectful_or_composite_words();
   redirect_choice_uses_the_caller_not_the_fallback_spelling();
   fallback_selection_cannot_borrow_a_glob();
   mixed_default_fields_preserve_vector_boundaries();
