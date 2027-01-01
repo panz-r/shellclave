@@ -747,6 +747,8 @@ operation. No tool behavior is inferred. Borrow through evaluation. */
 typedef struct {
   uint64_t family;
   int32_t scale, offset;
+  unsigned value; /* Nonzero replaces offset with this one-based canonical
+                     signed decimal int32 field. */
 } sg_act_update_t;
 /* Check possible overlap until a proved join. The comparison covers
 final state under both serializations, not return values, intermediate

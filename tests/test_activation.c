@@ -23495,7 +23495,50 @@ static void parallel_equal_keys_need_commuting_changes(void) {
   st_policy_free(z);
 }
 
+static void signed_updates_use_live_arguments_and_reject_overflow(void) {
+  const char *s = "n=0; inc counter \"$n\" & setval counter & wait";
+  shell_act_entry_t e = job_entry;
+  e.next_jobs = true;
+  e.saved_results = true;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  st_policy_t *p = shape("inc * *"), *b = shape("setval *"),
+              *z = shape("skip *");
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .role = SG_ACT_JOB},
+                       {.shape = b, .key = 1},
+                       {.shape = z, .key = 1, .role = SG_ACT_JOB, .raw = 7}};
+  sg_act_rule_t rule = {.forms = f, .count = 3};
+  sg_act_update_t add = {.family = 1, .scale = 1, .offset = 1},
+                  assign = {.family = 1, .offset = 0}, inert = {0};
+  sg_act_parallel_t parallel = {0};
+  rule.parallel = &parallel;
+  f[0].role = f[2].role = SG_ACT_OTHER;
+  f[0].update = &add;
+  f[1].update = &assign;
+  f[2].update = &inert;
+  f[2].raw = 0;
+  add.value = 2;
+  sg_act_paths_t paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.status == SG_EFFECT_NO_MATCH);
+  s = "inc counter -2147483648 & setval counter & wait";
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_MATCH &&
+        paths.witness.finding == SG_ACT_PARALLEL_ORDER && (true));
+  s = "inc counter 2147483648 & wait";
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_UNKNOWN && (true));
+  s = "inc counter 01 & wait";
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_UNKNOWN && (true));
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  signed_updates_use_live_arguments_and_reject_overflow();
   parallel_equal_keys_need_commuting_changes();
   older_submission_cannot_be_bypassed_by_a_faster_peer();
   pid_capture_requires_the_actual_wait_assignment();

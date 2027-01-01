@@ -7,6 +7,25 @@ static SHELL_NONNULL(1, 2) bool commute(const sg_parallel_event_t *a,
   return (int64_t)a->scale * b->offset + a->offset ==
          (int64_t)b->scale * a->offset + b->offset;
 }
+static SHELL_NONNULL(1, 3) bool integer(const char *s, shell_source_span_t word,
+                                        int32_t *value) {
+  if (!word.length)
+    return false;
+  const char *v = s + word.start;
+  bool neg = *v == '-';
+  unsigned j = neg;
+  if (j == word.length || (v[j] == '0' && (neg || word.length - j > 1)))
+    return false;
+  uint32_t x = 0, limit = (uint32_t)INT32_MAX + (unsigned)neg;
+  for (; j < word.length; ++j) {
+    unsigned d = (unsigned)(v[j] - '0');
+    if (d > 9 || x > (limit - d) / 10u)
+      return false;
+    x = 10u * x + d;
+  }
+  *value = (int32_t)(neg ? -(int64_t)x : (int64_t)x);
+  return true;
+}
 shell_dep_error_t sg_parallel_apply(sg_parallel_t *p,
                                     const sg_act_parallel_t *q,
                                     const shell_act_request_t *r,
@@ -27,6 +46,10 @@ shell_dep_error_t sg_parallel_apply(sg_parallel_t *p,
                            .family = x->family,
                            .scale = x->scale,
                            .offset = x->offset};
+  if (x->value &&
+      (x->value > r->args.count ||
+       !integer(r->source, r->args.fields[x->value - 1], &e.offset)))
+    return SHELL_DEP_EUNMODELED;
   for (unsigned i = 0; i < p->count; ++i) {
     const sg_parallel_event_t *other = p->events + i;
     if (other->worker == e.worker ||
