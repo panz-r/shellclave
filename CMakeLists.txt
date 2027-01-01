@@ -941,6 +941,7 @@ if(BUILD_TESTING)
   target_include_directories(shellgate_corpus_test PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/tests")
   shellclave_add_production_test(shellgate_activation_test tests/test_activation.c shellgate STANDALONE)
+  target_include_directories(shellgate_activation_test PRIVATE shellsplit/src)
   shellclave_add_production_test(shellgate_records_test tests/test_records.c shellgate STANDALONE)
   if(SHELLCLAVE_ENABLE_COVERAGE AND SHELLCLAVE_COVERAGE_VARIANT STREQUAL "tests")
     shellclave_add_standalone_test(shellsplit_parser_regressions_coverage_test
@@ -951,6 +952,7 @@ if(BUILD_TESTING)
         tests/test_${suite}.c shellgate_test)
       set_property(TEST shellgate_${suite}_coverage_test APPEND PROPERTY LABELS shellgate)
     endforeach()
+    target_include_directories(shellgate_activation_coverage_test PRIVATE shellsplit/src)
   endif()
   shellclave_add_production_test(shellgate_corpus_production_test shellgate/tests/test_corpus.c shellgate)
   target_include_directories(shellgate_corpus_production_test PRIVATE

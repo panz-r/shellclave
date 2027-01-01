@@ -1,4 +1,4 @@
-#include "sg_activation.h"
+#include "sg_activation_internal.h"
 #include "shell_activation_internal.h"
 #include <string.h>
 
@@ -232,4 +232,30 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
     }
     choices[n - 1u] = true;
   }
+}
+
+static unsigned lock_index(const sg_act_order_t *o, const char *s,
+                           shell_source_span_t key) {
+  for (unsigned j = 0; j < o->count; ++j)
+    if (key_equal(s, o->keys[j], key))
+      return j;
+  return o->count;
+}
+shell_dep_error_t sg_act_acquire(sg_act_order_t *o,
+                                 const shell_act_request_t *r,
+                                 shell_source_span_t key, unsigned char raw) {
+  if (!r->worker || !key.length)
+    return SHELL_DEP_EUNMODELED;
+  unsigned index = lock_index(o, r->source, key), w = r->worker - 1u;
+  if (index == 64 || (o->held[w] && o->used == SHELL_ACT_EVENTS))
+    return SHELL_DEP_ETRUNC;
+  if (index == o->count)
+    o->keys[o->count++] = key;
+  uint64_t bit = UINT64_C(1) << index;
+  if (o->held[w])
+    o->edges[o->used++] =
+        (sg_act_edge_t){UINT32_C(1) << w, o->held[w], bit, r->ordinal};
+  if (!raw)
+    o->held[w] |= bit;
+  return SHELL_DEP_OK;
 }

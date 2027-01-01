@@ -1,3 +1,4 @@
+#include "../shellgate/src/sg_activation_internal.h"
 #include "../shellsplit/src/shell_activation_internal.h"
 #include "sg_activation.h"
 #include <stdio.h>
@@ -825,7 +826,24 @@ static void unjoined_worker_witness_is_the_parent_site(void) {
   st_policy_free(render);
 }
 
+static void only_success_creates_a_held_lock(void) {
+  sg_act_order_t o = {0};
+  shell_act_request_t r = {.source = "abca", .worker = 1};
+  CHECK(sg_act_acquire(&o, &r, FIELD(0, 1), 0) == SHELL_DEP_OK && !o.used);
+  CHECK(sg_act_acquire(&o, &r, FIELD(1, 1), 7) == SHELL_DEP_OK &&
+        o.held[0] == 1 && o.used == 1);
+  CHECK(sg_act_acquire(&o, &r, FIELD(2, 1), 0) == SHELL_DEP_OK &&
+        o.held[0] == 5 && o.edges[1].held == 1);
+  r.worker = 2;
+  CHECK(sg_act_acquire(&o, &r, FIELD(3, 1), 0) == SHELL_DEP_OK &&
+        o.count == 3 && o.held[1] == 1 && o.used == 2);
+  r.worker = 1;
+  CHECK(sg_act_acquire(&o, &r, FIELD(1, 1), 0) == SHELL_DEP_OK &&
+        o.edges[2].held == 5 && o.edges[2].target == 2);
+}
+
 int main(void) {
+  only_success_creates_a_held_lock();
   unjoined_worker_witness_is_the_parent_site();
   selected_peak_counts_unjoined_submissions();
   actual_join_and_unknown_or_overwritten_handle();
