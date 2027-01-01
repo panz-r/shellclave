@@ -34633,7 +34633,66 @@ static void counter_ordered_phases(void) {
   }
 }
 
+static void counter_postfix_predicates(void) {
+  {
+    char bank[4096] = "for ((i=0;i++<2;)); do hit \"$i\"; done; hit \"$i\"";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    seen_t seen = {0};
+    shell_act_report_t report = {0};
+    CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+          SHELL_DEP_OK);
+    CHECK(seen.count == 3 && bank[seen.arg[0]] == '1' &&
+          bank[seen.arg[2]] == '3');
+  }
+  {
+    char bank[4096] =
+        "i=3; while (( --i > 0 )); do hit \"$i\"; done; hit \"$i\"";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    seen_t seen = {0};
+    shell_act_report_t report = {0};
+    CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+          SHELL_DEP_OK);
+    CHECK(seen.count == 3 && bank[seen.arg[2]] == '0');
+  }
+  {
+    {
+      char bank[4096] = "i=0; (( i++ < j++ ))";
+      unsigned n = (unsigned)strlen(bank);
+      shell_source_span_t storage[1024];
+      shell_act_numbers_t numbers;
+      CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                      &numbers) == SHELL_DEP_OK);
+      shell_act_entry_t e = clean;
+      e.extended_loops = true;
+      e.numbers = &numbers;
+      e.bank_size = numbers.used;
+      seen_t seen = {0};
+      shell_act_report_t report = {0};
+      CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+            SHELL_DEP_EUNMODELED);
+      CHECK(!seen.count);
+    }
+  }
+}
+
 int main(void) {
+  counter_postfix_predicates();
   counter_ordered_phases();
   counter_sparse_dimensions();
   counter_length_mode();

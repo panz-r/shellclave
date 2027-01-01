@@ -273,6 +273,42 @@ static bool expand_number(number_context_t *ctx, act_number_frame_t frame,
   ctx->original = original;
   return true;
 }
+/* One prefix/postfix update and one canonical constant. Restrict
+ * the RHS so operand ordering and short circuit cannot reorder writes. */
+static bool compared_update(const char *s, unsigned n, number_context_t *ctx,
+                            shell_arithmetic_for_result_t *out) {
+  unsigned split = 0;
+  while (split < n && !shell_ascii_in("<>=!", (unsigned char)s[split]))
+    ++split;
+  if (split == n)
+    return false;
+  char op = s[split];
+  bool eq = split + 1 < n && s[split + 1] == '=';
+  if (!eq && (op == '=' || op == '!'))
+    return false;
+  unsigned begin = split + 1u + eq;
+  while (begin < n && (s[begin] == ' ' || s[begin] == '\t'))
+    ++begin;
+  while (n > begin && (s[n - 1] == ' ' || s[n - 1] == '\t'))
+    --n;
+  int64_t rhs;
+  if (!decimal_value(s + begin, n - begin, &rhs))
+    return false;
+  shell_arithmetic_scalar_update_t plan;
+  if (!shell_arithmetic_scalar_update(s, split, &plan) || plan.rhs)
+    return false;
+  int64_t written, left;
+  if (!shell_arithmetic_resolve_update(&plan, number_read, ctx, &written,
+                                       &left))
+    return false;
+  bool yes = op == '='   ? left == rhs
+             : op == '!' ? left != rhs
+             : op == '<' ? (eq ? left <= rhs : left < rhs)
+                         : (eq ? left >= rhs : left > rhs);
+  *out = (shell_arithmetic_for_result_t){
+      .store = true, .update = plan, .written = written, .value = yes};
+  return true;
+}
 shell_dep_error_t act_number_eval(const act_program_t *p, act_jobs_t *jobs,
                                   shell_source_span_t span,
                                   shell_arithmetic_for_phase_t phase,
@@ -291,7 +327,9 @@ shell_dep_error_t act_number_eval(const act_program_t *p, act_jobs_t *jobs,
       return SHELL_DEP_EUNMODELED;
     text = expanded;
   }
-  if (!shell_arithmetic_for_evaluate(text, size, phase, number_read, &ctx, out))
+  if (!shell_arithmetic_for_evaluate(text, size, phase, number_read, &ctx,
+                                     out) &&
+      !compared_update(text, size, &ctx, out))
     return SHELL_DEP_EUNMODELED;
   if (out->store && ctx.expanded) {
     out->update.name = p->source + original[out->update.name - expanded];
