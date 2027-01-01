@@ -150,6 +150,7 @@ typedef struct {
   act_kind_t kind;
   act_link_t incoming;
   shell_source_span_t site, head;
+  unsigned stage_index; /* One plus direct PIPESTATUS subscript. */
   unsigned first_action, actions;
   unsigned words, count, definition, end, then_start, else_start;
   shell_source_span_t descriptor_source;

@@ -256,6 +256,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                               bool tested, const shell_source_span_t *iterator,
                               act_completion_t *out) {
   const act_program_t *p = m->program;
+  unsigned previous_end = 0;
   act_completion_t current = *out;
   for (unsigned i = first; i < end; ++i) {
     act_frame_t *frame =
@@ -375,6 +376,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         ++m->report.stages;
       }
       act_pipe_finish(&run);
+      previous_end = op->end;
       m->report.last_pipeline = run;
       m->report.masked_pipelines += run.masked;
       raw = run.raw;
@@ -584,7 +586,13 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     if (op->kind == ACT_CASE) {
       act_subject_t selector;
       shell_dep_error_t st;
-      if (op->arity_subject)
+      if (op->stage_index) {
+        const shell_act_pipeline_t *last = &m->report.last_pipeline;
+        if (!previous_end || previous_end != body - 1u ||
+            op->stage_index > last->count)
+          return SHELL_DEP_EUNMODELED;
+        act_status_subject(last->bytes[op->stage_index - 1u], &selector);
+      } else if (op->arity_subject)
         act_status_subject((unsigned char)args.count, &selector);
       else if (op->status_subject)
         act_status_subject(current.byte, &selector);

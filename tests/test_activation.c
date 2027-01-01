@@ -8897,6 +8897,31 @@ static void pipefail_query_can_drive_short_circuiting(void) {
         report.aborted && report.status == 1 && !seen.count);
 }
 
+static void case_can_inspect_a_hidden_stage_without_stale_reuse(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  act_program_t p = {.source = "okbad", .io = &io, .count = 4};
+  seen_t seen = {.status = {7, 1, 0}};
+  shell_act_report_t report;
+  p.ops[0] = (act_op_t){.kind = ACT_PIPELINE, .end = 4};
+  for (unsigned i = 1; i < 4; i++)
+    p.ops[i].kind = ACT_REQUEST;
+  p.count = 7;
+  p.ops[4] = (act_op_t){.kind = ACT_CASE, .end = 7, .stage_index = 1};
+  p.ops[5] = (act_op_t){.kind = ACT_ARM, .head = FIELD(0, 2), .end = 7};
+  p.ops[6].kind = ACT_REQUEST;
+  p.source = "7)";
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 4);
+  p.ops[4].stage_index = 2;
+  seen = (seen_t){.status = {7, 1, 0}};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 3);
+  p.entry = 4;
+  seen = (seen_t){0};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_EUNMODELED &&
+        !seen.count);
+}
+
 static void single_pipe_and_logical_or_are_distinct(void) {
   bool both = false;
   unsigned next;
@@ -9065,6 +9090,7 @@ int main(void) {
   pipeline_syntax_is_opt_in_and_all_or_unknown();
   stage_group_owns_the_outer_connector();
   single_pipe_and_logical_or_are_distinct();
+  case_can_inspect_a_hidden_stage_without_stale_reuse();
   pipefail_query_can_drive_short_circuiting();
   pipefail_is_read_at_each_reached_group();
   pipe_both_copies_the_final_stdout();
