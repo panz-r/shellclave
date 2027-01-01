@@ -125,6 +125,9 @@ typedef struct {
  * into the explicit layer when the option occurs. */
 typedef struct {
   sg_effect_operand_bytes_t word;
+  /* Non-NULL consumes the next actual argument as data. Mapped writes
+   * follow the fixed delta and are subject to the same precedence. */
+  const sg_act_values_t *values;
   sg_act_delta_t delta;
 } sg_act_option_t;
 /* A complete per-invocation model for the matched trie. Only axes

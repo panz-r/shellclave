@@ -70,6 +70,17 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
     if (!hit)
       return SHELL_DEP_EUNMODELED;
     sg_act_overlay(&l->explicit_values, hit->delta);
+    if (hit->values) {
+      if (++i == r->args.count)
+        return SHELL_DEP_EUNMODELED;
+      shell_source_span_t value = r->args.fields[i];
+      sg_act_delta_t d;
+      shell_dep_error_t st =
+          sg_act_decode(hit->values, r->source + value.start, value.length, &d);
+      if (st != SHELL_DEP_OK)
+        return st;
+      sg_act_overlay(&l->explicit_values, d);
+    }
   }
   return SHELL_DEP_OK;
 }
