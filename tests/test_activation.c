@@ -10973,7 +10973,103 @@ static void data_policy_sees_the_first_attempted_open_only(void) {
   st_policy_free(p);
 }
 
+static void diagnostics_follow_handle_identity_not_fd_spelling(void) {
+  shell_act_entry_t e = clean;
+  e.parameter_choices = true;
+  e.extended_loops = true;
+  st_policy_t *p = shape("send *");
+  sg_act_mark_t mark = {FIELD(2, 3), 1};
+  sg_act_data_t data = {.marks = &mark, .count = 1};
+  sg_act_data_form_t spec = {.deny_argv = 1};
+  sg_act_form_t f = {.shape = p, .data = &spec};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .data = &data};
+  const char *s;
+  sg_act_result_t r;
+  spec.deny_argv = 0;
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  sg_act_data_output_t flow = {.fields = 1, .fd = 2};
+  spec.outputs = &flow;
+  spec.output_count = 1;
+  data.deny_inherited[2] = 1;
+  s = "X=key; send \"$X\"";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DATA_OUTPUT && r.fd == 2 && r.data_field == 1);
+  s = "X=key; send \"$X\" 2>log";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = "X=key; send \"$X\" 3>&2 2>log 2>&3";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DATA_OUTPUT);
+  s = "X=key; send \"$X\" 2>&1";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  e.io = NULL;
+  s = "X=key; send \"$X\"";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
+static void helper_diagnostics_need_actual_child_channels(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  st_policy_t *parent = shape("wrap * *"), *inner = shape("tool *");
+  shell_act_candidate_t table[] = {{"/a/wrap", 7, 11}, {"/b/tool", 7, 22}};
+  shell_act_search_t outer = {.candidates = table,
+                              .count = 2,
+                              .path = "/a",
+                              .length = 2},
+                     nested = outer;
+  nested.path = "/b";
+  e.search = &outer;
+  sg_act_channels_t direct = {0}, child = {.explicit_input = 1};
+  sg_act_form_t f = {.shape = inner, .channels = &child};
+  sg_act_helper_t spec = {
+      .field = 1, .forms = &f, .count = 1, .search = &nested};
+  sg_act_form_t wrapper = {
+      .shape = parent, .helper = &spec, .channels = &direct};
+  sg_act_pair_t pair = {11, 22};
+  sg_act_rule_t rule = {.forms = &wrapper,
+                        .count = 1,
+                        .pairs = &pair,
+                        .pair_count = 1,
+                        .check_channels = true,
+                        .check_helpers = true};
+  const char *s;
+  sg_act_result_t r;
+  rule.check_channels = false;
+  sg_act_mark_t m = {FIELD(10, 3), 1};
+  sg_act_data_t data = {.marks = &m, .count = 1, .deny_inherited = {[2] = 1}};
+  sg_act_data_output_t flow = {.fields = 1, .fd = 2};
+  sg_act_data_form_t parent_policy = {0},
+                     child_policy = {.outputs = &flow, .output_count = 1};
+  rule.data = &data;
+  wrapper.data = &parent_policy;
+  f.data = &child_policy;
+  s = "wrap tool key";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_UNKNOWN);
+  spec.same_channels = true;
+  s = "wrap tool key";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DATA_OUTPUT && r.helper == 22);
+  spec.close_channels = 4;
+  s = "wrap tool key";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  flow.fd = 3;
+  s = "wrap tool key 3>&2";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DATA_OUTPUT && r.fd == 3);
+  st_policy_free(parent);
+  st_policy_free(inner);
+}
+
 int main(void) {
+  helper_diagnostics_need_actual_child_channels();
+  diagnostics_follow_handle_identity_not_fd_spelling();
   data_policy_sees_the_first_attempted_open_only();
   environment_exposure_follows_the_real_exported_value();
   data_guard_requires_an_active_hard_boundary();

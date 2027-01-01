@@ -135,6 +135,8 @@ typedef struct {
                           * is present. */
   uint64_t deny_input_path,
       deny_output_path; /* Open-name origins, not file contents. */
+  uint64_t
+      deny_inherited[SHELL_ACT_FDS]; /* Indexed by the ORIGINAL descriptor. */
   const sg_act_mark_t *marks;
   size_t count;
 } sg_act_data_t;
@@ -154,6 +156,13 @@ typedef struct {
   uint64_t deny;
   bool forbid_present;
 } sg_act_data_env_t;
+/* A possible direct emission, not a byte count. One actual low
+ * descriptor. Fields are a bitmap of actual argument dependencies. */
+typedef struct {
+  uint16_t fields;
+  unsigned fd;
+  uint64_t emits;
+} sg_act_data_output_t;
 /* Per-form data destinations. Empty contract explicitly selects
  * no data. Borrow all declarations and marks throughout analysis. */
 typedef struct {
@@ -162,6 +171,8 @@ typedef struct {
   const sg_act_roles_t *roles; /* Optional semantic option/data checks. */
   const sg_act_data_env_t *environment; /* Borrowed array, NULL if empty. */
   size_t environment_count;
+  const sg_act_data_output_t *outputs; /* Borrowed array, NULL if empty. */
+  size_t output_count;
   uint64_t deny_argv;
 } sg_act_data_form_t;
 typedef struct sg_act_helper sg_act_helper_t;
@@ -650,6 +661,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_DATA_OUTPUT,
   SG_ACT_DATA_OPEN,
   SG_ACT_DATA_ENV,
   SG_ACT_DATA_BOUNDARY,

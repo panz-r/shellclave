@@ -1256,6 +1256,26 @@ static void data_note(audit_t *a, const shell_act_request_t *r,
   a->result.origin = value;
   a->result.data_field = field;
 }
+static shell_dep_error_t data_route(audit_t *a, const shell_act_request_t *r,
+                                    unsigned fd, uint64_t classes,
+                                    unsigned field,
+                                    shell_source_span_t origin) {
+  if (fd >= SHELL_ACT_FDS || !r->fds)
+    return SHELL_DEP_EUNMODELED;
+  const shell_act_fd_t *slot = r->fds->slot + fd;
+  if (!slot->writable || !classes)
+    return SHELL_DEP_OK;
+  const sg_act_data_t *data = a->rule->data;
+  uint64_t bad = 0;
+  if (slot->mode == SHELL_ACT_INHERITED)
+    bad = classes & data->deny_inherited[slot->origin - 1u];
+  /* Route classes. */
+  if (bad && a->result.finding == SG_ACT_CLEAR) {
+    data_note(a, r, SG_ACT_DATA_OUTPUT, field, origin, bad);
+    a->result.fd = fd;
+  }
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t data_event(audit_t *a, const shell_act_request_t *r,
                                     const sg_act_selection_t *form,
                                     const sg_act_projection_t *v) {
@@ -1347,6 +1367,24 @@ static shell_dep_error_t data_event(audit_t *a, const shell_act_request_t *r,
       a->result.data_name = (unsigned)j + 1;
     }
     /* Export flow. */
+  }
+  if (spec->output_count > SHELL_ACT_EVENTS)
+    return SHELL_DEP_ETRUNC;
+  for (size_t i = 0; i < spec->output_count; i++) {
+    const sg_act_data_output_t *flow = spec->outputs + i;
+    if ((unsigned)flow->fields >> r->args.count)
+      return SHELL_DEP_EUNMODELED;
+    shell_dep_error_t st =
+        data_route(a, r, flow->fd, flow->emits, 0, r->command);
+    if (st != SHELL_DEP_OK)
+      return st;
+    for (unsigned mask = flow->fields; mask; mask &= mask - 1u) {
+      unsigned j = shell_ctz64(mask);
+      st = data_route(a, r, flow->fd, v->fields[j], j + 1, r->args.fields[j]);
+      if (st != SHELL_DEP_OK)
+        return st;
+    }
+    /* Output sources. */
   }
   /* Selected sinks. */
   return SHELL_DEP_OK;
@@ -1476,8 +1514,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     st = sg_act_helper_select(r, f.helper, &child, &nested);
     if (st != SHELL_DEP_OK)
       return st;
-    if (a->rule->check_channels) {
-      bool clear = a->result.finding == SG_ACT_CLEAR;
+    if (a->rule->check_channels || a->rule->data) {
       unsigned mask = f.helper->close_channels;
       if (mask) {
         if (!child.fds || (mask >> SHELL_ACT_FDS))
@@ -1487,6 +1524,9 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
           act_fd_close(&forwarded, shell_ctz64(mask));
         child.fds = &forwarded;
       }
+    }
+    if (a->rule->check_channels) {
+      bool clear = a->result.finding == SG_ACT_CLEAR;
       st = check_channels(a, &child, &nested);
       if (st != SHELL_DEP_OK)
         return st;
