@@ -25809,7 +25809,29 @@ captured_mask_restores_the_original_even_after_intervening_changes(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void mask_assurance_is_a_launch_fact_not_a_final_value(void) {
+  const char *s = "( umask 077 ); emit key; umask 077";
+  shell_act_entry_t e = clean;
+  e.track_mask = true;
+  e.initial_mask = 022;
+  st_policy_t *p = shape("emit *");
+  sg_act_form_t f = {.shape = p, .key = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_mask_t limit = {.required = 077};
+  e.subshells = true;
+  f.mask = &limit;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_MASK && got.observed_mask == 022 &&
+        got.report.mask == 077);
+  s = "umask 077; emit key";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  limit.forbidden = 020;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  mask_assurance_is_a_launch_fact_not_a_final_value();
   captured_mask_restores_the_original_even_after_intervening_changes();
   symbolic_report_is_post_change_and_presentation_is_not_a_query();
   mask_queries_emit_exact_octal_and_symbolic_permission_lines();

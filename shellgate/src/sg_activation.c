@@ -47,8 +47,9 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
         f->key > request->args.count ||
         (selected &&
          (f->revoke_account != selected->revoke_account ||
-          f->place != selected->place || f->account != selected->account ||
-          f->update != selected->update || f->collect != selected->collect ||
+          f->mask != selected->mask || f->place != selected->place ||
+          f->account != selected->account || f->update != selected->update ||
+          f->collect != selected->collect ||
           f->resource != selected->resource || f->expose != selected->expose ||
           f->data != selected->data || f->stream != selected->stream ||
           f->channels != selected->channels ||
@@ -85,7 +86,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   }
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
-  sg_act_selection_t found = {.revoke_account = selected->revoke_account,
+  sg_act_selection_t found = {.mask = selected->mask,
+                              .revoke_account = selected->revoke_account,
                               .place = selected->place,
                               .account = selected->account,
                               .handoff = selected->handoff,
@@ -403,6 +405,19 @@ static shell_dep_error_t peer_access(audit_t *a, bool mutation,
 static void stage_scope(void *opaque, const shell_act_stage_t *stage) {
   audit_t *a = opaque;
   a->stage = stage;
+}
+static SHELL_NONNULL(1, 2) shell_dep_error_t
+    check_mask(audit_t *a, const sg_act_mask_t *limit, bool known,
+               unsigned mask, shell_source_span_t site, unsigned ordinal) {
+  if (!known || ((limit->required | limit->forbidden) & ~0777u) ||
+      (limit->required & limit->forbidden))
+    return SHELL_DEP_EUNMODELED;
+  if (((limit->required & ~mask) || (limit->forbidden & mask)) &&
+      a->result.finding == SG_ACT_CLEAR) {
+    note(a, SG_ACT_MASK, site, ordinal);
+    a->result.observed_mask = mask;
+  }
+  return SHELL_DEP_OK;
 }
 static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
                                     bool ok) {
@@ -2763,6 +2778,11 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   shell_dep_error_t st = sg_act_select(r, a->rule->forms, a->rule->count, &f);
   if (st != SHELL_DEP_OK)
     return st;
+  if (f.mask) {
+    st = check_mask(a, f.mask, r->mask_known, r->mask, r->site, r->ordinal);
+    if (st)
+      return st;
+  }
   if (f.place) {
     st = check_place(a, r->source, r->cwd, f.place, r);
     if (st)
@@ -4898,7 +4918,7 @@ shell_dep_error_t sg_act_helper_select(const shell_act_request_t *parent,
     return st;
   sg_act_selection_t f;
   st = sg_act_select(&child, spec->forms, spec->count, &f);
-  if (st == SHELL_DEP_OK && f.place)
+  if (st == SHELL_DEP_OK && (f.place || f.mask))
     return SHELL_DEP_EUNMODELED;
   if (st != SHELL_DEP_OK)
     return st;

@@ -822,6 +822,12 @@ typedef struct {
   sg_effect_operand_bytes_t root;
   bool descendants;
 } sg_act_place_t;
+/* Nine-bit creation mask bounds. required bits must be masked;
+ * forbidden bits must remain clear. This never establishes actual
+ * permissions or that any resource is created. */
+typedef struct {
+  unsigned required, forbidden;
+} sg_act_mask_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
   /* NULL declares no nested invocation; otherwise a single successful
@@ -856,6 +862,7 @@ typedef struct {
    * describe the new image, never an exec builtin return. An exec -a
    * contract must select both the actual argv and a nonzero executable. */
   bool handoff;
+  const sg_act_mask_t *mask;   /* Optional borrowed launch condition. */
   const sg_act_place_t *place; /* Borrowed direct launch constraint. */
   bool account;                /* Direct accounting event, not an exec. */
   bool revoke_account; /* Invalidate on attempt. Match by bytes under a keyed
@@ -949,6 +956,7 @@ typedef struct {
    * describe the new image, never an exec builtin return. An exec -a
    * contract must select both the actual argv and a nonzero executable. */
   bool handoff;
+  const sg_act_mask_t *mask;   /* Optional borrowed launch condition. */
   const sg_act_place_t *place; /* Borrowed direct launch constraint. */
   bool account;                /* Direct accounting event, not an exec. */
   bool revoke_account; /* Invalidate on attempt. Match by bytes under a keyed
@@ -1807,6 +1815,7 @@ typedef enum {
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
   SG_ACT_EXIT_FAILED,
+  SG_ACT_MASK,
   SG_ACT_DIRECTORY,
   SG_ACT_TRANSFER_BUSY,
   SG_ACT_TRANSFER_STATE,
@@ -1912,6 +1921,7 @@ typedef struct {
   unsigned payloads;
   unsigned target; /* One-based closure witness; zero for direct fields. */
   unsigned fd;     /* Final descriptor at a channel witness. */
+  unsigned observed_mask; /* At a mask violation. */
   unsigned matched_opens; /* Successful required-open matches. */
   unsigned pipeline_id,
       member; /* One-based group and member at a pipeline witness. */
