@@ -4752,6 +4752,13 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   st = footprint(a, r, f, a->rule);
   if (st != SHELL_DEP_OK)
     return st;
+  if (a->rule->exit_rule && r->exit_action) {
+    const sg_act_exit_rule_t *q = a->rule->exit_rule;
+    if (q->only_required && !permits_byte(q->required, r->incoming_exit))
+      note(a, SG_ACT_EXIT_WRITE, r->site, r->ordinal);
+    if (!permits_byte(q->credited, f.raw))
+      note(a, SG_ACT_EXIT_FAILED, r->site, r->ordinal);
+  }
   if (a->rule->require_exit_capture && r->exit_action) {
     if (f.role != SG_ACT_EXIT_FIELD || !f.keyed || !a->rule->exit_name_length)
       return SHELL_DEP_EUNMODELED;
@@ -5211,6 +5218,11 @@ static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
     unsigned i = shell_ctz64(a->drain);
     note(a, SG_ACT_UNJOINED_DRAIN, a->launches[i].site, a->launches[i].ordinal);
   }
+  if (a->rule->exit_rule && a->rule->exit_rule->required &&
+      !a->result.report.blocked && !a->result.report.action_ran &&
+      permits_byte(a->rule->exit_rule->required, a->result.report.status))
+    note(a, SG_ACT_EXIT_MISSING, (shell_source_span_t){0},
+         a->result.report.requests);
   if (a->rule->require_exit_capture && !a->exit_selected)
     note(a, SG_ACT_EXIT_MISSING, (shell_source_span_t){0},
          a->result.report.requests);
@@ -6085,6 +6097,9 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->exit_rule && rule->exit_rule->only_required &&
+      !rule->exit_rule->required)
+    return true;
   if (rule->exit_rule && rule->exit_rule->deny_capture && !rule->data)
     return true;
   if (rule->arms && rule->arms->most_visits &&

@@ -33420,7 +33420,36 @@ static void exit_registration_scope(void) {
   st_policy_free(a);
 }
 
+static void exit_required_partition(void) {
+  const char *s = "trap 'ack A' EXIT; false";
+  shell_act_entry_t e = exit_entry;
+  st_policy_t *a = shape("ack *");
+  sg_act_form_t f = {.shape = a, .role = SG_ACT_EXIT_FIELD, .key = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_exit_rule_t policy = {0};
+  rule.exit_rule = &policy;
+  sg_act_outcomes_t required = {{2}}, credited = {{1}};
+  policy.required = &required;
+  policy.credited = &credited;
+  policy.only_required = true;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "false";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_EXIT_MISSING);
+  s = "trap 'ack A' EXIT; true";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_EXIT_WRITE);
+  f.raw = 11;
+  s = "trap 'ack A' EXIT; false";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_EXIT_FAILED);
+  CHECK(got.report.status == 1 && got.report.action_raw == 11);
+  st_policy_free(a);
+}
+
 int main(void) {
+  exit_required_partition();
   exit_registration_scope();
   exit_capture_classes();
   exit_action_word_layout();

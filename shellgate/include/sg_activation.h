@@ -1788,6 +1788,11 @@ typedef struct {
    * registration, not the environment observed on shell termination. */
   shell_source_span_t site;
   bool root_only, in_call, in_pass, in_case;
+  /* On completed routes require execution for these pre-action
+   * shell bytes. Without an action, use the actual terminal byte.
+   * Optional credited set constrains raw action outcomes independently. */
+  const sg_act_outcomes_t *required, *credited;
+  bool only_required;
 } sg_act_exit_rule_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
