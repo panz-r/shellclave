@@ -259,10 +259,15 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           if (same(p->source, op->head, m->jobs.saved[k].name))
             m->jobs.saved[k].token = 0;
       }
+      /* A positional for-list expands before its first iteration.
+       * Subsequent set -- writes cannot redirect an existing snapshot. */
+      shell_source_span_t snapshot[SHELL_ACT_ARGS];
+      if (args.count)
+        memcpy(snapshot, args.fields, args.count * sizeof *snapshot);
       act_completion_t last = current;
       for (unsigned j = 0; j < args.count; ++j) {
         shell_dep_error_t st =
-            walk(m, body, op->end, context.tested, args.fields + j, &last);
+            walk(m, body, op->end, context.tested, snapshot + j, &last);
         if (st != SHELL_DEP_OK)
           return st;
         if (last.reason != ACT_FALLTHROUGH) {
@@ -271,6 +276,17 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         }
       }
       raw = args.count ? last.byte : 0;
+    } else if (op->kind == ACT_REPLACE) {
+      if (!frame)
+        return SHELL_DEP_EUNMODELED;
+      act_values_t values;
+      shell_dep_error_t st = act_expand(
+          p->words + op->words + 1u, op->count - 1u, args, iterator, &values);
+      if (st != SHELL_DEP_OK)
+        return st;
+      frame->values = values;
+      frame->offset = 0;
+      raw = 0;
     } else if (op->kind == ACT_SHIFT) {
       if (!frame)
         return SHELL_DEP_EUNMODELED;
@@ -672,7 +688,12 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   }
   if (op.kind == ACT_REQUEST) {
     const char *s = p->source;
-    if (spelling(s, r->head, "shift")) {
+    if (spelling(s, r->head, "set")) {
+      if (!function || !r->count || r->words[0].role != ACT_LITERAL ||
+          !spelling(s, r->words[0].bytes, "--"))
+        return SHELL_DEP_EUNMODELED;
+      op.kind = ACT_REPLACE;
+    } else if (spelling(s, r->head, "shift")) {
       if (!function || r->count > 1)
         return SHELL_DEP_EUNMODELED;
       unsigned value = 1, cursor = 0;

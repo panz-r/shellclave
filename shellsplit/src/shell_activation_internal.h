@@ -70,6 +70,7 @@ typedef enum {
   ACT_RETURN_BYTE,
   ACT_IF,
   ACT_FOR,
+  ACT_REPLACE,
   ACT_SHIFT,
   ACT_ARITY,
   ACT_RETURN_LAST

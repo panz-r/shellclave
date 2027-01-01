@@ -975,7 +975,32 @@ static void shifted_recursion_keeps_entry_and_restore_separate(void) {
         report.aborted && report.status == 1 && !seen.count);
 }
 
+static void set_replacement_does_not_mutate_iterator_snapshot(void) {
+  const char *s =
+      "f(){ for x; do set -- Z; alpha \"$x\"; done; beta \"$1\"; }; f A B";
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &clean, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 3 && s[seen.arg[0]] == 'A' && s[seen.arg[1]] == 'B' &&
+        s[seen.arg[2]] == 'Z');
+  s = "f(){ shift; set -- \"$2\" \"$1\"; alpha \"$1\"; beta \"$2\"; }; f A B C";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &clean, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        s[seen.arg[0]] == 'C' && s[seen.arg[1]] == 'B');
+  s = "f(){ set --; (( $# )) || return 13; }; f A";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &clean, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        report.status == 13);
+  s = "f(){ set -e; }; f";
+  CHECK(shell_act_analyze(s, strlen(s), &clean, observe, &seen, &report) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  set_replacement_does_not_mutate_iterator_snapshot();
   shifted_recursion_keeps_entry_and_restore_separate();
   negated_activation_observes_the_raw_request();
   sibling_workers_cannot_spend_each_others_credits();
