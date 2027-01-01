@@ -4955,7 +4955,31 @@ static void repeated_pattern_spends_the_field_budget_twice(void) {
   st_policy_free(p);
 }
 
+static void dash_path_is_not_ordinary_data_by_default(void) {
+  const char *s = "op *.x"
+                  "-a.xb.x";
+  unsigned n = 6;
+  shell_source_span_t names[] = {FIELD(6, 4), FIELD(10, 3)};
+  shell_act_directory_t dir = {.names = names, .count = 2};
+  shell_act_entry_t e = clean;
+  e.directory = &dir;
+  e.bank_size = strlen(s);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  st_policy_t *p = shape("op * *");
+  sg_act_form_t f = {.shape = p, .destructive = true};
+  sg_act_rule_t rule = {.check_globs = true, .forms = &f, .count = 1};
+  f.dash_sensitive = true;
+  sg_act_result_t r = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.finding == SG_ACT_PATTERN_OPTION &&
+        r.output_field == 1);
+  const char *literal = "op -a.x b.x";
+  CHECK(sg_act_evaluate(literal, strlen(literal), &clean, &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+}
+
 int main(void) {
+  dash_path_is_not_ordinary_data_by_default();
   repeated_pattern_spends_the_field_budget_twice();
   pattern_limit_is_per_occurrence();
   a_required_pattern_cannot_be_forged_by_literal_output();

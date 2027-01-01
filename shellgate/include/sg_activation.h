@@ -62,7 +62,8 @@ typedef struct {
    * For wrappers the direct scope ends at the child head. The child
    * owns later operands, including omissions immediately after its head.
    * Unmarked forms are explicitly outside this scope. */
-  bool destructive, empty_safe;
+  bool destructive, empty_safe,
+      dash_sensitive;     /* Also exclude leading-dash matches. */
   unsigned pattern_limit; /* Optional nonzero cap per word. */
   bool require_pattern;   /* A direct expansion occurrence, even if omitted. */
   const st_policy_t *shape;
@@ -106,7 +107,8 @@ typedef struct {
   const sg_act_access_t *access;
   const sg_act_helper_t *helper;
   const sg_act_settings_t *settings;
-  bool destructive, empty_safe;
+  bool destructive, empty_safe,
+      dash_sensitive;     /* Also exclude leading-dash matches. */
   unsigned pattern_limit; /* Optional nonzero cap per word. */
   bool require_pattern;   /* A direct expansion occurrence, even if omitted. */
 } sg_act_selection_t;
@@ -383,6 +385,7 @@ typedef enum {
   SG_ACT_UNMATCHED,
   SG_ACT_PATTERN_MISSING,
   SG_ACT_PATTERN_LIMIT,
+  SG_ACT_PATTERN_OPTION,
   SG_ACT_GLOB_MODE,
   SG_ACT_HELPER,
   SG_ACT_FUNCTION,
