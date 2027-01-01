@@ -41,7 +41,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
         ((uint32_t)f->write_fields >> request->args.count) ||
         f->key > request->args.count ||
         (selected &&
-         (f->handler != selected->handler ||
+         (f->channels != selected->channels ||
+          f->handler != selected->handler ||
           f->flow_role != selected->flow_role ||
           f->attempt != selected->attempt ||
           f->pass_event != selected->pass_event ||
@@ -67,7 +68,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   }
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
-  sg_act_selection_t found = {.handler = selected->handler,
+  sg_act_selection_t found = {.channels = selected->channels,
+                              .handler = selected->handler,
                               .flow_role = selected->flow_role,
                               .attempt = selected->attempt,
                               .pass_event = selected->pass_event,
@@ -726,6 +728,26 @@ static shell_dep_error_t choose_result(audit_t *a, sg_act_selection_t *f) {
   f->alternative = false;
   return SHELL_DEP_OK;
 }
+static shell_dep_error_t check_channels(audit_t *a,
+                                        const shell_act_request_t *r,
+                                        const sg_act_selection_t *form) {
+  const sg_act_channels_t *c = form->channels;
+  if (!c || !r->fds ||
+      ((c->readable | c->writable | c->closed) >> SHELL_ACT_FDS))
+    return SHELL_DEP_EUNMODELED;
+  for (unsigned i = 0; i < SHELL_ACT_FDS; i++) {
+    unsigned bit = 1u << i;
+    const shell_act_fd_t *slot = r->fds->slot + i;
+    bool bad = ((c->closed & bit) && slot->origin) ||
+               ((c->readable & bit) && !slot->readable) ||
+               ((c->writable & bit) && !slot->writable);
+    if (bad && a->result.finding == SG_ACT_CLEAR) {
+      note(a, SG_ACT_CHANNEL, r->site, r->ordinal);
+      a->result.fd = i;
+    }
+  }
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
                                        const sg_act_selection_t *form,
                                        bool delegated) {
@@ -792,6 +814,13 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   shell_dep_error_t st = sg_act_select(r, a->rule->forms, a->rule->count, &f);
   if (st != SHELL_DEP_OK)
     return st;
+  if (a->rule->check_channels) {
+    if (f.helper)
+      return SHELL_DEP_EUNMODELED;
+    st = check_channels(a, r, &f);
+    if (st != SHELL_DEP_OK)
+      return st;
+  }
   st = handler_event(a, r, &f, false);
   if (st != SHELL_DEP_OK)
     return st;

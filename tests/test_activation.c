@@ -8131,7 +8131,49 @@ static void redirection_can_invalidate_a_producer_before_launch(void) {
   st_policy_free(b);
 }
 
+static void channel_contracts_require_explicit_final_capabilities(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  st_policy_t *p = shape("alpha");
+  sg_act_channels_t channels = {0};
+  sg_act_form_t form = {.shape = p, .channels = &channels};
+  sg_act_rule_t rule = {
+      .forms = &form, .count = 1, .check_channels = true, .cwd = {"/work", 5}};
+  const char *s;
+  sg_act_result_t r;
+  channels.readable = 1;
+  channels.writable = 6;
+  channels.closed = 8;
+  s = "alpha <a >b";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = "alpha 3>&2";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_CHANNEL && r.fd == 3);
+  s = "alpha 2>&0";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_CHANNEL && r.fd == 2);
+  s = "alpha 0<&-";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_CHANNEL && !r.fd);
+  sg_act_form_t both[] = {form, form};
+  both[1].channels = NULL;
+  rule.forms = both;
+  rule.count = 2;
+  s = "alpha";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_UNKNOWN);
+  rule.count = 1;
+  e.io = NULL;
+  s = "alpha";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  channel_contracts_require_explicit_final_capabilities();
   redirection_can_invalidate_a_producer_before_launch();
   recovery_cannot_hide_a_failed_setup();
   append_authority_is_not_general_write_access();

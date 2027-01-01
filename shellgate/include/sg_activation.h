@@ -81,6 +81,11 @@ typedef struct {
   bool matched_only; /* Disallow entry by ;& even for an admissible subject. */
   bool same_key; /* Exact declared field, not the current selector binding. */
 } sg_act_handler_t;
+/* Bit i addresses final descriptor i (0..9). Unset bits impose no
+ * condition. A grant describes a capability, never actual byte use. */
+typedef struct {
+  unsigned readable, writable, closed;
+} sg_act_channels_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
   /* NULL declares no nested invocation; otherwise a single successful
@@ -125,7 +130,8 @@ typedef struct {
    * with alternative. Overlapping forms must agree on every member. */
   const sg_act_outcomes_t *outcomes;
   sg_act_flow_role_t flow_role;
-  const sg_act_handler_t *handler; /* NULL for non-handlers. */
+  const sg_act_channels_t *channels; /* Borrow through evaluation. */
+  const sg_act_handler_t *handler;   /* NULL for non-handlers. */
 } sg_act_form_t;
 /* field is the one-based actual helper head. Borrow an independent
  * stable catalog and nonempty set of SG_ACT_OTHER contracts. Helper
@@ -169,7 +175,8 @@ typedef struct {
   const sg_act_outcomes_t *outcomes;
   unsigned width;
   sg_act_flow_role_t flow_role;
-  const sg_act_handler_t *handler; /* NULL for non-handlers. */
+  const sg_act_channels_t *channels; /* Borrow through evaluation. */
+  const sg_act_handler_t *handler;   /* NULL for non-handlers. */
 } sg_act_selection_t;
 /* On success the key span borrows the reached request's source. */
 shell_dep_error_t sg_act_select(const shell_act_request_t *request,
@@ -367,8 +374,9 @@ typedef struct {
    * of nonzero approved identities through evaluation. Missing search
    * evidence is unknown. A matched command trie alone never suffices. */
   bool check_tools;
+  bool check_channels; /* Demand explicit channels on every reached form. */
   bool check_handlers; /* Apply handler declarations to direct and delegated
-                          forms. */
+                            forms. */
   const sg_act_flow_t *flow; /* Optional borrowed relation. */
   /* Count attempts, not raw successes, across this one reached route.
    * Worker requests count in submission order, not scheduling order. */
@@ -500,6 +508,7 @@ typedef struct {
 typedef enum {
   SG_ACT_CLEAR,
   SG_ACT_SETUP,
+  SG_ACT_CHANNEL,
   SG_ACT_HANDLER,
   SG_ACT_EXTRA_HANDLER,
   SG_ACT_MISSING_HANDLER,
@@ -570,6 +579,7 @@ typedef struct {
   size_t largest_payload;
   unsigned payloads;
   unsigned target;      /* One-based closure witness; zero for direct fields. */
+  unsigned fd;          /* Final descriptor at a channel witness. */
   unsigned open_serial; /* One-based setup witness; output_field is zero. */
   unsigned denied; /* Missing operation bits at the first access witness. */
   unsigned other_ordinal; /* Earlier lock edge or conflicting write. */
