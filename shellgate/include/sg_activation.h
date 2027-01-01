@@ -1776,6 +1776,10 @@ typedef struct {
    * frozen sees the complete registration-time vector; requiring this
    * view excludes every deferred operand, even one of equal value. */
   const st_policy_t *heads, *frozen;
+  /* Bit i addresses data word i+1 at installation. Missing words
+   * cannot satisfy a requirement. declared_width zero means any. */
+  uint16_t must_capture, must_defer, must_literal;
+  unsigned declared_width;
 } sg_act_exit_rule_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.

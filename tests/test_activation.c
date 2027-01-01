@@ -33335,7 +33335,28 @@ static void exit_registration_trie(void) {
   st_policy_free(a);
 }
 
+static void exit_action_word_layout(void) {
+  const char *s = "x=A; trap \"ack -- $x \\\"\\$x\\\"\" EXIT";
+  shell_act_entry_t e = exit_entry;
+  st_policy_t *a = shape("ack -- A A");
+  sg_act_form_t f = {.shape = a, .role = SG_ACT_EXIT_FIELD, .key = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_exit_rule_t policy = {0};
+  rule.exit_rule = &policy;
+  policy.declared_width = 3;
+  policy.must_literal = 1;
+  policy.must_capture = 2;
+  policy.must_defer = 4;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "x=A; trap 'ack -- \"$x\" \"$x\"' EXIT";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_EXIT_BINDING);
+  st_policy_free(a);
+}
+
 int main(void) {
+  exit_action_word_layout();
   exit_registration_trie();
   exit_action_history();
   exit_registration_identity();
