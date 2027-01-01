@@ -849,6 +849,7 @@ typedef struct {
    * describe the new image, never an exec builtin return. An exec -a
    * contract must select both the actual argv and a nonzero executable. */
   bool handoff;
+  bool account; /* Direct accounting event, not an exec. */
   bool collect; /* Foreground keyed completion handler. Requires rule.reap. */
   const sg_act_update_t
       *update; /* Required on all reached forms with parallel. */
@@ -938,6 +939,7 @@ typedef struct {
    * describe the new image, never an exec builtin return. An exec -a
    * contract must select both the actual argv and a nonzero executable. */
   bool handoff;
+  bool account; /* Direct accounting event, not an exec. */
   bool collect; /* Foreground keyed completion handler. Requires rule.reap. */
   const sg_act_update_t
       *update; /* Required on all reached forms with parallel. */
@@ -1370,6 +1372,11 @@ typedef struct {
    * replacement or later coincidentally equal status cannot qualify. */
   bool propagate_failure;
 } sg_act_branch_t;
+/* Root shell only. Worker, stage, substitution and child-shell events
+ * cannot supply the accounting proof. Borrow through evaluation. */
+typedef struct {
+  bool accounted; /* Require the latest direct account event to succeed. */
+} sg_act_transfer_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
  * Form array, tries, source and entry remain immutable during the call.
@@ -1379,6 +1386,7 @@ typedef struct {
   uint64_t id;
   /* Borrow through evaluation. Empty grants forbid every source read. */
   bool check_sources;
+  const sg_act_transfer_t *transfer; /* Optional root handoff contract. */
   /* Optional external-tool scope. Borrow a strictly increasing set
    * of nonzero approved identities through evaluation. Missing search
    * evidence is unknown. A matched command trie alone never suffices. */
@@ -1757,6 +1765,7 @@ typedef enum {
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
   SG_ACT_EXIT_FAILED,
+  SG_ACT_TRANSFER_ACCOUNT,
   SG_ACT_EXIT_MISSING,
   SG_ACT_EXIT_BINDING,
   SG_ACT_PAYLOAD_LIMIT,

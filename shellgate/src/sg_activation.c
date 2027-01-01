@@ -46,7 +46,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
         ((uint32_t)f->write_fields >> request->args.count) ||
         f->key > request->args.count ||
         (selected &&
-         (f->update != selected->update || f->collect != selected->collect ||
+         (f->account != selected->account || f->update != selected->update ||
+          f->collect != selected->collect ||
           f->resource != selected->resource || f->expose != selected->expose ||
           f->data != selected->data || f->stream != selected->stream ||
           f->channels != selected->channels ||
@@ -83,7 +84,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   }
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
-  sg_act_selection_t found = {.handoff = selected->handoff,
+  sg_act_selection_t found = {.account = selected->account,
+                              .handoff = selected->handoff,
                               .resource = selected->resource,
                               .update = selected->update,
                               .collect = selected->collect,
@@ -264,6 +266,7 @@ typedef struct {
     unsigned events, credit, last, failed, progress;
     unsigned char first_error;
   } frames[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
+  unsigned account; /* One plus last successful accounting ordinal. */
 } audit_t;
 static void note(audit_t *a, sg_act_finding_t finding, shell_source_span_t site,
                  unsigned ordinal) {
@@ -2648,6 +2651,23 @@ static shell_dep_error_t audit_persist(void *opaque,
     return SHELL_DEP_EUNMODELED;
   return check_channels(a, snapshot, &f);
 }
+static shell_dep_error_t transfer_event(audit_t *a,
+                                        const shell_act_request_t *r,
+                                        const sg_act_selection_t *f) {
+  const sg_act_transfer_t *q = a->rule->transfer;
+  if (r->worker || r->stage || r->output || r->child || r->exit_action)
+    return SHELL_DEP_OK;
+  if (f->account) {
+    if (r->handoff)
+      return SHELL_DEP_EUNMODELED;
+    a->account = f->raw ? 0 : r->ordinal + 1;
+  }
+  if (!r->handoff)
+    return SHELL_DEP_OK;
+  if (q->accounted && !a->account)
+    note(a, SG_ACT_TRANSFER_ACCOUNT, r->site, r->ordinal);
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
@@ -2920,6 +2940,11 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   st = choose_result(a, &f);
   if (st != SHELL_DEP_OK)
     return st;
+  if (a->rule->transfer) {
+    st = transfer_event(a, r, &f);
+    if (st)
+      return st;
+  }
   if (a->rule->parallel) {
     st = sg_parallel_apply(a->parallel, a->rule->parallel, r, &f, &a->result);
     if (st)
