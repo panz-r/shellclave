@@ -30,7 +30,7 @@ static SHELL_NONNULL(1, 2, 5) shell_dep_error_t
   memmove(l->order + lo + 1, l->order + lo, l->count - lo);
   l->order[lo] = (unsigned char)l->count;
   *out = l->rows + l->count++;
-  **out = (sg_resource_slot_t){.key = key, .facts = initial};
+  **out = (sg_resource_slot_t){.key = key, .facts = initial, .entry = initial};
   return SHELL_DEP_OK;
 }
 static SHELL_NONNULL(1, 2) void witness(sg_act_result_t *result,
@@ -74,6 +74,8 @@ void sg_ledger_finish(const sg_ledger_t *l, const sg_act_ledger_t *q,
     uint64_t gap = (q->required & ~row->facts) | (q->forbidden & row->facts);
     gap |= result->report.status ? (q->rollback & row->facts)
                                  : (q->publish & ~row->facts);
+    if (result->report.status)
+      gap |= q->restore & (row->facts ^ row->entry);
     if (gap) {
       witness(result, &end, row->key, SG_ACT_RESOURCE_EXIT, gap);
       return;

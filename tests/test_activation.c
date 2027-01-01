@@ -20932,7 +20932,42 @@ static void failed_publication_takes_the_rollback_contract(void) {
   st_policy_free(z);
 }
 
+static void rollback_must_restore_prior_set_bits(void) {
+  const char *s = "drop a; issue a; false";
+  shell_act_entry_t e = clean;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  e.brace_groups = true;
+  st_policy_t *p = shape("issue *"), *b = shape("use *"), *z = shape("drop *");
+  sg_act_resource_t issue = {.set = 1}, use = {.need = 1}, drop = {.clear = 1};
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .resource = &issue},
+                       {.shape = b, .key = 1, .resource = &use},
+                       {.shape = z, .key = 1, .resource = &drop}};
+  sg_act_ledger_t ledger = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .ledger = &ledger};
+  sg_act_seed_t seed = {.key = FIELD(5, 1), .facts = 1};
+  ledger.seeds = &seed;
+  ledger.seed_count = 1;
+  ledger.restore = 1;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "drop a; issue b; false";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH && got.finding == SG_ACT_RESOURCE_EXIT &&
+        (got.resource_bits == 1));
+  s = "drop a; issue b; true";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && (true));
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  rollback_must_restore_prior_set_bits();
   failed_publication_takes_the_rollback_contract();
   closed_manifest_rejects_spurious_work();
   untouched_manifest_keys_still_need_cleanup();

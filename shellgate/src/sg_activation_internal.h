@@ -149,6 +149,7 @@ activation walk. No storage is retained by the policy. */
 typedef struct {
   shell_source_span_t key;
   uint64_t facts;
+  uint64_t entry;
 } sg_resource_slot_t;
 typedef struct {
   sg_resource_slot_t rows[SHELL_ACT_EVENTS];

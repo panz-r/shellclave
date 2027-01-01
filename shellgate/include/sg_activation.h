@@ -612,6 +612,8 @@ typedef struct {
   bool closed; /* Every keyed request must reference a seeded key. */
   uint64_t publish, rollback; /* Require publish bits at zero exit; forbid
                                  rollback bits on nonzero. */
+  uint64_t
+      restore; /* Match these bits to each key's own entry state on failure. */
 } sg_act_ledger_t;
 typedef struct {
   uint64_t need, forbid; /* Checked on attempt. */
