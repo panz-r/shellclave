@@ -147,6 +147,7 @@ typedef struct {
   const sg_act_rule_t *rule;
   const shell_act_args_t *inputs;
   bool concurrent_inputs;
+  unsigned char input_attempts[SHELL_ACT_ARGS];
   const unsigned char *choices;
   unsigned short widths[2 * SHELL_ACT_EVENTS + 2 * ACT_STEPS];
   uint64_t emitted[SHELL_ACT_STAGES];
@@ -1810,6 +1811,11 @@ static shell_dep_error_t input_event(audit_t *a, const shell_act_request_t *r,
                          a->result.input_mask != ((UINT32_C(1) << j) - 1u))) {
         note(a, SG_ACT_INPUT_ORDER, r->site, r->ordinal);
         return SHELL_DEP_OK;
+      }
+      if (q->bound_attempts && ++a->input_attempts[j] > q->max_attempts &&
+          a->result.finding == SG_ACT_CLEAR) {
+        a->result.gap_field = j + 1u;
+        note(a, SG_ACT_INPUT_ATTEMPTS, r->site, r->ordinal);
       }
       if (!q->success_only || !form->raw)
         a->result.input_mask |= bit;

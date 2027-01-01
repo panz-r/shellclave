@@ -701,6 +701,11 @@ typedef struct {
   /* With success_only, require successful retirement through the last
    * contiguous completion on every modeled exit, not past a gap. */
   bool retire_prefix;
+  /* Bound attempts charged to each record, not successes. Duplicate
+   * keys use the same matching order as occurrence accounting. Revision
+   * never resets the attempt budget. */
+  bool bound_attempts;
+  unsigned max_attempts;
 } sg_act_input_t;
 /* Restrict each selected request to a reached if/elif or while/until
  * body. Optional exact owner span; zero length selects innermost.
@@ -953,6 +958,7 @@ typedef enum {
   SG_ACT_FRAME_RESULT,
   SG_ACT_INPUT_KEY,
   SG_ACT_INPUT_GAP,
+  SG_ACT_INPUT_ATTEMPTS,
   SG_ACT_INPUT_RETIRED,
   SG_ACT_INPUT_PENDING,
   SG_ACT_INPUT_ROLLBACK,

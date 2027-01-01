@@ -14244,7 +14244,44 @@ static void revision_reopens_exact_record_without_erasing_neighbors(void) {
   st_policy_free(end);
 }
 
+static void attempt_limits_are_local_to_manifest_occurrences(void) {
+  const char *s = "handle 1; handle 2; handle 1123";
+  unsigned n = 28;
+  shell_source_span_t rows[] = {FIELD(n + 0, 1), FIELD(n + 1, 1),
+                                FIELD(n + 2, 1)};
+  shell_act_args_t initial = {rows, 3};
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = true;
+  e.positionals = &initial;
+  e.bank_size = strlen(s);
+  st_policy_t *work = shape("handle *"), *end = shape("ack *");
+  sg_act_form_t f[] = {
+      {.shape = work, .key = 1, .input_event = true},
+      {.shape = end, .key = 1, .checkpoint = SG_ACT_CHECK_ACK}};
+  sg_act_input_t input = {.success_only = true};
+  sg_act_rule_t rule = {.forms = f, .count = 2, .input = &input};
+  input.bound_attempts = true;
+  input.max_attempts = 2;
+  f[0].raw = 7;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "handle 1; handle 2; handle 1; handle 1123";
+  n = 38;
+  e.bank_size = strlen(s);
+  for (unsigned j = 0; j < initial.count; ++j)
+    rows[j].start = n + j;
+
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_INPUT_ATTEMPTS);
+  CHECK(got.ordinal == 3 && got.gap_field == 1 && !got.input_mask);
+  f[0].alternative = true;
+  f[0].other = 0;
+  CHECK(sg_act_paths(s, n, &e, &rule).witness.finding == SG_ACT_INPUT_ATTEMPTS);
+  st_policy_free(work);
+  st_policy_free(end);
+}
+
 int main(void) {
+  attempt_limits_are_local_to_manifest_occurrences();
   revision_reopens_exact_record_without_erasing_neighbors();
   unacknowledged_success_survives_early_exit_but_not_a_hole_above_it();
   successful_ack_cannot_roll_back_to_a_shorter_prefix();
