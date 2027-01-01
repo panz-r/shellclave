@@ -15879,7 +15879,22 @@ printf_reuse_skips_empty_fields_without_concatenating_sources(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void printf_choices_bind_the_selected_target(void) {
+  const char *s = "unset -v target; x=; printf -v \"${target:-sink}\" '%s' "
+                  "\"${x:-yes}\"; emit \"$sink\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.scalar_output = true;
+  e.extended_loops = true;
+  e.parameter_choices = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && !memcmp(s + seen.arg[0], "yes", 3));
+}
+
 int main(void) {
+  printf_choices_bind_the_selected_target();
   printf_reuse_skips_empty_fields_without_concatenating_sources();
   printf_precision_truncates_bytes_not_characters();
   printf_string_preserves_the_operand_source_not_the_format();
