@@ -603,6 +603,8 @@ typedef struct {
 typedef struct {
   uint64_t need, forbid; /* Checked on attempt. */
   uint64_t set, clear;   /* Disjoint updates on raw zero. */
+  const sg_act_outcomes_t
+      *commits; /* NULL selects zero; otherwise the exact committing set. */
 } sg_act_resource_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {

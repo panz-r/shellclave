@@ -53,7 +53,7 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
   if (!x || r->stage || r->worker || form->helper || (x->set & x->clear))
     return SHELL_DEP_EUNMODELED;
   if (!form->keyed) {
-    if (x->set || x->clear)
+    if (x->set || x->clear || x->commits)
       return SHELL_DEP_EUNMODELED;
     for (unsigned j = 0; j < l->count; ++j) {
       const sg_resource_slot_t *v = l->rows + j;
@@ -73,7 +73,10 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
   uint64_t bad = (x->need & ~row->facts) | (x->forbid & row->facts);
   if (bad)
     witness(result, r, row->key, SG_ACT_RESOURCE_PRECONDITION, bad);
-  if (!form->raw)
+  bool commits = x->commits ? (x->commits->bits[form->raw / 64u] &
+                               (UINT64_C(1) << (form->raw % 64u))) != 0
+                            : !form->raw;
+  if (commits)
     row->facts = (row->facts & ~x->clear) | x->set;
   return SHELL_DEP_OK;
 }
