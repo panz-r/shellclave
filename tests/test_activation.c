@@ -1048,7 +1048,28 @@ static void written_bytes_are_not_child_ownership(void) {
   CHECK(act_lookup(&jobs, s, FIELD(2, 1))->value.length == 0 && jobs.live == 1);
 }
 
+static void named_fields_compose_with_vector_roles(void) {
+  act_jobs_t t = {0};
+  const char *s = "xABx";
+  shell_source_span_t arg = FIELD(2, 1);
+  act_word_t w[] = {{.role = ACT_NAMED, .bytes = FIELD(0, 1)},
+                    {.role = ACT_VECTOR, .index = 1}};
+  act_values_t v;
+  shell_act_args_t a = {&arg, 1};
+  CHECK(act_expand_bound(&t, s, w, 2, a, NULL, &v) == SHELL_DEP_EUNMODELED);
+  CHECK(act_store(&t, s,
+                  (act_binding_t){.name = FIELD(3, 1), .value = FIELD(1, 1)}) ==
+        SHELL_DEP_OK);
+  CHECK(act_expand_bound(&t, s, w, 2, a, NULL, &v) == SHELL_DEP_OK &&
+        v.count == 2 && v.fields[0].start == 1 && v.fields[1].start == 2);
+  unsigned token;
+  CHECK(act_launch(&t, FIELD(1, 1), &token) == SHELL_DEP_OK &&
+        act_save_job(&t, s, FIELD(0, 1), FIELD(0, 0)) == SHELL_DEP_OK);
+  CHECK(act_expand_bound(&t, s, w, 2, a, NULL, &v) == SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  named_fields_compose_with_vector_roles();
   written_bytes_are_not_child_ownership();
   only_complete_routes_supply_normal_and_exit_sets();
   set_replacement_does_not_mutate_iterator_snapshot();

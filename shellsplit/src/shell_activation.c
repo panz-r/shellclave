@@ -280,8 +280,9 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (!frame)
         return SHELL_DEP_EUNMODELED;
       act_values_t values;
-      shell_dep_error_t st = act_expand(
-          p->words + op->words + 1u, op->count - 1u, args, iterator, &values);
+      shell_dep_error_t st =
+          act_expand_bound(&m->jobs, p->source, p->words + op->words + 1u,
+                           op->count - 1u, args, iterator, &values);
       if (st != SHELL_DEP_OK)
         return st;
       frame->values = values;
@@ -300,7 +301,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     } else if (op->kind == ACT_CALL) {
       act_values_t values;
       shell_dep_error_t st =
-          act_expand(p->words + op->words, op->count, args, iterator, &values);
+          act_expand_bound(&m->jobs, p->source, p->words + op->words, op->count,
+                           args, iterator, &values);
       if (st != SHELL_DEP_OK)
         return st;
       unsigned d = op->definition;
@@ -326,8 +328,9 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (m->report.requests == SHELL_ACT_EVENTS)
         return SHELL_DEP_ETRUNC;
       act_values_t expanded;
-      shell_dep_error_t st = act_expand(p->words + op->words, op->count, args,
-                                        iterator, &expanded);
+      shell_dep_error_t st =
+          act_expand_bound(&m->jobs, p->source, p->words + op->words, op->count,
+                           args, iterator, &expanded);
       if (st != SHELL_DEP_OK)
         return st;
       shell_act_request_t r = {.source = p->source,
@@ -1029,6 +1032,26 @@ shell_dep_error_t act_store(act_jobs_t *state, const char *s, act_binding_t b) {
     state->saved[state->bindings++] = b;
   }
   return SHELL_DEP_OK;
+}
+
+shell_dep_error_t act_expand_bound(const act_jobs_t *state, const char *s,
+                                   const act_word_t *words, unsigned count,
+                                   shell_act_args_t args,
+                                   const shell_source_span_t *iterator,
+                                   act_values_t *out) {
+  if (count > SHELL_ACT_ARGS)
+    return SHELL_DEP_ETRUNC;
+  act_word_t plan[SHELL_ACT_ARGS];
+  for (unsigned i = 0; i < count; ++i) {
+    plan[i] = words[i];
+    if (words[i].role != ACT_NAMED)
+      continue;
+    const act_binding_t *binding = act_lookup(state, s, words[i].bytes);
+    if (!binding || binding->kind != ACT_BIND_BYTES)
+      return SHELL_DEP_EUNMODELED;
+    plan[i] = (act_word_t){.role = ACT_LITERAL, .bytes = binding->value};
+  }
+  return act_expand(plan, count, args, iterator, out);
 }
 
 shell_dep_error_t act_prepare(const char *s, size_t n,

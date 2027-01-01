@@ -6,7 +6,13 @@
 /* Typed operand roles. Expansion is deliberately independent of the
  * source admission grammar. An indexed scalar requires actual presence;
  * a vector beyond the frame can instead have zero fields. */
-typedef enum { ACT_LITERAL, ACT_INDEX, ACT_VECTOR, ACT_ITERATOR } act_role_t;
+typedef enum {
+  ACT_LITERAL,
+  ACT_INDEX,
+  ACT_VECTOR,
+  ACT_ITERATOR,
+  ACT_NAMED
+} act_role_t;
 typedef struct {
   act_role_t role;
   shell_source_span_t bytes;
@@ -183,6 +189,14 @@ const act_binding_t *act_lookup(const act_jobs_t *state, const char *s,
                                 shell_source_span_t name) SHELL_NONNULL(1, 2);
 shell_dep_error_t act_store(act_jobs_t *state, const char *s,
                             act_binding_t binding) SHELL_NONNULL(1, 2);
+
+/* Resolve ordinary names at use, then apply the same scalar/vector plan
+ * as a positional-only request. No conversion of PID values to bytes. */
+shell_dep_error_t act_expand_bound(const act_jobs_t *state, const char *source,
+                                   const act_word_t *words, unsigned count,
+                                   shell_act_args_t args,
+                                   const shell_source_span_t *iterator,
+                                   act_values_t *out) SHELL_NONNULL(1, 2, 3, 7);
 
 /* Shared entry checks for deterministic and alternative-outcome runs. */
 shell_dep_error_t act_prepare(const char *source, size_t length,
