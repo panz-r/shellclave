@@ -182,6 +182,7 @@ typedef enum {
   ACT_IF,
   ACT_CASE,
   ACT_ARM,
+  ACT_COUNTED,
   ACT_FOR,
   ACT_WHILE,
   ACT_UNTIL,

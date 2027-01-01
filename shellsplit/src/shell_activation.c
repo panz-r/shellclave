@@ -2993,6 +2993,74 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           p->on_branch(m->context, &selected, m->report.requests,
                        (act_completion_t){0});
       }
+    } else if (op->kind == ACT_COUNTED) {
+      shell_arithmetic_for_control_t ctl;
+      if (!shell_arithmetic_for_control_begin((uint16_t)(current.byte + 1u),
+                                              &ctl))
+        return SHELL_DEP_EUNMODELED;
+      shell_act_iteration_t visit = {
+          .owner = ++m->report.loops, .site = op->site, .outer = m->iteration};
+      act_completion_t edge = current;
+      while (ctl.phase != SHELL_ARITH_FOR_CONTROL_DONE) {
+        if (ctl.phase != SHELL_ARITH_FOR_CONTROL_BODY) {
+          if (m->report.steps == ACT_STEPS)
+            return SHELL_DEP_ETRUNC;
+          ++m->report.steps;
+          shell_arithmetic_for_phase_t phase =
+              ctl.phase == SHELL_ARITH_FOR_CONTROL_INITIALIZE
+                  ? SHELL_ARITH_FOR_INITIALIZE
+              : ctl.phase == SHELL_ARITH_FOR_CONTROL_ADVANCE
+                  ? SHELL_ARITH_FOR_ADVANCE
+                  : SHELL_ARITH_FOR_CONDITION;
+          if (phase == SHELL_ARITH_FOR_CONDITION)
+            ++m->report.guard_visits;
+          shell_arithmetic_for_result_t value;
+          shell_dep_error_t st = act_number_eval(
+              p, &m->jobs, p->words[op->words + phase].bytes, phase, &value);
+          if (st)
+            return st;
+          if (value.store)
+            binding_event(m, (shell_source_span_t){
+                                 (unsigned)(value.update.name - p->source),
+                                 (unsigned)value.update.name_length});
+          if (!shell_arithmetic_for_control_expression(&ctl, phase, &value))
+            return SHELL_DEP_EUNMODELED;
+          continue;
+        }
+        ++visit.pass;
+        visit.id = ++m->report.iterations;
+        m->iteration = &visit;
+        shell_dep_error_t st =
+            walk(m, body, op->end, context.tested, iterator, &edge);
+        m->iteration = visit.outer;
+        if (st)
+          return st;
+        if (p->on_pass && edge.reason != ACT_BLOCKED)
+          p->on_pass(m->context, &visit, m->worker, m->report.requests, edge);
+        shell_arithmetic_for_body_transfer_t transfer =
+            SHELL_ARITH_FOR_BODY_NORMAL;
+        if (edge.reason == ACT_BREAKING || edge.reason == ACT_CONTINUING) {
+          bool stop = loop_done(&edge);
+          if (edge.reason != ACT_FALLTHROUGH) {
+            *out = edge;
+            return SHELL_DEP_OK;
+          }
+          transfer =
+              stop ? SHELL_ARITH_FOR_BODY_BREAK : SHELL_ARITH_FOR_BODY_CONTINUE;
+        } else if (edge.reason != ACT_FALLTHROUGH) {
+          *out = edge;
+          return SHELL_DEP_OK;
+        }
+        if (!shell_arithmetic_for_control_body(&ctl, transfer,
+                                               (uint16_t)(edge.byte + 1u)))
+          return SHELL_DEP_EUNMODELED;
+        forwarded = edge.forwarded;
+        joined_token = edge.joined;
+      }
+      uint16_t final;
+      if (!shell_arithmetic_for_control_result(&ctl, &final) || !final)
+        return SHELL_DEP_EUNMODELED;
+      raw = (unsigned char)(final - 1u);
     } else if (op->kind == ACT_WHILE || op->kind == ACT_UNTIL) {
       shell_act_iteration_t visit = {
           .owner = ++m->report.loops, .site = op->site, .outer = m->iteration};
@@ -3857,9 +3925,9 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     if (op->negated)
       raw = raw ? 0u : 1u;
     bool compound = op->kind == ACT_GROUP || op->kind == ACT_CASE ||
-                    op->kind == ACT_IF || op->kind == ACT_FOR ||
-                    op->kind == ACT_LIST || op->kind == ACT_WHILE ||
-                    op->kind == ACT_UNTIL;
+                    op->kind == ACT_COUNTED || op->kind == ACT_IF ||
+                    op->kind == ACT_FOR || op->kind == ACT_LIST ||
+                    op->kind == ACT_WHILE || op->kind == ACT_UNTIL;
     current = act_complete(raw, p->errexit,
                            context.tested || compound || m->stage, false);
     if (!op->negated)
@@ -4889,10 +4957,10 @@ static shell_dep_error_t inventory(bool children, bool braces, const char *s,
         !memcmp(s + at, "coproc", 6))
       continue;
     if (f->kind != SHELL_LOOP_FUNCTION) {
-      if (f->kind != SHELL_LOOP_IF && f->kind != SHELL_LOOP_FOR_LIST &&
-          f->kind != SHELL_LOOP_WHILE && f->kind != SHELL_LOOP_UNTIL &&
-          f->kind != SHELL_LOOP_CASE && f->kind != SHELL_LOOP_CASE_ARM &&
-          f->kind != SHELL_LOOP_CHILD &&
+      if (f->kind != SHELL_LOOP_FOR_ARITHMETIC && f->kind != SHELL_LOOP_IF &&
+          f->kind != SHELL_LOOP_FOR_LIST && f->kind != SHELL_LOOP_WHILE &&
+          f->kind != SHELL_LOOP_UNTIL && f->kind != SHELL_LOOP_CASE &&
+          f->kind != SHELL_LOOP_CASE_ARM && f->kind != SHELL_LOOP_CHILD &&
           !(braces && f->kind == SHELL_LOOP_BRACE))
         return SHELL_DEP_EUNMODELED;
       continue;
@@ -6101,6 +6169,7 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
                    : (span->kind != SHELL_LOOP_BRACE &&
                       span->kind != SHELL_LOOP_CHILD &&
                       span->kind != SHELL_LOOP_FOR_LIST &&
+                      span->kind != SHELL_LOOP_FOR_ARITHMETIC &&
                       span->kind != SHELL_LOOP_IF &&
                       !(p->case_dispatch && span->kind == SHELL_LOOP_CASE))))
         return SHELL_DEP_EUNMODELED;
@@ -6187,6 +6256,27 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
           }
           arm->end = p->count;
         }
+      } else if (span->kind == SHELL_LOOP_FOR_ARITHMETIC) {
+        if (!p->numbers || !p->extended_loops)
+          return SHELL_DEP_EUNMODELED;
+        shell_arithmetic_for_source_t header;
+        if (!shell_tokenizer_arithmetic_for_source(s, end, at, &header))
+          return SHELL_DEP_EUNMODELED;
+        if (ACT_WORDS - p->used < 3)
+          return SHELL_DEP_ETRUNC;
+        owner->kind = ACT_COUNTED;
+        owner->words = p->used;
+        for (unsigned j = 0; j < 3; ++j)
+          p->words[p->used++] =
+              (act_word_t){.bytes = {(unsigned)header.fields.starts[j],
+                                     (unsigned)header.fields.lengths[j]}};
+        ++p->lexical_loops;
+        err = compile_list(p, inv, (unsigned)span->body_start,
+                           (unsigned)span->body_end, function, iterator,
+                           depth + 1u);
+        --p->lexical_loops;
+        if (err)
+          return err;
       } else if (guarded) {
         owner->kind = span->kind == SHELL_LOOP_WHILE ? ACT_WHILE : ACT_UNTIL;
         unsigned enclosing = p->lexical_loops;

@@ -800,6 +800,9 @@ typedef struct {
    * certify C/POSIX collation for ranges. Unsupported is not a miss. */
   bool decimal_matches;
   bool conditions;
+  /* With numbers: also admit arithmetic for headers. Each reached
+   * phase consumes a step. Only a completed body contributes status;
+   * no iteration is a successful loop. */
   bool extended_loops;
   /* Opt-in whole quoted default and alternate expansions over ordinary
    * scalars or positive positional indices. Root positional list empty unless
