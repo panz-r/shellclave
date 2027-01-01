@@ -33145,7 +33145,36 @@ static void exit_lazy_branch(void) {
   st_policy_free(a);
 }
 
+static void exit_protected_literals(void) {
+  const char *s =
+      "x=; trap 'ack \"two words\" \"\" \"${x:-some text}\" \"*\"' EXIT";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.exit_actions = true;
+  e.parameter_choices = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && seen.fields[0] == 4 && seen.width[0] == 9);
+  s = "trap 'ack \"x\"; echo y' EXIT";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_EUNMODELED &&
+        (!seen.count));
+  s = "trap 'ack \"$(echo x)\"' EXIT";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_EUNMODELED &&
+        (!seen.count));
+  s = "trap 'ack \"a''b\"' EXIT";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_EUNMODELED &&
+        (!seen.count));
+}
+
 int main(void) {
+  exit_protected_literals();
   exit_lazy_branch();
   exit_latest_match();
   exit_array_elements();

@@ -4786,6 +4786,8 @@ static shell_dep_error_t exit_words(act_program_t *p, shell_source_span_t word,
     return SHELL_DEP_EUNMODELED;
   ++at;
   --end;
+  if (s[word.start] == 39 && memchr(s + at, 39, end - at))
+    return SHELL_DEP_EUNMODELED;
   unsigned start = at;
   while (at < end && s[at] != ' ' && s[at] != '\t')
     ++at;
@@ -4796,8 +4798,16 @@ static shell_dep_error_t exit_words(act_program_t *p, shell_source_span_t word,
     if (op->count == SHELL_ACT_ARGS || p->used == ACT_WORDS)
       return SHELL_DEP_ETRUNC;
     start = at;
-    while (at < end && s[at] != ' ' && s[at] != '\t')
-      ++at;
+    if (s[word.start] == 39) {
+      size_t after;
+      if (!shell_source_skip_shell_word(s, end, start, &after) ||
+          after <= start || after > end ||
+          (after < end && s[after] != ' ' && s[after] != '\t'))
+        return SHELL_DEP_EUNMODELED;
+      at = (unsigned)after;
+    } else
+      while (at < end && s[at] != ' ' && s[at] != '\t')
+        ++at;
     shell_source_span_t part = {start, at - start};
     act_word_t field = {.index = ACT_EXIT_LITERAL, .bytes = part};
     bool protected_arg = s[word.start] == '"' && part.length >= 4 &&
@@ -4805,6 +4815,15 @@ static shell_dep_error_t exit_words(act_program_t *p, shell_source_span_t word,
     shell_source_span_t ref =
         protected_arg ? (shell_source_span_t){start + 1, part.length - 2}
                       : part;
+    act_word_t literal;
+    if (s[word.start] == 39 && s[start] == '"' &&
+        act_operand(s, part, (shell_source_span_t){0}, &literal) &&
+        literal.role == ACT_LITERAL) {
+      field.bytes = literal.bytes;
+      p->words[p->used++] = field;
+      ++op->count;
+      continue;
+    }
     act_word_t window;
     if (s[word.start] == 39 &&
         act_operand(s, part, (shell_source_span_t){0}, &window) &&
