@@ -1389,7 +1389,6 @@ read_request(bool patterns, act_program_t *plan, const char *s, unsigned start,
   bool wait_end = false, forced = false;
   unsigned at = blanks(s, start, end);
   r.site.start = at;
-  bool suffix = false;
   while (at < end) {
     bool joint = s[at] == '&' && at + 1 < end && s[at + 1] == '>';
     if (!joint && shell_ascii_in(";&|\n", s[at]))
@@ -1404,13 +1403,10 @@ read_request(bool patterns, act_program_t *plan, const char *s, unsigned start,
         if (!act_fd_parse(s, at, end, &plan->redirect[plan->redirects], &at))
           return SHELL_DEP_EUNMODELED;
         ++plan->redirects;
-        suffix = true;
         r.site.length = at - r.site.start;
         at = blanks(s, at, end);
         continue;
       }
-      if (suffix)
-        return SHELL_DEP_EUNMODELED;
     }
     if (joint)
       return SHELL_DEP_EUNMODELED;

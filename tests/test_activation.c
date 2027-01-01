@@ -7861,7 +7861,33 @@ static void builtin_opens_survive_without_child_requests(void) {
         SHELL_DEP_OK);
 }
 
+static void interleaved_actions_do_not_occupy_fields(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  const char *s;
+  s = "alpha 3>log A 2>&3 B 3>&-";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && seen.fields[0] == 2 && seen.err_fd[0] == 11 &&
+        report.actions == 3);
+  s = "f(){ alpha >\"$1\" \"$@\" 2>&1; }; f ok tail";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.fields[0] == 2 && seen.err_fd[0] == 11);
+  s = "alpha 3>ok 2>&3- hi 1>&3";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        report.status == 1 && !seen.count && report.setup_failures == 1);
+}
+
 int main(void) {
+  interleaved_actions_do_not_occupy_fields();
   builtin_opens_survive_without_child_requests();
   function_targets_use_the_outer_frame();
   ordered_suffixes_control_launch_and_recovery();
