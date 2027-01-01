@@ -196,7 +196,7 @@ typedef struct {
     shell_source_span_t key;
   } credit[ACT_JOBS + SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1 + ACT_CHILDREN];
   struct {
-    unsigned events, credit;
+    unsigned events, credit, last;
   } frames[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
 } audit_t;
 static void note(audit_t *a, sg_act_finding_t finding, shell_source_span_t site,
@@ -1875,6 +1875,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
         if (!ok)
           frame_note(a, owner, SG_ACT_FRAME_KEY, f.raw);
       }
+      a->frames[d].last = r->ordinal + 1u;
       unsigned n = ++a->frames[d].events;
       if (contract->bound_events && n > contract->maximum_events)
         frame_note(a, owner, SG_ACT_FRAME_EVENTS, f.raw);
@@ -2212,6 +2213,16 @@ static shell_dep_error_t close_call(void *opaque, const char *source,
   if (selected_frame(frame, call) &&
       a->frames[call->depth].credit < frame->minimum_events)
     frame_note(a, call, SG_ACT_FRAME_EVENTS, completion.byte);
+  if (selected_frame(frame, call) && frame->forward_last) {
+    unsigned wanted = a->frames[call->depth].last;
+    if (!wanted || wanted != completion.forwarded ||
+        (completion.reason != ACT_RETURN &&
+         completion.reason != ACT_FALLTHROUGH)) {
+      if (a->result.finding == SG_ACT_CLEAR && wanted)
+        a->result.other_ordinal = wanted - 1u;
+      frame_note(a, call, SG_ACT_FRAME_FORWARD, completion.byte);
+    }
+  }
   if (selected_frame(frame, call) && frame->returns) {
     unsigned char b = completion.byte;
     if ((completion.reason != ACT_RETURN &&

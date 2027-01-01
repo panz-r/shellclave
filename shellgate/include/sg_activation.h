@@ -587,6 +587,9 @@ typedef struct {
    * in addition to byte equality. Not filesystem identity. */
   unsigned entry_field;
   bool same_origin;
+  /* Require normal completion forwarding the most recent selected
+   * event, not an earlier event, a negation or a fabricated literal. */
+  bool forward_last;
 } sg_act_frame_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -807,6 +810,7 @@ typedef enum {
   SG_ACT_FRAME_CONTEXT,
   SG_ACT_FRAME_COUNT,
   SG_ACT_FRAME_EVENTS,
+  SG_ACT_FRAME_FORWARD,
   SG_ACT_FRAME_KEY,
   SG_ACT_FRAME_ESCAPE,
   SG_ACT_FIXED_BUILTIN,

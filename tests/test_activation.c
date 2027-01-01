@@ -12190,7 +12190,30 @@ static void entry_origin_is_not_interchangeable_with_equal_text(void) {
   st_policy_free(p);
 }
 
+static void frame_forwarding_preserves_the_request_not_its_number(void) {
+  const char *s = "f(){ g; return; }; g(){ emit A; }; f";
+  shell_act_entry_t e = clean;
+  sg_act_frame_t frame = {.definition = FIELD(0, 1)};
+  sg_act_rule_t rule = {.frame = &frame};
+  st_policy_t *p = shape("emit *");
+  sg_act_form_t form = {.shape = p, .frame_event = true, .key = 1};
+  rule.forms = &form;
+  rule.count = 1;
+  frame.forward_last = frame.descendants = true;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "f(){ emit A; return 0; }; f";
+  sg_act_result_t result = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(result.finding == SG_ACT_FRAME_FORWARD);
+  form.alternative = true;
+  form.other = 9;
+  s = "f(){ emit A; }; f";
+  sg_act_paths_t paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.status == SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+}
+
 int main(void) {
+  frame_forwarding_preserves_the_request_not_its_number();
   entry_origin_is_not_interchangeable_with_equal_text();
   descendant_accounting_stops_at_recursive_owner();
   one_call_cannot_compensate_for_another();
