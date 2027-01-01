@@ -542,6 +542,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                  .status_subject = op->status_subject};
       unsigned at;
       selector.bindings = &m->jobs;
+      selector.positional = args;
       selector.mode = m->mode;
       st = act_next_arm(p, body, op->end, &selector, &at);
       if (st != SHELL_DEP_OK)
@@ -571,6 +572,13 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         at = arm->end;
         if (arm->value == ACT_ARM_RETEST) {
           selector.mode = m->mode;
+          if (frame)
+            selector.positional =
+                (shell_act_args_t){frame->values.fields + frame->offset,
+                                   frame->values.count - frame->offset};
+          if (m->reading && m->read_depth == m->stack.depth &&
+              (m->temporary || !m->inherited_frame))
+            selector.positional = m->read_args;
           st = act_next_arm(p, at, op->end, &selector, &at);
           if (st != SHELL_DEP_OK)
             return st;
@@ -1917,6 +1925,8 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
             return SHELL_DEP_ETRUNC;
           act_op_t *arm = p->ops + p->count++;
           err = act_arm_header(s, part, arm);
+          if (err == SHELL_DEP_OK && !function && arm->prefix.role == ACT_INDEX)
+            return SHELL_DEP_EUNMODELED;
           if (err != SHELL_DEP_OK)
             return err;
           unsigned from =

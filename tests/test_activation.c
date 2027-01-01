@@ -6730,7 +6730,26 @@ static void late_pattern_observes_writes_but_not_selector_changes(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void retest_reads_shifted_positional_pattern(void) {
+  const char *s = "f(){ case \"$1\" in A) shift ;;& \"$1\") alpha ;; \"$2\") "
+                  "beta ;; esac; }; f A B A";
+  shell_act_entry_t e = clean;
+  e.case_dispatch = true;
+  seen_t seen = {.status = {0}};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && s[seen.head[0]] == 'b' && report.arms == 2 &&
+        !report.forced_arms);
+  s = "f(){ case '' in \"$3\") alpha ;; esac; }; f";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1);
+}
+
 int main(void) {
+  retest_reads_shifted_positional_pattern();
   late_pattern_observes_writes_but_not_selector_changes();
   empty_case_value_needs_absence_evidence();
   arity_case_uses_the_current_positional_count();

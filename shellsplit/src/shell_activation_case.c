@@ -43,7 +43,16 @@ shell_dep_error_t act_next_arm(const act_program_t *p, unsigned at,
     const act_op_t *arm = p->ops + at;
     bool hit;
     shell_dep_error_t st = SHELL_DEP_OK;
-    if (arm->prefix.role == ACT_NAMED) {
+    if (arm->prefix.role == ACT_INDEX) {
+      unsigned n = (unsigned)arm->prefix.index;
+      if (n > subject->positional.count)
+        hit = !subject->length;
+      else {
+        shell_source_span_t field = subject->positional.fields[n - 1];
+        hit = field.length == subject->length &&
+              !memcmp(p->source + field.start, subject->bytes, field.length);
+      }
+    } else if (arm->prefix.role == ACT_NAMED) {
       const act_binding_t *b =
           act_lookup(subject->bindings, p->source, arm->prefix.bytes);
       if (!b || b->kind != ACT_BIND_BYTES)
@@ -81,7 +90,7 @@ shell_dep_error_t act_arm_header(const char *s, const shell_loop_span_t *span,
                         s[w.start + w.length - 1] == '\t'))
       --w.length;
     if (!act_operand(s, w, (shell_source_span_t){0}, &dynamic) ||
-        dynamic.role != ACT_NAMED)
+        (dynamic.role != ACT_NAMED && dynamic.role != ACT_INDEX))
       return SHELL_DEP_EUNMODELED;
   }
   act_op_t arm = {
