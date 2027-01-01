@@ -332,6 +332,7 @@ typedef struct {
    * write to its slot or route end. Does not require single_use. */
   bool require_handler;
   bool same_activation; /* Check dynamic invocation, not definition. */
+  bool same_pass; /* Both requests must be inside one innermost loop body. */
 } sg_act_flow_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.

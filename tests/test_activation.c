@@ -7071,7 +7071,37 @@ static void lookup_in_a_sibling_does_not_authorize_creation(void) {
   st_policy_free(b);
 }
 
+static void lookup_cannot_authorize_a_later_iteration(void) {
+  const char *s =
+      "for x in A B; do test \"$x\" = A && lookup A; create A; done";
+  shell_act_entry_t e = clean;
+  e.case_dispatch = true;
+  e.extended_loops = true;
+  e.fixed_jobs = true;
+  st_policy_t *a = shape("lookup *"), *b = shape("create *");
+  sg_act_outcomes_t outcomes = {{7}};
+  sg_act_form_t forms[] = {{.shape = a,
+                            .flow_role = SG_ACT_PRODUCE,
+                            .outcomes = &outcomes,
+                            .key = 1},
+                           {.shape = b, .flow_role = SG_ACT_CONSUME, .key = 1}};
+  sg_act_flow_t flow = {.accepted = {{2}}};
+  sg_act_rule_t rule = {.forms = forms, .count = 2, .flow = &flow};
+  forms[0].outcomes = NULL;
+  forms[0].raw = 1;
+  flow.same_pass = true;
+  sg_act_result_t r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_FLOW_SCOPE && r.ordinal == 2);
+  s = "for x in A B; do lookup A; create A; done";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "until lookup A; do create A; break; done";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding == SG_ACT_FLOW_SCOPE);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  lookup_cannot_authorize_a_later_iteration();
   lookup_in_a_sibling_does_not_authorize_creation();
   accepted_status_must_be_handled_before_overwrite();
   single_use_credit_requires_fresh_evidence();
