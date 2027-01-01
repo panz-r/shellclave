@@ -34089,7 +34089,63 @@ static void counter_bank_extremes(void) {
         n.used == 20);
 }
 
+static void counter_pure_commands(void) {
+  char bank[4096] = "i=-3; j=5; (( i+j == 2 )) && hit; (( 4-4 ))";
+  unsigned n = (unsigned)strlen(bank);
+  shell_source_span_t storage[1024];
+  shell_act_numbers_t numbers;
+  CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                  &numbers) == SHELL_DEP_OK);
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  e.numbers = &numbers;
+  e.bank_size = numbers.used;
+  seen_t seen = {0};
+  shell_act_report_t report = {0};
+  CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && report.status == 1 && !report.aborted);
+  e.numbers = NULL;
+  CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+        SHELL_DEP_EUNMODELED);
+  {
+    char bank[4096] = "i='2+2'; (( i ))";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    seen_t seen = {0};
+    shell_act_report_t report = {0};
+    CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+          SHELL_DEP_EUNMODELED);
+    CHECK(!seen.count);
+  }
+  {
+    char bank[4096] = "i=08; (( i ))";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    seen_t seen = {0};
+    shell_act_report_t report = {0};
+    CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+          SHELL_DEP_EUNMODELED);
+    CHECK(!seen.count);
+  }
+}
+
 int main(void) {
+  counter_pure_commands();
   counter_bank_extremes();
   exit_route_domains();
   exit_protection_views();

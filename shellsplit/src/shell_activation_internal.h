@@ -1,6 +1,7 @@
 #ifndef SHELL_ACTIVATION_INTERNAL_H
 #define SHELL_ACTIVATION_INTERNAL_H
 #include "shell_activation.h"
+#include "shell_arithmetic_internal.h"
 #include "shell_conditional_internal.h"
 #include "shell_tokenizer_full_internal.h"
 
@@ -193,6 +194,7 @@ typedef enum {
   ACT_LOCALE,
   ACT_LENGTH,
   ACT_ARG_LENGTH,
+  ACT_NUMBER,
   ACT_ARITY,
   ACT_ARITY_COMPARE,
   ACT_CONDITION,
@@ -291,6 +293,7 @@ typedef struct {
   shell_dep_error_t (*on_install)(void *, const shell_act_install_t *,
                                   const struct act_registration *);
   void (*on_write)(void *, const char *, const act_write_t *);
+  const shell_act_numbers_t *numbers;
   const shell_source_span_t *exit_pool;
   unsigned exit_pool_count;
   size_t bank_size;
@@ -1059,4 +1062,10 @@ bool act_choice_part(const char *, shell_source_span_t, act_word_t *)
 /* Full activation lowering with late evaluated protected arm parts. */
 shell_dep_error_t act_lower_arm(act_program_t *, const shell_loop_span_t *,
                                 bool, act_op_t *) SHELL_NONNULL(1, 2, 4);
+
+/* Resolve a single reached phase over ordinary frame bindings. */
+shell_dep_error_t
+act_number_eval(const act_program_t *, act_jobs_t *, shell_source_span_t,
+                shell_arithmetic_for_phase_t, shell_arithmetic_for_result_t *)
+    SHELL_NONNULL(1, 2, 5);
 #endif

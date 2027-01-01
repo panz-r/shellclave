@@ -757,6 +757,12 @@ enum { SHELL_ACT_CD_OK = 1, SHELL_ACT_CD_FAIL = 2 };
  * Source and report are disjoint, source is immutable, report unchanged
  * on refusal. Only the reserved public entry point checks source syntax. */
 typedef struct {
+  /* Opt in to bounded arithmetic commands over ordinary writable
+   * scalar names. Supply the unchanged table from shell_act_prepare_numbers
+   * on this bank. Nounset off; no integer attributes, namerefs or hooks.
+   * Missing, opaque and recursively evaluated operands cannot certify
+   * a command. Data-class analysis refuses this profile. */
+  const shell_act_numbers_t *numbers;
   bool clean_entry, ordinary_bindings;
   const shell_act_parser_t *parser; /* NULL disables activation getopts. */
   /* Opt into the Bash mask builtin with exact nine permission bits.

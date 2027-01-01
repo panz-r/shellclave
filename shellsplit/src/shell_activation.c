@@ -3348,6 +3348,13 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           previous_end && previous_end == body - 1u, &compared, &raw);
       if (st != SHELL_DEP_OK)
         return st;
+    } else if (op->kind == ACT_NUMBER) {
+      shell_arithmetic_for_result_t value;
+      shell_dep_error_t st = act_number_eval(
+          p, &m->jobs, op->head, SHELL_ARITH_FOR_INITIALIZE, &value);
+      if (st)
+        return st;
+      raw = value.value ? 0u : 1u;
     } else if (op->kind == ACT_ARITY_COMPARE) {
       if (!frame && !m->reading)
         return SHELL_DEP_EUNMODELED;
@@ -6313,8 +6320,14 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
           s[q + 1] == '#' && blanks(s, q + 2u, (unsigned)end_expr) == end_expr)
         item.kind = ACT_ARITY;
       else if (!length_predicate(s, q, (unsigned)end_expr, &item,
-                                 function || p->positionals, p->indexed_arrays))
-        return SHELL_DEP_EUNMODELED;
+                                 function || p->positionals,
+                                 p->indexed_arrays)) {
+        if (!p->numbers)
+          return SHELL_DEP_EUNMODELED;
+        item.kind = ACT_NUMBER;
+        item.head = (shell_source_span_t){(unsigned)start_expr,
+                                          (unsigned)(end_expr - start_expr)};
+      }
       p->ops[p->count++] = item;
       shell_dep_error_t err = connector(s, (unsigned)after, end, &request);
       if (err != SHELL_DEP_OK)
@@ -6441,7 +6454,8 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
 static bool drain_reserved(const char *s, shell_source_span_t n,
                            shell_source_span_t owner);
 static shell_dep_error_t
-compile_profile(const shell_product_table_t *products, bool collecting,
+compile_profile(const shell_act_numbers_t *numbers,
+                const shell_product_table_t *products, bool collecting,
                 bool conditions, bool output, bool arrays, bool results,
                 const shell_act_args_t *positionals, bool children, bool braces,
                 bool extended, bool cases, bool pipes, bool choices,
@@ -6452,6 +6466,7 @@ compile_profile(const shell_product_table_t *products, bool collecting,
   if (st != SHELL_DEP_OK)
     return st;
   act_program_t p = {.source = s,
+                     .numbers = numbers,
                      .collecting = collecting,
                      .products = products,
                      .conditions = conditions,
@@ -6884,15 +6899,20 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
         return SHELL_DEP_EUNMODELED;
     }
   }
+  if (entry->numbers &&
+      (entry->numbers->base < n ||
+       entry->numbers->used >
+           (entry->products ? entry->products->base : entry->bank_size)))
+    return SHELL_DEP_EUNMODELED;
   if (entry->products &&
       (entry->products->base < n || entry->products->used != entry->bank_size))
     return SHELL_DEP_EUNMODELED;
   shell_dep_error_t st = compile_profile(
-      entry->products, false, entry->conditions, entry->scalar_output,
-      entry->indexed_arrays, entry->saved_results, entry->positionals,
-      entry->subshells, entry->brace_groups, entry->extended_loops,
-      entry->case_dispatch, entry->foreground_pipes, entry->parameter_choices,
-      entry->handoffs, entry->io, s, n, out);
+      entry->numbers, entry->products, false, entry->conditions,
+      entry->scalar_output, entry->indexed_arrays, entry->saved_results,
+      entry->positionals, entry->subshells, entry->brace_groups,
+      entry->extended_loops, entry->case_dispatch, entry->foreground_pipes,
+      entry->parameter_choices, entry->handoffs, entry->io, s, n, out);
   if (st != SHELL_DEP_OK)
     return st;
   out->bank_size = entry->bank_size > n ? entry->bank_size : n;
@@ -7682,9 +7702,9 @@ shell_dep_error_t act_list_words(act_program_t *p, unsigned at, unsigned end,
 
 shell_dep_error_t act_compile(const char *s, size_t length,
                               act_program_t *out) {
-  return compile_profile(NULL, false, false, false, false, false, NULL, false,
-                         false, false, false, false, false, false, NULL, s,
-                         length, out);
+  return compile_profile(NULL, NULL, false, false, false, false, false, NULL,
+                         false, false, false, false, false, false, false, NULL,
+                         s, length, out);
 }
 
 static bool test_is(act_field_t v, const char *q) {
@@ -7889,9 +7909,9 @@ shell_act_prepare_products(char *bank, size_t n, size_t capacity,
     return SHELL_DEP_ETRUNC;
   act_program_t p;
   shell_dep_error_t st = compile_profile(
-      NULL, true, e->conditions, e->scalar_output, e->indexed_arrays,
-      e->saved_results, e->positionals, e->subshells, e->brace_groups,
-      e->extended_loops, e->case_dispatch, e->foreground_pipes,
+      e->numbers, NULL, true, e->conditions, e->scalar_output,
+      e->indexed_arrays, e->saved_results, e->positionals, e->subshells,
+      e->brace_groups, e->extended_loops, e->case_dispatch, e->foreground_pipes,
       e->parameter_choices, e->handoffs, e->io, bank, n, &p);
   if (st)
     return st;
