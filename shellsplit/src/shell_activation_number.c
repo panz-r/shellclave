@@ -148,6 +148,50 @@ static bool number_parameter(const number_context_t *ctx,
     }
     return b->kind == ACT_BIND_BYTES && natural(s, b->value, out);
   }
+  if (key.length > 1 && s[key.start] == '#') {
+    ++key.start;
+    --key.length;
+    shell_source_span_t value;
+    if (act_array_number(s, key, &index)) {
+      if (!index)
+        return false;
+      if (index > frame.args.count) {
+        *out = 0;
+        return true;
+      }
+      value = frame.args.fields[index - 1];
+    } else if (plain_key(s, key)) {
+      const act_binding_t *b = act_lookup(ctx->jobs, s, key);
+      if (!b || b->latent)
+        return false;
+      if (b->kind == ACT_BIND_UNSET) {
+        *out = 0;
+        return true;
+      }
+      if (b->kind == ACT_BIND_RESULT) {
+        act_subject_t v;
+        act_status_subject(b->result.byte, &v);
+        *out = v.length;
+        return true;
+      }
+      if (b->kind != ACT_BIND_BYTES)
+        return false;
+      value = b->value;
+    } else
+      return false;
+    *out = value.length;
+    if (frame.mode != SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) {
+      shell_scalar_character_bounds_t bounds;
+      if (!shell_scalar_character_bounds(s + value.start, value.length,
+                                         &bounds) ||
+          !bounds.utf8_valid ||
+          (frame.mode == SHELL_DEP_ENTRY_CHARACTERS_EITHER &&
+           bounds.lower != value.length))
+        return false;
+      *out = bounds.lower;
+    }
+    return true;
+  }
   return false;
 }
 static bool expand_number(number_context_t *ctx, act_number_frame_t frame,

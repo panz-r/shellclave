@@ -34501,7 +34501,38 @@ static void counter_parameter_digits(void) {
   }
 }
 
+static void counter_length_mode(void) {
+  {
+    char bank[4096] =
+        "f(){ n='é'; for ((i=0;i<${#n}+${#1};++i)); do hit; done; }; f 'é'";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+    seen_t seen = {0};
+    shell_act_report_t report = {0};
+    CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+          SHELL_DEP_OK);
+    CHECK(seen.count == 2);
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    seen = (seen_t){0};
+    CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+              SHELL_DEP_OK &&
+          seen.count == 4);
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_EITHER;
+    CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+          SHELL_DEP_EUNMODELED);
+  }
+}
+
 int main(void) {
+  counter_length_mode();
   counter_parameter_digits();
   counter_live_arity();
   counter_phase_execution();
