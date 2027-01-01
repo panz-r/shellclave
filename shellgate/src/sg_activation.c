@@ -1011,6 +1011,7 @@ static shell_dep_error_t close_pipeline(void *opaque,
       a->result.prior_status = status;
     }
   }
+  uint64_t delivered = 0;
   for (unsigned j = 0; j + 1 < run->count; j++) {
     unsigned writes = run->writers[j], reads = run->readers[j + 1];
     if (rule->wired && (!(writes & 2u) || !(reads & 1u)))
@@ -1031,13 +1032,15 @@ static shell_dep_error_t close_pipeline(void *opaque,
         src && (writes & (src->output_fd ? 1u << (src->output_fd - 1u) : 2u));
     bool receives =
         sink && (reads & (sink->input_fd ? 1u << (sink->input_fd - 1u) : 1u));
-    if (sends && receives && (src->emits & sink->reject) &&
+    delivered =
+        sends && receives ? (src->emits | (src->forward & delivered)) : 0;
+    if (sink && (delivered & sink->reject) &&
         a->result.finding == SG_ACT_CLEAR) {
       pipe_note(a, run, SG_ACT_PIPE_FLOW, j + 2);
-      a->result.stream_classes = src->emits & sink->reject;
+      a->result.stream_classes = delivered & sink->reject;
     }
     if (sink && sink->require &&
-        (!sends || !receives || (src->emits & sink->require) != sink->require))
+        (!sends || !receives || (delivered & sink->require) != sink->require))
       pipe_note(a, run, SG_ACT_PIPE_SUPPLIER, j + 2);
     if (receives && sink->early_close && (!sends || !src->cancellable))
       pipe_note(a, run, SG_ACT_PIPE_CANCEL, j + 2);
