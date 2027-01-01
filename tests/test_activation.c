@@ -8749,7 +8749,35 @@ static void stage_setup_cannot_leak_to_siblings_or_parent(void) {
         !seen.count);
 }
 
+static void tested_lists_consume_the_aggregate_status(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  act_program_t p = {.source = "okbad", .io = &io, .count = 4};
+  seen_t seen = {.status = {7, 1, 0}};
+  shell_act_report_t report;
+  p.ops[0] = (act_op_t){.kind = ACT_PIPELINE, .end = 4};
+  for (unsigned i = 1; i < 4; i++)
+    p.ops[i].kind = ACT_REQUEST;
+  p.pipefail = true;
+  p.errexit = true;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        report.status == 1 && report.aborted && seen.count == 3);
+  p.count = 5;
+  p.ops[4] = (act_op_t){.kind = ACT_REQUEST, .incoming = ACT_OR};
+  seen = (seen_t){.status = {7, 0, 0, 0}};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 4 && !report.aborted && !report.status);
+  p.ops[0].negated = true;
+  seen = (seen_t){.status = {7, 0, 0, 0}};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 3 && !report.status);
+  p.count = 4;
+  seen = (seen_t){0};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        !report.aborted && report.status == 1);
+}
+
 int main(void) {
+  tested_lists_consume_the_aggregate_status();
   stage_setup_cannot_leak_to_siblings_or_parent();
   pipeline_shape_must_have_only_independent_leaves();
   pipe_outcome_keeps_raw_and_exposed_status();

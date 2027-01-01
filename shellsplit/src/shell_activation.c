@@ -329,7 +329,9 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         return st;
       if (!p->io || m->worker)
         return SHELL_DEP_EUNMODELED;
-      act_pipe_run_t run = {.count = op->end - body, .negated = op->negated};
+      act_pipe_run_t run = {.pipefail = p->pipefail,
+                            .count = op->end - body,
+                            .negated = op->negated};
       unsigned group = ++m->report.pipelines;
       shell_act_fds_t caller = m->fds;
       for (unsigned j = 0; j < run.count; j++) {
