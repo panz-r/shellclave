@@ -144,7 +144,8 @@ typedef struct {
   act_jobs_t jobs;
   act_registration_t registration;
   unsigned exit_depth, exit_activation;
-  unsigned reading;
+  unsigned reading, read_depth;
+  shell_act_args_t read_args;
   unsigned mode;
   /* One reusable save area. Nested asynchronous submissions are not
    * admitted; synchronous nested frames see the same worker state. */
@@ -166,6 +167,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         frame ? (shell_act_args_t){frame->values.fields + frame->offset,
                                    frame->values.count - frame->offset}
               : (shell_act_args_t){0};
+    if (m->reading && m->read_depth == m->stack.depth)
+      args = m->read_args;
     if (m->report.steps == ACT_STEPS)
       return SHELL_DEP_ETRUNC;
     ++m->report.steps;
@@ -416,7 +419,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (st != SHELL_DEP_OK)
         return st;
     } else if (op->kind == ACT_ARITY) {
-      if (!m->stack.depth)
+      if (!m->stack.depth && !m->reading)
         return SHELL_DEP_EUNMODELED;
       raw = args.count ? 0u : 1u;
     } else if (op->kind == ACT_INCLUDE) {
@@ -426,7 +429,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                            args, iterator, &values);
       if (st != SHELL_DEP_OK)
         return st;
-      if (values.count != 1 || m->reading)
+      if (!values.count || m->reading)
         return SHELL_DEP_EUNMODELED;
       unsigned file;
       st = act_read_index(p->source, values.fields[0], p->files, p->file_count,
@@ -435,6 +438,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         return st;
       ++m->report.reads;
       m->reading = file + 1u;
+      m->read_depth = m->stack.depth;
+      m->read_args = values.count == 1 ? args
+                                       : (shell_act_args_t){values.fields + 1,
+                                                            values.count - 1u};
       act_completion_t child = current;
       st = walk(m, p->ranges[file].begin, p->ranges[file].end, context.tested,
                 NULL, &child);

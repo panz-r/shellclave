@@ -2161,7 +2161,28 @@ static void included_return_and_exit_are_different(void) {
         !seen.count && report.status == 37 && report.explicit_exit);
 }
 
+static void include_arguments_do_not_rebind_caller(void) {
+  const char *s =
+      "g(){ sink \"$1\"; }; f(){ load /i inner; sink \"$1\"; }; f outer"
+      "/i"
+      "g nested; sink \"$1\"";
+  unsigned n = 60;
+  shell_act_file_t file = {FIELD(n, 2), FIELD(n + 2, 19), 23, 42};
+  act_program_t p;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(act_compile(s, n, &p) == SHELL_DEP_OK &&
+        act_bank_compile(&p, &file, 1) == SHELL_DEP_OK);
+  p.ops[p.defs[1].begin].kind = ACT_INCLUDE;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 3);
+  CHECK(!memcmp(s + seen.arg[0], "nested", 6) &&
+        !memcmp(s + seen.arg[1], "inner", 5) &&
+        !memcmp(s + seen.arg[2], "outer", 5));
+}
+
 int main(void) {
+  include_arguments_do_not_rebind_caller();
   included_return_and_exit_are_different();
   included_assignment_persists();
   bank_bodies_do_not_fall_through();
