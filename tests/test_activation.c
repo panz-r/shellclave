@@ -12792,7 +12792,27 @@ static void saved_pattern_retest_sees_new_binding_only(void) {
         s[seen.head[2]] == 'g');
 }
 
+static void same_byte_new_producer_revokes_saved_dispatch(void) {
+  const char *s =
+      "lookup A; X=$?; Y=$X; false; case \"$Y\" in 0) create A;; esac";
+  shell_act_entry_t e = clean;
+  st_policy_t *a = shape("lookup *"), *b = shape("create *");
+  sg_act_form_t forms[] = {{.shape = a, .flow_role = SG_ACT_PRODUCE, .key = 1},
+                           {.shape = b, .flow_role = SG_ACT_CONSUME, .key = 1}};
+  sg_act_flow_t flow = {.accepted = {{1}}, .keyed = true};
+  sg_act_rule_t rule = {.forms = forms, .count = 2, .flow = &flow};
+  e.saved_results = e.case_dispatch = flow.saved_dispatch = true;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "lookup A; X=$?; lookup A; case \"$X\" in 0) create A;; esac";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_FLOW_DISPATCH);
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).witness.other_ordinal == 1);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  same_byte_new_producer_revokes_saved_dispatch();
   saved_pattern_retest_sees_new_binding_only();
   status_zero_is_present_and_nonempty_in_choices();
   status_copy_survives_nested_shadow_and_later_commands();

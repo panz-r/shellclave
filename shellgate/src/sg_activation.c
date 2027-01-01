@@ -881,10 +881,17 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
     previous->iteration = r->iteration ? r->iteration->id : 0;
   } else if (!previous->known)
     note(a, SG_ACT_FLOW_MISSING, r->site, r->ordinal);
-  else if (rule->forwarded_dispatch &&
+  else if (rule->saved_dispatch &&
            (previous->delegated || !r->dispatch ||
-            !r->dispatch->status_subject ||
-            r->dispatch->forwarded != previous->ordinal + 1u))
+            !r->dispatch->saved_subject ||
+            r->dispatch->saved_source != previous->ordinal + 1u)) {
+    if (a->result.finding == SG_ACT_CLEAR)
+      a->result.other_ordinal = previous->ordinal;
+    note(a, SG_ACT_FLOW_DISPATCH, r->site, r->ordinal);
+  } else if (rule->forwarded_dispatch &&
+             (previous->delegated || !r->dispatch ||
+              !r->dispatch->status_subject ||
+              r->dispatch->forwarded != previous->ordinal + 1u))
     note(a, SG_ACT_FLOW_DISPATCH, r->site, r->ordinal);
   else if (rule->dispatched &&
            (previous->delegated || !r->dispatch ||

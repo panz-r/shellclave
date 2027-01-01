@@ -505,6 +505,9 @@ typedef struct {
   /* Like dispatched, but permit proved raw forwarding. If both are
    * requested the direct constraint still applies. */
   bool forwarded_dispatch;
+  /* Require the consumer inside a case selected by a stored result of
+   * precisely this producer. Does not imply the selector was direct. */
+  bool saved_dispatch;
   bool dispatched; /* Consumer in a case on the producer's direct raw byte. */
 } sg_act_flow_t;
 /* A successful shell open, not proof of child execution or bytes written.
