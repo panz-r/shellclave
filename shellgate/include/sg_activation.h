@@ -136,11 +136,17 @@ typedef struct {
   const sg_act_mark_t *marks;
   size_t count;
 } sg_act_data_t;
+/* Uses the matched settings grammar, not a second option table.
+ * For these roles a dash-led argument before stop must be modeled. */
+typedef struct {
+  uint64_t deny_control;
+} sg_act_roles_t;
 /* Per-form data destinations. Empty contract explicitly selects
  * no data. Borrow all declarations and marks throughout analysis. */
 typedef struct {
   uint64_t deny_head, deny_code;
-  uint16_t code_fields; /* Bit j selects data argument j+1. */
+  uint16_t code_fields;        /* Bit j selects data argument j+1. */
+  const sg_act_roles_t *roles; /* Optional semantic option/data checks. */
   uint64_t deny_argv;
 } sg_act_data_form_t;
 typedef struct sg_act_helper sg_act_helper_t;
@@ -628,6 +634,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_DATA_CONTROL,
   SG_ACT_DATA_CODE,
   SG_ACT_DATA_HEAD,
   SG_ACT_DATA_ARGV,

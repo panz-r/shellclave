@@ -1259,6 +1259,26 @@ static shell_dep_error_t data_event(audit_t *a, const shell_act_request_t *r,
     data_note(a, r, SG_ACT_DATA_CODE, j + 1, r->args.fields[j],
               v->fields[j] & spec->deny_code);
   }
+  if (spec->roles) {
+    if (!form->settings)
+      return SHELL_DEP_EUNMODELED;
+    sg_act_scan_t scan;
+    uint32_t bad = 0;
+    shell_dep_error_t st =
+        sg_act_settings_project(r, form->settings, &bad, a->remaining, &scan);
+    if (st != SHELL_DEP_OK)
+      return st;
+    if (a->rule->check_settings && bad && a->result.finding == SG_ACT_CLEAR) {
+      note(a, SG_ACT_SETTINGS, r->site, r->ordinal);
+      a->result.setting_bits = bad;
+    }
+    for (unsigned bits = scan.controls; bits; bits &= bits - 1u) {
+      unsigned j = shell_ctz64(bits);
+      data_note(a, r, SG_ACT_DATA_CONTROL, j + 1, r->args.fields[j],
+                v->fields[j] & spec->roles->deny_control);
+    }
+    /* Scanned role checks. */
+  }
   /* Selected sinks. */
   return SHELL_DEP_OK;
 }
@@ -1357,7 +1377,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
                       f.helper ? f.helper->field : r->args.count + 1u, 0);
   if (st != SHELL_DEP_OK)
     return st;
-  if (a->rule->check_settings) {
+  if (a->rule->check_settings && !(a->rule->data && f.data->roles)) {
     if (!f.settings)
       return SHELL_DEP_EUNMODELED;
     uint32_t bad;
@@ -1454,7 +1474,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
                         child.executable);
     if (st != SHELL_DEP_OK)
       return st;
-    if (a->rule->check_settings) {
+    if (a->rule->check_settings && !(a->rule->data && nested.data->roles)) {
       if (!nested.settings)
         return SHELL_DEP_EUNMODELED;
       uint32_t bad;
