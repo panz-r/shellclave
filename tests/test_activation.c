@@ -3452,7 +3452,35 @@ static void config_is_not_an_explicit_flag(void) {
   st_policy_free(p);
 }
 
+static void attached_values_need_an_exact_boundary(void) {
+  st_policy_t *p = shape("fetch *");
+  sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
+  sg_act_form_t f = {.shape = p, .settings = &cfg, .raw = 18};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .check_settings = true};
+  sg_act_choice_t choices[] = {{{"yes", 3}, {.mask = 3, .on = 3}},
+                               {{"no", 2}, {.mask = 3}}};
+  sg_act_values_t map = {.choices = choices, .count = 2, .footprint = 3};
+  sg_act_option_t option = {
+      .word = {"--mode", 6}, .values = &map, .equals = true};
+  cfg.options = &option;
+  cfg.option_count = 1;
+  const char *s = "fetch '--mode=no'";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).setting_bits == 3);
+  s = "fetch '--modes=no'";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  s = "fetch '--mode='";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  option.equals = false;
+  s = "fetch '--mode=no'";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  attached_values_need_an_exact_boundary();
   config_is_not_an_explicit_flag();
   consumed_option_text_is_data();
   switches_follow_occurrence_order();

@@ -60,8 +60,11 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
     const sg_act_option_t *hit = NULL;
     for (size_t k = 0; k < spec->option_count; ++k) {
       const sg_act_option_t *opt = spec->options + k;
-      if (opt->word.length != arg.length ||
-          memcmp(word, opt->word.data, arg.length))
+      size_t n = opt->word.length;
+      if (n > arg.length ||
+          (n != arg.length &&
+           (!opt->values || !opt->equals || word[n] != '=')) ||
+          memcmp(word, opt->word.data, n))
         continue;
       if (hit)
         return SHELL_DEP_EUNMODELED;
@@ -73,9 +76,16 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
         hit->configuration ? &l->config : &l->explicit_values;
     sg_act_overlay(dest, hit->delta);
     if (hit->values) {
-      if (++i == r->args.count)
-        return SHELL_DEP_EUNMODELED;
-      shell_source_span_t value = r->args.fields[i];
+      shell_source_span_t value = arg;
+      if (hit->word.length < arg.length) {
+        unsigned width = (unsigned)hit->word.length + 1u;
+        value.start += width;
+        value.length -= width;
+      } else {
+        if (++i == r->args.count)
+          return SHELL_DEP_EUNMODELED;
+        value = r->args.fields[i];
+      }
       sg_act_delta_t d;
       shell_dep_error_t st =
           sg_act_decode(hit->values, r->source + value.start, value.length, &d);
