@@ -1525,6 +1525,10 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
       (visit->current_header.start != h->current_header.start ||
        visit->current_header.length != h->current_header.length))
     allowed = false;
+  if (allowed && h->same_shell &&
+      (r->stage || visit->worker != r->worker ||
+       visit->child != (r->child ? r->child->identity : 0u)))
+    allowed = false;
   if (allowed && h->saved_external &&
       (!visit->saved_subject || !visit->saved_source))
     allowed = false;

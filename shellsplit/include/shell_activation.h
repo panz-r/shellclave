@@ -143,6 +143,7 @@ typedef struct shell_act_case {
   /* Exact header through ')' of the last tested hit and of
    * the running arm. They can differ throughout a ;& chain. */
   shell_source_span_t selected_header, current_header;
+  unsigned child, worker;
 } shell_act_case_t;
 typedef enum {
   SHELL_ACT_INHERITED,

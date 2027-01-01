@@ -32125,7 +32125,28 @@ static void case_selecting_clause(void) {
   st_policy_free(b);
 }
 
+static void case_dynamic_frame_check(void) {
+  const char *s = "f(){ hit; }; case A in A) f ;; esac";
+  shell_act_entry_t e = clean;
+  e.case_dispatch = e.extended_loops = true;
+  st_policy_t *a = shape("probe"), *b = shape("hit");
+  sg_effect_operand_bytes_t subject = {"A", 1};
+  sg_act_handler_t h = {.subjects = &subject, .count = 1};
+  sg_act_form_t f[] = {{.shape = a}, {.shape = b, .handler = &h}};
+  sg_act_rule_t rule = {.forms = f, .count = 2, .check_handlers = true};
+  h.same_shell = true;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  e.subshells = true;
+  s = "case A in A) ( hit ) ;; esac";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_HANDLER);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  case_dynamic_frame_check();
   case_selecting_clause();
   case_first_match_contract();
   case_raw_pattern_domain();

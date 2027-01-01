@@ -2701,6 +2701,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         else
           active.parsed_option = captured->parsed;
       }
+      active.child = m->child ? m->child->identity : 0;
+      active.worker = m->worker;
       if (op->status_subject)
         active.joined = current.joined;
       if (captured && captured->kind == ACT_BIND_RESULT) {
