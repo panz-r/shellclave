@@ -7832,7 +7832,37 @@ static void function_targets_use_the_outer_frame(void) {
         seen.err_fd[0] == 11 && seen.err_fd[1] == 3);
 }
 
+static void builtin_opens_survive_without_child_requests(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  const char *s;
+  s = ": >ok; false >>ok || true <bad";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        !seen.count && report.opens == 3 && report.status == 1 &&
+        report.fixed_used == (SHELL_ACT_FIXED_FALSE | SHELL_ACT_FIXED_COLON));
+  s = "set -e; : >bad; alpha";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        report.status == 1 && !seen.count && !report.fixed_used);
+  s = "! true >bad && alpha";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && !report.fixed_used);
+  s = "x=A >file";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) !=
+        SHELL_DEP_OK);
+}
+
 int main(void) {
+  builtin_opens_survive_without_child_requests();
   function_targets_use_the_outer_frame();
   ordered_suffixes_control_launch_and_recovery();
   joint_open_is_not_a_background_marker();

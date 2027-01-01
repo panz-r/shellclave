@@ -2168,7 +2168,8 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       return st;
     if (action_start != p->redirects) {
       act_op_t *command = p->ops + p->count - 1;
-      if ((command->kind != ACT_REQUEST && command->kind != ACT_CALL) ||
+      if ((command->kind != ACT_REQUEST && command->kind != ACT_CALL &&
+           command->kind != ACT_FIXED) ||
           command->override_path || command->environment_name.length)
         return SHELL_DEP_EUNMODELED;
       command->first_action = action_start;
