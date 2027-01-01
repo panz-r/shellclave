@@ -12432,7 +12432,24 @@ static void bank_positionals_distinguish_zero_and_one_empty_argument(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void root_replacements_do_not_escape_or_alias_function_arguments(void) {
+  const char *s = "f(){ shift; alpha \"$@\"; }; f \"$@\"; shift 8 || beta "
+                  "\"$1\"; shift; set -- \"$@\" X; gamma \"$@\"ABC";
+  unsigned n = 89;
+  shell_source_span_t fields[] = {FIELD(89, 1), FIELD(90, 1), FIELD(91, 1)};
+  shell_act_args_t initial = {fields, 3};
+  shell_act_entry_t e = clean;
+  e.positionals = &initial;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t report = {0};
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &report) == SHELL_DEP_OK);
+  CHECK(seen.count == 3 && seen.fields[0] == 2 && seen.arg[1] == n &&
+        seen.arg[2] == n + 1 && seen.fields[2] == 3 && fields[0].start == n);
+}
+
 int main(void) {
+  root_replacements_do_not_escape_or_alias_function_arguments();
   bank_positionals_distinguish_zero_and_one_empty_argument();
   option_contract_distinguishes_local_flags_from_shopt_leaks();
   dynamic_scope_requires_a_real_local_owner();

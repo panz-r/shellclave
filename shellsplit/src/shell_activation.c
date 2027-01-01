@@ -1120,8 +1120,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       act_values_t *prior_storage = m->read_storage;
       m->read_storage = &values;
       bool saved_temp = m->temporary, saved_frame = m->inherited_frame;
-      m->inherited_frame =
-          m->stack.depth && (!prior || depth != m->stack.depth);
+      m->inherited_frame = (m->stack.depth || p->positionals) &&
+                           (!prior || depth != m->stack.depth);
       m->temporary = values.count > 1;
       if (!(m->report.read_set & bit))
         m->report.first_read[file] = op->site;
@@ -2208,12 +2208,13 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       op.value = SHELL_ACT_OFF;
       p->uses_patterns = true;
     } else if (spelling(s, r->head, "set")) {
-      if (!function || !r->count || r->words[0].role != ACT_LITERAL ||
+      if ((!function && !p->positionals) || !r->count ||
+          r->words[0].role != ACT_LITERAL ||
           !spelling(s, r->words[0].bytes, "--"))
         return SHELL_DEP_EUNMODELED;
       op.kind = ACT_REPLACE;
     } else if (spelling(s, r->head, "shift")) {
-      if (!function || r->count > 1)
+      if ((!function && !p->positionals) || r->count > 1)
         return SHELL_DEP_EUNMODELED;
       unsigned value = 1, cursor = 0;
       if (r->count && !(p->extended_loops && (r->words->role == ACT_INDEX ||
