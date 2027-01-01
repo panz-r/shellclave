@@ -159,6 +159,7 @@ typedef struct {
   bool pending;
   unsigned call;
   unsigned pass;
+  unsigned shell;
 } sg_resource_slot_t;
 typedef struct {
   shell_source_span_t token;

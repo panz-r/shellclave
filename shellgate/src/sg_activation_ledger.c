@@ -321,6 +321,8 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
     if (v->local_pass && (!v->issue || !r->iteration || !r->iteration->id ||
                           r->iteration->guard))
       return SHELL_DEP_EUNMODELED;
+    if (v->same_shell && v->issue)
+      return SHELL_DEP_EUNMODELED;
     if (v->mandatory && !v->issue)
       return SHELL_DEP_EUNMODELED;
     if (v->issue) {
@@ -330,6 +332,7 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
       row->revision = commits ? version : (shell_source_span_t){0};
       row->call = v->local_call ? r->activation : 0;
       row->pass = v->local_pass ? r->iteration->id : 0;
+      row->shell = r->child ? r->child->identity : 0;
       row->producer = r->ordinal;
     } else if ((!row->revision.length ||
                 compare(r->source, row->revision, version)) &&
@@ -338,6 +341,8 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
       result->other_ordinal = row->producer;
       witness(result, r, row->key, SG_ACT_RESOURCE_VERSION, 0);
     }
+    if (v->same_shell && row->shell != (r->child ? r->child->identity : 0))
+      witness(result, r, row->key, SG_ACT_RESOURCE_SHELL, 0);
     if (!v->issue && commits)
       row->pending = false;
     if (v->spend && (!v->success_only || commits))
