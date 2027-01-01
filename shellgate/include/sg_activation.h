@@ -1161,6 +1161,8 @@ typedef struct {
   unsigned min_dispatches, max_dispatches, min_arms, max_arms, max_forced;
   /* Unions and intersections of final entry-position masks. Valid
    * only when complete; correlations still require a single route. */
+  /* Independent service projections, valid only when complete. */
+  uint64_t may_live, must_live, may_durable, must_durable;
   uint32_t may_process, must_process, may_retire, must_retire;
   sg_act_result_t witness;
 } sg_act_paths_t;

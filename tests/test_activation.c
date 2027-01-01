@@ -14743,7 +14743,39 @@ static void restore_operation_keeps_independent_changes(void) {
   st_policy_free(p2);
 }
 
+static void service_projections_refuse_partial_sets(void) {
+  shell_act_entry_t e = clean;
+  st_policy_t *p0 = shape("put");
+  st_policy_t *p1 = shape("drop");
+  st_policy_t *p2 = shape("check");
+  sg_act_change_t x[3] = {{.set = 1}, {.clear = 1}, {.need = 1}};
+  sg_act_form_t f[] = {{.shape = p0, .change = &x[0]},
+                       {.shape = p1, .change = &x[1]},
+                       {.shape = p2, .change = &x[2]}};
+  sg_act_service_t q = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .service = &q};
+  f[0].alternative = true;
+  f[0].other = 9;
+  q.initial = 2;
+  x[0].flush = 3;
+  const char *s = "put";
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "put";
+  sg_act_paths_t ok = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(ok.complete && ok.may_live == 3 && ok.must_live == 2 &&
+        ok.may_durable == 3 && !ok.must_durable);
+  q.required = 1;
+  sg_act_paths_t path = sg_act_paths(s, strlen(s), &e, &rule);
+  sg_act_result_t got = path.witness;
+  CHECK(got.finding == SG_ACT_SERVICE_EXIT);
+  CHECK(!path.complete && !path.may_live && !path.must_durable);
+  st_policy_free(p0);
+  st_policy_free(p1);
+  st_policy_free(p2);
+}
+
 int main(void) {
+  service_projections_refuse_partial_sets();
   restore_operation_keeps_independent_changes();
   service_probes_constrain_branch_replay();
   service_entry_choice_survives_nested_calls();
