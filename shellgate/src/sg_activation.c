@@ -4045,6 +4045,11 @@ static void cleanup_due(audit_t *a, const shell_act_request_t *r,
     const sg_resource_slot_t *row = a->ledger->rows + j;
     if (!(row->facts & q->protect))
       continue;
+    if (r && q->after_revision &&
+        (!row->revision.length || row->producer >= r->installation->requests)) {
+      cleanup_gap(a, row, r->site, r->ordinal);
+      break;
+    }
     if (r && f->keyed &&
         (!q->frozen_cleanup ||
          r->exit_fields[f->key_field - 1].phase == SHELL_ACT_EXIT_EARLY) &&
@@ -6241,6 +6246,9 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->exit_rule && (rule->exit_rule->after_revision) &&
+      !rule->exit_rule->protect)
+    return true;
   if (rule->exit_rule &&
       (rule->exit_rule->before_return || rule->exit_rule->before_pass) &&
       !rule->exit_rule->pledge)

@@ -1829,6 +1829,10 @@ typedef struct {
   /* Check all outstanding keys at normal call returns and/or
    * completed passes, including break and continue. Both need pledge. */
   bool before_return, before_pass;
+  /* Every outstanding resource at action entry must have a live
+   * ledger revision issued strictly before the winning installation.
+   * No comparison of physical files is implied. */
+  bool after_revision;
 } sg_act_exit_rule_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
