@@ -11815,7 +11815,23 @@ static void subshell_inventory_ignores_case_closers_and_quotes(void) {
         n == 2);
 }
 
+static void child_profile_is_opt_in_and_lowers_entire_source(void) {
+  const char *s = "X=A; ( X=B; leaf \"$X\"; ( exit 7 ) ); leaf \"$X\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  CHECK(shell_act_analyze(s, strlen(s), &clean, observe, &seen, &r) !=
+            SHELL_DEP_OK &&
+        !seen.count);
+  e.subshells = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.children == 2 && r.peak_children == 2 && !r.explicit_exit &&
+        seen.count == 2 && s[seen.arg[0]] == 'B' && s[seen.arg[1]] == 'A');
+}
+
 int main(void) {
+  child_profile_is_opt_in_and_lowers_entire_source();
   subshell_inventory_ignores_case_closers_and_quotes();
   child_scopes_follow_nesting_and_reentry();
   child_snapshot_preserves_parent_bindings();

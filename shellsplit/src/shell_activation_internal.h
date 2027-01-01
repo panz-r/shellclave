@@ -173,6 +173,7 @@ typedef struct {
   const char *source;
   /* Definition ranges precede the root entry point. */
   unsigned entry, definitions, root_end;
+  bool subshells, has_children;
   bool extended_loops, case_dispatch, pipefail, foreground_pipes, choices;
   void (*stage_scope)(
       void *, const shell_act_stage_t *); /* NULL stage ends the scope. */

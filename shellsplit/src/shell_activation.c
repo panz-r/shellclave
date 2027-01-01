@@ -1793,14 +1793,18 @@ static unsigned newlines(const char *s, unsigned i, unsigned end) {
     i = blanks(s, i + 1u, end);
   return i;
 }
-shell_dep_error_t act_inventory(const char *s, size_t length,
-                                act_inventory_t *out) {
+static shell_dep_error_t inventory(bool children, const char *s, size_t length,
+                                   act_inventory_t *out) {
   if (length > 65536u)
     return SHELL_DEP_ETRUNC;
   act_inventory_t inv = {0};
   bool doc;
-  shell_error_t st = shell_tokenizer_analysis_spans(
-      s, length, inv.spans, SHELL_MAX_GROUPS, &inv.count, &doc, true);
+  shell_error_t st =
+      children
+          ? shell_tokenizer_activation_spans(s, length, inv.spans,
+                                             SHELL_MAX_GROUPS, &inv.count, &doc)
+          : shell_tokenizer_analysis_spans(
+                s, length, inv.spans, SHELL_MAX_GROUPS, &inv.count, &doc, true);
   if (st == SHELL_ETRUNC)
     return SHELL_DEP_ETRUNC;
   if (st != SHELL_OK || doc)
@@ -1818,7 +1822,8 @@ shell_dep_error_t act_inventory(const char *s, size_t length,
     if (f->kind != SHELL_LOOP_FUNCTION) {
       if (f->kind != SHELL_LOOP_IF && f->kind != SHELL_LOOP_FOR_LIST &&
           f->kind != SHELL_LOOP_WHILE && f->kind != SHELL_LOOP_UNTIL &&
-          f->kind != SHELL_LOOP_CASE && f->kind != SHELL_LOOP_CASE_ARM)
+          f->kind != SHELL_LOOP_CASE && f->kind != SHELL_LOOP_CASE_ARM &&
+          f->kind != SHELL_LOOP_CHILD)
         return SHELL_DEP_EUNMODELED;
       continue;
     }
@@ -1853,6 +1858,10 @@ shell_dep_error_t act_inventory(const char *s, size_t length,
   return SHELL_DEP_OK;
 }
 
+shell_dep_error_t act_inventory(const char *s, size_t length,
+                                act_inventory_t *out) {
+  return inventory(false, s, length, out);
+}
 static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
                                       act_link_t incoming, bool function) {
   if (p->count == ACT_OPS || r->count > ACT_WORDS - p->used)
@@ -2258,7 +2267,8 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
           span->kind == SHELL_LOOP_WHILE || span->kind == SHELL_LOOP_UNTIL;
       if (span->end > end || span->has_elif ||
           (guarded ? !p->extended_loops
-                   : (span->kind != SHELL_LOOP_FOR_LIST &&
+                   : (span->kind != SHELL_LOOP_CHILD &&
+                      span->kind != SHELL_LOOP_FOR_LIST &&
                       span->kind != SHELL_LOOP_IF &&
                       !(p->case_dispatch && span->kind == SHELL_LOOP_CASE))))
         return SHELL_DEP_EUNMODELED;
@@ -2268,7 +2278,18 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       *owner =
           (act_op_t){.incoming = link, .site = {at, (unsigned)span->end - at}};
       shell_dep_error_t err;
-      if (span->kind == SHELL_LOOP_CASE) {
+      if (span->kind == SHELL_LOOP_CHILD) {
+        p->has_children = true;
+        owner->kind = ACT_CHILD;
+        unsigned enclosing = p->lexical_loops;
+        p->lexical_loops = 0;
+        err = compile_list(p, inv, (unsigned)span->body_start,
+                           (unsigned)span->body_end, function, iterator,
+                           depth + 1u);
+        p->lexical_loops = enclosing;
+        if (err != SHELL_DEP_OK)
+          return err;
+      } else if (span->kind == SHELL_LOOP_CASE) {
         owner->kind = ACT_CASE;
         shell_source_span_t word = {
             (unsigned)span->words_start,
@@ -2469,15 +2490,17 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
 }
 static bool drain_reserved(const char *s, shell_source_span_t n,
                            shell_source_span_t owner);
-static shell_dep_error_t compile_profile(bool extended, bool cases, bool pipes,
-                                         bool choices, const shell_act_io_t *io,
+static shell_dep_error_t compile_profile(bool children, bool extended,
+                                         bool cases, bool pipes, bool choices,
+                                         const shell_act_io_t *io,
                                          const char *s, size_t length,
                                          act_program_t *out) {
   act_inventory_t inv;
-  shell_dep_error_t st = act_inventory(s, length, &inv);
+  shell_dep_error_t st = inventory(children, s, length, &inv);
   if (st != SHELL_DEP_OK)
     return st;
   act_program_t p = {.source = s,
+                     .subshells = children,
                      .extended_loops = extended,
                      .case_dispatch = cases,
                      .foreground_pipes = pipes,
@@ -2797,8 +2820,8 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
       entry->character_mode > SHELL_DEP_ENTRY_CHARACTERS_UTF8)
     return SHELL_DEP_EUNMODELED;
   shell_dep_error_t st = compile_profile(
-      entry->extended_loops, entry->case_dispatch, entry->foreground_pipes,
-      entry->parameter_choices, entry->io, s, n, out);
+      entry->subshells, entry->extended_loops, entry->case_dispatch,
+      entry->foreground_pipes, entry->parameter_choices, entry->io, s, n, out);
   if (st != SHELL_DEP_OK)
     return st;
   if (entry->initial_count) {
@@ -2811,6 +2834,9 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
     out->initial = entry->initial;
     out->initial_count = entry->initial_count;
   }
+  if (out->has_children && (out->uses_jobs || out->uses_exit ||
+                            out->uses_patterns || out->uses_read))
+    return SHELL_DEP_EUNMODELED;
   if (out->uses_read) {
     if (!entry->file_count || n > entry->bank_size || out->coprocess.length)
       return SHELL_DEP_EUNMODELED;
@@ -3435,7 +3461,8 @@ shell_dep_error_t act_list_words(act_program_t *p, unsigned at, unsigned end,
 
 shell_dep_error_t act_compile(const char *s, size_t length,
                               act_program_t *out) {
-  return compile_profile(false, false, false, false, NULL, s, length, out);
+  return compile_profile(false, false, false, false, false, NULL, s, length,
+                         out);
 }
 
 shell_dep_error_t act_predicate(const char *s, const shell_source_span_t *v,

@@ -361,6 +361,11 @@ typedef struct {
    * nounset off. Only an explicit unset or absence premise proves missing.
    * Fallback is a single literal or simple reference, never shell code. */
   bool parameter_choices;
+  /* Opt-in foreground ( list ) with successful child creation and
+   * normal wait. No asynchronous jobs, traps, bank reads or globs.
+   * External effects remain in the same submission. Shell state does
+   * not flow back. At most eight simultaneously live children. */
+  bool subshells;
   /* Opt-in foreground simple pipelines, up to SHELL_ACT_STAGES. Requires
    * IO, no job control, lastpipe off, successful pipe creation and all
    * members completing normally. Model outcomes for the actual plumbing
