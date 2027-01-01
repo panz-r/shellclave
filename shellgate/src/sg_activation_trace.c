@@ -115,6 +115,17 @@ shell_dep_error_t sg_trace_request(sg_trace_t *t, const shell_act_request_t *r,
   }
   if (q->aliases && !q->descriptors)
     return SHELL_DEP_EUNMODELED;
+  if (q->entry_fields) {
+    if (!r->call || q->entry_fields >> r->call->entry.count)
+      return SHELL_DEP_EUNMODELED;
+    for (unsigned j = 0; j < r->call->entry.count; ++j)
+      if (q->entry_fields & (1u << j)) {
+        shell_source_span_t x = r->call->entry.fields[j];
+        st = sg_trace_put(t, 11, r->source + x.start, x.length);
+        if (st)
+          return st;
+      }
+  }
   return SHELL_DEP_OK;
 }
 void sg_trace_close(sg_trace_t *t) { t->end[t->count++] = t->used; }

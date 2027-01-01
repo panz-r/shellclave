@@ -585,6 +585,8 @@ typedef struct {
                            channel. */
   bool aliases; /* Include within-request alias classes of selected descriptors.
                  */
+  uint16_t entry_fields; /* Bit j observes the innermost active call's original
+                            j+1 argument. */
 } sg_act_public_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
