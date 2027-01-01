@@ -74,6 +74,22 @@ shell_dep_error_t act_pipe_scalar(const shell_act_pipeline_t *run, int index,
   *out = run->bytes[index];
   return SHELL_DEP_OK;
 }
+shell_dep_error_t act_member(const shell_act_pipeline_t *run, bool fresh,
+                             unsigned index, bool reverse, bool count,
+                             act_member_t *out) {
+  if (!fresh || !run->identity || !index || index > run->count)
+    return SHELL_DEP_EUNMODELED;
+  unsigned stage = reverse ? run->count - index + 1u : index;
+  unsigned char byte;
+  shell_dep_error_t st = act_pipe_scalar(run, (int)stage - 1, count, &byte);
+  if (st != SHELL_DEP_OK)
+    return st;
+  *out = (act_member_t){.byte = byte,
+                        .pipeline = run->identity,
+                        .stage = count ? 0 : stage,
+                        .source = count ? 0 : run->requests[stage - 1u]};
+  return SHELL_DEP_OK;
+}
 bool act_pipe_link(const char *s, unsigned pos, unsigned end, bool *both,
                    unsigned *after) {
   if (pos == end || s[pos++] != '|' || (pos < end && s[pos] == '|'))

@@ -690,4 +690,12 @@ shell_dep_error_t act_choose(const act_jobs_t *jobs, const char *s,
 
 bool act_choice_decode(const char *s, shell_source_span_t word, act_word_t *out)
     SHELL_NONNULL(1, 3);
+
+/* Fresh completed pipeline only. Width has no producing request. */
+typedef struct {
+  unsigned pipeline, stage, source;
+  unsigned char byte;
+} act_member_t;
+shell_dep_error_t act_member(const shell_act_pipeline_t *, bool, unsigned, bool,
+                             bool, act_member_t *) SHELL_NONNULL(1, 6);
 #endif

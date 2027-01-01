@@ -13010,7 +13010,21 @@ static void pipeline_provenance_follows_rightmost_determining_stage(void) {
         r.last_pipeline.selected == 1);
 }
 
+static void stage_selection_refuses_stale_and_out_of_range_evidence(void) {
+  shell_act_pipeline_t run = {
+      .identity = 4, .count = 3, .bytes = {11, 0, 9}, .requests = {0, 6, 7}};
+  act_member_t v;
+  CHECK(act_member(&run, true, 1, true, false, &v) == SHELL_DEP_OK &&
+        v.stage == 3 && v.byte == 9 && v.source == 7);
+  CHECK(act_member(&run, false, 1, false, false, &v) == SHELL_DEP_EUNMODELED &&
+        v.source == 7);
+  CHECK(act_member(&run, true, 4, false, false, &v) == SHELL_DEP_EUNMODELED);
+  CHECK(act_member(&run, true, 1, false, true, &v) == SHELL_DEP_OK &&
+        !v.source && v.byte == 3 && !v.stage);
+}
+
 int main(void) {
+  stage_selection_refuses_stale_and_out_of_range_evidence();
   pipeline_provenance_follows_rightmost_determining_stage();
   elif_suppresses_errexit_only_in_reached_guards();
   arity_test_sees_each_shifted_root_and_function_count();

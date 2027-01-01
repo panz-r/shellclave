@@ -838,16 +838,13 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       shell_dep_error_t st;
       if (op->stage_index) {
         const shell_act_pipeline_t *last = &m->report.last_pipeline;
-        if (!previous_end || previous_end != body - 1u ||
-            op->stage_index > last->count)
-          return SHELL_DEP_EUNMODELED;
-        unsigned char value;
-        int index = op->stage_reverse ? -(int)op->stage_index
-                                      : (int)op->stage_index - 1;
-        st = act_pipe_scalar(last, index, op->stage_count, &value);
+        act_member_t selected;
+        st = act_member(last, previous_end && previous_end == body - 1u,
+                        op->stage_index, op->stage_reverse, op->stage_count,
+                        &selected);
         if (st != SHELL_DEP_OK)
           return st;
-        act_status_subject(value, &selector);
+        act_status_subject(selected.byte, &selector);
       } else if (op->arity_subject)
         act_status_subject((unsigned char)args.count, &selector);
       else if (op->status_subject)
