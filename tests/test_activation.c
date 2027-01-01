@@ -6387,7 +6387,25 @@ static void case_alternatives_preserve_quoted_literals(void) {
   CHECK(act_clause("'')", FIELD(0, 3), &v, &hit) == SHELL_DEP_OK && hit);
 }
 
+static void case_first_match_skips_nested_headers(void) {
+  act_program_t p = {.source = "A)B)*)",
+                     .count = 6,
+                     .ops = {{.kind = ACT_CASE, .end = 6},
+                             {.kind = ACT_ARM, .head = FIELD(0, 2), .end = 4},
+                             {.kind = ACT_ARM, .head = FIELD(4, 2), .end = 3},
+                             {.kind = ACT_FIXED},
+                             {.kind = ACT_ARM, .head = FIELD(2, 2), .end = 5},
+                             {.kind = ACT_ARM, .head = FIELD(4, 2), .end = 6}}};
+  act_subject_t v = {.bytes = "B", .length = 1};
+  unsigned found;
+  CHECK(act_next_arm(&p, 1, 6, &v, &found) == SHELL_DEP_OK && found == 4);
+  v.bytes = "C";
+  CHECK(act_next_arm(&p, 1, 5, &v, &found) == SHELL_DEP_OK && found == 5);
+  CHECK(act_next_arm(&p, 1, 6, &v, &found) == SHELL_DEP_OK && found == 5);
+}
+
 int main(void) {
+  case_first_match_skips_nested_headers();
   case_alternatives_preserve_quoted_literals();
   case_subject_is_stable_across_reassignment();
   distinct_effect_budget_is_path_local();

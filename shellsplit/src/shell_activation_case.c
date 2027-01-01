@@ -27,4 +27,20 @@ shell_dep_error_t act_clause(const char *s, shell_source_span_t patterns,
   *hit = verdict == SHELL_CASE_MATCH;
   return SHELL_DEP_OK;
 }
+shell_dep_error_t act_next_arm(const act_program_t *p, unsigned at,
+                               unsigned end, const act_subject_t *subject,
+                               unsigned *out) {
+  while (at < end) {
+    const act_op_t *arm = p->ops + at;
+    bool hit;
+    shell_dep_error_t st = act_clause(p->source, arm->head, subject, &hit);
+    if (st != SHELL_DEP_OK)
+      return st;
+    if (hit)
+      break;
+    at = arm->end;
+  }
+  *out = at;
+  return SHELL_DEP_OK;
+}
 /* Case transfers. */

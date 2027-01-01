@@ -116,6 +116,8 @@ typedef enum {
   ACT_RETURN_BYTE,
   ACT_RETURN_VALUE,
   ACT_IF,
+  ACT_CASE,
+  ACT_ARM,
   ACT_FOR,
   ACT_WHILE,
   ACT_UNTIL,
@@ -522,4 +524,10 @@ shell_dep_error_t act_subject(const char *s, const act_jobs_t *state,
 shell_dep_error_t act_clause(const char *s, shell_source_span_t patterns,
                              const act_subject_t *subject, bool *hit)
     SHELL_NONNULL(1, 3, 4);
+
+/* Traverses only direct arms of one lowered case owner. end denotes no match.
+ */
+shell_dep_error_t act_next_arm(const act_program_t *p, unsigned at,
+                               unsigned end, const act_subject_t *subject,
+                               unsigned *out) SHELL_NONNULL(1, 4, 5);
 #endif
