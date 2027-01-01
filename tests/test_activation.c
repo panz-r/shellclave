@@ -20688,7 +20688,37 @@ static void keyed_protocol_does_not_borrow_other_resources(void) {
   st_policy_free(z);
 }
 
+static void barrier_requires_all_outstanding_keys(void) {
+  const char *s = "issue a; issue b; seal";
+  shell_act_entry_t e = clean;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  e.brace_groups = true;
+  st_policy_t *p = shape("issue *"), *b = shape("seal"), *z = shape("drop *");
+  sg_act_resource_t issue = {.set = 1}, use = {.need = 1}, drop = {.clear = 1};
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .resource = &issue},
+                       {.shape = b, .key = 1, .resource = &use},
+                       {.shape = z, .key = 1, .resource = &drop}};
+  sg_act_ledger_t ledger = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .ledger = &ledger};
+  f[1].key = 0;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "issue a; issue b; drop a; seal";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH &&
+        got.finding == SG_ACT_RESOURCE_BARRIER &&
+        (got.ordinal == 3 && s[got.resource_key.start] == 'a'));
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  barrier_requires_all_outstanding_keys();
   keyed_protocol_does_not_borrow_other_resources();
   repeated_content_does_not_hide_the_retired_offset();
   equal_byte_counts_do_not_hide_extra_probes();

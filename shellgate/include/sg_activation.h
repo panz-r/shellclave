@@ -594,8 +594,9 @@ typedef struct {
 } sg_act_public_t;
 /* A bounded, route-local resource protocol. Keys are nonempty actual
 field bytes, not filesystem identities. Direct synchronous forms only.
-All reached forms need explicit declarations. A zero action on an unkeyed
-form declares it inert. No external semantics are inferred. */
+All reached forms need explicit declarations. An unkeyed form checks need and
+forbid on every encountered resource. Zero is inert. Other action fields require
+a key. No external semantics are inferred. */
 typedef struct {
   uint64_t initial; /* Initial facts for each encountered key. */
 } sg_act_ledger_t;
@@ -1424,6 +1425,7 @@ typedef enum {
   SG_ACT_HANDLER,
   SG_ACT_EXTRA_HANDLER,
   SG_ACT_MISSING_HANDLER,
+  SG_ACT_RESOURCE_BARRIER,
   SG_ACT_RESOURCE_PRECONDITION,
   SG_ACT_FLOW_MISSING,
   SG_ACT_FLOW_DISPATCH,

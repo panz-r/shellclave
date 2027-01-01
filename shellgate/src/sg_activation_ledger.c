@@ -52,9 +52,19 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
   const sg_act_resource_t *x = form->resource;
   if (!x || r->stage || r->worker || form->helper || (x->set & x->clear))
     return SHELL_DEP_EUNMODELED;
-  if (!form->keyed)
-    return (x->need || x->forbid || x->set || x->clear) ? SHELL_DEP_EUNMODELED
-                                                        : SHELL_DEP_OK;
+  if (!form->keyed) {
+    if (x->set || x->clear)
+      return SHELL_DEP_EUNMODELED;
+    for (unsigned j = 0; j < l->count; ++j) {
+      const sg_resource_slot_t *v = l->rows + j;
+      uint64_t gap = (x->need & ~v->facts) | (x->forbid & v->facts);
+      if (gap) {
+        witness(result, r, v->key, SG_ACT_RESOURCE_BARRIER, gap);
+        break;
+      }
+    }
+    return SHELL_DEP_OK;
+  }
   sg_resource_slot_t *row;
   shell_dep_error_t st = locate(l, r->source, form->key, q->initial, &row);
   if (st)
