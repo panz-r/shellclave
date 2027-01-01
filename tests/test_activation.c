@@ -33102,7 +33102,21 @@ static void exit_array_windows(void) {
   st_policy_free(a);
 }
 
+static void exit_array_elements(void) {
+  const char *s = "a[7]=old; i=7; trap 'ack \"${a[$i]}\" \"${a[5]:-absent}\"' "
+                  "EXIT; a[2]=new; i=2";
+  shell_act_entry_t e = exit_entry;
+  e.indexed_arrays = true;
+  st_policy_t *a = shape("ack new absent");
+  sg_act_form_t f = {.shape = a, .role = SG_ACT_EXIT_FIELD, .key = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  st_policy_free(a);
+}
+
 int main(void) {
+  exit_array_elements();
   exit_array_windows();
   exit_terminal_windows();
   exit_terminal_position();

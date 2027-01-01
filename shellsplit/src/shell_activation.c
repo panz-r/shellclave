@@ -2154,7 +2154,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         a.name = w->bytes;
         act_registration_t *slot = m->registration.slots + j;
         if (w->role == ACT_VECTOR || w->role == ACT_VALUES ||
-            w->role == ACT_KEYS) {
+            w->role == ACT_KEYS || w->role == ACT_ELEMENT) {
           a.name = (shell_source_span_t){0};
           a.kind = ACT_EXIT_LOOKUP;
           *slot = (act_registration_t){.action = a, .window = w};
@@ -3923,6 +3923,30 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
         }
         continue;
       }
+      if (slot->window && slot->window->role == ACT_ELEMENT) {
+        if (total == SHELL_ACT_ARGS)
+          return SHELL_DEP_ETRUNC;
+        const act_word_t *w = slot->window;
+        const act_cell_t *cell;
+        unsigned j = total++;
+        const act_frame_t *last = m.terminal_args ? m.terminal_args : &m.root;
+        if (w->other == ACT_INDEX && p->uses_read)
+          return SHELL_DEP_EUNMODELED;
+        shell_act_args_t rest = {last->values.fields + last->offset,
+                                 last->values.count - last->offset};
+        st = act_project_cell(&m.jobs, p->source, *w, rest, fields + j, &cell);
+        if (st)
+          return st;
+        evidence[j].phase = SHELL_ACT_EXIT_LATE;
+        if (cell) {
+          matches[j] = cell->match;
+          rows[j] = cell->row;
+          suppliers[j] = cell->supplier;
+          evidence[j].array = w->bytes;
+          evidence[j].key = cell->key;
+        }
+        continue;
+      }
       if (slot->window) {
         if (p->uses_read)
           return SHELL_DEP_EUNMODELED;
@@ -4729,7 +4753,8 @@ static shell_dep_error_t exit_words(act_program_t *p, shell_source_span_t word,
     }
     if (s[word.start] == 39 && p->indexed_arrays &&
         act_array_word(s, part, &window) &&
-        (window.role == ACT_VALUES || window.role == ACT_KEYS)) {
+        (window.role == ACT_VALUES || window.role == ACT_KEYS ||
+         window.role == ACT_ELEMENT)) {
       p->words[p->used++] = window;
       ++op->count;
       continue;
