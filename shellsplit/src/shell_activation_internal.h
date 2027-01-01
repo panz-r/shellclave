@@ -239,6 +239,11 @@ typedef struct {
   shell_act_args_t actual;
   unsigned ordinal;
 } act_print_t;
+/* One reached array installation, prior to notifying individual rows. */
+typedef struct {
+  shell_source_span_t target, site;
+  unsigned feed, ordinal, scope, depth;
+} act_fill_t;
 typedef struct {
   bool discarded;   /* One skipped interval; carries no field provenance. */
   bool split_array; /* Actual read -a fields, not fixed target slots. */
@@ -265,6 +270,7 @@ typedef struct {
   unsigned entry, definitions, root_end;
   shell_dep_error_t (*on_match)(void *, const char *,
                                 const act_match_event_t *);
+  void (*on_fill)(void *, const act_fill_t *);
   void (*on_record)(void *, const act_record_event_t *);
   shell_dep_error_t (*on_terminal)(void *, const shell_act_request_t *);
   shell_dep_error_t (*on_persist)(void *, const shell_act_request_t *);

@@ -546,6 +546,8 @@ typedef struct {
   unsigned input_descriptor; /* Optional one plus the effective -u fd. */
   bool settle_before_fill;   /* Prior selected rows due at a new bulk read, not
                                 between its members. */
+  bool local_array;          /* Every observed fill of this feed must bind in
+                              * the current function, not in a caller or the root. */
   bool require_reads;
   bool aligned;      /* Forbid a nonempty interval not equal to one record. */
   bool unique_reads; /* Include reopens and rewinds of this feed. */
@@ -1797,6 +1799,7 @@ typedef enum {
   SG_ACT_QUEUE_TARGET,
   SG_ACT_QUEUE_FILL,
   SG_ACT_QUEUE_REFILL,
+  SG_ACT_QUEUE_SCOPE,
   SG_ACT_QUEUE_UNSETTLED,
   SG_ACT_QUEUE_SEAL,
   SG_ACT_QUEUE_WINDOW,
@@ -2107,8 +2110,9 @@ typedef struct {
   unsigned supplied_columns; /* Offending width for QUEUE_ARITY. */
   uint64_t discarded_bytes;  /* Selected feed, not assignment credit. */
   uint64_t skipped_rows;     /* Whole discarded rows. Never settlement. */
-  uint64_t read_rows;        /* Bit i is a matching physical record read. */
-  unsigned row; /* One plus queue witness index, zero when unavailable. */
+  unsigned fills;     /* Completed selected array writes, including empty. */
+  uint64_t read_rows; /* Bit i is a matching physical record read. */
+  unsigned row;       /* One plus queue witness index, zero when unavailable. */
   uint64_t entry_state; /* Route-local volatile snapshot. */
   uint64_t durable;     /* Surviving service facts. */
   uint64_t retained;    /* Current roots, not all available data. */

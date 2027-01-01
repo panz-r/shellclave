@@ -454,6 +454,21 @@ static void write_event(act_machine_t *m, const act_op_t *op,
   m->program->on_write(m->context, s, &event);
 }
 /* Ordinary binding observation for frame contracts. */
+static SHELL_NONNULL(1, 2, 3) void fill_event(act_machine_t *m,
+                                              const act_op_t *op,
+                                              const act_batch_spec_t *spec,
+                                              unsigned feed) {
+  if (!m->program->on_fill)
+    return;
+  const act_binding_t *b = act_lookup(&m->jobs, m->program->source, spec->head);
+  act_fill_t v = {.target = spec->head,
+                  .site = op->site,
+                  .feed = feed,
+                  .ordinal = m->report.requests,
+                  .scope = b->scope,
+                  .depth = m->stack.depth};
+  m->program->on_fill(m->context, &v);
+}
 static void binding_event(act_machine_t *m, shell_source_span_t name) {
   if (!m->program->on_binding || !m->call)
     return;
@@ -1319,6 +1334,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         st = act_batch_store(&m->jobs, p, &batch, &view);
         if (st)
           return st;
+        fill_event(m, op, &batch, key);
         if (p->on_record) {
           if (view.skipped) {
             shell_act_record_t skip = {.start = *cursor, .next = view.first};
@@ -1387,6 +1403,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         st = act_batch_store(&m->jobs, p, &spec, &fields);
         if (st)
           return st;
+        fill_event(m, op, &spec, key);
         binding_event(m, op->head);
       } else
         for (unsigned j = 0; j < row.count; ++j) {

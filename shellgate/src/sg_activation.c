@@ -4982,6 +4982,18 @@ static shell_dep_error_t service_start(audit_t *a) {
     return service_check(a, &(shell_act_request_t){0});
   return SHELL_DEP_OK;
 }
+static void audit_fill(void *opaque, const act_fill_t *v) {
+  audit_t *a = opaque;
+  const sg_act_queue_t *q = a->rule->queue;
+  if (v->feed != q->feed)
+    return;
+  if (q->local_array && (!v->depth || v->depth != v->scope) &&
+      a->result.finding == SG_ACT_CLEAR) {
+    note(a, SG_ACT_QUEUE_SCOPE, v->site, v->ordinal);
+    a->result.origin = v->target;
+  }
+  ++a->result.fills;
+}
 static void audit_record(void *opaque, const act_record_event_t *event) {
   audit_t *a = opaque;
   const sg_act_queue_t *q = a->rule->queue;
@@ -5108,6 +5120,7 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
       domain);
   if (status != SHELL_RECORD_OK)
     return SHELL_DEP_ETRUNC;
+  p->on_fill = audit_fill;
   p->on_record = audit_record;
   return SHELL_DEP_OK;
 }
