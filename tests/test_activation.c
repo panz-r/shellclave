@@ -16265,7 +16265,32 @@ static void capture_double_dash_keeps_dash_led_literal(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void assignment_substitution_preserves_nonzero_output_and_status(void) {
+  const char *s = "x=$(fetch) || emit \"$x\"row\n\n";
+  unsigned n = 23;
+  shell_act_entry_t e = clean;
+  e.scalar_output = true;
+  e.bank_size = strlen(s);
+  st_policy_t *p = shape("fetch"), *b = shape("emit row");
+  sg_act_output_t output = {.bytes = FIELD(n, 5)};
+  sg_act_form_t f[] = {{.shape = p, .output = &output}, {.shape = b}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  f[0].raw = 7;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH &&
+        (got.report.requests == 2 && got.report.captures == 1 &&
+         got.report.trimmed == 2 && !got.report.status));
+  f[0].output = NULL;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_UNKNOWN);
+  f[0].output = &output;
+  output.bytes.length = 6;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+  st_policy_free(b);
+}
+
 int main(void) {
+  assignment_substitution_preserves_nonzero_output_and_status();
   capture_double_dash_keeps_dash_led_literal();
   capture_reads_only_selected_cells_and_defaults();
   local_capture_can_read_the_outer_destination();

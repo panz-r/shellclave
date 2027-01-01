@@ -1801,6 +1801,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           goto complete_command;
         }
       }
+      shell_act_output_t output = {0};
       const shell_act_fds_t *effective =
           op->actions || op->pipe_both ? &local_fds : &m->fds;
       if (m->stage)
@@ -1814,6 +1815,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           .command = op->head,
           .args = {projected.values.fields, projected.values.count},
           .ordinal = m->report.requests,
+          .output = op->capture.length ? &output : NULL,
           .drain = op->kind == ACT_DRAIN,
           .character_mode = m->mode,
           .worker = m->worker,
@@ -1862,6 +1864,24 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         st = dispatch(m, &r, &raw);
       if (st != SHELL_DEP_OK)
         return st;
+      if (r.output) {
+        if (!output.known)
+          return SHELL_DEP_EUNMODELED;
+        shell_source_span_t value;
+        unsigned lost;
+        st = shell_act_capture(p->source, p->bank_size, output.bytes, &value,
+                               &lost);
+        if (st != SHELL_DEP_OK)
+          return st;
+        st = act_store(&m->jobs, p->source,
+                       (act_binding_t){.name = op->capture, .value = value});
+        if (st != SHELL_DEP_OK)
+          return st;
+        ++m->report.captures;
+        m->report.trimmed += lost;
+        write_event(m, op, op->capture, (shell_source_span_t){0}, lost);
+        binding_event(m, op->capture);
+      }
       ++m->report.requests;
       if (op->kind == ACT_DRAIN) {
         m->jobs.pipe.completion = raw;
@@ -3085,17 +3105,21 @@ static shell_dep_error_t capture_word(act_program_t *p, unsigned at,
   if (inner.after != stop || inner.site.start + inner.site.length > stop ||
       blanks(s, inner.site.start + inner.site.length, stop) != stop ||
       inner.assign || inner.save || inner.local || inner.background ||
-      inner.override_path || inner.environment_name.length || inner.exporting ||
-      !spelling(s, inner.head, "printf"))
+      inner.override_path || inner.environment_name.length || inner.exporting)
     return SHELL_DEP_EUNMODELED;
   if (local && !function)
     return SHELL_DEP_EUNMODELED;
-  inner.capture = name;
+  bool builtin = spelling(s, inner.head, "printf");
+  if (!builtin && (local || exporting || p->io))
+    return SHELL_DEP_EUNMODELED;
+  if (builtin)
+    inner.capture = name;
   st = emit_request(p, &inner, link, function);
   if (st != SHELL_DEP_OK)
     return st;
-  if (p->ops[p->count - 1u].kind != ACT_CAPTURE_PRINT)
+  if (p->ops[p->count - 1u].kind != (builtin ? ACT_CAPTURE_PRINT : ACT_REQUEST))
     return SHELL_DEP_EUNMODELED;
+  p->ops[p->count - 1u].capture = name;
   p->ops[p->count - 1u].declare_capture = local;
   p->ops[p->count - 1u].exporting = exporting;
   st = connector(s, (unsigned)after, end, tail);
@@ -3887,6 +3911,9 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
       entry->parameter_choices, entry->io, s, n, out);
   if (st != SHELL_DEP_OK)
     return st;
+  out->bank_size = entry->bank_size > n ? entry->bank_size : n;
+  if (out->scalar_output && out->bank_size > 65536u)
+    return SHELL_DEP_ETRUNC;
   if (entry->initial_count) {
     if (n > entry->bank_size || out->coprocess.length)
       return SHELL_DEP_EUNMODELED;

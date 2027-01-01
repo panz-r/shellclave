@@ -200,6 +200,7 @@ typedef struct {
   /* Definition ranges precede the root entry point. */
   unsigned entry, definitions, root_end;
   void (*on_write)(void *, const char *, const act_write_t *);
+  size_t bank_size;
   bool scalar_output;
   bool indexed_arrays;
   bool subshells, has_children, braces;

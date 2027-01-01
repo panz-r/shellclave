@@ -44,7 +44,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
          (f->data != selected->data || f->stream != selected->stream ||
           f->channels != selected->channels ||
           f->handler != selected->handler ||
-          f->flow_role != selected->flow_role || f->cost != selected->cost ||
+          f->flow_role != selected->flow_role ||
+          f->output != selected->output || f->cost != selected->cost ||
           f->change != selected->change || f->attempt != selected->attempt ||
           f->decision_event != selected->decision_event ||
           f->checkpoint != selected->checkpoint ||
@@ -78,6 +79,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
                               .channels = selected->channels,
                               .handler = selected->handler,
                               .flow_role = selected->flow_role,
+                              .output = selected->output,
                               .cost = selected->cost,
                               .change = selected->change,
                               .attempt = selected->attempt,
@@ -2576,6 +2578,11 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
         ++a->frames[d].credit;
     }
   }
+  if (r->output) {
+    if (!f.output || f.helper)
+      return SHELL_DEP_EUNMODELED;
+    *r->output = (shell_act_output_t){.known = true, .bytes = f.output->bytes};
+  }
   *raw = f.raw;
   st = footprint(a, r, f, a->rule);
   if (st != SHELL_DEP_OK)
@@ -2960,7 +2967,7 @@ static void audit_write(void *opaque, const char *s, const act_write_t *event) {
     note(a, SG_ACT_WRITE_SIZE, event->site, event->ordinal);
     return;
   }
-  if (q->deny_format &&
+  if (event->format.length && q->deny_format &&
       (sg_act_classes(a->rule->data, event->format) & q->deny_format)) {
     a->result.write_name = event->name;
     note(a, SG_ACT_WRITE_FORMAT, event->site, event->ordinal);

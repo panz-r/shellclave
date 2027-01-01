@@ -208,12 +208,21 @@ typedef struct shell_act_decision {
   bool positive;      /* True when the guard returned zero. */
   unsigned iteration; /* Body ID for while or until; zero for if. */
 } shell_act_decision_t;
+/* During a single external substitution, the model must supply both
+ * a raw result and complete stdout bytes, even on failure. Set known
+ * and address the immutable bank. No implied output for an empty span
+ * unless explicitly known. The destination is callback-lifetime. */
+typedef struct {
+  bool known;
+  shell_source_span_t bytes;
+} shell_act_output_t;
 /* The provider receives only a reached request. The source and argv
  * borrow immutable storage for this callback. Supply a known raw byte
  * under an explicit invocation contract, or return EUNMODELED. This
  * interface never invokes the requested program. */
 typedef struct {
   const char *source;
+  shell_act_output_t *output; /* NULL outside command substitution. */
   shell_source_span_t site, command;
   const shell_act_fds_t
       *fds; /* Borrowed during callback, NULL outside IO profile. */
@@ -421,6 +430,9 @@ typedef struct {
   /* Includes a single successful printf in an assignment substitution.
    * Successful pipe, child creation and complete output delivery required.
    * No general command language or shell mutation inside the substitution. */
+  /* Also allow a single directly modeled external producer (no IO
+   * profile). Supply exact, NUL-free output via the request. Model a
+   * successful substitution environment and normal completion. */
   bool scalar_output;
   bool saved_results;
   /* Opt-in ordinary indexed arrays with initially absent, writable,

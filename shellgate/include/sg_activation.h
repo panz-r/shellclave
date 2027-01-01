@@ -393,6 +393,11 @@ typedef struct {
   uint64_t published;
   const sg_act_slice_t *recover_slice;
 } sg_act_service_t;
+/* Exact stdout of the corresponding admitted form, covering all raw
+ * results unless explicitly partitioned. Source-bank span is borrowed. */
+typedef struct {
+  shell_source_span_t bytes;
+} sg_act_output_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
   /* NULL declares no nested invocation; otherwise a single successful
@@ -419,8 +424,9 @@ typedef struct {
   /* NULL denotes an inert form. Direct foreground changes only;
    * no inferred ordering for concurrent or wrapped changes. */
   const sg_act_change_t *change;
-  const sg_act_cost_t *cost; /* Required by a window, zero is explicit. */
-  bool decision_event;       /* Direct request selected for branch checking. */
+  const sg_act_output_t *output; /* NULL provides no capture evidence. */
+  const sg_act_cost_t *cost;     /* Required by a window, zero is explicit. */
+  bool decision_event; /* Direct request selected for branch checking. */
   sg_act_checkpoint_t checkpoint; /* Mutually exclusive with input_event. */
   bool input_event; /* Direct request references submitted input. */
   bool frame_event; /* Select the direct command for call-local checks. */
@@ -493,8 +499,9 @@ typedef struct {
   /* NULL denotes an inert form. Direct foreground changes only;
    * no inferred ordering for concurrent or wrapped changes. */
   const sg_act_change_t *change;
-  const sg_act_cost_t *cost; /* Required by a window, zero is explicit. */
-  bool decision_event;       /* Direct request selected for branch checking. */
+  const sg_act_output_t *output; /* NULL provides no capture evidence. */
+  const sg_act_cost_t *cost;     /* Required by a window, zero is explicit. */
+  bool decision_event; /* Direct request selected for branch checking. */
   sg_act_checkpoint_t checkpoint; /* Mutually exclusive with input_event. */
   bool input_event; /* Direct request references submitted input. */
   bool frame_event; /* Select the direct command for call-local checks. */
