@@ -179,6 +179,8 @@ typedef struct {
    * entry bytes; temporary IFS applies to that read only. */
   bool known_ifs;
   shell_record_bytes_t ifs;
+  /* Optional exact bank spelling of REPLY for targetless read. */
+  shell_source_span_t reply;
 } shell_act_inputs_t;
 typedef struct shell_act_cursor shell_act_cursor_t;
 typedef struct {

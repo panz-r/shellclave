@@ -3285,10 +3285,11 @@ static shell_dep_error_t compile_record(act_program_t *p, unsigned at,
     return decoded == SHELL_RECORD_LIMITED ? SHELL_DEP_ETRUNC
                                            : SHELL_DEP_EUNMODELED;
   shell_record_reader_t reader = plan.loop.reader;
-  if (!reader.raw || !reader.target_count)
+  unsigned destinations = reader.target_count ? reader.target_count : 1u;
+  if (!reader.raw || (!reader.target_count && !p->io->inputs->reply.length))
     return SHELL_DEP_EUNMODELED;
-  if (p->count == ACT_OPS || reader.target_count > SHELL_ACT_ARGS ||
-      reader.target_count > ACT_WORDS - p->used)
+  if (p->count == ACT_OPS || destinations > SHELL_ACT_ARGS ||
+      destinations > ACT_WORDS - p->used)
     return SHELL_DEP_ETRUNC;
   act_op_t op = {.kind = ACT_RECORD,
                  .site = {at, stop - at},
@@ -3297,8 +3298,12 @@ static shell_dep_error_t compile_record(act_program_t *p, unsigned at,
                  .reader = reader,
                  .input_fd = plan.loop.fd,
                  .words = p->used,
-                 .count = reader.target_count};
+                 .count = destinations};
   for (unsigned j = 0; j < op.count; ++j) {
+    if (!reader.target_count) {
+      p->words[p->used++] = (act_word_t){.bytes = p->io->inputs->reply};
+      continue;
+    }
     shell_record_bytes_t target = plan.targets[j];
     p->words[p->used++] = (act_word_t){
         .bytes = {(unsigned)(target.data - s), (unsigned)target.length}};
@@ -4219,6 +4224,11 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
     out->single_input = !memchr(s, '\n', n);
   }
   if (entry->io && entry->io->inputs) {
+    shell_source_span_t reply = entry->io->inputs->reply;
+    if (reply.length && (reply.start > out->bank_size ||
+                         reply.length > out->bank_size - reply.start ||
+                         !spelling(s, reply, "REPLY")))
+      return SHELL_DEP_EUNMODELED;
     if (out->uses_jobs || out->foreground_pipes)
       return SHELL_DEP_EUNMODELED;
     if (out->bank_size > SHELL_RECORD_INPUT_LIMIT ||
