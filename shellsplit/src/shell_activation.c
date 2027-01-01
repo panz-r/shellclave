@@ -3350,9 +3350,16 @@ shell_dep_error_t act_expand_bound(const act_jobs_t *state, const char *s,
       shell_dep_error_t status = act_element(state, s, plan[i], args, &hit);
       if (status != SHELL_DEP_OK)
         return status;
-      plan[i] = (act_word_t){
-          .bytes =
-              hit ? hit->value : (shell_source_span_t){plan[i].bytes.start, 0}};
+      shell_source_span_t empty = {plan[i].bytes.start, 0};
+      shell_source_span_t actual = hit ? hit->value : empty;
+      if (plan[i].conditional) {
+        bool present = hit && (!plan[i].nonempty || actual.length);
+        if (present == plan[i].alternate)
+          actual = plan[i].replacement;
+        else if (plan[i].alternate)
+          actual = empty;
+      }
+      plan[i] = (act_word_t){.bytes = actual};
       continue;
     }
     if (plan[i].role != ACT_NAMED)

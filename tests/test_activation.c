@@ -13801,7 +13801,24 @@ static void indexed_setup_fails_before_invocation_and_restores_handles(void) {
         seen.out_fd[0] == 11 && seen.out_fd[1] == 2);
 }
 
+static void indexed_choices_preserve_empty_versus_absent_branches(void) {
+  const char *s = "A[2]=; alpha \"${A[2]-keep}\"; beta \"${A[2]:-use}\"; gamma "
+                  "\"${A[1]-hole}\"; after \"${A[2]+yes}\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.indexed_arrays = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 4 && s[seen.arg[0]] != 'k' &&
+        !memcmp(s + seen.arg[1], "use", 3) &&
+        !memcmp(s + seen.arg[2], "hole", 4) &&
+        !memcmp(s + seen.arg[3], "yes", 3));
+}
+
 int main(void) {
+  indexed_choices_preserve_empty_versus_absent_branches();
   indexed_setup_fails_before_invocation_and_restores_handles();
   quoted_array_pattern_is_literal_and_reloaded_on_retest();
   indexed_transfer_counts_do_not_reparse_shell_code();

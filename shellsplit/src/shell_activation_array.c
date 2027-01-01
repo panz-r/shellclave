@@ -337,6 +337,33 @@ bool act_array_word(const char *s, shell_source_span_t w, act_word_t *out) {
     *out = slice;
     return true;
   }
+  if (ordinary(s, name) && !keys && !count && end - at >= 4u) {
+    unsigned close = at + 1u;
+    while (close < end && s[close] != ']')
+      ++close;
+    if (close + 1u < end) {
+      act_word_t choice = {
+          .role = ACT_ELEMENT, .bytes = name, .conditional = true};
+      if (!subscript(s, (shell_source_span_t){at + 1u, close - at - 1u},
+                     &choice))
+        return false;
+      unsigned cursor = close + 1u;
+      if (s[cursor] == ':') {
+        choice.nonempty = true;
+        ++cursor;
+      }
+      if (cursor >= end || (s[cursor] != '-' && s[cursor] != '+'))
+        return false;
+      choice.alternate = s[cursor++] == '+';
+      choice.replacement = (shell_source_span_t){cursor, end - cursor};
+      for (; cursor < end; ++cursor)
+        if (!shell_ascii_alnum((unsigned char)s[cursor]) &&
+            !shell_ascii_in("_./: -", s[cursor]))
+          return false;
+      *out = choice;
+      return true;
+    }
+  }
   if (!ordinary(s, name) || end - at < 3u || s[end - 1] != ']')
     return false;
   if (count) {

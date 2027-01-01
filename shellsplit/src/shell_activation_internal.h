@@ -25,7 +25,8 @@ typedef enum {
 typedef struct {
   act_role_t role;
   shell_source_span_t fallback;
-  bool nonempty, alternate;
+  bool nonempty, alternate, conditional;
+  shell_source_span_t replacement;
   act_role_t other;
   int other_index;
   shell_source_span_t bytes;

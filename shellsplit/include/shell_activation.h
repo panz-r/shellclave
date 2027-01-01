@@ -408,6 +408,7 @@ typedef struct {
    * non-exported names. No special attributes, tracing, asynchronous
    * jobs or inherited array variables. Explicit canonical decimal
    * indices only. Nounset off; supported vectors are whole quoted words.
+   * Includes literal default and alternate branches on individual cells.
    * At most eight array slots with SHELL_ACT_ARGS populated cells each. */
   bool indexed_arrays;
   /* Optional borrowed initial positional vector (excluding $0), not
