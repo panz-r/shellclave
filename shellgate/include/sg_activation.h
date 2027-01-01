@@ -480,6 +480,9 @@ typedef struct {
                          owner. */
   bool balance_body;  /* With lifo, require all local saves closed at body exit.
                        */
+  /* One-based actual command field, matched against the frozen
+   * element paired with this array iteration. Zero disables. */
+  unsigned element_field;
 } sg_act_pass_t;
 /* One declared producer/consumer relation per rule. The most recent
  * reached producer in this worker must have returned an accepted raw
@@ -901,6 +904,7 @@ typedef enum {
   SG_ACT_PASS_OUTSIDE,
   SG_ACT_PASS_MISSING,
   SG_ACT_PASS_KEY,
+  SG_ACT_PASS_ELEMENT,
   SG_ACT_SOURCE_VERSION,
   SG_ACT_TOOL,
   SG_ACT_SETTINGS,

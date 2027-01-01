@@ -717,6 +717,14 @@ static shell_dep_error_t pass_event(audit_t *a, const shell_act_request_t *r,
       note(a, SG_ACT_PASS_OUTSIDE, r->site, r->ordinal);
     return SHELL_DEP_OK;
   }
+  if (rule->element_field &&
+      (!visit->array.length || rule->element_field > r->args.count ||
+       !key_equal(r->source, visit->element,
+                  r->args.fields[rule->element_field - 1])) &&
+      a->result.finding == SG_ACT_CLEAR) {
+    note(a, SG_ACT_PASS_ELEMENT, r->site, r->ordinal);
+    a->result.pass_id = visit->id;
+  }
   if (rule->same_item) {
     if (!form->keyed || !visit->name.length)
       return SHELL_DEP_EUNMODELED;
