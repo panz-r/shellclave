@@ -287,6 +287,8 @@ typedef struct {
   shell_dep_error_t (*on_persist)(void *, const shell_act_request_t *);
   void (*on_print)(void *, const act_print_t *);
   void (*on_write)(void *, const char *, const act_write_t *);
+  const shell_source_span_t *exit_pool;
+  unsigned exit_pool_count;
   size_t bank_size;
   bool handoffs;
   const shell_act_navigation_t *location;

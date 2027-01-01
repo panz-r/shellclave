@@ -170,6 +170,7 @@ typedef struct {
    * slot, not the ordinal in the returned vector. */
   shell_source_span_t array, key;
   bool by_key;
+  bool synthetic, status; /* Computed field; status marks an exact byte. */
 } shell_act_exit_field_t;
 typedef enum {
   SHELL_ACT_INHERITED,
@@ -882,6 +883,13 @@ typedef struct {
   bool mutable_locale;
   /* No inherited EXIT action. The modeled action is a single direct
    * external request on shell termination, not an arbitrary script. */
+  /* Optional canonical bank fragments for computed action fields,
+   * strictly increasing in byte order (shorter prefix first). At most
+   * 256 entries of up to 256 NUL-free bytes. Borrow through analysis.
+   * Synthetic data only, disjoint from scripts, origins and products.
+   * Without exact spelling, the reached request remains unknown. */
+  const shell_source_span_t *exit_pool;
+  unsigned exit_pool_count;
   bool exit_actions;
   /* SHELL_DEP_ENTRY_CHARACTERS_*; zero means both interpretations
    * must agree on each reached test. */

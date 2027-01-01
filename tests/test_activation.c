@@ -33173,7 +33173,29 @@ static void exit_protected_literals(void) {
         (!seen.count));
 }
 
+static void exit_status_vocabulary(void) {
+  const char *s = "trap 'ack \"$?\"' EXIT; exit 2170217255";
+  unsigned n = 30;
+  shell_act_entry_t e = exit_entry;
+  shell_source_span_t pool[] = {FIELD(30, 1), FIELD(31, 3), FIELD(34, 3)};
+  e.bank_size = 37;
+  e.exit_pool = pool;
+  e.exit_pool_count = 3;
+  st_policy_t *a = shape("ack 217");
+  sg_act_form_t f = {.shape = a};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.report.status == 217);
+  e.exit_pool_count = 1;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_UNKNOWN);
+  e.exit_pool_count = 3;
+  pool[2] = pool[0];
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(a);
+}
+
 int main(void) {
+  exit_status_vocabulary();
   exit_protected_literals();
   exit_lazy_branch();
   exit_latest_match();

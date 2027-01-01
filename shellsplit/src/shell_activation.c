@@ -1159,6 +1159,34 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   m->report.printed_bytes += bytes.length;
   return SHELL_DEP_OK;
 }
+static int exit_compare(const char *a, size_t n, const char *b, size_t m) {
+  int cmp = memcmp(a, b, n < m ? n : m);
+  return cmp ? cmp : n < m ? -1 : n > m ? 1 : 0;
+}
+static shell_dep_error_t exit_intern(const act_program_t *p, const char *data,
+                                     size_t length, shell_source_span_t *out) {
+  unsigned lo = 0, hi = p->exit_pool_count;
+  while (lo < hi) {
+    unsigned mid = lo + (hi - lo) / 2;
+    shell_source_span_t x = p->exit_pool[mid];
+    int cmp = exit_compare(data, length, p->source + x.start, x.length);
+    if (!cmp) {
+      *out = x;
+      return SHELL_DEP_OK;
+    }
+    if (cmp < 0)
+      hi = mid;
+    else
+      lo = mid + 1;
+  }
+  return SHELL_DEP_EUNMODELED;
+}
+static shell_dep_error_t exit_number(const act_program_t *p, unsigned char byte,
+                                     shell_source_span_t *out) {
+  act_subject_t scalar;
+  act_status_subject(byte, &scalar);
+  return exit_intern(p, scalar.bytes, scalar.length, out);
+}
 /* Freeze only the selected evidence, not the caller's full frame. */
 static shell_dep_error_t exit_positional(const act_frame_t *frame, unsigned pos,
                                          act_registration_t *slot) {
@@ -2153,9 +2181,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         a.protected_value = w->limited;
         a.name = w->bytes;
         act_registration_t *slot = m->registration.slots + j;
-        if (w->role == ACT_CHOICE || w->role == ACT_MATCH ||
-            w->role == ACT_VECTOR || w->role == ACT_VALUES ||
-            w->role == ACT_KEYS || w->role == ACT_ELEMENT) {
+        if (w->role == ACT_RESULT || w->role == ACT_CHOICE ||
+            w->role == ACT_MATCH || w->role == ACT_VECTOR ||
+            w->role == ACT_VALUES || w->role == ACT_KEYS ||
+            w->role == ACT_ELEMENT) {
           a.name = (shell_source_span_t){0};
           a.kind = ACT_EXIT_LOOKUP;
           *slot = (act_registration_t){.action = a, .window = w};
@@ -3898,6 +3927,17 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
     unsigned total = 0;
     for (unsigned k = 0; k < m.registration.count; ++k) {
       const act_registration_t *slot = m.registration.slots + k;
+      if (slot->window && slot->window->role == ACT_RESULT) {
+        if (total == SHELL_ACT_ARGS)
+          return SHELL_DEP_ETRUNC;
+        unsigned j = total++;
+        st = exit_number(p, result.byte, fields + j);
+        if (st)
+          return st;
+        evidence[j] = (shell_act_exit_field_t){
+            .phase = SHELL_ACT_EXIT_LATE, .synthetic = true, .status = true};
+        continue;
+      }
       if (slot->window && (slot->window->role == ACT_KEYS ||
                            slot->window->role == ACT_VALUES)) {
         act_window_t view;
@@ -4849,6 +4889,12 @@ static shell_dep_error_t exit_words(act_program_t *p, shell_source_span_t word,
     if (s[word.start] == 39 && p->choices &&
         act_choice_decode(s, part, &window)) {
       p->words[p->used++] = window;
+      ++op->count;
+      continue;
+    }
+    if (s[word.start] == 39 &&
+        (spelling(s, part, "\"$?\"") || spelling(s, part, "\"${?}\""))) {
+      p->words[p->used++] = (act_word_t){.role = ACT_RESULT};
       ++op->count;
       continue;
     }
@@ -6767,6 +6813,24 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
       (out->uses_exit || out->coprocess.length ||
        ((entry->io->read_mask | entry->io->write_mask) & 7u) != 7u))
     return SHELL_DEP_EUNMODELED;
+  if (entry->exit_pool_count > 256u)
+    return SHELL_DEP_ETRUNC;
+  for (unsigned j = 0; j < entry->exit_pool_count; ++j) {
+    shell_source_span_t x = entry->exit_pool[j];
+    size_t bound = entry->products ? entry->products->base : entry->bank_size;
+    if (x.length > ACT_CASE_BYTES)
+      return SHELL_DEP_ETRUNC;
+    if (x.start < n || x.start > bound || x.length > bound - x.start ||
+        memchr(s + x.start, 0, x.length))
+      return SHELL_DEP_EUNMODELED;
+    if (j) {
+      shell_source_span_t prev = entry->exit_pool[j - 1];
+      if (exit_compare(s + prev.start, prev.length, s + x.start, x.length) >= 0)
+        return SHELL_DEP_EUNMODELED;
+    }
+  }
+  out->exit_pool = entry->exit_pool;
+  out->exit_pool_count = entry->exit_pool_count;
   if (out->uses_exit && !entry->exit_actions)
     return SHELL_DEP_EUNMODELED;
   if (out->coprocess.length && !entry->fixed_drain)
