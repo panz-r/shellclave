@@ -28113,7 +28113,39 @@ static void reverse_consumption_preserves_count_but_breaks_order(void) {
   st_policy_free(z);
 }
 
+static void unsuccessful_billing_cannot_settle_capture(void) {
+  const char *s = "[[ inv42 =~ inv([0-9]+) ]]; bill \"${BASH_REMATCH[1]}\"";
+  unsigned n = strlen(s);
+  shell_act_entry_t e = clean;
+  e.conditions = e.decimal_matches = e.extended_loops = e.case_dispatch = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  st_policy_t *b = shape("bill *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = b, .key = 1}, {.shape = z}};
+  sg_act_match_use_t use = {.field = 1, .group = 1};
+  f[0].match_use = &use;
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_matches_t spec = {.pattern = {"inv([0-9]+)", 11}};
+  rule.matches = &spec;
+  sg_act_outcomes_t ok = {{1}};
+  use.accepted = &ok;
+  spec.require_all = true;
+  f[0].raw = 7;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_CAPTURE_UNUSED && got.rejected_uses == 1 &&
+        !got.consumed_hits);
+  ok.bits[0] |= 128;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).consumed_hits == 1);
+  ok.bits[0] = 1;
+  f[0].raw = 0;
+  f[0].alternative = true;
+  f[0].other = 7;
+  CHECK(sg_act_paths(s, n, &e, &rule).witness.finding == SG_ACT_CAPTURE_UNUSED);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  unsuccessful_billing_cannot_settle_capture();
   reverse_consumption_preserves_count_but_breaks_order();
   lost_matching_item_remains_due_on_early_exit();
   duplicate_use_is_not_a_second_invoice();

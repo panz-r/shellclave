@@ -3111,7 +3111,8 @@ static unsigned capture_index(const audit_t *a, unsigned identity) {
 }
 static shell_dep_error_t require_capture(audit_t *a,
                                          const shell_act_request_t *r,
-                                         const sg_act_match_use_t *use) {
+                                         const sg_act_match_use_t *use,
+                                         unsigned char raw) {
   if (!use->field || use->group > 1)
     return SHELL_DEP_EUNMODELED;
   const shell_act_match_ref_t *ref = r->matches && use->field <= r->args.count
@@ -3188,6 +3189,10 @@ static shell_dep_error_t require_capture(audit_t *a,
       note(a, SG_ACT_CAPTURE_PAIR, r->site, r->ordinal);
       return SHELL_DEP_OK;
     }
+  }
+  if (!permits_byte(use->accepted, raw)) {
+    ++a->result.rejected_uses;
+    return SHELL_DEP_OK;
   }
   if (a->rule->matches) {
     unsigned index = capture_index(a, ref->identity);
@@ -3582,7 +3587,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       return st;
   }
   if (f.match_use) {
-    st = require_capture(a, r, f.match_use);
+    st = require_capture(a, r, f.match_use, f.raw);
     if (st)
       return st;
   }

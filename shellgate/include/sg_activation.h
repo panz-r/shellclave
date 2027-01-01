@@ -914,6 +914,9 @@ typedef struct {
   unsigned
       mate; /* Optional one-based field requiring the other group
              * of this very match, not a byte-compatible independent match. */
+  const sg_act_outcomes_t *accepted; /* Optional borrowed set of raw
+                                      * statuses that settle a hit. Origin
+                                      * checks apply even on failure. */
   unsigned field, group;
 } sg_act_match_use_t;
 struct sg_act_companion {
@@ -2099,8 +2102,9 @@ typedef struct {
       offending_option; /* Actual byte, not the diagnostic marker. */
   unsigned selected_hits, selected_misses; /* Dynamic occurrences, not sites. */
   unsigned
-      consumed_hits;     /* Distinct selected successes with an accepted use. */
-  unsigned capture_uses; /* Reached fields with a proven capture. */
+      consumed_hits; /* Distinct selected successes with an accepted use. */
+  unsigned rejected_uses;   /* Valid origin, non-settling status. */
+  unsigned capture_uses;    /* Reached fields with a proven capture. */
   unsigned handled_options; /* Distinct demanded scans handled. */
   sg_act_outcomes_t
       option_bytes; /* Selected option results, excluding end probes. */
