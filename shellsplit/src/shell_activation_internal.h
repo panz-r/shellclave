@@ -59,7 +59,13 @@ act_completion_t act_complete(unsigned char raw, bool errexit, bool tested,
  * incoming is the list connector owned by the current instruction. All
  * indices and field spans are established by lowering, not by the model. */
 enum { ACT_OPS = 96, ACT_WORDS = 192, ACT_STEPS = 512 };
-typedef enum { ACT_REQUEST, ACT_FIXED, ACT_CALL } act_kind_t;
+typedef enum {
+  ACT_REQUEST,
+  ACT_FIXED,
+  ACT_CALL,
+  ACT_RETURN_BYTE,
+  ACT_RETURN_LAST
+} act_kind_t;
 typedef struct {
   act_kind_t kind;
   act_link_t incoming;

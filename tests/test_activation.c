@@ -160,7 +160,36 @@ static void nested_calls_get_their_own_frames(void) {
         report.aborted && report.status == 9 && s.count == 1);
 }
 
+static void return_unwinds_one_frame_not_the_parent(void) {
+  act_program_t p = {.source = "a b c",
+                     .entry = 3,
+                     .count = 5,
+                     .definitions = 1,
+                     .defs = {{.begin = 0, .end = 3}},
+                     .ops = {{.head = FIELD(0, 1)},
+                             {.kind = ACT_RETURN_LAST},
+                             {.head = FIELD(2, 1)},
+                             {.kind = ACT_CALL},
+                             {.head = FIELD(4, 1), .incoming = ACT_OR}},
+                     .errexit = true};
+  shell_act_report_t r;
+  seen_t s = {.status = {29, 0}};
+  CHECK(act_analyze(&p, observe, &s, &r) == SHELL_DEP_OK && !r.aborted &&
+        s.count == 2 && s.head[1] == 4 && s.tested[0]);
+  p.ops[1].kind = ACT_RETURN_BYTE;
+  p.ops[1].value = 0;
+  s = (seen_t){.status = {7}};
+  CHECK(act_analyze(&p, observe, &s, &r) == SHELL_DEP_OK && s.count == 1 &&
+        !r.status);
+  p.ops[1].value = 255;
+  p.ops[4].incoming = ACT_ALWAYS;
+  s = (seen_t){0};
+  CHECK(act_analyze(&p, observe, &s, &r) == SHELL_DEP_OK && r.status == 255 &&
+        r.aborted && s.count == 1);
+}
+
 int main(void) {
+  return_unwinds_one_frame_not_the_parent();
   nested_calls_get_their_own_frames();
   only_reached_requests_get_status();
   canonical_call_fields_do_not_reparse_values();

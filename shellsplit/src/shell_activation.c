@@ -158,6 +158,14 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     if (!context.run)
       continue;
     unsigned char raw = op->value;
+    if (op->kind == ACT_RETURN_BYTE || op->kind == ACT_RETURN_LAST) {
+      if (!m->stack.depth)
+        return SHELL_DEP_EUNMODELED;
+      if (op->kind == ACT_RETURN_LAST)
+        raw = current.byte;
+      current = act_complete(raw, p->errexit, context.tested, true);
+      break;
+    }
     if (op->kind == ACT_CALL) {
       act_values_t values;
       shell_dep_error_t st =
