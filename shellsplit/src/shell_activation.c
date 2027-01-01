@@ -74,15 +74,16 @@ shell_dep_error_t act_expand(const act_word_t *words, unsigned count,
   return SHELL_DEP_OK;
 }
 
-shell_dep_error_t act_enter(act_stack_t *s, unsigned definition,
-                            const act_values_t *values, bool tested) {
+static shell_dep_error_t push_call(act_stack_t *s, unsigned definition,
+                                   const act_values_t *values, bool tested,
+                                   bool ranked) {
   if (s->depth == SHELL_SAIR_MAX_ACTIVE_FUNCTIONS)
     return SHELL_DEP_ETRUNC;
   for (unsigned k = s->depth; k; --k) {
     const act_frame_t *prior = &s->frames[k - 1u];
     if (prior->definition != definition)
       continue;
-    if (values->count >= prior->entry_count)
+    if (!ranked && values->count >= prior->entry_count)
       return SHELL_DEP_EUNMODELED;
     break;
   }
@@ -99,6 +100,10 @@ shell_dep_error_t act_enter(act_stack_t *s, unsigned definition,
   memcpy(f->values.fields, values->fields,
          values->count * sizeof *values->fields);
   return SHELL_DEP_OK;
+}
+shell_dep_error_t act_enter(act_stack_t *s, unsigned definition,
+                            const act_values_t *values, bool tested) {
+  return push_call(s, definition, values, tested, false);
 }
 void act_leave(act_stack_t *s) { --s->depth; }
 
@@ -3698,7 +3703,25 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         }
       }
       unsigned d = op->definition;
-      st = act_enter(&m->stack, d, &call.values, context.tested);
+      const shell_act_descent_t *plan = p->descent;
+      shell_source_span_t name = p->defs[d].name;
+      bool ranked = plan && plan->definition.start == name.start &&
+                    plan->definition.length == name.length;
+      unsigned rank = 0;
+      if (ranked) {
+        if (!plan->field || plan->field > call.values.count ||
+            !act_array_number(p->source, call.values.fields[plan->field - 1],
+                              &rank))
+          return SHELL_DEP_EUNMODELED;
+        for (const shell_act_call_t *parent = m->call; parent;
+             parent = parent->caller)
+          if (parent->ranked) {
+            if (rank >= parent->rank)
+              return SHELL_DEP_EUNMODELED;
+            break;
+          }
+      }
+      st = push_call(&m->stack, d, &call.values, context.tested, ranked);
       if (st != SHELL_DEP_OK)
         return st;
       act_trace_t *trace = &m->stack.frames[m->stack.depth - 1u].trace;
@@ -3719,6 +3742,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           .cwd = m->jobs.cwd,
           .fds = p->io ? &entry_fds : NULL,
           .entry = {call.values.fields, call.values.count},
+          .ranked = ranked,
+          .rank = rank,
           .caller = m->call,
           .site = op->site,
           .name = p->defs[d].name,
@@ -7279,6 +7304,7 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
       entry->parameter_choices, entry->handoffs, entry->io, s, n, out);
   if (st != SHELL_DEP_OK)
     return st;
+  out->descent = entry->descent;
   out->counter_array = entry->counter_array;
   out->counter_name = entry->counter_name;
   out->bank_size = entry->bank_size > n ? entry->bank_size : n;

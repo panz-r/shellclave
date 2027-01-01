@@ -367,6 +367,15 @@ typedef struct shell_act_child {
   shell_source_span_t site;
   bool tested;
 } shell_act_child_t;
+/* Optional ranking certificate for one definition (exact source
+ * name span). Each activation must supply a canonical unsigned
+ * decimal field (one-based, at most UINT32_MAX). Recursive entries
+ * must decrease it strictly against the nearest still-live entry.
+ * Other definitions retain ordinary arity descent. No depth extension. */
+typedef struct {
+  shell_source_span_t definition;
+  unsigned field;
+} shell_act_descent_t;
 /* Synchronous dynamic call chain, innermost first. Borrowed only for
  * this callback. No synthetic root; unwound EXIT contexts have no chain. */
 typedef struct shell_act_call {
@@ -386,6 +395,8 @@ typedef struct shell_act_call {
   /* After the call's own setup, before nested redirections. NULL
    * without IO. Borrow for the same lifetime as this call record. */
   const shell_act_fds_t *fds;
+  bool ranked;
+  unsigned rank; /* Valid with ranked, fixed at entry. */
 } shell_act_call_t;
 /* Reached condition bodies. The decision keeps the actual guard's
  * completion, not the current $? inside the body. Probe commands
@@ -796,6 +807,8 @@ typedef struct {
    * initializer for every counted loop, including empty initializers. */
   /* Optional indexed array name to project beside the counter.
    * Requires indexed_arrays and a modeled map on body entry. */
+  const shell_act_descent_t
+      *descent; /* Optional, borrowed for this analysis. */
   shell_source_span_t counter_array;
   shell_source_span_t counter_name;
   const shell_act_numbers_t *numbers;
