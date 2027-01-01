@@ -126,6 +126,12 @@ typedef struct {
   shell_source_span_t span;
   uint64_t classes;
 } sg_act_mark_t;
+/* Borrow a canonical absolute file key in the common lexical CWD.
+ * Equal names merge their masks. No physical alias evidence. */
+typedef struct {
+  sg_effect_operand_bytes_t path;
+  uint64_t deny;
+} sg_act_data_file_t;
 typedef struct {
   /* Borrow up to SG_EFFECT_MAX_RULES nonoverlapping ranges with
    * strictly increasing starts. Empty marks select only an exact
@@ -137,6 +143,8 @@ typedef struct {
       deny_output_path; /* Open-name origins, not file contents. */
   uint64_t
       deny_inherited[SHELL_ACT_FDS]; /* Indexed by the ORIGINAL descriptor. */
+  const sg_act_data_file_t *files; /* Complete monitored set; NULL if empty. */
+  size_t file_count;
   const sg_act_mark_t *marks;
   size_t count;
 } sg_act_data_t;

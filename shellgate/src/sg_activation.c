@@ -1256,6 +1256,25 @@ static void data_note(audit_t *a, const shell_act_request_t *r,
   a->result.origin = value;
   a->result.data_field = field;
 }
+static shell_dep_error_t data_file(audit_t *a, const sg_act_path_t *path,
+                                   uint64_t *deny) {
+  const sg_act_data_t *data = a->rule->data;
+  if (data->file_count > SG_EFFECT_MAX_RULES)
+    return SHELL_DEP_ETRUNC;
+  *deny = 0;
+  for (size_t i = 0; i < data->file_count; i++) {
+    const sg_act_data_file_t *f = data->files + i;
+    if (a->remaining) {
+      if (*a->remaining <= f->path.length)
+        return SHELL_DEP_ETRUNC;
+      *a->remaining -= f->path.length + 1;
+    }
+    sg_act_path_t key = {.field = f->path, .length = f->path.length};
+    if (!sg_act_path_compare(path, &key))
+      *deny |= f->deny;
+  }
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t data_route(audit_t *a, const shell_act_request_t *r,
                                     unsigned fd, uint64_t classes,
                                     unsigned field,
@@ -1269,6 +1288,16 @@ static shell_dep_error_t data_route(audit_t *a, const shell_act_request_t *r,
   uint64_t bad = 0;
   if (slot->mode == SHELL_ACT_INHERITED)
     bad = classes & data->deny_inherited[slot->origin - 1u];
+  else if (data->file_count && slot->path.length) {
+    sg_act_path_t path;
+    uint64_t denied;
+    if (!fd_path(r, slot, a->rule->cwd, &path))
+      return SHELL_DEP_EUNMODELED;
+    shell_dep_error_t st = data_file(a, &path, &denied);
+    if (st != SHELL_DEP_OK)
+      return st;
+    bad = denied & classes;
+  }
   /* Route classes. */
   if (bad && a->result.finding == SG_ACT_CLEAR) {
     data_note(a, r, SG_ACT_DATA_OUTPUT, field, origin, bad);
