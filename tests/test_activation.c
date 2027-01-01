@@ -3809,6 +3809,48 @@ static void inherited_values_feed_the_same_argument_store(void) {
         SHELL_DEP_OK);
 }
 
+typedef struct {
+  unsigned count, length[8], start[8];
+  bool present[8];
+} env_seen_t;
+static shell_dep_error_t observe_env(const shell_act_request_t *r,
+                                     unsigned char *raw, void *opaque) {
+  env_seen_t *v = opaque;
+  unsigned j = v->count++;
+  CHECK(j < 8);
+  shell_source_span_t field = {0};
+  shell_dep_error_t st =
+      shell_act_environment(r, "MODE", 4, v->present + j, &field);
+  v->length[j] = field.length;
+  v->start[j] = field.start;
+  *raw = 0;
+  return st;
+}
+static void launch_environment_reads_dynamic_bindings(void) {
+  const char *s = "op; MODE=; op"
+                  "MODEyes";
+  unsigned n = 13;
+  shell_act_entry_t e = clean;
+  shell_act_initial_t init = {
+      .name = FIELD(n, 4), .value = FIELD(n + 4, 3), .exported = true};
+  e.initial = &init;
+  e.initial_count = 1;
+  e.bank_size = strlen(s);
+  env_seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, n, &e, observe_env, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 2 && seen.present[0] && seen.present[1] &&
+        seen.length[0] == 3 && !seen.length[1]);
+  init.exported = false;
+  seen = (env_seen_t){0};
+  CHECK(shell_act_analyze(s, n, &e, observe_env, &seen, &report) ==
+            SHELL_DEP_OK &&
+        !seen.present[0] && !seen.present[1]);
+  CHECK(shell_act_analyze(s, n, &clean, observe_env, &seen, &report) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 static void short_index_is_scoped_and_demand_driven(void) {
   st_policy_t *p = shape("fetch *");
   sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
@@ -3838,6 +3880,7 @@ static void short_index_is_scoped_and_demand_driven(void) {
 
 int main(void) {
   short_index_is_scoped_and_demand_driven();
+  launch_environment_reads_dynamic_bindings();
   inherited_values_feed_the_same_argument_store();
   entry_projection_rejects_duplicate_and_special_names();
   export_attribute_belongs_to_the_destination();

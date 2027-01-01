@@ -162,6 +162,9 @@ typedef struct {
   unsigned worker;
   unsigned activations[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
 } act_machine_t;
+struct shell_act_environment {
+  const act_machine_t *machine;
+};
 static shell_dep_error_t dispatch(act_machine_t *m, shell_act_request_t *r,
                                   unsigned char *raw) {
   if (m->program->search) {
@@ -175,6 +178,8 @@ static shell_dep_error_t dispatch(act_machine_t *m, shell_act_request_t *r,
     if (st != SHELL_DEP_OK)
       return st;
   }
+  shell_act_environment_t view = {.machine = m};
+  r->environment = &view;
   return m->model(r, raw, m->context);
 }
 static bool identifier(const char *s, shell_source_span_t n);
@@ -2262,4 +2267,29 @@ shell_dep_error_t act_initial_check(const char *s, size_t size,
         return SHELL_DEP_EUNMODELED;
   }
   return SHELL_DEP_OK;
+}
+
+shell_dep_error_t shell_act_environment(const shell_act_request_t *r,
+                                        const char *name, size_t length,
+                                        bool *present,
+                                        shell_source_span_t *value) {
+  if (!r->environment)
+    return SHELL_DEP_EUNMODELED;
+  const act_machine_t *m = r->environment->machine;
+  for (unsigned j = 0; j < m->program->initial_count; ++j) {
+    shell_source_span_t n = m->program->initial[j].name;
+    if (n.length != length || memcmp(r->source + n.start, name, length))
+      continue;
+    const act_binding_t *b = act_lookup(&m->jobs, r->source, n);
+    if (!b || !b->exported) {
+      *present = false;
+      return SHELL_DEP_OK;
+    }
+    if (b->kind != ACT_BIND_BYTES)
+      return SHELL_DEP_EUNMODELED;
+    *value = b->value;
+    *present = true;
+    return SHELL_DEP_OK;
+  }
+  return SHELL_DEP_EUNMODELED;
 }

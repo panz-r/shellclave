@@ -21,6 +21,7 @@ shell_dep_error_t shell_act_slice(shell_act_args_t args, int offset,
                                   bool limited, unsigned length,
                                   shell_act_args_t *out) SHELL_NONNULL(5);
 
+typedef struct shell_act_environment shell_act_environment_t;
 /* The provider receives only a reached request. The source and argv
  * borrow immutable storage for this callback. Supply a known raw byte
  * under an explicit invocation contract, or return EUNMODELED. This
@@ -30,6 +31,7 @@ typedef struct {
   shell_source_span_t site, command;
   shell_act_args_t args;
   unsigned ordinal, depth;
+  const shell_act_environment_t *environment; /* Borrow only inside callback. */
   uint64_t executable;     /* Zero only outside the optional search profile. */
   unsigned character_mode; /* Effective at this request. */
   /* Worker is zero in the parent. Bit worker-1 identifies a launch in
@@ -45,6 +47,13 @@ typedef struct {
   shell_source_span_t action_name, registered;
   unsigned char incoming_exit;
 } shell_act_request_t;
+/* Query an exact ordinary name at this request. On OK, present
+ * distinguishes absence from empty. Value is meaningful only if
+ * present. No ambient process environment is consulted. */
+shell_dep_error_t
+shell_act_environment(const shell_act_request_t *request, const char *name,
+                      size_t length, bool *present, shell_source_span_t *value)
+    SHELL_NONNULL(1, 2, 4, 5);
 typedef shell_dep_error_t (*shell_act_model_fn)(
     const shell_act_request_t *request, unsigned char *raw, void *context);
 /* Encode actual fields directly. A short capacity reports the required
