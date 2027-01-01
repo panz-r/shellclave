@@ -12499,7 +12499,28 @@ static void root_case_retest_reads_updated_frame(void) {
         seen.arm[1] == 2);
 }
 
+static void positional_prefix_does_not_replace_inherited_value(void) {
+  const char *s = "MODE=\"$1\" alpha; beta"
+                  "newold";
+  unsigned n = (unsigned)strlen(s) - 6;
+  shell_source_span_t word = FIELD(n, 3);
+  shell_act_args_t initial = {&word, 1};
+  shell_act_initial_t base = {
+      .name = FIELD(0, 4), .value = FIELD(n + 3, 3), .exported = true};
+  shell_act_entry_t e = clean;
+  e.positionals = &initial;
+  e.initial = &base;
+  e.initial_count = 1;
+  e.bank_size = strlen(s);
+  env_seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, n, &e, observe_env, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 2 && seen.start[0] == n && seen.start[1] == n + 3);
+}
+
 int main(void) {
+  positional_prefix_does_not_replace_inherited_value();
   root_case_retest_reads_updated_frame();
   root_arity_tracks_shift_and_exhaustion();
   root_loop_keeps_snapshot_when_shifted();

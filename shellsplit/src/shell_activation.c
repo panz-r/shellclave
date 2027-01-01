@@ -1983,8 +1983,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       break;
     }
   if (r->override_path || r->environment_name.length) {
-    if (op.kind != ACT_REQUEST ||
-        (!function && r->prefix.role != ACT_LITERAL &&
+    if (op.kind != ACT_REQUEST || r->prefix.role == ACT_VECTOR ||
+        (!function && !p->positionals && r->prefix.role != ACT_LITERAL &&
          r->prefix.role != ACT_NAMED && r->prefix.role != ACT_CHOICE))
       return SHELL_DEP_EUNMODELED;
     op.override_path = r->override_path;
