@@ -2579,6 +2579,11 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     }
   }
   if (r->output) {
+    if (a->rule->write && a->rule->write->forbid_masking &&
+        r->masks_output_status && f.raw && a->result.finding == SG_ACT_CLEAR) {
+      a->result.prior_status = f.raw;
+      note(a, SG_ACT_WRITE_MASKED, r->site, r->ordinal);
+    }
     if (!f.output || f.helper)
       return SHELL_DEP_EUNMODELED;
     if (f.output->field) {

@@ -16355,7 +16355,31 @@ static void declaration_success_is_distinct_from_producer_success(void) {
   st_policy_free(b);
 }
 
+static void masked_capture_policy_keeps_original_raw_byte(void) {
+  const char *s = "f(){ local x=$(fetch); }; fbytes";
+  unsigned n = 27;
+  shell_act_entry_t e = clean;
+  e.scalar_output = true;
+  e.bank_size = strlen(s);
+  st_policy_t *p = shape("fetch"), *b = shape("emit *");
+  sg_act_output_t output = {.bytes = FIELD(n, 5)};
+  sg_act_form_t f[] = {{.shape = p, .output = &output}, {.shape = b}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  f[0].raw = 7;
+  sg_act_scalar_write_t w = {0};
+  rule.write = &w;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && (!got.report.status));
+  w.forbid_masking = true;
+  got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_WRITE_MASKED && got.prior_status == 7 &&
+        !got.report.status);
+  st_policy_free(p);
+  st_policy_free(b);
+}
+
 int main(void) {
+  masked_capture_policy_keeps_original_raw_byte();
   declaration_success_is_distinct_from_producer_success();
   capture_output_can_retain_argument_origin();
   capture_failure_never_borrows_success_bytes();
