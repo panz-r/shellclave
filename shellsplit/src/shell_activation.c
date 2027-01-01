@@ -1566,7 +1566,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       }
       if (st != SHELL_DEP_OK)
         return st;
-      current = act_complete(raw, p->errexit, context.tested, false);
+      current = act_complete(op->negated ? !raw : raw, p->errexit,
+                             context.tested, false);
       if (current.reason == ACT_ABORT)
         break;
       continue;
@@ -4259,10 +4260,10 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       act_op_t *item = &p->ops[p->count - 1u];
       if (item->background ||
           (item->kind != ACT_CALL && item->kind != ACT_REQUEST &&
-           item->kind != ACT_FIXED && item->kind != ACT_SHADOW &&
-           item->kind != ACT_PRINT_STREAM && item->kind != ACT_PRINT_SET &&
-           item->kind != ACT_TEST && item->kind != ACT_GLOB_TEST &&
-           item->kind != ACT_PIPE_QUERY))
+           item->kind != ACT_WAIT && item->kind != ACT_FIXED &&
+           item->kind != ACT_SHADOW && item->kind != ACT_PRINT_STREAM &&
+           item->kind != ACT_PRINT_SET && item->kind != ACT_TEST &&
+           item->kind != ACT_GLOB_TEST && item->kind != ACT_PIPE_QUERY))
         return SHELL_DEP_EUNMODELED;
       item->negated = true;
     }

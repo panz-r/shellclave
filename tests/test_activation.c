@@ -22753,7 +22753,31 @@ static void retirement_sets_preserve_unselected_work(void) {
   st_policy_free(z);
 }
 
+static void negated_wait_retains_the_failing_child(void) {
+  const char *s = "set -e; alpha & ! wait -n -p p && inspect A";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.fixed_jobs = true;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.next_jobs = true;
+  seen.status[0] = 7;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.last_join.raw == 7 && !r.status && !r.aborted && seen.count == 2 &&
+        !r.pending);
+  s = "set -e; alpha & ! wait \"$!\"";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_OK &&
+        r.status == 1 && !r.aborted && !r.pending);
+}
+
 int main(void) {
+  negated_wait_retains_the_failing_child();
   retirement_sets_preserve_unselected_work();
   next_choice_preserves_status_and_identity();
   wait_assignment_is_atomic_after_operand_expansion();
