@@ -4690,6 +4690,16 @@ static void audit_print(void *opaque, const act_print_t *event) {
       a->result.longest_record = a->result.tail_bytes;
   if (q->bound_record && a->result.longest_record > q->max_record)
     note(a, SG_ACT_STREAM_WIDTH, event->site, event->ordinal);
+  if (event->actual.count && q->supplied) {
+    for (unsigned j = 0; j < bytes->cycles; j++)
+      if (bytes->supplied[j] != q->supplied &&
+          a->result.finding == SG_ACT_CLEAR) {
+        note(a, SG_ACT_STREAM_ARITY, event->site, event->ordinal);
+        a->result.supplied_columns = bytes->supplied[j];
+        a->result.cycle = j + 1u;
+        break;
+      }
+  }
   if (event->actual.count && q->exact_arity &&
       (bytes->missing || bytes->consumed + 1 != event->actual.count))
     note(a, SG_ACT_STREAM_ARITY, event->site, event->ordinal);

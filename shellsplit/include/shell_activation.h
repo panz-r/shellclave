@@ -874,7 +874,10 @@ typedef struct {
                  numbers write zero and fail. Diagnostics excluded. */
   unsigned
       end[SHELL_ACT_ARGS]; /* Exclusive end per pass, including cancellation. */
-  bool cancelled;          /* %b operand suppressed all following output. */
+  unsigned char supplied[SHELL_ACT_ARGS]; /* Actual operand count per pass,
+                                             including width/precision,
+                                             excluding implicit defaults. */
+  bool cancelled; /* %b operand suppressed all following output. */
   char bytes[SHELL_ACT_BYTES];
 } shell_act_bytes_t;
 shell_dep_error_t shell_act_format(const char *bank, size_t size,

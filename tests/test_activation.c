@@ -29956,7 +29956,34 @@ static void quoted_separator_bytes_are_not_reinterpreted_as_empty_ifs(void) {
   }
 }
 
+static void printf_cycle_arity_uses_consumed_not_defaulted_values(void) {
+  const char *s = "mapfile -t a; printf '%s=%s\\n' "
+                  "\"${a[@]}\"a\n1\nb\n0123456789101112131415";
+  unsigned n = 40;
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = e.conditions = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.bank_size = n + 6 + 22;
+  shell_act_feed_t feed = {.bytes = FIELD(n, 6), .seekable = true};
+  shell_act_inputs_t input = {
+      .feeds = &feed, .count = 1, .array_indices = FIELD(n + 6, 22)};
+  shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+  e.io = &io;
+  io.print_stream = true;
+  sg_act_queue_t queue = {
+      .delimiter = '\n', .require_reads = true, .aligned = true};
+  sg_act_transcript_t stream = {.delimiter = '\n'};
+  sg_act_rule_t rule = {.queue = &queue, .stream = &stream};
+  stream.supplied = 2;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_STREAM_ARITY && got.cycle == 2 &&
+        got.supplied_columns == 1 && got.emitted == 7);
+  stream.supplied = 0;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+}
+
 int main(void) {
+  printf_cycle_arity_uses_consumed_not_defaulted_values();
   quoted_separator_bytes_are_not_reinterpreted_as_empty_ifs();
   array_tail_recovery_checks_real_element_after_failed_read();
   mixed_ifs_array_does_not_trim_nonwhitespace_empty_cells();

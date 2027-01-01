@@ -346,6 +346,8 @@ typedef struct {
                               terminated final row and a distinct separator. */
   uint64_t required_columns; /* Bit j demands payload in column j+1. Requires
                                 columns 1..64. */
+  unsigned supplied; /* Nonzero: require exactly this many actual operands per
+                        builtin printf pass. */
   bool frame_cycles; /* Builtins: require exactly one terminated record per
                         actual format pass. */
 } sg_act_transcript_t;
@@ -2107,6 +2109,7 @@ typedef struct {
   shell_source_span_t
       write_name;         /* Resolved destination at first output violation. */
   unsigned stream_origin; /* First selected open when shared_open. */
+  unsigned cycle;         /* One-based offending format pass when available. */
   unsigned emissions;     /* Selected calls, including zero bytes. */
   bool partial_record;    /* Nonempty unterminated suffix. */
   uint64_t records;       /* Selected terminators, not calls. */

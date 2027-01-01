@@ -157,9 +157,9 @@ shell_dep_error_t shell_act_format(const char *bank, size_t size,
   shell_source_span_t fmt = args.fields[0];
   const char *s = bank + fmt.start;
   shell_act_bytes_t b = {0};
-  unsigned next = 1;
+  unsigned next = 1, begin;
   do {
-    unsigned begin = next;
+    begin = next;
     ++b.cycles;
     for (unsigned i = 0; i < fmt.length; i++) {
       if (s[i] == '\\') {
@@ -257,11 +257,13 @@ shell_dep_error_t shell_act_format(const char *bank, size_t size,
       }
     }
     b.end[b.cycles - 1] = b.length;
+    b.supplied[b.cycles - 1] = (unsigned char)(next - begin);
     if (next == begin)
       break;
   } while (next < args.count);
 finish:
   b.end[b.cycles - 1] = b.length;
+  b.supplied[b.cycles - 1] = (unsigned char)(next - begin);
   b.consumed = next - 1;
   *out = b;
   return SHELL_DEP_OK;
