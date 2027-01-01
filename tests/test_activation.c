@@ -26461,7 +26461,33 @@ shift_after_getopts_keeps_the_first_operand_and_all_empty_fields(void) {
         r.cursor.index == 1);
 }
 
+static void
+index_projection_distinguishes_held_clusters_saved_bytes_and_live_values(void) {
+  const char *s = "f(){ getopts ab o; keep=$OPTIND; getopts ab o; show "
+                  "\"$keep\"; show \"$OPTIND\"; }; f -ab; OPTIND=12; show "
+                  "\"${OPTIND}\"OPTARG?1234567891011121314151617";
+  unsigned n = 114;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  parser.indices = FIELD(n + 7, 25);
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(seen.count == 3 && seen.arg[0] == n + 7u && seen.arg[1] == n + 8u &&
+        seen.arg[2] == n + 20u && r.cursor.index == 12);
+  parser.indices.length = 0;
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) ==
+            SHELL_DEP_EUNMODELED &&
+        !seen.count);
+}
+
 int main(void) {
+  index_projection_distinguishes_held_clusters_saved_bytes_and_live_values();
   shift_after_getopts_keeps_the_first_operand_and_all_empty_fields();
   numeric_cursor_assignments_clear_partial_clusters_without_overreading();
   failed_option_setup_does_not_assign_the_target_or_consume_a_field();

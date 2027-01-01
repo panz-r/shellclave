@@ -172,11 +172,6 @@ struct shell_act_cursor {
   unsigned offset[SHELL_ACT_FDS + ACT_STEPS + 1];
 };
 typedef struct {
-  shell_act_scan_pos_t pos;
-  shell_source_span_t cluster;
-  unsigned owner;
-} option_cursor_t;
-typedef struct {
   shell_act_cursor_t *cursor;
   const act_program_t *program;
   const shell_act_child_t *child;
@@ -192,7 +187,7 @@ typedef struct {
   shell_act_report_t report;
   act_stack_t stack;
   act_frame_t root;
-  option_cursor_t scanner, saved_parser[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
+  option_cursor_t saved_parser[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
   act_jobs_t jobs;
   act_registration_t registration;
   unsigned exit_depth, exit_activation;
@@ -1040,7 +1035,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         p->on_fork(m->context, token, op->site, m->report.requests);
       act_completion_t child = current;
       unsigned saved_creation = m->jobs.creation;
-      option_cursor_t parent_parser = m->scanner;
+      option_cursor_t parent_parser = m->jobs.scanner;
       shell_source_span_t saved_cwd = m->jobs.cwd;
       bool saved_execfail = m->execfail;
       unsigned parent_mode = m->mode, parent_options = m->options;
@@ -1061,7 +1056,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       memcpy(m->jobs.saved, m->parent, saved * sizeof *m->parent);
       m->jobs.bindings = saved;
       m->jobs.creation = saved_creation;
-      m->scanner = parent_parser;
+      m->jobs.scanner = parent_parser;
       m->jobs.cwd = saved_cwd;
       m->execfail = saved_execfail;
       m->mode = parent_mode;
@@ -1298,7 +1293,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (op->value && !depth)
         return SHELL_DEP_EUNMODELED;
       if (op->value && !m->saved_parser[depth].pos.index)
-        m->saved_parser[depth] = m->scanner;
+        m->saved_parser[depth] = m->jobs.scanner;
       for (unsigned j = 1; j < op->count; j++) {
         shell_source_span_t name = p->words[op->words + j].bytes;
         const act_binding_t *b = act_lookup(&m->jobs, p->source, name);
@@ -1313,7 +1308,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           binding_event(m, name);
         }
       }
-      m->scanner = (option_cursor_t){.pos = {op->definition, 1}};
+      m->jobs.scanner = (option_cursor_t){.pos = {op->definition, 1}};
       current = (act_completion_t){0};
       continue;
     }
@@ -1362,14 +1357,14 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           goto complete_command;
         }
       }
-      shell_act_scan_pos_t pos = m->scanner.pos;
+      shell_act_scan_pos_t pos = m->jobs.scanner.pos;
       unsigned owner = m->activations[m->stack.depth];
       if (pos.offset != 1u) {
-        if (pos.index > data.count || m->scanner.owner != owner)
+        if (pos.index > data.count || m->jobs.scanner.owner != owner)
           return SHELL_DEP_EUNMODELED;
         shell_source_span_t active = data.fields[pos.index - 1u];
-        if (active.start != m->scanner.cluster.start ||
-            active.length != m->scanner.cluster.length)
+        if (active.start != m->jobs.scanner.cluster.start ||
+            active.length != m->jobs.scanner.cluster.length)
           return SHELL_DEP_EUNMODELED;
       } else if (pos.index > data.count + 1u)
         pos.index = data.count + 1u;
@@ -1394,10 +1389,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         return st;
       binding_event(m, name);
       binding_event(m, arg.name);
-      m->scanner.pos = scan.after;
-      m->scanner.owner = owner;
+      m->jobs.scanner.pos = scan.after;
+      m->jobs.scanner.owner = owner;
       if (scan.after.offset != 1u)
-        m->scanner.cluster = data.fields[scan.after.index - 1u];
+        m->jobs.scanner.cluster = data.fields[scan.after.index - 1u];
       ++m->report.scans;
       m->report.scan_ends += scan.raw;
       raw = scan.raw;
@@ -2607,9 +2602,9 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         return SHELL_DEP_EUNMODELED;
       unsigned amount = op->value;
       if (op->kind == ACT_SHIFT_OPTIONS) {
-        if (!p->parser || m->scanner.pos.offset != 1u)
+        if (!p->parser || m->jobs.scanner.pos.offset != 1u)
           return SHELL_DEP_EUNMODELED;
-        amount = m->scanner.pos.index - 1u;
+        amount = m->jobs.scanner.pos.index - 1u;
       } else if (op->count && p->words[op->words].role != ACT_LITERAL) {
         shell_dep_error_t st = control_count(m, op, args, iterator, &amount);
         if (st != SHELL_DEP_OK)
@@ -2861,7 +2856,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         if ((child.reason != ACT_TERMINATE &&
              child.reason != ACT_IMAGE_ERROR) ||
             m->worker)
-          m->scanner = m->saved_parser[level];
+          m->jobs.scanner = m->saved_parser[level];
         m->saved_parser[level] = (option_cursor_t){0};
       }
       if (m->local_flags[level]) {
@@ -3255,7 +3250,8 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
       return checked;
   }
   if (p->parser)
-    m.scanner.pos = (shell_act_scan_pos_t){1, 1};
+    m.jobs.scanner.pos = (shell_act_scan_pos_t){1, 1};
+  m.jobs.parser = p->parser;
   m.jobs.initial = p->initial;
   m.jobs.initial_count = p->initial_count;
   for (unsigned i = 0; i < p->initial_count; ++i) {
@@ -3275,7 +3271,7 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
   m.report.mask_known = m.jobs.creation != 0;
   if (m.report.mask_known)
     m.report.mask = m.jobs.creation - 1u;
-  m.report.cursor = m.scanner.pos;
+  m.report.cursor = m.jobs.scanner.pos;
   m.report.cwd = m.jobs.cwd;
   m.report.glob_options = m.options;
   m.report.fatal_image = result.reason == ACT_IMAGE_ERROR;
@@ -3686,6 +3682,11 @@ read_request(bool arrays, bool results, bool patterns, bool choices,
           if (r.words[0].role != ACT_ELEMENT)
             return SHELL_DEP_EUNMODELED;
           r.assign = true;
+        } else if (spelling(s, rhs, "$OPTIND") ||
+                   spelling(s, rhs, "\"$OPTIND\"") ||
+                   spelling(s, rhs, "${OPTIND}")) {
+          r.assign = true;
+          r.words[0] = (act_word_t){.role = ACT_SCAN_INDEX, .bytes = rhs};
         } else if (results && pipeline_word(s, rhs, &member)) {
           r.assign = true;
           r.words[0] = (act_word_t){.role = ACT_MEMBER,
@@ -3811,6 +3812,9 @@ read_request(bool arrays, bool results, bool patterns, bool choices,
           if (!shell_ascii_in("augo=rwxXst,-+", s[w.start + j]))
             return SHELL_DEP_EUNMODELED;
         r.words[r.count].bytes = w;
+      } else if (spelling(s, w, "\"$OPTIND\"") ||
+                 spelling(s, w, "\"${OPTIND}\"")) {
+        r.words[r.count] = (act_word_t){.role = ACT_SCAN_INDEX, .bytes = w};
       } else if (spelling(s, r.head, "shift") &&
                  (spelling(s, w, "\"$((OPTIND-1))\"") ||
                   spelling(s, w, "\"$((OPTIND - 1))\"") ||
@@ -4397,7 +4401,14 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
           !act_array_target(p->source, target, &op.prefix))
         return SHELL_DEP_EUNMODELED;
     }
-    if (r->words[i].role == ACT_SIZE) {
+    if (r->words[i].role == ACT_SCAN_INDEX) {
+      if (op.kind != ACT_REQUEST && op.kind != ACT_CALL &&
+          op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL &&
+          op.kind != ACT_PRINT_STREAM && op.kind != ACT_TEST &&
+          op.kind != ACT_REPLACE)
+        return SHELL_DEP_EUNMODELED;
+      p->uses_parser = true;
+    } else if (r->words[i].role == ACT_SIZE) {
       if (!p->indexed_arrays || op.kind != ACT_TEST)
         return SHELL_DEP_EUNMODELED;
     } else if (r->words[i].role == ACT_ELEMENT) {
@@ -5454,6 +5465,15 @@ shell_dep_error_t act_expand_bound(const act_jobs_t *state, const char *s,
       return SHELL_DEP_ETRUNC;
     unsigned i = width++;
     plan[i] = *w;
+    if (w->role == ACT_SCAN_INDEX) {
+      if (!state->parser || !state->parser->indices.length)
+        return SHELL_DEP_EUNMODELED;
+      unsigned index = state->scanner.pos.index;
+      unsigned start = index < 10 ? index - 1u : 9u + 2u * (index - 10u);
+      plan[i] = (act_word_t){.bytes = {state->parser->indices.start + start,
+                                       index < 10 ? 1u : 2u}};
+      continue;
+    }
     if (plan[i].role == ACT_CHOICE) {
       shell_dep_error_t st = act_choose(state, s, plan[i], args, &plan[i]);
       if (st != SHELL_DEP_OK)
@@ -5676,6 +5696,11 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
     return SHELL_DEP_EUNMODELED;
   if (entry->parser) {
     const shell_act_parser_t *q = entry->parser;
+    if (q->indices.length &&
+        (q->indices.start > entry->bank_size ||
+         q->indices.length > entry->bank_size - q->indices.start ||
+         !spelling(s, q->indices, "1234567891011121314151617")))
+      return SHELL_DEP_EUNMODELED;
     if (entry->bank_size < n || entry->bank_size > 65536u ||
         q->optarg.start > entry->bank_size ||
         q->optarg.length > entry->bank_size - q->optarg.start ||

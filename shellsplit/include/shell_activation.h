@@ -334,6 +334,9 @@ typedef struct {
  * Treat diagnostics as unobserved, not stdout data. */
 typedef struct {
   shell_source_span_t optarg, question;
+  /* Optional synthetic bank spelling "1234567891011121314151617"
+   * for exact index expansion. Not input provenance. */
+  shell_source_span_t indices;
 } shell_act_parser_t;
 /* The provider receives only a reached request. The source and argv
  * borrow immutable storage for this callback. Supply a known raw byte

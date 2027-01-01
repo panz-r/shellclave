@@ -16,6 +16,7 @@ typedef enum {
   ACT_NAMED,
   ACT_CHOICE,
   ACT_RESULT,
+  ACT_SCAN_INDEX,
   ACT_COUNT,
   ACT_MEMBER,
   ACT_KEYS,
@@ -421,10 +422,17 @@ typedef struct {
   act_cell_t cells[SHELL_ACT_ARGS];
 } act_array_t;
 
+typedef struct {
+  shell_act_scan_pos_t pos;
+  shell_source_span_t cluster;
+  unsigned owner;
+} option_cursor_t;
 enum { ACT_ARRAYS = 8 };
 typedef struct {
   shell_source_span_t cwd;
   unsigned creation; /* Mask + 1; zero if untracked. */
+  option_cursor_t scanner;
+  const shell_act_parser_t *parser;
   unsigned array_count, array_clock;
   act_array_t arrays[ACT_ARRAYS];
   uint32_t live, completed;
