@@ -535,20 +535,39 @@ static shell_dep_error_t lower_choices(act_program_t *p,
     if (verdict == SHELL_CASE_UNSUPPORTED_PATTERN) {
       act_op_t key = {0};
       shell_source_span_t word = {(unsigned)at, (unsigned)(after - at)};
-      if (word.length && s[word.start] == '*') {
-        b->alternate = true;
-        ++word.start;
-        --word.length;
+      if (s[word.start] == '$' && word.length >= 2) {
+        shell_source_span_t ref = {word.start + 1, word.length - 1};
+        bool wrapped = ref.length >= 2 && s[ref.start] == '{' &&
+                       s[ref.start + ref.length - 1] == '}';
+        if (wrapped) {
+          ++ref.start;
+          ref.length -= 2;
+        }
+        act_word_t raw;
+        if (!piece_ref(s, ref, positional, &raw) ||
+            (!wrapped && raw.role == ACT_INDEX && raw.index > 9))
+          return SHELL_DEP_EUNMODELED;
+        if (p->used == ACT_WORDS)
+          return SHELL_DEP_ETRUNC;
+        p->words[p->used++] = raw;
+        b->length = 1;
+        b->conditional = true;
+      } else {
+        if (word.length && s[word.start] == '*') {
+          b->alternate = true;
+          ++word.start;
+          --word.length;
+        }
+        if (word.length >= 2 && s[word.start + word.length - 1] == '*' &&
+            s[word.start + word.length - 2] != 92) {
+          b->limited = true;
+          --word.length;
+        }
+        shell_dep_error_t st = act_case_parts(p, word, positional, &key);
+        if (st)
+          return st;
+        b->length = key.count;
       }
-      if (word.length >= 2 && s[word.start + word.length - 1] == '*' &&
-          s[word.start + word.length - 2] != 92) {
-        b->limited = true;
-        --word.length;
-      }
-      shell_dep_error_t st = act_case_parts(p, word, positional, &key);
-      if (st)
-        return st;
-      b->length = key.count;
     }
     if (s[sep] == ')')
       break;
@@ -557,6 +576,38 @@ static shell_dep_error_t lower_choices(act_program_t *p,
   }
   op->count = p->used - op->words;
   return op->count ? SHELL_DEP_OK : SHELL_DEP_EUNMODELED;
+}
+static shell_dep_error_t raw_glob(const act_subject_t *subject, const char *key,
+                                  size_t n, bool *hit) {
+  if (!n) {
+    *hit = !subject->length;
+    return SHELL_DEP_OK;
+  }
+  if (n > SHELL_SCALAR_PATTERN_BYTES || !shell_scalar_trim_pattern(key, n))
+    return SHELL_DEP_EUNMODELED;
+  shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+  size_t count = shell_scalar_pattern_atoms(key, n, atoms);
+  bool byte = false, utf = false;
+  if (subject->mode != SHELL_DEP_ENTRY_CHARACTERS_UTF8) {
+    const char *v = subject->bytes;
+    size_t len = subject->length;
+    if (!shell_scalar_pattern_match(atoms, count, true, true, false, &v, &len,
+                                    &byte))
+      return SHELL_DEP_EUNMODELED;
+  }
+  if (subject->mode != SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) {
+    const char *v = subject->bytes;
+    size_t len = subject->length;
+    if (!shell_scalar_valid_literal_utf8(v, len) ||
+        !shell_scalar_pattern_match(atoms, count, true, true, true, &v, &len,
+                                    &utf))
+      return SHELL_DEP_EUNMODELED;
+    if (subject->mode == SHELL_DEP_ENTRY_CHARACTERS_EITHER && byte != utf)
+      return SHELL_DEP_EUNMODELED;
+    byte = utf;
+  }
+  *hit = byte;
+  return SHELL_DEP_OK;
 }
 static shell_dep_error_t test_choices(const act_program_t *p,
                                       const act_op_t *arm,
@@ -571,7 +622,11 @@ static shell_dep_error_t test_choices(const act_program_t *p,
       st = act_case_render(p, j, b->length, subject, key, &n);
       if (st)
         return st;
-      if (n <= subject->length) {
+      if (b->conditional) {
+        st = raw_glob(subject, key, n, hit);
+        if (st)
+          return st;
+      } else if (n <= subject->length) {
         size_t last = subject->length - n;
         if (b->alternate && b->limited) {
           if (!shell_source_work_charge(subject->length))

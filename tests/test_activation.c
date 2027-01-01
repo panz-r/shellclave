@@ -32068,7 +32068,24 @@ static void case_active_edges(void) {
   CHECK(seen.count == 1 && s[seen.head[0]] == 'h');
 }
 
+static void case_raw_pattern_domain(void) {
+  const char *s =
+      "p='e[ux]*'; case eu-prod in \"$p\") miss ;; $p) hit ;; *) miss ;; esac";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.case_dispatch = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && s[seen.head[0]] == 'h');
+  s = "p='?'; case é in $p) hit ;; esac";
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_EITHER;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  case_raw_pattern_domain();
   case_active_edges();
   case_mixed_alternatives();
   case_late_composite_probe();
