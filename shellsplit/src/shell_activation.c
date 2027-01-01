@@ -541,6 +541,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                  .incoming = current.byte,
                                  .status_subject = op->status_subject};
       unsigned at;
+      selector.bindings = &m->jobs;
       selector.mode = m->mode;
       st = act_next_arm(p, body, op->end, &selector, &at);
       if (st != SHELL_DEP_OK)

@@ -6710,7 +6710,28 @@ static void empty_case_value_needs_absence_evidence(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void late_pattern_observes_writes_but_not_selector_changes(void) {
+  const char *s = "x=A; p=B; case \"$x\" in A) x=C; p=A ;;& \"$p\") alpha ;; "
+                  "*) beta ;; esac";
+  shell_act_entry_t e = clean;
+  e.case_dispatch = true;
+  seen_t seen = {.status = {0}};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && s[seen.head[0]] == 'a');
+  s = "case A in A) alpha ;& \"$missing\") beta ;; esac";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 2);
+  s = "case A in \"$missing\") alpha ;; esac";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  late_pattern_observes_writes_but_not_selector_changes();
   empty_case_value_needs_absence_evidence();
   arity_case_uses_the_current_positional_count();
   case_question_mark_uses_effective_locale();

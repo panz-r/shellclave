@@ -42,7 +42,17 @@ shell_dep_error_t act_next_arm(const act_program_t *p, unsigned at,
   while (at < end) {
     const act_op_t *arm = p->ops + at;
     bool hit;
-    shell_dep_error_t st = act_clause(p->source, arm->head, subject, &hit);
+    shell_dep_error_t st = SHELL_DEP_OK;
+    if (arm->prefix.role == ACT_NAMED) {
+      const act_binding_t *b =
+          act_lookup(subject->bindings, p->source, arm->prefix.bytes);
+      if (!b || b->kind != ACT_BIND_BYTES)
+        return SHELL_DEP_EUNMODELED;
+      hit =
+          b->value.length == subject->length &&
+          !memcmp(p->source + b->value.start, subject->bytes, subject->length);
+    } else
+      st = act_clause(p->source, arm->head, subject, &hit);
     if (st != SHELL_DEP_OK)
       return st;
     if (hit)
@@ -63,10 +73,20 @@ shell_dep_error_t act_arm_header(const char *s, const shell_loop_span_t *span,
       shell_case_clause_match(s, span->words_start, span->body_start, NULL, 0);
   if (m == SHELL_CASE_MATCH_LIMIT)
     return SHELL_DEP_ETRUNC;
-  if (m == SHELL_CASE_UNSUPPORTED_PATTERN)
-    return SHELL_DEP_EUNMODELED;
+  act_word_t dynamic = {0};
+  if (m == SHELL_CASE_UNSUPPORTED_PATTERN) {
+    shell_source_span_t w = {(unsigned)span->words_start,
+                             (unsigned)(span->words_end - span->words_start)};
+    while (w.length && (s[w.start + w.length - 1] == ' ' ||
+                        s[w.start + w.length - 1] == '\t'))
+      --w.length;
+    if (!act_operand(s, w, (shell_source_span_t){0}, &dynamic) ||
+        dynamic.role != ACT_NAMED)
+      return SHELL_DEP_EUNMODELED;
+  }
   act_op_t arm = {
       .kind = ACT_ARM,
+      .prefix = dynamic,
       .head = {(unsigned)span->words_start,
                (unsigned)(span->body_start - span->words_start)},
       .site = {(unsigned)span->start, (unsigned)(span->end - span->start)}};
