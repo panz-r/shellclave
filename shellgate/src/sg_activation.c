@@ -4370,6 +4370,9 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
            fatal_image[4] = {0};
   unsigned minimum = SHELL_ACT_EVENTS, maximum = 0, peak = 0;
   sg_act_outcomes_t pipe_raw = {0}, pipe_exposed = {0};
+  unsigned min_moves = UINT32_MAX, max_moves = 0, max_failures = 0;
+  shell_source_span_t consensus = {0};
+  bool first_dir = true;
   unsigned min_groups = UINT32_MAX, max_groups = 0, min_masked = UINT32_MAX,
            max_masked = 0;
   unsigned min_dispatches = UINT32_MAX, max_dispatches = 0,
@@ -4538,6 +4541,17 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       pipe_raw.bits[j] |= a.pipeline_raw.bits[j];
       pipe_exposed.bits[j] |= a.pipeline_exposed.bits[j];
     }
+    if (report->directory_changes < min_moves)
+      min_moves = report->directory_changes;
+    if (report->directory_changes > max_moves)
+      max_moves = report->directory_changes;
+    if (report->directory_failures > max_failures)
+      max_failures = report->directory_failures;
+    if (first_dir) {
+      consensus = report->cwd;
+      first_dir = false;
+    } else if (consensus.length && !key_equal(source, consensus, report->cwd))
+      consensus = (shell_source_span_t){0};
     if (report->pipelines < min_groups)
       min_groups = report->pipelines;
     if (report->pipelines > max_groups)
@@ -4563,6 +4577,10 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
     if (report->peak_pending > peak)
       peak = report->peak_pending;
     finish_audit(&a, entry);
+    if (a.result.status == SG_EFFECT_UNKNOWN) {
+      result.analysis = a.result.analysis;
+      return result;
+    }
     if (a.result.status == SG_EFFECT_MATCH) {
       result.status = SG_EFFECT_MATCH;
       result.witness = a.result;
@@ -4617,6 +4635,10 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       memcpy(result.normal, normal, sizeof normal);
       memcpy(result.aborted, aborted, sizeof aborted);
       result.min_dispatches = min_dispatches;
+      result.min_moves = min_moves;
+      result.max_moves = max_moves;
+      result.max_move_failures = max_failures;
+      result.final_cwd = consensus;
       result.max_dispatches = max_dispatches;
       result.min_arms = min_arms;
       result.max_arms = max_arms;

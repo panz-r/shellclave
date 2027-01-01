@@ -1979,6 +1979,9 @@ typedef struct {
       max_width; /* Same-key update pairs and peak owner count on complete
                     walks. */
   unsigned min_requests, max_requests, peak_pending;
+  unsigned min_moves, max_moves, max_move_failures; /* All shells. */
+  shell_source_span_t final_cwd; /* Canonical root spelling when all complete
+                                    paths agree, otherwise empty. */
   unsigned min_dispatches, max_dispatches, min_arms, max_arms, max_forced;
   /* Unions and intersections of final entry-position masks. Valid
    * only when complete; correlations still require a single route. */

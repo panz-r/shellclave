@@ -25610,7 +25610,30 @@ static void equal_public_argv_can_have_distinct_working_directories(void) {
   st_policy_free(p);
 }
 
+static void root_convergence_is_by_value_not_by_cd_site(void) {
+  const char *s = "cd /work && cd /work/work";
+  unsigned n = 20;
+  shell_act_navigation_t loc = {.cwd = FIELD(n, 5)};
+  shell_act_entry_t e = clean;
+  e.location = &loc;
+  e.bank_size = strlen(s);
+  loc.change = nav_either;
+  sg_act_rule_t rule = {0};
+  sg_act_paths_t got = sg_act_paths(s, n, &e, &rule);
+  CHECK(got.complete && got.routes == 3 && got.final_cwd.length == 5 &&
+        !got.min_moves && got.max_moves == 2 && got.max_move_failures == 1);
+  s = "cd /else && cd /work/work";
+  got = sg_act_paths(s, n, &e, &rule);
+  CHECK(got.complete && !got.final_cwd.length);
+  sg_act_place_t bad = {.root = {"relative", 8}};
+  rule.final_directory = &bad;
+  got = sg_act_paths(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_UNKNOWN && !got.complete &&
+        !got.final_cwd.length);
+}
+
 int main(void) {
+  root_convergence_is_by_value_not_by_cd_site();
   equal_public_argv_can_have_distinct_working_directories();
   a_worker_cannot_visit_its_siblings_workspace_then_return();
   root_location_obligation_sees_early_replacement_and_no_later_restoration();
