@@ -9375,7 +9375,37 @@ static void wire_proofs_require_both_standard_ends(void) {
   st_policy_free(c);
 }
 
+static void diagnostics_follow_the_open_reader(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  e.foreground_pipes = true;
+  st_policy_t *a = shape("alpha"), *b = shape("beta"), *c = shape("gamma");
+  sg_act_form_t f[] = {{.shape = a, .raw = 7}, {.shape = b}, {.shape = c}};
+  sg_act_pipeline_rule_t pipes = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .pipeline = &pipes};
+  const char *s;
+  sg_act_result_t r;
+  pipes.no_diagnostics = true;
+  s = "alpha |& beta";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_PIPE_DIAGNOSTIC && r.fd == 2);
+  s = "alpha 2>log | beta";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = "alpha 2>&1 >log | beta";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_PIPE_DIAGNOSTIC);
+  s = "alpha | beta <ok";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  st_policy_free(a);
+  st_policy_free(b);
+  st_policy_free(c);
+}
+
 int main(void) {
+  diagnostics_follow_the_open_reader();
   wire_proofs_require_both_standard_ends();
   rightmost_error_does_not_preserve_a_different_byte();
   masked_failure_is_checked_at_group_completion();

@@ -1013,6 +1013,11 @@ static shell_dep_error_t close_pipeline(void *opaque,
     unsigned writes = run->writers[j], reads = run->readers[j + 1];
     if (rule->wired && (!(writes & 2u) || !(reads & 1u)))
       pipe_note(a, run, SG_ACT_PIPE_WIRING, j + 1);
+    if (rule->no_diagnostics && reads && (writes & 4u) &&
+        a->result.finding == SG_ACT_CLEAR) {
+      pipe_note(a, run, SG_ACT_PIPE_DIAGNOSTIC, j + 1);
+      a->result.fd = 2;
+    }
     /* Stream obligations. */
   }
   /* Stage outcome rules. */
