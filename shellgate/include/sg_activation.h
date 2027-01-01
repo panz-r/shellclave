@@ -25,6 +25,9 @@ typedef enum {
 } sg_act_role_t;
 typedef struct {
   const st_policy_t *shape;
+  /* Optional identity restriction; zero means this contract applies
+   * to every resolution of these precise arguments. */
+  uint64_t executable;
   sg_act_role_t role;
   unsigned key;
   unsigned char raw;

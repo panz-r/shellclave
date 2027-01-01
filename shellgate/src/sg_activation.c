@@ -18,6 +18,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   const sg_act_form_t *selected = NULL;
   for (size_t i = 0; i < count; ++i) {
     const sg_act_form_t *f = forms + i;
+    if (f->executable && f->executable != request->executable)
+      continue;
     if (!st_policy_may_match_command_head(
             f->shape, request->source + request->command.start,
             request->command.length))
