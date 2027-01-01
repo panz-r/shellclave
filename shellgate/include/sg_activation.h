@@ -59,6 +59,8 @@ typedef struct {
    * explicit zero model denotes a form outside the monitored family. */
   const sg_act_settings_t *settings;
   /* True for forms whose own directly expanded operands are destructive.
+   * For wrappers the direct scope ends at the child head. The child
+   * owns later operands, including omissions immediately after its head.
    * Unmarked forms are explicitly outside this scope. */
   bool destructive, empty_safe;
   const st_policy_t *shape;

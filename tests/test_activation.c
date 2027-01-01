@@ -4840,7 +4840,55 @@ static void temporary_mode_changes_remain_observable(void) {
         r.site.start == 17 && !r.report.glob_options);
 }
 
+static void helper_fallback_requires_the_child_contract(void) {
+  st_policy_t *parent = shape("wrap * *"), *inner = shape("tool *");
+  shell_act_candidate_t table[] = {{"/a/wrap", 7, 11}, {"/b/tool", 7, 22}};
+  shell_act_search_t outer = {
+      .candidates = table, .count = 2, .path = "/a", .length = 2};
+  shell_act_search_t nested = outer;
+  nested.path = "/b";
+  shell_act_entry_t e = clean;
+  e.search = &outer;
+  sg_act_access_t empty = {0};
+  sg_act_form_t child = {.shape = inner,
+                         .executable = 22,
+                         .access = &empty,
+                         .writes_known = true,
+                         .write_fields = 1};
+  sg_act_helper_t spec = {
+      .field = 1, .forms = &child, .count = 1, .search = &nested};
+  sg_act_form_t f = {.shape = parent,
+                     .helper = &spec,
+                     .raw = 6,
+                     .access = &empty,
+                     .writes_known = true};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  const char *s = "wrap tool *.z"
+                  "a.x";
+  unsigned n = 13;
+  shell_source_span_t names[] = {FIELD(13, 3)};
+  shell_act_directory_t dir = {.names = names, .count = 1};
+  e.directory = &dir;
+  e.bank_size = strlen(s);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  rule.check_globs = true;
+  child.destructive = true;
+  sg_act_pair_t pair = {11, 22};
+  rule.check_helpers = true;
+  rule.pairs = &pair;
+  rule.pair_count = 1;
+  sg_act_result_t r = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.helper == 22 && r.pattern.start == 10);
+  child.destructive = false;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  f.destructive = true;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(parent);
+  st_policy_free(inner);
+}
+
 int main(void) {
+  helper_fallback_requires_the_child_contract();
   temporary_mode_changes_remain_observable();
   local_dash_restores_only_set_flags();
   named_noglob_control_uses_set_state();

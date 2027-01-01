@@ -295,6 +295,29 @@ static shell_dep_error_t footprint(audit_t *a, const shell_act_request_t *r,
 
   return SHELL_DEP_OK;
 }
+static shell_dep_error_t check_patterns(audit_t *a,
+                                        const shell_act_request_t *r,
+                                        const sg_act_selection_t *form,
+                                        unsigned begin, unsigned end,
+                                        uint64_t helper) {
+  if (!a->rule->check_globs)
+    return SHELL_DEP_OK;
+  for (unsigned j = 0; j < r->glob_count; ++j) {
+    const shell_act_glob_t *g = r->globs + j;
+    if (g->count && g->first < begin && g->first + g->count > begin)
+      return SHELL_DEP_EUNMODELED;
+    if (g->first < begin || g->first >= end || !form->destructive)
+      continue;
+    if (g->action == SHELL_ACT_OMITTED && form->empty_safe)
+      continue;
+    if (g->action != SHELL_ACT_MATCHED && a->result.finding == SG_ACT_CLEAR) {
+      note(a, SG_ACT_UNMATCHED, r->site, r->ordinal);
+      a->result.pattern = g->pattern;
+      a->result.helper = helper;
+    }
+  }
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
@@ -307,17 +330,10 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   shell_dep_error_t st = sg_act_select(r, a->rule->forms, a->rule->count, &f);
   if (st != SHELL_DEP_OK)
     return st;
-  if (a->rule->check_globs && f.destructive) {
-    for (unsigned j = 0; j < r->glob_count; ++j) {
-      const shell_act_glob_t *g = r->globs + j;
-      if (g->action == SHELL_ACT_OMITTED && f.empty_safe)
-        continue;
-      if (g->action != SHELL_ACT_MATCHED && a->result.finding == SG_ACT_CLEAR) {
-        note(a, SG_ACT_UNMATCHED, r->site, r->ordinal);
-        a->result.pattern = g->pattern;
-      }
-    }
-  }
+  st = check_patterns(a, r, &f, 0,
+                      f.helper ? f.helper->field : r->args.count + 1u, 0);
+  if (st != SHELL_DEP_OK)
+    return st;
   if (a->rule->check_settings) {
     if (!f.settings)
       return SHELL_DEP_EUNMODELED;
@@ -345,6 +361,10 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     shell_act_request_t child;
     sg_act_selection_t nested;
     st = sg_act_helper_select(r, f.helper, &child, &nested);
+    if (st != SHELL_DEP_OK)
+      return st;
+    st = check_patterns(a, r, &nested, f.helper->field, r->args.count + 1u,
+                        child.executable);
     if (st != SHELL_DEP_OK)
       return st;
     if (a->rule->check_settings) {
