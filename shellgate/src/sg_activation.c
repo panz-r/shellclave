@@ -156,6 +156,9 @@ typedef struct {
   const sg_act_rule_t *rule;
   const shell_act_args_t *inputs;
   unsigned latest_read;
+  struct {
+    uint16_t owner, pass;
+  } guard_reads[ACT_STEPS + 1];
   unsigned queue_origin;
   bool read_failed[ACT_STEPS + 1];
   unsigned char row_number[ACT_STEPS + 1];
@@ -2252,6 +2255,11 @@ static shell_dep_error_t delivery_event(audit_t *a,
     note(a, SG_ACT_QUEUE_PARTIAL, r->site, r->ordinal);
   else if (d->latest && ref.identity != a->latest_read)
     note(a, SG_ACT_QUEUE_STALE, r->site, r->ordinal);
+  else if (d->guard_pass &&
+           (!r->iteration || r->iteration->guard ||
+            a->guard_reads[ref.identity].owner != r->iteration->owner ||
+            a->guard_reads[ref.identity].pass != r->iteration->pass))
+    note(a, SG_ACT_QUEUE_PASS, r->site, r->ordinal);
   else if (d->column && d->column != ref.column)
     note(a, SG_ACT_QUEUE_COLUMN, r->site, r->ordinal);
   else {
@@ -3415,6 +3423,10 @@ static void audit_record(void *opaque, const act_record_event_t *event) {
       note(a, SG_ACT_QUEUE_REREAD, event->site, event->ordinal);
     }
     a->read_failed[event->identity] = r->status != 0;
+    if (event->iteration && event->iteration->guard) {
+      a->guard_reads[event->identity].owner = (uint16_t)event->iteration->owner;
+      a->guard_reads[event->identity].pass = (uint16_t)event->iteration->pass;
+    }
     a->row_number[event->identity] = (unsigned char)(j + 1u);
     a->result.read_rows |= UINT64_C(1) << j;
     return;

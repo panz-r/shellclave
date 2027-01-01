@@ -205,6 +205,7 @@ typedef struct {
   const shell_act_record_t *record;
   shell_source_span_t site;
   unsigned feed, origin, identity, ordinal, fd;
+  const shell_act_iteration_t *iteration;
 } act_record_event_t;
 typedef struct {
   const char *source;

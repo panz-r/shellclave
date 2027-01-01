@@ -478,6 +478,7 @@ typedef struct {
   unsigned peer, peer_column; /* Optional second field from this very read. */
   bool terminated; /* Require raw read success, not just a true guard. */
   bool latest;     /* Most recent read of this feed, including empty EOF. */
+  bool guard_pass; /* Exact innermost while/until guard to body. */
 } sg_act_delivery_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1176,6 +1177,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_QUEUE_PASS,
   SG_ACT_QUEUE_STALE,
   SG_ACT_QUEUE_PARTIAL,
   SG_ACT_QUEUE_PAIR,
