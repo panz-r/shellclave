@@ -142,6 +142,8 @@ typedef struct {
   unsigned worker;
   unsigned activations[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
 } act_machine_t;
+static bool identifier(const char *s, shell_source_span_t n);
+static bool same(const char *src, shell_source_span_t a, shell_source_span_t b);
 static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                               bool tested, const shell_source_span_t *iterator,
                               act_completion_t *out) {
@@ -245,6 +247,13 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     } else if (op->kind == ACT_FOR) {
       if (!m->stack.depth)
         return SHELL_DEP_EUNMODELED;
+      /* for assigns a global name in this lane. Only an actually
+       * reached iteration in the parent can overwrite a saved PID. */
+      if (!m->worker && args.count && op->head.length) {
+        for (unsigned k = 0; k < m->jobs.bindings; ++k)
+          if (same(p->source, op->head, m->jobs.saved[k].name))
+            m->jobs.saved[k].token = 0;
+      }
       act_completion_t last = current;
       for (unsigned j = 0; j < args.count; ++j) {
         shell_dep_error_t st =
@@ -473,6 +482,31 @@ static shell_dep_error_t connector(const char *s, unsigned at, unsigned end,
     return SHELL_DEP_EUNMODELED;
   return SHELL_DEP_OK;
 }
+static bool job_ref(const char *s, shell_source_span_t w, bool assignment,
+                    shell_source_span_t *out) {
+  if (w.length >= 2 && s[w.start] == '"' && s[w.start + w.length - 1] == '"') {
+    ++w.start;
+    w.length -= 2;
+  } else if (!assignment)
+    return false;
+  if (w.length < 2 || s[w.start] != '$')
+    return false;
+  ++w.start;
+  --w.length;
+  if (w.length >= 2 && s[w.start] == '{' && s[w.start + w.length - 1] == '}') {
+    ++w.start;
+    w.length -= 2;
+  }
+  if (spelling(s, w, "!")) {
+    *out = (shell_source_span_t){0};
+    return true;
+  }
+  if (!identifier(s, w) ||
+      !shell_builtin_plain_scalar_name(s + w.start, w.length))
+    return false;
+  *out = w;
+  return true;
+}
 shell_dep_error_t act_request(const char *s, unsigned start, unsigned end,
                               shell_source_span_t iterator,
                               act_request_t *out) {
@@ -486,13 +520,33 @@ shell_dep_error_t act_request(const char *s, unsigned start, unsigned end,
       return SHELL_DEP_EUNMODELED;
     shell_source_span_t w = {at, (unsigned)after - at};
     if (!r.head.length) {
-      if (!atom(s, w))
-        return SHELL_DEP_EUNMODELED;
-      r.head = w;
+      const char *eq = memchr(s + w.start, '=', w.length);
+      if (eq) {
+        unsigned width = (unsigned)(eq - (s + w.start));
+        r.head = (shell_source_span_t){w.start, width};
+        if (!identifier(s, r.head) ||
+            !shell_builtin_plain_scalar_name(s + w.start, width) ||
+            !job_ref(s,
+                     (shell_source_span_t){w.start + width + 1u,
+                                           w.length - width - 1u},
+                     true, &r.words[0].bytes))
+          return SHELL_DEP_EUNMODELED;
+        r.save = true;
+        r.count = 1;
+      } else {
+        if (!atom(s, w))
+          return SHELL_DEP_EUNMODELED;
+        r.head = w;
+      }
     } else {
       if (r.count == SHELL_ACT_ARGS)
         return SHELL_DEP_ETRUNC;
-      if (!act_operand(s, w, iterator, &r.words[r.count]))
+      if (r.save)
+        return SHELL_DEP_EUNMODELED;
+      if (spelling(s, r.head, "wait")) {
+        if (!job_ref(s, w, false, &r.words[r.count].bytes))
+          return SHELL_DEP_EUNMODELED;
+      } else if (!act_operand(s, w, iterator, &r.words[r.count]))
         return SHELL_DEP_EUNMODELED;
       ++r.count;
     }
@@ -594,10 +648,16 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       op.definition = d;
       break;
     }
+  if (r->save) {
+    if (function)
+      return SHELL_DEP_EUNMODELED;
+    op.kind = ACT_SAVE_JOB;
+    p->uses_jobs = true;
+  }
   if (op.kind == ACT_REQUEST) {
     const char *s = p->source;
     if (spelling(s, r->head, "wait")) {
-      if (function || r->count)
+      if (function)
         return SHELL_DEP_EUNMODELED;
       op.kind = ACT_WAIT;
       p->uses_jobs = true;
@@ -700,6 +760,7 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
         if (!identifier(s, name) ||
             !shell_builtin_plain_scalar_name(s + name.start, name.length))
           return SHELL_DEP_EUNMODELED;
+        owner->head = name;
         unsigned first = p->count;
         err =
             compile_list(p, inv, (unsigned)span->body_start,

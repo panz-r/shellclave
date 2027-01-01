@@ -756,7 +756,32 @@ static void background_and_wait_require_explicit_premises(void) {
                             &report) != SHELL_DEP_OK);
 }
 
+static void actual_join_and_unknown_or_overwritten_handle(void) {
+  const char *s = "render a & a=$!; render b & wait \"$a\"; render c & wait";
+  seen_t seen = {.status = {9, 11, 13}};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &job_entry, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        report.launches == 3 && report.peak_pending == 2 && !report.pending &&
+        !report.status);
+  s = "render a & a=$!; b=$a; render b & a=$!; wait \"$a\" \"$b\"";
+  seen = (seen_t){.status = {7, 5}};
+  CHECK(shell_act_analyze(s, strlen(s), &job_entry, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        report.status == 7 && !report.pending);
+  const char *bad[] = {
+      "render a & wait \"$unknown\"", "render a & wait 12",
+      "render a & a=$!; wait; wait \"$a\"",
+      "f(){ for x; do true; done; }; render a & x=$!; f A; wait \"$x\""};
+  for (unsigned i = 0; i < sizeof bad / sizeof *bad; ++i) {
+    seen = (seen_t){0};
+    CHECK(shell_act_analyze(bad[i], strlen(bad[i]), &job_entry, observe, &seen,
+                            &report) == SHELL_DEP_EUNMODELED);
+  }
+}
+
 int main(void) {
+  actual_join_and_unknown_or_overwritten_handle();
   background_and_wait_require_explicit_premises();
   join_observes_child_failure_and_frees_a_slot();
   aborted_child_does_not_abort_parent();
