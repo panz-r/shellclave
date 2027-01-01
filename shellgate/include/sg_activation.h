@@ -566,6 +566,11 @@ typedef struct {
   bool verbatim; /* Requires logged. Compare the entire selected output with the
                     original physical interval, including its delimiter. */
 } sg_act_delivery_t;
+/* A nonzero label identifies one visible event class. Matching
+forms must borrow the same immutable projection. */
+typedef struct {
+  uint64_t label;
+} sg_act_public_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
   /* NULL declares no nested invocation; otherwise a single successful
@@ -592,6 +597,8 @@ typedef struct {
   /* NULL denotes an inert form. Direct foreground changes only;
    * no inferred ordering for concurrent or wrapped changes. */
   const sg_act_change_t *change;
+  const sg_act_public_t
+      *expose; /* Borrowed; NULL omits this request from paired observations. */
   const sg_act_delivery_t *delivery; /* NULL without a delivery. */
   const sg_act_consume_t *consume;   /* Required under IO inputs. */
   const sg_act_receipt_t *receipt;   /* NULL without a use condition. */
@@ -670,6 +677,8 @@ typedef struct {
   /* NULL denotes an inert form. Direct foreground changes only;
    * no inferred ordering for concurrent or wrapped changes. */
   const sg_act_change_t *change;
+  const sg_act_public_t
+      *expose; /* Borrowed; NULL omits this request from paired observations. */
   const sg_act_delivery_t *delivery; /* NULL without a delivery. */
   const sg_act_consume_t *consume;   /* Required under IO inputs. */
   const sg_act_receipt_t *receipt;   /* NULL without a use condition. */
@@ -1577,6 +1586,31 @@ typedef struct {
 sg_act_paths_t sg_act_paths(const char *source, size_t length,
                             const shell_act_entry_t *entry,
                             const sg_act_rule_t *rule) SHELL_NONNULL(1, 3, 4);
+
+/* Inputs and all nested data are borrowed immutable for the comparison.
+Caller pairs public inputs. Compares sets of ordered projections, not
+probabilities, scheduling, or a full noninterference guarantee. Both
+ordinary policy walks must complete and be clear. A violated ordinary
+rule, missing model, concurrent request or budget exhaustion gives UNKNOWN.
+NO_MATCH certifies equality. MATCH witnesses a difference. */
+typedef struct {
+  const char *source;
+  size_t length;
+  const shell_act_entry_t *entry;
+  const sg_act_rule_t *rule;
+} sg_act_world_t;
+typedef struct {
+  size_t budget; /* Bytes per world; zero selects 1 MiB maximum. */
+} sg_act_view_t;
+typedef struct {
+  sg_effect_status_t status;
+  shell_dep_error_t analysis;
+  unsigned left, right; /* Route counts. */
+} sg_act_difference_t;
+sg_act_difference_t sg_act_compare(const sg_act_world_t *left,
+                                   const sg_act_world_t *right,
+                                   const sg_act_view_t *view)
+    SHELL_NONNULL(1, 2, 3);
 #ifdef __cplusplus
 }
 #endif

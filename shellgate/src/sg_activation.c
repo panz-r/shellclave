@@ -41,8 +41,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
         ((uint32_t)f->write_fields >> request->args.count) ||
         f->key > request->args.count ||
         (selected &&
-         (f->data != selected->data || f->stream != selected->stream ||
-          f->channels != selected->channels ||
+         (f->expose != selected->expose || f->data != selected->data ||
+          f->stream != selected->stream || f->channels != selected->channels ||
           f->handler != selected->handler ||
           f->flow_role != selected->flow_role ||
           f->delivery != selected->delivery ||
@@ -76,7 +76,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   }
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
-  sg_act_selection_t found = {.data = selected->data,
+  sg_act_selection_t found = {.expose = selected->expose,
+                              .data = selected->data,
                               .stream = selected->stream,
                               .channels = selected->channels,
                               .handler = selected->handler,
@@ -153,6 +154,7 @@ typedef struct {
   bool delegated;
 } evidence_t;
 typedef struct {
+  sg_trace_t *trace;
   const sg_act_rule_t *rule;
   size_t bank_size;
   const shell_act_args_t *inputs;
@@ -2981,6 +2983,17 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
                            (f.consume->count || f.consume->separate_failure ||
                             f.consume->check_start)))
     return SHELL_DEP_EUNMODELED;
+  if (a->trace) {
+    if (r->stage || r->worker || f.helper)
+      return SHELL_DEP_EUNMODELED;
+    if (f.expose) {
+      if (!f.expose->label)
+        return SHELL_DEP_EUNMODELED;
+      st = sg_trace_put(a->trace, 1, &f.expose->label, sizeof f.expose->label);
+      if (st)
+        return st;
+    }
+  }
   *raw = f.raw;
   st = footprint(a, r, f, a->rule);
   if (st != SHELL_DEP_OK)
@@ -3865,9 +3878,9 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
   return a.result;
 }
 
-sg_act_paths_t sg_act_paths(const char *source, size_t length,
-                            const shell_act_entry_t *entry,
-                            const sg_act_rule_t *rule) {
+sg_act_paths_t sg_trace_walk(const char *source, size_t length,
+                             const shell_act_entry_t *entry,
+                             const sg_act_rule_t *rule, sg_trace_t *trace) {
   sg_act_paths_t result = {.status = SG_EFFECT_UNKNOWN,
                            .analysis = SHELL_DEP_EUNMODELED};
   act_program_t p;
@@ -3927,6 +3940,7 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
         .bank_size = length > entry->bank_size ? length : entry->bank_size,
         .inputs = entry->positionals,
         .rule = rule,
+        .trace = trace,
         .choices = choices,
         .remaining = &remaining,
         .result = {.id = rule->id,
@@ -3970,6 +3984,8 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
         result.analysis = SHELL_DEP_EUNMODELED;
       return result;
     }
+    if (trace)
+      sg_trace_close(trace);
     ++result.routes;
     may_live |= a.result.state;
     must_live &= a.result.state;
@@ -4356,4 +4372,10 @@ unsigned char sg_act_rank(const sg_act_outcomes_t *set, unsigned rank) {
     --rank;
   }
   return (unsigned char)(i * 64 + shell_ctz64(bits));
+}
+
+sg_act_paths_t sg_act_paths(const char *source, size_t length,
+                            const shell_act_entry_t *entry,
+                            const sg_act_rule_t *rule) {
+  return sg_trace_walk(source, length, entry, rule, NULL);
 }

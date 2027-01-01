@@ -123,4 +123,18 @@ shell_dep_error_t sg_act_settings_project(const shell_act_request_t *r,
     SHELL_NONNULL(1, 2, 3);
 uint64_t sg_act_covered(const sg_act_data_t *data, shell_source_span_t value)
     SHELL_NONNULL(1);
+/* One bounded append arena per compared world. Relative offsets
+survive growth. Only completed, policy-clear walks are comparable. */
+typedef struct {
+  unsigned char *bytes;
+  size_t used, space, end[256];
+  unsigned count;
+  const sg_act_view_t *view;
+} sg_trace_t;
+shell_dep_error_t sg_trace_put(sg_trace_t *, unsigned char, const void *,
+                               size_t) SHELL_NONNULL(1);
+void sg_trace_close(sg_trace_t *) SHELL_NONNULL(1);
+sg_act_paths_t sg_trace_walk(const char *, size_t, const shell_act_entry_t *,
+                             const sg_act_rule_t *, sg_trace_t *)
+    SHELL_NONNULL(1, 3, 4);
 #endif
