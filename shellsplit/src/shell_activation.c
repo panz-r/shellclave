@@ -1329,7 +1329,15 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       }
       if (!explicit_data.count && !frame)
         return SHELL_DEP_EUNMODELED;
-      shell_source_span_t spec = p->words[op->words].bytes;
+      act_values_t grammar;
+      shell_dep_error_t bound =
+          act_expand_bound(&m->jobs, p->source, p->words + op->words, 1, args,
+                           iterator, &grammar);
+      if (bound)
+        return bound;
+      if (grammar.count != 1)
+        return SHELL_DEP_EUNMODELED;
+      shell_source_span_t spec = grammar.fields[0];
       shell_source_span_t name = p->words[op->words + 1u].bytes;
       shell_act_scan_pos_t pos = m->scanner.pos;
       unsigned owner = m->activations[m->stack.depth];
@@ -4125,9 +4133,17 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
                !r->count) {
       op.kind = ACT_PWD;
     } else if (spelling(s, r->head, "getopts")) {
-      if (r->count < 2 || op.override_path || op.environment_name.length ||
-          r->words[0].role != ACT_LITERAL || r->words[1].role != ACT_LITERAL)
+      unsigned first = r->count && r->words[0].role == ACT_LITERAL &&
+                               spelling(s, r->words[0].bytes, "--")
+                           ? 1u
+                           : 0u;
+      if (r->count < first + 2u || op.override_path ||
+          op.environment_name.length ||
+          r->words[first + 1u].role != ACT_LITERAL ||
+          r->words[first].role == ACT_VECTOR)
         return SHELL_DEP_EUNMODELED;
+      op.words += first;
+      op.count -= first;
       op.kind = ACT_OPTIONS;
       p->uses_parser = true;
     } else if (spelling(s, r->head, "umask")) {
