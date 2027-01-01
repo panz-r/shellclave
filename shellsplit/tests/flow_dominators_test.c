@@ -13553,6 +13553,56 @@ static void parent_indexed_access_accepts_only_reached_pairs(void) {
   }
 }
 
+static bool export_scalar(const char *name, size_t width, uint8_t owner,
+                          const char **value, size_t *length, void *context) {
+  (void)context;
+  CHECK(owner == 0 && width == 4 && !memcmp(name, "data", width));
+  *value = "one";
+  *length = 3;
+  return true;
+}
+
+static bool export_operand(uint8_t owner, uint8_t document, uint32_t operand,
+                           const char **value, size_t *length, void *context) {
+  (void)context;
+  CHECK(owner == 0 && document == SHELL_FLOW_NO_OWNER && operand == 1);
+  *value = "two";
+  *length = 3;
+  return true;
+}
+
+static void bound_export_values(void) {
+  static shell_dep_graph_t dep;
+  const char source[] = "export TRACK=\"$data\" || exit 1; tool";
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        &limits, &dep) == SHELL_DEP_OK);
+  shell_flow_graph_t flow;
+  shell_flow_point_set_t reached;
+  shell_flow_command_index_t commands;
+  shell_flow_env_value_index_t environment;
+  CHECK(shell_flow_launch_environment_graph_build(&dep, &flow));
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&flow, &reached, &commands);
+  const char *value;
+  size_t width;
+  shell_flow_env_bound_value_index_build(&dep, &flow, &commands, NULL, "TRACK",
+                                         5, export_scalar, NULL, false,
+                                         &environment);
+  const uint8_t tool = 3;
+  CHECK(dep.nodes[tool].type == SHELL_NODE_CMD &&
+        dep.nodes[tool].cmd.token_lens[0] == 4 &&
+        !memcmp(dep.nodes[tool].cmd.tokens[0], "tool", 4));
+  CHECK(shell_flow_env_known_value(&environment, tool, &value, &width));
+  CHECK(width == 3 && !memcmp(value, "one", width));
+  shell_flow_env_bound_value_index_build_with_documents(
+      &dep, &flow, &commands, NULL, "TRACK", 5, export_scalar, NULL, false,
+      &environment, export_operand);
+  CHECK(shell_flow_env_known_value(&environment, tool, &value, &width));
+  CHECK(width == 3 && !memcmp(value, "two", width));
+}
+
 static void concurrent_pipeline_launch_inherits_one_export_snapshot(void) {
   static shell_dep_graph_t dep;
   shell_flow_graph_t graph;
@@ -23962,6 +24012,7 @@ int main(void) {
   parent_access_witness_excludes_zero_edge_sources();
   parent_async_launch_inherits_export_snapshot();
   pipeline_launch_shape_does_not_require_export_capture();
+  bound_export_values();
   concurrent_pipeline_launch_inherits_one_export_snapshot();
   parent_async_launch_continuation();
   parent_distinct_owner_routes();
