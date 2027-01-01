@@ -149,6 +149,7 @@ typedef struct {
   const sg_act_rule_t *rule;
   const shell_act_args_t *inputs;
   uint32_t reserved[ACT_JOBS];
+  unsigned char blocks[64];
   uint64_t stage_units;
   uint64_t stage_end;
   uint64_t clock, finish[ACT_JOBS];
@@ -1949,6 +1950,23 @@ static const sg_act_item_t *service_item(const sg_act_change_t *x,
   }
   return NULL;
 }
+static shell_dep_error_t copy_blocks(audit_t *a, const shell_act_request_t *r,
+                                     const sg_act_copy_t *op) {
+  if (op->length > 64 || op->from > 64u - op->length ||
+      op->to > 64u - op->length)
+    return SHELL_DEP_EUNMODELED;
+  for (unsigned j = 0; j < op->length; j++) {
+    unsigned offset = op->backward ? op->length - 1u - j : j;
+    unsigned src = op->from + offset;
+    if (op->original && a->blocks[src] != src &&
+        a->result.finding == SG_ACT_CLEAR) {
+      a->result.block = src + 1u;
+      note(a, SG_ACT_SERVICE_CLOBBER, r->site, r->ordinal);
+    }
+    a->blocks[op->to + offset] = a->blocks[src];
+  }
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t service_event(audit_t *a, const shell_act_request_t *r,
                                        const sg_act_selection_t *form) {
   const sg_act_change_t *x = form->change;
@@ -1991,6 +2009,11 @@ static shell_dep_error_t service_event(audit_t *a, const shell_act_request_t *r,
   if (x->commits ? (x->commits->bits[form->raw / 64u] &
                     (UINT64_C(1) << (form->raw % 64u)))
                  : !form->raw) {
+    if (x->copy) {
+      shell_dep_error_t st = copy_blocks(a, r, x->copy);
+      if (st != SHELL_DEP_OK)
+        return st;
+    }
     a->result.state = (old & ~x->clear) | x->set;
     a->result.state =
         (a->result.state & ~x->reset) | (a->result.entry_state & x->reset);
@@ -2985,6 +3008,8 @@ static shell_dep_error_t service_start(audit_t *a) {
     a->result.state = q->worlds[a->choices ? a->choices[0] : 0];
   }
   a->result.retained = q->roots;
+  for (unsigned i = 0; i < 64; i++)
+    a->blocks[i] = (unsigned char)i;
   a->result.entry_state = a->result.state;
   if (q->check_entry)
     return service_check(a, &(shell_act_request_t){0});

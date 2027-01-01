@@ -226,6 +226,14 @@ typedef enum {
   SG_ACT_CHECK_ACK,
   SG_ACT_CHECK_SEAL
 } sg_act_checkpoint_t;
+/* A separate policy volume of up to 64 distinct entry tokens.
+ * Each operation reads one token then writes one token, low to high
+ * unless backward. Require original for entry-origin reads; tokens
+ * identify provenance, not byte inequality or physical storage. */
+typedef struct {
+  unsigned from, to, length;
+  bool backward, original;
+} sg_act_copy_t;
 /* One exact operand mapping into an atomic service change. */
 typedef struct {
   sg_effect_operand_bytes_t name;
@@ -301,6 +309,8 @@ typedef struct {
   uint64_t retain, release;
   /* Required durable inputs before attempting this operation. */
   uint64_t persisted;
+  /* Optional ordered move on commit. NULL leaves the volume alone. */
+  const sg_act_copy_t *copy;
 } sg_act_change_t;
 /* Each active trigger requires every dependency and excludes each
  * conflict. Checked on the committed map with no intermediate state. */
@@ -1032,6 +1042,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_SERVICE_CLOBBER,
   SG_ACT_CAPACITY,
   SG_ACT_WORK,
   SG_ACT_DEADLINE,
@@ -1169,6 +1180,7 @@ typedef struct {
   uint64_t work;        /* Sum of reached request bounds. */
   uint64_t peak_units;  /* With bound_units only. */
   uint64_t elapsed;     /* Route makespan under declared upper bounds. */
+  unsigned block;       /* One plus first block witness, zero if absent. */
   uint64_t entry_state; /* Route-local volatile snapshot. */
   uint64_t durable;     /* Surviving service facts. */
   uint64_t retained;    /* Current roots, not all available data. */
