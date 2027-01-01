@@ -6674,7 +6674,20 @@ static void case_question_mark_uses_effective_locale(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void arity_case_uses_the_current_positional_count(void) {
+  const char *s =
+      "f(){ shift; case $# in 0) alpha ;; 1) beta ;; esac; }; f A; f B C";
+  shell_act_entry_t e = clean;
+  e.case_dispatch = true;
+  seen_t seen = {.status = {0}};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 2 && s[seen.head[0]] == 'a' && s[seen.head[1]] == 'b');
+}
+
 int main(void) {
+  arity_case_uses_the_current_positional_count();
   case_question_mark_uses_effective_locale();
   absent_positional_selects_empty_not_missing_branch();
   unquoted_selector_is_not_a_pathname_expansion();

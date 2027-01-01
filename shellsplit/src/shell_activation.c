@@ -508,7 +508,9 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     if (op->kind == ACT_CASE) {
       act_subject_t selector;
       shell_dep_error_t st;
-      if (op->status_subject)
+      if (op->arity_subject)
+        act_status_subject((unsigned char)args.count, &selector);
+      else if (op->status_subject)
         act_status_subject(current.byte, &selector);
       else {
         const act_word_t *input = p->words + op->words;
@@ -3065,6 +3067,14 @@ shell_dep_error_t act_status_operand(const char *s, shell_source_span_t span,
 shell_dep_error_t act_selector(act_program_t *p, shell_source_span_t selector,
                                bool positional, act_op_t *op) {
   const char *s = p->source;
+  op->arity_subject = false;
+  if (positional &&
+      (spelling(s, selector, "$#") || spelling(s, selector, "\"$#\"") ||
+       spelling(s, selector, "${#}") || spelling(s, selector, "\"${#}\""))) {
+    op->status_subject = false;
+    op->arity_subject = true;
+    return SHELL_DEP_OK;
+  }
   if (spelling(s, selector, "$?") || spelling(s, selector, "\"$?\"") ||
       spelling(s, selector, "${?}") || spelling(s, selector, "\"${?}\"")) {
     op->status_subject = true;
