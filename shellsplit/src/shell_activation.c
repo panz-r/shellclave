@@ -828,9 +828,9 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                            args, iterator, &names);
       if (expand != SHELL_DEP_OK)
         return expand;
-      if (!names.count)
+      if (names.count <= op->value)
         return SHELL_DEP_EUNMODELED;
-      for (unsigned j = 0; j < names.count; j++) {
+      for (unsigned j = op->value; j < names.count; j++) {
         shell_source_span_t name = names.fields[j];
         if (!identifier(p->source, name) ||
             !shell_builtin_plain_scalar_name(p->source + name.start,
@@ -840,10 +840,17 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         if (b && b->kind == ACT_BIND_ARRAY)
           return SHELL_DEP_EUNMODELED;
         if (!b || b->scope != m->stack.depth) {
+          act_binding_t local = {.name = name, .kind = ACT_BIND_UNSET};
+          if (op->value) {
+            if (!b || b->latent ||
+                (b->kind != ACT_BIND_BYTES && b->kind != ACT_BIND_RESULT &&
+                 b->kind != ACT_BIND_UNSET))
+              return SHELL_DEP_EUNMODELED;
+            local = *b;
+            local.name = name;
+          }
           shell_dep_error_t st =
-              act_declare(&m->jobs, p->source,
-                          (act_binding_t){.name = name, .kind = ACT_BIND_UNSET},
-                          m->stack.depth);
+              act_declare(&m->jobs, p->source, local, m->stack.depth);
           if (st != SHELL_DEP_OK)
             return st;
           binding_event(m, name);
@@ -2534,6 +2541,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
                (r->words->role != ACT_LITERAL ||
                 !spelling(s, r->words->bytes, "-"))) {
       op.kind = ACT_SHADOW;
+      if (r->words->role == ACT_LITERAL && spelling(s, r->words->bytes, "-I"))
+        op.value = 1;
     } else if (spelling(s, r->head, "[")) {
       if (!p->extended_loops || !r->count ||
           r->words[r->count - 1].role != ACT_LITERAL ||
