@@ -76,6 +76,10 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   if (a->rule->lifo && (f.role == SG_ACT_SAVE || f.role == SG_ACT_RESTORE)) {
     if (!f.keyed || !f.key.length)
       return SHELL_DEP_EUNMODELED;
+    bool success_only = f.role == SG_ACT_SAVE ? a->rule->successful_save
+                                              : a->rule->successful_restore;
+    if (success_only && f.raw)
+      return SHELL_DEP_OK;
     if (f.role == SG_ACT_SAVE) {
       a->stack[a->depth++] = (saved_t){f.key, r->site, r->ordinal};
       if (a->depth > a->result.peak_saved)

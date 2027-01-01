@@ -532,7 +532,36 @@ static void recursive_restore_uses_the_caller_key(void) {
   st_policy_free(pop);
 }
 
+static void failed_restore_can_be_retried_without_underflow(void) {
+  st_policy_t *save = shape("save *"), *failed = shape("undo *"),
+              *retry = shape("retry *");
+  sg_act_form_t f[] = {
+      {.shape = save, .role = SG_ACT_SAVE, .key = 1},
+      {.shape = failed, .role = SG_ACT_RESTORE, .key = 1, .raw = 2},
+      {.shape = retry, .role = SG_ACT_RESTORE, .key = 1}};
+  sg_act_rule_t rule = {.lifo = true,
+                        .forms = f,
+                        .count = 3,
+                        .successful_restore = true,
+                        .successful_save = true};
+  CHECK(evaluate("save A; undo A", &rule).finding == SG_ACT_UNBALANCED);
+  CHECK(evaluate("save A; undo A || retry A", &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  rule.successful_restore = false;
+  CHECK(evaluate("save A; undo A || retry A", &rule).finding ==
+        SG_ACT_UNDERFLOW);
+  f[0].raw = 7;
+  CHECK(evaluate("save A && retry A", &rule).status == SG_EFFECT_NO_MATCH);
+  rule.successful_save = false;
+  CHECK(evaluate("set -e; save A; retry A", &rule).finding ==
+        SG_ACT_UNBALANCED);
+  st_policy_free(save);
+  st_policy_free(failed);
+  st_policy_free(retry);
+}
+
 int main(void) {
+  failed_restore_can_be_retried_without_underflow();
   recursive_restore_uses_the_caller_key();
   contracts_require_the_actual_invocation();
   failed_exempt_prefix_is_not_a_second_failure();

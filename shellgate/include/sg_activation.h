@@ -44,6 +44,9 @@ typedef struct {
   const sg_act_form_t *forms;
   size_t count;
   bool lifo;
+  /* Off: count requests. On: only raw success mutates the selected
+   * side of the stack. Unsuccessful restores leave their credit live. */
+  bool successful_save, successful_restore;
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
