@@ -7517,7 +7517,23 @@ static void first_setup_failure_suppresses_the_suffix(void) {
         !ok && report.opens == 3 && report.setup_failures == 2);
 }
 
+static void first_failed_action_has_a_site(void) {
+  act_jobs_t jobs = {0};
+  shell_act_io_t io = {0};
+  act_program_t p = {.source = "2>&7", .io = &io};
+  act_op_t op = {.actions = 1};
+  p.redirect[0] =
+      (act_redir_t){.kind = ACT_DUP, .site = FIELD(0, 4), .src = 7, .dst = 2};
+  shell_act_report_t r = {0};
+  shell_act_fds_t f = {0};
+  bool ok;
+  CHECK(act_setup(&p, &op, &jobs, (shell_act_args_t){0}, &r, &f, &ok) ==
+            SHELL_DEP_OK &&
+        !ok && r.failed_action.length == 4);
+}
+
 int main(void) {
+  first_failed_action_has_a_site();
   first_setup_failure_suppresses_the_suffix();
   unknown_open_is_not_a_failed_command();
   targets_require_one_exact_scalar();

@@ -93,6 +93,8 @@ shell_dep_error_t act_setup(const act_program_t *p, const act_op_t *op,
         return st;
     }
     if (!*ok) {
+      if (!report->setup_failures)
+        report->failed_action = a->site;
       ++report->setup_failures;
       break;
     }
