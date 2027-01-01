@@ -608,7 +608,34 @@ static void keyed_preparation_cannot_be_borrowed_or_spent_twice(void) {
   st_policy_free(use);
 }
 
+static void all_reached_failure_routes_not_a_body_cache(void) {
+  st_policy_t *prep = shape("prepare"), *use = shape("activate"),
+              *log = shape("log");
+  sg_act_form_t f[] = {
+      {.shape = prep, .role = SG_ACT_PREPARE, .alternative = true, .other = 17},
+      {.shape = use, .role = SG_ACT_USE, .alternative = true, .other = 9},
+      {.shape = log}};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .prepared = true, .id = 47};
+  const char *good = "set -e; f(){ prepare && activate; }; if f; then log; fi";
+  const char *bad = "set -e; f(){ prepare; activate; }; if f; then log; fi";
+  sg_act_paths_t r = sg_act_paths(good, strlen(good), &clean, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.routes == 3 &&
+        evaluate(good, &rule).status == SG_EFFECT_UNKNOWN);
+  r = sg_act_paths(bad, strlen(bad), &clean, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.routes == 3 &&
+        r.witness.finding == SG_ACT_UNPREPARED && r.witness.id == 47);
+  const char *wide = "prepare; prepare; prepare; prepare; prepare; prepare; "
+                     "prepare; prepare; prepare";
+  r = sg_act_paths(wide, strlen(wide), &clean, &rule);
+  CHECK(r.status == SG_EFFECT_UNKNOWN && r.analysis == SHELL_DEP_ETRUNC &&
+        r.routes == 256);
+  st_policy_free(prep);
+  st_policy_free(use);
+  st_policy_free(log);
+}
+
 int main(void) {
+  all_reached_failure_routes_not_a_body_cache();
   keyed_preparation_cannot_be_borrowed_or_spent_twice();
   errexit_contract_checks_actual_activation();
   failed_restore_can_be_retried_without_underflow();

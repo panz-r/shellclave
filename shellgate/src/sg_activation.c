@@ -1,4 +1,5 @@
 #include "sg_activation.h"
+#include "shell_activation_internal.h"
 #include <string.h>
 
 shell_dep_error_t sg_act_select(const shell_act_request_t *request,
@@ -27,8 +28,10 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
     if (!matches)
       continue;
     if (f->key > request->args.count ||
-        (selected && (f->role != selected->role || f->key != selected->key ||
-                      f->raw != selected->raw)))
+        (selected &&
+         (f->role != selected->role || f->key != selected->key ||
+          f->raw != selected->raw || f->alternative != selected->alternative ||
+          (f->alternative && f->other != selected->other))))
       return SHELL_DEP_EUNMODELED;
     selected = f;
   }
@@ -36,6 +39,9 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
     return SHELL_DEP_EUNMODELED;
   sg_act_selection_t found = {.role = selected->role,
                               .raw = selected->raw,
+                              .alternative = selected->alternative &&
+                                             selected->raw != selected->other,
+                              .other = selected->other,
                               .keyed = selected->key != 0u};
   if (found.keyed)
     found.key = request->args.fields[selected->key - 1u];
@@ -49,6 +55,9 @@ typedef struct {
 } saved_t;
 typedef struct {
   const sg_act_rule_t *rule;
+  const bool *choices;
+  unsigned decisions;
+  size_t *remaining;
   sg_act_result_t result;
   saved_t stack[SHELL_ACT_EVENTS];
   unsigned depth;
@@ -73,10 +82,21 @@ static bool key_equal(const char *s, shell_source_span_t a,
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
+  if (a->remaining) {
+    if (*a->remaining < a->rule->count)
+      return SHELL_DEP_ETRUNC;
+    *a->remaining -= a->rule->count;
+  }
   sg_act_selection_t f;
   shell_dep_error_t st = sg_act_select(r, a->rule->forms, a->rule->count, &f);
   if (st != SHELL_DEP_OK)
     return st;
+  if (f.alternative) {
+    if (!a->choices)
+      return SHELL_DEP_EUNMODELED;
+    if (a->choices[a->decisions++])
+      f.raw = f.other;
+  }
   *raw = f.raw;
   if (a->rule->prepared) {
     unsigned d = r->depth;
@@ -119,6 +139,14 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   }
   return SHELL_DEP_OK;
 }
+static void finish_audit(audit_t *a) {
+  if (a->depth) {
+    const saved_t *top = &a->stack[a->depth - 1u];
+    note(a, SG_ACT_UNBALANCED, top->site, top->ordinal);
+  }
+  a->result.status =
+      a->result.finding == SG_ACT_CLEAR ? SG_EFFECT_NO_MATCH : SG_EFFECT_MATCH;
+}
 sg_act_result_t sg_act_evaluate(const char *source, size_t length,
                                 const shell_act_entry_t *entry,
                                 const sg_act_rule_t *rule) {
@@ -128,11 +156,49 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
   if (st != SHELL_DEP_OK)
     return (sg_act_result_t){
         .id = rule->id, .status = SG_EFFECT_UNKNOWN, .analysis = st};
-  if (a.depth) {
-    const saved_t *top = &a.stack[a.depth - 1u];
-    note(&a, SG_ACT_UNBALANCED, top->site, top->ordinal);
-  }
-  a.result.status =
-      a.result.finding == SG_ACT_CLEAR ? SG_EFFECT_NO_MATCH : SG_EFFECT_MATCH;
+  finish_audit(&a);
   return a.result;
+}
+
+sg_act_paths_t sg_act_paths(const char *source, size_t length,
+                            const shell_act_entry_t *entry,
+                            const sg_act_rule_t *rule) {
+  sg_act_paths_t result = {.status = SG_EFFECT_UNKNOWN,
+                           .analysis = SHELL_DEP_EUNMODELED};
+  act_program_t p;
+  result.analysis = act_prepare(source, length, entry, &p);
+  if (result.analysis != SHELL_DEP_OK)
+    return result;
+  bool choices[SHELL_ACT_EVENTS] = {0};
+  size_t remaining = 1u << 22;
+  for (;;) {
+    audit_t a = {.rule = rule,
+                 .choices = choices,
+                 .remaining = &remaining,
+                 .result = {.id = rule->id}};
+    result.analysis = act_analyze(&p, apply_request, &a, &a.result.report);
+    if (result.analysis != SHELL_DEP_OK)
+      return result;
+    ++result.routes;
+    finish_audit(&a);
+    if (a.result.status == SG_EFFECT_MATCH) {
+      result.status = SG_EFFECT_MATCH;
+      result.witness = a.result;
+      return result;
+    }
+    /* Increment only the reached decision prefix. A changed choice can
+     * suppress a suffix, or expose a longer one on the next replay. */
+    unsigned n = a.decisions;
+    while (n && choices[n - 1u])
+      choices[--n] = false;
+    if (!n) {
+      result.status = SG_EFFECT_NO_MATCH;
+      return result;
+    }
+    if (result.routes == 256u) {
+      result.analysis = SHELL_DEP_ETRUNC;
+      return result;
+    }
+    choices[n - 1u] = true;
+  }
 }

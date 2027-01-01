@@ -22,11 +22,16 @@ typedef struct {
   sg_act_role_t role;
   unsigned key;
   unsigned char raw;
+  /* Two possible bytes at each reached occurrence. A single-route
+   * query refuses a genuine alternative; use sg_act_paths for all. */
+  bool alternative;
+  unsigned char other;
 } sg_act_form_t;
 typedef struct {
   sg_act_role_t role;
   unsigned char raw;
-  bool keyed;
+  bool keyed, alternative;
+  unsigned char other;
   shell_source_span_t key;
 } sg_act_selection_t;
 /* On success the key span borrows the reached request's source. */
@@ -75,6 +80,20 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
                                 const shell_act_entry_t *entry,
                                 const sg_act_rule_t *rule)
     SHELL_NONNULL(1, 3, 4);
+
+/* Exhaustive for the supplied independent binary outcome choices, not
+ * unstated external outcomes. A witnessed violation stops the walk.
+ * Only NO_MATCH certifies every route. Never returns an arbitrary route's
+ * raw status as the aggregate. Limit is 256 routes and 2^22 form visits. */
+typedef struct {
+  sg_effect_status_t status;
+  shell_dep_error_t analysis;
+  unsigned routes;
+  sg_act_result_t witness;
+} sg_act_paths_t;
+sg_act_paths_t sg_act_paths(const char *source, size_t length,
+                            const shell_act_entry_t *entry,
+                            const sg_act_rule_t *rule) SHELL_NONNULL(1, 3, 4);
 #ifdef __cplusplus
 }
 #endif

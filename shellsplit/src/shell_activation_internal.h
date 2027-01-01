@@ -127,4 +127,9 @@ shell_dep_error_t act_inventory(const char *source, size_t length,
  * Only expose a program on complete lowering. */
 shell_dep_error_t act_compile(const char *source, size_t length,
                               act_program_t *out) SHELL_NONNULL(1, 3);
+
+/* Shared entry checks for deterministic and alternative-outcome runs. */
+shell_dep_error_t act_prepare(const char *source, size_t length,
+                              const shell_act_entry_t *entry,
+                              act_program_t *out) SHELL_NONNULL(1, 3, 4);
 #endif
