@@ -26697,7 +26697,31 @@ static void pipeline_probes_do_not_store_into_the_waiting_shell(void) {
         !seen.scan[0]);
 }
 
+static void end_marker_and_first_operand_are_different_parser_frontiers(void) {
+  const char *s = "getopts q x -- \"\" || one; OPTIND=1; getopts q x tail || "
+                  "two; OPTIND=1; getopts q x -- || threeOPTARG?";
+  unsigned n = 94;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(r.stopped_on_data == 2 && r.end_markers == 2 && r.scan_ends == 3 &&
+        seen.count == 3);
+  shell_source_span_t data[] = {FIELD(0, 0)};
+  shell_act_option_t out;
+  CHECK(shell_act_option_step(
+            "qo", FIELD(0, 1), FIELD(1, 1), (shell_act_args_t){data, 1},
+            (shell_act_scan_pos_t){1, 1}, &out) == SHELL_DEP_OK &&
+        out.remaining && !out.next_field.length && !out.marker);
+}
+
 int main(void) {
+  end_marker_and_first_operand_are_different_parser_frontiers();
   pipeline_probes_do_not_store_into_the_waiting_shell();
   a_later_true_guard_cannot_borrow_the_previous_parse();
   case_distinguishes_the_saved_option_from_later_equal_text();

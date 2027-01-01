@@ -336,6 +336,8 @@ typedef enum {
 typedef struct {
   /* UNKNOWN and MISSING are successful parser returns, not end. */
   shell_act_option_kind_t kind;
+  shell_source_span_t next_field; /* Unconsumed data after a stop or marker. */
+  bool remaining;          /* Distinguish an empty operand from no operand. */
   unsigned argument_field; /* One-based actual field or zero if absent. */
   shell_act_scan_pos_t before, after;
   unsigned char option, raw; /* End is 1, parser diagnostics return 0. */
@@ -539,6 +541,7 @@ typedef struct {
   bool mask_known;
   unsigned mask; /* Final parent mask when known. */
   unsigned mask_changes, mask_failures;
+  unsigned stopped_on_data; /* End probes with at least one remaining field. */
   unsigned unknown_options, missing_values, end_markers;
   unsigned scans, scan_ends; /* Include failed end probes, not setup failure. */
   shell_act_scan_pos_t cursor; /* Root at completion, zero without parser. */

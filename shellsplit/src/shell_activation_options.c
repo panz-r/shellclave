@@ -103,6 +103,10 @@ shell_dep_error_t shell_act_option_step(const char *s, shell_source_span_t spec,
     step.kind = separate ? SHELL_ACT_SEPARATE : SHELL_ACT_ATTACHED;
     step.argument_field = pos.index + (unsigned)separate;
   }
+  if (step.raw && step.after.index <= data.count) {
+    step.remaining = true;
+    step.next_field = data.fields[step.after.index - 1u];
+  }
   *out = step;
   return SHELL_DEP_OK;
 }
