@@ -24439,7 +24439,24 @@ static void persistent_alias_survives_function_redirection_undo(void) {
         seen.out_fd[1] == 2 && r.opens == 2);
 }
 
+static void group_unwind_preserves_only_independent_persistent_handles(void) {
+  const char *s = "{ exec 3>&2; exec 2>inner; } &>outer; show >&3; next";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.handoffs = true;
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  io.persist = true;
+  e.brace_groups = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && seen.out_fd[0] == 11 && seen.err_fd[0] == 3 &&
+        seen.out_fd[1] == 2 && seen.err_fd[1] == 3);
+}
+
 int main(void) {
+  group_unwind_preserves_only_independent_persistent_handles();
   persistent_alias_survives_function_redirection_undo();
   persistent_setup_failure_restores_handles_but_not_open_effects();
   renamed_exec_cannot_borrow_a_name_only_contract();

@@ -965,7 +965,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     bool setup_failed = false;
     unsigned char raw = op->value;
     if (op->kind == ACT_PERSIST) {
-      if (m->worker || m->stage || p->braces)
+      if (m->worker || m->stage)
         return SHELL_DEP_EUNMODELED;
       shell_act_fds_t changed = m->fds;
       bool ok;
@@ -1078,7 +1078,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       shell_dep_error_t st =
           walk(m, body, op->end, context.tested, iterator, &edge);
       if (op->actions)
-        m->fds = save;
+        undo_setup(p, op, &save, &m->fds);
       if (st != SHELL_DEP_OK)
         return st;
       if (edge.reason != ACT_FALLTHROUGH) {
