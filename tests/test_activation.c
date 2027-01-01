@@ -15821,7 +15821,30 @@ static void printf_writes_the_nearest_local_and_restores_the_parent(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void printf_string_preserves_the_operand_source_not_the_format(void) {
+  const char *s = "f(){ printf -v x '%s' \"$@\"; emit \"$x\"; }; f 'a b'; f; "
+                  "test -z \"$x\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.scalar_output = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(!r.status && seen.count == 2 && !memcmp(s + seen.arg[0], "a b", 3) &&
+        seen.fields[1] == 1);
+  s = "printf -v x '%s' a b";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+  s = "printf -v x '%n' target";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  printf_string_preserves_the_operand_source_not_the_format();
   printf_writes_the_nearest_local_and_restores_the_parent();
   uninitialized_local_shadows_without_assignment();
   crash_cut_needs_the_actual_durable_volume();

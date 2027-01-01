@@ -257,6 +257,24 @@ static bool known_unset(const act_machine_t *m, shell_source_span_t name) {
       return true;
   return false;
 }
+/* Keep precisely one source-backed nonempty segment. Never replace
+ * composed bytes with an unrelated equal spelling. */
+static bool scalar_format(const char *s, shell_source_span_t fmt,
+                          const shell_source_span_t *fields, unsigned count,
+                          shell_source_span_t *out) {
+  const char *bytes = s + fmt.start;
+  if (!fmt.length || bytes[0] == '-' || memchr(bytes, '\\', fmt.length))
+    return false;
+  if (!memchr(bytes, '%', fmt.length)) {
+    *out = fmt;
+    return true;
+  }
+  if (fmt.length != 2 || memcmp(bytes, "%s", 2) || count > 1)
+    return false;
+  *out = count ? fields[0] : (shell_source_span_t){fmt.start, 0};
+  return true;
+}
+
 /* Observe a successful ordinary scalar store only when a policy
  * asks. A missing unset target belongs to the outermost scope. */
 static void binding_event(act_machine_t *m, shell_source_span_t name) {
@@ -735,15 +753,14 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                            args, iterator, &values);
       if (st != SHELL_DEP_OK)
         return st;
-      if (values.count != 3)
+      if (values.count < 3)
         return SHELL_DEP_EUNMODELED;
-      shell_source_span_t name = values.fields[1], fmt = values.fields[2];
+      shell_source_span_t name = values.fields[1], fmt;
       if (!identifier(p->source, name) ||
           !shell_builtin_plain_scalar_name(p->source + name.start,
                                            name.length) ||
-          !fmt.length || p->source[fmt.start] == '-' ||
-          memchr(p->source + fmt.start, '%', fmt.length) ||
-          memchr(p->source + fmt.start, '\\', fmt.length))
+          !scalar_format(p->source, values.fields[2], values.fields + 3,
+                         values.count - 3, &fmt))
         return SHELL_DEP_EUNMODELED;
       st = act_store(&m->jobs, p->source,
                      (act_binding_t){.name = name, .value = fmt});
@@ -2444,7 +2461,7 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   }
   if (op.kind == ACT_REQUEST) {
     const char *s = p->source;
-    if (p->scalar_output && spelling(s, r->head, "printf") && r->count == 3 &&
+    if (p->scalar_output && spelling(s, r->head, "printf") && r->count >= 3 &&
         r->words->role == ACT_LITERAL && spelling(s, r->words[0].bytes, "-v")) {
       op.kind = ACT_PRINT_SET;
     } else if (p->scalar_output && function && spelling(s, r->head, "local") &&
