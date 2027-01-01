@@ -243,6 +243,18 @@ shell_dep_error_t act_case_parts(act_program_t *p, shell_source_span_t span,
       p->words[p->used++] = w;
       continue;
     }
+    if (end - at >= 3 && !memcmp(s + at, "$((", 3)) {
+      size_t after = at, used = 0;
+      char decimal[SHELL_SCALAR_OPERAND_BYTES];
+      if (!shell_scalar_constant_arithmetic_operand(s, end, &after, decimal,
+                                                    &used))
+        return SHELL_DEP_EUNMODELED;
+      w.role = ACT_CASE_ARITH;
+      w.bytes = (shell_source_span_t){at, (unsigned)after - at};
+      p->words[p->used++] = w;
+      at = (unsigned)after;
+      continue;
+    }
     if (s[at] == '$') {
       ++at;
       bool braces = at < end && s[at] == '{';
@@ -382,6 +394,19 @@ shell_dep_error_t act_case_render(const act_program_t *p, unsigned start,
                                   char *buf, size_t *length) {
   size_t used = 0;
   for (unsigned i = 0; i < count; ++i) {
+    if (p->words[start + i].role == ACT_CASE_ARITH) {
+      shell_source_span_t term = p->words[start + i].bytes;
+      size_t at = term.start, n = 0;
+      char decimal[SHELL_SCALAR_OPERAND_BYTES];
+      if (!shell_scalar_constant_arithmetic_operand(
+              p->source, term.start + term.length, &at, decimal, &n))
+        return SHELL_DEP_EUNMODELED;
+      if (n > ACT_CASE_BYTES - used)
+        return SHELL_DEP_ETRUNC;
+      memcpy(buf + used, decimal, n);
+      used += n;
+      continue;
+    }
     act_subject_t part = {0};
     shell_dep_error_t st = piece_value(p, p->words[start + i], frame, &part);
     if (st)
