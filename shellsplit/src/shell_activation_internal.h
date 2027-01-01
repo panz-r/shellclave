@@ -319,6 +319,7 @@ bool act_action_decode(const char *source, shell_source_span_t word,
 typedef struct {
   act_action_t action;
   shell_source_span_t registered;
+  shell_act_glob_t origin;
   bool known;
 } act_registration_t;
 /* A deferred action may be registered before its name has an ordinary

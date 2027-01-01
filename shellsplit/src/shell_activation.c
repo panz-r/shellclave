@@ -864,6 +864,15 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
                                    .action_name = reg->action.name,
                                    .registered = reg->registered,
                                    .incoming_exit = result.byte};
+    shell_act_glob_t origin = reg->origin;
+    if (reg->action.kind == ACT_EXIT_LOOKUP)
+      origin = act_lookup(&m.jobs, p->source, reg->action.name)->origin;
+    if (origin.pattern.length) {
+      origin.first = 0;
+      origin.word = 1;
+      request.globs = &origin;
+      request.glob_count = 1;
+    }
     m.report.before_action = result.byte;
     st = dispatch(&m, &request, &m.report.action_raw);
     if (st != SHELL_DEP_OK)
@@ -2124,6 +2133,7 @@ shell_dep_error_t act_register(const act_jobs_t *state, const char *s,
     if (b && b->kind == ACT_BIND_BYTES) {
       next.known = true;
       next.registered = b->value;
+      next.origin = b->origin;
     }
     /* An early expansion becomes source on the second parse. Require
      * one inert, nonempty atom. Quoted late values are already data. */

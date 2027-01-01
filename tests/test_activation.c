@@ -5296,7 +5296,32 @@ static void worker_failure_is_not_parent_expansion_failure(void) {
         !seen.workers[0]);
 }
 
+static void deferred_action_checks_the_exiting_filename(void) {
+  const char *s = "f(){ v=\"$1\"; }; v=safe; trap 'op \"$v\"' EXIT; f *.z"
+                  "a.xb.x";
+  unsigned n = 50;
+  shell_source_span_t names[] = {FIELD(50, 3), FIELD(53, 3)};
+  shell_act_directory_t dir = {.names = names, .count = 2};
+  shell_act_entry_t e = clean;
+  e.directory = &dir;
+  e.bank_size = strlen(s);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  st_policy_t *p = shape("op *");
+  sg_act_form_t f = {.shape = p, .destructive = true};
+  sg_act_rule_t rule = {.check_globs = true, .forms = &f, .count = 1};
+  e.exit_actions = true;
+  sg_act_result_t r = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(r.report.action_ran && r.finding == SG_ACT_UNMATCHED &&
+        r.pattern.start == n - 3);
+  dir.count = 1;
+  names[0].start = n - 3;
+  f.require_pattern = true;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+}
+
 int main(void) {
+  deferred_action_checks_the_exiting_filename();
   worker_failure_is_not_parent_expansion_failure();
   failed_replacement_does_not_run_a_handler();
   arity_comparison_uses_remaining_fields();
