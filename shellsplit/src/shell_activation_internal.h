@@ -132,6 +132,7 @@ typedef struct {
   const shell_act_directory_t *directory;
   unsigned options;
   bool single_input, uses_patterns;
+  void (*on_options)(void *, shell_source_span_t, unsigned, unsigned);
   const shell_act_initial_t *initial;
   unsigned initial_count;
   /* Optional synchronous observation in the same context as the

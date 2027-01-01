@@ -606,6 +606,12 @@ static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
   a->result.status =
       a->result.finding == SG_ACT_CLEAR ? SG_EFFECT_NO_MATCH : SG_EFFECT_MATCH;
 }
+static void audit_options(void *opaque, shell_source_span_t site,
+                          unsigned options, unsigned step) {
+  audit_t *a = opaque;
+  if (options & a->rule->forbidden_glob_options)
+    note(a, SG_ACT_GLOB_MODE, site, step);
+}
 static void audit_function(void *opaque, shell_source_span_t site,
                            shell_source_span_t definition, unsigned ordinal) {
   audit_t *a = opaque;
@@ -625,7 +631,16 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
   if (st == SHELL_DEP_OK) {
     if (rule->check_functions)
       p.on_call = audit_function;
-    st = act_analyze(&p, apply_request, &a, &a.result.report);
+    if (rule->forbidden_glob_options) {
+      if (!entry->directory)
+        st = SHELL_DEP_EUNMODELED;
+      else {
+        p.on_options = audit_options;
+        audit_options(&a, (shell_source_span_t){0}, entry->glob_options, 0);
+      }
+    }
+    if (st == SHELL_DEP_OK)
+      st = act_analyze(&p, apply_request, &a, &a.result.report);
   }
   if (st != SHELL_DEP_OK)
     return (sg_act_result_t){
@@ -654,6 +669,14 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
                  .choices = choices,
                  .remaining = &remaining,
                  .result = {.id = rule->id}};
+    if (rule->forbidden_glob_options) {
+      if (!entry->directory) {
+        result.analysis = SHELL_DEP_EUNMODELED;
+        return result;
+      }
+      p.on_options = audit_options;
+      audit_options(&a, (shell_source_span_t){0}, entry->glob_options, 0);
+    }
     result.analysis = act_analyze(&p, apply_request, &a, &a.result.report);
     if (result.analysis != SHELL_DEP_OK)
       return result;

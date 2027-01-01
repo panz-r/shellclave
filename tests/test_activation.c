@@ -4822,7 +4822,26 @@ static void local_dash_restores_only_set_flags(void) {
         !seen.fields[2] && report.glob_options == SHELL_ACT_NULL);
 }
 
+static void temporary_mode_changes_remain_observable(void) {
+  const char *s = "false && set -f; shopt -s nullglob; shopt -u nullglob"
+                  "a.xb.x";
+  unsigned n = 53;
+  shell_source_span_t names[] = {FIELD(53, 3), FIELD(56, 3)};
+  shell_act_directory_t dir = {.names = names, .count = 2};
+  shell_act_entry_t e = clean;
+  e.directory = &dir;
+  e.bank_size = strlen(s);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  sg_act_rule_t rule = {.forbidden_glob_options = SHELL_ACT_OFF};
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  rule.forbidden_glob_options = SHELL_ACT_NULL;
+  sg_act_result_t r = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.finding == SG_ACT_GLOB_MODE &&
+        r.site.start == 17 && !r.report.glob_options);
+}
+
 int main(void) {
+  temporary_mode_changes_remain_observable();
   local_dash_restores_only_set_flags();
   named_noglob_control_uses_set_state();
   noglob_disables_even_failglob();

@@ -265,6 +265,9 @@ typedef struct {
    * Only a matched empty_safe form may
    * accept omissions. A proved expansion failure does not launch a tool. */
   bool check_globs;
+  /* Forbidden enabled modes at entry or after a reached change,
+   * including changes inside workers. Applies to a declared profile. */
+  unsigned forbidden_glob_options;
   bool check_settings; /* Demand explicit models on every reached form. */
   /* Closed set of allowed identity pairs for all declared helper forms.
    * Borrow through evaluation. No field or grant is inferred from names. */
@@ -371,6 +374,7 @@ typedef enum {
   SG_ACT_TOOL,
   SG_ACT_SETTINGS,
   SG_ACT_UNMATCHED,
+  SG_ACT_GLOB_MODE,
   SG_ACT_HELPER,
   SG_ACT_FUNCTION,
   SG_ACT_FIXED_BUILTIN,

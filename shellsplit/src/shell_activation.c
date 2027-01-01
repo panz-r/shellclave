@@ -535,6 +535,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         m->options |= op->value;
       else
         m->options &= ~(unsigned)op->value;
+      if (p->on_options)
+        p->on_options(m->context, op->site, m->options, m->report.steps);
       raw = 0;
     } else if (op->kind == ACT_GLOB_TEST) {
       raw = (m->options & op->value) == op->value ? 0u : 1u;
