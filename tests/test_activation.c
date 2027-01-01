@@ -29804,7 +29804,44 @@ static void overlay_that_covers_every_old_cell_is_a_fresh_population(void) {
   st_policy_free(z);
 }
 
+static void marked_target_not_licensed_by_identical_payload(void) {
+  const char *s = "dest=jobs; mapfile -t \"$dest\"jobs0123456789101112131415";
+  unsigned n = 29;
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = e.conditions = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.bank_size = n + 4 + 22;
+  shell_act_feed_t feed = {.bytes = FIELD(n, 4), .seekable = true};
+  shell_act_inputs_t input = {
+      .feeds = &feed, .count = 1, .array_indices = FIELD(n + 4, 22)};
+  shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+  e.io = &io;
+  st_policy_t *b = shape("emit *"), *z = shape("probe");
+  sg_act_queue_t queue = {
+      .delimiter = '\n', .require_reads = true, .aligned = true};
+  sg_act_consume_t take = {0};
+  sg_act_delivery_t delivery = {.field = 1};
+  sg_act_form_t f[] = {{.shape = b, .consume = &take, .delivery = &delivery},
+                       {.shape = z, .consume = &take}};
+  sg_act_rule_t rule = {.forms = f, .count = 2, .queue = &queue};
+  (void)delivery;
+  queue.target_classes = 2;
+  sg_act_mark_t mark = {.span = FIELD(n, 4), .classes = 2};
+  sg_act_data_t data = {.marks = &mark, .count = 1};
+  rule.data = &data;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_QUEUE_AUTHORITY && got.origin.start == 5 &&
+        got.classes == 2);
+  mark.span = FIELD(5, 4);
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  rule.data = NULL;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  marked_target_not_licensed_by_identical_payload();
   overlay_that_covers_every_old_cell_is_a_fresh_population();
   retained_sparse_tail_counts_against_resident_budget();
   caller_local_is_not_a_callee_local_destination();

@@ -553,6 +553,8 @@ typedef struct {
   bool fresh_array; /* Require all resident members to come from this fill. */
   unsigned first_index; /* Nonzero: require this one-based origin for nonempty
                            writes. */
+  uint64_t target_classes; /* Full coverage of each resolved array name.
+                              Requires rule.data. */
   bool require_reads;
   bool aligned;      /* Forbid a nonempty interval not equal to one record. */
   bool unique_reads; /* Include reopens and rewinds of this feed. */
@@ -1807,6 +1809,7 @@ typedef enum {
   SG_ACT_QUEUE_SCOPE,
   SG_ACT_QUEUE_CAPACITY,
   SG_ACT_QUEUE_RETAINED,
+  SG_ACT_QUEUE_AUTHORITY,
   SG_ACT_QUEUE_UNSETTLED,
   SG_ACT_QUEUE_SEAL,
   SG_ACT_QUEUE_WINDOW,

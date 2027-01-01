@@ -5006,6 +5006,15 @@ static void audit_fill(void *opaque, const act_fill_t *v) {
       a->result.origin = v->target;
     }
   }
+  if (q->target_classes) {
+    uint64_t missing =
+        q->target_classes & ~sg_act_covered(a->rule->data, v->target);
+    if (missing && a->result.finding == SG_ACT_CLEAR) {
+      note(a, SG_ACT_QUEUE_AUTHORITY, v->site, v->ordinal);
+      a->result.classes = missing;
+      a->result.origin = v->target;
+    }
+  }
   ++a->result.fills;
 }
 static void audit_record(void *opaque, const act_record_event_t *event) {
@@ -5138,7 +5147,10 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
   p->on_record = audit_record;
   return SHELL_DEP_OK;
 }
+
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->queue && rule->queue->target_classes && !rule->data)
+    return true;
   if (rule->queue && (rule->queue->journal || rule->queue->journal_ack) &&
       (!rule->stream || !rule->stream->external))
     return true;
