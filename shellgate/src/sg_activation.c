@@ -3143,6 +3143,17 @@ static shell_dep_error_t require_capture(audit_t *a,
       return SHELL_DEP_OK;
     }
   }
+  if (use->same_frame) {
+    if (!a->rule->matches)
+      return SHELL_DEP_EUNMODELED;
+    unsigned k = capture_index(a, ref->identity);
+    if (k == SHELL_ACT_EVENTS || a->hits[k].activation != r->activation ||
+        a->hits[k].worker != r->worker ||
+        a->hits[k].child != (r->child ? r->child->identity : 0)) {
+      note(a, SG_ACT_CAPTURE_FRAME, r->site, r->ordinal);
+      return SHELL_DEP_OK;
+    }
+  }
   ++a->result.capture_uses;
   return SHELL_DEP_OK;
 }
