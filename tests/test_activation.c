@@ -29239,7 +29239,30 @@ static void bulk_cell_subject_matches_its_delivered_row(void) {
   st_policy_free(z);
 }
 
+static void batch_options_borrow_preclear_array(void) {
+  const char *s =
+      "a=([3]=-tn1 [9]=a); mapfile \"${a[@]}\"; show \"${a[@]}\"; d=b; mapfile "
+      "-t \"${d:-a}\"; show \"${b[0]}\"a\nother0123456789101112131415";
+  unsigned n = 96;
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = e.conditions = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.bank_size = n + 7 + 22;
+  shell_act_feed_t feed = {.bytes = FIELD(n, 7), .seekable = true};
+  shell_act_inputs_t input = {
+      .feeds = &feed, .count = 1, .array_indices = FIELD(n + 7, 22)};
+  shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+  e.io = &io;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.parameter_choices = true;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(r.batches == 2 && seen.fields[0] == 1 && seen.arg[0] == n &&
+        seen.arg[1] == n + 2);
+}
+
 int main(void) {
+  batch_options_borrow_preclear_array();
   bulk_cell_subject_matches_its_delivered_row();
   saved_array_match_outlives_the_register();
   array_transfer_preserves_command_substitution_owner();

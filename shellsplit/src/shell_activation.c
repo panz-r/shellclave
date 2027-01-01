@@ -4833,6 +4833,14 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
           !act_array_target(p->source, target, &op.prefix))
         return SHELL_DEP_EUNMODELED;
     }
+    if (op.kind == ACT_BATCH &&
+        (r->words[i].role == ACT_VALUES || r->words[i].role == ACT_KEYS ||
+         r->words[i].role == ACT_ELEMENT || r->words[i].role == ACT_CHOICE)) {
+      if (!function && !p->positionals && r->words[i].other == ACT_INDEX)
+        return SHELL_DEP_EUNMODELED;
+      p->words[p->used++] = r->words[i];
+      continue;
+    }
     if (r->words[i].role == ACT_MATCH) {
       if (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL &&
           op.kind != ACT_REQUEST && op.kind != ACT_CALL &&
