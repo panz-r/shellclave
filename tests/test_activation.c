@@ -38418,7 +38418,66 @@ static void computed_batch_snapshot(void) {
   }
 }
 
+static void retired_resource_evidence(void) {
+  {
+    char bank[4096] = "f(){ hit A; hit B; shift 2; }; f A B";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    st_policy_t *a = shape("hit *");
+    sg_act_form_t f = {.shape = a};
+    sg_act_rule_t rule = {.forms = &f, .count = 1};
+    sg_act_frame_t q = {.definition = FIELD(0, 1)};
+    rule.frame = &q;
+    f.frame_event = true;
+    f.key = 1;
+    sg_act_cursor_t cursor = {0};
+    q.cursor = &cursor;
+    sg_act_resource_t action = {.set = 4};
+    sg_act_ledger_t ledger = {0};
+    rule.ledger = &ledger;
+    f.resource = &action;
+    cursor.retired_facts = 4;
+    sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
+    CHECK(got.status == SG_EFFECT_NO_MATCH);
+    {
+      char other[4096] = "f(){ hit A; shift 2; hit B; }; f A B";
+      unsigned length = (unsigned)strlen(other);
+      shell_act_numbers_t alt;
+      shell_source_span_t slots[41];
+      CHECK(shell_act_prepare_numbers(other, length, sizeof other, -8, 41,
+                                      slots, &alt) == SHELL_DEP_OK);
+      shell_act_entry_t view = e;
+      view.bank_size = alt.used;
+      view.numbers = &alt;
+      sg_act_result_t bad = sg_act_evaluate(other, length, &view, &rule);
+      CHECK(bad.finding == SG_ACT_FRAME_RETIRE_FACTS);
+    }
+    {
+      char other[4096] = "f(){ hit A; shift 2; }; f A \"\"";
+      unsigned length = (unsigned)strlen(other);
+      shell_act_numbers_t alt;
+      shell_source_span_t slots[41];
+      CHECK(shell_act_prepare_numbers(other, length, sizeof other, -8, 41,
+                                      slots, &alt) == SHELL_DEP_OK);
+      shell_act_entry_t view = e;
+      view.bank_size = alt.used;
+      view.numbers = &alt;
+      sg_act_result_t bad = sg_act_evaluate(other, length, &view, &rule);
+      CHECK(bad.finding == SG_ACT_FRAME_RETIRE_FACTS);
+    }
+    st_policy_free(a);
+  }
+}
+
 int main(void) {
+  retired_resource_evidence();
   computed_batch_snapshot();
   computed_cell_bytes();
   calculated_presence();

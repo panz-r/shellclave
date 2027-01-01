@@ -6374,6 +6374,22 @@ static shell_dep_error_t audit_position(void *opaque, const act_position_t *v) {
     if (a->frames[d].retired > a->frames[d].acknowledged)
       frame_note(a, v->call, SG_ACT_FRAME_SKIP, 0);
   }
+  if (q->retired_facts && !v->raw) {
+    if (v->replace && !q->suffix_only)
+      return SHELL_DEP_EUNMODELED;
+    for (unsigned j = 0; j + v->after.count < v->before.count; ++j) {
+      shell_source_span_t key = v->before.fields[j];
+      unsigned k = 0;
+      for (; k < a->ledger->count; ++k) {
+        const sg_resource_slot_t *r = a->ledger->rows + k;
+        if (key.length && key_equal(a->bank, key, r->key) &&
+            (q->retired_facts & r->facts) == q->retired_facts)
+          break;
+      }
+      if (k == a->ledger->count)
+        frame_note(a, v->call, SG_ACT_FRAME_RETIRE_FACTS, 0);
+    }
+  }
   if (q->immutable && (v->replace || (!v->raw && v->amount)))
     frame_note(a, v->call, SG_ACT_FRAME_MUTATED, v->raw);
   return SHELL_DEP_OK;
@@ -6973,6 +6989,9 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->frame && rule->frame->cursor &&
+      (rule->frame->cursor->retired_facts && !rule->ledger))
+    return true;
   if (rule->frame && rule->frame->cursor &&
       ((rule->frame->cursor->attempts || rule->frame->cursor->retry) &&
        !rule->frame->cursor->acknowledged))
