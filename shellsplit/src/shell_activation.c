@@ -767,7 +767,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       const act_binding_t *saved =
           word->role == ACT_NAMED ? act_lookup(&m->jobs, p->source, word->bytes)
                                   : NULL;
-      if (saved && saved->kind == ACT_BIND_RESULT) {
+      if (word->role == ACT_RESULT) {
+        raw = current.byte;
+        forwarded = current.forwarded;
+      } else if (saved && saved->kind == ACT_BIND_RESULT) {
         raw = saved->result.byte;
         forwarded = saved->result.source;
       } else {
@@ -1958,7 +1961,9 @@ static shell_dep_error_t read_request(bool results, bool patterns, bool choices,
         if (!job_ref(s, w, false, &r.words[r.count].bytes))
           return SHELL_DEP_EUNMODELED;
       } else if (results &&
-                 (spelling(s, r.head, "test") || spelling(s, r.head, "[")) &&
+                 (spelling(s, r.head, "return") ||
+                  spelling(s, r.head, "exit") || spelling(s, r.head, "test") ||
+                  spelling(s, r.head, "[")) &&
                  (spelling(s, w, "\"$?\"") || spelling(s, w, "\"${?}\""))) {
         r.words[r.count].role = ACT_RESULT;
       } else if ((spelling(s, r.head, "test") || spelling(s, r.head, "[")) &&
@@ -2386,8 +2391,10 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   }
   for (unsigned i = 0; i < r->count; ++i) {
     if (r->words[i].role == ACT_RESULT) {
-      if (!p->results || (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL &&
-                          op.kind != ACT_TEST))
+      if (!p->results ||
+          (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL &&
+           op.kind != ACT_RETURN_VALUE && op.kind != ACT_TERMINATE_VALUE &&
+           op.kind != ACT_TEST))
         return SHELL_DEP_EUNMODELED;
     } else if (r->words[i].role == ACT_CHOICE) {
       if (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL &&

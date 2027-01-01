@@ -12937,7 +12937,25 @@ static void immediate_status_test_is_not_a_saved_or_previous_guard(void) {
   CHECK(seen.count == 3 && !r.status);
 }
 
+static void quoted_exit_and_return_forward_actual_status(void) {
+  const char *s = "f(){ alpha; return \"$?\"; }; f; case $? in 11) beta; exit "
+                  "\"$?\";; esac";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.extended_loops = true;
+  seen.status[0] = 11;
+  seen.status[1] = 7;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && seen.forwarded[1] == 1 && r.explicit_exit &&
+        r.status == 7);
+}
+
 int main(void) {
+  quoted_exit_and_return_forward_actual_status();
   immediate_status_test_is_not_a_saved_or_previous_guard();
   saved_predicates_preserve_numeric_string_and_error_results();
   saved_transfer_traverses_two_loop_owners();
