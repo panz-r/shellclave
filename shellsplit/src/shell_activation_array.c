@@ -550,7 +550,9 @@ static shell_dep_error_t indexed_write(act_program_t *p, unsigned start,
         stop <= prefix || stop > end)
       return SHELL_DEP_EUNMODELED;
     shell_source_span_t rhs = {prefix, (unsigned)stop - prefix};
-    if (act_match_word(s, rhs, false, pair + 1))
+    if (p->numbers && act_number_word(s, rhs, true, pair + 1)) {
+      /* Require a pure projection before publishing a cell. */
+    } else if (act_match_word(s, rhs, false, pair + 1))
       p->uses_matches = true;
     else if (!act_operand(s, rhs, (shell_source_span_t){0}, pair + 1) &&
              !act_array_word(s, rhs, pair + 1) &&

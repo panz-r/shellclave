@@ -1120,4 +1120,8 @@ shell_dep_error_t act_number_window(const act_jobs_t *, shell_act_args_t,
 /* Pure arithmetic subscript candidate. Requires numeric profile. */
 bool act_computed_target(const char *, shell_source_span_t, act_word_t *)
     SHELL_NONNULL(1, 3);
+
+/* Whole arithmetic expansion; unquoted only in an assignment. */
+bool act_number_word(const char *, shell_source_span_t, bool, act_word_t *)
+    SHELL_NONNULL(1, 4);
 #endif

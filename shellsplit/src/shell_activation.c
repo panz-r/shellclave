@@ -287,8 +287,6 @@ static shell_dep_error_t dispatch(act_machine_t *m, shell_act_request_t *r,
 }
 static bool spelling(const char *, shell_source_span_t, const char *)
     SHELL_NONNULL(1, 3);
-static bool number_word(const char *, shell_source_span_t, bool, act_word_t *)
-    SHELL_NONNULL(1, 4);
 static bool pipeline_word(const char *, shell_source_span_t, act_op_t *)
     SHELL_NONNULL(1, 3);
 static bool identifier(const char *s, shell_source_span_t n);
@@ -749,7 +747,7 @@ static SHELL_NONNULL(1, 2, 5, 6) shell_dep_error_t
                              (unsigned)q->operand_lengths[j]},
                         name;
     act_word_t arithmetic;
-    if (p->numbers && number_word(s, x, true, &arithmetic)) {
+    if (p->numbers && act_number_word(s, x, true, &arithmetic)) {
       shell_source_span_t value;
       shell_dep_error_t st =
           act_number_field(&m->jobs, args, arithmetic.bytes, &value);
@@ -4911,8 +4909,8 @@ static bool pipeline_word(const char *s, shell_source_span_t selector,
 }
 /* Entire arithmetic expansions only. Assignment context needs no
  * splitting premise. Ordinary argv requires double quotes. */
-static bool number_word(const char *s, shell_source_span_t word,
-                        bool assignment, act_word_t *out) {
+bool act_number_word(const char *s, shell_source_span_t word, bool assignment,
+                     act_word_t *out) {
   if (word.length >= 2 && s[word.start] == '"' &&
       s[word.start + word.length - 1] == '"') {
     ++word.start;
@@ -5037,7 +5035,7 @@ read_request(bool arithmetic, bool arrays, bool results, bool patterns,
         shell_source_span_t rhs = {w.start + width + 1u, w.length - width - 1u},
                             ref;
         act_op_t member = {0};
-        if ((arithmetic && number_word(s, rhs, true, r.words)) ||
+        if ((arithmetic && act_number_word(s, rhs, true, r.words)) ||
             act_match_word(s, rhs, false, r.words)) {
           r.assign = true;
         } else if (arrays && act_array_word(s, rhs, r.words)) {
@@ -5202,9 +5200,9 @@ read_request(bool arithmetic, bool arrays, bool results, bool patterns,
                  act_window_word(
                      s, w, &r.words[r.count])) { /* Checked in lowering. */
       } else if (arithmetic &&
-                 number_word(s, w, false,
-                             &r.words[r.count])) { /* Pure value required by
-                                                      field projection. */
+                 act_number_word(s, w, false,
+                                 &r.words[r.count])) { /* Pure value required by
+                                                          field projection. */
       } else if (act_match_word(s, w, true,
                                 &r.words[r.count])) { /* Checked in lowering. */
       } else if (arrays &&
@@ -8179,7 +8177,7 @@ shell_dep_error_t act_list_words(act_program_t *p, unsigned at, unsigned end,
       if (w->other == ACT_VALUES ? !p->indexed_arrays : !positional)
         return SHELL_DEP_EUNMODELED;
       /* One snapshot before the first assignment to the loop variable. */
-    } else if (p->numbers && number_word(s, word, false, w)) {
+    } else if (p->numbers && act_number_word(s, word, false, w)) {
     } else if (act_match_word(s, word, true, w))
       p->uses_matches = true;
     else if (!(p->indexed_arrays && act_array_word(s, word, w)) &&
@@ -8311,7 +8309,8 @@ shell_dep_error_t act_selector(act_program_t *p, shell_source_span_t selector,
     return SHELL_DEP_OK;
   }
   act_word_t word = {0};
-  if (p->numbers && number_word(s, selector, true, &word)) { /* Pure scalar. */
+  if (p->numbers &&
+      act_number_word(s, selector, true, &word)) { /* Pure scalar. */
   } else if (act_match_word(s, selector, false, &word))
     p->uses_matches = true;
   else if (p->indexed_arrays && act_array_subject(s, selector, &word)) {

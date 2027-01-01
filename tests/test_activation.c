@@ -38330,7 +38330,51 @@ static void calculated_presence(void) {
   }
 }
 
+static void computed_cell_bytes(void) {
+  {
+    char bank[4096] = "for ((i=0;i<3;i++)); do A[i+1]=$((i*2)) || hit failed; "
+                      "done; hit \"${A[1]}\"; hit \"${A[3]}\"";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    e.indexed_arrays = true;
+    seen_t seen = {0};
+    shell_act_report_t report = {0};
+    CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+          SHELL_DEP_OK);
+    CHECK(seen.count == 2 && bank[seen.arg[0]] == 48 &&
+          bank[seen.arg[1]] == 52);
+  }
+  {
+    {
+      char bank[4096] = "i=1; A[3]=$((i++)); hit A";
+      unsigned n = (unsigned)strlen(bank);
+      shell_source_span_t storage[1024];
+      shell_act_numbers_t numbers;
+      CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                      &numbers) == SHELL_DEP_OK);
+      shell_act_entry_t e = clean;
+      e.extended_loops = true;
+      e.numbers = &numbers;
+      e.bank_size = numbers.used;
+      e.indexed_arrays = true;
+      seen_t seen = {0};
+      shell_act_report_t report = {0};
+      CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+            SHELL_DEP_EUNMODELED);
+      CHECK(!seen.count);
+    }
+  }
+}
+
 int main(void) {
+  computed_cell_bytes();
   calculated_presence();
   calculated_store();
   calculated_subscript();
