@@ -1768,6 +1768,10 @@ typedef struct {
   /* One-based nonempty entry field that must differ from every
    * still-live invocation of this definition, even across helpers. */
   unsigned distinct_key;
+  /* Each nested selected activation must receive the preceding
+   * selected entry vector minus this many leading fields. same_origin
+   * also binds equal arguments to their supplying spans. */
+  unsigned drop_prefix;
 } sg_act_frame_t;
 /* A selected direct effect must reference one original argument by
  * its declared key, including empty arguments. Require the exact
@@ -2419,6 +2423,7 @@ typedef enum {
   SG_ACT_FRAME_INCOMING,
   SG_ACT_FRAME_LOOP,
   SG_ACT_FRAME_REENTRY,
+  SG_ACT_FRAME_DROP,
   SG_ACT_FRAME_ESCAPE,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,

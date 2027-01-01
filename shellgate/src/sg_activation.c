@@ -6307,6 +6307,21 @@ static shell_dep_error_t start_call(void *opaque, const char *source,
           break;
         }
   }
+  if (f->drop_prefix) {
+    const shell_act_call_t *x = enclosing_frame(f, call);
+    if (x) {
+      unsigned k = f->drop_prefix;
+      bool ok = k <= x->entry.count && call->entry.count == x->entry.count - k;
+      for (unsigned j = 0; ok && j < call->entry.count; ++j) {
+        shell_source_span_t given = call->entry.fields[j],
+                            expected = x->entry.fields[j + k];
+        ok = key_equal(source, given, expected) &&
+             (!f->same_origin || given.start == expected.start);
+      }
+      if (!ok)
+        frame_note(a, call, SG_ACT_FRAME_DROP, 0);
+    }
+  }
   ++a->result.selected_calls;
   if (f->limit_calls && a->result.selected_calls > f->maximum_calls)
     frame_note(a, call, SG_ACT_FRAME_COUNT, 0);
