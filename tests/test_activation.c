@@ -33087,7 +33087,23 @@ static void exit_terminal_windows(void) {
   st_policy_free(a);
 }
 
+static void exit_array_windows(void) {
+  const char *s =
+      "a[7]=old; trap 'ack \"${!a[@]}\" \"${a[@]}\"' EXIT; a[2]=b; a[7]=x";
+  shell_act_entry_t e = exit_entry;
+  e.indexed_arrays = true;
+  st_policy_t *a = shape("ack 2 7 b x");
+  sg_act_form_t f = {.shape = a, .role = SG_ACT_EXIT_FIELD, .key = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "a[7]=old; trap 'ack \"${!a[@]}\" \"${a[@]}\"' EXIT; a[2]=b";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status != SG_EFFECT_NO_MATCH);
+  st_policy_free(a);
+}
+
 int main(void) {
+  exit_array_windows();
   exit_terminal_windows();
   exit_terminal_position();
   exit_capture_position();

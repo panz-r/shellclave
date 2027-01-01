@@ -166,6 +166,10 @@ typedef struct {
   shell_source_span_t name, registered;
   bool known;
   unsigned position; /* One-based positional coordinate, zero otherwise. */
+  /* Direct array projection only. key identifies the actual sparse
+   * slot, not the ordinal in the returned vector. */
+  shell_source_span_t array, key;
+  bool by_key;
 } shell_act_exit_field_t;
 typedef enum {
   SHELL_ACT_INHERITED,

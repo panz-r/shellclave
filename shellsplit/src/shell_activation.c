@@ -2153,7 +2153,9 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         a.protected_value = w->limited;
         a.name = w->bytes;
         act_registration_t *slot = m->registration.slots + j;
-        if (w->role == ACT_VECTOR) {
+        if (w->role == ACT_VECTOR || w->role == ACT_VALUES ||
+            w->role == ACT_KEYS) {
+          a.name = (shell_source_span_t){0};
           a.kind = ACT_EXIT_LOOKUP;
           *slot = (act_registration_t){.action = a, .window = w};
           continue;
@@ -3895,6 +3897,32 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
     unsigned total = 0;
     for (unsigned k = 0; k < m.registration.count; ++k) {
       const act_registration_t *slot = m.registration.slots + k;
+      if (slot->window && (slot->window->role == ACT_KEYS ||
+                           slot->window->role == ACT_VALUES)) {
+        act_window_t view;
+        const act_word_t *w = slot->window;
+        st = act_array_window(&m.jobs, p->source, *w, &view);
+        if (st)
+          return st;
+        if (view.count > SHELL_ACT_ARGS - total)
+          return SHELL_DEP_ETRUNC;
+        for (unsigned i = 0; i < view.count; ++i) {
+          const act_cell_t *cell = view.cells + i;
+          unsigned j = total++;
+          bool keys = w->role == ACT_KEYS;
+          fields[j] = keys ? cell->key : cell->value;
+          evidence[j] = (shell_act_exit_field_t){.phase = SHELL_ACT_EXIT_LATE,
+                                                 .array = w->bytes,
+                                                 .key = cell->key,
+                                                 .by_key = keys};
+          if (!keys) {
+            matches[j] = cell->match;
+            rows[j] = cell->row;
+            suppliers[j] = cell->supplier;
+          }
+        }
+        continue;
+      }
       if (slot->window) {
         if (p->uses_read)
           return SHELL_DEP_EUNMODELED;
@@ -4695,6 +4723,13 @@ static shell_dep_error_t exit_words(act_program_t *p, shell_source_span_t word,
     if (s[word.start] == 39 &&
         act_operand(s, part, (shell_source_span_t){0}, &window) &&
         window.role == ACT_VECTOR) {
+      p->words[p->used++] = window;
+      ++op->count;
+      continue;
+    }
+    if (s[word.start] == 39 && p->indexed_arrays &&
+        act_array_word(s, part, &window) &&
+        (window.role == ACT_VALUES || window.role == ACT_KEYS)) {
       p->words[p->used++] = window;
       ++op->count;
       continue;
