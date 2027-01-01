@@ -1314,6 +1314,14 @@ static shell_dep_error_t data_route(audit_t *a, const shell_act_request_t *r,
   }
   return SHELL_DEP_OK;
 }
+static void data_code(audit_t *a, const shell_act_request_t *r,
+                      const sg_act_data_form_t *spec, unsigned field,
+                      shell_source_span_t value, uint64_t tags) {
+  data_note(a, r, SG_ACT_DATA_CODE, field, value, tags & spec->deny_code);
+  if (spec->require_code)
+    data_note(a, r, SG_ACT_DATA_TRUST, field, value,
+              spec->require_code & ~sg_act_covered(a->rule->data, value));
+}
 static shell_dep_error_t data_event(audit_t *a, const shell_act_request_t *r,
                                     const sg_act_selection_t *form,
                                     const sg_act_projection_t *v) {
@@ -1326,10 +1334,12 @@ static shell_dep_error_t data_event(audit_t *a, const shell_act_request_t *r,
   if ((unsigned)spec->code_fields >> r->args.count)
     return SHELL_DEP_EUNMODELED;
   data_note(a, r, SG_ACT_DATA_HEAD, 0, r->command, v->head & spec->deny_head);
+  if (spec->require_head)
+    data_note(a, r, SG_ACT_DATA_TRUST, 0, r->command,
+              spec->require_head & ~sg_act_covered(a->rule->data, r->command));
   for (unsigned bits = spec->code_fields; bits; bits &= bits - 1u) {
     unsigned j = shell_ctz64(bits);
-    data_note(a, r, SG_ACT_DATA_CODE, j + 1, r->args.fields[j],
-              v->fields[j] & spec->deny_code);
+    data_code(a, r, spec, j + 1, r->args.fields[j], v->fields[j]);
   }
   if (spec->roles) {
     if (!form->settings)
@@ -1359,8 +1369,7 @@ static shell_dep_error_t data_event(audit_t *a, const shell_act_request_t *r,
       unsigned j = shell_ctz64(bits);
       uint64_t tags =
           v->patterns[j] | sg_act_classes(a->rule->data, scan.values[j]);
-      data_note(a, r, SG_ACT_DATA_CODE, j + 1, scan.values[j],
-                tags & spec->deny_code);
+      data_code(a, r, spec, j + 1, scan.values[j], tags);
     }
     if (spec->roles->code_position) {
       unsigned pos = 0;
@@ -1372,8 +1381,7 @@ static shell_dep_error_t data_event(audit_t *a, const shell_act_request_t *r,
           continue;
         }
         if ((scan.operands & (1u << j)) && ++pos == spec->roles->code_position)
-          data_note(a, r, SG_ACT_DATA_CODE, j + 1, r->args.fields[j],
-                    v->fields[j] & spec->deny_code);
+          data_code(a, r, spec, j + 1, r->args.fields[j], v->fields[j]);
       }
     }
     for (unsigned bits = scan.operands & ~scan.guarded; bits;

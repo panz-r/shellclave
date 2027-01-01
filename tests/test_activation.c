@@ -11457,7 +11457,58 @@ static void partial_or_split_marks_do_not_certify_an_entire_value(void) {
   CHECK(!sg_act_covered(&d, FIELD(2, 3)));
 }
 
+static void trusted_switch_cannot_vouch_for_unmarked_code(void) {
+  shell_act_entry_t e = clean;
+  e.parameter_choices = true;
+  e.extended_loops = true;
+  st_policy_t *p = shape("send * *");
+  sg_act_mark_t mark = {FIELD(2, 3), 1};
+  sg_act_data_t data = {.marks = &mark, .count = 1};
+  sg_act_data_form_t spec = {.deny_argv = 1};
+  sg_act_form_t f = {.shape = p, .data = &spec};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .data = &data};
+  const char *s;
+  sg_act_result_t r;
+  sg_act_values_t values = {0};
+  sg_act_option_t opts[] = {
+      {.word = {"-v", 2}},
+      {.word = {"-c", 2}, .values = &values},
+      {.word = {"--run", 5}, .values = &values, .equals = true}};
+  sg_act_settings_t settings = {
+      .options = opts, .option_count = 3, .stop = {"--", 2}, .cluster = true};
+  f.settings = &settings;
+  spec.deny_argv = 0;
+  sg_act_roles_t roles = {0};
+  spec.roles = &roles;
+  opts[2].code_value = true;
+  spec.require_code = 1;
+  mark.span = FIELD(6, 6);
+  s = "send \"--run=key\" x";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DATA_TRUST && r.data_field == 1 &&
+        r.origin.length == 3);
+  mark.span = FIELD(12, 2);
+  s = "send \"--run=key\" x";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DATA_TRUST);
+  mark.span = FIELD(12, 3);
+  s = "send \"--run=key\" x";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  spec.require_head = 1;
+  s = "send \"--run=key\" x";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DATA_TRUST && !r.data_field);
+  mark.span = FIELD(0, 4);
+  spec.code_fields = 2;
+  s = "send ok key";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DATA_TRUST && r.data_field == 2);
+  st_policy_free(p);
+}
+
 int main(void) {
+  trusted_switch_cannot_vouch_for_unmarked_code();
   partial_or_split_marks_do_not_certify_an_entire_value();
   body_file_is_not_its_argument_label();
   grammar_selected_outputs_do_not_log_consumed_switches();

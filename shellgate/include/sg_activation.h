@@ -194,6 +194,9 @@ typedef struct {
   size_t output_count;
   uint16_t bodies; /* File-content operands, subset of declared direct reads. */
   uint64_t deny_body;
+  uint64_t require_head, require_code; /* All these classes must cover
+                                        * every supplying byte. A pattern mark
+                                        * alone never grants trust. */
   uint64_t deny_argv;
 } sg_act_data_form_t;
 typedef struct sg_act_helper sg_act_helper_t;
@@ -682,6 +685,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_DATA_TRUST,
   SG_ACT_DATA_BODY,
   SG_ACT_DATA_OUTPUT,
   SG_ACT_DATA_OPEN,
