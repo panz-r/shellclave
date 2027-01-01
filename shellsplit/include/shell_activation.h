@@ -141,6 +141,7 @@ typedef struct shell_act_iteration {
   /* Optional watched array cell at the nonnegative entry index.
    * A missing cell is distinct from a present empty value. */
   shell_source_span_t watched_array, watched_cell;
+  unsigned watched_version;
   bool present;
 } shell_act_iteration_t;
 /* Callback-lifetime dynamic case context. The same frozen subject
@@ -1100,6 +1101,12 @@ shell_dep_error_t shell_act_prepare_products(
  * not proof that no write intervened. */
 bool shell_act_counter_current(const shell_act_request_t *request,
                                const shell_act_iteration_t *visit)
+    SHELL_NONNULL(1, 2);
+
+/* During callback, visit is an active counted ancestor. Tests the
+ * expansion-time watched cell version, never just value equality. */
+bool shell_act_counter_cell_current(const shell_act_request_t *,
+                                    const shell_act_iteration_t *)
     SHELL_NONNULL(1, 2);
 #ifdef __cplusplus
 }

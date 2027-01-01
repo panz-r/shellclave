@@ -1515,6 +1515,7 @@ typedef struct {
   /* Require the actual field to come from a populated watched cell
    * at body entry. origin also checks its exact byte range. */
   unsigned cell_field;
+  bool current_cell; /* Same watched sparse cell version at use. */
 } sg_act_counter_t;
 /* One exact loop site in the same immutable source bank. A dynamic
  * body entry starts fresh evidence. Guard probes are not body entries.
@@ -2315,6 +2316,7 @@ typedef enum {
   SG_ACT_COUNTER_STALE,
   SG_ACT_COUNTER_INPUT,
   SG_ACT_COUNTER_CELL,
+  SG_ACT_COUNTER_REVISED,
   SG_ACT_PASS_DOMAIN,
   SG_ACT_PASS_ELEMENT,
   SG_ACT_SOURCE_VERSION,

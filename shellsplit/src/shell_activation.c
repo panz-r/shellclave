@@ -3159,6 +3159,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           visit.watched_array = p->counter_array;
           visit.present = cell != NULL;
           visit.watched_cell = cell ? cell->value : (shell_source_span_t){0};
+          visit.watched_version = cell ? cell->version : 0;
         }
         visit.previous_measured = visit.measured;
         visit.previous_index = visit.index;
@@ -8291,4 +8292,17 @@ bool shell_act_counter_current(const shell_act_request_t *r,
   act_counter_sample(&r->environment->machine->jobs, r->source, &live);
   return live.measured && live.index == v->index &&
          live.counter_scope == v->counter_scope;
+}
+
+bool shell_act_counter_cell_current(const shell_act_request_t *r,
+                                    const shell_act_iteration_t *v) {
+  if (!v->present)
+    return false;
+  const act_jobs_t *state = &r->environment->machine->jobs;
+  const act_array_t *map = act_array_get(state, r->source, v->watched_array);
+  const act_cell_t *hit;
+  return map &&
+         act_array_find(map, r->source, v->counter_value, &hit) ==
+             SHELL_DEP_OK &&
+         hit && hit->version == v->watched_version;
 }
