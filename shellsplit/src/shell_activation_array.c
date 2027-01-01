@@ -146,6 +146,7 @@ shell_dep_error_t act_array_build(act_jobs_t *state, const act_program_t *p,
     if (old)
       next = *old;
   }
+  uint64_t cursor = 0;
   for (unsigned j = 0; j < op->count; ++j) {
     const act_word_t *key = p->words + op->words + 2u * j;
     act_globs_t value;
@@ -156,11 +157,11 @@ shell_dep_error_t act_array_build(act_jobs_t *state, const act_program_t *p,
     if (key->role == ACT_AUTO_KEY) {
       if (value.used || value.failed)
         return SHELL_DEP_EUNMODELED;
-      if (value.values.count > SHELL_ACT_ARGS - next.count)
+      if (value.values.count && cursor + value.values.count > SHELL_ACT_ARGS)
         return SHELL_DEP_ETRUNC;
       for (unsigned k = 0; k < value.values.count; ++k) {
         shell_source_span_t target =
-            act_index_word(p->array_indices.start, next.count);
+            act_index_word(p->array_indices.start, (unsigned)cursor++);
         err = store_cell(&next, p->source,
                          (act_cell_t){.key = target,
                                       .value = value.values.fields[k],
@@ -172,6 +173,7 @@ shell_dep_error_t act_array_build(act_jobs_t *state, const act_program_t *p,
       }
       continue;
     }
+    cursor = (uint64_t)key->length + 1u;
     /* A scalar assignment must not lose pathname witnesses. */
     if (value.used || value.values.count != 1)
       return SHELL_DEP_EUNMODELED;
@@ -264,7 +266,6 @@ shell_dep_error_t act_array_compile(act_program_t *p, unsigned start,
                  .head = name,
                  .incoming = link,
                  .words = p->used};
-  bool automatic = false;
   unsigned at = (unsigned)prefix + 1u;
   for (;;) {
     while (at < end && shell_ascii_in(" \t\n", s[at]))
@@ -277,7 +278,7 @@ shell_dep_error_t act_array_compile(act_program_t *p, unsigned start,
         p->used + 2u * (op.count + 1u) > ACT_WORDS)
       return SHELL_DEP_ETRUNC;
     if (s[at] != '[') {
-      if (merge || (op.count && !automatic))
+      if (merge)
         return SHELL_DEP_EUNMODELED;
       size_t stop;
       if (!shell_source_skip_shell_word(s, end, at, &stop) || stop <= at ||
@@ -295,12 +296,10 @@ shell_dep_error_t act_array_compile(act_program_t *p, unsigned start,
       else if (!act_operand(s, rhs, (shell_source_span_t){0}, pair + 1) ||
                pair[1].role != ACT_LITERAL)
         return SHELL_DEP_EUNMODELED;
-      p->needs_keys = automatic = true;
+      p->needs_keys = true;
       at = (unsigned)stop;
       continue;
     }
-    if (automatic)
-      return SHELL_DEP_EUNMODELED;
     if (s[at++] != '[')
       return SHELL_DEP_EUNMODELED;
     unsigned begin = at;
@@ -313,7 +312,7 @@ shell_dep_error_t act_array_compile(act_program_t *p, unsigned start,
       return SHELL_DEP_EUNMODELED;
     at += 2u;
     act_word_t *pair = p->words + p->used + 2u * op.count++;
-    pair[0] = (act_word_t){.bytes = key};
+    pair[0] = (act_word_t){.bytes = key, .length = index};
     pair[1] = (act_word_t){.bytes = {at, 0}};
     if (at < end && !shell_ascii_in(" \t\n)", s[at])) {
       size_t stop;

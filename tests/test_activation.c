@@ -30968,7 +30968,31 @@ static void product_array_initialization_uses_effective_population(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void explicit_index_resets_the_running_product_position(void) {
+  char bank[4096] = "a=([7]=high [2]=first {x,y} [3]=other last); show "
+                    "\"${a[4]}\"; show \"${!a[@]}\"";
+  unsigned n = strlen(bank);
+  shell_source_span_t words[] = {FIELD(22, 5)};
+  shell_product_t records[1];
+  shell_product_table_t table = {0};
+  memcpy(bank + n, "0123456789101112131415", 22);
+  CHECK(shell_product_prepare(bank, n + 22, sizeof bank, words, 1, records,
+                              &table) == SHELL_DEP_OK);
+  shell_act_entry_t e = clean;
+  e.products = &table;
+  e.bank_size = table.used;
+  seen_t seen = {0};
+  shell_act_report_t report = {0};
+  e.indexed_arrays = true;
+  e.array_indices = FIELD(n, 22);
+  CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+        SHELL_DEP_OK);
+  CHECK(seen.fields[1] == 4 && seen.width[0] == 4 &&
+        !memcmp(bank + seen.arg[0], "last", 4));
+}
+
 int main(void) {
+  explicit_index_resets_the_running_product_position();
   product_array_initialization_uses_effective_population();
   settlement_prefix_counts_only_emitted_ranks();
   successful_replay_and_retry_limits_are_separate();
