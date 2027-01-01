@@ -1771,7 +1771,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       if (!function || r->count != 1 || !spelling(s, r->words[0].bytes, "-"))
         return SHELL_DEP_EUNMODELED;
       op.kind = ACT_LOCAL_FLAGS;
-      p->uses_patterns = true;
+      if (!p->foreground_pipes)
+        p->uses_patterns = true;
     } else if (spelling(s, r->head, "unset")) {
       if (r->count != 2 || r->words[0].role != ACT_LITERAL ||
           !spelling(s, r->words[0].bytes, "-v") ||

@@ -8981,7 +8981,36 @@ static void pipefail_can_change_between_two_groups(void) {
         SHELL_DEP_OK);
 }
 
+static void function_local_options_do_not_change_caller_pipefail(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  e.foreground_pipes = true;
+  const char *s;
+  s = "f(){ local -; set -o pipefail; false | true; }; f || alpha; false | "
+      "true && beta";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 2 && report.pipelines == 2 &&
+        report.masked_pipelines == 1);
+  s = "f(){ set -o pipefail; }; f; false | true";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        report.status == 1 && report.last_pipeline.pipefail);
+  s = "f(){ local -; set +o pipefail; return 7; }; set -o pipefail; f; false | "
+      "true";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        report.status == 1 && report.last_pipeline.pipefail);
+}
+
 int main(void) {
+  function_local_options_do_not_change_caller_pipefail();
   pipefail_can_change_between_two_groups();
   pipeline_syntax_is_opt_in_and_all_or_unknown();
   stage_group_owns_the_outer_connector();
