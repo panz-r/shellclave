@@ -782,6 +782,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           return st;
         if (p->on_pass && edge.reason != ACT_BLOCKED)
           p->on_pass(m->context, &visit, m->worker, m->report.requests, edge);
+        /* A terminating guard is not the status of the loop. */
+        forwarded = edge.forwarded;
         if (loop_done(&edge)) {
           raw = edge.byte;
           break;
@@ -863,6 +865,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         }
       }
       raw = count ? last.byte : 0;
+      forwarded = count ? last.forwarded : 0;
     } else if (op->kind == ACT_REPLACE) {
       if (!frame)
         return SHELL_DEP_EUNMODELED;

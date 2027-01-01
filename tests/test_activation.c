@@ -11711,7 +11711,31 @@ static void selected_arms_forward_only_executed_commands(void) {
   st_policy_free(b);
 }
 
+static void loop_status_uses_final_body_not_guard(void) {
+  const char *s =
+      "for item in x y; do lookup A; done; case $? in 0) create A;; esac";
+  shell_act_entry_t e = clean;
+  st_policy_t *a = shape("lookup *"), *b = shape("create *");
+  sg_act_form_t forms[] = {{.shape = a, .flow_role = SG_ACT_PRODUCE, .key = 1},
+                           {.shape = b, .flow_role = SG_ACT_CONSUME, .key = 1}};
+  sg_act_flow_t flow = {.accepted = {{1}}, .keyed = true};
+  sg_act_rule_t rule = {.forms = forms, .count = 2, .flow = &flow};
+  flow.forwarded_dispatch = true;
+  e.extended_loops = true;
+  e.case_dispatch = true;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "lookup A; while false; do lookup A; done; case $? in 0) create A;; esac";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_FLOW_DISPATCH);
+  s = "while lookup A; do break; done; case $? in 0) create A;; esac";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_FLOW_DISPATCH);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  loop_status_uses_final_body_not_guard();
   selected_arms_forward_only_executed_commands();
   bare_return_preserves_only_the_current_result();
   returned_lookup_is_not_a_literal_success();
