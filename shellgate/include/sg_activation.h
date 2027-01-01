@@ -611,6 +611,10 @@ typedef struct {
   /* Low descriptor mask. Selected requests must retain each indicated
    * entry origin in the same slot (including a closed slot). Requires IO. */
   unsigned preserve_fds;
+  /* A normal zero completion requires successful setup throughout
+   * the dynamic body, including nested calls, groups and pipeline stages.
+   * Failed setup of the call itself never enters the body. */
+  bool no_masked_setup;
 } sg_act_frame_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -825,6 +829,7 @@ typedef enum {
   SG_ACT_HELPER,
   SG_ACT_FUNCTION,
   SG_ACT_FRAME_RESULT,
+  SG_ACT_FRAME_SETUP,
   SG_ACT_FRAME_HANDLE,
   SG_ACT_FRAME_INPUT,
   SG_ACT_FRAME_REMAINDER,

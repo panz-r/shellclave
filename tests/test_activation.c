@@ -12352,7 +12352,26 @@ static void reopening_the_same_path_does_not_preserve_a_function_handle(void) {
   st_policy_free(p);
 }
 
+static void failed_setup_is_not_an_absent_or_successful_command(void) {
+  const char *s = "f(){ :; }; true >bad; f";
+  shell_act_entry_t e = clean;
+  sg_act_frame_t frame = {.definition = FIELD(0, 1)};
+  sg_act_rule_t rule = {.frame = &frame};
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  e.subshells = true;
+  frame.no_masked_setup = true;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "f(){ ( g >bad ) || :; }; g(){ :; }; f";
+  sg_act_result_t result = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(result.finding == SG_ACT_FRAME_SETUP);
+  CHECK(result.report.calls == 1 && result.report.setup_failures == 1);
+  s = "f(){ true >bad; }; f";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+}
+
 int main(void) {
+  failed_setup_is_not_an_absent_or_successful_command();
   reopening_the_same_path_does_not_preserve_a_function_handle();
   prefix_can_stop_on_failure_but_cannot_skip_the_failed_item();
   ordered_sweep_rejects_repeated_equal_supplier_and_missing_tail();
