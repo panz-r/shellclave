@@ -27697,7 +27697,36 @@ static void secondary_validation_reads_prior_match(void) {
   CHECK(seen.count == 1 && seen.match[0].identity == 2 && seen.width[0] == 2);
 }
 
+static void array_match_chooses_present_or_fallback(void) {
+  {
+    const char *s = "a=([1]=inv27); [[ \"${a[1]}\" =~ inv([0-9]+) ]] && bill "
+                    "\"${BASH_REMATCH[1]}\"";
+    shell_act_entry_t e = clean;
+    seen_t seen = {0};
+    shell_act_report_t r = {0};
+    e.conditions = e.decimal_matches = true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    e.indexed_arrays = true;
+    CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+          SHELL_DEP_OK);
+    CHECK(seen.count == 1 && seen.arg[0] == 10 && seen.width[0] == 2);
+  }
+  {
+    const char *s = "a=; [[ \"${a:-inv3}\" =~ inv([0-9]+) ]] && ok";
+    shell_act_entry_t e = clean;
+    seen_t seen = {0};
+    shell_act_report_t r = {0};
+    e.conditions = e.decimal_matches = true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    e.parameter_choices = true;
+    CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+          SHELL_DEP_OK);
+    CHECK(seen.count == 1 && r.match_hits == 1);
+  }
+}
+
 int main(void) {
+  array_match_chooses_present_or_fallback();
   secondary_validation_reads_prior_match();
   function_match_sees_shift_and_missing_operand();
   decimal_subject_uses_live_scalar_bytes();

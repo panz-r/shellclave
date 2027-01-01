@@ -876,6 +876,21 @@ static SHELL_NONNULL(1, 5, 6) shell_dep_error_t
                              (unsigned)q->operand_lengths[0]},
                         name, value;
     bool resolved = false;
+    act_word_t subject;
+    if ((m->program->indexed_arrays && act_array_word(s, x, &subject)) ||
+        (m->program->choices && act_choice_decode(s, x, &subject))) {
+      if (subject.role != ACT_ELEMENT && subject.role != ACT_CHOICE)
+        return SHELL_DEP_EUNMODELED;
+      act_values_t one;
+      shell_dep_error_t st =
+          act_expand_bound(&m->jobs, s, &subject, 1, args, NULL, &one);
+      if (st)
+        return st;
+      if (one.count != 1)
+        return SHELL_DEP_EUNMODELED;
+      value = one.fields[0];
+      resolved = true;
+    }
     act_word_t reg;
     if (act_match_word(s, x, false, &reg)) {
       value = m->jobs.rematch.group[reg.index];
