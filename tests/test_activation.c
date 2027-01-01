@@ -3533,7 +3533,35 @@ static void terminators_belong_to_the_current_parse_role(void) {
   st_policy_free(p);
 }
 
+static void operand_boundary_respects_consumed_payloads(void) {
+  st_policy_t *p = shape("fetch * * *");
+  sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
+  sg_act_form_t f = {.shape = p, .settings = &cfg, .raw = 18};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .check_settings = true};
+  sg_act_choice_t choices[] = {{{"yes", 3}, {.mask = 3, .on = 3}},
+                               {{"no", 2}, {.mask = 3}}};
+  sg_act_values_t map = {.choices = choices, .count = 2, .footprint = 3};
+  sg_act_option_t opts[] = {{.word = {"--mode", 6}, .values = &map},
+                            {.word = {"--off", 5}, .delta = {.mask = 3}}};
+  cfg.options = opts;
+  cfg.option_count = 2;
+  cfg.stop_at_data = true;
+  const char *s = "fetch dst --off dst";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  s = "fetch --mode yes --off";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).setting_bits == 3);
+  s = "fetch '' --off dst";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  cfg.stop_at_data = false;
+  s = "fetch dst --off dst";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).setting_bits == 3);
+  st_policy_free(p);
+}
+
 int main(void) {
+  operand_boundary_respects_consumed_payloads();
   terminators_belong_to_the_current_parse_role();
   optional_argument_never_swallows_next_switch();
   attached_values_need_an_exact_boundary();

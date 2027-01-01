@@ -58,8 +58,11 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
     if (spec->stop.length && spec->stop.length == arg.length &&
         !memcmp(word, spec->stop.data, arg.length))
       break;
-    if (arg.length < 2 || word[0] != '-')
+    if (arg.length < 2 || word[0] != '-') {
+      if (spec->stop_at_data)
+        break;
       continue;
+    }
     const sg_act_option_t *hit = NULL;
     for (size_t k = 0; k < spec->option_count; ++k) {
       const sg_act_option_t *opt = spec->options + k;
