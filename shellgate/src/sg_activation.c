@@ -1277,6 +1277,11 @@ static shell_dep_error_t data_event(audit_t *a, const shell_act_request_t *r,
       data_note(a, r, SG_ACT_DATA_CONTROL, j + 1, r->args.fields[j],
                 v->fields[j] & spec->roles->deny_control);
     }
+    for (unsigned bits = scan.code; bits; bits &= bits - 1u) {
+      unsigned j = shell_ctz64(bits);
+      data_note(a, r, SG_ACT_DATA_CODE, j + 1, scan.values[j],
+                v->fields[j] & spec->deny_code);
+    }
     /* Scanned role checks. */
   }
   /* Selected sinks. */

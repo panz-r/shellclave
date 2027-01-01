@@ -231,6 +231,10 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
             return SHELL_DEP_EUNMODELED;
           value = r->args.fields[i];
         }
+        if (positions && hit->code_value) {
+          positions->code |= 1u << i;
+          positions->values[i] = value;
+        }
         sg_act_delta_t d;
         shell_dep_error_t st = lookup(
             remaining, hit->values, r->source + value.start, value.length, &d);

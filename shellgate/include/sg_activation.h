@@ -284,6 +284,7 @@ typedef struct {
   const sg_act_values_t *values;
   /* Also admit name=value, preserving an empty tail as an actual
    * value. Never match a prefix without its delimiter. */
+  bool code_value; /* The consumed value is a code operand. */
   bool equals;
   bool bare; /* Exact bare spelling uses only delta; never consume the next
                 field. */

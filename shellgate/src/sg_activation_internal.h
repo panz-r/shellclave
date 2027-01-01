@@ -112,7 +112,8 @@ typedef struct {
 void sg_act_project(const sg_act_data_t *data, const shell_act_request_t *r,
                     sg_act_projection_t *out) SHELL_NONNULL(1, 2, 3);
 typedef struct {
-  unsigned controls, operands;
+  unsigned controls, operands, code;
+  shell_source_span_t values[SHELL_ACT_ARGS];
 } sg_act_scan_t;
 /* Optional positions and work budget. Positions valid only on success. */
 shell_dep_error_t sg_act_settings_project(const shell_act_request_t *r,
