@@ -919,9 +919,11 @@ typedef struct {
   unsigned
       mate; /* Optional one-based field requiring the other group
              * of this very match, not a byte-compatible independent match. */
-  const sg_act_outcomes_t *accepted; /* Optional borrowed set of raw
-                                      * statuses that settle a hit. Origin
-                                      * checks apply even on failure. */
+  const sg_act_outcomes_t *accepted;  /* Optional borrowed set of raw
+                                       * statuses that settle a hit. Origin
+                                       * checks apply even on failure. */
+  uint64_t deny_bytes, require_bytes; /* Actual consumed slice: reject overlap,
+                                         require full coverage. */
   unsigned field, group;
 } sg_act_match_use_t;
 struct sg_act_companion {

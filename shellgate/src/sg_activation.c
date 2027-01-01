@@ -3216,6 +3216,21 @@ static shell_dep_error_t require_capture(audit_t *a,
       return SHELL_DEP_OK;
     }
   }
+  if (use->deny_bytes || use->require_bytes) {
+    if (!a->rule->data)
+      return SHELL_DEP_EUNMODELED;
+    shell_source_span_t value = r->args.fields[use->field - 1];
+    uint64_t bad = (use->deny_bytes & sg_act_classes(a->rule->data, value)) |
+                   (use->require_bytes & ~sg_act_covered(a->rule->data, value));
+    if (bad) {
+      if (a->result.finding == SG_ACT_CLEAR) {
+        note(a, SG_ACT_CAPTURE_CLASS, r->site, r->ordinal);
+        a->result.origin = value;
+        a->result.classes = bad;
+      }
+      return SHELL_DEP_OK;
+    }
+  }
   if (!permits_byte(use->accepted, raw)) {
     ++a->result.rejected_uses;
     return SHELL_DEP_OK;

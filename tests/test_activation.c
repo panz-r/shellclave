@@ -28201,7 +28201,44 @@ static void miss_still_reads_protected_subject_and_pattern(void) {
   st_policy_free(z);
 }
 
+static void marked_affix_does_not_taint_the_disjoint_invoice_number(void) {
+  const char *s = "[[ inv42 =~ inv([0-9]+) ]]; bill \"${BASH_REMATCH[1]}\"";
+  unsigned n = strlen(s);
+  shell_act_entry_t e = clean;
+  e.conditions = e.decimal_matches = e.extended_loops = e.case_dispatch = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  st_policy_t *b = shape("bill *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = b, .key = 1}, {.shape = z}};
+  sg_act_match_use_t use = {.field = 1, .group = 1};
+  f[0].match_use = &use;
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_matches_t spec = {.pattern = {"inv([0-9]+)", 11}};
+  rule.matches = &spec;
+  sg_act_mark_t marks[] = {{.span = FIELD(3, 3), .classes = 2},
+                           {.span = FIELD(6, 2), .classes = 4}};
+  sg_act_data_t data = {.marks = marks, .count = 2};
+  rule.data = &data;
+  sg_act_data_form_t mapping = {0};
+  f[0].data = &mapping;
+  use.require_bytes = 4;
+  use.deny_bytes = 2;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  marks[0].span.length = 4;
+  marks[1].span = FIELD(7, 1);
+  use.require_bytes = 0;
+  got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_CAPTURE_CLASS && got.origin.start == 6 &&
+        got.classes == 2);
+  marks[0].span.length = 3;
+  use.require_bytes = 4;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).classes == 4);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  marked_affix_does_not_taint_the_disjoint_invoice_number();
   miss_still_reads_protected_subject_and_pattern();
   eventual_use_cannot_repair_a_missed_frontier();
   unsuccessful_billing_cannot_settle_capture();
