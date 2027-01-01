@@ -40,7 +40,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
         ((uint32_t)f->write_fields >> request->args.count) ||
         f->key > request->args.count ||
         (selected &&
-         (f->empty_safe != selected->empty_safe ||
+         (f->require_pattern != selected->require_pattern ||
+          f->empty_safe != selected->empty_safe ||
           f->destructive != selected->destructive ||
           f->settings != selected->settings || f->helper != selected->helper ||
           f->access != selected->access ||
@@ -54,7 +55,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   }
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
-  sg_act_selection_t found = {.empty_safe = selected->empty_safe,
+  sg_act_selection_t found = {.require_pattern = selected->require_pattern,
+                              .empty_safe = selected->empty_safe,
                               .destructive = selected->destructive,
                               .settings = selected->settings,
                               .helper = selected->helper,
@@ -302,12 +304,14 @@ static shell_dep_error_t check_patterns(audit_t *a,
                                         uint64_t helper) {
   if (!a->rule->check_globs)
     return SHELL_DEP_OK;
+  bool seen = false;
   for (unsigned j = 0; j < r->glob_count; ++j) {
     const shell_act_glob_t *g = r->globs + j;
     if (g->count && g->first < begin && g->first + g->count > begin)
       return SHELL_DEP_EUNMODELED;
     if (g->first < begin || g->first >= end || !form->destructive)
       continue;
+    seen = true;
     if (g->action == SHELL_ACT_OMITTED && form->empty_safe)
       continue;
     if (g->action != SHELL_ACT_MATCHED && a->result.finding == SG_ACT_CLEAR) {
@@ -315,6 +319,11 @@ static shell_dep_error_t check_patterns(audit_t *a,
       a->result.pattern = g->pattern;
       a->result.helper = helper;
     }
+  }
+  if (form->destructive && form->require_pattern && !seen &&
+      a->result.finding == SG_ACT_CLEAR) {
+    note(a, SG_ACT_PATTERN_MISSING, r->site, r->ordinal);
+    a->result.helper = helper;
   }
   return SHELL_DEP_OK;
 }
