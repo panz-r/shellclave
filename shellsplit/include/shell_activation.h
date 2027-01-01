@@ -98,6 +98,7 @@ typedef struct {
   /* In addition to fixed_jobs, require successful named coprocess
    * creation and descriptor actions, fresh ordinary name/PID storage,
    * no descriptor recycling, no other writers, no output backpressure,
+   * automatic descriptors distinct from the admitted fixed 3..9,
    * and a declared reader which waits for stdin EOF. A blocked report
    * has no completed status. No OS descriptors are opened by analysis. */
   bool fixed_drain;

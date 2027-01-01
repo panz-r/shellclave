@@ -1882,6 +1882,22 @@ static void named_descriptor_duplicates_need_their_own_close(void) {
   st_policy_free(p);
 }
 
+static void fixed_writer_replacement_retires_only_the_destination(void) {
+  st_policy_t *p = shape("drain");
+  sg_act_form_t f = {.shape = p, .role = SG_ACT_DRAIN};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .close_before_join = true};
+  const char *s = "coproc C { drain; }; fd=${C[1]}; exec 8>&\"$fd\"; exec "
+                  "9>&8; exec 8>&\"$fd\"; exec {fd}>&-; exec 8>&-; wait";
+  sg_act_result_t r = drain_proof(s, &rule);
+  CHECK(r.finding == SG_ACT_RETAINED_WRITER && r.report.writers == 1);
+  s = "coproc C { drain; }; fd=${C[1]}; exec 8>&\"$fd\"; exec 9>&8-; exec "
+      "9>&9; exec {fd}>&-; exec 9>&-; wait";
+  CHECK(drain_proof(s, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "coproc C { drain; }; fd=${C[1]}; exec 2>&\"$fd\"; wait";
+  CHECK(drain_proof(s, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 static void direct_wait_requires_a_live_drain_pid(void) {
   st_policy_t *p = shape("drain");
   sg_act_form_t f = {.shape = p, .role = SG_ACT_DRAIN, .raw = 7};
@@ -1895,6 +1911,7 @@ static void direct_wait_requires_a_live_drain_pid(void) {
 
 int main(void) {
   direct_wait_requires_a_live_drain_pid();
+  fixed_writer_replacement_retires_only_the_destination();
   named_descriptor_duplicates_need_their_own_close();
   only_closure_before_the_join_releases_the_reader();
   writer_role_is_exact_and_name_bound();

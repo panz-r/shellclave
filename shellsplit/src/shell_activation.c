@@ -1640,6 +1640,16 @@ shell_dep_error_t act_writer_duplicate(act_jobs_t *state, const char *s,
   shell_dep_error_t st = act_writer_select(state, s, src, &token);
   if (st != SHELL_DEP_OK)
     return st;
+  /* A numeric target replaces an existing fd. A named destination
+   * allocates a fresh fd even when replacing a prior variable value. */
+  unsigned replaced = 0;
+  if (dst.length == 1 && shell_ascii_digit((unsigned char)s[dst.start])) {
+    if (same(s, dst, src))
+      return move ? SHELL_DEP_EUNMODELED : SHELL_DEP_OK;
+    const act_binding_t *b = act_lookup(state, s, dst);
+    if (b && b->kind == ACT_BIND_WRITER && writer_live(state, b->token))
+      replaced = b->token;
+  }
   if (state->pipe.issued == 32u)
     return SHELL_DEP_ETRUNC;
   unsigned next = state->pipe.issued + 1u;
@@ -1648,6 +1658,8 @@ shell_dep_error_t act_writer_duplicate(act_jobs_t *state, const char *s,
       (act_binding_t){.name = dst, .kind = ACT_BIND_WRITER, .token = next});
   if (st != SHELL_DEP_OK)
     return st;
+  if (replaced)
+    state->pipe.writers &= ~(UINT32_C(1) << (replaced - 1u));
   state->pipe.issued = next;
   state->pipe.writers |= UINT32_C(1) << (next - 1u);
   if (move)
@@ -1758,38 +1770,47 @@ shell_dep_error_t act_writer_statement(const char *s, unsigned start,
   bool close = end - start >= 5 && !memcmp(s + start, "exec", 4) &&
                (s[start + 4] == ' ' || s[start + 4] == '\t');
   unsigned begin = start;
+  bool fixed = false;
   if (close) {
     begin = blanks(s, start + 4u, end);
-    if (begin == end || s[begin++] != '{')
+    fixed = begin < end && s[begin] >= '3' && s[begin] <= '9';
+    if (!fixed && (begin == end || s[begin++] != '{'))
       return SHELL_DEP_EUNMODELED;
   }
   unsigned i = begin;
   while (i < end && (shell_ascii_alnum((unsigned char)s[i]) || s[i] == '_'))
     ++i;
   shell_source_span_t name = {begin, i - begin};
-  if (!scalar_name(s, name) || drain_reserved(s, name, owner))
+  if ((fixed ? name.length != 1u : !scalar_name(s, name)) ||
+      drain_reserved(s, name, owner))
     return SHELL_DEP_EUNMODELED;
   act_kind_t kind = ACT_WRITER;
   shell_source_span_t from = {0};
   if (close) {
-    if (end - i < 4u || memcmp(s + i, "}>&", 3u))
+    unsigned op = fixed ? 2u : 3u;
+    if (end - i <= op || memcmp(s + i, fixed ? ">&" : "}>&", op))
       return SHELL_DEP_EUNMODELED;
-    i += 3u;
+    i += op;
     if (s[i] == '-') {
       ++i;
       kind = ACT_CLOSE_WRITER;
     } else {
-      if (s[i] != '"')
-        return SHELL_DEP_EUNMODELED;
-      unsigned q = i++;
-      while (i < end && s[i] != '"')
+      if (s[i] >= '3' && s[i] <= '9') {
+        from = (shell_source_span_t){i, 1};
         ++i;
-      if (i == end)
-        return SHELL_DEP_EUNMODELED;
-      ++i;
-      if (!job_ref(s, (shell_source_span_t){q, i - q}, false, &from) ||
-          !from.length || drain_reserved(s, from, owner))
-        return SHELL_DEP_EUNMODELED;
+      } else {
+        if (s[i] != '"')
+          return SHELL_DEP_EUNMODELED;
+        unsigned q = i++;
+        while (i < end && s[i] != '"')
+          ++i;
+        if (i == end)
+          return SHELL_DEP_EUNMODELED;
+        ++i;
+        if (!job_ref(s, (shell_source_span_t){q, i - q}, false, &from) ||
+            !from.length || drain_reserved(s, from, owner))
+          return SHELL_DEP_EUNMODELED;
+      }
       kind = ACT_DUP_WRITER;
       if (i < end && s[i] == '-') {
         ++i;
