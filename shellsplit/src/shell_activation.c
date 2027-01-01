@@ -87,6 +87,7 @@ shell_dep_error_t act_enter(act_stack_t *s, unsigned definition,
   f->tested = tested;
   f->offset = 0;
   f->entry_count = values->count;
+  f->trace.count = 0;
   f->values.count = values->count;
   memcpy(f->values.fields, values->fields,
          values->count * sizeof *values->fields);
@@ -655,9 +656,9 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (m->report.requests == SHELL_ACT_EVENTS)
         return SHELL_DEP_ETRUNC;
       act_globs_t projected;
-      shell_dep_error_t st =
-          act_glob_args(p->source, &m->jobs, p->words + op->words, op->count,
-                        args, iterator, p->directory, m->options, &projected);
+      shell_dep_error_t st = act_glob_args(
+          p->source, &m->jobs, p->words + op->words, op->count, args, iterator,
+          p->directory, m->options, frame, &projected);
       if (st != SHELL_DEP_OK)
         return st;
       if (projected.failed) {

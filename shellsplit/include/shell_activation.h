@@ -61,7 +61,7 @@ typedef struct {
   shell_source_span_t site, command;
   shell_act_args_t args;
   unsigned ordinal, depth;
-  /* Borrowed expansion trace of this request's own lexical operands,
+  /* Borrowed trace of direct or positionally forwarded expansions,
    * never an inference from matching field text. */
   const shell_act_glob_t *globs;
   unsigned glob_count;

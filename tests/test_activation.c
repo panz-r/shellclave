@@ -4537,12 +4537,12 @@ static void omissions_preserve_boundaries_inside_a_vector(void) {
   act_globs_t output;
   act_jobs_t jobs = {0};
   CHECK(act_glob_args(s, &jobs, words, 4, (shell_act_args_t){0}, NULL, &dir,
-                      SHELL_ACT_NULL, &output) == SHELL_DEP_OK);
+                      SHELL_ACT_NULL, NULL, &output) == SHELL_DEP_OK);
   CHECK(output.used == 2 && output.values.count == 4 &&
         output.values.fields[1].start == n && output.events[1].first == 3 &&
         output.events[1].word == 3 && !output.events[1].count);
   CHECK(act_glob_args(s, &jobs, words, 4, (shell_act_args_t){0}, NULL, &dir,
-                      SHELL_ACT_FAIL, &output) == SHELL_DEP_OK &&
+                      SHELL_ACT_FAIL, NULL, &output) == SHELL_DEP_OK &&
         output.failed && output.values.count == 0);
 }
 
@@ -5047,7 +5047,42 @@ static void interval_projection_keeps_the_original_pattern(void) {
         out.used == 2 && out.events[1].action == SHELL_ACT_RETAINED);
 }
 
+static void an_empty_vector_can_have_multiple_omissions(void) {
+  act_trace_t trace = {
+      .count = 2,
+      .events = {{.action = SHELL_ACT_OMITTED}, {.action = SHELL_ACT_OMITTED}}};
+  act_globs_t out = {0};
+  CHECK(act_forward(&trace, 0, (act_word_t){.role = ACT_VECTOR, .index = 1},
+                    (shell_act_args_t){0}, 0, 2, &out) == SHELL_DEP_OK &&
+        out.used == 2 && out.events[0].word == 2);
+  out.used = SHELL_ACT_ARGS;
+  CHECK(act_forward(&trace, 0, (act_word_t){.role = ACT_VECTOR, .index = 1},
+                    (shell_act_args_t){0}, 0, 2, &out) == SHELL_DEP_ETRUNC);
+}
+
+static void copied_vector_does_not_change_filename_roles(void) {
+  const char *s = "abc";
+  shell_source_span_t bytes[] = {FIELD(0, 1), FIELD(1, 1), FIELD(2, 1)};
+  act_frame_t frame = {.offset = 1,
+                       .trace = {.count = 1,
+                                 .events = {{.action = SHELL_ACT_MATCHED,
+                                             .count = 3,
+                                             .matches = 3,
+                                             .original = 3}}}};
+  act_jobs_t jobs = {0};
+  act_globs_t out;
+  act_word_t words[] = {{.role = ACT_INDEX, .index = 2},
+                        {.role = ACT_VECTOR, .index = 1}};
+  CHECK(act_glob_args(s, &jobs, words, 2, (shell_act_args_t){bytes + 1, 2},
+                      NULL, NULL, 0, &frame, &out) == SHELL_DEP_OK &&
+        out.used == 2 && out.values.count == 3);
+  CHECK(out.events[0].matches == 1 && out.events[1].matches == 2 &&
+        out.events[1].first == 1 && out.events[0].original == 3);
+}
+
 int main(void) {
+  copied_vector_does_not_change_filename_roles();
+  an_empty_vector_can_have_multiple_omissions();
   interval_projection_keeps_the_original_pattern();
   pattern_cannot_absorb_a_fixed_footer();
   glob_cannot_mint_its_own_delimiter();

@@ -105,7 +105,8 @@ shell_dep_error_t act_glob_args(const char *s, const act_jobs_t *state,
                                 shell_act_args_t args,
                                 const shell_source_span_t *iterator,
                                 const shell_act_directory_t *dir,
-                                unsigned options, act_globs_t *out) {
+                                unsigned options, const act_frame_t *frame,
+                                act_globs_t *out) {
   if (count > SHELL_ACT_ARGS)
     return SHELL_DEP_ETRUNC;
   act_globs_t v = {0};
@@ -115,6 +116,8 @@ shell_dep_error_t act_glob_args(const char *s, const act_jobs_t *state,
     if (w->role == ACT_PATHNAME) {
       if (!dir)
         return SHELL_DEP_EUNMODELED;
+      if (v.used == SHELL_ACT_ARGS)
+        return SHELL_DEP_ETRUNC;
       shell_act_glob_t *e = v.events + v.used++;
       shell_dep_error_t st = act_glob_word(s, w->bytes, dir, options, &part, e);
       if (st != SHELL_DEP_OK)
@@ -131,6 +134,12 @@ shell_dep_error_t act_glob_args(const char *s, const act_jobs_t *state,
           act_expand_bound(state, s, w, 1, args, iterator, &part);
       if (st != SHELL_DEP_OK)
         return st;
+      if (frame && frame->trace.count) {
+        st = act_forward(&frame->trace, frame->offset, *w, args, part.count,
+                         i + 1u, &v);
+        if (st != SHELL_DEP_OK)
+          return st;
+      }
     }
     if (part.count > SHELL_ACT_ARGS - v.values.count)
       return SHELL_DEP_ETRUNC;
@@ -162,8 +171,10 @@ shell_dep_error_t act_project_globs(const act_trace_t *trace, unsigned first,
     shell_act_glob_t e = trace->events[j];
     unsigned left = first > e.first ? first : e.first;
     unsigned right = end < e.first + e.count ? end : e.first + e.count;
-    if (left >= right)
-      continue;
+    if (left >= right) {
+      if (count || e.count || e.first != first || e.action != SHELL_ACT_OMITTED)
+        continue;
+    }
     if (out->used == SHELL_ACT_ARGS)
       return SHELL_DEP_ETRUNC;
     if (!e.original)
@@ -174,6 +185,38 @@ shell_dep_error_t act_project_globs(const act_trace_t *trace, unsigned first,
     if (e.matches)
       e.matches = e.count;
     out->events[out->used++] = e;
+  }
+  return SHELL_DEP_OK;
+}
+shell_dep_error_t act_forward(const act_trace_t *trace, unsigned offset,
+                              act_word_t word, shell_act_args_t args,
+                              unsigned width, unsigned position,
+                              act_globs_t *out) {
+  if (word.role == ACT_INDEX)
+    return act_project_globs(trace, offset + (unsigned)word.index - 1u, 1,
+                             position, out);
+  if (word.role != ACT_VECTOR)
+    return SHELL_DEP_OK;
+  bool whole = word.index == 1 && !word.limited;
+  if (!whole && !width)
+    return SHELL_DEP_OK;
+  unsigned first = word.index > 0 ? (unsigned)word.index - 1u
+                                  : (unsigned)((int)args.count + word.index);
+  if (!whole)
+    return act_project_globs(trace, offset + first, width, position, out);
+  for (unsigned i = 0; i < trace->count; ++i) {
+    act_trace_t one = {.count = 1, .events = {trace->events[i]}};
+    unsigned start = one.events[0].first;
+    if (!one.events[0].count && start < offset)
+      continue;
+    unsigned before = out->used;
+    shell_dep_error_t st =
+        act_project_globs(&one, one.events[0].count ? offset : start,
+                          one.events[0].count ? width : 0, position, out);
+    if (st != SHELL_DEP_OK)
+      return st;
+    if (before != out->used && !one.events[0].count)
+      out->events[before].first += start - offset;
   }
   return SHELL_DEP_OK;
 }

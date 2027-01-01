@@ -38,6 +38,7 @@ typedef struct {
   unsigned definition;
   act_values_t values;
   unsigned offset, entry_count;
+  act_trace_t trace;
   bool tested;
 } act_frame_t;
 typedef struct {
@@ -452,8 +453,8 @@ shell_dep_error_t act_glob_args(const char *source, const act_jobs_t *state,
                                 shell_act_args_t args,
                                 const shell_source_span_t *iterator,
                                 const shell_act_directory_t *dir,
-                                unsigned options, act_globs_t *out)
-    SHELL_NONNULL(1, 2, 3, 9);
+                                unsigned options, const act_frame_t *frame,
+                                act_globs_t *out) SHELL_NONNULL(1, 2, 3, 10);
 
 bool act_pattern_word(const char *source, shell_source_span_t word)
     SHELL_NONNULL(1);
@@ -461,4 +462,10 @@ bool act_pattern_word(const char *source, shell_source_span_t word)
 shell_dep_error_t act_project_globs(const act_trace_t *trace, unsigned first,
                                     unsigned count, unsigned word,
                                     act_globs_t *out) SHELL_NONNULL(1, 5);
+
+/* Uses the count from the already successful expansion. */
+shell_dep_error_t act_forward(const act_trace_t *trace, unsigned offset,
+                              act_word_t word, shell_act_args_t args,
+                              unsigned width, unsigned position,
+                              act_globs_t *out) SHELL_NONNULL(1, 7);
 #endif
