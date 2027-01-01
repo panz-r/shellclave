@@ -1472,6 +1472,14 @@ typedef struct {
 typedef struct {
   uint64_t object, version;
 } sg_act_version_t;
+/* Arithmetic for only. Empty site selects every reached counted
+ * loop. Otherwise use the exact source span through done. Each
+ * successful guard must supply an exact numeric binding. */
+typedef struct {
+  shell_source_span_t site;
+  bool bounded;
+  int64_t low, high; /* Inclusive body-entry range. */
+} sg_act_counter_t;
 /* One exact loop site in the same immutable source bank. A dynamic
  * body entry starts fresh evidence. Guard probes are not body entries.
  * Synchronous callees in the same active body inherit that identity. */
@@ -2070,6 +2078,7 @@ typedef struct {
   unsigned result_limit;
   const sg_act_arm_rule_t *arms;       /* Optional borrowed per-arm contract. */
   const sg_act_exit_rule_t *exit_rule; /* Optional borrowed action policy. */
+  const sg_act_counter_t *counter; /* Optional borrowed arithmetic contract. */
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
@@ -2256,6 +2265,7 @@ typedef enum {
   SG_ACT_PASS_MISSING,
   SG_ACT_PASS_KEY,
   SG_ACT_PASS_STALE,
+  SG_ACT_COUNTER_RANGE,
   SG_ACT_PASS_DOMAIN,
   SG_ACT_PASS_ELEMENT,
   SG_ACT_SOURCE_VERSION,
@@ -2461,7 +2471,9 @@ typedef struct {
   uint32_t input_mask;   /* Claimed entry positions, low bit first. */
   unsigned
       frame_id; /* One-based failing activation; ordinal is id minus one. */
-  unsigned char frame_status;    /* Raw completion for result findings. */
+  unsigned char frame_status; /* Raw completion for result findings. */
+  unsigned counted_bodies, counter_owner, counter_pass; /* Pass within owner. */
+  int64_t counter_value;         /* First measured violation. */
   unsigned completed_passes;     /* Only at the selected site. */
   unsigned pass_id, peak_events; /* One-based violation id and observed peak. */
   shell_source_span_t pattern;   /* Offending pathname word. */

@@ -909,6 +909,38 @@ static shell_dep_error_t check_patterns(audit_t *a,
   }
   return SHELL_DEP_OK;
 }
+static bool counter_site(const sg_act_counter_t *q,
+                         const shell_act_iteration_t *v) {
+  return !q->site.length ||
+         (v->site.start == q->site.start && v->site.length == q->site.length);
+}
+static void counter_note(audit_t *a, const shell_act_iteration_t *v,
+                         unsigned ordinal, unsigned pass,
+                         sg_act_finding_t why) {
+  if (a->result.finding != SG_ACT_CLEAR)
+    return;
+  note(a, why, v->site, ordinal);
+  a->result.counter_owner = v->owner;
+  a->result.counter_pass = pass;
+  a->result.counter_value = v->index;
+}
+static shell_dep_error_t
+counter_event(void *opaque, const shell_act_iteration_t *v,
+              shell_arithmetic_for_phase_t phase,
+              const shell_arithmetic_for_result_t *value, unsigned ordinal) {
+  audit_t *a = opaque;
+  const sg_act_counter_t *q = a->rule->counter;
+  if (!counter_site(q, v))
+    return SHELL_DEP_OK;
+  if (phase != SHELL_ARITH_FOR_CONDITION || !value->value)
+    return SHELL_DEP_OK;
+  if (!v->measured)
+    return SHELL_DEP_EUNMODELED;
+  if (q->bounded && (v->index < q->low || v->index > q->high))
+    counter_note(a, v, ordinal, v->pass + 1, SG_ACT_COUNTER_RANGE);
+  ++a->result.counted_bodies;
+  return SHELL_DEP_OK;
+}
 static bool same_owner(const sg_act_pass_t *rule,
                        const shell_act_iteration_t *visit) {
   return visit->site.start == rule->site.start &&
@@ -6360,6 +6392,9 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->counter &&
+      (rule->counter->bounded && rule->counter->high < rule->counter->low))
+    return true;
   if (rule->exit_rule &&
       (rule->exit_rule->latest_result || rule->exit_rule->keyed_result) &&
       !rule->exit_rule->status_field)
@@ -6478,7 +6513,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
                           .state = rule->service ? rule->service->initial : 0}};
   act_program_t p;
   shell_dep_error_t st =
-      (entry->numbers && rule->data) || missing_ledger(rule) ||
+      (rule->counter && (!entry->numbers || !entry->extended_loops)) ||
+              (entry->numbers && rule->data) || missing_ledger(rule) ||
               (rule->product &&
                (!entry->products ||
                 !shell_product_site(entry->products, rule->product->word))) ||
@@ -6546,6 +6582,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
       p.on_branch = close_branch;
     if (rule->input && rule->input->resume_suffix)
       p.on_remaining = audit_remaining;
+    if (rule->counter)
+      p.on_counter = counter_event;
     if (rule->pass || rule->ledger)
       p.on_pass = close_pass;
     if (rule->pass && rule->pass->whole_array.length)
@@ -6620,7 +6658,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
   if (trace && (trace->view->parser_steps || trace->view->parser_values) &&
       !rule->parser)
     return result;
-  if ((entry->numbers && rule->data) || missing_ledger(rule) ||
+  if ((rule->counter && (!entry->numbers || !entry->extended_loops)) ||
+      (entry->numbers && rule->data) || missing_ledger(rule) ||
       (rule->product &&
        (!entry->products ||
         !shell_product_site(entry->products, rule->product->word))) ||
@@ -6648,6 +6687,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
         rule->data, entry->bank_size > length ? entry->bank_size : length);
   if (result.analysis != SHELL_DEP_OK)
     return result;
+  if (rule->counter)
+    p.on_counter = counter_event;
   if (rule->pass || rule->ledger)
     p.on_pass = close_pass;
   if (rule->pass && rule->pass->whole_array.length)

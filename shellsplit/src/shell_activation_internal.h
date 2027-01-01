@@ -309,6 +309,10 @@ typedef struct {
   shell_dep_error_t (*on_directory)(void *, const shell_act_request_t *);
   const shell_source_span_t *mask_spellings;
   unsigned spelling_count;
+  shell_dep_error_t (*on_counter)(void *, const shell_act_iteration_t *,
+                                  shell_arithmetic_for_phase_t,
+                                  const shell_arithmetic_for_result_t *,
+                                  unsigned);
   shell_dep_error_t (*on_mask)(void *, unsigned, shell_source_span_t, unsigned);
   const shell_act_parser_t *parser;
   shell_dep_error_t (*on_scan)(void *, const char *,

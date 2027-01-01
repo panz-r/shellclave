@@ -3105,8 +3105,14 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           }
           if (p->counter_name.length)
             visit.counter = p->counter_name;
-          if (phase == SHELL_ARITH_FOR_CONDITION)
+          if (phase == SHELL_ARITH_FOR_CONDITION || p->on_counter)
             act_counter_sample(&m->jobs, p->source, &visit);
+          if (p->on_counter) {
+            st = p->on_counter(m->context, &visit, phase, &value,
+                               m->report.requests);
+            if (st)
+              return st;
+          }
           if (!shell_arithmetic_for_control_expression(&ctl, phase, &value))
             return SHELL_DEP_EUNMODELED;
           continue;
