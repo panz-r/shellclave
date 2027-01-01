@@ -111,6 +111,12 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
   if (q->closed && row >= l->rows + q->seed_count)
     witness(result, r, row->key, SG_ACT_RESOURCE_DOMAIN, 0);
   result->resources = l->count;
+  if (!row->touched) {
+    row->touched = true;
+    ++result->targeted;
+    if (q->limit_distinct && result->targeted > q->distinct)
+      witness(result, r, row->key, SG_ACT_RESOURCE_DISTINCT, 0);
+  }
   uint64_t bad = (x->need & ~row->facts) | (x->forbid & row->facts);
   if (bad)
     witness(result, r, row->key, SG_ACT_RESOURCE_PRECONDITION, bad);

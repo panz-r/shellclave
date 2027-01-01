@@ -617,6 +617,8 @@ typedef struct {
   const sg_act_relation_t *relations; /* Per-key post-step implications;
                                          borrowed, NULL when empty. */
   size_t relation_count;
+  bool limit_distinct;
+  unsigned distinct; /* Count actual targeted keys, even on failure. */
 } sg_act_ledger_t;
 typedef struct {
   uint64_t need, forbid; /* Checked on attempt. */
@@ -1450,6 +1452,7 @@ typedef enum {
   SG_ACT_RESOURCE_EXIT,
   SG_ACT_RESOURCE_DOMAIN,
   SG_ACT_RESOURCE_INVARIANT,
+  SG_ACT_RESOURCE_DISTINCT,
   SG_ACT_RESOURCE_PRECONDITION,
   SG_ACT_FLOW_MISSING,
   SG_ACT_FLOW_DISPATCH,
@@ -1585,6 +1588,7 @@ typedef struct {
   shell_source_span_t
       resource_key;       /* First resource violation, source-bank span. */
   uint64_t resource_bits; /* Missing or forbidden facts at that witness. */
+  unsigned targeted;      /* Distinct resources reached by keyed attempts. */
   unsigned peak_saved, peak_selected;
   size_t largest_payload;
   unsigned payloads;
