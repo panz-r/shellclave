@@ -337,6 +337,7 @@ typedef struct {
     unsigned cursor_attempts;
     unsigned char cursor_raw;
     unsigned retry_width;
+    uint32_t boundaries;
     unsigned events, credit, last, failed, progress;
     unsigned char first_error;
   } frames[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
@@ -5019,6 +5020,9 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
           a->frames[d].acknowledged >
               a->frames[d].retired + (uint64_t)contract->cursor->pending_limit)
         frame_note(a, owner, SG_ACT_FRAME_BACKLOG, f.raw);
+      if (contract->cursor && contract->cursor->whole_batches &&
+          a->frames[d].acknowledged)
+        a->frames[d].boundaries |= 1u << (a->frames[d].acknowledged - 1);
       if (contract->forward_from) {
         unsigned base = contract->forward_from - 1u;
         bool ok =
@@ -6410,6 +6414,10 @@ static shell_dep_error_t audit_position(void *opaque, const act_position_t *v) {
         frame_note(a, v->call, SG_ACT_FRAME_RETIRE_FACTS, 0);
     }
   }
+  if (q->whole_batches && a->frames[d].retired &&
+      a->frames[d].retired <= SHELL_ACT_ARGS &&
+      !(a->frames[d].boundaries & (1u << (a->frames[d].retired - 1))))
+    frame_note(a, v->call, SG_ACT_FRAME_SPLIT, 0);
   if (q->immutable && (v->replace || (!v->raw && v->amount)))
     frame_note(a, v->call, SG_ACT_FRAME_MUTATED, v->raw);
   return SHELL_DEP_OK;
@@ -7009,6 +7017,10 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->frame && rule->frame->cursor &&
+      (rule->frame->cursor->whole_batches &&
+       !rule->frame->cursor->acknowledged))
+    return true;
   if (rule->frame && rule->frame->cursor &&
       (rule->frame->cursor->fixed_retry && !rule->frame->cursor->batch_from))
     return true;
