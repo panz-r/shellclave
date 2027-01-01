@@ -2221,7 +2221,33 @@ static void only_reached_bindings_receive_sites(void) {
         report.reads == 3 && report.first_read[0].start == 9);
 }
 
+static void version_grants_do_not_cross_pair(void) {
+  const char *s = "load /i"
+                  "/i"
+                  "true";
+  unsigned n = 7;
+  shell_act_file_t file = {FIELD(n, 2), FIELD(n + 2, 4), 23, 42};
+  act_program_t p;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(act_compile(s, n, &p) == SHELL_DEP_OK &&
+        act_bank_compile(&p, &file, 1) == SHELL_DEP_OK);
+  p.ops[0].kind = ACT_INCLUDE;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK);
+  sg_act_version_t grants[] = {{23, 1}, {5, 42}};
+  sg_act_rule_t rule = {
+      .check_sources = true, .versions = grants, .version_count = 2};
+  shell_act_entry_t entry = clean;
+  entry.files = &file;
+  entry.file_count = 1;
+  shell_source_span_t site;
+  CHECK(!sg_act_sources(&entry, &rule, &report, &site) && site.length == 7);
+  grants[1].object = 23;
+  CHECK(sg_act_sources(&entry, &rule, &report, &site));
+}
+
 int main(void) {
+  version_grants_do_not_cross_pair();
   only_reached_bindings_receive_sites();
   nested_includes_restore_source_positionals();
   include_arguments_do_not_rebind_caller();

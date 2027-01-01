@@ -57,4 +57,7 @@ typedef struct {
 shell_dep_error_t sg_act_write(sg_act_writes_t *set, const sg_act_path_t *path,
                                const shell_act_request_t *r, bool *conflict,
                                unsigned *prior) SHELL_NONNULL(1, 2, 3, 4, 5);
+bool sg_act_sources(const shell_act_entry_t *entry, const sg_act_rule_t *rule,
+                    const shell_act_report_t *report, shell_source_span_t *site)
+    SHELL_NONNULL(1, 2, 3, 4);
 #endif

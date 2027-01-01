@@ -60,6 +60,10 @@ typedef struct {
   sg_effect_operand_bytes_t root;
 } sg_act_workspace_t;
 
+/* Exact pair, not independent sets of objects and versions. */
+typedef struct {
+  uint64_t object, version;
+} sg_act_version_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
  * Form array, tries, source and entry remain immutable during the call.
@@ -67,6 +71,10 @@ typedef struct {
  * end-of-route obligations point at the outstanding request. */
 typedef struct {
   uint64_t id;
+  /* Borrow through evaluation. Empty grants forbid every source read. */
+  bool check_sources;
+  const sg_act_version_t *versions;
+  size_t version_count;
   const sg_act_form_t *forms;
   size_t count;
   /* Restoration is local to each worker and its synchronous calls. */
@@ -132,6 +140,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_SOURCE_VERSION,
   SG_ACT_EXIT_VALUE,
   SG_ACT_EXIT_FAILED,
   SG_ACT_EXIT_MISSING,

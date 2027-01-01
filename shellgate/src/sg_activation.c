@@ -305,7 +305,32 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   }
   return SHELL_DEP_OK;
 }
-static void finish_audit(audit_t *a) {
+bool sg_act_sources(const shell_act_entry_t *entry, const sg_act_rule_t *rule,
+                    const shell_act_report_t *report,
+                    shell_source_span_t *site) {
+  for (uint32_t pending = report->read_set; pending; pending &= pending - 1u) {
+    unsigned j = shell_ctz64(pending);
+    const shell_act_file_t *file = entry->files + j;
+    size_t k = 0;
+    while (k < rule->version_count &&
+           (rule->versions[k].object != file->object ||
+            rule->versions[k].version != file->version))
+      ++k;
+    if (k == rule->version_count) {
+      *site = report->first_read[j];
+      return false;
+    }
+  }
+  return true;
+}
+static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
+  shell_source_span_t site;
+  if (a->rule->check_sources &&
+      !sg_act_sources(entry, a->rule, &a->result.report, &site)) {
+    note(a, SG_ACT_SOURCE_VERSION, site, 0);
+    a->result.status = SG_EFFECT_MATCH;
+    return;
+  }
   if (a->result.report.blocked) {
     if (a->rule->close_before_join || a->rule->join_drains) {
       note(a, SG_ACT_RETAINED_WRITER, a->result.report.wait_site,
@@ -346,7 +371,7 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
   if (st != SHELL_DEP_OK)
     return (sg_act_result_t){
         .id = rule->id, .status = SG_EFFECT_UNKNOWN, .analysis = st};
-  finish_audit(&a);
+  finish_audit(&a, entry);
   return a.result;
 }
 
@@ -372,7 +397,7 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
     if (result.analysis != SHELL_DEP_OK)
       return result;
     if (a.result.report.blocked) {
-      finish_audit(&a);
+      finish_audit(&a, entry);
       result.status = a.result.status;
       result.witness = a.result;
       if (result.status == SG_EFFECT_UNKNOWN)
@@ -389,7 +414,7 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
       maximum = report->requests;
     if (report->peak_pending > peak)
       peak = report->peak_pending;
-    finish_audit(&a);
+    finish_audit(&a, entry);
     if (a.result.status == SG_EFFECT_MATCH) {
       result.status = SG_EFFECT_MATCH;
       result.witness = a.result;

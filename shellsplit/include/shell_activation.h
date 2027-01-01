@@ -104,6 +104,14 @@ typedef struct {
  * on refusal. Only the reserved public entry point checks source syntax. */
 typedef struct {
   bool clean_entry, ordinary_bindings;
+  /* Optional bank. Source points at bank_size immutable bytes; only
+   * its first length bytes are the submitted script. Files borrow spans
+   * through the query. A zero count needs no table or extra storage.
+   * Every binding must hold throughout all modeled routes, including
+   * concurrent effects. Root positionals start empty under this profile. */
+  const shell_act_file_t *files;
+  unsigned file_count;
+  size_t bank_size;
   /* No inherited jobs or monitor mode. All launches succeed, child
    * identities remain stable without recycling and joins complete
    * uninterrupted. Credits represent unjoined work, not wall time. */
