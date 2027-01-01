@@ -86,7 +86,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
 
 typedef struct {
   shell_source_span_t key, site;
-  unsigned ordinal, previous;
+  unsigned ordinal, previous, pass;
 } saved_t;
 typedef struct {
   const sg_act_rule_t *rule;
@@ -683,8 +683,12 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     if (success_only && f.raw)
       return SHELL_DEP_OK;
     unsigned w = r->worker;
+    unsigned owner = a->rule->pass && a->rule->pass->isolate_stack
+                         ? selected_pass(a->rule->pass, r)
+                         : 0;
     if (f.role == SG_ACT_SAVE) {
-      a->stack[a->used] = (saved_t){f.key, r->site, r->ordinal, a->top[w]};
+      a->stack[a->used] =
+          (saved_t){f.key, r->site, r->ordinal, a->top[w], owner};
       a->top[w] = ++a->used;
       if (++a->depth[w] > a->result.peak_saved)
         a->result.peak_saved = a->depth[w];
@@ -692,6 +696,11 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       note(a, SG_ACT_UNDERFLOW, r->site, r->ordinal);
     else {
       const saved_t *top = &a->stack[a->top[w] - 1u];
+      if (top->pass != owner && a->result.finding == SG_ACT_CLEAR) {
+        note(a, SG_ACT_PASS_STACK, r->site, r->ordinal);
+        a->result.pass_id = owner;
+        a->result.other_ordinal = top->ordinal;
+      }
       if (!key_equal(r->source, f.key, top->key))
         note(a, SG_ACT_ORDER, r->site, r->ordinal);
       a->top[w] = top->previous;
