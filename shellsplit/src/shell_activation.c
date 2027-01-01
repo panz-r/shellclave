@@ -628,27 +628,31 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       }
       if (m->report.requests == SHELL_ACT_EVENTS)
         return SHELL_DEP_ETRUNC;
-      act_values_t expanded;
+      act_globs_t projected;
       shell_dep_error_t st =
-          act_expand_bound(&m->jobs, p->source, p->words + op->words, op->count,
-                           args, iterator, &expanded);
+          act_glob_args(p->source, &m->jobs, p->words + op->words, op->count,
+                        args, iterator, p->directory, p->options, &projected);
       if (st != SHELL_DEP_OK)
         return st;
-      shell_act_request_t r = {.source = p->source,
-                               .site = op->site,
-                               .command = op->head,
-                               .args = {expanded.fields, expanded.count},
-                               .ordinal = m->report.requests,
-                               .drain = op->kind == ACT_DRAIN,
-                               .character_mode = m->mode,
-                               .worker = m->worker,
-                               .launch = m->worker
-                                             ? m->jobs.sites[m->worker - 1u]
-                                             : (shell_source_span_t){0},
-                               .live = m->jobs.live,
-                               .activation = m->activations[m->stack.depth],
-                               .depth = m->stack.depth,
-                               .tested = context.tested};
+      if (projected.failed)
+        return SHELL_DEP_EUNMODELED;
+      shell_act_request_t r = {
+          .source = p->source,
+          .globs = projected.events,
+          .glob_count = projected.used,
+          .site = op->site,
+          .command = op->head,
+          .args = {projected.values.fields, projected.values.count},
+          .ordinal = m->report.requests,
+          .drain = op->kind == ACT_DRAIN,
+          .character_mode = m->mode,
+          .worker = m->worker,
+          .launch = m->worker ? m->jobs.sites[m->worker - 1u]
+                              : (shell_source_span_t){0},
+          .live = m->jobs.live,
+          .activation = m->activations[m->stack.depth],
+          .depth = m->stack.depth,
+          .tested = context.tested};
       if (op->environment_name.length) {
         unsigned slot = 0;
         while (slot < p->initial_count &&

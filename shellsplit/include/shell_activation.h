@@ -60,6 +60,10 @@ typedef struct {
   shell_source_span_t site, command;
   shell_act_args_t args;
   unsigned ordinal, depth;
+  /* Borrowed expansion trace of this request's own lexical operands,
+   * never an inference from matching field text. */
+  const shell_act_glob_t *globs;
+  unsigned glob_count;
   const shell_act_environment_t *environment; /* Borrow only inside callback. */
   uint64_t executable;     /* Zero only outside the optional search profile. */
   unsigned character_mode; /* Effective at this request. */

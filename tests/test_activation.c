@@ -105,6 +105,7 @@ static void canonical_call_fields_do_not_reparse_values(void) {
 typedef struct {
   unsigned count;
   unsigned workers[128];
+  unsigned fields[128], globs[128];
   uint64_t executables[128];
   uint32_t masks[128];
   unsigned char status[128];
@@ -118,6 +119,8 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
   unsigned n = s->count++;
   CHECK(r->ordinal == n && n < 128);
   s->workers[n] = r->worker;
+  s->fields[n] = r->args.count;
+  s->globs[n] = r->glob_count;
   s->executables[n] = r->executable;
   s->masks[n] = r->live;
   s->depth[n] = r->depth;
@@ -4543,7 +4546,30 @@ static void omissions_preserve_boundaries_inside_a_vector(void) {
         output.failed && output.values.count == 0);
 }
 
+static void typed_globs_reach_the_existing_model(void) {
+  const char *s = "op a"
+                  "ab";
+  unsigned n = 4;
+  shell_source_span_t names[] = {FIELD(4, 1), FIELD(5, 1)};
+  shell_act_directory_t dir = {.names = names, .count = 2};
+  act_program_t p;
+  CHECK(act_compile(s, n, &p) == SHELL_DEP_OK);
+  p.source = "op *ab";
+  p.directory = &dir;
+  p.words[0].role = ACT_PATHNAME;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 1 && seen.arg[0] == n && seen.globs[0] == 1 &&
+        seen.fields[0] == 2);
+  p.options = SHELL_ACT_OFF;
+  seen = (seen_t){0};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.arg[0] == 3 && seen.fields[0] == 1);
+}
+
 int main(void) {
+  typed_globs_reach_the_existing_model();
   omissions_preserve_boundaries_inside_a_vector();
   fallback_spelling_is_not_a_real_match();
   failglob_precedes_nullglob_without_a_launch();
