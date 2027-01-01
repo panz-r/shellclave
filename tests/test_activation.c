@@ -106,7 +106,7 @@ typedef struct {
   unsigned count;
   unsigned wait_guard[128];
   unsigned input_supplier[128];
-  unsigned scan[128], scan_field[128];
+  unsigned scan[128], scan_field[128], case_scan[128], case_arg[128];
   unsigned wait_case[128];
   unsigned joined[128];
   unsigned saved_group[128], saved_member[128];
@@ -167,6 +167,8 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
     s->err_fd[n] = r->fds->slot[2].origin;
   }
   if (r->dispatch) {
+    s->case_scan[n] = r->dispatch->parsed_option;
+    s->case_arg[n] = r->dispatch->parsed_argument;
     s->saved_group[n] = r->dispatch->saved_pipeline;
     s->saved_member[n] = r->dispatch->saved_stage;
     s->wait_case[n] = r->dispatch->joined;
@@ -26635,7 +26637,27 @@ static void expanded_option_operands_retain_their_pattern_witness(void) {
   CHECK(seen.count == 1 && seen.globs[0] == 1 && seen.arg[0] == n + 7u);
 }
 
+static void case_distinguishes_the_saved_option_from_later_equal_text(void) {
+  const char *s = "getopts q: o -q q; saved=\"$o\"; o=q; case \"$saved\" in q) "
+                  "one;; esac; case \"$o\" in q) two;; esac; case \"$OPTARG\" "
+                  "in q) three;; esacOPTARG?";
+  unsigned n = 129;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.case_dispatch = true;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(seen.count == 3 && seen.case_scan[0] == 1 && !seen.case_scan[1] &&
+        !seen.case_scan[2] && seen.case_arg[2] == 1);
+}
+
 int main(void) {
+  case_distinguishes_the_saved_option_from_later_equal_text();
   expanded_option_operands_retain_their_pattern_witness();
   an_attached_slice_does_not_claim_whole_capture_provenance();
   nested_calls_and_child_shells_do_not_inherit_parser_authority();

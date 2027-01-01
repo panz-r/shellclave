@@ -1441,8 +1441,14 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           arg.row = frame->trace.rows[frame->offset + index];
         }
       }
-      st = act_store(&m->jobs, p->source,
-                     (act_binding_t){.name = name, .value = value});
+      uint16_t identity = (uint16_t)(m->report.scans + 1u);
+      if (scan.present) {
+        arg.parsed = identity;
+        arg.argument = true;
+      }
+      st = act_store(
+          &m->jobs, p->source,
+          (act_binding_t){.name = name, .value = value, .parsed = identity});
       if (!st)
         st = act_store(&m->jobs, p->source, arg);
       if (st)
@@ -2346,6 +2352,12 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                  .producer = current.producer,
                                  .forwarded = current.forwarded,
                                  .status_subject = op->status_subject};
+      if (captured && captured->kind == ACT_BIND_BYTES) {
+        if (captured->argument)
+          active.parsed_argument = captured->parsed;
+        else
+          active.parsed_option = captured->parsed;
+      }
       if (op->status_subject)
         active.joined = current.joined;
       if (captured && captured->kind == ACT_BIND_RESULT) {

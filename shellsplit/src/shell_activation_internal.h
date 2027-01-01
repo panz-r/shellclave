@@ -395,6 +395,8 @@ typedef enum {
 typedef struct {
   shell_source_span_t name, value;
   act_binding_kind_t kind;
+  uint16_t parsed; /* Event identity, zero without parser evidence. */
+  bool argument;
   bool latent; /* A bare export does not establish absence at entry. */
   shell_act_row_ref_t row;
   unsigned char supplier;  /* One plus external capture ordinal. */

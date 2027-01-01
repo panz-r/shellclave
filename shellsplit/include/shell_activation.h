@@ -133,6 +133,9 @@ typedef struct shell_act_case {
   unsigned char incoming;
   unsigned joined; /* Token supplying this direct or stored selector, never
                       inferred by equal status. */
+  unsigned parsed_option,
+      parsed_argument; /* Supplying getopts event,
+                        * for an exact option or OPTARG subject respectively. */
   bool status_subject, forced;
 } shell_act_case_t;
 typedef enum {
