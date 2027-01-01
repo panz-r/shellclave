@@ -2472,6 +2472,13 @@ static void audit_retire(void *opaque, const shell_act_join_t *join,
       permits_byte(q->produced,
                    a->stage_keys[a->launches[join->owner - 1u].ordinal].raw))
     a->result.due |= owner;
+  unsigned pending = 0;
+  for (uint32_t m = a->result.due; m; m &= m - 1u)
+    ++pending;
+  if (pending > a->result.peak_backlog)
+    a->result.peak_backlog = pending;
+  if (q->limit_backlog && pending > q->backlog)
+    note(a, SG_ACT_REAP_BACKLOG, join->site, ordinal);
   uint32_t lost = selected & ~owner;
   a->result.reported |= selected & owner;
   a->result.discarded |= lost;

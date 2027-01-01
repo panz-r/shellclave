@@ -23181,7 +23181,41 @@ static void empty_next_wait_still_ends_the_handling_window(void) {
   st_policy_free(z);
 }
 
+static void joined_results_can_overrun_the_handling_queue(void) {
+  const char *s = "render A & a=$!; render B & b=$!; wait \"$a\"; inspect A; "
+                  "wait \"$b\"; inspect B";
+  shell_act_entry_t e = job_entry;
+  e.next_jobs = true;
+  e.saved_results = true;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  st_policy_t *p = shape("render *"), *b = shape("inspect *"),
+              *z = shape("failjob *");
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .role = SG_ACT_JOB},
+                       {.shape = b, .key = 1},
+                       {.shape = z, .key = 1, .role = SG_ACT_JOB, .raw = 7}};
+  sg_act_rule_t rule = {.forms = f, .count = 3};
+  sg_act_reap_t reap = {0};
+  rule.reap = &reap;
+  f[1].collect = true;
+  reap.limit_backlog = true;
+  reap.backlog = 1;
+  sg_act_paths_t paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.status == SG_EFFECT_NO_MATCH);
+  s = "render A & a=$!; render B & b=$!; wait \"$a\"; wait \"$b\"; inspect B";
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_MATCH &&
+        paths.witness.finding == SG_ACT_REAP_BACKLOG &&
+        (paths.witness.peak_backlog == 2 && !paths.witness.report.pending));
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  joined_results_can_overrun_the_handling_queue();
   empty_next_wait_still_ends_the_handling_window();
   outcome_specific_debt_survives_early_abort();
   bulk_join_loses_every_status_except_the_last();

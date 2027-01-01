@@ -725,6 +725,8 @@ typedef struct {
                        credit by exit. */
   bool before_next; /* All eligible results handled before another completed
                        wait, including no-child. */
+  bool limit_backlog;
+  unsigned backlog; /* Maximum reported results awaiting credit. */
 } sg_act_reap_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1667,6 +1669,7 @@ typedef enum {
   SG_ACT_REAP_DISCARDED,
   SG_ACT_REAP_MISSING,
   SG_ACT_REAP_OVERWRITTEN,
+  SG_ACT_REAP_BACKLOG,
   SG_ACT_JOB_LIMIT,
   SG_ACT_MISSING_JOIN,
   SG_ACT_UNBALANCED
@@ -1759,6 +1762,7 @@ typedef struct {
   uint32_t reported,
       discarded; /* Selected retirements with and without a result byte. */
   uint32_t due;  /* Individually reported and eligible but not yet handled. */
+  unsigned peak_backlog;
   uint32_t collected; /* Bit i denotes a matching handler for submission i+1. */
   unsigned joined_worker; /* One-based worker at a completion violation, zero if
                              absent. */
