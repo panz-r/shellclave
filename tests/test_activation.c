@@ -16552,7 +16552,36 @@ static void capture_use_checks_raw_result_even_if_declaration_masked_it(void) {
   st_policy_free(b);
 }
 
+static void capture_receipts_do_not_transfer_across_keys(void) {
+  const char *s = "x=$(fetch A); emit A \"$x\"row";
+  unsigned n = 25;
+  shell_act_entry_t e = clean;
+  e.scalar_output = true;
+  e.bank_size = strlen(s);
+  st_policy_t *p = shape("fetch *"), *b = shape("emit * *");
+  sg_act_output_t output = {.bytes = FIELD(n, 3)};
+  sg_act_form_t f[] = {{.shape = p, .output = &output}, {.shape = b}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_receipt_t need = {.field = 1, .family = 7};
+  f[1].receipt = &need;
+  output.family = 7;
+  need.field = 2;
+  need.same_key = true;
+  f[0].key = f[1].key = 1;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && (got.report.requests >= 2));
+  s = "x=$(fetch A); emit B \"$x\"row";
+  n = (unsigned)strlen(s) - 3;
+  e.bank_size = strlen(s);
+  output.bytes.start = n;
+  got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_RECEIPT_KEY);
+  st_policy_free(p);
+  st_policy_free(b);
+}
+
 int main(void) {
+  capture_receipts_do_not_transfer_across_keys();
   capture_use_checks_raw_result_even_if_declaration_masked_it();
   capture_receipt_is_not_an_equal_reassignment();
   missing_string_and_explicit_empty_do_not_share_supply_evidence();

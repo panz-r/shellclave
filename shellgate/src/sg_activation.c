@@ -2171,6 +2171,12 @@ static shell_dep_error_t use_receipt(audit_t *a, const shell_act_request_t *r,
   unsigned id = r->suppliers ? r->suppliers[need->field - 1u] : 0;
   if (!id || a->receipts[id - 1u].family != need->family)
     note(a, SG_ACT_RECEIPT_ORIGIN, r->site, r->ordinal);
+  else if (need->same_key &&
+           (!a->stage_keys[id - 1u].known || !a->stage_keys[r->ordinal].known))
+    return SHELL_DEP_EUNMODELED;
+  else if (need->same_key && !key_equal(r->source, a->stage_keys[id - 1u].key,
+                                        a->stage_keys[r->ordinal].key))
+    note(a, SG_ACT_RECEIPT_KEY, r->site, r->ordinal);
   else if (need->accepted) {
     unsigned char byte = a->receipts[id - 1u].raw;
     if (!(need->accepted->bits[byte / 64u] & (UINT64_C(1) << (byte % 64u))) &&
@@ -2201,7 +2207,9 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     if (st != SHELL_DEP_OK)
       return st;
   }
-  if (r->stage || (a->rule->branch && a->rule->branch->producer_key)) {
+
+  if (r->output || f.receipt || r->stage ||
+      (a->rule->branch && a->rule->branch->producer_key)) {
     a->stage_keys[r->ordinal].site = r->site;
     a->stage_keys[r->ordinal].known = f.keyed;
     a->stage_keys[r->ordinal].key = f.key;
