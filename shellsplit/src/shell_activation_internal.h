@@ -15,7 +15,8 @@ typedef enum {
   ACT_NAMED,
   ACT_CHOICE,
   ACT_RESULT,
-  ACT_COUNT
+  ACT_COUNT,
+  ACT_MEMBER
 } act_role_t;
 typedef struct {
   act_role_t role;
@@ -295,7 +296,8 @@ typedef struct {
     unsigned token;
     struct {
       unsigned char byte;
-      unsigned source;
+      unsigned source, stage, pipeline;
+      bool width;
     } result;
   };
 } act_binding_t;

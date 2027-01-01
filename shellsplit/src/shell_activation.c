@@ -684,7 +684,20 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         current = (act_completion_t){0};
         continue;
       }
-      if (rhs->role == ACT_RESULT) {
+      if (rhs->role == ACT_MEMBER) {
+        act_member_t v;
+        shell_dep_error_t selected_status = act_member(
+            &m->report.last_pipeline, previous_end && previous_end == body - 1u,
+            op->stage_index, op->stage_reverse, op->stage_count, &v);
+        if (selected_status != SHELL_DEP_OK)
+          return selected_status;
+        b.kind = ACT_BIND_RESULT;
+        b.result.byte = v.byte;
+        b.result.source = v.source;
+        b.result.pipeline = v.pipeline;
+        b.result.stage = v.stage;
+        b.result.width = op->stage_count;
+      } else if (rhs->role == ACT_RESULT) {
         b.kind = ACT_BIND_RESULT;
         b.result.byte = current.byte;
         b.result.source = current.forwarded;
@@ -883,7 +896,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                  .forwarded = current.forwarded,
                                  .status_subject = op->status_subject};
       if (captured && captured->kind == ACT_BIND_RESULT) {
-        active.saved_subject = true;
+        active.saved_subject = !captured->result.width;
+        active.saved_width = captured->result.width;
+        active.saved_pipeline = captured->result.pipeline;
+        active.saved_stage = captured->result.stage;
         active.saved_byte = captured->result.byte;
         active.saved_source = captured->result.source;
       }
@@ -1909,9 +1925,18 @@ static shell_dep_error_t read_request(bool results, bool patterns, bool choices,
           return SHELL_DEP_EUNMODELED;
         shell_source_span_t rhs = {w.start + width + 1u, w.length - width - 1u},
                             ref;
-        if (results &&
-            (spelling(s, rhs, "$?") || spelling(s, rhs, "\"$?\"") ||
-             spelling(s, rhs, "${?}") || spelling(s, rhs, "\"${?}\""))) {
+        act_op_t member = {0};
+        if (results && pipeline_word(s, rhs, &member)) {
+          r.assign = true;
+          r.words[0] = (act_word_t){.role = ACT_MEMBER,
+                                    .bytes = rhs,
+                                    .index = member.stage_reverse
+                                                 ? -(int)member.stage_index
+                                                 : (int)member.stage_index,
+                                    .limited = member.stage_count};
+        } else if (results &&
+                   (spelling(s, rhs, "$?") || spelling(s, rhs, "\"$?\"") ||
+                    spelling(s, rhs, "${?}") || spelling(s, rhs, "\"${?}\""))) {
           r.assign = true;
           r.words[0] = (act_word_t){.role = ACT_RESULT, .bytes = rhs};
         } else if (job_ref(s, rhs, true, &ref)) {
@@ -2114,7 +2139,7 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
     }
   if (r->override_path || r->environment_name.length) {
     if (op.kind != ACT_REQUEST || r->prefix.role == ACT_RESULT ||
-        r->prefix.role == ACT_VECTOR ||
+        r->prefix.role == ACT_MEMBER || r->prefix.role == ACT_VECTOR ||
         (!function && !p->positionals && r->prefix.role != ACT_LITERAL &&
          r->prefix.role != ACT_NAMED && r->prefix.role != ACT_CHOICE))
       return SHELL_DEP_EUNMODELED;
@@ -2395,7 +2420,15 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       return SHELL_DEP_EUNMODELED;
   }
   for (unsigned i = 0; i < r->count; ++i) {
-    if (r->words[i].role == ACT_COUNT) {
+    if (r->words[i].role == ACT_MEMBER) {
+      if (!p->foreground_pipes || !p->results ||
+          (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL))
+        return SHELL_DEP_EUNMODELED;
+      int index = r->words[i].index;
+      op.stage_reverse = index < 0;
+      op.stage_index = (unsigned)(index < 0 ? -index : index);
+      op.stage_count = r->words[i].limited;
+    } else if (r->words[i].role == ACT_COUNT) {
       if (!p->results || op.kind != ACT_TEST || (!function && !p->positionals))
         return SHELL_DEP_EUNMODELED;
     } else if (r->words[i].role == ACT_RESULT) {

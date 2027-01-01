@@ -95,6 +95,10 @@ typedef struct shell_act_case {
    * saved_source is one plus the proven raw external ordinal, else zero. */
   bool saved_subject;
   unsigned saved_source;
+  /* Saved pipeline identity and one-based stage. A width observation
+   * has no stage and is not a saved status. */
+  unsigned saved_pipeline, saved_stage;
+  bool saved_width;
   unsigned char saved_byte;
   unsigned char incoming;
   bool status_subject, forced;

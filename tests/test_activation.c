@@ -104,6 +104,7 @@ static void canonical_call_fields_do_not_reparse_values(void) {
 
 typedef struct {
   unsigned count;
+  unsigned saved_group[128], saved_member[128];
   unsigned captured[128], saved_byte[128];
   unsigned workers[128], arm[128], producer[128], forwarded[128];
   bool forced[128];
@@ -142,6 +143,8 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
     s->err_fd[n] = r->fds->slot[2].origin;
   }
   if (r->dispatch) {
+    s->saved_group[n] = r->dispatch->saved_pipeline;
+    s->saved_member[n] = r->dispatch->saved_stage;
     s->captured[n] = r->dispatch->saved_source;
     s->saved_byte[n] = r->dispatch->saved_byte;
     s->arm[n] = r->dispatch->entry;
@@ -13023,7 +13026,31 @@ static void stage_selection_refuses_stale_and_out_of_range_evidence(void) {
         !v.source && v.byte == 3 && !v.stage);
 }
 
+static void stored_stage_survives_later_pipeline_and_copy(void) {
+  const char *s = "alpha | beta; X=\"${PIPESTATUS[-2]}\"; Y=$X; gamma | after; "
+                  "case \"$Y\" in 13) hit;; esac";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.extended_loops = true;
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  e.foreground_pipes = true;
+  seen.status[0] = 13;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 5 && seen.saved_group[4] == 1 &&
+        seen.saved_member[4] == 1 && seen.captured[4] == 1 &&
+        !seen.stage_source[4]);
+  s = "alpha | beta; true; X=${PIPESTATUS[0]}";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &(seen_t){0}, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  stored_stage_survives_later_pipeline_and_copy();
   stage_selection_refuses_stale_and_out_of_range_evidence();
   pipeline_provenance_follows_rightmost_determining_stage();
   elif_suppresses_errexit_only_in_reached_guards();
