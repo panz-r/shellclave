@@ -241,6 +241,8 @@ typedef struct {
   sg_act_outcomes_t pipeline_raw, pipeline_exposed;
   unsigned decisions;
   size_t *remaining;
+  /* Sorted by dynamic match identity, independent of interleaved misses. */
+  act_match_event_t hits[SHELL_ACT_EVENTS];
   sg_act_result_t result;
   uint16_t handled[ACT_STEPS + 1];
   uint16_t branch_events[ACT_STEPS + 1], branch_attempts[ACT_STEPS + 1];
@@ -3085,10 +3087,26 @@ static shell_dep_error_t match_visit(void *opaque, const char *s,
     ++a->result.selected_misses;
     return SHELL_DEP_OK;
   }
+  if (a->result.selected_hits == SHELL_ACT_EVENTS)
+    return SHELL_DEP_ETRUNC;
+  a->hits[a->result.selected_hits] = *v;
   ++a->result.selected_hits;
   if (spec->maximum && a->result.selected_hits > spec->maximum)
     note(a, SG_ACT_CAPTURE_BUDGET, v->pattern, v->ordinal);
   return SHELL_DEP_OK;
+}
+static unsigned capture_index(const audit_t *a, unsigned identity) {
+  unsigned lo = 0, hi = a->result.selected_hits;
+  while (lo < hi) {
+    unsigned mid = lo + (hi - lo) / 2u;
+    if (a->hits[mid].identity < identity)
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+  return lo < a->result.selected_hits && a->hits[lo].identity == identity
+             ? lo
+             : SHELL_ACT_EVENTS;
 }
 static shell_dep_error_t require_capture(audit_t *a,
                                          const shell_act_request_t *r,
@@ -3114,6 +3132,16 @@ static shell_dep_error_t require_capture(audit_t *a,
       a->result.origin = ref->pattern;
     }
     return SHELL_DEP_OK;
+  }
+  if (use->selected || use->first || use->latest) {
+    if (!a->rule->matches)
+      return SHELL_DEP_EUNMODELED;
+    unsigned idx = capture_index(a, ref->identity);
+    if (idx == SHELL_ACT_EVENTS || (use->first && idx) ||
+        (use->latest && idx + 1u != a->result.selected_hits)) {
+      note(a, SG_ACT_CAPTURE_ORDER, r->site, r->ordinal);
+      return SHELL_DEP_OK;
+    }
   }
   ++a->result.capture_uses;
   return SHELL_DEP_OK;

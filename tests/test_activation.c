@@ -27893,7 +27893,31 @@ static void skipped_tests_do_not_spend_capture_budget(void) {
   st_policy_free(z);
 }
 
+static void first_and_latest_are_dynamic_not_lexical(void) {
+  const char *s = "for x in inv42 inv42; do [[ \"$x\" =~ inv([0-9]+) ]]; bill "
+                  "\"${BASH_REMATCH[1]}\"; done";
+  unsigned n = strlen(s);
+  shell_act_entry_t e = clean;
+  e.conditions = e.decimal_matches = e.extended_loops = e.case_dispatch = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  st_policy_t *b = shape("bill *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = b, .key = 1}, {.shape = z}};
+  sg_act_match_use_t use = {.field = 1, .group = 1};
+  f[0].match_use = &use;
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_matches_t spec = {.pattern = {"inv([0-9]+)", 11}};
+  rule.matches = &spec;
+  use.latest = true;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.capture_uses == 2);
+  use.first = true;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_CAPTURE_ORDER);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  first_and_latest_are_dynamic_not_lexical();
   skipped_tests_do_not_spend_capture_budget();
   invoice_pattern_not_equal_region_digits();
   capture_sink_rejects_literal_lookalikes();

@@ -949,6 +949,7 @@ static SHELL_NONNULL(1, 5, 6) shell_dep_error_t
     act_match_event_t event = {.pattern = hit->pattern,
                                .whole = hit->group[0],
                                .group = hit->group[1],
+                               .identity = hit->identity,
                                .ordinal = m->report.requests};
     return m->program->on_match(m->context, s, &event);
   }

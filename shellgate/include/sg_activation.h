@@ -886,6 +886,8 @@ typedef struct {
  * maximum disables the upper bound. Borrow through evaluation. */
 typedef struct {
   sg_effect_operand_bytes_t pattern;
+  /* Retain at most SHELL_ACT_EVENTS successes per route. Overflow is unknown.
+   */
   unsigned minimum, maximum;
 } sg_act_matches_t;
 /* A borrowed direct-form constraint. Field is one-based after
@@ -895,6 +897,9 @@ typedef struct {
   sg_effect_operand_bytes_t pattern; /* Exact ERE; length zero permits any. */
   shell_source_span_t
       occurrence; /* Optional pattern site, not matched bytes. */
+  bool selected, first,
+      latest; /* Require rule.matches membership; first
+               * and latest are relative to selected successes so far. */
   unsigned field, group;
 } sg_act_match_use_t;
 struct sg_act_companion {
@@ -1953,6 +1958,7 @@ typedef enum {
   SG_ACT_PARSER_INCOMPLETE,
   SG_ACT_PARSER_SKIPPED,
   SG_ACT_CAPTURE_BUDGET,
+  SG_ACT_CAPTURE_ORDER,
   SG_ACT_CAPTURE_PRODUCER,
   SG_ACT_CAPTURE_REQUIRED,
   SG_ACT_PARSER_CLASS,

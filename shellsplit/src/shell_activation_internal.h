@@ -248,7 +248,7 @@ typedef struct {
  * denotes a failed match, independent of Boolean negation. */
 typedef struct {
   shell_source_span_t pattern, whole, group;
-  unsigned ordinal;
+  unsigned identity, ordinal;
 } act_match_event_t;
 typedef struct {
   const char *source;
