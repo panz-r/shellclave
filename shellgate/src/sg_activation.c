@@ -2331,17 +2331,32 @@ static shell_dep_error_t delivery_event(audit_t *a,
   return SHELL_DEP_OK;
 }
 static void audit_print(void *, const act_print_t *);
+static SHELL_NONNULL(1) bool put_span(shell_act_bytes_t *out,
+                                      sg_effect_operand_bytes_t part) {
+  if (part.length > SHELL_ACT_BYTES - out->length)
+    return false;
+  if (part.length)
+    memcpy(out->bytes + out->length, part.data, part.length);
+  out->length += (unsigned)part.length;
+  return true;
+}
 static SHELL_NONNULL(1, 2) shell_dep_error_t
     direct_print(audit_t *a, const shell_act_request_t *r,
-                 shell_source_span_t span) {
+                 shell_source_span_t span, const sg_act_encoder_t *encode) {
   if (span.start > a->bank_size || span.length > a->bank_size - span.start)
     return SHELL_DEP_EUNMODELED;
   if (span.length > SHELL_ACT_BYTES)
     return SHELL_DEP_ETRUNC;
   if (r->worker || r->stage || !r->fds || !r->fds->slot[1].writable)
     return SHELL_DEP_EUNMODELED;
-  shell_act_bytes_t bytes = {.length = span.length};
-  memcpy(bytes.bytes, r->source + span.start, span.length);
+  shell_act_bytes_t bytes = {0};
+  if (encode && !put_span(&bytes, encode->prefix))
+    return SHELL_DEP_ETRUNC;
+  if (!put_span(&bytes, (sg_effect_operand_bytes_t){r->source + span.start,
+                                                    span.length}))
+    return SHELL_DEP_ETRUNC;
+  if (encode && !put_span(&bytes, encode->suffix))
+    return SHELL_DEP_ETRUNC;
   audit_print(a, &(act_print_t){.source = r->source,
                                 .site = r->site,
                                 .output = &r->fds->slot[1],
@@ -2801,7 +2816,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       a->result.prior_status = f.raw;
       note(a, SG_ACT_WRITE_MASKED, r->site, r->ordinal);
     }
-    if (!f.output || f.helper)
+    if (!f.output || f.helper || (r->output && f.output->encode))
       return SHELL_DEP_EUNMODELED;
     if (f.output->environment.length) {
       if (f.output->when || f.output->field || f.output->cases ||
@@ -2854,7 +2869,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                                        : f.output->bytes};
   }
   if (direct.known) {
-    st = direct_print(a, r, direct.bytes);
+    st = direct_print(a, r, direct.bytes, f.output->encode);
     if (st)
       return st;
   }

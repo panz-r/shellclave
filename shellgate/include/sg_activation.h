@@ -435,6 +435,11 @@ typedef struct {
   sg_act_outcomes_t statuses;
   shell_source_span_t bytes;
 } sg_act_output_case_t;
+/* Direct stdout only. Surround the selected payload with exact borrowed bytes.
+ */
+typedef struct {
+  sg_effect_operand_bytes_t prefix, suffix;
+} sg_act_encoder_t;
 /* Exact stdout of the corresponding admitted form, covering all raw
  * results unless explicitly partitioned. Source-bank span is borrowed. */
 typedef struct {
@@ -458,6 +463,8 @@ typedef struct {
   sg_effect_operand_bytes_t environment;
   bool absent_known;
   uint64_t family; /* Nonzero capture contract identity. */
+  const sg_act_encoder_t
+      *encode; /* NULL for identity; not valid for capture. */
 } sg_act_output_t;
 /* Direct commands only. Require a proven external capture of the
  * nonzero family at this one-based argument. */
