@@ -2235,6 +2235,19 @@ static shell_dep_error_t delivery_event(audit_t *a,
                                         const shell_act_request_t *r,
                                         const sg_act_selection_t *form) {
   const sg_act_delivery_t *d = form->delivery;
+  if (d->action == SG_ACT_ROW_SEAL) {
+    if (!a->rule->queue || !a->rule->queue->unique || d->field || d->peer)
+      return SHELL_DEP_EUNMODELED;
+    for (unsigned j = 0; j < a->domain->count; ++j) {
+      if (!(a->result.delivered & (UINT64_C(1) << j)) &&
+          a->result.finding == SG_ACT_CLEAR) {
+        a->result.row = j + 1u;
+        note(a, SG_ACT_QUEUE_SEAL, r->site, r->ordinal);
+        break;
+      }
+    }
+    return SHELL_DEP_OK;
+  }
   if (!a->rule->queue || !d->field || d->field > r->args.count)
     return SHELL_DEP_EUNMODELED;
   shell_act_row_ref_t ref =

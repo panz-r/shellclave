@@ -480,7 +480,8 @@ typedef struct {
 typedef enum {
   SG_ACT_ROW_DELIVER,
   SG_ACT_ROW_ACK,
-  SG_ACT_ROW_REVISE
+  SG_ACT_ROW_REVISE,
+  SG_ACT_ROW_SEAL
 } sg_act_row_action_t;
 /* One-based actual field and optional one-based source column.
  * A delivery needs a whole physical read from rule.queue. */
@@ -494,6 +495,8 @@ typedef struct {
   /* ACK checks the inclusive prefix on attempt and retires only on
    * raw zero. Set delivery credit explicitly for success-only handlers. */
   /* REVISE spends any unretired credit even on raw failure. */
+  /* SEAL selects a reconciliation request (no row field). Requires
+   * unique delivery accounting and checks coverage before this request. */
   sg_act_row_action_t action;
 } sg_act_delivery_t;
 typedef struct sg_act_helper sg_act_helper_t;
@@ -1193,6 +1196,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_QUEUE_SEAL,
   SG_ACT_QUEUE_WINDOW,
   SG_ACT_QUEUE_UNRETIRED,
   SG_ACT_QUEUE_REPLAY,
