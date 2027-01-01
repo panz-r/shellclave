@@ -1064,9 +1064,14 @@ bool act_choice_part(const char *, shell_source_span_t, act_word_t *)
 shell_dep_error_t act_lower_arm(act_program_t *, const shell_loop_span_t *,
                                 bool, act_op_t *) SHELL_NONNULL(1, 2, 4);
 
+typedef struct {
+  shell_act_args_t args;
+  unsigned char byte;
+  unsigned mode;
+} act_number_frame_t;
 /* Resolve a single reached phase over ordinary frame bindings. */
 shell_dep_error_t
 act_number_eval(const act_program_t *, act_jobs_t *, shell_source_span_t,
-                shell_arithmetic_for_phase_t, shell_arithmetic_for_result_t *)
-    SHELL_NONNULL(1, 2, 5);
+                shell_arithmetic_for_phase_t, act_number_frame_t,
+                shell_arithmetic_for_result_t *) SHELL_NONNULL(1, 2, 6);
 #endif

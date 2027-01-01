@@ -3015,8 +3015,18 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           if (phase == SHELL_ARITH_FOR_CONDITION)
             ++m->report.guard_visits;
           shell_arithmetic_for_result_t value;
+          /* set -- and shift in the body change the next header expansion. */
+          if (m->reading && m->read_depth == m->stack.depth &&
+              (m->temporary || !m->inherited_frame))
+            args = m->read_args;
+          else if (frame)
+            args = (shell_act_args_t){frame->values.fields + frame->offset,
+                                      frame->values.count - frame->offset};
           shell_dep_error_t st = act_number_eval(
-              p, &m->jobs, p->words[op->words + phase].bytes, phase, &value);
+              p, &m->jobs, p->words[op->words + phase].bytes, phase,
+              (act_number_frame_t){
+                  .args = args, .byte = edge.byte, .mode = m->mode},
+              &value);
           if (st)
             return st;
           if (value.store)
@@ -3419,7 +3429,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     } else if (op->kind == ACT_NUMBER) {
       shell_arithmetic_for_result_t value;
       shell_dep_error_t st = act_number_eval(
-          p, &m->jobs, op->head, SHELL_ARITH_FOR_INITIALIZE, &value);
+          p, &m->jobs, op->head, SHELL_ARITH_FOR_INITIALIZE,
+          (act_number_frame_t){
+              .args = args, .byte = current.byte, .mode = m->mode},
+          &value);
       if (st)
         return st;
       if (value.store)

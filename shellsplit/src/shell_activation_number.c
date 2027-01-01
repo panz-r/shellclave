@@ -41,6 +41,8 @@ shell_dep_error_t shell_act_prepare_numbers(char *bank, unsigned base,
 typedef struct {
   const act_program_t *p;
   const act_jobs_t *jobs;
+  const char *expanded;
+  const unsigned *original;
 } number_context_t;
 /* Only canonical signed decimal input. Do not feed the contents of
  * shell variables back into an arithmetic evaluator. */
@@ -70,7 +72,9 @@ static bool number_read(const char *name, size_t n, int64_t *out,
   const char *s = ctx->p->source;
   if (!shell_builtin_plain_scalar_name(name, n))
     return false;
-  shell_source_span_t key = {(unsigned)(name - s), (unsigned)n};
+  unsigned at = ctx->expanded ? ctx->original[name - ctx->expanded]
+                              : (unsigned)(name - s);
+  shell_source_span_t key = {at, (unsigned)n};
   const act_binding_t *b = act_lookup(ctx->jobs, s, key);
   if (!b || b->latent) {
     for (unsigned j = 0; j < ctx->p->initial_count; ++j) {
@@ -96,17 +100,103 @@ static bool number_read(const char *name, size_t n, int64_t *out,
     return false;
   return decimal_value(s + b->value.start, b->value.length, out);
 }
+/* Inline only isolated unsigned decimal operands. Never let a digit
+ * become part of a name, a radix literal or an assignment target. */
+enum { NUMBER_TEXT = 512 };
+static bool operand_boundary(char c) {
+  return !shell_ascii_alnum((unsigned char)c) && c != '_' && c != '#' &&
+         c != '@' && c != '$';
+}
+static bool number_parameter(const number_context_t *ctx,
+                             act_number_frame_t frame, shell_source_span_t key,
+                             uint64_t *out) {
+  const char *s = ctx->p->source;
+  if (key.length == 1 && (s[key.start] == '?' || s[key.start] == '#')) {
+    *out = s[key.start] == '?' ? frame.byte : frame.args.count;
+    return true;
+  }
+  return false;
+}
+static bool expand_number(number_context_t *ctx, act_number_frame_t frame,
+                          shell_source_span_t span, char *text,
+                          unsigned *original, unsigned *used) {
+  const char *s = ctx->p->source;
+  unsigned end = span.start + span.length, n = 0;
+  for (unsigned j = span.start; j < end;) {
+    if (n == NUMBER_TEXT)
+      return false;
+    if (s[j] != '$') {
+      original[n] = j;
+      text[n++] = s[j++];
+      continue;
+    }
+    if (j != span.start && !operand_boundary(s[j - 1]))
+      return false;
+    unsigned source = j++;
+    if (j == end)
+      return false;
+    bool braced = s[j] == '{';
+    if (braced)
+      ++j;
+    unsigned start = j;
+    if (braced) {
+      while (j < end && s[j] != '}')
+        ++j;
+      if (j == end)
+        return false;
+    } else
+      ++j;
+    shell_source_span_t key = {start, j - start};
+    if (braced)
+      ++j;
+    if (j != end && !operand_boundary(s[j]))
+      return false;
+    uint64_t number;
+    if (!number_parameter(ctx, frame, key, &number))
+      return false;
+    char reverse[20];
+    unsigned k = 0;
+    do {
+      reverse[k++] = (char)('0' + number % 10);
+      number /= 10;
+    } while (number);
+    if (k > NUMBER_TEXT - n)
+      return false;
+    while (k) {
+      original[n] = source;
+      text[n++] = reverse[--k];
+    }
+  }
+  *used = n;
+  ctx->expanded = text;
+  ctx->original = original;
+  return true;
+}
 shell_dep_error_t act_number_eval(const act_program_t *p, act_jobs_t *jobs,
                                   shell_source_span_t span,
                                   shell_arithmetic_for_phase_t phase,
+                                  act_number_frame_t frame,
                                   shell_arithmetic_for_result_t *out) {
   const char *text = p->source + span.start;
-  number_context_t ctx = {p, jobs};
-  if (memchr(text, '$', span.length) || memchr(text, 92, span.length) ||
-      memchr(text, 96, span.length) ||
-      !shell_arithmetic_for_evaluate(text, span.length, phase, number_read,
-                                     &ctx, out))
+  number_context_t ctx = {.p = p, .jobs = jobs};
+  unsigned size = span.length;
+  char expanded[NUMBER_TEXT];
+  unsigned original[NUMBER_TEXT];
+  if (memchr(text, 92, size) || memchr(text, 96, size) ||
+      memchr(text, ',', size))
     return SHELL_DEP_EUNMODELED;
+  if (memchr(text, '$', size)) {
+    if (!expand_number(&ctx, frame, span, expanded, original, &size))
+      return SHELL_DEP_EUNMODELED;
+    text = expanded;
+  }
+  if (!shell_arithmetic_for_evaluate(text, size, phase, number_read, &ctx, out))
+    return SHELL_DEP_EUNMODELED;
+  if (out->store && ctx.expanded) {
+    out->update.name = p->source + original[out->update.name - expanded];
+    out->update.rhs = NULL;
+    out->update.rhs_length = 0;
+  }
   if (!out->store)
     return SHELL_DEP_OK;
   const shell_arithmetic_scalar_update_t *u = &out->update;
