@@ -689,6 +689,11 @@ typedef struct {
    * ceiling charges every attempt, including unsuccessful retries. */
   bool successful, limit_attempts;
   unsigned attempts;
+  /* Alternative to successful handler credit: a failed selected
+   * event may supply the branch's exact nonzero result. The latest
+   * selected event must itself have failed. A break, continue, literal
+   * replacement or later coincidentally equal status cannot qualify. */
+  bool propagate_failure;
 } sg_act_branch_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.

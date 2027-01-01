@@ -13374,7 +13374,32 @@ static void failed_handler_can_retry_but_not_double_credit(void) {
   st_policy_free(b);
 }
 
+static void branch_failure_transfer_rejects_literal_and_masked_exits(void) {
+  shell_act_entry_t e = clean;
+  e.saved_results = e.extended_loops = true;
+  st_policy_t *a = shape("probe *"), *b = shape("emit *");
+  sg_act_form_t forms[] = {{.shape = a, .key = 1},
+                           {.shape = b, .key = 1, .decision_event = true}};
+  sg_act_branch_t branch = {0};
+  sg_act_rule_t rule = {.forms = forms, .count = 2, .branch = &branch};
+  const char *s = "f(){ if probe A; then emit A; return; fi; }; f";
+  branch.require_event = branch.propagate_failure = true;
+  forms[1].raw = 7;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "f(){ if probe A; then emit A; return 7; fi; }; f";
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_BRANCH_MISSING);
+  s = "if probe A; then emit A; X=$?; true; exit \"$X\"; fi";
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "if probe A; then emit A; true; fi";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_BRANCH_MISSING);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  branch_failure_transfer_rejects_literal_and_masked_exits();
   failed_handler_can_retry_but_not_double_credit();
   comparison_true_does_not_authorize_all_nonzero_outcomes();
   handler_key_must_belong_to_guard_not_latest_nested_request();

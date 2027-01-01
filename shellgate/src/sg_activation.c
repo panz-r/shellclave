@@ -174,6 +174,7 @@ typedef struct {
   sg_act_result_t result;
   uint16_t handled[ACT_STEPS + 1];
   uint16_t branch_events[ACT_STEPS + 1], branch_attempts[ACT_STEPS + 1];
+  uint16_t last_failure[ACT_STEPS + 1];
   evidence_t evidence[2 * SHELL_ACT_EVENTS];
   unsigned evidence_count;
   uint16_t events[ACT_STEPS + 1], successes[ACT_STEPS + 1];
@@ -1636,7 +1637,9 @@ static void close_branch(void *opaque, const shell_act_decision_t *d,
                          unsigned n, act_completion_t edge) {
   audit_t *a = opaque;
   const sg_act_branch_t *q = a->rule->branch;
-  (void)edge;
+  if (q->propagate_failure && edge.byte && edge.forwarded &&
+      edge.forwarded == a->last_failure[d->identity])
+    return;
   if (q->owner.length &&
       (d->site.start != q->owner.start || d->site.length != q->owner.length))
     return;
@@ -1997,9 +2000,11 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
           note(a, SG_ACT_BRANCH_KEY, r->site, r->ordinal);
         }
       }
+      if (q->propagate_failure)
+        a->last_failure[d->identity] = f.raw ? (uint16_t)(r->ordinal + 1u) : 0;
       if (q->limit_attempts && ++a->branch_attempts[d->identity] > q->attempts)
         note(a, SG_ACT_BRANCH_LIMIT, r->site, r->ordinal);
-      if (!q->successful || !f.raw)
+      if ((!q->successful && !q->propagate_failure) || !f.raw)
         ++a->branch_events[d->identity];
     }
   }
