@@ -4392,7 +4392,57 @@ static void settings_cost_never_truncates_to_success(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void tls_requires_peer_and_name_on_effective_routes(void) {
+  const char *s = "f(){ fetch \"$@\"; }; f --profile internal dst"
+                  "MODEyes";
+  unsigned n = 44;
+  shell_act_entry_t e = clean;
+  shell_act_initial_t init = {
+      .name = FIELD(n, 4), .value = FIELD(n + 4, 3), .exported = true};
+  e.initial = &init;
+  e.initial_count = 1;
+  e.bank_size = strlen(s);
+  st_policy_t *p = shape("fetch * * *");
+  sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
+  sg_act_form_t f = {.shape = p, .settings = &cfg, .raw = 18};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .check_settings = true};
+  sg_act_choice_t choices[] = {{{"yes", 3}, {.mask = 3, .on = 3}},
+                               {{"no", 2}, {.mask = 3}}};
+  sg_act_values_t map = {.choices = choices, .count = 2, .footprint = 3};
+  sg_act_env_setting_t binding = {.name = {"MODE", 4}, .values = &map};
+  cfg.environment = &binding;
+  cfg.environment_count = 1;
+  enum { peer = 1, name = 2, secure = 4, remote = 8 };
+  sg_act_choice_t profiles[] = {{{"internal", 8}, {.mask = 15, .on = 15}},
+                                {{"weak", 4}, {.mask = 15, .on = 13}}};
+  sg_act_values_t catalog = {.choices = profiles, .count = 2, .footprint = 15};
+  sg_act_option_t options[] = {
+      {.word = {"--profile", 9}, .configuration = true, .values = &catalog},
+      {.word = {"--no-name", 9}, .delta = {.mask = name}}};
+  sg_act_condition_t clauses[] = {
+      {.when_on = secure, .require_on = peer},
+      {.when_on = secure | remote, .require_on = name}};
+  cfg.require_on = 0;
+  cfg.clauses = clauses;
+  cfg.clause_count = 2;
+  cfg.options = options;
+  cfg.option_count = 2;
+  CHECK(sg_act_paths(s, n, &e, &rule).complete);
+  profiles[0].delta.on = 13;
+  sg_act_paths_t paths = sg_act_paths(s, n, &e, &rule);
+  CHECK(paths.status == SG_EFFECT_MATCH && paths.witness.setting_bits == name &&
+        !paths.complete);
+  profiles[0].delta.on = 15;
+  profiles[0].delta.unknown = name;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_UNKNOWN);
+  profiles[0].delta.unknown = 0;
+  const char *bad = "fetch --profile internal --no-name";
+  CHECK(sg_act_evaluate(bad, strlen(bad), &clean, &rule).setting_bits == name);
+  st_policy_free(p);
+}
+
 int main(void) {
+  tls_requires_peer_and_name_on_effective_routes();
   settings_cost_never_truncates_to_success();
   short_index_is_scoped_and_demand_driven();
   profile_selected_by_actual_destination();

@@ -155,10 +155,18 @@ typedef struct {
   bool empty_skips;      /* Empty is inert, not the absent branch. */
   bool configuration;    /* Map the environment key to config-layer writes. */
 } sg_act_env_setting_t;
+typedef struct {
+  uint32_t when_on, when_off, require_on, require_off;
+} sg_act_condition_t;
 /* A complete per-invocation model for the matched trie. Only axes
  * selected by the requirements matter. Absence of a needed value
  * is not a known disabled setting. No live service guarantee. */
 struct sg_act_settings {
+  /* Additional independent implications, checked together on each
+   * transfer. Borrow the array for evaluation, NULL for zero count.
+   * A proved failure remains a witness even if another is unknown. */
+  const sg_act_condition_t *clauses;
+  size_t clause_count;
   sg_act_delta_t defaults;
   /* Preserve the first explicit write on these axes, including
    * unknown writes. An explicit clear reopens only its own axes. */

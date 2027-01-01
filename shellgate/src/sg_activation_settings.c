@@ -55,8 +55,8 @@ shell_dep_error_t sg_act_decode(const sg_act_values_t *map, const char *key,
     *out = (sg_act_delta_t){.mask = map->footprint, .unknown = map->footprint};
   return SHELL_DEP_OK;
 }
-static sg_effect_status_t obligation(const sg_act_settings_t *spec,
-                                     sg_act_state_t v, uint32_t *bad) {
+static sg_effect_status_t consequence(const sg_act_condition_t *spec,
+                                      sg_act_state_t v, uint32_t *bad) {
   uint32_t conflict;
   sg_effect_status_t guard =
       sg_act_require(v, spec->when_on, spec->when_off, &conflict);
@@ -70,6 +70,21 @@ static sg_effect_status_t obligation(const sg_act_settings_t *spec,
     return SG_EFFECT_UNKNOWN;
   }
   return answer;
+}
+static sg_effect_status_t obligation(const sg_act_settings_t *spec,
+                                     sg_act_state_t v, uint32_t *bad) {
+  sg_act_condition_t primary = {spec->when_on, spec->when_off, spec->require_on,
+                                spec->require_off};
+  bool unknown = consequence(&primary, v, bad) == SG_EFFECT_UNKNOWN;
+  for (size_t i = 0; i < spec->clause_count; ++i) {
+    uint32_t more;
+    if (consequence(spec->clauses + i, v, &more) == SG_EFFECT_UNKNOWN)
+      unknown = true;
+    *bad |= more;
+  }
+  return *bad      ? SG_EFFECT_MATCH
+         : unknown ? SG_EFFECT_UNKNOWN
+                   : SG_EFFECT_NO_MATCH;
 }
 static void restart(sg_act_state_t *state, sg_act_state_t initial,
                     uint32_t keep) {
@@ -235,6 +250,9 @@ shell_dep_error_t sg_act_settings_eval(const shell_act_request_t *r,
   size_t local = 1u << 22;
   if (!remaining)
     remaining = &local;
+  if (spec->clause_count > SHELL_ACT_EVENTS ||
+      !charge(remaining, spec->clause_count * (r->args.count + 1u)))
+    return SHELL_DEP_ETRUNC;
   sg_act_layers_t l = {0};
   sg_act_overlay(&l.base, spec->defaults);
   sg_act_overlay(&l.inherited, spec->inherited);
