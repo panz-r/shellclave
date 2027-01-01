@@ -302,7 +302,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (rhs->role == ACT_NAMED) {
         const act_binding_t *source =
             act_lookup(&m->jobs, p->source, rhs->bytes);
-        if (!source)
+        if (!source || source->kind == ACT_BIND_UNSET)
           return SHELL_DEP_EUNMODELED;
         b = *source;
         b.name = op->head;
@@ -2281,7 +2281,7 @@ shell_dep_error_t shell_act_environment(const shell_act_request_t *r,
     if (n.length != length || memcmp(r->source + n.start, name, length))
       continue;
     const act_binding_t *b = act_lookup(&m->jobs, r->source, n);
-    if (!b || !b->exported) {
+    if (!b || !b->exported || b->kind == ACT_BIND_UNSET) {
       *present = false;
       return SHELL_DEP_OK;
     }
@@ -2292,4 +2292,20 @@ shell_dep_error_t shell_act_environment(const shell_act_request_t *r,
     return SHELL_DEP_OK;
   }
   return SHELL_DEP_EUNMODELED;
+}
+
+shell_dep_error_t act_export(act_jobs_t *state, const char *s,
+                             shell_source_span_t name, bool enabled) {
+  const act_binding_t *b = act_lookup(state, s, name);
+  if (b) {
+    state->saved[b - state->saved].exported = enabled;
+    return SHELL_DEP_OK;
+  }
+  if (!enabled)
+    return SHELL_DEP_OK;
+  if (state->bindings == ACT_OPS)
+    return SHELL_DEP_ETRUNC;
+  state->saved[state->bindings++] =
+      (act_binding_t){.name = name, .kind = ACT_BIND_UNSET, .exported = true};
+  return SHELL_DEP_OK;
 }

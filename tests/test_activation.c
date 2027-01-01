@@ -3851,6 +3851,24 @@ static void launch_environment_reads_dynamic_bindings(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void an_exported_declaration_is_not_an_empty_string(void) {
+  act_jobs_t jobs = {0};
+  const char *s = "MODEyes";
+  CHECK(act_export(&jobs, s, FIELD(0, 4), true) == SHELL_DEP_OK &&
+        jobs.bindings == 1 && jobs.saved[0].kind == ACT_BIND_UNSET &&
+        jobs.saved[0].exported);
+  act_word_t ref = {.role = ACT_NAMED, .bytes = FIELD(0, 4)};
+  act_values_t values;
+  CHECK(act_expand_bound(&jobs, s, &ref, 1, (shell_act_args_t){0}, NULL,
+                         &values) == SHELL_DEP_EUNMODELED);
+  CHECK(act_store(&jobs, s,
+                  (act_binding_t){.name = FIELD(0, 4), .value = FIELD(4, 3)}) ==
+            SHELL_DEP_OK &&
+        jobs.saved[0].exported);
+  CHECK(act_export(&jobs, s, FIELD(0, 4), false) == SHELL_DEP_OK &&
+        !jobs.saved[0].exported && jobs.saved[0].value.length == 3);
+}
+
 static void short_index_is_scoped_and_demand_driven(void) {
   st_policy_t *p = shape("fetch *");
   sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
@@ -3880,6 +3898,7 @@ static void short_index_is_scoped_and_demand_driven(void) {
 
 int main(void) {
   short_index_is_scoped_and_demand_driven();
+  an_exported_declaration_is_not_an_empty_string();
   launch_environment_reads_dynamic_bindings();
   inherited_values_feed_the_same_argument_store();
   entry_projection_rejects_duplicate_and_special_names();

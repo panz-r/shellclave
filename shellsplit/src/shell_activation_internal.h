@@ -189,6 +189,7 @@ shell_dep_error_t act_compile(const char *source, size_t length,
 enum { ACT_JOBS = 32 };
 typedef enum {
   ACT_BIND_BYTES,
+  ACT_BIND_UNSET,
   ACT_BIND_JOB,
   ACT_BIND_WRITER
 } act_binding_kind_t;
@@ -395,4 +396,8 @@ shell_dep_error_t act_resolve(const shell_act_search_t *search,
 shell_dep_error_t act_initial_check(const char *s, size_t size,
                                     const shell_act_initial_t *seed,
                                     unsigned count) SHELL_NONNULL(1, 3);
+
+shell_dep_error_t act_export(act_jobs_t *state, const char *source,
+                             shell_source_span_t name, bool enabled)
+    SHELL_NONNULL(1, 2);
 #endif
