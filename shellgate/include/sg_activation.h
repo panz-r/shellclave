@@ -296,6 +296,7 @@ contents or all effects. Requires io.print_stream. Borrow exact.length
 binary bytes until evaluation completes; NULL data disables comparison. */
 typedef struct {
   sg_effect_operand_bytes_t exact;
+  sg_effect_operand_bytes_t path; /* Nonempty: only this exact open name. */
 } sg_act_transcript_t;
 /* Policy over successfully materialized scalar outputs, not arbitrary
  * shell assignments. Names and values borrow the source bank. */

@@ -18645,6 +18645,27 @@ static void capture_loss_changes_the_transcript(void) {
   CHECK(got.status == SG_EFFECT_UNKNOWN);
 }
 
+static void transcript_follows_open_handles(void) {
+  const char *s = "printf hi 3>log >&3; printf nope >other; printf end >>log";
+  shell_act_entry_t e = clean;
+  shell_act_io_t io = {.print_stream = true,
+                       .read_mask = 1,
+                       .write_mask = 6,
+                       .resolve = io_answer};
+  e.io = &io;
+  e.scalar_output = true;
+  e.extended_loops = true;
+  e.brace_groups = true;
+  sg_act_transcript_t stream = {.path = {"log", 3}, .exact = {"hiend", 5}};
+  sg_act_rule_t rule = {.stream = &stream};
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.emitted == 5 &&
+        got.report.printed_bytes == 9);
+  s = "printf hi 3>log; printf end >>log";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_TRANSCRIPT);
+}
+
 static void empty_number_writes_zero_but_fails(void) {
   const char *s = "printf '%d' '' || printf failed";
   shell_act_entry_t e = clean;
@@ -18669,6 +18690,7 @@ static void empty_number_writes_zero_but_fails(void) {
 
 int main(void) {
   empty_number_writes_zero_but_fails();
+  transcript_follows_open_handles();
   capture_loss_changes_the_transcript();
   print_actual_sparse_rows_and_defaults();
   failed_print_setup_selects_recovery();
