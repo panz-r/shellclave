@@ -85,6 +85,24 @@ shell_dep_error_t shell_act_option_step(const char *s, shell_source_span_t spec,
     }
   } else
     return SHELL_DEP_EUNMODELED;
+  if (step.raw)
+    step.kind = step.marker ? SHELL_ACT_MARKER : SHELL_ACT_STOP;
+  else if (step.option == '?' || step.option == ':') {
+    char bad = s[step.letter.start];
+    const char *match = bad == ':' || bad == '?'
+                            ? NULL
+                            : memchr(s + spec.start, bad, spec.length);
+    step.kind =
+        match && match + 1 < s + spec.start + spec.length && match[1] == ':'
+            ? SHELL_ACT_MISSING_VALUE
+            : SHELL_ACT_UNKNOWN_OPTION;
+    if (step.present)
+      step.argument_field = pos.index;
+  } else if (step.present) {
+    bool separate = step.after.index == pos.index + 2u;
+    step.kind = separate ? SHELL_ACT_SEPARATE : SHELL_ACT_ATTACHED;
+    step.argument_field = pos.index + (unsigned)separate;
+  }
   *out = step;
   return SHELL_DEP_OK;
 }

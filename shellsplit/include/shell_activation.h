@@ -320,7 +320,19 @@ typedef struct {
 typedef struct {
   unsigned index, offset;
 } shell_act_scan_pos_t;
+typedef enum {
+  SHELL_ACT_FLAG,
+  SHELL_ACT_ATTACHED,
+  SHELL_ACT_SEPARATE,
+  SHELL_ACT_UNKNOWN_OPTION,
+  SHELL_ACT_MISSING_VALUE,
+  SHELL_ACT_STOP,
+  SHELL_ACT_MARKER
+} shell_act_option_kind_t;
 typedef struct {
+  /* UNKNOWN and MISSING are successful parser returns, not end. */
+  shell_act_option_kind_t kind;
+  unsigned argument_field; /* One-based actual field or zero if absent. */
   shell_act_scan_pos_t before, after;
   unsigned char option, raw; /* End is 1, parser diagnostics return 0. */
   shell_source_span_t letter, argument; /* Original input occurrences.
@@ -511,6 +523,7 @@ typedef struct {
   bool mask_known;
   unsigned mask; /* Final parent mask when known. */
   unsigned mask_changes, mask_failures;
+  unsigned unknown_options, missing_values, end_markers;
   unsigned scans, scan_ends; /* Include failed end probes, not setup failure. */
   shell_act_scan_pos_t cursor; /* Root at completion, zero without parser. */
   unsigned directory_changes, directory_failures; /* Actual cd results. */

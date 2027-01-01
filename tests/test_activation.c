@@ -26543,7 +26543,26 @@ static void sparse_explicit_option_data_preserves_empty_arguments(void) {
         seen.count == 2 && seen.fields[0] == 2 && seen.fields[1] == 2);
 }
 
+static void
+parser_diagnostics_retain_the_offending_byte_and_argument_kind(void) {
+  const char *s = "f(){ local OPTIND=1; while getopts b: o; do seen \"$o\"; "
+                  "done; }; f -xb; f -z -- -bOPTARG?";
+  unsigned n = 81;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(r.unknown_options == 2 && r.missing_values == 1 && r.end_markers == 1 &&
+        r.scan_ends == 2 && seen.count == 3);
+}
+
 int main(void) {
+  parser_diagnostics_retain_the_offending_byte_and_argument_kind();
   sparse_explicit_option_data_preserves_empty_arguments();
   restoring_a_stored_index_restarts_at_an_argument_not_a_hidden_offset();
   empty_option_argument_and_unset_flag_expand_but_differ_in_presence();

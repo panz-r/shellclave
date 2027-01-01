@@ -1410,6 +1410,9 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       m->jobs.scanner.owner = owner;
       if (scan.after.offset != 1u)
         m->jobs.scanner.cluster = data.fields[scan.after.index - 1u];
+      m->report.unknown_options += scan.kind == SHELL_ACT_UNKNOWN_OPTION;
+      m->report.missing_values += scan.kind == SHELL_ACT_MISSING_VALUE;
+      m->report.end_markers += scan.marker;
       ++m->report.scans;
       m->report.scan_ends += scan.raw;
       raw = scan.raw;
