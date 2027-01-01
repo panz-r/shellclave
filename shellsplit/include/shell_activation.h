@@ -62,6 +62,15 @@ typedef struct {
   unsigned original; /* Original match count before forwarding or slicing. */
   shell_act_glob_action_t action;
 } shell_act_glob_t;
+/* One callback-borrowed chain per active iteration. id and owner are
+ * route-local, one-based dynamic identities. pass counts from one at
+ * the current owner. Only list loops have a nonempty name and an item
+ * snapshot. The current variable may already hold different bytes. */
+typedef struct shell_act_iteration {
+  const struct shell_act_iteration *outer;
+  shell_source_span_t site, name, item;
+  unsigned owner, pass, id;
+} shell_act_iteration_t;
 /* The provider receives only a reached request. The source and argv
  * borrow immutable storage for this callback. Supply a known raw byte
  * under an explicit invocation contract, or return EUNMODELED. This
@@ -71,6 +80,7 @@ typedef struct {
   shell_source_span_t site, command;
   shell_act_args_t args;
   unsigned ordinal, depth;
+  const shell_act_iteration_t *iteration; /* NULL outside active loops. */
   /* Borrowed trace of direct or positionally forwarded expansions,
    * never an inference from matching field text. */
   const shell_act_glob_t *globs;

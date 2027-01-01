@@ -142,6 +142,7 @@ static bool slice_decimal(const char *s, unsigned n, unsigned *cursor,
 static bool length_compare(size_t n, act_compare_t op, unsigned limit);
 typedef struct {
   const act_program_t *program;
+  const shell_act_iteration_t *iteration;
   shell_act_model_fn model;
   void *context;
   shell_act_report_t report;
@@ -187,6 +188,7 @@ static shell_dep_error_t dispatch(act_machine_t *m, shell_act_request_t *r,
   }
   shell_act_environment_t view = {.machine = m};
   r->environment = &view;
+  r->iteration = m->iteration;
   return m->model(r, raw, m->context);
 }
 static bool identifier(const char *s, shell_source_span_t n);
@@ -583,10 +585,16 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         if (count)
           memcpy(snapshot, args.fields, count * sizeof *snapshot);
       }
-      ++m->report.loops;
+      unsigned owner = ++m->report.loops;
       act_completion_t last = current;
       for (unsigned j = 0; j < count; ++j) {
-        ++m->report.iterations;
+        shell_act_iteration_t visit = {.site = op->site,
+                                       .name = op->head,
+                                       .item = snapshot[j],
+                                       .outer = m->iteration,
+                                       .owner = owner,
+                                       .pass = j + 1,
+                                       .id = ++m->report.iterations};
         if (op->head.length) {
           act_binding_t b = {.name = op->head, .value = snapshot[j]};
           if (origins.count) {
@@ -602,8 +610,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           if (bound != SHELL_DEP_OK)
             return bound;
         }
+        m->iteration = &visit;
         shell_dep_error_t st =
             walk(m, body, op->end, context.tested, snapshot + j, &last);
+        m->iteration = visit.outer;
         if (st != SHELL_DEP_OK)
           return st;
         if (loop_done(&last))

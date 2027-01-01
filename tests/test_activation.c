@@ -105,6 +105,7 @@ static void canonical_call_fields_do_not_reparse_values(void) {
 typedef struct {
   unsigned count;
   unsigned workers[128];
+  unsigned pass[128], item[128], parent[128];
   unsigned fields[128], globs[128];
   uint64_t executables[128];
   uint32_t masks[128];
@@ -119,6 +120,11 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
   unsigned n = s->count++;
   CHECK(r->ordinal == n && n < 128);
   s->workers[n] = r->worker;
+  if (r->iteration) {
+    s->pass[n] = r->iteration->pass;
+    s->item[n] = r->iteration->item.start;
+    s->parent[n] = r->iteration->outer ? r->iteration->outer->id : 0;
+  }
   s->fields[n] = r->args.count;
   s->globs[n] = r->glob_count;
   s->executables[n] = r->executable;
@@ -5937,7 +5943,21 @@ static void empty_and_skipped_loops_are_distinct(void) {
         !report.status);
 }
 
+static void item_identity_outlives_iterator_rebinding(void) {
+  const char *s =
+      "g(){ op \"$x\"; }; for x in A B; do x=other; g; done; op end";
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  seen_t seen = {.status = {0}};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 3 && seen.pass[0] == 1 && seen.pass[1] == 2 &&
+        !seen.pass[2] && s[seen.item[1]] == 'B' && s[seen.arg[1]] == 'o');
+}
+
 int main(void) {
+  item_identity_outlives_iterator_rebinding();
   empty_and_skipped_loops_are_distinct();
   shift_uses_full_runtime_count();
   dynamic_exit_is_not_ordinary_loop_completion();
