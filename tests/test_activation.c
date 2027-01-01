@@ -35235,7 +35235,7 @@ static void counter_trip_limits(void) {
   }
 }
 
-static void counter_exhaustion(void) {
+static void counter_final_probe(void) {
   {
     char bank[4096] = "for ((i=0;i++<2;)); do continue; done";
     unsigned n = (unsigned)strlen(bank);
@@ -35252,7 +35252,8 @@ static void counter_exhaustion(void) {
     sg_act_rule_t rule = {.forms = &f, .count = 1};
     sg_act_counter_t q = {0};
     rule.counter = &q;
-    q.exhaust = true;
+    q.finish_at = true;
+    q.finish = 3;
     sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
     CHECK(got.status == SG_EFFECT_NO_MATCH);
     {
@@ -35267,6 +35268,19 @@ static void counter_exhaustion(void) {
       view.numbers = &alt;
       sg_act_result_t bad = sg_act_evaluate(other, length, &view, &rule);
       CHECK(bad.finding == SG_ACT_COUNTER_EARLY);
+    }
+    {
+      char other[4096] = "for ((i=0;0;i++)); do hit X; done";
+      unsigned length = (unsigned)strlen(other);
+      shell_act_numbers_t alt;
+      shell_source_span_t slots[41];
+      CHECK(shell_act_prepare_numbers(other, length, sizeof other, -8, 41,
+                                      slots, &alt) == SHELL_DEP_OK);
+      shell_act_entry_t view = e;
+      view.bank_size = alt.used;
+      view.numbers = &alt;
+      sg_act_result_t bad = sg_act_evaluate(other, length, &view, &rule);
+      CHECK(bad.finding == SG_ACT_COUNTER_FINAL);
     }
     {
       char other[4096] = "f(){ for ((i=0;i<3;i++)); do return 0; done; }; f";
@@ -35286,7 +35300,7 @@ static void counter_exhaustion(void) {
 }
 
 int main(void) {
-  counter_exhaustion();
+  counter_final_probe();
   counter_trip_limits();
   counter_stride_proof();
   counter_signed_policy();

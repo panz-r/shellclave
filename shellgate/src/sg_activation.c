@@ -937,6 +937,12 @@ counter_event(void *opaque, const shell_act_iteration_t *v,
   if (phase == SHELL_ARITH_FOR_CONDITION && !value->value && !v->pass &&
       q->require_body)
     counter_note(a, v, ordinal, 0, SG_ACT_COUNTER_TRIPS);
+  if (phase == SHELL_ARITH_FOR_CONDITION && !value->value && q->finish_at) {
+    if (!v->measured)
+      return SHELL_DEP_EUNMODELED;
+    if (v->index != q->finish)
+      counter_note(a, v, ordinal, v->pass, SG_ACT_COUNTER_FINAL);
+  }
   if (phase != SHELL_ARITH_FOR_CONDITION || !value->value)
     return SHELL_DEP_OK;
   if (!v->measured)
@@ -999,7 +1005,8 @@ static void close_pass(void *opaque, const shell_act_iteration_t *visit,
   const sg_act_pass_t *rule = a->rule->pass;
   const sg_act_counter_t *counter = a->rule->counter;
   if (counter && visit->counted && counter_site(counter, visit) &&
-      counter->exhaust && completion.reason != ACT_FALLTHROUGH &&
+      (counter->exhaust || counter->finish_at) &&
+      completion.reason != ACT_FALLTHROUGH &&
       !(completion.reason == ACT_CONTINUING && completion.levels == 1))
     counter_note(a, visit, ordinal, visit->pass, SG_ACT_COUNTER_EARLY);
   if (a->rule->exit_rule && a->rule->exit_rule->before_pass &&
