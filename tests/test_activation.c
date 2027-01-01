@@ -16070,7 +16070,22 @@ static void exported_shadow_is_not_private_output(void) {
   CHECK(got.finding == SG_ACT_WRITE_EXPORTED);
 }
 
+static void output_budget_counts_actual_bytes_not_characters(void) {
+  const char *s = "printf -v x '%.2s' 'éé'";
+  shell_act_entry_t e = clean;
+  e.scalar_output = true;
+  sg_act_scalar_write_t policy = {0};
+  sg_act_rule_t rule = {.write = &policy};
+  policy.limited = true;
+  policy.max_bytes = 3;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "printf -v x '%s' 'éé'";
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_WRITE_SIZE);
+}
+
 int main(void) {
+  output_budget_counts_actual_bytes_not_characters();
   exported_shadow_is_not_private_output();
   output_policy_requires_the_resolved_name();
   output_policy_compares_actual_writer_and_target_owner();
