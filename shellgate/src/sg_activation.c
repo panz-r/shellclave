@@ -45,8 +45,9 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
           f->channels != selected->channels ||
           f->handler != selected->handler ||
           f->flow_role != selected->flow_role ||
-          f->output != selected->output || f->cost != selected->cost ||
-          f->change != selected->change || f->attempt != selected->attempt ||
+          f->receipt != selected->receipt || f->output != selected->output ||
+          f->cost != selected->cost || f->change != selected->change ||
+          f->attempt != selected->attempt ||
           f->decision_event != selected->decision_event ||
           f->checkpoint != selected->checkpoint ||
           f->input_event != selected->input_event ||
@@ -79,6 +80,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
                               .channels = selected->channels,
                               .handler = selected->handler,
                               .flow_role = selected->flow_role,
+                              .receipt = selected->receipt,
                               .output = selected->output,
                               .cost = selected->cost,
                               .change = selected->change,
@@ -153,6 +155,9 @@ typedef struct {
   uint32_t reserved[ACT_JOBS];
   unsigned char disk[64];
   unsigned char blocks[64];
+  struct {
+    uint64_t family;
+  } receipts[SHELL_ACT_EVENTS];
   uint64_t stage_units;
   uint64_t stage_end;
   uint64_t clock, finish[ACT_JOBS];
@@ -2158,6 +2163,15 @@ static shell_dep_error_t measure(audit_t *a, const shell_act_request_t *r,
     note(a, SG_ACT_WINDOW, r->site, r->ordinal);
   return SHELL_DEP_OK;
 }
+static shell_dep_error_t use_receipt(audit_t *a, const shell_act_request_t *r,
+                                     const sg_act_receipt_t *need) {
+  if (!need->family || !need->field || need->field > r->args.count)
+    return SHELL_DEP_EUNMODELED;
+  unsigned id = r->suppliers ? r->suppliers[need->field - 1u] : 0;
+  if (!id || a->receipts[id - 1u].family != need->family)
+    note(a, SG_ACT_RECEIPT_ORIGIN, r->site, r->ordinal);
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
@@ -2579,6 +2593,13 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
         ++a->frames[d].credit;
     }
   }
+  if (f.receipt) {
+    st = use_receipt(a, r, f.receipt);
+    if (st != SHELL_DEP_OK)
+      return st;
+  }
+  if (r->output && f.output)
+    a->receipts[r->ordinal].family = f.output->family;
   if (r->output) {
     if (a->rule->write && a->rule->write->forbid_masking &&
         r->masks_output_status && f.raw && a->result.finding == SG_ACT_CLEAR) {
@@ -3697,7 +3718,7 @@ shell_dep_error_t sg_act_helper_select(const shell_act_request_t *parent,
   st = sg_act_select(&child, spec->forms, spec->count, &f);
   if (st != SHELL_DEP_OK)
     return st;
-  if (f.helper || f.role != SG_ACT_OTHER)
+  if (f.helper || f.receipt || f.role != SG_ACT_OTHER)
     return SHELL_DEP_EUNMODELED;
   if (spec->same_channels)
     child.fds = parent->fds;

@@ -223,6 +223,10 @@ typedef struct {
 typedef struct {
   const char *source;
   bool masks_output_status; /* Local/export declaration, not bare assignment. */
+  /* Optional callback-lifetime array parallel to args. One plus
+   * supplying external ordinal for proven capture forwarding only.
+   * Zero or no array is no evidence, not proof of unrelatedness. */
+  const unsigned char *suppliers;
   shell_act_output_t *output; /* NULL outside command substitution. */
   shell_source_span_t site, command;
   const shell_act_fds_t

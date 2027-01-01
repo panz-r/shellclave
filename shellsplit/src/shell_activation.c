@@ -1820,6 +1820,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           .glob_count = projected.used,
           .site = op->site,
           .command = op->head,
+          .suppliers = projected.suppliers,
           .args = {projected.values.fields, projected.values.count},
           .ordinal = m->report.requests,
           .masks_output_status =
@@ -1882,7 +1883,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                &lost);
         if (st != SHELL_DEP_OK)
           return st;
-        act_binding_t assigned = {.name = op->capture, .value = value};
+        act_binding_t assigned = {.name = op->capture,
+                                  .value = value,
+                                  .supplier =
+                                      (unsigned char)(m->report.requests + 1u)};
         st = op->declare_capture
                  ? act_declare(&m->jobs, p->source, assigned, m->stack.depth)
                  : act_store(&m->jobs, p->source, assigned);

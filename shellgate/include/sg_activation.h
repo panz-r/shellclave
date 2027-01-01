@@ -426,7 +426,14 @@ typedef struct {
    * require absent_known and emit alternate. No implicit default. */
   sg_effect_operand_bytes_t environment;
   bool absent_known;
+  uint64_t family; /* Nonzero capture contract identity. */
 } sg_act_output_t;
+/* Direct commands only. Require a proven external capture of the
+ * nonzero family at this one-based argument. */
+typedef struct {
+  uint64_t family;
+  unsigned field;
+} sg_act_receipt_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
   /* NULL declares no nested invocation; otherwise a single successful
@@ -453,8 +460,9 @@ typedef struct {
   /* NULL denotes an inert form. Direct foreground changes only;
    * no inferred ordering for concurrent or wrapped changes. */
   const sg_act_change_t *change;
-  const sg_act_output_t *output; /* NULL provides no capture evidence. */
-  const sg_act_cost_t *cost;     /* Required by a window, zero is explicit. */
+  const sg_act_receipt_t *receipt; /* NULL without a use condition. */
+  const sg_act_output_t *output;   /* NULL provides no capture evidence. */
+  const sg_act_cost_t *cost;       /* Required by a window, zero is explicit. */
   bool decision_event; /* Direct request selected for branch checking. */
   sg_act_checkpoint_t checkpoint; /* Mutually exclusive with input_event. */
   bool input_event; /* Direct request references submitted input. */
@@ -528,8 +536,9 @@ typedef struct {
   /* NULL denotes an inert form. Direct foreground changes only;
    * no inferred ordering for concurrent or wrapped changes. */
   const sg_act_change_t *change;
-  const sg_act_output_t *output; /* NULL provides no capture evidence. */
-  const sg_act_cost_t *cost;     /* Required by a window, zero is explicit. */
+  const sg_act_receipt_t *receipt; /* NULL without a use condition. */
+  const sg_act_output_t *output;   /* NULL provides no capture evidence. */
+  const sg_act_cost_t *cost;       /* Required by a window, zero is explicit. */
   bool decision_event; /* Direct request selected for branch checking. */
   sg_act_checkpoint_t checkpoint; /* Mutually exclusive with input_event. */
   bool input_event; /* Direct request references submitted input. */
@@ -1117,6 +1126,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_RECEIPT_ORIGIN,
   SG_ACT_WRITE_ARGUMENT,
   SG_ACT_WRITE_BUDGET,
   SG_ACT_WRITE_MASKED,
