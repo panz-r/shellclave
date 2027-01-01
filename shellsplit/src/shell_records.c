@@ -564,6 +564,7 @@ shell_record_status_t
 shell_record_activation_guard(shell_record_bytes_t guard,
                               const shell_record_entry_t *entry,
                               shell_record_guard_plan_t *out, bool *array) {
+  shell_record_bytes_t target = {0};
   bool vector = false;
   if (guard.length > SHELL_RECORD_INPUT_LIMIT)
     return SHELL_RECORD_LIMITED;
@@ -609,11 +610,29 @@ shell_record_activation_guard(shell_record_bytes_t guard,
   unsigned first = 0;
   while (first < n && options[first].data[0] == '-') {
     shell_record_bytes_t option = options[first++];
-    if (array && (is_word(option, "-a") || is_word(option, "-ra"))) {
-      if (recover || first + 1u != n)
+    if (array && option.length >= 2u &&
+        (option.data[1] == 'a' ||
+         (option.length >= 3u && option.data[1] == 'r' &&
+          option.data[2] == 'a'))) {
+      if (vector || recover)
         return SHELL_RECORD_UNKNOWN;
       vector = true;
-      break;
+      bool raw = option.data[1] == 'r';
+      size_t head = raw ? 3u : 2u;
+      unsigned dst = first - 1u;
+      if (option.length == head) {
+        if (first == n)
+          return SHELL_RECORD_UNKNOWN;
+        target = options[first++];
+      } else
+        target =
+            (shell_record_bytes_t){option.data + head, option.length - head};
+      if (raw)
+        options[dst++] = (shell_record_bytes_t){"-r", 2};
+      memmove(options + dst, options + first, (n - first) * sizeof *options);
+      n -= first - dst;
+      first = dst;
+      continue;
     }
     if (is_word(option, "--"))
       break;
@@ -624,6 +643,11 @@ shell_record_activation_guard(shell_record_bytes_t guard,
       ++first;
     } else if (!is_word(option, "-r"))
       return SHELL_RECORD_UNKNOWN;
+  }
+  if (vector) {
+    if (first != n || n == SHELL_DEP_MAX_TOKENS)
+      return SHELL_RECORD_UNKNOWN;
+    options[n++] = target;
   }
   bool implicit = first == n;
   if (!implicit && !temporary && !entry->known_ifs)
@@ -642,11 +666,6 @@ shell_record_activation_guard(shell_record_bytes_t guard,
   n = 0;
   bool bound_fd = false;
   for (unsigned i = 0; i < first; ++i) {
-    if (vector && i + 1u == first) {
-      if (is_word(options[i], "-ra"))
-        options[n++] = (shell_record_bytes_t){"-r", 2};
-      continue;
-    }
     if (is_word(options[i], "-u")) {
       shell_record_bytes_t fd = options[++i];
       if (bound_fd || fd.length != 1u ||

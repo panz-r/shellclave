@@ -29840,7 +29840,28 @@ static void marked_target_not_licensed_by_identical_payload(void) {
   st_policy_free(z);
 }
 
+static void array_target_is_an_option_value_not_a_trailing_assignment(void) {
+  const char *s =
+      "IFS=: read -aitems -r; emit \"${items[@]}\"; IFS=: read -raitems -u 0; "
+      "emit \"${items[@]}\"A:B\nC::D0123456789101112131415";
+  unsigned n = 87;
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = e.conditions = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.bank_size = n + 8 + 22;
+  shell_act_feed_t feed = {.bytes = FIELD(n, 8), .seekable = true};
+  shell_act_inputs_t input = {
+      .feeds = &feed, .count = 1, .array_indices = FIELD(n + 8, 22)};
+  shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+  e.io = &io;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(seen.fields[0] == 2 && seen.fields[1] == 3 && r.record_failures == 1);
+}
+
 int main(void) {
+  array_target_is_an_option_value_not_a_trailing_assignment();
   marked_target_not_licensed_by_identical_payload();
   overlay_that_covers_every_old_cell_is_a_fresh_population();
   retained_sparse_tail_counts_against_resident_budget();

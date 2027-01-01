@@ -10,7 +10,7 @@ shell_dep_error_t shell_dep_array_fields(const char *, size_t, const char *,
                                          shell_source_span_t *, unsigned *)
     SHELL_NONNULL(1, 3, 7, 8);
 
-/* A non-NULL array output opts in to a final -a NAME.
+/* A non-NULL array output opts in to one literal -a destination.
  * The legacy guard reader cannot consume variable field counts. */
 shell_record_status_t shell_record_activation_guard(
     shell_record_bytes_t, const shell_record_entry_t *,
