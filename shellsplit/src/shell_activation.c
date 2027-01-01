@@ -963,13 +963,13 @@ shell_dep_error_t act_finish(act_jobs_t *jobs, unsigned token,
 
 shell_dep_error_t act_select_job(const act_jobs_t *jobs, const char *s,
                                  shell_source_span_t selector, unsigned *out) {
-  unsigned token = selector.length ? 0u : jobs->issued;
-  if (selector.length)
-    for (unsigned j = 0; j < jobs->bindings; ++j)
-      if (same(s, selector, jobs->saved[j].name)) {
-        token = jobs->saved[j].token;
-        break;
-      }
+  unsigned token = jobs->issued;
+  if (selector.length) {
+    const act_binding_t *b = act_lookup(jobs, s, selector);
+    if (!b || b->kind != ACT_BIND_JOB)
+      return SHELL_DEP_EUNMODELED;
+    token = b->token;
+  }
   if (!token || !(jobs->live & (UINT32_C(1) << (token - 1u))))
     return SHELL_DEP_EUNMODELED;
   *out = token;
@@ -982,16 +982,9 @@ shell_dep_error_t act_save_job(act_jobs_t *jobs, const char *s,
   shell_dep_error_t st = act_select_job(jobs, s, selector, &token);
   if (st != SHELL_DEP_OK)
     return st;
-  unsigned j = 0;
-  while (j < jobs->bindings && !same(s, name, jobs->saved[j].name))
-    ++j;
-  if (j == ACT_OPS)
-    return SHELL_DEP_ETRUNC;
-  if (j == jobs->bindings)
-    ++jobs->bindings;
-  jobs->saved[j].name = name;
-  jobs->saved[j].token = token;
-  return SHELL_DEP_OK;
+  return act_store(
+      jobs, s,
+      (act_binding_t){.name = name, .kind = ACT_BIND_JOB, .token = token});
 }
 
 shell_dep_error_t act_join(act_jobs_t *jobs, const char *s,
@@ -1016,6 +1009,25 @@ shell_dep_error_t act_join(act_jobs_t *jobs, const char *s,
     return SHELL_DEP_EUNMODELED;
   jobs->live &= ~retired;
   *raw = byte;
+  return SHELL_DEP_OK;
+}
+
+const act_binding_t *act_lookup(const act_jobs_t *state, const char *s,
+                                shell_source_span_t name) {
+  for (unsigned n = state->bindings; n; --n)
+    if (same(s, name, state->saved[n - 1u].name))
+      return state->saved + n - 1u;
+  return NULL;
+}
+shell_dep_error_t act_store(act_jobs_t *state, const char *s, act_binding_t b) {
+  const act_binding_t *prior = act_lookup(state, s, b.name);
+  if (prior)
+    state->saved[prior - state->saved] = b;
+  else {
+    if (state->bindings == ACT_OPS)
+      return SHELL_DEP_ETRUNC;
+    state->saved[state->bindings++] = b;
+  }
   return SHELL_DEP_OK;
 }
 

@@ -1030,7 +1030,26 @@ static void only_complete_routes_supply_normal_and_exit_sets(void) {
   st_policy_free(b);
 }
 
+static void written_bytes_are_not_child_ownership(void) {
+  act_jobs_t jobs = {0};
+  const char *s = "p1p";
+  unsigned token;
+  CHECK(!act_lookup(&jobs, s, FIELD(0, 1)));
+  CHECK(act_launch(&jobs, FIELD(0, 1), &token) == SHELL_DEP_OK &&
+        act_save_job(&jobs, s, FIELD(0, 1), FIELD(0, 0)) == SHELL_DEP_OK);
+  CHECK(act_store(&jobs, s,
+                  (act_binding_t){.name = FIELD(2, 1), .value = FIELD(1, 1)}) ==
+        SHELL_DEP_OK);
+  CHECK(jobs.bindings == 1 &&
+        act_select_job(&jobs, s, FIELD(0, 1), &token) == SHELL_DEP_EUNMODELED);
+  CHECK(act_store(&jobs, s,
+                  (act_binding_t){.name = FIELD(0, 1), .value = FIELD(1, 0)}) ==
+        SHELL_DEP_OK);
+  CHECK(act_lookup(&jobs, s, FIELD(2, 1))->value.length == 0 && jobs.live == 1);
+}
+
 int main(void) {
+  written_bytes_are_not_child_ownership();
   only_complete_routes_supply_normal_and_exit_sets();
   set_replacement_does_not_mutate_iterator_snapshot();
   shifted_recursion_keeps_entry_and_restore_separate();

@@ -139,12 +139,15 @@ shell_dep_error_t act_compile(const char *source, size_t length,
 /* Job tokens are one-based submission identities, never PID values.
  * A completed worker can remain unjoined. Tokens are never recycled. */
 enum { ACT_JOBS = 32 };
+typedef enum { ACT_BIND_BYTES, ACT_BIND_JOB } act_binding_kind_t;
+typedef struct {
+  shell_source_span_t name, value;
+  act_binding_kind_t kind;
+  unsigned token;
+} act_binding_t;
 typedef struct {
   uint32_t live, completed;
-  struct {
-    shell_source_span_t name;
-    unsigned token;
-  } saved[ACT_OPS];
+  act_binding_t saved[ACT_OPS];
   unsigned bindings;
   unsigned issued, peak;
   unsigned char status[ACT_JOBS];
@@ -172,6 +175,14 @@ shell_dep_error_t act_save_job(act_jobs_t *jobs, const char *source,
 shell_dep_error_t act_join(act_jobs_t *jobs, const char *source,
                            const shell_source_span_t *selectors, unsigned count,
                            unsigned char *raw) SHELL_NONNULL(1, 2, 5);
+
+/* Single typed name table. All names and exact byte values borrow the
+ * immutable program source. A missing entry is unknown, never set-empty.
+ * A lookup is borrowed only until the next store or scope change. */
+const act_binding_t *act_lookup(const act_jobs_t *state, const char *s,
+                                shell_source_span_t name) SHELL_NONNULL(1, 2);
+shell_dep_error_t act_store(act_jobs_t *state, const char *s,
+                            act_binding_t binding) SHELL_NONNULL(1, 2);
 
 /* Shared entry checks for deterministic and alternative-outcome runs. */
 shell_dep_error_t act_prepare(const char *source, size_t length,
