@@ -31862,7 +31862,23 @@ static void case_frame_coordinates(void) {
   CHECK(seen.count == 1 && s[seen.head[0]] == 'h');
 }
 
+static void case_live_and_saved_results(void) {
+  const char *s =
+      "probe; X=$?; false; case \"$X/$?\" in 217/1) hit ;; *) miss ;; esac";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.case_dispatch = true;
+  e.saved_results = true;
+  seen.status[0] = 217;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && s[seen.head[1]] == 'h' && !seen.captured[1] &&
+        !r.status);
+}
+
 int main(void) {
+  case_live_and_saved_results();
   case_frame_coordinates();
   case_composition_freezes_scalar_parts();
   paired_effects_separate_rank_order_from_rendered_value();

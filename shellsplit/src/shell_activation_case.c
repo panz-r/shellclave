@@ -4,6 +4,10 @@
 #include <string.h>
 static bool piece_ref(const char *s, shell_source_span_t key, bool positional,
                       act_word_t *out) {
+  if (key.length == 1 && s[key.start] == '?') {
+    *out = (act_word_t){.role = ACT_RESULT};
+    return true;
+  }
   if (positional && key.length == 1 && s[key.start] == '#') {
     *out = (act_word_t){.role = ACT_COUNT};
     return true;
@@ -47,7 +51,7 @@ shell_dep_error_t act_case_parts(act_program_t *p, shell_source_span_t span,
       if (braces)
         ++at;
       unsigned key = at;
-      if (at < end && (s[at] == '#' ||
+      if (at < end && (s[at] == '#' || s[at] == '?' ||
                        (!braces && shell_ascii_digit((unsigned char)s[at]))))
         ++at;
       else
@@ -76,6 +80,17 @@ shell_dep_error_t act_case_parts(act_program_t *p, shell_source_span_t span,
 static shell_dep_error_t piece_value(const act_program_t *p, act_word_t w,
                                      const act_subject_t *frame,
                                      act_subject_t *out) {
+  if (w.role == ACT_RESULT) {
+    act_status_subject(frame->live_status, out);
+    return SHELL_DEP_OK;
+  }
+  if (w.role == ACT_NAMED) {
+    const act_binding_t *b = act_lookup(frame->bindings, p->source, w.bytes);
+    if (b && b->kind == ACT_BIND_RESULT) {
+      act_status_subject(b->result.byte, out);
+      return SHELL_DEP_OK;
+    }
+  }
   if (w.role == ACT_COUNT) {
     act_status_subject((unsigned char)frame->positional.count, out);
     return SHELL_DEP_OK;
