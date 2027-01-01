@@ -2510,7 +2510,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           if ((mode != SHELL_ACT_NOT_FOUND && mode != SHELL_ACT_UNUSABLE) ||
               op->override_path || op->environment_name.length)
             return SHELL_DEP_EUNMODELED;
-          ++m->report.image_failures;
+          if (!m->report.image_failures++) {
+            m->report.failed_boundary = m->report.requests;
+            m->report.failed_image = op->site;
+          }
           raw = mode == SHELL_ACT_UNUSABLE ? 126u : 127u;
           if (op->capture.length) {
             /* Only the diagnostic channel is written; capture grammar excludes

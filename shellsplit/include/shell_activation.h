@@ -472,7 +472,9 @@ typedef struct {
   unsigned writers;
   /* Successful root process replacement. status then describes the
    * replacement's eventual byte, never a resumed shell status. */
-  unsigned image_failures; /* Attempts, not external requests. */
+  unsigned failed_boundary; /* Requests preceding the first image error. */
+  unsigned image_failures;  /* Attempts, not external requests. */
+  shell_source_span_t failed_image; /* First failed site. */
   bool fatal_image; /* Root terminated at exec, not errexit or explicit exit. */
   bool replaced;
   unsigned

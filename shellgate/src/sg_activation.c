@@ -3498,6 +3498,10 @@ static void audit_remaining(void *opaque, const char *s, shell_act_args_t left,
          requests);
 }
 static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
+  if (a->rule->transfer && a->rule->transfer->require_launch &&
+      a->result.report.image_failures)
+    note(a, SG_ACT_TRANSFER_FAILED, a->result.report.failed_image,
+         a->result.report.failed_boundary);
   if (a->rule->transfer && a->rule->transfer->required &&
       !a->result.report.blocked && !a->result.report.replaced &&
       permits_byte(a->rule->transfer->required, a->result.report.status))

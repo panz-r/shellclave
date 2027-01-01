@@ -25063,7 +25063,32 @@ static void only_successful_replacements_branch_over_program_statuses(void) {
   st_policy_free(p);
 }
 
+static void fallback_success_cannot_erase_a_failed_image_attempt(void) {
+  shell_act_entry_t e = clean;
+  e.handoffs = true;
+  unsigned mode = SHELL_ACT_NOT_FOUND;
+  e.image_outcomes = image_result;
+  e.image_context = &mode;
+  st_policy_t *p = shape("worker"), *q = shape("fallback");
+  sg_act_form_t f[] = {{.shape = p, .handoff = true}, {.shape = q}};
+  sg_act_transfer_t policy = {.require_launch = true};
+  sg_act_rule_t rule = {.forms = f, .count = 2, .transfer = &policy};
+  const char *s = "shopt -s execfail; fallback; exec worker || fallback";
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_TRANSFER_FAILED && got.ordinal == 1 &&
+        got.report.requests == 2 && !got.report.status &&
+        got.site.start == (unsigned)(strstr(s, "exec worker") - s));
+  mode |= SHELL_ACT_REPLACED;
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).witness.finding ==
+        SG_ACT_TRANSFER_FAILED);
+  mode = SHELL_ACT_REPLACED;
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).complete);
+  st_policy_free(p);
+  st_policy_free(q);
+}
+
 int main(void) {
+  fallback_success_cannot_erase_a_failed_image_attempt();
   only_successful_replacements_branch_over_program_statuses();
   fatal_not_found_and_successor_127_have_distinct_termination();
   failed_image_capture_replaces_stale_bytes_and_preserves_declaration_masking();

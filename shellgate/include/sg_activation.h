@@ -1396,6 +1396,10 @@ typedef struct {
    * local workers, pending reap handlers or parent saves under the
    * corresponding enabled analyses. */
   bool quiescent;
+  /* Include every attempted image, even children and failures recovered
+   * by execfail. A redirection error is not an image attempt; use
+   * require_setup separately for it. */
+  bool require_launch;
 } sg_act_transfer_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -1787,6 +1791,7 @@ typedef enum {
   SG_ACT_EXIT_FAILED,
   SG_ACT_TRANSFER_BUSY,
   SG_ACT_TRANSFER_STATE,
+  SG_ACT_TRANSFER_FAILED,
   SG_ACT_TRANSFER_ABSENT,
   SG_ACT_TRANSFER_SCOPE,
   SG_ACT_TRANSFER_KEY,
