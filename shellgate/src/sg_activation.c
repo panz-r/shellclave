@@ -1039,6 +1039,19 @@ static void close_pass(void *opaque, const shell_act_iteration_t *visit,
        completion.forwarded != a->counter_failure[visit->id]))
     counter_note(a, visit, ordinal, visit->pass, SG_ACT_COUNTER_MASKED);
 
+  if (counter && visit->counted && counter_site(counter, visit) &&
+      counter->settled_facts) {
+    unsigned j = 0;
+    for (; j < a->ledger->count; ++j) {
+      const sg_resource_slot_t *row = a->ledger->rows + j;
+      if (key_equal(a->bank, row->key, visit->counter_value) &&
+          (row->facts & counter->settled_facts) == counter->settled_facts)
+        break;
+    }
+    if (j == a->ledger->count)
+      counter_note(a, visit, ordinal, visit->pass, SG_ACT_COUNTER_UNSETTLED);
+  }
+
   if (counter && counter->preserve_body && visit->counted &&
       counter_site(counter, visit) && visit->counter_touched)
     counter_note(a, visit, ordinal, visit->pass, SG_ACT_COUNTER_OVERWRITE);
@@ -6542,6 +6555,8 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->counter && (rule->counter->settled_facts && !rule->ledger))
+    return true;
   if (rule->counter &&
       (rule->counter->bounded && rule->counter->high < rule->counter->low))
     return true;
