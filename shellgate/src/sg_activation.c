@@ -307,7 +307,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     if (!f.settings || f.helper)
       return SHELL_DEP_EUNMODELED;
     uint32_t bad;
-    st = sg_act_settings_eval(f.settings, &bad);
+    st = sg_act_settings_eval(r, f.settings, &bad);
     if (st != SHELL_DEP_OK)
       return st;
     if (bad && a->result.finding == SG_ACT_CLEAR) {

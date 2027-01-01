@@ -29,12 +29,42 @@ sg_effect_status_t sg_act_require(sg_act_state_t s, uint32_t on, uint32_t off,
     return SG_EFFECT_MATCH;
   return ((on | off) & ~known) ? SG_EFFECT_UNKNOWN : SG_EFFECT_NO_MATCH;
 }
-shell_dep_error_t sg_act_settings_eval(const sg_act_settings_t *spec,
+shell_dep_error_t sg_act_decode(const sg_act_values_t *map, const char *key,
+                                size_t length, sg_act_delta_t *out) {
+  if (map->count > SG_EFFECT_MAX_RULES)
+    return SHELL_DEP_ETRUNC;
+  const sg_act_choice_t *match = NULL;
+  for (size_t i = 0; i < map->count; ++i) {
+    const sg_act_choice_t *row = map->choices + i;
+    if (row->key.length != length || memcmp(row->key.data, key, length))
+      continue;
+    if (match || (row->delta.mask & ~map->footprint))
+      return SHELL_DEP_EUNMODELED;
+    match = row;
+  }
+  *out = match ? match->delta
+               : (sg_act_delta_t){.mask = map->footprint,
+                                  .unknown = map->footprint};
+  return SHELL_DEP_OK;
+}
+shell_dep_error_t sg_act_settings_eval(const shell_act_request_t *r,
+                                       const sg_act_settings_t *spec,
                                        uint32_t *bad) {
   sg_act_layers_t l = {0};
   sg_act_overlay(&l.base, spec->defaults);
   sg_act_overlay(&l.inherited, spec->inherited);
   sg_act_overlay(&l.config, spec->config);
+  if (spec->profile) {
+    if (!spec->profile_field || spec->profile_field > r->args.count)
+      return SHELL_DEP_EUNMODELED;
+    shell_source_span_t key = r->args.fields[spec->profile_field - 1];
+    sg_act_delta_t d;
+    shell_dep_error_t st =
+        sg_act_decode(spec->profile, r->source + key.start, key.length, &d);
+    if (st != SHELL_DEP_OK)
+      return st;
+    sg_act_overlay(&l.config, d);
+  }
   sg_act_state_t v =
       sg_act_effective(&l, spec->env_above_config, spec->config_above_options);
   return sg_act_require(v, spec->require_on, spec->require_off, bad) ==

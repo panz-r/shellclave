@@ -3302,6 +3302,19 @@ static void unresolved_settings_are_not_authorization(void) {
   CHECK(sg_act_require(v, 1, 1, &bad) == SG_EFFECT_UNKNOWN);
 }
 
+static void unseen_profile_cannot_inherit_defaults(void) {
+  sg_act_choice_t rows[] = {{{"safe", 4}, {.mask = 3, .on = 3}},
+                            {{"safe2", 5}, {.mask = 3}}};
+  sg_act_values_t map = {.choices = rows, .count = 2, .footprint = 3};
+  sg_act_delta_t d;
+  CHECK(sg_act_decode(&map, "safe2", 4, &d) == SHELL_DEP_OK && d.on == 3);
+  CHECK(sg_act_decode(&map, "safe2", 5, &d) == SHELL_DEP_OK && !d.on &&
+        !d.unknown);
+  CHECK(sg_act_decode(&map, "saf", 3, &d) == SHELL_DEP_OK && d.unknown == 3);
+  rows[1].key.length = 4;
+  CHECK(sg_act_decode(&map, "safe", 4, &d) == SHELL_DEP_EUNMODELED);
+}
+
 static void settings_need_a_declared_effective_state(void) {
   st_policy_t *p = shape("fetch *");
   sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
@@ -3342,9 +3355,32 @@ static void configuration_precedence_is_not_whole_record_replacement(void) {
   st_policy_free(p);
 }
 
+static void profile_field_uses_actual_vector(void) {
+  st_policy_t *p = shape("fetch *");
+  sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
+  sg_act_form_t f = {.shape = p, .settings = &cfg, .raw = 18};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .check_settings = true};
+  sg_act_choice_t choices[] = {{{"strict", 6}, {.mask = 3, .on = 3}},
+                               {{"loose", 5}, {.mask = 3, .on = 1}}};
+  sg_act_values_t map = {.choices = choices, .count = 2, .footprint = 3};
+  cfg.profile = &map;
+  cfg.profile_field = 1;
+  const char *s = "f(){ fetch \"$@\"; }; f loose";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).setting_bits == 2);
+  s = "f(){ fetch \"$@\"; }; f strict";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  cfg.profile_field = 2;
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  profile_field_uses_actual_vector();
   configuration_precedence_is_not_whole_record_replacement();
   settings_need_a_declared_effective_state();
+  unseen_profile_cannot_inherit_defaults();
   unresolved_settings_are_not_authorization();
   layer_order_is_per_axis();
   setting_updates_preserve_other_axes();

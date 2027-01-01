@@ -86,6 +86,10 @@ sg_act_state_t sg_act_effective(const sg_act_layers_t *layers,
     SHELL_NONNULL(1);
 sg_effect_status_t sg_act_require(sg_act_state_t state, uint32_t on,
                                   uint32_t off, uint32_t *bad) SHELL_NONNULL(4);
-shell_dep_error_t sg_act_settings_eval(const sg_act_settings_t *spec,
-                                       uint32_t *bad) SHELL_NONNULL(1, 2);
+shell_dep_error_t sg_act_decode(const sg_act_values_t *map, const char *key,
+                                size_t length, sg_act_delta_t *out)
+    SHELL_NONNULL(1, 2, 4);
+shell_dep_error_t sg_act_settings_eval(const shell_act_request_t *r,
+                                       const sg_act_settings_t *spec,
+                                       uint32_t *bad) SHELL_NONNULL(1, 2, 3);
 #endif

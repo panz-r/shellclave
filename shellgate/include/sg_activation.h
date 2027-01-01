@@ -109,6 +109,18 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
 typedef struct {
   uint32_t mask, on, unknown;
 } sg_act_delta_t;
+/* Immutable exact byte mappings. Every nonempty table is borrowed
+ * through the query, as are all referenced byte strings. Unlisted
+ * inputs may affect any axis in footprint, never fewer by default. */
+typedef struct {
+  sg_effect_operand_bytes_t key;
+  sg_act_delta_t delta;
+} sg_act_choice_t;
+typedef struct {
+  const sg_act_choice_t *choices;
+  size_t count;
+  uint32_t footprint;
+} sg_act_values_t;
 /* A complete per-invocation model for the matched trie. Only axes
  * selected by the requirements matter. Absence of a needed value
  * is not a known disabled setting. No live service guarantee. */
@@ -118,6 +130,9 @@ struct sg_act_settings {
    * high: defaults, inherited, config, options. First mask swaps the
    * middle two; second puts config above everything on selected axes. */
   sg_act_delta_t inherited, config;
+  /* Optional map for a required one-based profile operand. */
+  const sg_act_values_t *profile;
+  unsigned profile_field;
   uint32_t env_above_config, config_above_options;
   uint32_t require_on, require_off;
 };
