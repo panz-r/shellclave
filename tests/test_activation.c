@@ -26950,7 +26950,50 @@ static void each_q_requires_its_own_reached_quiet_action(void) {
   st_policy_free(z);
 }
 
+static void
+handler_key_distinguishes_an_equal_literal_from_the_input_occurrence(void) {
+  const char *s = "getopts q: o -q value; emit valueOPTARG?";
+  unsigned n = 33;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.scalar_output = true;
+  e.case_dispatch = true;
+  e.bank_size = strlen(s);
+  st_policy_t *p = shape("quiet"), *b = shape("emit *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = p}, {.shape = b, .key = 1}, {.shape = z}};
+  sg_act_parser_rule_t policy = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .parser = &policy};
+  sg_act_companion_t action = {.option = 'q'};
+  f[0].companion = &action;
+  sg_act_outcomes_t demand = {{0}};
+  demand.bits[1] = UINT64_C(1) << ('q' - 64);
+  policy.demand = &demand;
+  f[1].companion = &action;
+  action.same_source = true;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_OPTION_ARGUMENT);
+  s = "getopts q: o -qvalue; keep=\"$OPTARG\"; emit \"$keep\"OPTARG?";
+  n = 50;
+  parser.optarg.start = n;
+  parser.question.start = n + 6;
+  e.bank_size = strlen(s);
+  CHECK(sg_act_paths(s, n, &e, &rule).complete);
+  s = "getopts q: o -q \"\"; emit \"$OPTARG\"OPTARG?";
+  n = 34;
+  parser.optarg.start = n;
+  parser.question.start = n + 6;
+  e.bank_size = strlen(s);
+  CHECK(sg_act_paths(s, n, &e, &rule).complete);
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  handler_key_distinguishes_an_equal_literal_from_the_input_occurrence();
   each_q_requires_its_own_reached_quiet_action();
   breaking_an_option_loop_is_not_proof_of_exhaustion();
   each_required_call_must_visit_its_own_parser();

@@ -2978,6 +2978,15 @@ static shell_dep_error_t companion_event(audit_t *a,
     note(a, SG_ACT_OPTION_HANDLER, r->site, r->ordinal);
     return SHELL_DEP_OK;
   }
+  if (f->companion->argument || f->companion->same_source) {
+    if (!f->keyed)
+      return SHELL_DEP_EUNMODELED;
+    if (!v->step.present || !key_equal(r->source, f->key, v->step.argument) ||
+        (f->companion->same_source && f->key.start != v->step.argument.start)) {
+      note(a, SG_ACT_OPTION_ARGUMENT, r->site, r->ordinal);
+      return SHELL_DEP_OK;
+    }
+  }
   if (a->due_option[r->depth].id == v->identity) {
     a->due_option[r->depth].id = 0;
     ++a->result.handled_options;

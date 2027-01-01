@@ -865,6 +865,9 @@ typedef struct {
 } sg_act_parser_rule_t;
 struct sg_act_companion {
   unsigned char option;
+  bool argument, same_source; /* Require actual OPTARG bytes at the
+                               * declared key. same_source also requires its
+                               * exact source span. */
 };
 typedef struct sg_act_companion sg_act_companion_t;
 typedef struct sg_act_helper sg_act_helper_t;
@@ -1885,6 +1888,7 @@ typedef enum {
   SG_ACT_PARSER_UNKNOWN,
   SG_ACT_PARSER_MISSING,
   SG_ACT_PARSER_BOUNDARY,
+  SG_ACT_OPTION_ARGUMENT,
   SG_ACT_OPTION_HANDLER,
   SG_ACT_OPTION_OMITTED,
   SG_ACT_PARSER_INCOMPLETE,
