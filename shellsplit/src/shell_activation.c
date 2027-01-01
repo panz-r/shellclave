@@ -2153,8 +2153,9 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         a.protected_value = w->limited;
         a.name = w->bytes;
         act_registration_t *slot = m->registration.slots + j;
-        if (w->role == ACT_VECTOR || w->role == ACT_VALUES ||
-            w->role == ACT_KEYS || w->role == ACT_ELEMENT) {
+        if (w->role == ACT_MATCH || w->role == ACT_VECTOR ||
+            w->role == ACT_VALUES || w->role == ACT_KEYS ||
+            w->role == ACT_ELEMENT) {
           a.name = (shell_source_span_t){0};
           a.kind = ACT_EXIT_LOOKUP;
           *slot = (act_registration_t){.action = a, .window = w};
@@ -3947,6 +3948,23 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
         }
         continue;
       }
+      if (slot->window && slot->window->role == ACT_MATCH) {
+        act_values_t values;
+        const act_word_t *w = slot->window;
+        st = act_expand_bound(&m.jobs, p->source, w, 1, (shell_act_args_t){0},
+                              NULL, &values);
+        if (st)
+          return st;
+        if (values.count > SHELL_ACT_ARGS - total)
+          return SHELL_DEP_ETRUNC;
+        for (unsigned i = 0; i < values.count; ++i) {
+          unsigned j = total++;
+          fields[j] = values.fields[i];
+          matches[j] = act_match_ref(&m.jobs, w, i);
+          evidence[j].phase = SHELL_ACT_EXIT_LATE;
+        }
+        continue;
+      }
       if (slot->window) {
         if (p->uses_read)
           return SHELL_DEP_EUNMODELED;
@@ -4755,6 +4773,12 @@ static shell_dep_error_t exit_words(act_program_t *p, shell_source_span_t word,
         act_array_word(s, part, &window) &&
         (window.role == ACT_VALUES || window.role == ACT_KEYS ||
          window.role == ACT_ELEMENT)) {
+      p->words[p->used++] = window;
+      ++op->count;
+      continue;
+    }
+    if (s[word.start] == 39 && act_match_word(s, part, true, &window)) {
+      p->uses_matches = true;
       p->words[p->used++] = window;
       ++op->count;
       continue;
