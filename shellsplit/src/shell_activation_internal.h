@@ -596,7 +596,8 @@ shell_dep_error_t act_try_open(shell_act_fds_t *f, const shell_act_io_t *io,
 shell_dep_error_t act_setup(const act_program_t *p, const act_op_t *op,
                             const act_jobs_t *jobs, shell_act_args_t args,
                             shell_act_report_t *report, shell_act_fds_t *f,
-                            bool *ok) SHELL_NONNULL(1, 2, 3, 5, 6, 7);
+                            unsigned worker, bool *ok)
+    SHELL_NONNULL(1, 2, 3, 5, 6, 8);
 
 bool act_fd_prefix(const char *s, unsigned at, unsigned end, unsigned *pos,
                    unsigned *dst) SHELL_NONNULL(1, 4, 5);

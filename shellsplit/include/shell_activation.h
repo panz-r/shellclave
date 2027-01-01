@@ -119,7 +119,9 @@ typedef struct {
   shell_source_span_t site, path;
   shell_act_access_t mode;
   unsigned dst, serial;
-  unsigned next_request; /* Zero-based request boundary, not a launch. */
+  unsigned worker,
+      next_request; /* Zero-based request boundary, not a launch. */
+  shell_source_span_t launch; /* Dynamic submission site, absent in parent. */
 } shell_act_open_t;
 typedef struct {
   unsigned action_limit; /* Optional smaller route budget, default 512. */

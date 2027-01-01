@@ -69,7 +69,7 @@ shell_dep_error_t act_try_open(shell_act_fds_t *f, const shell_act_io_t *io,
 shell_dep_error_t act_setup(const act_program_t *p, const act_op_t *op,
                             const act_jobs_t *jobs, shell_act_args_t args,
                             shell_act_report_t *report, shell_act_fds_t *f,
-                            bool *ok) {
+                            unsigned worker, bool *ok) {
   *ok = true;
   for (unsigned j = 0; j < op->actions; j++) {
     if (report->actions == ACT_STEPS ||
@@ -88,7 +88,10 @@ shell_dep_error_t act_setup(const act_program_t *p, const act_op_t *op,
                             .site = a->site,
                             .dst = a->dst,
                             .mode = a->mode,
+                            .worker = worker,
                             .next_request = report->requests,
+                            .launch = worker ? jobs->sites[worker - 1]
+                                             : (shell_source_span_t){0},
                             .serial = ++report->opens};
       shell_dep_error_t st =
           act_fd_target(jobs, p->source, a->target, args, &q.path);

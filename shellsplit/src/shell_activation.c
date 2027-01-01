@@ -920,7 +920,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (op->actions) {
         caller = m->fds;
         bool ok;
-        st = act_setup(p, op, &m->jobs, args, &m->report, &m->fds, &ok);
+        st = act_setup(p, op, &m->jobs, args, &m->report, &m->fds, m->worker,
+                       &ok);
         if (st != SHELL_DEP_OK)
           return st;
         if (!ok) {
@@ -999,7 +1000,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (op->actions) {
         local_fds = m->fds;
         bool ok;
-        st = act_setup(p, op, &m->jobs, args, &m->report, &local_fds, &ok);
+        st = act_setup(p, op, &m->jobs, args, &m->report, &local_fds, m->worker,
+                       &ok);
         if (st != SHELL_DEP_OK)
           return st;
         if (!ok) {
@@ -1075,8 +1077,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (op->actions) {
         shell_act_fds_t local = m->fds;
         bool ok;
-        shell_dep_error_t st =
-            act_setup(p, op, &m->jobs, args, &m->report, &local, &ok);
+        shell_dep_error_t st = act_setup(p, op, &m->jobs, args, &m->report,
+                                         &local, m->worker, &ok);
         if (st != SHELL_DEP_OK)
           return st;
         if (!ok) {

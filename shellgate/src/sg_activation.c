@@ -239,17 +239,34 @@ static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
   audit_t *a = opaque;
   const sg_act_rule_t *rule = a->rule;
   (void)ok;
-  if (!rule->check_access)
+  bool workspace =
+      q->worker && (rule->workspace_access ||
+                    (rule->workspace_outputs && q->mode != SHELL_ACT_INPUT));
+  if (!rule->check_access && !workspace)
     return SHELL_DEP_OK;
   /* Reuse the lexical operand resolver, without dispatching a request
    * or treating the redirection target as part of the command argv. */
   shell_act_request_t view = {.source = q->source,
                               .site = q->site,
+                              .worker = q->worker,
+                              .launch = q->launch,
                               .ordinal = q->next_request,
                               .args = {&q->path, 1}};
   sg_act_path_t path;
   if (!sg_act_path_resolve(&view, 0, rule->cwd, &path))
     return SHELL_DEP_EUNMODELED;
+  if (workspace) {
+    bool inside;
+    shell_dep_error_t status = workspace_output(rule, &view, &path, &inside);
+    if (status != SHELL_DEP_OK)
+      return status;
+    if (!inside && a->result.finding == SG_ACT_CLEAR) {
+      note(a, SG_ACT_WORKSPACE_ESCAPE, q->site, q->next_request);
+      a->result.open_serial = q->serial;
+    }
+  }
+  if (!rule->check_access)
+    return SHELL_DEP_OK;
   unsigned ops = q->mode == SHELL_ACT_INPUT    ? SG_ACT_READ
                  : q->mode == SHELL_ACT_UPDATE ? SG_ACT_READ | SG_ACT_WRITE
                                                : SG_ACT_WRITE;

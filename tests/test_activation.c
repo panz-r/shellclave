@@ -7512,13 +7512,13 @@ static void first_setup_failure_suppresses_the_suffix(void) {
   shell_act_report_t report = {0};
   shell_act_fds_t f = {0};
   bool ok;
-  CHECK(act_setup(&p, &op, &jobs, (shell_act_args_t){0}, &report, &f, &ok) ==
+  CHECK(act_setup(&p, &op, &jobs, (shell_act_args_t){0}, &report, &f, 0, &ok) ==
             SHELL_DEP_OK &&
         !ok && report.opens == 2 && report.setup_failures == 1 &&
         f.slot[1].origin == 11 && !f.slot[2].origin);
   p.redirect[1].kind = ACT_DUP;
   p.redirect[1].src = 7;
-  CHECK(act_setup(&p, &op, &jobs, (shell_act_args_t){0}, &report, &f, &ok) ==
+  CHECK(act_setup(&p, &op, &jobs, (shell_act_args_t){0}, &report, &f, 0, &ok) ==
             SHELL_DEP_OK &&
         !ok && report.opens == 3 && report.setup_failures == 2);
 }
@@ -7535,12 +7535,12 @@ static void combined_output_is_a_single_open(void) {
   shell_act_report_t report = {0};
   shell_act_fds_t f = {0};
   bool ok;
-  CHECK(act_setup(&p, &op, &jobs, (shell_act_args_t){0}, &report, &f, &ok) ==
+  CHECK(act_setup(&p, &op, &jobs, (shell_act_args_t){0}, &report, &f, 0, &ok) ==
             SHELL_DEP_OK &&
         ok && report.opens == 1 && f.slot[2].origin == 11 &&
         f.slot[1].origin == 11);
   p.redirect[0].target.bytes = FIELD(2, 3);
-  CHECK(act_setup(&p, &op, &jobs, (shell_act_args_t){0}, &report, &f, &ok) ==
+  CHECK(act_setup(&p, &op, &jobs, (shell_act_args_t){0}, &report, &f, 0, &ok) ==
             SHELL_DEP_OK &&
         !ok && f.slot[2].origin == 11);
 }
@@ -7555,14 +7555,14 @@ static void setup_budget_is_not_per_command(void) {
   shell_act_report_t r = {0};
   shell_act_fds_t f = {0};
   bool ok;
-  CHECK(act_setup(&p, &op, &jobs, (shell_act_args_t){0}, &r, &f, &ok) ==
+  CHECK(act_setup(&p, &op, &jobs, (shell_act_args_t){0}, &r, &f, 0, &ok) ==
             SHELL_DEP_OK &&
         !ok && r.failed_action.length == 4);
   p.redirect[0].kind = ACT_CLOSE;
-  CHECK(act_setup(&p, &op, &jobs, (shell_act_args_t){0}, &r, &f, &ok) ==
+  CHECK(act_setup(&p, &op, &jobs, (shell_act_args_t){0}, &r, &f, 0, &ok) ==
             SHELL_DEP_OK &&
         ok);
-  CHECK(act_setup(&p, &op, &jobs, (shell_act_args_t){0}, &r, &f, &ok) ==
+  CHECK(act_setup(&p, &op, &jobs, (shell_act_args_t){0}, &r, &f, 0, &ok) ==
             SHELL_DEP_ETRUNC &&
         r.actions == 2);
 }
@@ -7976,7 +7976,45 @@ static void open_permissions_cover_displaced_destinations(void) {
   CHECK(paths.status == SG_EFFECT_MATCH && paths.witness.open_serial == 2);
 }
 
+static void workspace_reaches_function_and_failed_setup_opens(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  e.fixed_jobs = true;
+  st_policy_t *p = shape("worker");
+  sg_act_access_t access = {0};
+  sg_act_form_t form = {.shape = p, .writes_known = true, .access = &access};
+  sg_act_rule_t rule = {.forms = &form, .count = 1, .cwd = {"/work", 5}};
+  sg_act_result_t r;
+  const char *s;
+  rule.workspace_outputs = true;
+  sg_act_workspace_t space = {.launch = FIELD(0, 9), .root = {"/work", 5}};
+  rule.workspaces = &space;
+  rule.workspace_count = 1;
+  s = "worker >x & wait";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = "worker >/x & wait";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_UNKNOWN);
+  space.launch.length = 10;
+  s = "worker >/x & wait";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_WORKSPACE_ESCAPE && r.open_serial == 1);
+  s = "f(){ : >/x; }; f & wait";
+  space.launch = FIELD(15, 1);
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_WORKSPACE_ESCAPE && !r.report.requests);
+  space.launch = FIELD(0, 12);
+  rule.workspace_access = true;
+  s = "worker </bad & wait";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_WORKSPACE_ESCAPE);
+  st_policy_free(p);
+}
+
 int main(void) {
+  workspace_reaches_function_and_failed_setup_opens();
   open_permissions_cover_displaced_destinations();
   async_redirection_failure_is_a_wait_result();
   leading_opens_preserve_command_coordinates();
