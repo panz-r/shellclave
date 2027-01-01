@@ -1855,7 +1855,12 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   if (f.frame_event && a->rule->frame) {
     const sg_act_frame_t *contract = a->rule->frame;
     const shell_act_call_t *owner = r->call;
-    if (owner && selected_frame(contract, owner)) {
+    while (owner && !selected_frame(contract, owner))
+      owner = contract->descendants ? owner->caller : NULL;
+    if (!owner) {
+      if (contract->confined)
+        note(a, SG_ACT_FRAME_ESCAPE, r->site, r->ordinal);
+    } else {
       unsigned d = owner->depth;
       unsigned n = ++a->frames[d].events;
       if (contract->bound_events && n > contract->maximum_events)

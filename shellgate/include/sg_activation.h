@@ -579,6 +579,9 @@ typedef struct {
    * spends the upper budget. Optionally require raw success for credit. */
   unsigned minimum_events, maximum_events;
   bool bound_events, success_only;
+  /* Include synchronous callee requests up to the nearest matching
+   * invocation. With confined, also forbid selected requests outside it. */
+  bool descendants, confined;
 } sg_act_frame_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -799,6 +802,7 @@ typedef enum {
   SG_ACT_FRAME_CONTEXT,
   SG_ACT_FRAME_COUNT,
   SG_ACT_FRAME_EVENTS,
+  SG_ACT_FRAME_ESCAPE,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
   SG_ACT_EXIT_FAILED,
