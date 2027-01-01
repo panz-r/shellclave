@@ -959,6 +959,9 @@ shell_dep_error_t act_batch_store(act_jobs_t *, const act_program_t *,
                                   const act_op_t *, const shell_act_batch_t *)
     SHELL_NONNULL(1, 2, 3, 4);
 
-/* Exact ordinary array identifiers in a proposed bank span. */
+/* Exact ordinary array identifiers and canonical unsigned decimal.
+ * Both operate on a proposed bank span; neither evaluates expressions. */
 bool act_array_name(const char *, shell_source_span_t) SHELL_NONNULL(1);
+bool act_array_number(const char *, shell_source_span_t, unsigned *)
+    SHELL_NONNULL(1, 3);
 #endif

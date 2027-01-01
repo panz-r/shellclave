@@ -28657,7 +28657,46 @@ static void mapfile_clears_and_installs_real_members(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void mapfile_limit_and_skip_share_read_cursor(void) {
+  const char *s = "mapfile -s 1 -n 2 -t a; show \"${a[@]}\"; IFS= read -r "
+                  "rest; show \"$rest\"skip\nA\nB\nC\n0123456789101112131415";
+  unsigned n = 71;
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = e.conditions = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.bank_size = n + 11 + 22;
+  shell_act_feed_t feed = {.bytes = FIELD(n, 11), .seekable = true};
+  shell_act_inputs_t input = {
+      .feeds = &feed, .count = 1, .array_indices = FIELD(n + 11, 22)};
+  shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+  e.io = &io;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(seen.count == 2 && seen.fields[0] == 2 && seen.arg[0] == n + 5 &&
+        seen.arg[1] == n + 9 && r.record_bytes == 11 && r.batch_rows == 2);
+  {
+    const char *s = "mapfile -n 01 aA\n0123456789101112131415";
+    unsigned n = 15;
+    shell_act_entry_t e = clean;
+    e.indexed_arrays = e.extended_loops = e.conditions = true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    e.bank_size = n + 2 + 22;
+    shell_act_feed_t feed = {.bytes = FIELD(n, 2), .seekable = true};
+    shell_act_inputs_t input = {
+        .feeds = &feed, .count = 1, .array_indices = FIELD(n + 2, 22)};
+    shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+    e.io = &io;
+    seen_t seen = {0};
+    shell_act_report_t r = {0};
+    CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) ==
+          SHELL_DEP_EUNMODELED);
+    CHECK(!seen.count);
+  }
+}
+
 int main(void) {
+  mapfile_limit_and_skip_share_read_cursor();
   mapfile_clears_and_installs_real_members();
   batch_skip_accounts_for_physical_bytes();
   batch_framing_distinguishes_limit_empty_and_eof();

@@ -56,12 +56,30 @@ shell_dep_error_t act_batch_parse(const char *s, const act_word_t *words,
       return SHELL_DEP_EUNMODELED;
   shell_act_batch_plan_t plan = {.delimiter = '\n'};
   unsigned pos = 0;
-  if (pos < count && batch_eq(s, words[pos].bytes, "-t")) {
-    plan.trim = true;
+  while (pos < count) {
+    shell_source_span_t option = words[pos].bytes;
+    if (batch_eq(s, option, "--")) {
+      ++pos;
+      break;
+    }
+    if (batch_eq(s, option, "-t")) {
+      plan.trim = true;
+      ++pos;
+      continue;
+    }
+    bool skip = batch_eq(s, option, "-s");
+    if (!skip && !batch_eq(s, option, "-n"))
+      break;
+    unsigned number;
+    if (++pos == count || !act_array_number(s, words[pos].bytes, &number) ||
+        number > SHELL_RECORD_INPUT_LIMIT)
+      return SHELL_DEP_EUNMODELED;
+    if (skip)
+      plan.skip = number;
+    else
+      plan.limit = number;
     ++pos;
   }
-  if (pos < count && batch_eq(s, words[pos].bytes, "--"))
-    ++pos;
   if (pos + 1u != count || !act_array_name(s, words[pos].bytes))
     return SHELL_DEP_EUNMODELED;
   shell_source_span_t name = words[pos].bytes;

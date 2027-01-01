@@ -5,7 +5,7 @@
 
 /* This profile accepts canonical decimal subscripts only. Never
  * interpret a name's contents a second time as arithmetic syntax. */
-static bool number(const char *s, shell_source_span_t key, unsigned *out) {
+bool act_array_number(const char *s, shell_source_span_t key, unsigned *out) {
   if (!key.length || (key.length > 1 && s[key.start] == '0'))
     return false;
   unsigned n = 0;
@@ -41,7 +41,7 @@ shell_dep_error_t act_array_find(const act_array_t *map, const char *s,
     --key.length;
   }
   unsigned n;
-  if (!number(s, key, &n))
+  if (!act_array_number(s, key, &n))
     return SHELL_DEP_EUNMODELED;
   if (neg) {
     if (!n || !map->count)
@@ -59,7 +59,7 @@ shell_dep_error_t act_array_put(act_array_t *map, const char *s,
                                 shell_source_span_t key,
                                 shell_source_span_t value) {
   unsigned n;
-  if (!number(s, key, &n))
+  if (!act_array_number(s, key, &n))
     return SHELL_DEP_EUNMODELED;
   unsigned j = lower(map, n);
   if (j == map->count || map->cells[j].number != n) {
@@ -253,7 +253,7 @@ shell_dep_error_t act_array_compile(act_program_t *p, unsigned start,
     shell_source_span_t key = {begin, at - begin};
     unsigned index;
     if (at + 2u > end || s[at] != ']' || s[at + 1] != '=' ||
-        !number(s, key, &index))
+        !act_array_number(s, key, &index))
       return SHELL_DEP_EUNMODELED;
     at += 2u;
     act_word_t *pair = p->words + p->used + 2u * op.count++;
@@ -297,7 +297,8 @@ static bool subscript(const char *s, shell_source_span_t key, act_word_t *out) {
       key.length -= 2;
     }
     unsigned n;
-    if (key.length <= (brace ? 2u : 1u) && number(s, key, &n) && n > 0) {
+    if (key.length <= (brace ? 2u : 1u) && act_array_number(s, key, &n) &&
+        n > 0) {
       out->other = ACT_INDEX;
       out->index = (int)n;
       return true;
@@ -316,7 +317,7 @@ static bool subscript(const char *s, shell_source_span_t key, act_word_t *out) {
     --key.length;
   }
   unsigned n;
-  return number(s, key, &n) && (!neg || n);
+  return act_array_number(s, key, &n) && (!neg || n);
 }
 bool act_array_word(const char *s, shell_source_span_t w, act_word_t *out) {
   unsigned at = w.start, end = w.start + w.length;
@@ -347,8 +348,9 @@ bool act_array_word(const char *s, shell_source_span_t w, act_word_t *out) {
     unsigned begin_offset = at, offset;
     while (at < end && shell_ascii_digit((unsigned char)s[at]))
       ++at;
-    if (!number(s, (shell_source_span_t){begin_offset, at - begin_offset},
-                &offset) ||
+    if (!act_array_number(
+            s, (shell_source_span_t){begin_offset, at - begin_offset},
+            &offset) ||
         offset > INT32_MAX)
       return false;
     act_word_t slice = {
@@ -357,7 +359,8 @@ bool act_array_word(const char *s, shell_source_span_t w, act_word_t *out) {
       slice.index = -(int)offset;
     if (at < end) {
       if (s[at++] != ':' ||
-          !number(s, (shell_source_span_t){at, end - at}, &slice.length))
+          !act_array_number(s, (shell_source_span_t){at, end - at},
+                            &slice.length))
         return false;
       slice.limited = true;
     }
