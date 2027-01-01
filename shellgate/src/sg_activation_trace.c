@@ -172,7 +172,8 @@ shell_dep_error_t sg_trace_close(sg_trace_t *t, const sg_act_result_t *r) {
   if (t->view->termination) {
     unsigned char bits =
         (unsigned char)(r->report.aborted + 2 * r->report.explicit_exit +
-                        4 * r->report.glob_failed + 8 * r->report.replaced);
+                        4 * r->report.glob_failed + 8 * r->report.replaced +
+                        16 * r->report.fatal_image);
     shell_dep_error_t st = sg_trace_put(t, 20, &bits, 1);
     if (st)
       return st;

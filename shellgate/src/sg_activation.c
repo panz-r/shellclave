@@ -4275,7 +4275,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
     p.on_enter = start_call;
   if (rule->frame && rule->frame->local_name.length)
     p.on_binding = audit_binding;
-  uint64_t normal[4] = {0}, aborted[4] = {0}, replaced[4] = {0};
+  uint64_t normal[4] = {0}, aborted[4] = {0}, replaced[4] = {0},
+           fatal_image[4] = {0};
   unsigned minimum = SHELL_ACT_EVENTS, maximum = 0, peak = 0;
   sg_act_outcomes_t pipe_raw = {0}, pipe_exposed = {0};
   unsigned min_groups = UINT32_MAX, max_groups = 0, min_masked = UINT32_MAX,
@@ -4432,9 +4433,10 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
     may_retire |= a.result.retired_mask;
     must_retire &= a.result.retired_mask;
     const shell_act_report_t *report = &a.result.report;
-    uint64_t *plane = report->replaced  ? replaced
-                      : report->aborted ? aborted
-                                        : normal;
+    uint64_t *plane = report->fatal_image ? fatal_image
+                      : report->replaced  ? replaced
+                      : report->aborted   ? aborted
+                                          : normal;
     plane[report->status / 64u] |= UINT64_C(1) << (report->status % 64u);
     for (unsigned j = 0; j < 4; j++) {
       pipe_raw.bits[j] |= a.pipeline_raw.bits[j];
@@ -4514,6 +4516,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       result.must_process = must_process;
       result.may_retire = may_retire;
       result.must_retire = must_retire;
+      memcpy(result.fatal_image, fatal_image, sizeof fatal_image);
       memcpy(result.replaced, replaced, sizeof replaced);
       memcpy(result.normal, normal, sizeof normal);
       memcpy(result.aborted, aborted, sizeof aborted);
