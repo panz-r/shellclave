@@ -14034,7 +14034,27 @@ static void array_source_selection_keeps_version_and_temporary_argument(void) {
   st_policy_free(p);
 }
 
+static void indexed_search_distinguishes_temporary_and_restored_paths(void) {
+  const char *s = "f(){ local PATH=\"${A[2]}\"; tool; }; A=([1]=/a [2]=/b); "
+                  "PATH=\"${A[1]}\"; f; tool; PATH=\"${A[2]}\" tool; tool";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.indexed_arrays = true;
+  e.extended_loops = true;
+  shell_act_candidate_t table[] = {{"/a/tool", 7, 11}, {"/b/tool", 7, 22}};
+  shell_act_search_t search = {
+      .candidates = table, .count = 2, .path = "/a", .length = 2};
+  e.search = &search;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 4 && seen.executables[0] == 22 &&
+        seen.executables[1] == 11 && seen.executables[2] == 22 &&
+        seen.executables[3] == 11);
+}
+
 int main(void) {
+  indexed_search_distinguishes_temporary_and_restored_paths();
   array_source_selection_keeps_version_and_temporary_argument();
   element_length_preserves_locale_uncertainty();
   arithmetic_array_guard_reloads_after_each_removal();

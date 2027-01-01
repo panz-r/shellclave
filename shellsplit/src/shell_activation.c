@@ -2343,7 +2343,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
     if (op.kind != ACT_REQUEST || r->prefix.role == ACT_RESULT ||
         r->prefix.role == ACT_MEMBER || r->prefix.role == ACT_VECTOR ||
         (!function && !p->positionals && r->prefix.role != ACT_LITERAL &&
-         r->prefix.role != ACT_NAMED && r->prefix.role != ACT_CHOICE))
+         r->prefix.role != ACT_NAMED && r->prefix.role != ACT_CHOICE &&
+         r->prefix.role != ACT_ELEMENT))
       return SHELL_DEP_EUNMODELED;
     op.override_path = r->override_path;
     op.environment_name = r->environment_name;
@@ -2651,6 +2652,7 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       if (!p->indexed_arrays ||
           (op.kind != ACT_REQUEST && op.kind != ACT_CALL &&
            op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL &&
+           op.kind != ACT_PATH && op.kind != ACT_LOCAL_PATH &&
            op.kind != ACT_TEST && op.kind != ACT_REPLACE &&
            op.kind != ACT_INCLUDE && op.kind != ACT_RETURN_VALUE &&
            op.kind != ACT_TERMINATE_VALUE && op.kind != ACT_SHIFT &&
