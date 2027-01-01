@@ -21780,7 +21780,53 @@ static void token_window_closes_on_accepted_retry(void) {
   st_policy_free(z);
 }
 
+static void equal_version_on_another_artifact_is_not_proof(void) {
+  const char *s = "issue a v1; issue b v2; use a v1";
+  shell_act_entry_t e = clean;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  e.brace_groups = true;
+  st_policy_t *p = shape("issue * *"), *b = shape("use * *"),
+              *z = shape("drop *");
+  sg_act_resource_t issue = {.set = 1}, use = {.need = 1}, drop = {.clear = 1};
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .resource = &issue},
+                       {.shape = b, .key = 1, .resource = &use},
+                       {.shape = z, .key = 1, .resource = &drop}};
+  sg_act_ledger_t ledger = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .ledger = &ledger};
+  sg_act_revision_t gives = {.field = 2, .issue = true}, takes = {.field = 2};
+  issue.revision = &gives;
+  use.revision = &takes;
+  use.need = 0;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "issue a v1; issue b v2; use a v2";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH &&
+        got.finding == SG_ACT_RESOURCE_VERSION &&
+        (got.revision.length == 2 && got.other_ordinal == 0));
+  s = "issue a v1; use b v1";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH &&
+        got.finding == SG_ACT_RESOURCE_VERSION && (true));
+  s = "issue a v1; use a v1";
+  f[0].raw = 7;
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH &&
+        got.finding == SG_ACT_RESOURCE_VERSION && (true));
+  s = "issue a ''";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_UNKNOWN && (true));
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  equal_version_on_another_artifact_is_not_proof();
   token_window_closes_on_accepted_retry();
   duplicate_receipts_do_not_double_post();
   retry_class_follows_token_not_last_command();

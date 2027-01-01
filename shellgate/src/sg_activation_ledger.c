@@ -211,6 +211,8 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
     return SHELL_DEP_EUNMODELED;
   if (x->once && (!x->token || (!x->add && !x->reverse)))
     return SHELL_DEP_EUNMODELED;
+  if (x->revision && !form->keyed)
+    return SHELL_DEP_EUNMODELED;
   if (!form->keyed) {
     if (x->set || x->clear || x->commits || x->failure_set || x->failure_clear)
       return SHELL_DEP_EUNMODELED;
@@ -280,6 +282,24 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
   bool commits = x->commits ? (x->commits->bits[form->raw / 64u] &
                                (UINT64_C(1) << (form->raw % 64u))) != 0
                             : !form->raw;
+  if (x->revision) {
+    const sg_act_revision_t *v = x->revision;
+    if (!v->field || v->field > r->args.count)
+      return SHELL_DEP_EUNMODELED;
+    shell_source_span_t version = r->args.fields[v->field - 1];
+    if (!version.length)
+      return SHELL_DEP_EUNMODELED;
+    if (v->issue) {
+      row->revision = commits ? version : (shell_source_span_t){0};
+      row->producer = r->ordinal;
+    } else if ((!row->revision.length ||
+                compare(r->source, row->revision, version)) &&
+               result->finding == SG_ACT_CLEAR) {
+      result->revision = row->revision;
+      result->other_ordinal = row->producer;
+      witness(result, r, row->key, SG_ACT_RESOURCE_VERSION, 0);
+    }
+  }
   if (token) {
     if (x->retry_after && l->token_count == previous &&
         !(x->retry_after->bits[token->previous / 64u] &

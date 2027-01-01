@@ -154,6 +154,8 @@ typedef struct {
   uint64_t expected, posted;
   unsigned attempts;
   unsigned operations;
+  shell_source_span_t revision;
+  unsigned producer;
 } sg_resource_slot_t;
 typedef struct {
   shell_source_span_t token;

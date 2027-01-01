@@ -642,6 +642,13 @@ typedef struct {
   bool limit_pending;
   unsigned pending; /* Peak failed tokens without a committing retry. */
 } sg_act_ledger_t;
+/* A producer replaces the previous proof even on failure. Only a
+committing producer establishes a revision. Consumers compare a nonempty
+one-based field on attempt; equality is lexical, not a byte-content proof. */
+typedef struct {
+  unsigned field;
+  bool issue;
+} sg_act_revision_t;
 typedef struct {
   uint64_t need, forbid; /* Checked on attempt. */
   uint64_t set, clear;   /* Disjoint updates on raw zero. */
@@ -665,6 +672,7 @@ typedef struct {
   bool once; /* For a declared idempotent posting, credit invoice units only on
                 the first commit for this token. All protocol and attempt checks
                 still run. */
+  const sg_act_revision_t *revision; /* Optional borrowed receipt contract. */
 } sg_act_resource_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1507,6 +1515,7 @@ typedef enum {
   SG_ACT_RESOURCE_UNRESOLVED,
   SG_ACT_RESOURCE_RETRY_STATUS,
   SG_ACT_RESOURCE_PENDING,
+  SG_ACT_RESOURCE_VERSION,
   SG_ACT_RESOURCE_PRECONDITION,
   SG_ACT_FLOW_MISSING,
   SG_ACT_FLOW_DISPATCH,
@@ -1650,6 +1659,7 @@ typedef struct {
   unsigned peak_operations;
   shell_source_span_t resource_token; /* First unsettled token. */
   unsigned pending_tokens, peak_pending_tokens;
+  shell_source_span_t revision; /* Previously attested revision at mismatch. */
   unsigned peak_saved, peak_selected;
   size_t largest_payload;
   unsigned payloads;
