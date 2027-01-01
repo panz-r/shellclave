@@ -2088,6 +2088,20 @@ static void close_case(void *opaque, const shell_act_case_t *visit,
     a->result.dispatch_id = visit->identity;
   }
 }
+static void close_call(void *opaque, const shell_act_call_t *call,
+                       act_completion_t completion) {
+  audit_t *a = opaque;
+  (void)completion;
+  const sg_act_flow_t *flow = a->rule->flow;
+  if (!flow || !flow->before_unwind)
+    return;
+  for (unsigned i = 0; i < a->evidence_count; ++i) {
+    evidence_t *v = a->evidence + i;
+    if (v->pending &&
+        (flow->owner_name.length ? v->owner : v->activation) == call->identity)
+      note(a, SG_ACT_FLOW_UNHANDLED, v->site, v->ordinal);
+  }
+}
 static void audit_function(void *opaque, shell_source_span_t site,
                            shell_source_span_t definition, unsigned ordinal) {
   audit_t *a = opaque;
@@ -2122,6 +2136,8 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
       p.on_case_end = close_case;
     if (rule->check_functions)
       p.on_call = audit_function;
+    if (rule->flow && rule->flow->before_unwind)
+      p.on_unwind = close_call;
     if (rule->forbidden_glob_options) {
       if (!entry->directory)
         st = SHELL_DEP_EUNMODELED;
@@ -2160,6 +2176,8 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
     p.on_case_end = close_case;
   if (rule->check_functions)
     p.on_call = audit_function;
+  if (rule->flow && rule->flow->before_unwind)
+    p.on_unwind = close_call;
   uint64_t normal[4] = {0}, aborted[4] = {0};
   unsigned minimum = SHELL_ACT_EVENTS, maximum = 0, peak = 0;
   sg_act_outcomes_t pipe_raw = {0}, pipe_exposed = {0};

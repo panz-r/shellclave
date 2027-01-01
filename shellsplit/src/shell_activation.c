@@ -1106,6 +1106,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         }
         m->saved_path[level].declared = false;
       }
+      if (st == SHELL_DEP_OK && p->on_unwind && child.reason != ACT_BLOCKED)
+        p->on_unwind(m->context, &active, child);
       m->call = active.caller;
       act_leave(&m->stack);
       if (st != SHELL_DEP_OK)

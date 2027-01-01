@@ -478,6 +478,9 @@ typedef struct {
   /* Every accepted producer needs a qualifying handler before another
    * write to its slot or route end. Does not require single_use. */
   bool require_handler;
+  /* With require_handler: settle before leaving the producing activation
+   * (or the selected owner_name invocation); root still uses route end. */
+  bool before_unwind;
   /* A peer, returned function or the root cannot lend function authority. */
   bool live_owner;
   /* Nonempty: confine both endpoints to one nearest invocation of

@@ -11734,7 +11734,28 @@ static void loop_status_uses_final_body_not_guard(void) {
   st_policy_free(b);
 }
 
+static void handler_credit_expires_before_the_caller_resumes(void) {
+  const char *s = "g(){ create A; }; f(){ lookup A; g; }; f";
+  shell_act_entry_t e = clean;
+  st_policy_t *a = shape("lookup *"), *b = shape("create *");
+  sg_act_form_t forms[] = {{.shape = a, .flow_role = SG_ACT_PRODUCE, .key = 1},
+                           {.shape = b, .flow_role = SG_ACT_CONSUME, .key = 1}};
+  sg_act_flow_t flow = {.accepted = {{1}}, .keyed = true};
+  sg_act_rule_t rule = {.forms = forms, .count = 2, .flow = &flow};
+  flow.require_handler = true;
+  flow.before_unwind = true;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "f(){ lookup A; return; }; f; create A";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_FLOW_UNHANDLED);
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).witness.finding ==
+        SG_ACT_FLOW_UNHANDLED);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  handler_credit_expires_before_the_caller_resumes();
   loop_status_uses_final_body_not_guard();
   selected_arms_forward_only_executed_commands();
   bare_return_preserves_only_the_current_result();

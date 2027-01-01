@@ -188,6 +188,7 @@ typedef struct {
   /* Optional synchronous observation in the same context as the
    * external model. Called only on an actual activation. */
   void (*on_call)(void *, shell_source_span_t, shell_source_span_t, unsigned);
+  void (*on_unwind)(void *, const shell_act_call_t *, act_completion_t);
   /* Called after a completed body, including a nonlocal transfer.
    * A blocked or unproved body supplies no completion evidence. */
   void (*on_pass)(void *, const shell_act_iteration_t *, unsigned, unsigned,
