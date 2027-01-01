@@ -496,6 +496,12 @@ bool act_operand(const char *s, shell_source_span_t w,
       }
       if (braced && w.length > 2 && !memcmp(s + w.start, "@:", 2))
         return vector_slice(s + w.start, w.length, out);
+      if (identifier(s, w) &&
+          shell_builtin_plain_scalar_name(s + w.start, w.length) &&
+          !(iterator.length && same(s, w, iterator))) {
+        *out = (act_word_t){.role = ACT_NAMED, .bytes = w};
+        return true;
+      }
       if (spelling(s, w, "@"))
         result = (act_word_t){.role = ACT_VECTOR, .index = 1};
       else if (iterator.length && same(s, w, iterator))
@@ -593,13 +599,25 @@ shell_dep_error_t act_request(const char *s, unsigned start, unsigned end,
         unsigned width = (unsigned)(eq - (s + w.start));
         r.head = (shell_source_span_t){w.start, width};
         if (!identifier(s, r.head) ||
-            !shell_builtin_plain_scalar_name(s + w.start, width) ||
-            !job_ref(s,
-                     (shell_source_span_t){w.start + width + 1u,
-                                           w.length - width - 1u},
-                     true, &r.words[0].bytes))
+            !shell_builtin_plain_scalar_name(s + w.start, width))
           return SHELL_DEP_EUNMODELED;
-        r.save = true;
+        shell_source_span_t rhs = {w.start + width + 1u, w.length - width - 1u},
+                            ref;
+        if (job_ref(s, rhs, true, &ref)) {
+          if (!ref.length)
+            r.save = true;
+          else {
+            r.assign = true;
+            r.words[0] = (act_word_t){.role = ACT_NAMED, .bytes = ref};
+          }
+        } else {
+          r.assign = true;
+          if (!rhs.length)
+            r.words[0].bytes = rhs;
+          else if (!act_operand(s, rhs, (shell_source_span_t){0}, r.words) ||
+                   r.words[0].role == ACT_VECTOR)
+            return SHELL_DEP_EUNMODELED;
+        }
         r.count = 1;
       } else {
         if (!atom(s, w))
@@ -609,7 +627,7 @@ shell_dep_error_t act_request(const char *s, unsigned start, unsigned end,
     } else {
       if (r.count == SHELL_ACT_ARGS)
         return SHELL_DEP_ETRUNC;
-      if (r.save)
+      if (r.save || r.assign)
         return SHELL_DEP_EUNMODELED;
       if (spelling(s, r.head, "wait")) {
         if (!job_ref(s, w, false, &r.words[r.count].bytes))
@@ -720,6 +738,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       op.definition = d;
       break;
     }
+  if (r->assign)
+    op.kind = ACT_ASSIGN;
   if (r->save) {
     if (function)
       return SHELL_DEP_EUNMODELED;
@@ -779,7 +799,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       return SHELL_DEP_EUNMODELED;
   }
   for (unsigned i = 0; i < r->count; ++i) {
-    if (!function && r->words[i].role != ACT_LITERAL)
+    if (!function && r->words[i].role != ACT_LITERAL &&
+        r->words[i].role != ACT_NAMED)
       return SHELL_DEP_EUNMODELED;
     p->words[p->used++] = r->words[i];
   }

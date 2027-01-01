@@ -1143,7 +1143,35 @@ static void zero_trip_preserves_previous_iterator(void) {
         s.arg[0] == 1);
 }
 
+static void actual_scalar_overwrites_and_unresolved_reads(void) {
+  const char *s = "x=A; y=$x; x=B; alpha \"$y\"; beta \"$x\"";
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &clean, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 2 && s[seen.arg[0]] == 'A' && s[seen.arg[1]] == 'B');
+  s = "f(){ x=\"$1\"; }; x=A; f B & wait; alpha \"$x\"";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &job_entry, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        s[seen.arg[0]] == 'A');
+  s = "f(){ for x; do x=Z; alpha \"$x\"; done; }; f A B; beta \"$x\"";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &clean, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 3 && s[seen.arg[2]] == 'Z' && seen.arg[0] == seen.arg[2]);
+  const char *bad[] = {"alpha \"$missing\"", "x=A worker",
+                       "x=$(alpha)",         "x=~",
+                       "x=A; x=$unknown",    "alpha & p=$!; p=12; wait \"$p\""};
+  for (unsigned j = 0; j < sizeof bad / sizeof *bad; ++j) {
+    seen = (seen_t){0};
+    CHECK(shell_act_analyze(bad[j], strlen(bad[j]), &job_entry, observe, &seen,
+                            &report) != SHELL_DEP_OK);
+  }
+}
+
 int main(void) {
+  actual_scalar_overwrites_and_unresolved_reads();
   zero_trip_preserves_previous_iterator();
   worker_state_keeps_parent_bytes_after_return();
   scalar_copy_retains_incoming_binding_and_assignment_zero();

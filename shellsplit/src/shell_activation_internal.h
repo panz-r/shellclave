@@ -120,7 +120,7 @@ typedef struct {
   shell_source_span_t head, site;
   act_word_t words[SHELL_ACT_ARGS];
   unsigned count, after;
-  bool save;
+  bool save, assign;
   act_link_t next;
   bool background;
 } act_request_t;
