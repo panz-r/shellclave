@@ -30597,7 +30597,50 @@ static void same_bytes_cannot_fill_a_missing_product_rank(void) {
   st_policy_free(z);
 }
 
+static void record_must_not_borrow_the_next_products_first_field(void) {
+  char bank[4096] = "run {a,b,c} {d,e,f}";
+  unsigned n = strlen(bank);
+  shell_source_span_t words[] = {FIELD(4, 7), FIELD(12, 7)};
+  shell_product_t records[2];
+  shell_product_table_t table = {0};
+  CHECK(shell_product_prepare(bank, n, sizeof bank, words, 2, records,
+                              &table) == SHELL_DEP_OK);
+  shell_act_entry_t e = clean;
+  e.products = &table;
+  e.bank_size = table.used;
+  st_policy_t *b = shape("run * * * * * *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = b}, {.shape = z}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  st_policy_t *allow = shape("a b");
+  {
+    st_netpattern_t line = {0};
+    CHECK(st_netpattern_from_cpl_owned("c d", &line) == ST_OK);
+    CHECK(st_policy_add_netpattern_view(
+              allow, (st_netpattern_view_t){line.data, line.length}) == ST_OK);
+    st_netpattern_free(&line);
+  }
+  {
+    st_netpattern_t line = {0};
+    CHECK(st_netpattern_from_cpl_owned("e f", &line) == ST_OK);
+    CHECK(st_policy_add_netpattern_view(
+              allow, (st_netpattern_view_t){line.data, line.length}) == ST_OK);
+    st_netpattern_free(&line);
+  }
+  sg_act_tuples_t tuples = {.first = 1, .width = 1, .allowed = allow};
+  f[0].tuples = &tuples;
+  tuples.full_products = tuples.consecutive = true;
+  tuples.width = 2;
+  sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_TUPLE_SPLICE && got.tuple_field == 4);
+  tuples.consecutive = false;
+  CHECK(sg_act_evaluate(bank, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(allow);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  record_must_not_borrow_the_next_products_first_field();
   same_bytes_cannot_fill_a_missing_product_rank();
   duplicate_tuples_use_fieldwise_identity();
   product_axes_use_declared_boundaries_not_dashes();

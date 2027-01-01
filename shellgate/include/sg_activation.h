@@ -1003,6 +1003,9 @@ typedef struct {
   bool full_products; /* Entire window must consist of complete
                        * products in source-rank order, no partial or literal
                        * substitutes. */
+  bool consecutive;   /* Within each record, require successive ranks
+                       * of one source product. Independent of full window
+                       * coverage. */
   unsigned first, width, footer;
   const st_policy_t *allowed;
 } sg_act_tuples_t;
@@ -2099,6 +2102,7 @@ typedef enum {
   SG_ACT_TUPLE_AXES,
   SG_ACT_TUPLE_DUPLICATE,
   SG_ACT_TUPLE_WINDOW,
+  SG_ACT_TUPLE_SPLICE,
   SG_ACT_CAPTURE_PRODUCER,
   SG_ACT_CAPTURE_REQUIRED,
   SG_ACT_PARSER_CLASS,

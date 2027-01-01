@@ -3568,6 +3568,22 @@ static shell_dep_error_t tuple_event(audit_t *a, const shell_act_request_t *r,
           break;
         }
       }
+    if (q->consecutive) {
+      shell_product_ref_t first_ref = {0};
+      for (unsigned k = 0; k < q->width; ++k) {
+        shell_product_ref_t ref;
+        if (!r->products ||
+            !shell_product_find(r->products, r->args.fields[at + k], &ref) ||
+            !ref.whole ||
+            (k &&
+             (ref.site != first_ref.site || ref.rank != first_ref.rank + k))) {
+          tuple_note(a, r, SG_ACT_TUPLE_SPLICE, at + k + 1u);
+          break;
+        }
+        if (!k)
+          first_ref = ref;
+      }
+    }
     ++a->result.checked_tuples;
     if (!ok)
       tuple_note(a, r, SG_ACT_TUPLE_DENIED, at + 1u);
