@@ -21392,7 +21392,42 @@ static void combined_outstanding_limit_releases_after_reversal(void) {
   st_policy_free(z);
 }
 
+static void attempt_budget_counts_rejected_attempts_not_just_successes(void) {
+  const char *s = "issue a || issue b";
+  shell_act_entry_t e = clean;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  e.brace_groups = true;
+  st_policy_t *p = shape("issue *"), *b = shape("use *"), *z = shape("drop *");
+  sg_act_resource_t issue = {.set = 1}, use = {.need = 1}, drop = {.clear = 1};
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .resource = &issue},
+                       {.shape = b, .key = 1, .resource = &use},
+                       {.shape = z, .key = 1, .resource = &drop}};
+  sg_act_ledger_t ledger = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .ledger = &ledger};
+  ledger.limit_attempts = true;
+  ledger.attempts = 1;
+  issue.counted = true;
+  f[0].raw = 5;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.peak_attempts == 1);
+  s = "issue a || issue a";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH && got.finding == SG_ACT_RESOURCE_RETRY &&
+        (got.peak_attempts == 2));
+  f[0].raw = 0;
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && (true));
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  attempt_budget_counts_rejected_attempts_not_just_successes();
   combined_outstanding_limit_releases_after_reversal();
   failed_invoice_must_leave_no_partial_charge();
   rejected_attempt_still_touches_frozen_ledger();

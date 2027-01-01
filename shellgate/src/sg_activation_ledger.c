@@ -150,6 +150,8 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
     return SHELL_DEP_EUNMODELED;
   uint64_t add = (uint64_t)x->add * multiplier,
            reverse = (uint64_t)x->reverse * multiplier;
+  if ((x->counted) && !form->keyed)
+    return SHELL_DEP_EUNMODELED;
   if (!form->keyed) {
     if (x->set || x->clear || x->commits || x->failure_set || x->failure_clear)
       return SHELL_DEP_EUNMODELED;
@@ -186,6 +188,12 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
     ++result->targeted;
     if (q->limit_distinct && result->targeted > q->distinct)
       witness(result, r, row->key, SG_ACT_RESOURCE_DISTINCT, 0);
+  }
+  if (x->counted) {
+    if (++row->attempts > result->peak_attempts)
+      result->peak_attempts = row->attempts;
+    if (q->limit_attempts && row->attempts > q->attempts)
+      witness(result, r, row->key, SG_ACT_RESOURCE_RETRY, 0);
   }
   uint64_t bad = (x->need & ~row->facts) | (x->forbid & row->facts);
   if (bad)

@@ -631,6 +631,8 @@ typedef struct {
   bool compensate;   /* On nonzero exit require zero credited units per key. */
   bool limit_outstanding;
   uint64_t outstanding; /* Maximum outstanding units, not number of keys. */
+  bool limit_attempts;
+  unsigned attempts; /* Per key across all counted roles. */
 } sg_act_ledger_t;
 typedef struct {
   uint64_t need, forbid; /* Checked on attempt. */
@@ -644,6 +646,7 @@ typedef struct {
       reverse;    /* On commit subtract existing units; cannot mix with add. */
   unsigned units; /* One-based canonical positive decimal multiplier, at most
                      UINT32_MAX. */
+  bool counted;   /* Spend one attempt regardless of the raw result. */
 } sg_act_resource_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1478,6 +1481,7 @@ typedef enum {
   SG_ACT_RESOURCE_FROZEN,
   SG_ACT_RESOURCE_COMPENSATE,
   SG_ACT_RESOURCE_EXPOSURE,
+  SG_ACT_RESOURCE_RETRY,
   SG_ACT_RESOURCE_PRECONDITION,
   SG_ACT_FLOW_MISSING,
   SG_ACT_FLOW_DISPATCH,
@@ -1616,7 +1620,8 @@ typedef struct {
   unsigned targeted;      /* Distinct resources reached by keyed attempts. */
   uint64_t expected_units, posted_units; /* At first invoice witness. */
   uint64_t outstanding,
-      peak_outstanding; /* Across credited invoice quantities. */
+      peak_outstanding;   /* Across credited invoice quantities. */
+  unsigned peak_attempts; /* Largest counted retry history for a key. */
   unsigned peak_saved, peak_selected;
   size_t largest_payload;
   unsigned payloads;
