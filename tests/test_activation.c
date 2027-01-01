@@ -22072,7 +22072,45 @@ static void child_shell_receipts_are_not_parent_local(void) {
   st_policy_free(z);
 }
 
+static void wrong_guard_cannot_authorize_a_matching_revision(void) {
+  const char *s = "if issue a r; then use a r; fi";
+  shell_act_entry_t e = clean;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  e.brace_groups = true;
+  st_policy_t *p = shape("issue * *"), *b = shape("use * *"),
+              *z = shape("drop *");
+  sg_act_resource_t issue = {.set = 1}, use = {.need = 1}, drop = {.clear = 1};
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .resource = &issue},
+                       {.shape = b, .key = 1, .resource = &use},
+                       {.shape = z, .key = 1, .resource = &drop}};
+  sg_act_ledger_t ledger = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .ledger = &ledger};
+  sg_act_revision_t gives = {.field = 2, .issue = true}, takes = {.field = 2};
+  issue.revision = &gives;
+  use.revision = &takes;
+  use.need = 0;
+  takes.guarded = true;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "issue a r; if true; then use a r; fi";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH && got.finding == SG_ACT_RESOURCE_GUARD &&
+        (true));
+  s = "issue a r; if issue b r; then use a r; fi";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH && got.finding == SG_ACT_RESOURCE_GUARD &&
+        (true));
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  wrong_guard_cannot_authorize_a_matching_revision();
   child_shell_receipts_are_not_parent_local();
   loop_pass_proofs_do_not_cross_continue();
   revision_cannot_escape_its_producing_call();

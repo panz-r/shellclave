@@ -323,6 +323,8 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
       return SHELL_DEP_EUNMODELED;
     if (v->same_shell && v->issue)
       return SHELL_DEP_EUNMODELED;
+    if (v->guarded && v->issue)
+      return SHELL_DEP_EUNMODELED;
     if (v->mandatory && !v->issue)
       return SHELL_DEP_EUNMODELED;
     if (v->issue) {
@@ -343,6 +345,9 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
     }
     if (v->same_shell && row->shell != (r->child ? r->child->identity : 0))
       witness(result, r, row->key, SG_ACT_RESOURCE_SHELL, 0);
+    if (v->guarded &&
+        (!r->decision || r->decision->producer != row->producer + 1u))
+      witness(result, r, row->key, SG_ACT_RESOURCE_GUARD, 0);
     if (!v->issue && commits)
       row->pending = false;
     if (v->spend && (!v->success_only || commits))

@@ -657,6 +657,8 @@ typedef struct {
   bool local_pass; /* Producer expires at innermost iteration boundary. No guard
                       probe credit. */
   bool same_shell; /* Consumer requires the actual producer shell context. */
+  bool guarded;    /* Consumer's immediate decision must forward this producer's
+                      raw result. */
 } sg_act_revision_t;
 typedef struct {
   uint64_t need, forbid; /* Checked on attempt. */
@@ -1531,6 +1533,7 @@ typedef enum {
   SG_ACT_RESOURCE_UNUSED,
   SG_ACT_RESOURCE_SCOPE,
   SG_ACT_RESOURCE_SHELL,
+  SG_ACT_RESOURCE_GUARD,
   SG_ACT_RESOURCE_PRECONDITION,
   SG_ACT_FLOW_MISSING,
   SG_ACT_FLOW_DISPATCH,
