@@ -6437,7 +6437,28 @@ static void typed_case_has_one_selected_body(void) {
         !report.status && !seen.count);
 }
 
+static void status_dispatch_sees_negation_after_raw_result(void) {
+  act_program_t p = {
+      .source = "x17)y0)z",
+      .count = 6,
+      .ops = {{.head = FIELD(0, 1)},
+              {.kind = ACT_CASE, .end = 6, .status_subject = true},
+              {.kind = ACT_ARM, .head = FIELD(1, 3), .end = 4},
+              {.head = FIELD(4, 1)},
+              {.kind = ACT_ARM, .head = FIELD(5, 2), .end = 6},
+              {.head = FIELD(7, 1)}}};
+  seen_t seen = {.status = {17, 8}};
+  shell_act_report_t report;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 2 && seen.head[1] == 4 && report.status == 8);
+  p.ops[0].negated = true;
+  seen = (seen_t){.status = {17, 6}};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.head[1] == 7 && report.status == 6);
+}
+
 int main(void) {
+  status_dispatch_sees_negation_after_raw_result();
   typed_case_has_one_selected_body();
   case_first_match_skips_nested_headers();
   case_alternatives_preserve_quoted_literals();

@@ -505,10 +505,15 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     }
     if (op->kind == ACT_CASE) {
       act_subject_t selector;
-      shell_dep_error_t st = act_subject(p->source, &m->jobs,
-                                         p->words + op->words, args, &selector);
-      if (st != SHELL_DEP_OK)
-        return st;
+      shell_dep_error_t st;
+      if (op->status_subject)
+        act_status_subject(current.byte, &selector);
+      else {
+        st = act_subject(p->source, &m->jobs, p->words + op->words, args,
+                         &selector);
+        if (st != SHELL_DEP_OK)
+          return st;
+      }
       unsigned at;
       st = act_next_arm(p, body, op->end, &selector, &at);
       if (st != SHELL_DEP_OK)

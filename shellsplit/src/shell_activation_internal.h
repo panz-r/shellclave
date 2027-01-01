@@ -139,7 +139,7 @@ typedef struct {
   shell_source_span_t site, head;
   unsigned words, count, definition, end, then_start, else_start;
   shell_source_span_t descriptor_source;
-  bool background, negated, override_path, exporting;
+  bool background, negated, override_path, exporting, status_subject;
   shell_source_span_t environment_name;
   act_word_t prefix;
   unsigned char value;
