@@ -60,11 +60,24 @@ shell_dep_error_t act_next_arm(const act_program_t *p, unsigned at,
     } else if (arm->prefix.role == ACT_NAMED) {
       const act_binding_t *b =
           act_lookup(subject->bindings, p->source, arm->prefix.bytes);
-      if (!b || b->kind != ACT_BIND_BYTES)
+      if (!b || b->kind == ACT_BIND_UNSET) {
+        bool absent = b && !b->latent;
+        for (unsigned j = 0; !absent && j < p->initial_count; ++j) {
+          const shell_act_initial_t *seed = p->initial + j;
+          absent =
+              seed->absent && seed->name.length == arm->prefix.bytes.length &&
+              !memcmp(p->source + seed->name.start,
+                      p->source + arm->prefix.bytes.start, seed->name.length);
+        }
+        if (!absent)
+          return SHELL_DEP_EUNMODELED;
+        hit = !subject->length;
+      } else if (b->kind != ACT_BIND_BYTES)
         return SHELL_DEP_EUNMODELED;
-      hit =
-          b->value.length == subject->length &&
-          !memcmp(p->source + b->value.start, subject->bytes, subject->length);
+      else
+        hit = b->value.length == subject->length &&
+              !memcmp(p->source + b->value.start, subject->bytes,
+                      subject->length);
     } else
       st = act_clause(p->source, arm->head, subject, &hit);
     if (st != SHELL_DEP_OK)

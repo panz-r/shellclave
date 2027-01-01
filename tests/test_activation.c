@@ -6764,7 +6764,34 @@ static void status_pattern_is_not_the_original_selector_status(void) {
         seen.count == 1);
 }
 
+static void quoted_absence_is_a_real_empty_pattern(void) {
+  const char *s = "case '' in \"$MODE\") alpha ;; esac"
+                  "MODEyes";
+  unsigned n = 33;
+  shell_act_entry_t e = clean;
+  shell_act_initial_t init = {
+      .name = FIELD(n, 4), .value = FIELD(n + 4, 3), .exported = true};
+  e.initial = &init;
+  e.initial_count = 1;
+  e.bank_size = strlen(s);
+  e.case_dispatch = true;
+  init.absent = true;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 1);
+  init.absent = false;
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &report) == SHELL_DEP_OK &&
+        !seen.count);
+  s = "export MODE; case '' in \"$MODE\") beta ;; esac";
+  e.initial_count = 0;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  quoted_absence_is_a_real_empty_pattern();
   status_pattern_is_not_the_original_selector_status();
   retest_reads_shifted_positional_pattern();
   late_pattern_observes_writes_but_not_selector_changes();
