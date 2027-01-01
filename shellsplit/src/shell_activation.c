@@ -3249,7 +3249,7 @@ static shell_dep_error_t compile_record(act_program_t *p, unsigned at,
     return decoded == SHELL_RECORD_LIMITED ? SHELL_DEP_ETRUNC
                                            : SHELL_DEP_EUNMODELED;
   shell_record_reader_t reader = plan.loop.reader;
-  if (!reader.raw || !reader.target_count || reader.counted)
+  if (!reader.raw || !reader.target_count)
     return SHELL_DEP_EUNMODELED;
   if (p->count == ACT_OPS || reader.target_count > SHELL_ACT_ARGS ||
       reader.target_count > ACT_WORDS - p->used)
