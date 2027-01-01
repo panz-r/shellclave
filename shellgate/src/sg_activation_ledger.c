@@ -109,6 +109,12 @@ void sg_ledger_finish(const sg_ledger_t *l, const sg_act_ledger_t *q,
       result->posted_units = row->posted;
       return;
     }
+    if (row->pending && result->finding == SG_ACT_CLEAR) {
+      result->revision = row->revision;
+      result->other_ordinal = row->producer;
+      witness(result, &end, row->key, SG_ACT_RESOURCE_UNUSED, 0);
+      return;
+    }
     if (q->settle && !result->report.status && row->posted != row->expected &&
         result->finding == SG_ACT_CLEAR) {
       witness(result, &end, row->key, SG_ACT_RESOURCE_INVOICE, 0);
@@ -294,7 +300,12 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
     shell_source_span_t version = r->args.fields[v->field - 1];
     if (!version.length)
       return SHELL_DEP_EUNMODELED;
+    if (v->mandatory && !v->issue)
+      return SHELL_DEP_EUNMODELED;
     if (v->issue) {
+      if (row->pending)
+        witness(result, r, row->key, SG_ACT_RESOURCE_UNUSED, 0);
+      row->pending = commits && v->mandatory;
       row->revision = commits ? version : (shell_source_span_t){0};
       row->producer = r->ordinal;
     } else if ((!row->revision.length ||
@@ -304,9 +315,14 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
       result->other_ordinal = row->producer;
       witness(result, r, row->key, SG_ACT_RESOURCE_VERSION, 0);
     }
+    if (!v->issue && commits)
+      row->pending = false;
     if (v->spend && (!v->success_only || commits))
       row->revision = (shell_source_span_t){0};
   }
+  if (row->pending &&
+      ((x->revoke && (!x->commit_only || commits)) || !row->revision.length))
+    witness(result, r, row->key, SG_ACT_RESOURCE_UNUSED, 0);
   if (x->revoke && (!x->commit_only || commits))
     row->revision = (shell_source_span_t){0};
   if (token) {

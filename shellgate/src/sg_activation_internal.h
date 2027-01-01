@@ -156,6 +156,7 @@ typedef struct {
   unsigned operations;
   shell_source_span_t revision;
   unsigned producer;
+  bool pending;
 } sg_resource_slot_t;
 typedef struct {
   shell_source_span_t token;
