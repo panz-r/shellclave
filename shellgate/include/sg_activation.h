@@ -604,6 +604,10 @@ typedef struct {
    * actual key (empty allowed). same_origin additionally checks spans.
    * Concurrent stage ordering is not proof of traversal. */
   bool ordered_sweep;
+  /* Alternative to ordered_sweep: require ordered keys, advance on
+   * raw success only, allow retry of the same item. A nonzero normal
+   * return can leave a suffix. Zero requires the whole vector. */
+  bool successful_prefix;
 } sg_act_frame_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.

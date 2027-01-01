@@ -196,7 +196,7 @@ typedef struct {
     shell_source_span_t key;
   } credit[ACT_JOBS + SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1 + ACT_CHILDREN];
   struct {
-    unsigned events, credit, last, failed;
+    unsigned events, credit, last, failed, progress;
     unsigned char first_error;
   } frames[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
 } audit_t;
@@ -1878,10 +1878,13 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
         if (!ok)
           frame_note(a, owner, SG_ACT_FRAME_VECTOR, f.raw);
       }
-      if (contract->ordered_sweep) {
+      if (contract->ordered_sweep || contract->successful_prefix) {
+        if (contract->ordered_sweep && contract->successful_prefix)
+          return SHELL_DEP_EUNMODELED;
         if (!f.keyed)
           return SHELL_DEP_EUNMODELED;
-        unsigned at = a->frames[d].events;
+        unsigned at = contract->successful_prefix ? a->frames[d].progress
+                                                  : a->frames[d].events;
         bool ok = !r->stage && at < owner->entry.count;
         if (ok) {
           shell_source_span_t item = owner->entry.fields[at];
@@ -1890,6 +1893,8 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
         }
         if (!ok)
           frame_note(a, owner, SG_ACT_FRAME_ORDER, f.raw);
+        else if (!f.raw)
+          ++a->frames[d].progress;
       }
       if (contract->entry_field) {
         if (!f.keyed)
@@ -2254,6 +2259,12 @@ static shell_dep_error_t close_call(void *opaque, const char *source,
   }
   if (selected_frame(frame, call) && frame->ordered_sweep &&
       a->frames[call->depth].events != call->entry.count)
+    frame_note(a, call, SG_ACT_FRAME_ORDER, completion.byte);
+  if (selected_frame(frame, call) && frame->successful_prefix &&
+      ((completion.reason != ACT_RETURN &&
+        completion.reason != ACT_FALLTHROUGH) ||
+       (!completion.byte &&
+        a->frames[call->depth].progress != call->entry.count)))
     frame_note(a, call, SG_ACT_FRAME_ORDER, completion.byte);
   if (selected_frame(frame, call) && frame->forward_last) {
     unsigned wanted = a->frames[call->depth].last;

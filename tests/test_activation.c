@@ -12305,7 +12305,31 @@ ordered_sweep_rejects_repeated_equal_supplier_and_missing_tail(void) {
   st_policy_free(p);
 }
 
+static void prefix_can_stop_on_failure_but_cannot_skip_the_failed_item(void) {
+  const char *s = "f(){ emit A || return 7; emit B; }; f A B";
+  shell_act_entry_t e = clean;
+  sg_act_frame_t frame = {.definition = FIELD(0, 1)};
+  sg_act_rule_t rule = {.frame = &frame};
+  st_policy_t *p = shape("emit *");
+  sg_act_form_t form = {.shape = p, .frame_event = true, .key = 1};
+  rule.forms = &form;
+  rule.count = 1;
+  frame.successful_prefix = true;
+  form.raw = 7;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "f(){ emit A; emit B; }; f A B";
+  sg_act_result_t result = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(result.finding == SG_ACT_FRAME_ORDER);
+  s = "f(){ emit A || return 7; emit B; }; f A B";
+  form.alternative = true;
+  form.other = 0;
+  sg_act_paths_t paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.status == SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+}
+
 int main(void) {
+  prefix_can_stop_on_failure_but_cannot_skip_the_failed_item();
   ordered_sweep_rejects_repeated_equal_supplier_and_missing_tail();
   forwarding_does_not_normalize_repeated_or_empty_arguments();
   inherited_activation_is_not_the_same_shell();
