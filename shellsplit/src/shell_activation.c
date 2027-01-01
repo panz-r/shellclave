@@ -728,6 +728,23 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       current = (act_completion_t){0};
       continue;
     }
+    if (op->kind == ACT_SHADOW) {
+      shell_source_span_t name = p->words[op->words].bytes;
+      const act_binding_t *b = act_lookup(&m->jobs, p->source, name);
+      if (b && b->kind == ACT_BIND_ARRAY)
+        return SHELL_DEP_EUNMODELED;
+      if (!b || b->scope != m->stack.depth) {
+        shell_dep_error_t st =
+            act_declare(&m->jobs, p->source,
+                        (act_binding_t){.name = name, .kind = ACT_BIND_UNSET},
+                        m->stack.depth);
+        if (st != SHELL_DEP_OK)
+          return st;
+        binding_event(m, name);
+      }
+      current = (act_completion_t){0};
+      continue;
+    }
     if (op->kind == ACT_ASSIGN || op->kind == ACT_LOCAL) {
       const act_word_t *rhs = p->words + op->words;
       act_word_t selected;
@@ -2156,7 +2173,17 @@ read_request(bool arrays, bool results, bool patterns, bool choices,
         }
         r.count = 1;
       } else {
-        if (r.local || (!atom(s, w) && !(patterns && spelling(s, w, "["))))
+        if (r.local) {
+          if (r.exporting || !identifier(s, w) ||
+              !shell_builtin_plain_scalar_name(s + w.start, w.length))
+            return SHELL_DEP_EUNMODELED;
+          r.local = false;
+          r.words[r.count++].bytes = w;
+          r.site.length = (unsigned)after - r.site.start;
+          at = blanks(s, (unsigned)after, end);
+          continue;
+        }
+        if ((!atom(s, w) && !(patterns && spelling(s, w, "["))))
           return SHELL_DEP_EUNMODELED;
         r.head = w;
       }
@@ -2392,7 +2419,13 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   }
   if (op.kind == ACT_REQUEST) {
     const char *s = p->source;
-    if (spelling(s, r->head, "[")) {
+    if (p->scalar_output && function && spelling(s, r->head, "local") &&
+        r->count == 1 && r->words->role == ACT_LITERAL &&
+        identifier(s, r->words->bytes) &&
+        shell_builtin_plain_scalar_name(s + r->words->bytes.start,
+                                        r->words->bytes.length)) {
+      op.kind = ACT_SHADOW;
+    } else if (spelling(s, r->head, "[")) {
       if (!p->extended_loops || !r->count ||
           r->words[r->count - 1].role != ACT_LITERAL ||
           !spelling(s, r->words[r->count - 1].bytes, "]"))
@@ -3167,16 +3200,19 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
 }
 static bool drain_reserved(const char *s, shell_source_span_t n,
                            shell_source_span_t owner);
-static shell_dep_error_t
-compile_profile(bool arrays, bool results, const shell_act_args_t *positionals,
-                bool children, bool braces, bool extended, bool cases,
-                bool pipes, bool choices, const shell_act_io_t *io,
-                const char *s, size_t length, act_program_t *out) {
+static shell_dep_error_t compile_profile(bool output, bool arrays, bool results,
+                                         const shell_act_args_t *positionals,
+                                         bool children, bool braces,
+                                         bool extended, bool cases, bool pipes,
+                                         bool choices, const shell_act_io_t *io,
+                                         const char *s, size_t length,
+                                         act_program_t *out) {
   act_inventory_t inv;
   shell_dep_error_t st = inventory(children, braces, s, length, &inv);
   if (st != SHELL_DEP_OK)
     return st;
   act_program_t p = {.source = s,
+                     .scalar_output = output,
                      .indexed_arrays = arrays,
                      .results = results,
                      .positionals = positionals,
@@ -3570,10 +3606,10 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
     }
   }
   shell_dep_error_t st = compile_profile(
-      entry->indexed_arrays, entry->saved_results, entry->positionals,
-      entry->subshells, entry->brace_groups, entry->extended_loops,
-      entry->case_dispatch, entry->foreground_pipes, entry->parameter_choices,
-      entry->io, s, n, out);
+      entry->scalar_output, entry->indexed_arrays, entry->saved_results,
+      entry->positionals, entry->subshells, entry->brace_groups,
+      entry->extended_loops, entry->case_dispatch, entry->foreground_pipes,
+      entry->parameter_choices, entry->io, s, n, out);
   if (st != SHELL_DEP_OK)
     return st;
   if (entry->initial_count) {
@@ -4147,7 +4183,9 @@ shell_dep_error_t shell_act_environment(const shell_act_request_t *r,
     const act_binding_t *b = NULL;
     for (unsigned k = m->jobs.bindings; k; --k) {
       const act_binding_t *candidate = m->jobs.saved + k - 1u;
-      if (candidate->exported && same(r->source, n, candidate->name)) {
+      if (candidate->exported &&
+          !(candidate->scope && candidate->kind == ACT_BIND_UNSET) &&
+          same(r->source, n, candidate->name)) {
         b = candidate;
         break;
       }
@@ -4223,8 +4261,8 @@ shell_dep_error_t act_list_words(act_program_t *p, unsigned at, unsigned end,
 
 shell_dep_error_t act_compile(const char *s, size_t length,
                               act_program_t *out) {
-  return compile_profile(false, false, NULL, false, false, false, false, false,
-                         false, NULL, s, length, out);
+  return compile_profile(false, false, false, NULL, false, false, false, false,
+                         false, false, NULL, s, length, out);
 }
 
 static bool test_is(act_field_t v, const char *q) {

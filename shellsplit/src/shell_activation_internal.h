@@ -124,6 +124,7 @@ typedef enum {
   ACT_ARRAY_WRITE,
   ACT_ARRAY_ERASE,
   ACT_ASSIGN,
+  ACT_SHADOW,
   ACT_LOCAL,
   ACT_ATTRIBUTE,
   ACT_UNSET,
@@ -188,6 +189,7 @@ typedef struct {
   const char *source;
   /* Definition ranges precede the root entry point. */
   unsigned entry, definitions, root_end;
+  bool scalar_output;
   bool indexed_arrays;
   bool subshells, has_children, braces;
   const shell_act_args_t *positionals;

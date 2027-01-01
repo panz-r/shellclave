@@ -15769,7 +15769,38 @@ static void crash_cut_needs_the_actual_durable_volume(void) {
   st_policy_free(p2);
 }
 
+static void uninitialized_local_shadows_without_assignment(void) {
+  const char *s = "f(){ local x; emit \"${x-missing}\"; x=new; local x; emit "
+                  "\"$x\"; }; x=old; f; emit \"$x\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.scalar_output = true;
+  e.extended_loops = true;
+  e.parameter_choices = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 3 && !memcmp(s + seen.arg[0], "missing", 7) &&
+        !memcmp(s + seen.arg[1], "new", 3) &&
+        !memcmp(s + seen.arg[2], "old", 3));
+  e.scalar_output = false;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+  s = "f(){ local MODE; run; MODE=red; run; }; MODE=blue; export MODE; f; run";
+  shell_act_initial_t var = {.name = FIELD(11, 4), .absent = true};
+  e.scalar_output = true;
+  e.initial = &var;
+  e.initial_count = 1;
+  e.bank_size = strlen(s);
+  env_seen_t env = {0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe_env, &env, &r) ==
+            SHELL_DEP_OK &&
+        env.count == 3 && env.present[0] && env.length[0] == 4 &&
+        env.length[1] == 3 && env.length[2] == 4);
+}
+
 int main(void) {
+  uninitialized_local_shadows_without_assignment();
   crash_cut_needs_the_actual_durable_volume();
   rewriting_a_scratch_block_breaks_downstream_origin();
   later_repairs_cannot_justify_an_early_consumer();

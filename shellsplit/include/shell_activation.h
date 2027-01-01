@@ -411,6 +411,10 @@ typedef struct {
   /* Opt in to typed saved result operands. Ordinary scalar storage
    * only. Unsupported conversions (including unbacked argv bytes)
    * refuse the route rather than synthesizing a source span. */
+  /* Opt in to ordinary local declarations without an initializer.
+   * Require localvar_inherit off, nounset off, no namerefs, arrays or
+   * special attributes for declared names. */
+  bool scalar_output;
   bool saved_results;
   /* Opt-in ordinary indexed arrays with initially absent, writable,
    * non-exported names. No special attributes, tracing, asynchronous
