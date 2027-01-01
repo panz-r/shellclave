@@ -41,7 +41,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
         ((uint32_t)f->write_fields >> request->args.count) ||
         f->key > request->args.count ||
         (selected &&
-         (f->attempt != selected->attempt ||
+         (f->flow_role != selected->flow_role ||
+          f->attempt != selected->attempt ||
           f->pass_event != selected->pass_event ||
           f->footer != selected->footer || f->marker != selected->marker ||
           f->dash_sensitive != selected->dash_sensitive ||
@@ -65,7 +66,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   }
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
-  sg_act_selection_t found = {.attempt = selected->attempt,
+  sg_act_selection_t found = {.flow_role = selected->flow_role,
+                              .attempt = selected->attempt,
                               .pass_event = selected->pass_event,
                               .footer = selected->footer,
                               .marker = selected->marker,
@@ -114,12 +116,18 @@ typedef struct {
   shell_source_span_t token;
 } attempt_t;
 typedef struct {
+  unsigned ordinal;
+  unsigned char raw;
+  bool known;
+} evidence_t;
+typedef struct {
   const sg_act_rule_t *rule;
   const unsigned char *choices;
   unsigned short widths[SHELL_ACT_EVENTS];
   unsigned decisions;
   size_t *remaining;
   sg_act_result_t result;
+  evidence_t evidence[ACT_JOBS + 1];
   uint16_t events[ACT_STEPS + 1], successes[ACT_STEPS + 1];
   saved_t stack[SHELL_ACT_EVENTS];
   attempt_t inventory[2 * SHELL_ACT_EVENTS];
@@ -540,6 +548,26 @@ static shell_dep_error_t record_attempt(audit_t *a,
     note(a, SG_ACT_DISTINCT_LIMIT, r->site, r->ordinal);
   return SHELL_DEP_OK;
 }
+static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
+                                    const sg_act_selection_t *f) {
+  const sg_act_flow_t *rule = a->rule->flow;
+  if (!rule || f->flow_role == SG_ACT_NO_FLOW)
+    return SHELL_DEP_OK;
+  evidence_t *previous = a->evidence + r->worker;
+  if (f->flow_role == SG_ACT_PRODUCE) {
+    *previous =
+        (evidence_t){.known = true, .ordinal = r->ordinal, .raw = f->raw};
+  } else if (!previous->known)
+    note(a, SG_ACT_FLOW_MISSING, r->site, r->ordinal);
+  else if (!(rule->accepted.bits[previous->raw / 64u] &
+             (UINT64_C(1) << (previous->raw % 64u))) &&
+           a->result.finding == SG_ACT_CLEAR) {
+    note(a, SG_ACT_FLOW_STATUS, r->site, r->ordinal);
+    a->result.prior_status = previous->raw;
+    a->result.other_ordinal = previous->ordinal;
+  }
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t choose_result(audit_t *a, sg_act_selection_t *f) {
   if (!f->alternative)
     return SHELL_DEP_OK;
@@ -601,6 +629,8 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     st = sg_act_helper_select(r, f.helper, &child, &nested);
     if (st != SHELL_DEP_OK)
       return st;
+    if (a->rule->flow && nested.flow_role != SG_ACT_NO_FLOW)
+      return SHELL_DEP_EUNMODELED;
     if (a->rule->check_attempts && nested.attempt) {
       bool clear = a->result.finding == SG_ACT_CLEAR;
       st = record_attempt(a, &child, nested.attempt);
@@ -688,6 +718,9 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       note(a, SG_ACT_TOOL, r->site, r->ordinal);
     }
   }
+  st = flow_event(a, r, &f);
+  if (st != SHELL_DEP_OK)
+    return st;
   st = pass_event(a, r, &f);
   if (st != SHELL_DEP_OK)
     return st;

@@ -6883,7 +6883,38 @@ static void dispatch_ranges_are_not_a_single_route_report(void) {
   st_policy_free(p);
 }
 
+static void only_absent_lookup_may_create(void) {
+  const char *s = "lookup key; case $? in 1) create key;; esac";
+  shell_act_entry_t e = clean;
+  e.case_dispatch = true;
+  e.extended_loops = true;
+  e.fixed_jobs = true;
+  st_policy_t *a = shape("lookup *"), *b = shape("create *");
+  sg_act_outcomes_t outcomes = {{7}};
+  sg_act_form_t forms[] = {{.shape = a,
+                            .flow_role = SG_ACT_PRODUCE,
+                            .outcomes = &outcomes,
+                            .key = 1},
+                           {.shape = b, .flow_role = SG_ACT_CONSUME, .key = 1}};
+  sg_act_flow_t flow = {.accepted = {{2}}};
+  sg_act_rule_t rule = {.forms = forms, .count = 2, .flow = &flow};
+  sg_act_paths_t paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.routes == 3 && paths.min_requests == 1 &&
+        paths.max_requests == 2);
+  s = "if ! lookup key; then create key; fi";
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_MATCH &&
+        paths.witness.finding == SG_ACT_FLOW_STATUS &&
+        paths.witness.prior_status == 2 && paths.witness.ordinal == 1);
+  s = "create key";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_FLOW_MISSING);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  only_absent_lookup_may_create();
   dispatch_ranges_are_not_a_single_route_report();
   three_way_lookup_dispatch_is_exhaustive();
   domain_selection_is_not_a_sample();

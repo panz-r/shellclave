@@ -11,6 +11,11 @@ extern "C" {
 typedef struct {
   uint64_t bits[4];
 } sg_act_outcomes_t;
+typedef enum {
+  SG_ACT_NO_FLOW,
+  SG_ACT_PRODUCE,
+  SG_ACT_CONSUME
+} sg_act_flow_role_t;
 /* Each stable borrowed trie is an explicit external-resolution and
  * outcome premise for precisely the matched argv. Matching forms must
  * agree. A positive key is the actual one-based data field, not a
@@ -108,6 +113,7 @@ typedef struct {
   /* Optional borrowed exact domain replaces raw/other. Do not mix
    * with alternative. Overlapping forms must agree on every member. */
   const sg_act_outcomes_t *outcomes;
+  sg_act_flow_role_t flow_role;
 } sg_act_form_t;
 /* field is the one-based actual helper head. Borrow an independent
  * stable catalog and nonempty set of SG_ACT_OTHER contracts. Helper
@@ -147,6 +153,7 @@ typedef struct {
    * width is the number of possible results, never a status byte. */
   const sg_act_outcomes_t *outcomes;
   unsigned width;
+  sg_act_flow_role_t flow_role;
 } sg_act_selection_t;
 /* On success the key span borrows the reached request's source. */
 shell_dep_error_t sg_act_select(const shell_act_request_t *request,
@@ -312,6 +319,12 @@ typedef struct {
   bool balance_body;  /* With lifo, require all local saves closed at body exit.
                        */
 } sg_act_pass_t;
+/* One declared producer/consumer relation per rule. The most recent
+ * reached producer in this worker must have returned an accepted raw
+ * status. Negation or a successful enclosing list cannot mint evidence. */
+typedef struct {
+  sg_act_outcomes_t accepted;
+} sg_act_flow_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
  * Form array, tries, source and entry remain immutable during the call.
@@ -325,6 +338,7 @@ typedef struct {
    * of nonzero approved identities through evaluation. Missing search
    * evidence is unknown. A matched command trie alone never suffices. */
   bool check_tools;
+  const sg_act_flow_t *flow; /* Optional borrowed relation. */
   /* Count attempts, not raw successes, across this one reached route.
    * Worker requests count in submission order, not scheduling order. */
   bool check_attempts;
@@ -443,6 +457,8 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_FLOW_MISSING,
+  SG_ACT_FLOW_STATUS,
   SG_ACT_RETRY,
   SG_ACT_DISTINCT_LIMIT,
   SG_ACT_PASS_LIMIT,
@@ -488,6 +504,7 @@ typedef struct {
   sg_effect_status_t status;
   shell_dep_error_t analysis;
   sg_act_finding_t finding;
+  unsigned char prior_status; /* SG_ACT_FLOW_STATUS, with other_ordinal. */
   unsigned attempts, distinct_attempts;
   unsigned completed_passes;     /* Only at the selected site. */
   unsigned pass_id, peak_events; /* One-based violation id and observed peak. */
