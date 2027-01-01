@@ -576,6 +576,8 @@ typedef struct {
                       boundary just past the end is valid. */
   bool raw;        /* Include the chosen raw result on every visible request. */
   const unsigned char *classes; /* Borrow 256 result labels instead of raw. */
+  sg_effect_operand_bytes_t
+      environment; /* Nonempty: one exact inherited or local launch name. */
 } sg_act_public_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {

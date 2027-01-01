@@ -60,6 +60,19 @@ shell_dep_error_t sg_trace_request(sg_trace_t *t, const shell_act_request_t *r,
     if (st)
       return st;
   }
+  if (q->environment.length) {
+    bool present;
+    shell_source_span_t value;
+    st = shell_act_environment(r, q->environment.data, q->environment.length,
+                               &present, &value);
+    if (st)
+      return st;
+    st = sg_trace_put(t, present ? 5 : 6,
+                      present ? r->source + value.start : NULL,
+                      present ? value.length : 0);
+    if (st)
+      return st;
+  }
   return SHELL_DEP_OK;
 }
 void sg_trace_close(sg_trace_t *t) { t->end[t->count++] = t->used; }
