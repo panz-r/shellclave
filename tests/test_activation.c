@@ -25422,7 +25422,32 @@ directory_output_follows_the_live_description_and_preserves_a_newline(void) {
         got.report.printed_bytes == 18 && got.emissions == 2);
 }
 
+static void cd_dash_swaps_and_emits_only_the_reached_directory(void) {
+  const char *s = "cd /safe; cd -; cd - 1>&2; pwd/workPWDOLDPWD";
+  unsigned n = 30;
+  shell_act_navigation_t loc = {.cwd = FIELD(n, 5)};
+  shell_act_entry_t e = clean;
+  e.location = &loc;
+  e.bank_size = strlen(s);
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  io.print_stream = true;
+  shell_act_initial_t init[] = {
+      {.name = FIELD(n + 5, 3), .value = FIELD(n, 5), .exported = true},
+      {.name = FIELD(n + 8, 6), .value = FIELD(n, 5), .exported = true}};
+  e.initial = init;
+  e.initial_count = 2;
+  loc.change = nav_answer;
+  sg_act_transcript_t stream = {.inherited = 2,
+                                .exact = {"/work\n/safe\n", 12}};
+  sg_act_rule_t rule = {.stream = &stream};
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.report.prints == 3 &&
+        got.report.directory_changes == 3 && got.report.cwd.start == 3);
+}
+
 int main(void) {
+  cd_dash_swaps_and_emits_only_the_reached_directory();
   directory_output_follows_the_live_description_and_preserves_a_newline();
   pwd_capture_freezes_the_directory_before_later_changes();
   pwd_assignment_is_not_a_directory_change_and_failure_keeps_oldpwd();

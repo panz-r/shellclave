@@ -1230,8 +1230,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (!p->location || !p->location->change)
         return SHELL_DEP_EUNMODELED;
       const shell_act_navigation_t *nav = p->location;
+      shell_act_fds_t local = m->fds;
       if (op->actions || op->pipe_both) {
-        shell_act_fds_t local = m->fds;
         bool ok;
         shell_dep_error_t setup = act_setup(p, op, &m->jobs, args, &m->report,
                                             &local, m->worker, &ok);
@@ -1256,6 +1256,19 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (paths.count != first + 1u)
         return SHELL_DEP_EUNMODELED;
       shell_source_span_t target = paths.fields[first], next_dir = {0};
+      bool back = spelling(p->source, target, "-");
+      if (back) {
+        const act_binding_t *old = NULL;
+        for (unsigned j = m->jobs.bindings; j; j--)
+          if (spelling(p->source, m->jobs.saved[j - 1].name, "OLDPWD")) {
+            old = &m->jobs.saved[j - 1];
+            break;
+          }
+        if (!old || old->scope || old->kind != ACT_BIND_BYTES ||
+            !act_directory_name(p->source, p->bank_size, old->value))
+          return SHELL_DEP_EUNMODELED;
+        target = old->value;
+      }
       bool absolute = target.length && p->source[target.start] == '/';
       if (!target.length || (!first && p->source[target.start] == '-') ||
           (absolute && !act_directory_name(p->source, p->bank_size, target)))
@@ -1290,6 +1303,11 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
             binding_event(m, b->name);
           }
           m->jobs.cwd = next_dir;
+        }
+        if (back) {
+          shell_dep_error_t line = directory_line(m, op, &local);
+          if (line)
+            return line;
         }
         ++m->report.directory_changes;
         raw = 0;
