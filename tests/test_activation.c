@@ -27755,7 +27755,23 @@ static void case_selects_original_capture_after_clobber(void) {
   CHECK(seen.count == 2 && seen.case_match[0] == 1 && seen.case_match[1] == 2);
 }
 
+static void match_driven_return_and_exit_are_not_raw_match_success(void) {
+  const char *s =
+      "f(){ [[ inv42 =~ inv([0-9]+) ]]; return \"${BASH_REMATCH[1]}\"; }; f || "
+      "exit \"${BASH_REMATCH[1]}\"; bad";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = e.decimal_matches = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(!seen.count && r.status == 42);
+}
+
 int main(void) {
+  match_driven_return_and_exit_are_not_raw_match_success();
   case_selects_original_capture_after_clobber();
   match_rhs_cannot_invent_a_second_attempt();
   array_match_chooses_present_or_fallback();
