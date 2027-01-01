@@ -10,9 +10,32 @@ bool act_match_word(const char *s, shell_source_span_t w, bool quoted,
     n -= 2;
   } else if (quoted)
     return false;
-  if (quoted && n == sizeof "${BASH_REMATCH[@]}" - 1 &&
-      !memcmp(p, "${BASH_REMATCH[@]}", n)) {
-    *out = (act_word_t){.role = ACT_MATCH, .limited = true, .bytes = w};
+  /* Constant nonnegative one-digit bounds only. No shell arithmetic. */
+  static const char vector[] = "${BASH_REMATCH[@]";
+  unsigned pos = sizeof vector - 1;
+  if (quoted && n > pos && !memcmp(p, vector, pos) && p[n - 1] == '}') {
+    unsigned first = 0, length = 2;
+    if (pos < n - 1) {
+      if (p[pos++] != ':' || p[pos] < '0' || p[pos] > '9')
+        return false;
+      first = (unsigned)(p[pos++] - '0');
+      if (pos < n - 1) {
+        if (p[pos++] != ':' || p[pos] < '0' || p[pos] > '9')
+          return false;
+        length = (unsigned)(p[pos++] - '0');
+      }
+    }
+    if (pos != n - 1)
+      return false;
+    if (first >= 2)
+      length = 0;
+    else if (length > 2 - first)
+      length = 2 - first;
+    *out = (act_word_t){.role = ACT_MATCH,
+                        .limited = true,
+                        .bytes = w,
+                        .index = (int)first,
+                        .length = length};
     return true;
   }
   /* Like other indexed arrays, an unsubscripted expansion selects zero. */

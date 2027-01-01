@@ -28446,7 +28446,22 @@ static void match_fallback_never_borrows_a_hidden_origin(void) {
   }
 }
 
+static void capture_window_only_forwards_selected_groups(void) {
+  const char *s = "[[ inv42 =~ inv([0-9]+) ]]; bill \"${BASH_REMATCH[@]:1:5}\" "
+                  "\"${BASH_REMATCH[@]:0:0}\" \"${BASH_REMATCH[@]:0:1}\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = e.decimal_matches = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.fields[0] == 2 && seen.match[0].group == 1 && seen.width[0] == 2 &&
+        !seen.last_match[0].group && seen.last_match[0].identity == 1);
+}
+
 int main(void) {
+  capture_window_only_forwards_selected_groups();
   match_fallback_never_borrows_a_hidden_origin();
   overlapping_affixes_leave_the_longest_legal_subgroup();
   unindexed_match_denotes_whole_not_subgroup();
