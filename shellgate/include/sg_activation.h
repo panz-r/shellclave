@@ -377,6 +377,14 @@ typedef struct {
                               aliases. */
   bool dispatched; /* Consumer in a case on the producer's direct raw byte. */
 } sg_act_flow_t;
+/* A successful shell open, not proof of child execution or bytes written.
+ * Borrow a canonical absolute file path. Mode is INPUT, TRUNCATE, APPEND
+ * or UPDATE. Optional nonempty site selects the redirection itself. */
+typedef struct {
+  sg_effect_operand_bytes_t path;
+  shell_act_access_t mode;
+  shell_source_span_t site;
+} sg_act_required_open_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
  * Form array, tries, source and entry remain immutable during the call.
@@ -463,6 +471,8 @@ typedef struct {
   /* Under the IO profile this includes requested file opens, even
    * when setup fails or the descriptor is replaced before launch. */
   bool check_access;
+  const sg_act_required_open_t
+      *required_open; /* Optional per-route obligation. */
   bool
       bound_outputs; /* Count distinct lexical write-open attempts per route. */
   unsigned output_limit; /* Includes failed opens, not descriptor copies. */
@@ -528,6 +538,7 @@ typedef enum {
   SG_ACT_CLEAR,
   SG_ACT_SETUP,
   SG_ACT_OPEN_LIMIT,
+  SG_ACT_MISSING_OPEN,
   SG_ACT_CHANNEL,
   SG_ACT_CLOBBER,
   SG_ACT_HANDLER,
@@ -599,11 +610,12 @@ typedef struct {
   unsigned peak_saved, peak_selected;
   size_t largest_payload;
   unsigned payloads;
-  unsigned target;      /* One-based closure witness; zero for direct fields. */
-  unsigned fd;          /* Final descriptor at a channel witness. */
-  unsigned output_keys; /* Only with bound_outputs. */
-  unsigned open_serial; /* One-based setup witness; on clobber, identifies the
-                           prior open. */
+  unsigned target; /* One-based closure witness; zero for direct fields. */
+  unsigned fd;     /* Final descriptor at a channel witness. */
+  unsigned matched_opens; /* Successful required-open matches. */
+  unsigned output_keys;   /* Only with bound_outputs. */
+  unsigned open_serial;   /* One-based setup witness; on clobber, identifies the
+                             prior open. */
   unsigned denied; /* Missing operation bits at the first access witness. */
   unsigned other_ordinal; /* Earlier lock edge or conflicting write. */
   unsigned output_count,

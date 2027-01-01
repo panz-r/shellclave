@@ -8621,7 +8621,45 @@ static void declared_outputs_cannot_reuse_protected_input(void) {
   st_policy_free(p);
 }
 
+static void append_obligation_cannot_be_vacuous(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  sg_act_required_open_t required = {.path = {"/work/a", 7},
+                                     .mode = SHELL_ACT_APPEND};
+  sg_act_rule_t rule = {.required_open = &required, .cwd = {"/work", 5}};
+  const char *s;
+  sg_act_result_t r;
+  s = ": >>a";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.matched_opens == 1);
+  s = ": >a";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_MISSING_OPEN);
+  s = "true || : >>a";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_MISSING_OPEN);
+  s = ": >>b";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_MISSING_OPEN);
+  required.site = FIELD(2, 3);
+  s = ": >>b; : >>a";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_MISSING_OPEN);
+  io.either = both_open;
+  s = ": >>a || true";
+  sg_act_paths_t paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_MATCH &&
+        paths.witness.finding == SG_ACT_MISSING_OPEN &&
+        !paths.witness.report.status);
+  e.io = NULL;
+  s = "true";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_UNKNOWN);
+}
+
 int main(void) {
+  append_obligation_cannot_be_vacuous();
   declared_outputs_cannot_reuse_protected_input();
   helper_close_set_is_local_to_delegation();
   open_budget_is_route_local_and_counts_attempts();

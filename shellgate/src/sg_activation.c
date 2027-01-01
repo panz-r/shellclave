@@ -275,15 +275,26 @@ static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
     if (st != SHELL_DEP_OK)
       return st;
   }
+  const sg_act_required_open_t *need = rule->required_open;
+  bool candidate =
+      ok && need && need->mode == q->mode &&
+      (!need->site.length || (need->site.start == q->site.start &&
+                              need->site.length == q->site.length));
   bool budget = rule->bound_outputs && q->mode != SHELL_ACT_INPUT;
-  if (!rule->check_access && !workspace && !track && !truncates && !budget)
+  if (!rule->check_access && !workspace && !track && !truncates && !budget &&
+      !candidate)
     return SHELL_DEP_OK;
   sg_act_path_t path;
   if (!sg_act_path_resolve(&view, 0, rule->cwd, &path)) {
-    if (rule->check_access || workspace || track || budget)
+    if (rule->check_access || workspace || track || budget || candidate)
       return SHELL_DEP_EUNMODELED;
     a->unknown_truncation = true;
     return SHELL_DEP_OK;
+  }
+  if (candidate) {
+    sg_act_path_t wanted = {.field = need->path, .length = need->path.length};
+    if (!sg_act_path_compare(&path, &wanted))
+      ++a->result.matched_opens;
   }
   if (truncates || budget) {
     unsigned at = 0, limit = a->truncations;
@@ -1318,6 +1329,9 @@ static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
   if (a->rule->require_setup && a->result.report.setup_failures)
     note(a, SG_ACT_SETUP, a->result.report.failed_action,
          a->result.report.requests);
+  if (a->rule->required_open && !a->result.matched_opens)
+    note(a, SG_ACT_MISSING_OPEN, a->rule->required_open->site,
+         a->result.report.requests);
   unsigned forbidden = a->result.report.fixed_used & ~a->rule->fixed_allowed;
   if (a->rule->check_fixed && forbidden) {
     note(a, SG_ACT_FIXED_BUILTIN,
@@ -1408,9 +1422,10 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
                                 const sg_act_rule_t *rule) {
   audit_t a = {.rule = rule, .result = {.id = rule->id}};
   act_program_t p;
-  shell_dep_error_t st = rule->require_setup && !entry->io
-                             ? SHELL_DEP_EUNMODELED
-                             : act_prepare(source, length, entry, &p);
+  shell_dep_error_t st =
+      (rule->require_setup || rule->required_open) && !entry->io
+          ? SHELL_DEP_EUNMODELED
+          : act_prepare(source, length, entry, &p);
   if (st == SHELL_DEP_OK) {
     p.on_open = audit_open;
     p.observer = &a;
@@ -1444,7 +1459,7 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
   sg_act_paths_t result = {.status = SG_EFFECT_UNKNOWN,
                            .analysis = SHELL_DEP_EUNMODELED};
   act_program_t p;
-  if (rule->require_setup && !entry->io)
+  if ((rule->require_setup || rule->required_open) && !entry->io)
     return result;
   result.analysis = act_prepare(source, length, entry, &p);
   if (result.analysis != SHELL_DEP_OK)
