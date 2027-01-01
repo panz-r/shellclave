@@ -1312,6 +1312,28 @@ static shell_dep_error_t data_event(audit_t *a, const shell_act_request_t *r,
     }
     /* Scanned role checks. */
   }
+  if (spec->environment_count > SHELL_ACT_EVENTS)
+    return SHELL_DEP_ETRUNC;
+  for (size_t j = 0; j < spec->environment_count; j++) {
+    const sg_act_data_env_t *env = spec->environment + j;
+    bool present;
+    shell_source_span_t value;
+    shell_dep_error_t st = shell_act_environment(
+        r, env->name.data, env->name.length, &present, &value);
+    if (st != SHELL_DEP_OK)
+      return st;
+    if (!present)
+      continue;
+    uint64_t classes = sg_act_classes(a->rule->data, value);
+    if ((env->forbid_present || (classes & env->deny)) &&
+        a->result.finding == SG_ACT_CLEAR) {
+      note(a, SG_ACT_DATA_ENV, r->site, r->ordinal);
+      a->result.classes = classes & env->deny;
+      a->result.origin = value;
+      a->result.data_name = (unsigned)j + 1;
+    }
+    /* Export flow. */
+  }
   /* Selected sinks. */
   return SHELL_DEP_OK;
 }

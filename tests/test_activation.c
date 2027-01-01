@@ -10891,7 +10891,54 @@ static void data_guard_requires_an_active_hard_boundary(void) {
   st_policy_free(p);
 }
 
+static void environment_exposure_follows_the_real_exported_value(void) {
+  shell_act_entry_t e = clean;
+  e.parameter_choices = true;
+  e.extended_loops = true;
+  st_policy_t *p = shape("send *");
+  sg_act_mark_t mark = {FIELD(2, 3), 1};
+  sg_act_data_t data = {.marks = &mark, .count = 1};
+  sg_act_data_form_t spec = {.deny_argv = 1};
+  sg_act_form_t f = {.shape = p, .data = &spec};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .data = &data};
+  const char *s;
+  sg_act_result_t r;
+  spec.deny_argv = 0;
+  shell_act_initial_t seed = {.name = FIELD(0, 1), .absent = true};
+  e.initial = &seed;
+  e.initial_count = 1;
+  e.bank_size = 96;
+  sg_act_data_env_t binding = {.name = {"X", 1}, .deny = 1};
+  spec.environment = &binding;
+  spec.environment_count = 1;
+  char buf[96];
+  s = buf;
+  strcpy(buf, "X=key; send plain");
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  strcpy(buf, "X=key; export X; send plain");
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DATA_ENV && r.origin.start == 2 &&
+        r.data_name == 1);
+  strcpy(buf, "X=key send plain");
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DATA_ENV);
+  strcpy(buf, "X=key; export X; X=safe send plain");
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  binding.forbid_present = true;
+  strcpy(buf, "X=; export X; send plain");
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DATA_ENV);
+  e.initial_count = 0;
+  strcpy(buf, "X=key; send plain");
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  environment_exposure_follows_the_real_exported_value();
   data_guard_requires_an_active_hard_boundary();
   code_position_resets_across_transfer_segments();
   attached_code_is_not_the_switch_spelling();

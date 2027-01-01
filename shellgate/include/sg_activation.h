@@ -145,12 +145,21 @@ typedef struct {
                              marker. */
   uint64_t deny_control;
 } sg_act_roles_t;
+/* Exact monitored launch names. A present empty export is not
+ * absence. Missing entry evidence cannot discharge a requirement. */
+typedef struct {
+  sg_effect_operand_bytes_t name;
+  uint64_t deny;
+  bool forbid_present;
+} sg_act_data_env_t;
 /* Per-form data destinations. Empty contract explicitly selects
  * no data. Borrow all declarations and marks throughout analysis. */
 typedef struct {
   uint64_t deny_head, deny_code;
   uint16_t code_fields;        /* Bit j selects data argument j+1. */
   const sg_act_roles_t *roles; /* Optional semantic option/data checks. */
+  const sg_act_data_env_t *environment; /* Borrowed array, NULL if empty. */
+  size_t environment_count;
   uint64_t deny_argv;
 } sg_act_data_form_t;
 typedef struct sg_act_helper sg_act_helper_t;
@@ -639,6 +648,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_DATA_ENV,
   SG_ACT_DATA_BOUNDARY,
   SG_ACT_DATA_CONTROL,
   SG_ACT_DATA_CODE,
@@ -741,7 +751,8 @@ typedef struct {
   unsigned data_field;        /* One-based actual field or zero for non-argument
                                  evidence. */
   shell_source_span_t origin; /* Reached value, not its expansion spelling. */
-  unsigned output_keys;       /* Only with bound_outputs. */
+  unsigned data_name;   /* One-based environment declaration at a witness. */
+  unsigned output_keys; /* Only with bound_outputs. */
   unsigned open_serial; /* One-based setup witness; on clobber, identifies the
                            prior open. */
   unsigned denied; /* Missing operation bits at the first access witness. */
