@@ -7236,7 +7236,31 @@ static void helper_authority_is_not_the_wrapper_status(void) {
   st_policy_free(inner);
 }
 
+static void urgent_dispatch_does_not_authorize_normal_queue(void) {
+  const char *s = "state=urgent; case $state in urgent) page_team ;; normal) "
+                  "enqueue ;; esac";
+  shell_act_entry_t e = clean;
+  e.case_dispatch = true;
+  st_policy_t *a = shape("page_team"), *b = shape("enqueue");
+  sg_effect_operand_bytes_t normal = {"normal", 6};
+  sg_act_handler_t handler = {.subjects = &normal, .count = 1};
+  sg_act_form_t forms[] = {{.shape = a}, {.shape = b, .handler = &handler}};
+  sg_act_rule_t rule = {.forms = forms, .count = 2, .check_handlers = true};
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "state=urgent; case $state in urgent) page_team ;& normal) enqueue ;; "
+      "esac";
+  sg_act_result_t r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.finding == SG_ACT_HANDLER &&
+        r.ordinal == 1 && r.dispatch_id == 1);
+  s = "case normal in normal) enqueue ;; esac";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  CHECK(sg_act_evaluate("enqueue", 7, &e, &rule).finding == SG_ACT_HANDLER);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  urgent_dispatch_does_not_authorize_normal_queue();
   helper_authority_is_not_the_wrapper_status();
   helper_outcomes_do_not_replace_wrapper_status();
   a_stale_equal_status_is_not_a_dispatch_edge();

@@ -41,7 +41,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
         ((uint32_t)f->write_fields >> request->args.count) ||
         f->key > request->args.count ||
         (selected &&
-         (f->flow_role != selected->flow_role ||
+         (f->handler != selected->handler ||
+          f->flow_role != selected->flow_role ||
           f->attempt != selected->attempt ||
           f->pass_event != selected->pass_event ||
           f->footer != selected->footer || f->marker != selected->marker ||
@@ -66,7 +67,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   }
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
-  sg_act_selection_t found = {.flow_role = selected->flow_role,
+  sg_act_selection_t found = {.handler = selected->handler,
+                              .flow_role = selected->flow_role,
                               .attempt = selected->attempt,
                               .pass_event = selected->pass_event,
                               .footer = selected->footer,
@@ -649,6 +651,39 @@ static shell_dep_error_t choose_result(audit_t *a, sg_act_selection_t *f) {
   f->alternative = false;
   return SHELL_DEP_OK;
 }
+static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
+                                       const sg_act_selection_t *form,
+                                       bool delegated) {
+  if (!a->rule->check_handlers || !form->handler)
+    return SHELL_DEP_OK;
+  const sg_act_handler_t *h = form->handler;
+  if (h->count > SG_EFFECT_MAX_RULES)
+    return SHELL_DEP_ETRUNC;
+  const shell_act_case_t *visit = r->dispatch;
+  bool allowed = false;
+  if (visit)
+    for (size_t j = 0; j < h->count; ++j) {
+      sg_effect_operand_bytes_t v = h->subjects[j];
+      if (a->remaining) {
+        size_t cost = v.length == visit->length ? v.length : 0;
+        if (*a->remaining <= cost)
+          return SHELL_DEP_ETRUNC;
+        *a->remaining -= cost + 1;
+      }
+      if (v.length == visit->length &&
+          (!v.length || !memcmp(v.data, visit->subject, v.length))) {
+        allowed = true;
+        break;
+      }
+    }
+  if (!allowed && a->result.finding == SG_ACT_CLEAR) {
+    note(a, SG_ACT_HANDLER, r->site, r->ordinal);
+    a->result.dispatch_id = visit ? visit->identity : 0;
+    if (delegated)
+      a->result.helper = r->executable;
+  }
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
@@ -659,6 +694,9 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   }
   sg_act_selection_t f;
   shell_dep_error_t st = sg_act_select(r, a->rule->forms, a->rule->count, &f);
+  if (st != SHELL_DEP_OK)
+    return st;
+  st = handler_event(a, r, &f, false);
   if (st != SHELL_DEP_OK)
     return st;
   st = record_attempt(a, r, f.attempt);
@@ -695,6 +733,9 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     shell_act_request_t child;
     sg_act_selection_t nested;
     st = sg_act_helper_select(r, f.helper, &child, &nested);
+    if (st != SHELL_DEP_OK)
+      return st;
+    st = handler_event(a, &child, &nested, true);
     if (st != SHELL_DEP_OK)
       return st;
     if (f.helper->independent_outcomes) {

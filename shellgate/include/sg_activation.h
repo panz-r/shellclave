@@ -71,6 +71,13 @@ typedef struct {
   bool idempotent; /* Exempt this attempt, not future invocations. */
 } sg_act_attempt_t;
 typedef struct sg_act_settings sg_act_settings_t;
+/* A selected handler requires an active case and an exact subject
+ * in this borrowed set. Empty set permits no subject. Byte storage
+ * may be NULL only for an empty value. */
+typedef struct {
+  const sg_effect_operand_bytes_t *subjects;
+  size_t count;
+} sg_act_handler_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
   /* NULL declares no nested invocation; otherwise a single successful
@@ -115,6 +122,7 @@ typedef struct {
    * with alternative. Overlapping forms must agree on every member. */
   const sg_act_outcomes_t *outcomes;
   sg_act_flow_role_t flow_role;
+  const sg_act_handler_t *handler; /* NULL for non-handlers. */
 } sg_act_form_t;
 /* field is the one-based actual helper head. Borrow an independent
  * stable catalog and nonempty set of SG_ACT_OTHER contracts. Helper
@@ -158,6 +166,7 @@ typedef struct {
   const sg_act_outcomes_t *outcomes;
   unsigned width;
   sg_act_flow_role_t flow_role;
+  const sg_act_handler_t *handler; /* NULL for non-handlers. */
 } sg_act_selection_t;
 /* On success the key span borrows the reached request's source. */
 shell_dep_error_t sg_act_select(const shell_act_request_t *request,
@@ -351,6 +360,8 @@ typedef struct {
    * of nonzero approved identities through evaluation. Missing search
    * evidence is unknown. A matched command trie alone never suffices. */
   bool check_tools;
+  bool check_handlers; /* Apply handler declarations to direct and delegated
+                          forms. */
   const sg_act_flow_t *flow; /* Optional borrowed relation. */
   /* Count attempts, not raw successes, across this one reached route.
    * Worker requests count in submission order, not scheduling order. */
@@ -470,6 +481,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_HANDLER,
   SG_ACT_FLOW_MISSING,
   SG_ACT_FLOW_DISPATCH,
   SG_ACT_FLOW_SCOPE,
@@ -520,6 +532,7 @@ typedef struct {
   sg_effect_status_t status;
   shell_dep_error_t analysis;
   sg_act_finding_t finding;
+  unsigned dispatch_id; /* Zero for a handler outside a selected dispatch. */
   unsigned char prior_status; /* SG_ACT_FLOW_STATUS, with other_ordinal. */
   unsigned attempts, distinct_attempts;
   unsigned completed_passes;     /* Only at the selected site. */
