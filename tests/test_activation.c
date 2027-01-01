@@ -15893,7 +15893,22 @@ static void printf_choices_bind_the_selected_target(void) {
   CHECK(seen.count == 1 && !memcmp(s + seen.arg[0], "yes", 3));
 }
 
+static void printf_destination_may_be_a_live_array_element(void) {
+  const char *s = "N=([2]=result); A=([1]=\"\" [4]=value); printf -v "
+                  "\"${N[2]}\" '%s' \"${A[@]}\"; emit \"$result\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.scalar_output = true;
+  e.extended_loops = true;
+  e.indexed_arrays = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && !memcmp(s + seen.arg[0], "value", 5));
+}
+
 int main(void) {
+  printf_destination_may_be_a_live_array_element();
   printf_choices_bind_the_selected_target();
   printf_reuse_skips_empty_fields_without_concatenating_sources();
   printf_precision_truncates_bytes_not_characters();
