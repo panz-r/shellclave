@@ -3692,6 +3692,8 @@ static shell_dep_error_t close_call(void *opaque, const char *source,
         return st;
     }
   }
+  if (a->rule->ledger)
+    sg_ledger_unwind(&a->ledger, call->identity, call->site, &a->result);
   if (!flow || !flow->before_unwind)
     return SHELL_DEP_OK;
   for (unsigned i = 0; i < a->evidence_count; ++i) {
@@ -3890,7 +3892,8 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
       p.on_write = audit_write;
     if (rule->check_functions)
       p.on_call = audit_function;
-    if (rule->frame || (rule->flow && rule->flow->before_unwind))
+    if (rule->ledger || rule->frame ||
+        (rule->flow && rule->flow->before_unwind))
       p.on_unwind = close_call;
     if (rule->frame)
       p.on_enter = start_call;
@@ -3945,7 +3948,7 @@ sg_act_paths_t sg_trace_walk(const char *source, size_t length,
     p.on_write = audit_write;
   if (rule->check_functions)
     p.on_call = audit_function;
-  if (rule->frame || (rule->flow && rule->flow->before_unwind))
+  if (rule->ledger || rule->frame || (rule->flow && rule->flow->before_unwind))
     p.on_unwind = close_call;
   if (rule->frame)
     p.on_enter = start_call;

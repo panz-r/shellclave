@@ -650,8 +650,10 @@ typedef struct {
   bool issue;
   bool spend, success_only; /* Consumer invalidates on attempt or, with
                                success_only, on commit. */
-  bool mandatory; /* Producer requires a committing use before replacement or
-                     exit. */
+  bool mandatory;  /* Producer requires a committing use before replacement or
+                      exit. */
+  bool local_call; /* Producer lives only through the issuing activation and its
+                      descendants. */
 } sg_act_revision_t;
 typedef struct {
   uint64_t need, forbid; /* Checked on attempt. */
@@ -1524,6 +1526,7 @@ typedef enum {
   SG_ACT_RESOURCE_PENDING,
   SG_ACT_RESOURCE_VERSION,
   SG_ACT_RESOURCE_UNUSED,
+  SG_ACT_RESOURCE_SCOPE,
   SG_ACT_RESOURCE_PRECONDITION,
   SG_ACT_FLOW_MISSING,
   SG_ACT_FLOW_DISPATCH,

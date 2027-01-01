@@ -157,6 +157,7 @@ typedef struct {
   shell_source_span_t revision;
   unsigned producer;
   bool pending;
+  unsigned call;
 } sg_resource_slot_t;
 typedef struct {
   shell_source_span_t token;
@@ -187,4 +188,6 @@ void sg_ledger_finish(const sg_ledger_t *, const sg_act_ledger_t *,
 shell_dep_error_t sg_ledger_begin(sg_ledger_t *, const sg_act_ledger_t *,
                                   const char *, size_t, sg_act_result_t *)
     SHELL_NONNULL(1, 2, 3, 5);
+void sg_ledger_unwind(sg_ledger_t *, unsigned, shell_source_span_t,
+                      sg_act_result_t *) SHELL_NONNULL(1, 4);
 #endif
