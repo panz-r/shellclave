@@ -109,6 +109,15 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       f.raw = f.other;
   }
   *raw = f.raw;
+  if (f.role == SG_ACT_PAYLOAD) {
+    if (!f.keyed)
+      return SHELL_DEP_EUNMODELED;
+    ++a->result.payloads;
+    if (f.key.length > a->result.largest_payload)
+      a->result.largest_payload = f.key.length;
+    if (a->rule->bound_payload && f.key.length > a->rule->payload_limit)
+      note(a, SG_ACT_PAYLOAD_LIMIT, r->site, r->ordinal);
+  }
   if (a->rule->lock_order && f.role == SG_ACT_RELEASE) {
     if (!r->worker || !f.keyed || !f.key.length)
       return SHELL_DEP_EUNMODELED;

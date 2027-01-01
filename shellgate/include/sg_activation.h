@@ -18,7 +18,8 @@ typedef enum {
   SG_ACT_USE,
   SG_ACT_JOB,
   SG_ACT_ACQUIRE,
-  SG_ACT_RELEASE
+  SG_ACT_RELEASE,
+  SG_ACT_PAYLOAD
 } sg_act_role_t;
 typedef struct {
   const st_policy_t *shape;
@@ -53,6 +54,10 @@ typedef struct {
   size_t count;
   /* Restoration is local to each worker and its synchronous calls. */
   bool lifo;
+  /* SG_ACT_PAYLOAD selects a one-based field. Count bytes delivered,
+   * not characters, quoting, or the canonical transport overhead. */
+  bool bound_payload;
+  size_t payload_limit;
   /* Blocking exclusive lock requests in background workers. Successful
    * acquisitions remain held until successful release or worker exit.
    * Jobs without a proved intervening join may overlap. Cycles indicate
@@ -76,6 +81,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_PAYLOAD_LIMIT,
   SG_ACT_UNDERFLOW,
   SG_ACT_ORDER,
   SG_ACT_UNPREPARED,
@@ -93,6 +99,8 @@ typedef struct {
   unsigned ordinal;
   shell_source_span_t site;
   unsigned peak_saved, peak_selected;
+  size_t largest_payload;
+  unsigned payloads;
   unsigned other_ordinal; /* Earlier lock edge, only for LOCK_CYCLE. */
   uint32_t pending_selected;
   shell_act_report_t report;

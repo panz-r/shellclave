@@ -1377,7 +1377,34 @@ static void locale_guard_qualifies_actual_request_count(void) {
                             &report) != SHELL_DEP_OK);
 }
 
+static void byte_cap_is_not_a_character_cap(void) {
+  st_policy_t *label = shape("label *");
+  sg_act_form_t form = {.shape = label, .role = SG_ACT_PAYLOAD, .key = 1};
+  sg_act_rule_t rule = {.forms = &form,
+                        .count = 1,
+                        .id = 54,
+                        .bound_payload = true,
+                        .payload_limit = 3};
+  shell_act_entry_t e = clean;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+  e.mutable_locale = true;
+  const char *good = "s=éé; LC_ALL=C; (( ${#s} <= 3 )) && label \"$s\"";
+  const char *bad = "s=éé; (( ${#s} <= 3 )) && label \"$s\"";
+  sg_act_result_t r = sg_act_evaluate(good, strlen(good), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && !r.payloads && r.report.status == 1);
+  r = sg_act_evaluate(bad, strlen(bad), &e, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.finding == SG_ACT_PAYLOAD_LIMIT &&
+        r.largest_payload == 4 && r.id == 54);
+  rule.payload_limit = 4;
+  CHECK(sg_act_paths(bad, strlen(bad), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  e.mutable_locale = false;
+  CHECK(sg_act_paths(good, strlen(good), &e, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  st_policy_free(label);
+}
+
 int main(void) {
+  byte_cap_is_not_a_character_cap();
   locale_guard_qualifies_actual_request_count();
   locale_setup_is_explicit_and_scoped();
   multibyte_assignment_is_one_exact_field();
