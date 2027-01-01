@@ -153,6 +153,7 @@ typedef struct {
 typedef struct {
   const sg_act_rule_t *rule;
   const shell_act_args_t *inputs;
+  unsigned queue_origin;
   const shell_record_domain_t *domain;
   uint32_t reserved[ACT_JOBS];
   unsigned char disk[64];
@@ -3330,6 +3331,10 @@ static void audit_record(void *opaque, const act_record_event_t *event) {
   const shell_act_record_t *r = event->record;
   if (q->feed != event->feed || r->start == r->next)
     return;
+  if (!a->queue_origin)
+    a->queue_origin = event->origin;
+  else if (q->single_open && a->queue_origin != event->origin)
+    note(a, SG_ACT_QUEUE_REOPEN, event->site, event->ordinal);
   for (unsigned j = 0; j < a->domain->count; ++j) {
     if (a->domain->end[j] != r->next ||
         (j ? a->domain->end[j - 1u] : 0) != r->start)
