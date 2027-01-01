@@ -588,6 +588,28 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       if (inv->spans[j].start == at)
         return SHELL_DEP_EUNMODELED;
     act_request_t request;
+    if (s[at] == '(') {
+      size_t start_expr, end_expr, after;
+      if (!function || shell_source_arithmetic_command(s, end, at, &start_expr,
+                                                       &end_expr, &after) !=
+                           SHELL_ARITHMETIC_FRAME_COMPLETE)
+        return SHELL_DEP_EUNMODELED;
+      unsigned q = blanks(s, (unsigned)start_expr, (unsigned)end_expr);
+      if (end_expr - q < 2u || s[q] != '$' || s[q + 1] != '#' ||
+          blanks(s, q + 2u, (unsigned)end_expr) != end_expr)
+        return SHELL_DEP_EUNMODELED;
+      if (p->count == ACT_OPS)
+        return SHELL_DEP_ETRUNC;
+      p->ops[p->count++] = (act_op_t){.kind = ACT_ARITY,
+                                      .incoming = link,
+                                      .site = {at, (unsigned)after - at}};
+      shell_dep_error_t err = connector(s, (unsigned)after, end, &request);
+      if (err != SHELL_DEP_OK)
+        return err;
+      link = request.next;
+      at = newlines(s, request.after, end);
+      continue;
+    }
     shell_dep_error_t st = act_request(s, at, end, iterator, &request);
     if (st != SHELL_DEP_OK)
       return st;

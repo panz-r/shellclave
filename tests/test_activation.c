@@ -364,7 +364,26 @@ static void builtins_never_acquire_external_outcomes(void) {
     CHECK(act_compile(bad[j], strlen(bad[j]), &p) != SHELL_DEP_OK);
 }
 
+static void recursive_source_retains_pop_arguments(void) {
+  const char *s = "run(){ (( $# )) || return 0; push_env \"$1\"; run "
+                  "\"${@:2}\"; pop_env \"$1\"; }; run A B";
+  act_program_t p;
+  seen_t seen = {0};
+  shell_act_report_t r;
+  CHECK(act_compile(s, strlen(s), &p) == SHELL_DEP_OK &&
+        act_analyze(&p, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(r.peak_depth == 3 && seen.count == 4 && s[seen.arg[0]] == 'A' &&
+        s[seen.arg[1]] == 'B' && seen.arg[1] == seen.arg[2] &&
+        seen.arg[0] == seen.arg[3]);
+  s = "run(){ (( $# )) || return 0; run \"$@\"; }; run A";
+  CHECK(act_compile(s, strlen(s), &p) == SHELL_DEP_OK &&
+        act_analyze(&p, observe, &seen, &r) == SHELL_DEP_EUNMODELED);
+  s = "run(){ (( $# + 1 )) || return 0; }; run A";
+  CHECK(act_compile(s, strlen(s), &p) == SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  recursive_source_retains_pop_arguments();
   builtins_never_acquire_external_outcomes();
   source_links_forward_calls_and_rejects_bad_suffix();
   only_complete_declaration_prefixes();
