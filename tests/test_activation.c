@@ -14164,7 +14164,43 @@ static void successful_ack_cannot_roll_back_to_a_shorter_prefix(void) {
   st_policy_free(end);
 }
 
+static void
+unacknowledged_success_survives_early_exit_but_not_a_hole_above_it(void) {
+  const char *s = "handle 3; handle 1; ack 1; exit 7123";
+  unsigned n = 33;
+  shell_source_span_t rows[] = {FIELD(n + 0, 1), FIELD(n + 1, 1),
+                                FIELD(n + 2, 1)};
+  shell_act_args_t initial = {rows, 3};
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = true;
+  e.positionals = &initial;
+  e.bank_size = strlen(s);
+  st_policy_t *work = shape("handle *"), *end = shape("ack *");
+  sg_act_form_t f[] = {
+      {.shape = work, .key = 1, .input_event = true},
+      {.shape = end, .key = 1, .checkpoint = SG_ACT_CHECK_ACK}};
+  sg_act_input_t input = {.success_only = true};
+  sg_act_rule_t rule = {.forms = f, .count = 2, .input = &input};
+  input.retire_prefix = true;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "handle 1; handle 2; ack 1; exit 7123";
+  n = 33;
+  e.bank_size = strlen(s);
+  for (unsigned j = 0; j < initial.count; ++j)
+    rows[j].start = n + j;
+
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_INPUT_PENDING);
+  CHECK(got.gap_field == 2 && got.report.explicit_exit);
+  f[1].alternative = true;
+  f[1].other = 7;
+  CHECK(sg_act_paths(s, n, &e, &rule).witness.finding == SG_ACT_INPUT_PENDING);
+  st_policy_free(work);
+  st_policy_free(end);
+}
+
 int main(void) {
+  unacknowledged_success_survives_early_exit_but_not_a_hole_above_it();
   successful_ack_cannot_roll_back_to_a_shorter_prefix();
   late_duplicate_post_cannot_repair_premature_reconciliation();
   acknowledging_the_maximum_is_not_prefix_coverage();

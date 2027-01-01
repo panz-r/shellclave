@@ -685,6 +685,16 @@ static void audit_list(void *opaque, const char *s,
        list->extent != list->population))
     note(a, SG_ACT_PASS_DOMAIN, list->site, ordinal);
 }
+static void settle(audit_t *a, unsigned ordinal) {
+  uint32_t done = a->result.input_mask;
+  uint32_t prefix = done & ~(done + 1u);
+  uint32_t pending = prefix & ~a->result.retired_mask;
+  if (pending && a->result.finding == SG_ACT_CLEAR) {
+    unsigned j = shell_ctz64(pending);
+    a->result.gap_field = j + 1u;
+    note(a, SG_ACT_INPUT_PENDING, a->inputs->fields[j], ordinal);
+  }
+}
 static void close_pass(void *opaque, const shell_act_iteration_t *visit,
                        unsigned worker, unsigned ordinal,
                        act_completion_t completion) {
@@ -2114,8 +2124,11 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       return st;
   }
   if (f.input_event && a->rule->input) {
-    if (r->stage || r->worker)
+    if (r->stage || r->worker) {
+      if (a->rule->input->retire_prefix)
+        return SHELL_DEP_EUNMODELED;
       a->concurrent_inputs = true;
+    }
     st = input_event(a, r, &f);
     if (st != SHELL_DEP_OK)
       return st;
@@ -2385,6 +2398,10 @@ static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
       a->inputs->count % a->rule->input->record_width)
     note(a, SG_ACT_INPUT_SHAPE, (shell_source_span_t){0},
          a->result.report.requests);
+  if (a->rule->input && a->rule->input->retire_prefix && a->inputs &&
+      !a->result.report.blocked) {
+    settle(a, a->result.report.requests);
+  }
   if (a->rule->input && a->rule->input->complete && a->inputs &&
       !a->result.report.blocked) {
     for (unsigned j = 0; j < a->inputs->count; ++j)
@@ -2655,7 +2672,9 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
   act_program_t p;
   shell_dep_error_t st =
       ((rule->require_setup || rule->required_open) && !entry->io) ||
-              (rule->input && !entry->positionals)
+              (rule->input &&
+               (!entry->positionals ||
+                (rule->input->retire_prefix && !rule->input->success_only)))
           ? SHELL_DEP_EUNMODELED
           : act_prepare(source, length, entry, &p);
   if (st == SHELL_DEP_OK && rule->data)
@@ -2710,7 +2729,8 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
                            .analysis = SHELL_DEP_EUNMODELED};
   act_program_t p;
   if (((rule->require_setup || rule->required_open) && !entry->io) ||
-      (rule->input && !entry->positionals))
+      (rule->input && (!entry->positionals || (rule->input->retire_prefix &&
+                                               !rule->input->success_only))))
     return result;
   result.analysis = act_prepare(source, length, entry, &p);
   if (result.analysis == SHELL_DEP_OK && rule->data)

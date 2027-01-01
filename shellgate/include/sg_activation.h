@@ -695,6 +695,9 @@ typedef struct {
   /* Require each ACK to move past the preceding successful frontier.
    * A failed attempt may be retried at the same target. */
   bool advancing;
+  /* With success_only, require successful retirement through the last
+   * contiguous completion on every modeled exit, not past a gap. */
+  bool retire_prefix;
 } sg_act_input_t;
 /* Restrict each selected request to a reached if/elif or while/until
  * body. Optional exact owner span; zero length selects innermost.
@@ -947,6 +950,7 @@ typedef enum {
   SG_ACT_FRAME_RESULT,
   SG_ACT_INPUT_KEY,
   SG_ACT_INPUT_GAP,
+  SG_ACT_INPUT_PENDING,
   SG_ACT_INPUT_ROLLBACK,
   SG_ACT_BRANCH_SCOPE,
   SG_ACT_BRANCH_LIMIT,
