@@ -870,6 +870,11 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
     previous->iteration = r->iteration ? r->iteration->id : 0;
   } else if (!previous->known)
     note(a, SG_ACT_FLOW_MISSING, r->site, r->ordinal);
+  else if (rule->forwarded_dispatch &&
+           (previous->delegated || !r->dispatch ||
+            !r->dispatch->status_subject ||
+            r->dispatch->forwarded != previous->ordinal + 1u))
+    note(a, SG_ACT_FLOW_DISPATCH, r->site, r->ordinal);
   else if (rule->dispatched &&
            (previous->delegated || !r->dispatch ||
             !r->dispatch->status_subject ||

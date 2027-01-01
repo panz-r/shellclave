@@ -491,6 +491,9 @@ typedef struct {
   bool invalidate_outputs; /* IO output attempts invalidate the current worker
                               slot. With keyed, compare exact field bytes, not
                               aliases. */
+  /* Like dispatched, but permit proved raw forwarding. If both are
+   * requested the direct constraint still applies. */
+  bool forwarded_dispatch;
   bool dispatched; /* Consumer in a case on the producer's direct raw byte. */
 } sg_act_flow_t;
 /* A successful shell open, not proof of child execution or bytes written.
