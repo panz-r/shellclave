@@ -18767,6 +18767,29 @@ static void output_budget_counts_real_passes(void) {
   CHECK(got.finding == SG_ACT_STREAM_LIMIT && got.emitted == 4);
 }
 
+static void raw_line_breaks_split_a_single_audit_event(void) {
+  const char *s = "printf '%s\\n' 'a\\nb' >>log";
+  shell_act_entry_t e = clean;
+  shell_act_io_t io = {.print_stream = true,
+                       .read_mask = 1,
+                       .write_mask = 6,
+                       .resolve = io_answer};
+  e.io = &io;
+  e.scalar_output = true;
+  e.extended_loops = true;
+  e.brace_groups = true;
+  sg_act_transcript_t stream = {.one_record = true, .delimiter = '\n'};
+  sg_act_rule_t rule = {.stream = &stream};
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "printf '%b\\n' 'a\\nb' >>log";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_STREAM_FRAME);
+  s = "printf abc";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_STREAM_FRAME);
+}
+
 static void empty_number_writes_zero_but_fails(void) {
   const char *s = "printf '%d' '' || printf failed";
   shell_act_entry_t e = clean;
@@ -18791,6 +18814,7 @@ static void empty_number_writes_zero_but_fails(void) {
 
 int main(void) {
   empty_number_writes_zero_but_fails();
+  raw_line_breaks_split_a_single_audit_event();
   output_budget_counts_real_passes();
   zero_byte_emissions_are_distinct_events();
   one_open_persists_across_function_calls();

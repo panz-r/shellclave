@@ -305,6 +305,9 @@ typedef struct {
   unsigned events; /* Exact call count at route exit. */
   bool limit_bytes;
   uint64_t max_bytes; /* Across all selected calls on the route. */
+  bool one_record;
+  unsigned char
+      delimiter; /* Exactly one terminal separator per selected call. */
 } sg_act_transcript_t;
 /* Policy over successfully materialized scalar outputs, not arbitrary
  * shell assignments. Names and values borrow the source bank. */
@@ -1250,6 +1253,7 @@ typedef enum {
   SG_ACT_STREAM_REOPEN,
   SG_ACT_STREAM_COUNT,
   SG_ACT_STREAM_LIMIT,
+  SG_ACT_STREAM_FRAME,
   SG_ACT_TRANSCRIPT,
   SG_ACT_WRITE_ARGUMENT,
   SG_ACT_WRITE_BUDGET,
