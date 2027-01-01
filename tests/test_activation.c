@@ -34853,7 +34853,50 @@ static void counter_control_fields(void) {
   }
 }
 
+static void counter_builtin_fields(void) {
+  {
+    char bank[4096] = "i=2; test \"$((i*3))\" -eq 6 && printf -v output '%s' "
+                      "\"$((i+7))\"; hit \"$output\"";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    e.scalar_output = true;
+    st_policy_t *a = shape("hit 9");
+    sg_act_form_t f = {.shape = a};
+    sg_act_rule_t rule = {.forms = &f, .count = 1};
+    sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
+    CHECK(got.status == SG_EFFECT_NO_MATCH && got.report.requests == 1);
+    st_policy_free(a);
+  }
+  {
+    {
+      char bank[4096] = "i=2; test \"$((i++))\" -eq 2";
+      unsigned n = (unsigned)strlen(bank);
+      shell_source_span_t storage[1024];
+      shell_act_numbers_t numbers;
+      CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                      &numbers) == SHELL_DEP_OK);
+      shell_act_entry_t e = clean;
+      e.extended_loops = true;
+      e.numbers = &numbers;
+      e.bank_size = numbers.used;
+      seen_t seen = {0};
+      shell_act_report_t report = {0};
+      CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+            SHELL_DEP_EUNMODELED);
+      CHECK(!seen.count);
+    }
+  }
+}
+
 int main(void) {
+  counter_builtin_fields();
   counter_control_fields();
   counter_snapshot_lists();
   counter_argv_projection();
