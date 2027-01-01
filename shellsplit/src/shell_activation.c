@@ -1252,7 +1252,7 @@ static shell_dep_error_t read_request(bool patterns, const char *s,
         }
         r.count = 1;
       } else {
-        if (r.local || !atom(s, w))
+        if (r.local || (!atom(s, w) && !(patterns && spelling(s, w, "["))))
           return SHELL_DEP_EUNMODELED;
         r.head = w;
       }
@@ -1281,9 +1281,10 @@ static shell_dep_error_t read_request(bool patterns, const char *s,
         }
         if (!job_ref(s, w, false, &r.words[r.count].bytes))
           return SHELL_DEP_EUNMODELED;
-      } else if (spelling(s, r.head, "test") &&
+      } else if ((spelling(s, r.head, "test") || spelling(s, r.head, "[")) &&
                  (spelling(s, w, "=") || spelling(s, w, "!=") ||
-                  spelling(s, w, "==") || spelling(s, w, "!"))) {
+                  spelling(s, w, "==") || spelling(s, w, "]") ||
+                  spelling(s, w, "!"))) {
         r.words[r.count].bytes = w;
       } else if (!act_operand(s, w, iterator, &r.words[r.count])) {
         if (!patterns || !act_pattern_word(s, w))
@@ -1447,7 +1448,14 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   }
   if (op.kind == ACT_REQUEST) {
     const char *s = p->source;
-    if (p->extended_loops && spelling(s, r->head, "test")) {
+    if (spelling(s, r->head, "[")) {
+      if (!p->extended_loops || !r->count ||
+          r->words[r->count - 1].role != ACT_LITERAL ||
+          !spelling(s, r->words[r->count - 1].bytes, "]"))
+        return SHELL_DEP_EUNMODELED;
+      op.kind = ACT_TEST;
+      --op.count;
+    } else if (p->extended_loops && spelling(s, r->head, "test")) {
       op.kind = ACT_TEST;
     } else if (spelling(s, r->head, "break") ||
                spelling(s, r->head, "continue")) {

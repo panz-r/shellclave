@@ -5826,7 +5826,26 @@ static void predicate_filter_selects_a_specific_transfer(void) {
         !report.status);
 }
 
+static void bracket_filter_excludes_its_closing_word(void) {
+  const char *s = "for x in a b; do [ \"$x\" != a ] && op \"$x\"; done";
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  seen_t seen = {.status = {0}};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && s[seen.arg[0]] == 'b' && !report.status);
+  s = "[ x";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+        SHELL_DEP_EUNMODELED);
+  s = "[ ]";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        report.status == 1);
+}
+
 int main(void) {
+  bracket_filter_excludes_its_closing_word();
   predicate_filter_selects_a_specific_transfer();
   guard_values_are_decoded_at_each_iteration();
   numeric_test_error_is_neither_false_nor_true();
