@@ -129,7 +129,7 @@ typedef struct {
 typedef struct {
   const sg_act_rule_t *rule;
   const unsigned char *choices;
-  unsigned short widths[SHELL_ACT_EVENTS];
+  unsigned short widths[2 * SHELL_ACT_EVENTS];
   unsigned decisions;
   size_t *remaining;
   sg_act_result_t result;
@@ -693,6 +693,11 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     st = sg_act_helper_select(r, f.helper, &child, &nested);
     if (st != SHELL_DEP_OK)
       return st;
+    if (f.helper->independent_outcomes) {
+      st = choose_result(a, &nested);
+      if (st != SHELL_DEP_OK)
+        return st;
+    }
     if (a->rule->flow && nested.flow_role != SG_ACT_NO_FLOW)
       return SHELL_DEP_EUNMODELED;
     if (a->rule->check_attempts && nested.attempt) {
@@ -1061,7 +1066,7 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
   unsigned minimum = SHELL_ACT_EVENTS, maximum = 0, peak = 0;
   unsigned min_dispatches = UINT32_MAX, max_dispatches = 0,
            min_arms = UINT32_MAX, max_arms = 0, max_forced = 0;
-  unsigned char choices[SHELL_ACT_EVENTS] = {0};
+  unsigned char choices[2 * SHELL_ACT_EVENTS] = {0};
   size_t remaining = 1u << 22;
   for (;;) {
     audit_t a = {.rule = rule,
