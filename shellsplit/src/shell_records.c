@@ -569,18 +569,39 @@ shell_record_activation_guard(shell_record_bytes_t guard,
   if (guard.length > SHELL_RECORD_INPUT_LIMIT)
     return SHELL_RECORD_LIMITED;
   shell_record_bytes_t word;
-  if (!entry->ordinary_targets || !take_word(&guard, &word))
+  if (!entry->ordinary_targets)
+    return SHELL_RECORD_UNKNOWN;
+  bool quoted = array && guard.length >= 6u && !memcmp(guard.data, "IFS=", 4) &&
+                (guard.data[4] == '\'' || guard.data[4] == '"');
+  if (quoted) {
+    size_t stop = 5;
+    while (stop < guard.length && guard.data[stop] != guard.data[4])
+      ++stop;
+    if (stop + 1u >= guard.length || !inline_blank(guard.data[stop + 1u]))
+      return SHELL_RECORD_UNKNOWN;
+    word = (shell_record_bytes_t){guard.data, stop + 1u};
+    ++stop;
+    while (stop < guard.length && inline_blank(guard.data[stop]))
+      ++stop;
+    guard.data += stop;
+    guard.length -= stop;
+  } else if (!take_word(&guard, &word))
     return SHELL_RECORD_UNKNOWN;
   shell_record_bytes_t ifs = entry->ifs;
   bool temporary = word.length >= 4u && !memcmp(word.data, "IFS=", 4u);
   if (temporary) {
     ifs = (shell_record_bytes_t){word.data + 4u, word.length - 4u};
+    if (quoted) {
+      ++ifs.data;
+      ifs.length -= 2u;
+    }
     if (is_word(ifs, "''") || is_word(ifs, "\"\""))
       ifs.length = 0;
     /* Restrict assignment RHS to literal separator bytes. Do not treat
      * a decoded spelling such as quoted 'IFS=' as an assignment role. */
     for (size_t j = 0; j < ifs.length; ++j)
-      if (!shell_ascii_in(":,._-", ifs.data[j]))
+      if (!shell_ascii_in(":,._-", ifs.data[j]) &&
+          !(quoted && inline_blank(ifs.data[j])))
         return SHELL_RECORD_UNKNOWN;
     if (!take_word(&guard, &word))
       return SHELL_RECORD_UNKNOWN;

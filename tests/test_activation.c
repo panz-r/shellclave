@@ -29860,7 +29860,31 @@ static void array_target_is_an_option_value_not_a_trailing_assignment(void) {
   CHECK(seen.fields[0] == 2 && seen.fields[1] == 3 && r.record_failures == 1);
 }
 
+static void mixed_ifs_array_does_not_trim_nonwhitespace_empty_cells(void) {
+  const char *s = "IFS=' :' read -ra items; emit \"${items[@]}\"; emit "
+                  "\"${items[1]}\"; read -ra items; emit \"${items[@]}\" a : : "
+                  "b: \nx:y z\n0123456789101112131415";
+  unsigned n = 99;
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = e.conditions = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.bank_size = n + 17 + 22;
+  shell_act_feed_t feed = {.bytes = FIELD(n, 17), .seekable = true};
+  shell_act_inputs_t input = {
+      .feeds = &feed, .count = 1, .array_indices = FIELD(n + 17, 22)};
+  shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+  e.io = &io;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  input.known_ifs = true;
+  input.ifs = (shell_record_bytes_t){" ", 1};
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(seen.fields[0] == 3 && !seen.width[1] && seen.fields[2] == 2 &&
+        seen.width[2] == 3);
+}
+
 int main(void) {
+  mixed_ifs_array_does_not_trim_nonwhitespace_empty_cells();
   array_target_is_an_option_value_not_a_trailing_assignment();
   marked_target_not_licensed_by_identical_payload();
   overlay_that_covers_every_old_cell_is_a_fresh_population();
