@@ -126,6 +126,14 @@ shell_dep_error_t sg_trace_request(sg_trace_t *t, const shell_act_request_t *r,
           return st;
       }
   }
+  if (q->pass_key) {
+    if (!r->iteration || !r->iteration->name.length || r->iteration->guard)
+      return SHELL_DEP_EUNMODELED;
+    shell_source_span_t item = r->iteration->item;
+    st = sg_trace_put(t, 12, r->source + item.start, item.length);
+    if (st)
+      return st;
+  }
   return SHELL_DEP_OK;
 }
 void sg_trace_close(sg_trace_t *t) { t->end[t->count++] = t->used; }
