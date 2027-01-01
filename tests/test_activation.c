@@ -13599,7 +13599,24 @@ static void index_parameters_keep_their_own_invocation(void) {
         s[seen.arg[0]] == 'y' && s[seen.arg[2]] == 'x');
 }
 
+static void element_assignment_freezes_supplier_across_replacement(void) {
+  const char *s =
+      "f(){ local X=\"${A[2]}\"; A=([2]=new); alpha \"$X\"; }; A=([2]=old); "
+      "X=outer; export V=\"${A[2]}\"; f; beta \"$X\"; gamma \"$V\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.indexed_arrays = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 3 && seen.arg[0] == seen.arg[2] &&
+        !memcmp(s + seen.arg[1], "outer", 5) &&
+        !memcmp(s + seen.arg[0], "old", 3));
+}
+
 int main(void) {
+  element_assignment_freezes_supplier_across_replacement();
   index_parameters_keep_their_own_invocation();
   sparse_dispatch_visits_only_defined_indices();
   quoted_hole_is_one_empty_argument_not_a_missing_word();

@@ -2017,7 +2017,11 @@ read_request(bool arrays, bool results, bool patterns, bool choices,
         shell_source_span_t rhs = {w.start + width + 1u, w.length - width - 1u},
                             ref;
         act_op_t member = {0};
-        if (results && pipeline_word(s, rhs, &member)) {
+        if (arrays && act_array_word(s, rhs, r.words)) {
+          if (r.words[0].role != ACT_ELEMENT)
+            return SHELL_DEP_EUNMODELED;
+          r.assign = true;
+        } else if (results && pipeline_word(s, rhs, &member)) {
           r.assign = true;
           r.words[0] = (act_word_t){.role = ACT_MEMBER,
                                     .bytes = rhs,
@@ -2525,6 +2529,7 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
         return SHELL_DEP_EUNMODELED;
       if (!p->indexed_arrays ||
           (op.kind != ACT_REQUEST && op.kind != ACT_CALL &&
+           op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL &&
            op.kind != ACT_TEST && op.kind != ACT_REPLACE))
         return SHELL_DEP_EUNMODELED;
     } else if (r->words[i].role == ACT_VALUES || r->words[i].role == ACT_KEYS) {
