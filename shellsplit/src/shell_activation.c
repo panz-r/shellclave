@@ -620,7 +620,20 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     unsigned char raw = op->value;
     if (op->kind == ACT_RECORD) {
       const shell_act_inputs_t *inputs = p->io->inputs;
-      const shell_act_fd_t *handle = m->fds.slot + op->input_fd;
+      shell_act_fds_t local = m->fds;
+      if (op->actions) {
+        bool success;
+        shell_dep_error_t setup = act_setup(p, op, &m->jobs, args, &m->report,
+                                            &local, m->worker, &success);
+        if (setup != SHELL_DEP_OK)
+          return setup;
+        if (!success) {
+          setup_failed = true;
+          raw = 1;
+          goto complete_command;
+        }
+      }
+      const shell_act_fd_t *handle = local.slot + op->input_fd;
       unsigned key;
       shell_dep_error_t st = shell_act_feed(
           p->source, p->bank_size, inputs->feeds, inputs->count, handle, &key);
@@ -3215,6 +3228,15 @@ static shell_dep_error_t compile_record(act_program_t *p, unsigned at,
   unsigned stop = at;
   while (stop < end && !shell_ascii_in(";&|<>\n", s[stop]))
     ++stop;
+  /* An unquoted decimal immediately followed by a redirect belongs
+   * to setup. Never accept it as the value of -u, -N, -n or -d. */
+  if (stop < end && (s[stop] == '<' || s[stop] == '>')) {
+    unsigned first = stop;
+    while (first > at && shell_ascii_digit((unsigned char)s[first - 1u]))
+      --first;
+    if (first > at && (s[first - 1u] == ' ' || s[first - 1u] == '\t'))
+      stop = first;
+  }
   shell_record_entry_t entry = {.ordinary_targets = true,
                                 .character_mode =
                                     SHELL_DEP_ENTRY_CHARACTERS_C_POSIX};
@@ -3244,6 +3266,9 @@ static shell_dep_error_t compile_record(act_program_t *p, unsigned at,
     p->words[p->used++] = (act_word_t){
         .bytes = {(unsigned)(target.data - s), (unsigned)target.length}};
   }
+  shell_dep_error_t setup = compound_setup(p, &op, end, &stop);
+  if (setup != SHELL_DEP_OK)
+    return setup;
   shell_dep_error_t st = connector(s, stop, end, tail);
   if (st != SHELL_DEP_OK || tail->background)
     return SHELL_DEP_EUNMODELED;
