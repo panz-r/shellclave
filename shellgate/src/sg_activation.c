@@ -1883,7 +1883,8 @@ static shell_dep_error_t service_event(audit_t *a, const shell_act_request_t *r,
   const sg_act_change_t *x = form->change;
   if (!x)
     return SHELL_DEP_OK;
-  if (r->worker || r->stage || form->helper || (x->set & x->clear))
+  if (r->worker || r->stage || form->helper || (x->set & x->clear) ||
+      (x->failure_set & x->failure_clear))
     return SHELL_DEP_EUNMODELED;
   uint64_t old = a->result.state;
   if ((old & x->need) != x->need || (old & x->forbid))
@@ -1892,6 +1893,8 @@ static shell_dep_error_t service_event(audit_t *a, const shell_act_request_t *r,
                     (UINT64_C(1) << (form->raw % 64u)))
                  : !form->raw)
     a->result.state = (old & ~x->clear) | x->set;
+  else
+    a->result.state = (old & ~x->failure_clear) | x->failure_set;
   return service_check(a, r);
 }
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
