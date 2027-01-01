@@ -4550,6 +4550,27 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       unsigned live = 0;
       for (unsigned j = 0; j < a->ledger->count; ++j)
         live += (a->ledger->rows[j].facts & q->protect) != 0;
+      if (a->trace &&
+          (a->trace->view->cleanup_steps || a->trace->view->cleanup_keys)) {
+        st = sg_trace_put(a->trace, 68, &live, sizeof live);
+        if (st)
+          return st;
+        if (a->trace->view->cleanup_keys)
+          for (unsigned i = 0; i < a->ledger->count; ++i) {
+            const sg_resource_slot_t *row =
+                a->ledger->rows + a->ledger->order[i];
+            uint64_t visible = row->facts & q->protect;
+            if (!visible)
+              continue;
+            st = sg_trace_put(a->trace, 69, a->bank + row->key.start,
+                              row->key.length);
+            if (st)
+              return st;
+            st = sg_trace_put(a->trace, 70, &visible, sizeof visible);
+            if (st)
+              return st;
+          }
+      }
       if (live > a->result.peak_cleanup)
         a->result.peak_cleanup = live;
       if (q->live_limit && live > q->live_limit)
@@ -6583,6 +6604,9 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
     return result;
   if (trace && (trace->view->exit_steps || trace->view->exit_values) &&
       (!rule->exit_rule || !entry->exit_actions))
+    return result;
+  if (trace && (trace->view->cleanup_steps || trace->view->cleanup_keys) &&
+      (!rule->exit_rule || !rule->exit_rule->protect))
     return result;
   if (trace && (trace->view->fill_shapes || trace->view->input_values) &&
       !rule->queue)

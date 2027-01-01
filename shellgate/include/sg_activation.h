@@ -2710,6 +2710,10 @@ typedef struct {
    * and expanded phase vector. exit_values includes exact data fields.
    * Requires exit_rule; unlike install_steps ignores replaced plans. */
   bool exit_steps, exit_values;
+  /* Require exit_rule.protect. After each declared resource request
+   * compare the count of live protected keys. cleanup_keys also
+   * compares the sorted keys and protected masks, not row indices. */
+  bool cleanup_steps, cleanup_keys;
 } sg_act_view_t;
 typedef struct {
   sg_effect_status_t status;

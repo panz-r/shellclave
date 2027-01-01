@@ -34004,7 +34004,40 @@ static void exit_dispatch_views(void) {
   st_policy_free(a);
 }
 
+static void exit_protection_views(void) {
+  const char *s = "make A; trap 'ack A' EXIT";
+  shell_act_entry_t e = exit_entry;
+  st_policy_t *a = shape("make *"), *b = shape("ack *"), *z = shape("use *");
+  sg_act_resource_t create = {.set = 4}, cleaner = {.clear = 4}, other = {0};
+  sg_act_form_t f[] = {{.shape = a, .key = 1, .resource = &create},
+                       {.shape = b, .key = 1, .resource = &cleaner},
+                       {.shape = z, .key = 1, .resource = &other}};
+  sg_act_ledger_t ledger = {0};
+  sg_act_exit_rule_t policy = {.protect = 4};
+  sg_act_rule_t rule = {
+      .forms = f, .count = 3, .ledger = &ledger, .exit_rule = &policy};
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  const char *other_world = "make B; trap 'ack B' EXIT";
+  sg_act_world_t left = {s, strlen(s), &e, &rule},
+                 right = {other_world, strlen(other_world), &e, &rule};
+  sg_act_view_t view = {.cleanup_steps = true};
+  CHECK(sg_act_compare(&left, &right, &view).status == SG_EFFECT_NO_MATCH);
+  view.cleanup_keys = true;
+  CHECK(sg_act_compare(&left, &right, &view).status == SG_EFFECT_MATCH);
+  view.cleanup_keys = false;
+  right.source = "use A; use A";
+  right.length = strlen(right.source);
+  CHECK(sg_act_compare(&left, &right, &view).status == SG_EFFECT_MATCH);
+  policy.protect = 0;
+  CHECK(sg_act_compare(&left, &right, &view).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(a);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  exit_protection_views();
   exit_dispatch_views();
   exit_write_views();
   exit_result_freshness();
