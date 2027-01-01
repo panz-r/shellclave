@@ -1544,10 +1544,13 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
     else
       allowed = key_equal(r->source, form->key, v->item);
   }
-  if (h->source_key && !h->source_family)
+  if ((h->source_key || h->forwarded_source) && !h->source_family)
     return SHELL_DEP_EUNMODELED;
   if (allowed && h->source_family) {
-    unsigned id = visit->status_subject ? visit->producer : 0;
+    unsigned id =
+        visit->status_subject
+            ? (h->forwarded_source ? visit->forwarded : visit->producer)
+            : 0;
     if (!id || a->stage_keys[id - 1].family != h->source_family)
       allowed = false;
     else if (h->source_key) {

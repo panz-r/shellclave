@@ -110,6 +110,8 @@ typedef struct {
    * Compare the handler key with that request when source_key is set. */
   uint64_t source_family;
   bool source_key;
+  /* Permit forwarding through list results with source_family. */
+  bool forwarded_source;
 } sg_act_handler_t;
 /* Bit i addresses final descriptor i (0..9). Unset bits impose no
  * condition. A grant describes a capability, never actual byte use. */
