@@ -142,6 +142,7 @@ static bool slice_decimal(const char *s, unsigned n, unsigned *cursor,
 static bool length_compare(size_t n, act_compare_t op, unsigned limit);
 typedef struct {
   const act_program_t *program;
+  shell_act_fds_t fds;
   const shell_act_iteration_t *iteration;
   const shell_act_case_t *dispatch;
   shell_act_model_fn model;
@@ -313,6 +314,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     }
     if (op->negated)
       context.tested = true;
+    bool setup_failed = false;
     unsigned char raw = op->value;
     if (op->kind == ACT_LOCAL_FLAGS) {
       unsigned d = m->stack.depth;
@@ -971,7 +973,21 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         return st;
       if (projected.failed)
         return expansion_failure(m, &projected, out);
+      shell_act_fds_t local_fds;
+      if (op->actions) {
+        local_fds = m->fds;
+        bool ok;
+        st = act_setup(p, op, &m->jobs, args, &m->report, &local_fds, &ok);
+        if (st != SHELL_DEP_OK)
+          return st;
+        if (!ok) {
+          setup_failed = true;
+          raw = 1;
+          goto complete_command;
+        }
+      }
       shell_act_request_t r = {
+          .fds = p->io ? (op->actions ? &local_fds : &m->fds) : NULL,
           .source = p->source,
           .globs = projected.events,
           .glob_count = projected.used,
@@ -1045,13 +1061,14 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
      * reached commands. A skipped AND/OR suffix can leave a nonzero
      * status without an exit. Do not retest it at a compound boundary.
      * A function invocation, in contrast, is a new simple command. */
+  complete_command:
     if (op->negated)
       raw = raw ? 0u : 1u;
     bool compound = op->kind == ACT_CASE || op->kind == ACT_IF ||
                     op->kind == ACT_FOR || op->kind == ACT_LIST ||
                     op->kind == ACT_WHILE || op->kind == ACT_UNTIL;
     current = act_complete(raw, p->errexit, context.tested || compound, false);
-    if (op->kind == ACT_REQUEST && !op->negated)
+    if (op->kind == ACT_REQUEST && !op->negated && !setup_failed)
       current.producer = m->report.requests;
     if (current.reason != ACT_FALLTHROUGH)
       break;
@@ -1066,6 +1083,12 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
                      .context = context,
                      .mode = p->character_mode,
                      .options = p->options};
+  if (p->io) {
+    shell_dep_error_t init =
+        act_fd_seed(p->io->read_mask, p->io->write_mask, &m.fds);
+    if (init != SHELL_DEP_OK)
+      return init;
+  }
   for (unsigned i = 0; i < p->initial_count; ++i) {
     const shell_act_initial_t *seed = p->initial + i;
     if (!seed->absent)

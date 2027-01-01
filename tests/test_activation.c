@@ -112,7 +112,7 @@ typedef struct {
   uint64_t executables[128];
   uint32_t masks[128];
   unsigned char status[128];
-  unsigned modes[128];
+  unsigned modes[128], in_fd[128], out_fd[128], err_fd[128];
   unsigned depth[128], arg[128], head[128];
   bool tested[128];
 } seen_t;
@@ -122,6 +122,11 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
   unsigned n = s->count++;
   CHECK(r->ordinal == n && n < 128);
   s->workers[n] = r->worker;
+  if (r->fds) {
+    s->in_fd[n] = r->fds->slot[0].origin;
+    s->out_fd[n] = r->fds->slot[1].origin;
+    s->err_fd[n] = r->fds->slot[2].origin;
+  }
   if (r->dispatch) {
     s->arm[n] = r->dispatch->entry;
     s->producer[n] = r->dispatch->producer;
@@ -7561,7 +7566,51 @@ static void setup_budget_is_not_per_command(void) {
         r.actions == 2);
 }
 
+static void external_setup_is_temporary(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  act_program_t p = {.source = "okbad", .io = &io, .count = 2};
+  seen_t seen = {0};
+  shell_act_report_t report;
+  p.ops[0] = (act_op_t){.kind = ACT_REQUEST, .actions = 1};
+  p.ops[1].kind = ACT_REQUEST;
+  p.redirect[0] = (act_redir_t){
+      .dst = 1, .mode = SHELL_ACT_TRUNCATE, .target = {.bytes = FIELD(0, 2)}};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 2 && seen.out_fd[0] == 11 && seen.out_fd[1] == 2 &&
+        report.opens == 1);
+  io.resolve = NULL;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_EUNMODELED &&
+        seen.count == 2);
+}
+
+static void failed_open_produces_status_without_a_request(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  act_program_t p = {.source = "okbad", .io = &io, .count = 2};
+  seen_t seen = {0};
+  shell_act_report_t report;
+  p.ops[0] = (act_op_t){.kind = ACT_REQUEST, .actions = 1};
+  p.ops[1].kind = ACT_REQUEST;
+  p.redirect[0] = (act_redir_t){
+      .dst = 1, .mode = SHELL_ACT_TRUNCATE, .target = {.bytes = FIELD(0, 2)}};
+  p.redirect[0].target.bytes = FIELD(2, 3);
+  p.ops[1].incoming = ACT_OR;
+  p.errexit = true;
+  seen.status[0] = 27;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 1 && report.status == 27 && report.setup_failures == 1);
+  p.ops[1].incoming = ACT_ALWAYS;
+  seen = (seen_t){0};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        !seen.count && report.status == 1);
+  p.ops[0].negated = true;
+  p.count = 1;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        !seen.count && !report.status);
+}
+
 int main(void) {
+  failed_open_produces_status_without_a_request();
+  external_setup_is_temporary();
   setup_budget_is_not_per_command();
   combined_output_is_a_single_open();
   first_setup_failure_suppresses_the_suffix();

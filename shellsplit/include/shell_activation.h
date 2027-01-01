@@ -133,6 +133,8 @@ typedef struct {
 typedef struct {
   const char *source;
   shell_source_span_t site, command;
+  const shell_act_fds_t
+      *fds; /* Borrowed during callback, NULL outside IO profile. */
   shell_act_args_t args;
   unsigned ordinal, depth;
   const shell_act_case_t *dispatch;       /* NULL outside case execution. */
