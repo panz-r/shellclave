@@ -194,6 +194,9 @@ struct sg_act_settings {
   const sg_act_values_t *profile;
   unsigned profile_field;
   uint32_t env_above_config, config_above_options;
+  /* Implication: if all guard bits have the stated polarity, apply
+   * the requirements. Unknown guard and failed consequent is unknown. */
+  uint32_t when_on, when_off;
   uint32_t require_on, require_off;
 };
 /* A lexical workspace grant belongs to the exact parent launch site in

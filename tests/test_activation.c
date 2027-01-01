@@ -4278,6 +4278,35 @@ static void segment_reset_preserves_only_global_options(void) {
   st_policy_free(p);
 }
 
+static void effective_mode_may_activate_the_requirement(void) {
+  st_policy_t *p = shape("fetch *");
+  sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
+  sg_act_form_t f = {.shape = p, .settings = &cfg, .raw = 18};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .check_settings = true};
+  sg_act_option_t options[] = {
+      {.word = {"--off", 5}, .delta = {.mask = 3}},
+      {.word = {"--on", 4}, .delta = {.mask = 3, .on = 3}}};
+  cfg.options = options;
+  cfg.option_count = 2;
+  cfg.defaults = (sg_act_delta_t){.mask = 7};
+  cfg.when_on = 4;
+  options[1].delta = (sg_act_delta_t){.mask = 4, .on = 4};
+  const char *s = "fetch dst";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  s = "fetch --on";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).setting_bits == 3);
+  cfg.defaults.unknown = 4;
+  s = "fetch dst";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  cfg.defaults.on = 3;
+  s = "fetch dst";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+}
+
 static void short_index_is_scoped_and_demand_driven(void) {
   st_policy_t *p = shape("fetch *");
   sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
@@ -4307,6 +4336,7 @@ static void short_index_is_scoped_and_demand_driven(void) {
 
 int main(void) {
   short_index_is_scoped_and_demand_driven();
+  effective_mode_may_activate_the_requirement();
   segment_reset_preserves_only_global_options();
   later_segments_do_not_repair_a_failure();
   closed_profile_alternatives();

@@ -55,6 +55,22 @@ shell_dep_error_t sg_act_decode(const sg_act_values_t *map, const char *key,
     *out = (sg_act_delta_t){.mask = map->footprint, .unknown = map->footprint};
   return SHELL_DEP_OK;
 }
+static sg_effect_status_t obligation(const sg_act_settings_t *spec,
+                                     sg_act_state_t v, uint32_t *bad) {
+  uint32_t conflict;
+  sg_effect_status_t guard =
+      sg_act_require(v, spec->when_on, spec->when_off, &conflict);
+  *bad = 0;
+  if (guard == SG_EFFECT_MATCH)
+    return SG_EFFECT_NO_MATCH;
+  sg_effect_status_t answer =
+      sg_act_require(v, spec->require_on, spec->require_off, bad);
+  if (guard == SG_EFFECT_UNKNOWN && answer != SG_EFFECT_NO_MATCH) {
+    *bad = 0;
+    return SG_EFFECT_UNKNOWN;
+  }
+  return answer;
+}
 static void restart(sg_act_state_t *state, sg_act_state_t initial,
                     uint32_t keep) {
   sg_act_delta_t retained = selected(*state, keep);
@@ -86,8 +102,7 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
       sg_act_state_t v = sg_act_effective(l, spec->env_above_config,
                                           spec->config_above_options);
       uint32_t failed;
-      if (sg_act_require(v, spec->require_on, spec->require_off, &failed) ==
-          SG_EFFECT_UNKNOWN)
+      if (obligation(spec, v, &failed) == SG_EFFECT_UNKNOWN)
         return SHELL_DEP_EUNMODELED;
       *bad |= failed;
       restart(&l->config, initial.config, spec->global_config);
@@ -235,8 +250,7 @@ shell_dep_error_t sg_act_settings_eval(const shell_act_request_t *r,
   }
   sg_act_state_t v =
       sg_act_effective(&l, spec->env_above_config, spec->config_above_options);
-  sg_effect_status_t result =
-      sg_act_require(v, spec->require_on, spec->require_off, bad);
+  sg_effect_status_t result = obligation(spec, v, bad);
   *bad |= prior;
   return result == SG_EFFECT_UNKNOWN ? SHELL_DEP_EUNMODELED : SHELL_DEP_OK;
 }
