@@ -175,6 +175,7 @@ typedef struct {
   act_kind_t kind;
   act_link_t incoming;
   shell_source_span_t site, head;
+  bool declare_capture;
   shell_source_span_t capture;
   bool stage_count, stage_reverse;
   unsigned stage_index; /* One plus direct PIPESTATUS subscript. */

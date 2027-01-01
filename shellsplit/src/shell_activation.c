@@ -835,8 +835,12 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                              value, &value, &lost);
       if (st != SHELL_DEP_OK)
         return st;
-      st = act_store(&m->jobs, p->source,
-                     (act_binding_t){.name = op->capture, .value = value});
+      act_binding_t captured = {.name = op->capture, .value = value};
+      st = op->declare_capture
+               ? act_declare(&m->jobs, p->source, captured, m->stack.depth)
+               : act_store(&m->jobs, p->source, captured);
+      if (st == SHELL_DEP_OK && op->exporting)
+        st = act_export(&m->jobs, p->source, op->capture, true);
       if (st != SHELL_DEP_OK)
         return st;
       m->report.captures++;
@@ -3043,6 +3047,12 @@ static shell_dep_error_t capture_word(act_program_t *p, unsigned at,
                                       bool *found) {
   *found = false;
   const char *s = p->source;
+  bool local = end - at > 6 && !memcmp(s + at, "local", 5) &&
+               (s[at + 5] == ' ' || s[at + 5] == '\t');
+  bool exporting = end - at > 7 && !memcmp(s + at, "export", 6) &&
+                   (s[at + 6] == ' ' || s[at + 6] == '\t');
+  if (local || exporting)
+    at = blanks(s, at + (local ? 5u : 6u), end);
   unsigned eq = at;
   while (eq < end && (shell_ascii_alnum((unsigned char)s[eq]) || s[eq] == '_'))
     eq++;
@@ -3072,12 +3082,16 @@ static shell_dep_error_t capture_word(act_program_t *p, unsigned at,
       inner.override_path || inner.environment_name.length || inner.exporting ||
       !spelling(s, inner.head, "printf"))
     return SHELL_DEP_EUNMODELED;
+  if (local && !function)
+    return SHELL_DEP_EUNMODELED;
   inner.capture = name;
   st = emit_request(p, &inner, link, function);
   if (st != SHELL_DEP_OK)
     return st;
   if (p->ops[p->count - 1u].kind != ACT_CAPTURE_PRINT)
     return SHELL_DEP_EUNMODELED;
+  p->ops[p->count - 1u].declare_capture = local;
+  p->ops[p->count - 1u].exporting = exporting;
   st = connector(s, (unsigned)after, end, tail);
   if (st != SHELL_DEP_OK || tail->background)
     return SHELL_DEP_EUNMODELED;

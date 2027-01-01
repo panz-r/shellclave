@@ -16213,7 +16213,26 @@ static void quoted_capture_preserves_spaces_and_interior_lines(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void local_capture_can_read_the_outer_destination(void) {
+  const char *s =
+      "f(){ local x=$(printf '%.2s' \"$x\"); test \"$x\" = ab && emit inner; "
+      "}; export x=$(printf abc); f; test \"$x\" = abc && emit outer";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.scalar_output = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.captures == 2 && seen.count == 2 && !r.status);
+  s = "local x=$(printf row)";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  local_capture_can_read_the_outer_destination();
   quoted_capture_preserves_spaces_and_interior_lines();
   significant_newlines_are_checked_before_later_writes();
   format_escape_loss_is_added_to_actual_argument_newlines();
