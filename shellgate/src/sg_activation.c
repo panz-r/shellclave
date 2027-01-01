@@ -207,7 +207,7 @@ typedef struct {
   bool concurrent_inputs;
   unsigned char input_attempts[SHELL_ACT_ARGS];
   const unsigned char *choices;
-  unsigned short widths[2 * SHELL_ACT_EVENTS + 4 * ACT_STEPS + 1];
+  unsigned short widths[2 * SHELL_ACT_EVENTS + 4 * ACT_STEPS + 2];
   uint64_t emitted[SHELL_ACT_STAGES];
   const sg_act_stream_t *streams[SHELL_ACT_STAGES];
   struct {
@@ -4249,6 +4249,23 @@ static void audit_function(void *opaque, shell_source_span_t site,
   }
   note(a, SG_ACT_FUNCTION, site, ordinal);
 }
+static SHELL_NONNULL(1, 2) shell_dep_error_t
+    seed_mask(audit_t *a, act_program_t *p) {
+  const sg_act_rule_t *q = a->rule;
+  if (!q->mask_count)
+    return SHELL_DEP_OK;
+  if (!p->entry_mask || (!a->choices && q->mask_count > 1))
+    return SHELL_DEP_EUNMODELED;
+  if (q->mask_count > 256u)
+    return SHELL_DEP_ETRUNC;
+  for (unsigned j = 0; j < q->mask_count; j++)
+    if (q->initial_masks[j] > 0777u ||
+        (j && q->initial_masks[j] <= q->initial_masks[j - 1]))
+      return SHELL_DEP_EUNMODELED;
+  unsigned slot = q->mask_count > 1 ? choose_rank(a, q->mask_count) : 0;
+  p->entry_mask = q->initial_masks[slot] + 1u;
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t service_start(audit_t *a) {
   const sg_act_service_t *q = a->rule->service;
   if (!q)
@@ -4407,6 +4424,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
         sg_ledger_begin(a.ledger, rule->ledger, source, a.bank_size, &a.result);
   if (st == SHELL_DEP_OK)
     st = service_start(&a);
+  if (st == SHELL_DEP_OK)
+    st = seed_mask(&a, &p);
   if (st == SHELL_DEP_OK && rule->data)
     st = sg_act_marks_check(
         rule->data, entry->bank_size > length ? entry->bank_size : length);
@@ -4526,7 +4545,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
            max_masked = 0;
   unsigned min_dispatches = UINT32_MAX, max_dispatches = 0,
            min_arms = UINT32_MAX, max_arms = 0, max_forced = 0;
-  unsigned char choices[2 * SHELL_ACT_EVENTS + 4 * ACT_STEPS + 1] = {0};
+  unsigned char choices[2 * SHELL_ACT_EVENTS + 4 * ACT_STEPS + 2] = {0};
   uint32_t may_pending = 0, must_pending = UINT32_MAX;
   uint32_t may_collected = 0, must_collected = UINT32_MAX, may_due = 0,
            must_due = UINT32_MAX;
@@ -4606,6 +4625,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
         return result;
     }
     result.analysis = service_start(&a);
+    if (!result.analysis)
+      result.analysis = seed_mask(&a, &p);
     if (result.analysis != SHELL_DEP_OK)
       return result;
     result.analysis = act_analyze(&p, apply_request, &a, &a.result.report);

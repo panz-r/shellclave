@@ -26041,7 +26041,37 @@ hidden_context_is_not_an_observation_but_projected_creation_state_is(void) {
   st_policy_free(p);
 }
 
+static void
+initial_mask_and_service_choices_do_not_share_a_decision_slot(void) {
+  const char *s = "emit key";
+  shell_act_entry_t e = clean;
+  e.track_mask = true;
+  e.initial_mask = 022;
+  st_policy_t *p = shape("emit *");
+  sg_act_form_t f = {.shape = p, .key = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_mask_t limit = {.required = 077};
+  unsigned masks[] = {022, 077};
+  uint64_t worlds[] = {0, 1};
+  sg_act_service_t service = {.worlds = worlds, .world_count = 2};
+  rule.service = &service;
+  rule.initial_masks = masks;
+  rule.mask_count = 2;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_UNKNOWN);
+  sg_act_paths_t paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.routes == 4);
+  f.mask = &limit;
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).witness.finding == SG_ACT_MASK);
+  rule.service = NULL;
+  rule.initial_masks = masks + 1;
+  rule.mask_count = 1;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+}
+
 int main(void) {
+  initial_mask_and_service_choices_do_not_share_a_decision_slot();
   hidden_context_is_not_an_observation_but_projected_creation_state_is();
   restoring_a_mask_cannot_hide_a_temporary_exposure();
   mask_restore_compares_each_call_to_its_dynamic_entry();

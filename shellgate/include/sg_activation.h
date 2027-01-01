@@ -1458,6 +1458,11 @@ typedef struct {
       *always_mask; /* Entry and every successful setter in every shell. */
   const sg_act_place_t *protected_open; /* Optional path filter for open_mask.
     Compare the complete resolved name using the open-time base. */
+  /* Optional borrowed strictly increasing initial masks (1..256
+   * entries). Replace the tracked seed independently of service worlds.
+   * Direct evaluation requires a singleton. */
+  const unsigned *initial_masks;
+  unsigned mask_count;
   bool check_sources;
   const sg_act_transfer_t *transfer; /* Optional root handoff contract. */
   /* Optional external-tool scope. Borrow a strictly increasing set
