@@ -3334,6 +3334,8 @@ static void audit_record(void *opaque, const act_record_event_t *event) {
     a->result.read_rows |= UINT64_C(1) << j;
     return;
   }
+  if (q->aligned)
+    note(a, SG_ACT_QUEUE_FRAGMENT, event->site, event->ordinal);
 }
 static shell_dep_error_t queue_prepare(act_program_t *p,
                                        const sg_act_queue_t *q,
