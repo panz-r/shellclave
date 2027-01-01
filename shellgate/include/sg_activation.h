@@ -711,6 +711,8 @@ that worker and checks the actual nonempty key. Keys are byte labels,
 not file identities. No modeled job is inferred from a program name. */
 typedef struct {
   bool next_only; /* Require wait -n rather than a named wait. */
+  const sg_act_outcomes_t
+      *accepted; /* Optional allowed status set for the wait owner. */
 } sg_act_reap_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1647,6 +1649,7 @@ typedef enum {
   SG_ACT_LOCK_CYCLE,
   SG_ACT_REAP_SOURCE,
   SG_ACT_REAP_KEY,
+  SG_ACT_REAP_STATUS,
   SG_ACT_JOB_LIMIT,
   SG_ACT_MISSING_JOIN,
   SG_ACT_UNBALANCED

@@ -2480,6 +2480,15 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     note(a, SG_ACT_REAP_KEY, r->site, r->ordinal);
     return SHELL_DEP_OK;
   }
+  if (q->accepted && !(q->accepted->bits[join->raw / 64u] &
+                       (UINT64_C(1) << (join->raw % 64u)))) {
+    if (a->result.finding == SG_ACT_CLEAR) {
+      a->result.prior_status = join->raw;
+      a->result.joined_worker = token;
+    }
+    note(a, SG_ACT_REAP_STATUS, r->site, r->ordinal);
+    return SHELL_DEP_OK;
+  }
   a->result.collected |= bit;
   return SHELL_DEP_OK;
 }
