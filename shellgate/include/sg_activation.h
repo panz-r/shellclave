@@ -849,7 +849,9 @@ typedef struct {
    * describe the new image, never an exec builtin return. An exec -a
    * contract must select both the actual argv and a nonzero executable. */
   bool handoff;
-  bool account; /* Direct accounting event, not an exec. */
+  bool account;        /* Direct accounting event, not an exec. */
+  bool revoke_account; /* Invalidate on attempt. Match by bytes under a keyed
+                          transfer contract. */
   bool collect; /* Foreground keyed completion handler. Requires rule.reap. */
   const sg_act_update_t
       *update; /* Required on all reached forms with parallel. */
@@ -939,7 +941,9 @@ typedef struct {
    * describe the new image, never an exec builtin return. An exec -a
    * contract must select both the actual argv and a nonzero executable. */
   bool handoff;
-  bool account; /* Direct accounting event, not an exec. */
+  bool account;        /* Direct accounting event, not an exec. */
+  bool revoke_account; /* Invalidate on attempt. Match by bytes under a keyed
+                          transfer contract. */
   bool collect; /* Foreground keyed completion handler. Requires rule.reap. */
   const sg_act_update_t
       *update; /* Required on all reached forms with parallel. */

@@ -46,7 +46,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
         ((uint32_t)f->write_fields >> request->args.count) ||
         f->key > request->args.count ||
         (selected &&
-         (f->account != selected->account || f->update != selected->update ||
+         (f->revoke_account != selected->revoke_account ||
+          f->account != selected->account || f->update != selected->update ||
           f->collect != selected->collect ||
           f->resource != selected->resource || f->expose != selected->expose ||
           f->data != selected->data || f->stream != selected->stream ||
@@ -84,7 +85,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   }
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
-  sg_act_selection_t found = {.account = selected->account,
+  sg_act_selection_t found = {.revoke_account = selected->revoke_account,
+                              .account = selected->account,
                               .handoff = selected->handoff,
                               .resource = selected->resource,
                               .update = selected->update,
@@ -2661,6 +2663,17 @@ static shell_dep_error_t transfer_event(audit_t *a,
   if ((q->same_key || q->same_source) && (f->account || r->handoff) &&
       (!f->keyed || !f->key.length))
     return SHELL_DEP_EUNMODELED;
+  if (f->revoke_account) {
+    if (f->account || r->handoff)
+      return SHELL_DEP_EUNMODELED;
+    if (q->same_key || q->same_source) {
+      if (!f->keyed || !f->key.length)
+        return SHELL_DEP_EUNMODELED;
+      if (a->account && key_equal(r->source, f->key, a->account_key))
+        a->account = 0;
+    } else
+      a->account = 0;
+  }
   if (f->account) {
     a->account_key = f->key;
     if (r->handoff)
