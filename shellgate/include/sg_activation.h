@@ -1490,6 +1490,8 @@ typedef struct {
    * require_site also rejects an entirely unreached site. */
   unsigned trip_limit;
   bool require_body, require_site;
+  /* Require exhaustion, allowing a local continue. */
+  bool exhaust;
 } sg_act_counter_t;
 /* One exact loop site in the same immutable source bank. A dynamic
  * body entry starts fresh evidence. Guard probes are not body entries.
@@ -2280,6 +2282,7 @@ typedef enum {
   SG_ACT_COUNTER_NAME,
   SG_ACT_COUNTER_PROGRESS,
   SG_ACT_COUNTER_TRIPS,
+  SG_ACT_COUNTER_EARLY,
   SG_ACT_PASS_DOMAIN,
   SG_ACT_PASS_ELEMENT,
   SG_ACT_SOURCE_VERSION,

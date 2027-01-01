@@ -997,6 +997,11 @@ static void close_pass(void *opaque, const shell_act_iteration_t *visit,
   (void)completion;
   audit_t *a = opaque;
   const sg_act_pass_t *rule = a->rule->pass;
+  const sg_act_counter_t *counter = a->rule->counter;
+  if (counter && visit->counted && counter_site(counter, visit) &&
+      counter->exhaust && completion.reason != ACT_FALLTHROUGH &&
+      !(completion.reason == ACT_CONTINUING && completion.levels == 1))
+    counter_note(a, visit, ordinal, visit->pass, SG_ACT_COUNTER_EARLY);
   if (a->rule->exit_rule && a->rule->exit_rule->before_pass &&
       (completion.reason == ACT_FALLTHROUGH ||
        completion.reason == ACT_BREAKING ||
@@ -6611,7 +6616,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
       p.on_remaining = audit_remaining;
     if (rule->counter)
       p.on_counter = counter_event;
-    if (rule->pass || rule->ledger)
+    if (rule->counter || rule->pass || rule->ledger)
       p.on_pass = close_pass;
     if (rule->pass && rule->pass->whole_array.length)
       p.on_list = audit_list;
@@ -6716,7 +6721,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
     return result;
   if (rule->counter)
     p.on_counter = counter_event;
-  if (rule->pass || rule->ledger)
+  if (rule->counter || rule->pass || rule->ledger)
     p.on_pass = close_pass;
   if (rule->pass && rule->pass->whole_array.length)
     p.on_list = audit_list;
