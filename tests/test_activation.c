@@ -27513,7 +27513,23 @@ static void decimal_match_status_and_locale_are_distinct(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void saved_invoice_survives_another_pattern(void) {
+  const char *s = "[[ inv42 =~ inv([0-9]+) ]]; n=${BASH_REMATCH[1]}; "
+                  "whole=\"${BASH_REMATCH[0]}\"; [[ zone7 =~ zone([0-9]+) ]]; "
+                  "bill \"$n\"; show \"$whole\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = e.decimal_matches = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && seen.arg[0] == 6 && seen.arg[1] == 3 &&
+        r.match_hits == 2);
+}
+
 int main(void) {
+  saved_invoice_survives_another_pattern();
   decimal_match_status_and_locale_are_distinct();
   paired_parser_views_keep_same_counts_but_distinguish_order_and_payload();
   conditional_scans_keep_may_and_must_bytes_separate();

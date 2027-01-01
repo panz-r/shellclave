@@ -3855,7 +3855,9 @@ read_request(bool arrays, bool results, bool patterns, bool choices,
         shell_source_span_t rhs = {w.start + width + 1u, w.length - width - 1u},
                             ref;
         act_op_t member = {0};
-        if (arrays && act_array_word(s, rhs, r.words)) {
+        if (act_match_word(s, rhs, false, r.words)) {
+          r.assign = true;
+        } else if (arrays && act_array_word(s, rhs, r.words)) {
           if (r.words[0].role != ACT_ELEMENT)
             return SHELL_DEP_EUNMODELED;
           r.assign = true;
@@ -4588,7 +4590,11 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
           !act_array_target(p->source, target, &op.prefix))
         return SHELL_DEP_EUNMODELED;
     }
-    if (r->words[i].role == ACT_SCAN_INDEX) {
+    if (r->words[i].role == ACT_MATCH) {
+      if (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL)
+        return SHELL_DEP_EUNMODELED;
+      p->uses_matches = true;
+    } else if (r->words[i].role == ACT_SCAN_INDEX) {
       if (op.kind != ACT_REQUEST && op.kind != ACT_CALL &&
           op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL &&
           op.kind != ACT_PRINT_STREAM && op.kind != ACT_TEST &&
@@ -5657,6 +5663,10 @@ shell_dep_error_t act_expand_bound(const act_jobs_t *state, const char *s,
       return SHELL_DEP_ETRUNC;
     unsigned i = width++;
     plan[i] = *w;
+    if (w->role == ACT_MATCH) {
+      plan[i] = (act_word_t){.bytes = state->rematch.group[w->index]};
+      continue;
+    }
     if (w->role == ACT_SCAN_INDEX) {
       if (!state->parser || !state->parser->indices.length)
         return SHELL_DEP_EUNMODELED;

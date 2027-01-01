@@ -13,6 +13,7 @@ typedef enum {
   ACT_INDEX,
   ACT_VECTOR,
   ACT_ITERATOR,
+  ACT_MATCH,
   ACT_NAMED,
   ACT_CHOICE,
   ACT_RESULT,
@@ -906,4 +907,7 @@ shell_dep_error_t act_match_decimal(act_jobs_t *, shell_act_report_t *,
                                     const char *,
                                     const shell_conditional_primary_t *, bool,
                                     bool *) SHELL_NONNULL(1, 2, 3, 4, 6);
+
+bool act_match_word(const char *, shell_source_span_t, bool, act_word_t *)
+    SHELL_NONNULL(1, 4);
 #endif

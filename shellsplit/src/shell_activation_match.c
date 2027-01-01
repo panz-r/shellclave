@@ -1,4 +1,23 @@
 #include "shell_activation_internal.h"
+#include <string.h>
+/* An assignment RHS already suppresses splitting and filename expansion. */
+bool act_match_word(const char *s, shell_source_span_t w, bool quoted,
+                    act_word_t *out) {
+  const char *p = s + w.start;
+  unsigned n = w.length;
+  if (n >= 2 && *p == '"' && p[n - 1] == '"') {
+    ++p;
+    n -= 2;
+  } else if (quoted)
+    return false;
+  static const char ref[] = "${BASH_REMATCH[0]}";
+  unsigned at = sizeof ref - 4;
+  if (n != sizeof ref - 1 || memcmp(p, ref, at) ||
+      memcmp(p + at + 1, "]}", 2) || (p[at] != '0' && p[at] != '1'))
+    return false;
+  *out = (act_word_t){.role = ACT_MATCH, .index = p[at] - '0', .bytes = w};
+  return true;
+}
 shell_dep_error_t act_match_decimal(act_jobs_t *state,
                                     shell_act_report_t *report, const char *s,
                                     const shell_conditional_primary_t *q,
