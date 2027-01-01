@@ -44,6 +44,9 @@ typedef struct {
   const sg_act_form_t *forms;
   size_t count;
   bool lifo;
+  /* A failed preparation invalidates prior credit. No sibling or child
+   * call may supply the parent activation's evidence. */
+  bool prepared;
   /* Off: count requests. On: only raw success mutates the selected
    * side of the stack. Unsuccessful restores leave their credit live. */
   bool successful_save, successful_restore;
@@ -52,6 +55,7 @@ typedef enum {
   SG_ACT_CLEAR,
   SG_ACT_UNDERFLOW,
   SG_ACT_ORDER,
+  SG_ACT_UNPREPARED,
   SG_ACT_UNBALANCED
 } sg_act_finding_t;
 typedef struct {

@@ -30,6 +30,7 @@ typedef struct {
   shell_source_span_t site, command;
   shell_act_args_t args;
   unsigned ordinal, depth;
+  unsigned activation; /* Zero at root, otherwise the dynamic call identity. */
   bool tested;
 } shell_act_request_t;
 typedef shell_dep_error_t (*shell_act_model_fn)(

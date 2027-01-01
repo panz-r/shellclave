@@ -138,6 +138,7 @@ typedef struct {
   void *context;
   shell_act_report_t report;
   act_stack_t stack;
+  unsigned activations[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
 } act_machine_t;
 static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                               bool tested, const shell_source_span_t *iterator,
@@ -225,6 +226,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (st != SHELL_DEP_OK)
         return st;
       ++m->report.calls;
+      m->activations[m->stack.depth] = m->report.calls;
       if (m->stack.depth > m->report.peak_depth)
         m->report.peak_depth = m->stack.depth;
       act_completion_t child = current;
@@ -251,6 +253,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                .command = op->head,
                                .args = {expanded.fields, expanded.count},
                                .ordinal = m->report.requests,
+                               .activation = m->activations[m->stack.depth],
                                .depth = m->stack.depth,
                                .tested = context.tested};
       st = m->model(&r, &raw, m->context);

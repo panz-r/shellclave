@@ -52,6 +52,10 @@ typedef struct {
   sg_act_result_t result;
   saved_t stack[SHELL_ACT_EVENTS];
   unsigned depth;
+  struct {
+    unsigned activation;
+    bool prepared;
+  } credit[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
 } audit_t;
 static void note(audit_t *a, sg_act_finding_t finding, shell_source_span_t site,
                  unsigned ordinal) {
@@ -73,6 +77,17 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   if (st != SHELL_DEP_OK)
     return st;
   *raw = f.raw;
+  if (a->rule->prepared) {
+    unsigned d = r->depth;
+    if (a->credit[d].activation != r->activation) {
+      a->credit[d].activation = r->activation;
+      a->credit[d].prepared = false;
+    }
+    if (f.role == SG_ACT_PREPARE)
+      a->credit[d].prepared = !f.raw;
+    if (f.role == SG_ACT_USE && !a->credit[d].prepared)
+      note(a, SG_ACT_UNPREPARED, r->site, r->ordinal);
+  }
   if (a->rule->lifo && (f.role == SG_ACT_SAVE || f.role == SG_ACT_RESTORE)) {
     if (!f.keyed || !f.key.length)
       return SHELL_DEP_EUNMODELED;

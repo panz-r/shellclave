@@ -560,7 +560,36 @@ static void failed_restore_can_be_retried_without_underflow(void) {
   st_policy_free(retry);
 }
 
+static void errexit_contract_checks_actual_activation(void) {
+  st_policy_t *prep = shape("prepare"), *use = shape("activate"),
+              *log = shape("log");
+  sg_act_form_t forms[] = {{.shape = prep, .role = SG_ACT_PREPARE, .raw = 1},
+                           {.shape = use, .role = SG_ACT_USE},
+                           {.shape = log}};
+  sg_act_rule_t rule = {.forms = forms, .count = 3, .prepared = true, .id = 47};
+  const char *good = "set -e; f(){ prepare && activate; }; if f; then log; fi";
+  const char *bad = "set -e; f(){ prepare; activate; }; if f; then log; fi";
+  sg_act_result_t r = evaluate(good, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.report.requests == 1 &&
+        !r.report.aborted);
+  r = evaluate(bad, &rule);
+  CHECK(r.finding == SG_ACT_UNPREPARED && r.ordinal == 1 &&
+        r.report.requests == 3);
+  r = evaluate("set -e; f(){ prepare; activate; }; f", &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.report.aborted);
+  forms[0].raw = 0;
+  CHECK(evaluate(bad, &rule).status == SG_EFFECT_NO_MATCH);
+  CHECK(evaluate("f(){ prepare; }; g(){ activate; }; f; g", &rule).finding ==
+        SG_ACT_UNPREPARED);
+  CHECK(evaluate("g(){ prepare; }; f(){ g; activate; }; f", &rule).finding ==
+        SG_ACT_UNPREPARED);
+  st_policy_free(prep);
+  st_policy_free(use);
+  st_policy_free(log);
+}
+
 int main(void) {
+  errexit_contract_checks_actual_activation();
   failed_restore_can_be_retried_without_underflow();
   recursive_restore_uses_the_caller_key();
   contracts_require_the_actual_invocation();
