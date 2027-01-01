@@ -55,9 +55,9 @@ shell_dep_error_t act_array_find(const act_array_t *map, const char *s,
   *out = at < map->count && map->cells[at].number == n ? map->cells + at : NULL;
   return SHELL_DEP_OK;
 }
-shell_dep_error_t act_array_put(act_array_t *map, const char *s,
-                                shell_source_span_t key,
-                                shell_source_span_t value) {
+static SHELL_NONNULL(1, 2) shell_dep_error_t
+    store_cell(act_array_t *map, const char *s, act_cell_t cell) {
+  shell_source_span_t key = cell.key;
   unsigned n;
   if (!act_array_number(s, key, &n))
     return SHELL_DEP_EUNMODELED;
@@ -69,10 +69,16 @@ shell_dep_error_t act_array_put(act_array_t *map, const char *s,
             (map->count - j) * sizeof *map->cells);
     ++map->count;
   }
-  map->cells[j] = (act_cell_t){.number = n, .key = key, .value = value};
+  cell.number = n;
+  map->cells[j] = cell;
   return SHELL_DEP_OK;
 }
 
+shell_dep_error_t act_array_put(act_array_t *map, const char *s,
+                                shell_source_span_t key,
+                                shell_source_span_t value) {
+  return store_cell(map, s, (act_cell_t){.key = key, .value = value});
+}
 shell_dep_error_t act_array_install(act_jobs_t *state, const char *s,
                                     shell_source_span_t name,
                                     const act_array_t *map) {
@@ -163,8 +169,11 @@ shell_dep_error_t act_array_build(act_jobs_t *state, const act_program_t *p,
         target = hit->key;
       }
     }
-    err = act_array_put(&next, p->source, target, value.values.fields[0]);
-    if (err != SHELL_DEP_OK)
+    err = store_cell(&next, p->source,
+                     (act_cell_t){.key = target,
+                                  .value = value.values.fields[0],
+                                  .row = value.rows[0]});
+    if (err)
       return err;
   }
   /* New or overwritten cells have no version. Copied siblings keep
