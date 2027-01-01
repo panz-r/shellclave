@@ -513,7 +513,7 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
                                 const sg_act_rule_t *rule)
     SHELL_NONNULL(1, 3, 4);
 
-/* Exhaustive for the supplied independent binary outcome choices, not
+/* Exhaustive for the supplied independent finite outcome choices, not
  * unstated external outcomes. A witnessed violation stops the walk.
  * Only NO_MATCH certifies every route. Never returns an arbitrary route's
  * raw status as the aggregate. Limit is 256 routes and 2^22 form visits. */

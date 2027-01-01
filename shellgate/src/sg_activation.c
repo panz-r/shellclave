@@ -115,7 +115,8 @@ typedef struct {
 } attempt_t;
 typedef struct {
   const sg_act_rule_t *rule;
-  const bool *choices;
+  const unsigned char *choices;
+  unsigned short widths[SHELL_ACT_EVENTS];
   unsigned decisions;
   size_t *remaining;
   sg_act_result_t result;
@@ -539,6 +540,19 @@ static shell_dep_error_t record_attempt(audit_t *a,
     note(a, SG_ACT_DISTINCT_LIMIT, r->site, r->ordinal);
   return SHELL_DEP_OK;
 }
+static shell_dep_error_t choose_result(audit_t *a, sg_act_selection_t *f) {
+  if (!f->alternative)
+    return SHELL_DEP_OK;
+  if (!a->choices)
+    return SHELL_DEP_EUNMODELED;
+  unsigned slot = a->decisions++;
+  a->widths[slot] = (unsigned short)f->width;
+  unsigned rank = a->choices[slot];
+  if (rank)
+    f->raw = f->outcomes ? sg_act_rank(f->outcomes, rank) : f->other;
+  f->alternative = false;
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
@@ -654,12 +668,9 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
         a->result.helper = child.executable;
     }
   }
-  if (f.alternative) {
-    if (!a->choices || f.width > 2)
-      return SHELL_DEP_EUNMODELED;
-    if (a->choices[a->decisions++])
-      f.raw = f.other;
-  }
+  st = choose_result(a, &f);
+  if (st != SHELL_DEP_OK)
+    return st;
   if (a->rule->check_tools) {
     if (!r->executable)
       return SHELL_DEP_EUNMODELED;
@@ -947,7 +958,7 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
     p.on_call = audit_function;
   uint64_t normal[4] = {0}, aborted[4] = {0};
   unsigned minimum = SHELL_ACT_EVENTS, maximum = 0, peak = 0;
-  bool choices[SHELL_ACT_EVENTS] = {0};
+  unsigned char choices[SHELL_ACT_EVENTS] = {0};
   size_t remaining = 1u << 22;
   for (;;) {
     audit_t a = {.rule = rule,
@@ -992,8 +1003,8 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
     /* Increment only the reached decision prefix. A changed choice can
      * suppress a suffix, or expose a longer one on the next replay. */
     unsigned n = a.decisions;
-    while (n && choices[n - 1u])
-      choices[--n] = false;
+    while (n && (unsigned)choices[n - 1] + 1u == a.widths[n - 1])
+      choices[--n] = 0;
     if (!n) {
       result.status = SG_EFFECT_NO_MATCH;
       result.complete = true;
@@ -1008,7 +1019,7 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
       result.analysis = SHELL_DEP_ETRUNC;
       return result;
     }
-    choices[n - 1u] = true;
+    ++choices[n - 1u];
   }
 }
 

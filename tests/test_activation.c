@@ -6842,7 +6842,30 @@ static void domain_selection_is_not_a_sample(void) {
   st_policy_free(p);
 }
 
+static void three_way_lookup_dispatch_is_exhaustive(void) {
+  sg_act_outcomes_t outcomes = {{7, 0, 0, 0}};
+  st_policy_t *p = shape("lookup");
+  sg_act_form_t f = {.shape = p, .outcomes = &outcomes};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  shell_act_entry_t e = clean;
+  e.case_dispatch = true;
+  const char *s =
+      "lookup; case $? in 0) true ;; 1) lookup ;; 2) exit 9 ;; esac";
+  sg_act_paths_t paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.routes == 5 && paths.min_requests == 1 &&
+        paths.max_requests == 2 && paths.normal[0] == 519);
+  for (unsigned i = 0; i < 4; ++i)
+    outcomes.bits[i] = UINT64_MAX;
+  paths = sg_act_paths("lookup", 6, &e, &rule);
+  CHECK(paths.complete && paths.routes == 256 && paths.normal[3] == UINT64_MAX);
+  paths = sg_act_paths("lookup; lookup", 14, &e, &rule);
+  CHECK(!paths.complete && paths.analysis == SHELL_DEP_ETRUNC &&
+        paths.routes == 256 && !paths.normal[0]);
+  st_policy_free(p);
+}
+
 int main(void) {
+  three_way_lookup_dispatch_is_exhaustive();
   domain_selection_is_not_a_sample();
   sparse_status_domain_round_trips();
   case_probe_budget_ignores_forced_entries();
