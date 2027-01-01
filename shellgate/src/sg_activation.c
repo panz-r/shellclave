@@ -4043,6 +4043,21 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     if (st != SHELL_DEP_OK)
       return st;
   }
+  if (a->rule->settle_before_repeat &&
+      f.result_family == a->rule->required_family) {
+    if (!f.keyed || !f.key.length)
+      return SHELL_DEP_EUNMODELED;
+    for (unsigned j = 0; j < r->ordinal; ++j)
+      if (a->stage_keys[j].due &&
+          key_equal(r->source, f.key, a->stage_keys[j].key)) {
+        if (a->result.finding == SG_ACT_CLEAR) {
+          note(a, SG_ACT_MISSING_HANDLER, r->site, r->ordinal);
+          a->result.other_ordinal = j;
+          a->result.prior_status = a->stage_keys[j].raw;
+        }
+        break;
+      }
+  }
   st = handler_event(a, r, &f, false);
   if (st != SHELL_DEP_OK)
     return st;
@@ -5790,6 +5805,8 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->settle_before_repeat && !rule->required_family)
+    return true;
   if ((rule->required_family && !rule->check_handlers) ||
       (rule->demand_results && !rule->required_family))
     return true;

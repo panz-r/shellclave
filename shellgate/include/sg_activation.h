@@ -1926,6 +1926,10 @@ typedef struct {
    * Optional borrowed demand set filters raw results. */
   uint64_t required_family;
   const sg_act_outcomes_t *demand_results;
+  /* For required_family, a new attempt on the same declared key
+   * must not overtake an outstanding result. Checked before any
+   * handler credit from the new attempt. */
+  bool settle_before_repeat;
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
