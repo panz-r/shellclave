@@ -63,6 +63,12 @@ typedef struct {
   size_t count;
   /* Restoration is local to each worker and its synchronous calls. */
   bool lifo;
+  /* Require complete declared writes for every reached external
+   * worker request. Compare lexical file keys in a common immutable
+   * absolute CWD (required for relative outputs). Covers invocation
+   * effects even on raw failure. No physical alias or symlink proof. */
+  bool disjoint_outputs;
+  sg_effect_operand_bytes_t cwd;
   /* A DRAIN form requires the dedicated coprocess owner and supplies
    * the result only after EOF. Require the parent to release every
    * writer before joining that worker. A blocked witness has no exit
@@ -118,6 +124,7 @@ typedef enum {
   SG_ACT_PAYLOAD_LIMIT,
   SG_ACT_UNJOINED_DRAIN,
   SG_ACT_RETAINED_WRITER,
+  SG_ACT_OUTPUT_CONFLICT,
   SG_ACT_UNDERFLOW,
   SG_ACT_ORDER,
   SG_ACT_UNPREPARED,
@@ -137,7 +144,9 @@ typedef struct {
   unsigned peak_saved, peak_selected;
   size_t largest_payload;
   unsigned payloads;
-  unsigned other_ordinal; /* Earlier lock edge, only for LOCK_CYCLE. */
+  unsigned other_ordinal; /* Earlier lock edge or conflicting write. */
+  unsigned output_count,
+      output_field; /* Distinct keys and one-based witness. */
   uint32_t pending_selected;
   shell_act_report_t report;
 } sg_act_result_t;

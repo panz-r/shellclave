@@ -2011,7 +2011,40 @@ static void write_index_reuses_joined_keys_not_live_ones(void) {
         conflict && prior == 9);
 }
 
+static void overlapping_workers_need_disjoint_complete_writes(void) {
+  st_policy_t *build = shape("compile * *");
+  sg_act_form_t f = {.shape = build,
+                     .role = SG_ACT_JOB,
+                     .writes_known = true,
+                     .write_fields = 3};
+  sg_act_rule_t rule = {.forms = &f,
+                        .count = 1,
+                        .id = 19,
+                        .disjoint_outputs = true,
+                        .cwd = {"/out", 4}};
+  const char *good = "compile a b & compile c d & wait";
+  const char *bad = "compile a b & compile c /out/b & wait";
+  sg_act_result_t r = job_proof(good, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.output_count == 4);
+  r = job_proof(bad, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.finding == SG_ACT_OUTPUT_CONFLICT &&
+        r.ordinal == 1 && r.other_ordinal == 0 && r.output_field == 2);
+  const char *joined =
+      "compile a b & p=$!; compile c d & wait \"$p\"; compile /out/b a & wait";
+  f.raw = 11;
+  r = job_proof(joined, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.report.peak_pending == 2);
+  CHECK(job_proof("compile a a & compile b b & wait", &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  CHECK(job_proof("compile a ../b & wait", &rule).status == SG_EFFECT_UNKNOWN);
+  f.writes_known = false;
+  f.write_fields = 0;
+  CHECK(job_proof(good, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(build);
+}
+
 int main(void) {
+  overlapping_workers_need_disjoint_complete_writes();
   write_index_reuses_joined_keys_not_live_ones();
   relative_and_absolute_write_keys_share_identity();
   only_canonical_file_spelling_supplies_identity();

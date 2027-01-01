@@ -75,6 +75,7 @@ typedef struct {
   uint32_t drain;
   bool exit_selected;
   sg_act_order_t order;
+  sg_act_writes_t writes;
   struct {
     shell_source_span_t site;
     unsigned ordinal;
@@ -118,6 +119,32 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       f.raw = f.other;
   }
   *raw = f.raw;
+  if (r->worker && a->rule->disjoint_outputs) {
+    if (!f.writes_known)
+      return SHELL_DEP_EUNMODELED;
+    for (uint32_t bits = f.write_fields; bits; bits &= bits - 1u) {
+      unsigned index = shell_ctz64(bits);
+      sg_act_path_t path;
+      if (!sg_act_path_resolve(r, index, a->rule->cwd, &path))
+        return SHELL_DEP_EUNMODELED;
+      if (a->remaining) {
+        if (*a->remaining < path.length)
+          return SHELL_DEP_ETRUNC;
+        *a->remaining -= path.length;
+      }
+      bool conflict;
+      unsigned prior;
+      st = sg_act_write(&a->writes, &path, r, &conflict, &prior);
+      if (st != SHELL_DEP_OK)
+        return st;
+      if (conflict && a->result.finding == SG_ACT_CLEAR) {
+        note(a, SG_ACT_OUTPUT_CONFLICT, r->site, r->ordinal);
+        a->result.other_ordinal = prior;
+        a->result.output_field = index + 1u;
+      }
+    }
+    a->result.output_count = a->writes.count;
+  }
   if (a->rule->require_exit_capture && r->exit_action) {
     if (f.role != SG_ACT_EXIT_FIELD || !f.keyed || !a->rule->exit_name_length)
       return SHELL_DEP_EUNMODELED;
