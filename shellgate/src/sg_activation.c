@@ -6322,12 +6322,16 @@ static shell_dep_error_t start_call(void *opaque, const char *source,
         frame_note(a, call, SG_ACT_FRAME_DROP, 0);
     }
   }
-  if (f->live_fields) {
+  if (f->live_fields || f->live_bytes) {
     unsigned fields = 0;
+    uint64_t bytes = 0;
     for (const shell_act_call_t *x = call; x; x = enclosing_frame(f, x)) {
       fields += x->entry.count;
+      for (unsigned j = 0; j < x->entry.count; ++j)
+        bytes += x->entry.fields[j].length;
     }
-    if (fields > f->live_fields)
+    if ((f->live_fields && fields > f->live_fields) ||
+        (f->live_bytes && bytes > f->live_bytes))
       frame_note(a, call, SG_ACT_FRAME_PRESSURE, 0);
   }
   ++a->result.selected_calls;

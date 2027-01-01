@@ -1772,9 +1772,11 @@ typedef struct {
    * selected entry vector minus this many leading fields. same_origin
    * also binds equal arguments to their supplying spans. */
   unsigned drop_prefix;
-  /* Cap fields across live selected invocations, including empty fields.
-   * Zero disables the cap. Charges end on return. */
+  /* Nonzero caps across live selected invocations. Count empty
+   * fields but measure data bytes without terminators. Siblings release
+   * their charges on return; equal occurrences are charged separately. */
   unsigned live_fields;
+  uint64_t live_bytes;
 } sg_act_frame_t;
 /* A selected direct effect must reference one original argument by
  * its declared key, including empty arguments. Require the exact
