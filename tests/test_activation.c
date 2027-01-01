@@ -19563,7 +19563,22 @@ static void conditional_numbers_are_not_test_strings(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void condition_fallback_does_not_read_unused_name(void) {
+  const char *s = "x=yes; [[ \"${x:-$unknown}\" == yes ]] && hit; x=; [[ "
+                  "\"${x:-no}\" == no ]]";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = true;
+  e.extended_loops = true;
+  e.parameter_choices = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(!r.status && seen.count == 1);
+}
+
 int main(void) {
+  condition_fallback_does_not_read_unused_name();
   conditional_numbers_are_not_test_strings();
   present_empty_is_not_past_end();
   shift_changes_conditional_arity_and_values();

@@ -657,6 +657,19 @@ static SHELL_NONNULL(1, 2, 5, 6) shell_dep_error_t
         }
       }
     }
+    act_word_t chosen;
+    if (p->choices && act_choice_decode(s, x, &chosen)) {
+      act_values_t v;
+      shell_dep_error_t st =
+          act_expand_bound(&m->jobs, s, &chosen, 1, args, NULL, &v);
+      if (st)
+        return st;
+      if (v.count != 1)
+        return SHELL_DEP_EUNMODELED;
+      values[j] = (shell_conditional_value_t){s + v.fields[0].start,
+                                              v.fields[0].length, true};
+      continue;
+    }
     if (job_ref(s, x, true, &name) && name.length) {
       const act_binding_t *b = act_lookup(&m->jobs, s, name);
       if (b && b->kind == ACT_BIND_RESULT) {
