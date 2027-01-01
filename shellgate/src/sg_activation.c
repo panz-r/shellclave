@@ -2495,6 +2495,22 @@ static shell_dep_error_t use_receipt(audit_t *a, const shell_act_request_t *r,
   return SHELL_DEP_OK;
 }
 
+static bool row_extent(const audit_t *a, const shell_act_request_t *r,
+                       const sg_act_delivery_t *d, unsigned number) {
+  const shell_record_domain_t *domain = a->domain;
+  size_t at = number > 1 ? domain->end[number - 2] : 0,
+         stop = domain->end[number - 1];
+  bool terminated =
+      (unsigned char)domain->input.data[stop - 1] == domain->delimiter;
+  if (d->payload && terminated) {
+    if (d->physical)
+      return false;
+    --stop;
+  }
+  shell_source_span_t field = r->args.fields[d->field - 1];
+  return r->source + field.start == domain->input.data + at &&
+         field.length == stop - at;
+}
 static shell_dep_error_t delivery_event(audit_t *a,
                                         const shell_act_request_t *r,
                                         const sg_act_selection_t *form) {
@@ -2529,6 +2545,8 @@ static shell_dep_error_t delivery_event(audit_t *a,
   }
   if (!number)
     note(a, SG_ACT_QUEUE_SOURCE, r->site, r->ordinal);
+  else if ((d->payload || d->physical) && !row_extent(a, r, d, number))
+    note(a, SG_ACT_QUEUE_PAYLOAD, r->site, r->ordinal);
   else if (d->terminated && a->read_failed[ref.identity])
     note(a, SG_ACT_QUEUE_PARTIAL, r->site, r->ordinal);
   else if (d->latest && ref.identity != a->latest_read)

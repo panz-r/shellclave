@@ -574,6 +574,9 @@ typedef enum {
 typedef struct {
   unsigned field, column;
   const sg_act_outcomes_t *credit; /* NULL credits every attempt. */
+  /* Match actual source coordinates, not bytes alone. payload omits
+   * one terminal queue delimiter. physical includes it. */
+  bool payload, physical;
   unsigned peer, peer_column; /* Optional second field from this very read. */
   bool terminated; /* Require raw read success, not just a true guard. */
   bool latest;     /* Most recent read of this feed, including empty EOF. */
@@ -1776,6 +1779,7 @@ typedef struct {
 typedef enum {
   SG_ACT_CLEAR,
   SG_ACT_QUEUE_ARITY,
+  SG_ACT_QUEUE_PAYLOAD,
   SG_ACT_QUEUE_UNSETTLED,
   SG_ACT_QUEUE_SEAL,
   SG_ACT_QUEUE_WINDOW,
