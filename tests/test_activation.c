@@ -6195,7 +6195,27 @@ static void a_matching_key_cannot_pop_an_outer_frame(void) {
   st_policy_free(pop);
 }
 
+static void body_balance_cannot_be_repaired_after_break(void) {
+  const char *s = "for x in A; do save K; break; done; restore K";
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  st_policy_t *push = shape("save *"), *pop = shape("restore *");
+  sg_act_form_t forms[] = {{.shape = push, .role = SG_ACT_SAVE, .key = 1},
+                           {.shape = pop, .role = SG_ACT_RESTORE, .key = 1}};
+  sg_act_pass_t scope = {.site = FIELD(0, strstr(s, "done") - s + 4),
+                         .balance_body = true};
+  sg_act_rule_t rule = {
+      .forms = forms, .count = 2, .lifo = true, .pass = &scope};
+  sg_act_result_t r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_PASS_BALANCE && r.pass_id == 1);
+  scope.balance_body = false;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(push);
+  st_policy_free(pop);
+}
+
 int main(void) {
+  body_balance_cannot_be_repaired_after_break();
   a_matching_key_cannot_pop_an_outer_frame();
   preparation_cannot_cross_the_back_edge();
   extra_event_after_the_list_is_not_owned();

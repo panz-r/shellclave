@@ -385,12 +385,20 @@ static bool same_owner(const sg_act_pass_t *rule,
 static void close_pass(void *opaque, const shell_act_iteration_t *visit,
                        unsigned worker, unsigned ordinal,
                        act_completion_t completion) {
-  (void)worker;
   (void)completion;
   audit_t *a = opaque;
   const sg_act_pass_t *rule = a->rule->pass;
-  if (same_owner(rule, visit))
+  if (same_owner(rule, visit)) {
     ++a->result.completed_passes;
+    if (rule->balance_body && a->top[worker] &&
+        a->result.finding == SG_ACT_CLEAR) {
+      const saved_t *top = &a->stack[a->top[worker] - 1u];
+      if (top->pass == visit->id) {
+        note(a, SG_ACT_PASS_BALANCE, top->site, top->ordinal);
+        a->result.pass_id = visit->id;
+      }
+    }
+  }
   unsigned count =
       rule->success_minimum ? a->successes[visit->id] : a->events[visit->id];
   if (same_owner(rule, visit) && count < rule->minimum &&
@@ -683,7 +691,8 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     if (success_only && f.raw)
       return SHELL_DEP_OK;
     unsigned w = r->worker;
-    unsigned owner = a->rule->pass && a->rule->pass->isolate_stack
+    unsigned owner = a->rule->pass && (a->rule->pass->isolate_stack ||
+                                       a->rule->pass->balance_body)
                          ? selected_pass(a->rule->pass, r)
                          : 0;
     if (f.role == SG_ACT_SAVE) {
@@ -696,7 +705,8 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       note(a, SG_ACT_UNDERFLOW, r->site, r->ordinal);
     else {
       const saved_t *top = &a->stack[a->top[w] - 1u];
-      if (top->pass != owner && a->result.finding == SG_ACT_CLEAR) {
+      if (top->pass != owner && a->rule->pass->isolate_stack &&
+          a->result.finding == SG_ACT_CLEAR) {
         note(a, SG_ACT_PASS_STACK, r->site, r->ordinal);
         a->result.pass_id = owner;
         a->result.other_ordinal = top->ordinal;

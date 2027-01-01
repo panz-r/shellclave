@@ -283,6 +283,8 @@ typedef struct {
   bool fresh_prepare; /* With prepared, no credit crosses this pass boundary. */
   bool isolate_stack; /* With lifo, saves and restores must have the same pass
                          owner. */
+  bool balance_body;  /* With lifo, require all local saves closed at body exit.
+                       */
 } sg_act_pass_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -411,6 +413,7 @@ typedef enum {
   SG_ACT_PASS_LIMIT,
   SG_ACT_PASS_ABSENT,
   SG_ACT_PASS_STACK,
+  SG_ACT_PASS_BALANCE,
   SG_ACT_PASS_OUTSIDE,
   SG_ACT_PASS_MISSING,
   SG_ACT_PASS_KEY,
