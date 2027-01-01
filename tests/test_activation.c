@@ -9571,7 +9571,48 @@ static void only_declared_passthrough_relays_flow_classes(void) {
   st_policy_free(c);
 }
 
+static void collation_keys_are_actual_link_operands(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  e.foreground_pipes = true;
+  st_policy_t *a = shape("alpha *"), *b = shape("beta *"), *c = shape("gamma");
+  sg_act_form_t f[] = {{.shape = a, .raw = 7}, {.shape = b}, {.shape = c}};
+  sg_act_pipeline_rule_t pipes = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .pipeline = &pipes};
+  const char *s;
+  sg_act_result_t r;
+  sg_act_stream_t out = {.emits = 1}, in = {.reject = 1}, empty = {0};
+  f[0].stream = &out;
+  f[1].stream = &in;
+  f[2].stream = &empty;
+  pipes.check_streams = true;
+  in.reject = 0;
+  in.match_key = true;
+  f[0].key = f[1].key = 1;
+  s = "alpha C | beta C";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = "alpha C | beta B";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_PIPE_KEY);
+  s = "alpha C >log | beta B";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = "f(){ alpha \"$1\" | beta \"$2\"; }; f AA AA";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  f[1].key = 0;
+  s = "alpha C | beta C";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_UNKNOWN);
+  st_policy_free(a);
+  st_policy_free(b);
+  st_policy_free(c);
+}
+
 int main(void) {
+  collation_keys_are_actual_link_operands();
   only_declared_passthrough_relays_flow_classes();
   preview_reader_needs_a_cancellable_peer();
   supplier_is_required_not_merely_unforbidden();

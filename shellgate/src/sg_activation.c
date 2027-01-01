@@ -137,6 +137,10 @@ typedef struct {
   const unsigned char *choices;
   unsigned short widths[2 * SHELL_ACT_EVENTS + ACT_STEPS];
   const sg_act_stream_t *streams[SHELL_ACT_STAGES];
+  struct {
+    const char *bytes;
+    size_t length;
+  } stream_keys[SHELL_ACT_STAGES];
   unsigned decisions;
   size_t *remaining;
   sg_act_result_t result;
@@ -1044,6 +1048,14 @@ static shell_dep_error_t close_pipeline(void *opaque,
       pipe_note(a, run, SG_ACT_PIPE_SUPPLIER, j + 2);
     if (receives && sink->early_close && (!sends || !src->cancellable))
       pipe_note(a, run, SG_ACT_PIPE_CANCEL, j + 2);
+    if (sends && receives && sink->match_key) {
+      if (!a->stream_keys[j].bytes || !a->stream_keys[j + 1].bytes)
+        return SHELL_DEP_EUNMODELED;
+      size_t n = a->stream_keys[j].length;
+      if (n != a->stream_keys[j + 1].length ||
+          memcmp(a->stream_keys[j].bytes, a->stream_keys[j + 1].bytes, n))
+        pipe_note(a, run, SG_ACT_PIPE_KEY, j + 2);
+    }
     /* Stream obligations. */
   }
   if (a->streams[0] && a->streams[0]->require)
@@ -1079,6 +1091,9 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
           f.stream->input_fd > SHELL_ACT_FDS)
         return SHELL_DEP_EUNMODELED;
       a->streams[r->stage->number - 1] = f.stream;
+      unsigned pos = r->stage->number - 1;
+      a->stream_keys[pos].bytes = f.keyed ? r->source + f.key.start : NULL;
+      a->stream_keys[pos].length = f.key.length;
     }
     if (f.role != SG_ACT_OTHER || f.helper || f.flow_role != SG_ACT_NO_FLOW ||
         f.pass_event || f.attempt ||
