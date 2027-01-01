@@ -10206,6 +10206,26 @@ static void fallback_selection_cannot_borrow_a_glob(void) {
         g.used == 1 && g.values.fields[0].start == 1);
 }
 
+static void assignment_selection_reads_the_old_destination(void) {
+  act_program_t p = {.source = "Xoldnew", .count = 3};
+  p.ops[0] = (act_op_t){.kind = ACT_ASSIGN, .head = FIELD(0, 1)};
+  p.words[0].bytes = FIELD(1, 3);
+  p.ops[1] = p.ops[0];
+  p.ops[1].words = 1;
+  p.words[1] = (act_word_t){
+      .role = ACT_CHOICE, .bytes = FIELD(0, 1), .fallback = FIELD(4, 3)};
+  p.ops[2] = (act_op_t){.kind = ACT_REQUEST, .words = 2, .count = 1};
+  p.words[2] = (act_word_t){.role = ACT_NAMED, .bytes = FIELD(0, 1)};
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.arg[0] == 1);
+  p.words[1].alternate = true;
+  seen = (seen_t){0};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.arg[0] == 4);
+}
+
 static void redirect_choice_uses_the_caller_not_the_fallback_spelling(void) {
   act_jobs_t jobs = {0};
   shell_source_span_t value = FIELD(3, 2), result;
@@ -10294,6 +10314,7 @@ int main(void) {
   nested_reference_syntax_keeps_parameter_boundaries();
   choice_decoder_excludes_effectful_or_composite_words();
   redirect_choice_uses_the_caller_not_the_fallback_spelling();
+  assignment_selection_reads_the_old_destination();
   fallback_selection_cannot_borrow_a_glob();
   mixed_default_fields_preserve_vector_boundaries();
   inactive_unknown_fallback_is_not_an_obligation();

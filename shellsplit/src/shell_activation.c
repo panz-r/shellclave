@@ -477,6 +477,14 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     }
     if (op->kind == ACT_ASSIGN || op->kind == ACT_LOCAL) {
       const act_word_t *rhs = p->words + op->words;
+      act_word_t selected;
+      if (rhs->role == ACT_CHOICE) {
+        shell_dep_error_t st =
+            act_choose(&m->jobs, p->source, *rhs, args, &selected);
+        if (st != SHELL_DEP_OK)
+          return st;
+        rhs = &selected;
+      }
       act_binding_t b = {.name = op->head};
       if (rhs->role == ACT_NAMED &&
           act_drain_pid(&m->jobs, p->source, rhs->bytes)) {
