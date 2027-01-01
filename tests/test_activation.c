@@ -31406,7 +31406,33 @@ static void successful_exit_requires_an_acknowledged_frontier(void) {
   st_policy_free(z);
 }
 
+static void nested_lists_and_ranges_form_one_ordered_axis(void) {
+  char bank[4096] = "show {x,{a,b}}-{{01..02},t}";
+  unsigned n = strlen(bank);
+  shell_source_span_t words[] = {FIELD(5, 22)};
+  shell_product_t records[1];
+  shell_product_table_t table = {0};
+  CHECK(shell_product_prepare(bank, n, sizeof bank, words, 1, records,
+                              &table) == SHELL_DEP_OK);
+  shell_act_entry_t e = clean;
+  e.products = &table;
+  e.bank_size = table.used;
+  seen_t seen = {0};
+  shell_act_report_t report = {0};
+  CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+        SHELL_DEP_OK);
+  CHECK(seen.fields[0] == 9 &&
+        !memcmp(bank + n, "x-01x-02x-ta-01a-02a-tb-01b-02b-t", 33));
+  char mixed[80] = "{{a,b}}";
+  shell_source_span_t word = FIELD(0, 7);
+  shell_product_t scratch;
+  shell_product_table_t tmp;
+  CHECK(shell_product_prepare(mixed, 7, sizeof mixed, &word, 1, &scratch,
+                              &tmp) == SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  nested_lists_and_ranges_form_one_ordered_axis();
   successful_exit_requires_an_acknowledged_frontier();
   product_prefix_is_checked_on_attempt_before_raw_credit();
   later_success_cannot_repair_an_early_rank_dependency();

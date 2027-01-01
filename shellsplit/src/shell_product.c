@@ -116,6 +116,55 @@ static unsigned emit_atom(const char *word, shell_product_atom_t a, char *out) {
   }
   return width;
 }
+/* A nested list may occupy one complete alternative. This is a
+ * union within one axis, not another Cartesian dimension. Reject
+ * affixed inner products and unexpanded outer singleton braces. */
+static SHELL_NONNULL(1, 3, 4, 5) shell_dep_error_t
+    alternatives(const char *word, size_t len, size_t *pos,
+                 shell_product_atom_t *spans, unsigned *used, bool extended,
+                 unsigned depth) {
+  if (depth >= 8u)
+    return SHELL_DEP_ETRUNC;
+  ++*pos;
+  unsigned head = *used, branches = 0;
+  bool nested = false;
+  for (;;) {
+    if (*pos == len)
+      return SHELL_DEP_EUNMODELED;
+    if (*used == SHELL_PRODUCT_SPANS)
+      return SHELL_DEP_ETRUNC;
+    if (word[*pos] == '{') {
+      if (!extended)
+        return SHELL_DEP_EUNMODELED;
+      shell_dep_error_t st =
+          alternatives(word, len, pos, spans, used, extended, depth + 1u);
+      if (st)
+        return st;
+      nested = true;
+    } else {
+      size_t start = *pos;
+      while (*pos < len && atom_byte((unsigned char)word[*pos]))
+        ++*pos;
+      if (!extended && start == *pos)
+        return SHELL_DEP_EUNMODELED;
+      spans[(*used)++] = (shell_product_atom_t){
+          .start = (uint16_t)start, .length = (uint16_t)(*pos - start)};
+    }
+    ++branches;
+    if (*pos == len)
+      return SHELL_DEP_EUNMODELED;
+    char delimiter = word[(*pos)++];
+    if (delimiter == '}')
+      break;
+    if (delimiter != ',')
+      return SHELL_DEP_EUNMODELED;
+  }
+  if (branches > 1u)
+    return SHELL_DEP_OK;
+  if (nested || !extended || !spans[head].length)
+    return SHELL_DEP_EUNMODELED;
+  return sequence(word, spans, head, used);
+}
 static shell_dep_error_t make_plan(const char *word, size_t len,
                                    shell_product_plan_t *out, bool ranges) {
   if (!len)
@@ -133,34 +182,13 @@ static shell_dep_error_t make_plan(const char *word, size_t len,
       return SHELL_DEP_EUNMODELED;
     unsigned head = span_count;
     if (word[pos] == '{') {
-      ++pos;
-      for (;;) {
-        size_t start = pos;
-        while (pos < len && atom_byte((unsigned char)word[pos]))
-          ++pos;
-        if ((!ranges && start == pos) || pos == len ||
-            span_count == SHELL_PRODUCT_SPANS)
-          return SHELL_DEP_EUNMODELED;
-        spans[span_count++] = (shell_product_atom_t){
-            .start = (uint16_t)start, .length = (uint16_t)(pos - start)};
-        char delimiter = word[pos++];
-        if (delimiter == '}')
-          break;
-        if (delimiter != ',')
-          return SHELL_DEP_EUNMODELED;
-      }
-      if (ranges && span_count == head + 1u) {
-        if (!spans[head].length)
-          return SHELL_DEP_EUNMODELED;
-        shell_dep_error_t st = sequence(word, spans, head, &span_count);
-        if (st)
-          return st;
-      }
+      shell_dep_error_t parsed =
+          alternatives(word, len, &pos, spans, &span_count, ranges, 0);
+      if (parsed)
+        return parsed;
       unsigned choices = span_count - head;
       if (fields > SHELL_PRODUCT_FIELDS / choices)
         return SHELL_DEP_ETRUNC;
-      if (choices < 2u && !spans[head].generated)
-        return SHELL_DEP_EUNMODELED;
       fields *= choices;
       expanded = true;
     } else {
