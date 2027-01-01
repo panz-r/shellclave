@@ -2571,7 +2571,25 @@ static void path_writes_follow_branches_and_sources(void) {
   st_policy_free(shape_op);
 }
 
+static void typed_override_is_not_an_operand(void) {
+  const char *s = "op; op";
+  act_program_t p;
+  CHECK(act_compile(s, strlen(s), &p) == SHELL_DEP_OK);
+  shell_act_candidate_t table[] = {{"/a/op", 5, 11}, {"/op", 3, 22}};
+  shell_act_search_t search = {table, 2, "/a", 2};
+  p.search = &search;
+  p.source = "op; op/";
+  p.ops[0].override_path = true;
+  p.ops[0].prefix.bytes = FIELD(6, 1);
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 2 && seen.executables[0] == 22 &&
+        seen.executables[1] == 11 && seen.arg[0] == UINT32_MAX);
+}
+
 int main(void) {
+  typed_override_is_not_an_operand();
   path_writes_follow_branches_and_sources();
   typed_path_changes_do_not_escape_workers();
   approved_tools_need_the_resolved_identity();

@@ -593,7 +593,25 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                .activation = m->activations[m->stack.depth],
                                .depth = m->stack.depth,
                                .tested = context.tested};
-      st = dispatch(m, &r, &raw);
+      if (op->override_path) {
+        if (!p->search)
+          return SHELL_DEP_EUNMODELED;
+        act_values_t local;
+        st = act_expand_bound(&m->jobs, p->source, &op->prefix, 1, args,
+                              iterator, &local);
+        if (st != SHELL_DEP_OK)
+          return st;
+        if (local.count != 1)
+          return SHELL_DEP_EUNMODELED;
+        shell_source_span_t saved_path = m->path;
+        bool saved_set = m->path_set;
+        m->path = local.fields[0];
+        m->path_set = true;
+        st = dispatch(m, &r, &raw);
+        m->path = saved_path;
+        m->path_set = saved_set;
+      } else
+        st = dispatch(m, &r, &raw);
       if (st != SHELL_DEP_OK)
         return st;
       ++m->report.requests;
