@@ -1172,6 +1172,11 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           .name = p->defs[d].name,
           .identity = m->report.calls,
           .tested = context.tested};
+      if (p->on_enter) {
+        st = p->on_enter(m->context, p->source, &active);
+        if (st != SHELL_DEP_OK)
+          return st;
+      }
       m->call = &active;
       m->activations[m->stack.depth] = m->report.calls;
       if (m->stack.depth > m->report.peak_depth)

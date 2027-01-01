@@ -2114,6 +2114,38 @@ static void frame_note(audit_t *a, const shell_act_call_t *call,
   a->result.frame_id = call->identity;
   a->result.frame_status = status;
 }
+static shell_dep_error_t frame_vector(audit_t *a, const char *source,
+                                      const shell_act_call_t *call,
+                                      shell_act_args_t args,
+                                      const st_policy_t *shape,
+                                      sg_act_finding_t why) {
+  if (shape) {
+    char bytes[SG_EFFECT_MAX_PATH];
+    size_t n;
+    shell_act_request_t view = {
+        .source = source, .command = call->name, .args = args};
+    shell_dep_error_t st = shell_act_netargv(&view, bytes, sizeof bytes, &n);
+    if (st != SHELL_DEP_OK)
+      return st;
+    bool match;
+    st_error_t err =
+        st_policy_match_view(shape, (st_netargv_view_t){bytes, n}, &match);
+    if (err != ST_OK)
+      return err == ST_ERR_LIMIT ? SHELL_DEP_ETRUNC : SHELL_DEP_EUNMODELED;
+    if (!match)
+      frame_note(a, call, why, 0);
+  }
+  return SHELL_DEP_OK;
+}
+static shell_dep_error_t start_call(void *opaque, const char *source,
+                                    const shell_act_call_t *call) {
+  audit_t *a = opaque;
+  const sg_act_frame_t *f = a->rule->frame;
+  if (!selected_frame(f, call))
+    return SHELL_DEP_OK;
+  return frame_vector(a, source, call, call->entry, f->arguments,
+                      SG_ACT_FRAME_INPUT);
+}
 static void close_call(void *opaque, const shell_act_call_t *call,
                        act_completion_t completion) {
   audit_t *a = opaque;
@@ -2171,6 +2203,8 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
       p.on_call = audit_function;
     if (rule->frame || (rule->flow && rule->flow->before_unwind))
       p.on_unwind = close_call;
+    if (rule->frame)
+      p.on_enter = start_call;
     if (rule->forbidden_glob_options) {
       if (!entry->directory)
         st = SHELL_DEP_EUNMODELED;
@@ -2211,6 +2245,8 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
     p.on_call = audit_function;
   if (rule->frame || (rule->flow && rule->flow->before_unwind))
     p.on_unwind = close_call;
+  if (rule->frame)
+    p.on_enter = start_call;
   uint64_t normal[4] = {0}, aborted[4] = {0};
   unsigned minimum = SHELL_ACT_EVENTS, maximum = 0, peak = 0;
   sg_act_outcomes_t pipe_raw = {0}, pipe_exposed = {0};

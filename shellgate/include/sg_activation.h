@@ -558,6 +558,8 @@ typedef struct {
   /* When supplied, require a normal return in the given byte set.
    * Shell exit and errexit abort cannot discharge this contract. */
   const sg_act_outcomes_t *returns;
+  /* Optional borrowed trie over function name and expanded entry argv. */
+  const st_policy_t *arguments;
 } sg_act_frame_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -772,6 +774,7 @@ typedef enum {
   SG_ACT_HELPER,
   SG_ACT_FUNCTION,
   SG_ACT_FRAME_RESULT,
+  SG_ACT_FRAME_INPUT,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
   SG_ACT_EXIT_FAILED,

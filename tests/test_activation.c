@@ -12044,7 +12044,22 @@ static void function_contract_observes_unmodified_completion(void) {
         SG_ACT_FRAME_RESULT);
 }
 
+static void function_input_shape_uses_expanded_call_not_body(void) {
+  const char *s = "f(){ set -- other; }; g(){ f \"$@\"; }; g A B";
+  shell_act_entry_t e = clean;
+  sg_act_frame_t frame = {.definition = FIELD(0, 1)};
+  sg_act_rule_t rule = {.frame = &frame};
+  st_policy_t *allow = shape("f A B");
+  frame.arguments = allow;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "f(){ set -- A B; }; f A C";
+  sg_act_result_t result = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(result.finding == SG_ACT_FRAME_INPUT);
+  st_policy_free(allow);
+}
+
 int main(void) {
+  function_input_shape_uses_expanded_call_not_body();
   function_contract_observes_unmodified_completion();
   child_failglob_is_not_parent_expansion_failure();
   child_set_does_not_mutate_source_argument_storage();
