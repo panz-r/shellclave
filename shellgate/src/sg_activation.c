@@ -2171,6 +2171,13 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
         a->result.helper = child.executable;
     }
   }
+  if (a->rule->service && f.change && f.change->probe) {
+    if (r->stage || r->worker || f.width != 2u || !f.alternative)
+      return SHELL_DEP_EUNMODELED;
+    if ((a->result.state & f.change->probe) != f.change->probe)
+      f.raw = f.other;
+    f.alternative = false;
+  }
   st = choose_result(a, &f);
   if (st != SHELL_DEP_OK)
     return st;

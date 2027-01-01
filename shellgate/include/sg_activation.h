@@ -238,6 +238,10 @@ typedef struct {
   uint64_t failure_set, failure_clear;
   /* On commit copy these post-update bits to durable storage. */
   uint64_t flush;
+  /* Optional exact probe: return the first declared alternative when
+   * every probe bit is set and the second otherwise. Requires exactly
+   * two different form results; never an independent choice. */
+  uint64_t probe;
 } sg_act_change_t;
 /* Each active trigger requires every dependency and excludes each
  * conflict. Checked on the committed map with no intermediate state. */
