@@ -139,7 +139,21 @@ shell_dep_error_t act_glob_args(const char *s, const act_jobs_t *state,
         return status;
       w = &selected;
     }
-    if (w->role == ACT_ELEMENT) {
+    if (w->role == ACT_VALUES || w->role == ACT_KEYS) {
+      act_window_t view;
+      shell_dep_error_t st = act_array_window(state, s, *w, &view);
+      if (st)
+        return st;
+      if (view.count > SHELL_ACT_ARGS - v.values.count)
+        return SHELL_DEP_ETRUNC;
+      part.count = view.count;
+      for (unsigned j = 0; j < view.count; j++) {
+        const act_cell_t *cell = view.cells + j;
+        part.fields[j] = w->role == ACT_KEYS ? cell->key : cell->value;
+        if (w->role == ACT_VALUES)
+          v.rows[v.values.count + j] = cell->row;
+      }
+    } else if (w->role == ACT_ELEMENT) {
       if (v.values.count == SHELL_ACT_ARGS)
         return SHELL_DEP_ETRUNC;
       const act_cell_t *origin;
