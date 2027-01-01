@@ -1850,6 +1850,13 @@ static shell_dep_error_t service_check(audit_t *a,
       return SHELL_DEP_ETRUNC;
     *a->remaining -= q->relation_count;
   }
+  if (q->quorum) {
+    unsigned active = 0;
+    for (uint64_t m = a->result.state & q->eligible; m; m &= m - 1u)
+      ++active;
+    if (active < q->quorum)
+      note(a, SG_ACT_SERVICE_QUORUM, r->site, r->ordinal);
+  }
   if (q->weights) {
     uint64_t sum = 0;
     for (uint64_t m = a->result.state; m; m &= m - 1u)

@@ -250,6 +250,9 @@ typedef struct {
    * entries must equal total after every service command. */
   const uint32_t *weights;
   uint64_t total;
+  /* Nonzero quorum counts only eligible active members. */
+  uint64_t eligible;
+  unsigned quorum;
 } sg_act_service_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -935,6 +938,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_SERVICE_QUORUM,
   SG_ACT_SERVICE_TOTAL,
   SG_ACT_SERVICE_CONFLICT,
   SG_ACT_SERVICE_RESTORE,
