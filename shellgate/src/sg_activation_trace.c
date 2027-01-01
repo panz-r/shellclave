@@ -82,6 +82,15 @@ sg_act_difference_t sg_act_compare(const sg_act_world_t *left,
   d.right = traces[1].count;
   d.left_unique = count[0];
   d.right_unique = count[1];
+  if (view->invariant && (count[0] > 1 || count[1] > 1)) {
+    unsigned j = count[0] > 1 ? 0 : 1;
+    d.side = j + 1;
+    d.route = sets[j][1].route;
+    d.peer = sets[j][0].route;
+    d.status = SG_EFFECT_MATCH;
+    goto done;
+  }
+
   d.status = SG_EFFECT_NO_MATCH;
   for (unsigned j = 0; j < (view->refinement ? 1u : 2u) && !d.side; ++j) {
     unsigned k = 0;

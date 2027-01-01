@@ -1603,6 +1603,8 @@ typedef struct {
 typedef struct {
   size_t budget;   /* Bytes per world; zero selects 1 MiB maximum. */
   bool refinement; /* Only require left projections to occur on right. */
+  bool invariant;  /* Require all routes in both worlds to agree. Overrides
+                      refinement. */
 } sg_act_view_t;
 typedef struct {
   sg_effect_status_t status;
@@ -1612,6 +1614,7 @@ typedef struct {
       right_unique;     /* Distinct projections, not probabilities. */
   unsigned side, route; /* First unmatched projection: 1 left or 2 right, and
                            one-based walk ordinal. */
+  unsigned peer; /* Invariant witness: a contrasting route in the same world. */
 } sg_act_difference_t;
 sg_act_difference_t sg_act_compare(const sg_act_world_t *left,
                                    const sg_act_world_t *right,
