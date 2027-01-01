@@ -208,6 +208,19 @@ shell_dep_error_t act_declare(act_jobs_t *state, const char *s,
     SHELL_NONNULL(1, 2);
 void act_unbind(act_jobs_t *state, unsigned depth) SHELL_NONNULL(1);
 
+/* A length comparison has two possible interpretations when the entry
+ * locale is not fixed. Agreement on the relation is sufficient even
+ * when the measured sizes differ. */
+typedef enum { ACT_LT, ACT_LE, ACT_EQ, ACT_NE, ACT_GE, ACT_GT } act_compare_t;
+typedef struct {
+  shell_source_span_t name;
+  unsigned limit;
+  act_compare_t op;
+} act_length_t;
+shell_dep_error_t act_length_test(const act_jobs_t *state, const char *s,
+                                  const act_length_t *test, unsigned mode,
+                                  unsigned char *raw) SHELL_NONNULL(1, 2, 3, 5);
+
 /* Shared entry checks for deterministic and alternative-outcome runs. */
 shell_dep_error_t act_prepare(const char *source, size_t length,
                               const shell_act_entry_t *entry,

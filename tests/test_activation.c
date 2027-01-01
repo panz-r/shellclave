@@ -1212,7 +1212,40 @@ static void local_source_changes_dynamic_not_caller_storage(void) {
                             &report) != SHELL_DEP_OK);
 }
 
+static void length_agreement_is_relation_specific(void) {
+  const char *s = "x\xc3\xa9\xc3\xa9";
+  act_jobs_t t = {0};
+  unsigned char raw = 31;
+  act_length_t q = {.name = FIELD(0, 1), .limit = 3, .op = ACT_LE};
+  CHECK(
+      act_store(&t, s, (act_binding_t){.name = q.name, .value = FIELD(1, 4)}) ==
+      SHELL_DEP_OK);
+  CHECK(act_length_test(&t, s, &q, SHELL_DEP_ENTRY_CHARACTERS_EITHER, &raw) ==
+            SHELL_DEP_EUNMODELED &&
+        raw == 31);
+  CHECK(act_length_test(&t, s, &q, SHELL_DEP_ENTRY_CHARACTERS_UTF8, &raw) ==
+            SHELL_DEP_OK &&
+        !raw);
+  CHECK(act_length_test(&t, s, &q, SHELL_DEP_ENTRY_CHARACTERS_C_POSIX, &raw) ==
+            SHELL_DEP_OK &&
+        raw == 1);
+  q.op = ACT_EQ;
+  CHECK(act_length_test(&t, s, &q, SHELL_DEP_ENTRY_CHARACTERS_EITHER, &raw) ==
+            SHELL_DEP_OK &&
+        raw);
+  q.op = ACT_NE;
+  CHECK(act_length_test(&t, s, &q, SHELL_DEP_ENTRY_CHARACTERS_EITHER, &raw) ==
+            SHELL_DEP_OK &&
+        !raw);
+  CHECK(
+      act_store(&t, s, (act_binding_t){.name = q.name, .value = FIELD(1, 1)}) ==
+      SHELL_DEP_OK);
+  CHECK(act_length_test(&t, s, &q, SHELL_DEP_ENTRY_CHARACTERS_UTF8, &raw) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  length_agreement_is_relation_specific();
   local_source_changes_dynamic_not_caller_storage();
   local_unwind_preserves_interleaved_global_writes();
   actual_scalar_overwrites_and_unresolved_reads();

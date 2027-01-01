@@ -1146,6 +1146,46 @@ void act_unbind(act_jobs_t *state, unsigned depth) {
   state->bindings = keep;
 }
 
+static bool length_compare(size_t n, act_compare_t op, unsigned limit) {
+  switch (op) {
+  case ACT_LT:
+    return n < limit;
+  case ACT_LE:
+    return n <= limit;
+  case ACT_EQ:
+    return n == limit;
+  case ACT_NE:
+    return n != limit;
+  case ACT_GE:
+    return n >= limit;
+  case ACT_GT:
+    return n > limit;
+  }
+  return false;
+}
+shell_dep_error_t act_length_test(const act_jobs_t *state, const char *s,
+                                  const act_length_t *test, unsigned mode,
+                                  unsigned char *raw) {
+  const act_binding_t *b = act_lookup(state, s, test->name);
+  if (!b || b->kind != ACT_BIND_BYTES || mode > SHELL_DEP_ENTRY_CHARACTERS_UTF8)
+    return SHELL_DEP_EUNMODELED;
+  bool bytes = length_compare(b->value.length, test->op, test->limit);
+  if (mode == SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) {
+    *raw = bytes ? 0 : 1;
+    return SHELL_DEP_OK;
+  }
+  shell_scalar_character_bounds_t bounds;
+  if (!shell_scalar_character_bounds(s + b->value.start, b->value.length,
+                                     &bounds) ||
+      !bounds.utf8_valid)
+    return SHELL_DEP_EUNMODELED;
+  bool chars = length_compare(bounds.lower, test->op, test->limit);
+  if (mode == SHELL_DEP_ENTRY_CHARACTERS_EITHER && chars != bytes)
+    return SHELL_DEP_EUNMODELED;
+  *raw = chars ? 0 : 1;
+  return SHELL_DEP_OK;
+}
+
 shell_dep_error_t act_prepare(const char *s, size_t n,
                               const shell_act_entry_t *entry,
                               act_program_t *out) {
