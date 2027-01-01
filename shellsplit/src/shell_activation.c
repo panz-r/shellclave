@@ -3161,6 +3161,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           visit.watched_cell = cell ? cell->value : (shell_source_span_t){0};
           visit.watched_version = cell ? cell->version : 0;
         }
+        visit.child = m->child ? m->child->identity : 0;
+        visit.worker = m->worker;
         visit.previous_measured = visit.measured;
         visit.previous_index = visit.index;
         ++visit.pass;

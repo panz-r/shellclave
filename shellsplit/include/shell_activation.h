@@ -143,6 +143,8 @@ typedef struct shell_act_iteration {
   shell_source_span_t watched_array, watched_cell;
   unsigned watched_version;
   bool present;
+  /* Arithmetic body owner; zeros at submission root. */
+  unsigned child, worker;
 } shell_act_iteration_t;
 /* Callback-lifetime dynamic case context. The same frozen subject
  * backs all arm visits for a dispatch. An unconditional fall-through

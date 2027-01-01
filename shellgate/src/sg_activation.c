@@ -1119,6 +1119,10 @@ static shell_dep_error_t counter_request(audit_t *a,
     if (!shell_act_counter_cell_current(owner, v))
       counter_note(a, v, r->ordinal, v->pass, SG_ACT_COUNTER_REVISED);
   }
+  if (q->same_shell &&
+      (owner->stage || owner->worker != v->worker ||
+       (owner->child ? owner->child->identity : 0) != v->child))
+    counter_note(a, v, r->ordinal, v->pass, SG_ACT_COUNTER_SCOPE);
   if (q->key_is_counter && !f->keyed)
     return SHELL_DEP_EUNMODELED;
   if (q->key_is_counter && !key_equal(a->bank, v->counter_value, f->key))
