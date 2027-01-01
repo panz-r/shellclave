@@ -242,6 +242,8 @@ typedef struct {
    * every probe bit is set and the second otherwise. Requires exactly
    * two different form results; never an independent choice. */
   uint64_t probe;
+  /* Copy the indicated entry bits after ordinary commit, before flush. */
+  uint64_t reset;
 } sg_act_change_t;
 /* Each active trigger requires every dependency and excludes each
  * conflict. Checked on the committed map with no intermediate state. */

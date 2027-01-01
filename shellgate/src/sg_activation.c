@@ -1906,6 +1906,8 @@ static shell_dep_error_t service_event(audit_t *a, const shell_act_request_t *r,
                     (UINT64_C(1) << (form->raw % 64u)))
                  : !form->raw) {
     a->result.state = (old & ~x->clear) | x->set;
+    a->result.state =
+        (a->result.state & ~x->reset) | (a->result.entry_state & x->reset);
     a->result.durable =
         (a->result.durable & ~x->flush) | (a->result.state & x->flush);
   } else
