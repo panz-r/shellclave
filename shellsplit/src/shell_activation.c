@@ -3054,6 +3054,13 @@ shell_dep_error_t act_length_test(const act_jobs_t *state, const char *s,
                                   const act_length_t *test, unsigned mode,
                                   unsigned char *raw) {
   const act_binding_t *b = act_lookup(state, s, test->name);
+  if (b && b->kind == ACT_BIND_RESULT &&
+      mode <= SHELL_DEP_ENTRY_CHARACTERS_UTF8) {
+    act_subject_t scalar;
+    act_status_subject(b->result.byte, &scalar);
+    *raw = length_compare(scalar.length, test->op, test->limit) ? 0 : 1;
+    return SHELL_DEP_OK;
+  }
   if (!b || b->kind != ACT_BIND_BYTES || mode > SHELL_DEP_ENTRY_CHARACTERS_UTF8)
     return SHELL_DEP_EUNMODELED;
   return measured(s, b->value, test, mode, raw);

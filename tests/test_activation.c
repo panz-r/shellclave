@@ -12856,7 +12856,24 @@ static void handler_partition_observes_saved_status(void) {
   st_policy_free(p);
 }
 
+static void decimal_lengths_use_canonical_unsigned_bytes(void) {
+  const char *s = "alpha; X=$?; (( ${#X} == 3 )) && beta; gamma; Y=$?; (( "
+                  "${#Y} == 1 )) && after";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.extended_loops = true;
+  seen.status[0] = 255;
+  seen.status[2] = 0;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 4 && !r.status);
+}
+
 int main(void) {
+  decimal_lengths_use_canonical_unsigned_bytes();
   handler_partition_observes_saved_status();
   literal_and_negated_zero_cannot_forge_saved_external_handler();
   same_byte_new_producer_revokes_saved_dispatch();
