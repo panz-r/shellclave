@@ -644,6 +644,8 @@ typedef struct {
   bool revoke_opens; /* Requires IO. Unequivocal writable setup invalidates an
                         equal key, even if a later setup fails. No alias
                         inference. */
+  uint64_t retained; /* Keys carrying any of these bits require a live
+                        derivation after each transition and at exit. */
 } sg_act_ledger_t;
 /* Borrow a second resource contract. Use a one-based field that
 resolves to a distinct nonempty key. Both keys count as targeted. */
@@ -1552,6 +1554,7 @@ typedef enum {
   SG_ACT_RESOURCE_PEER,
   SG_ACT_RESOURCE_ALIAS,
   SG_ACT_RESOURCE_ANCESTOR,
+  SG_ACT_RESOURCE_RETENTION,
   SG_ACT_RESOURCE_PRECONDITION,
   SG_ACT_FLOW_MISSING,
   SG_ACT_FLOW_DISPATCH,

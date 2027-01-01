@@ -51,6 +51,7 @@ shell_dep_error_t sg_ledger_begin(sg_ledger_t *l, const sg_act_ledger_t *q,
   if ((q->settle || q->no_excess || q->require_seal || q->compensate) &&
       !q->invoice)
     return SHELL_DEP_EUNMODELED;
+  l->retained = q->retained;
   if (q->seed_count > SHELL_ACT_EVENTS)
     return SHELL_DEP_ETRUNC;
   for (unsigned j = 0; j < q->seed_count; ++j) {
@@ -101,6 +102,20 @@ static SHELL_NONNULL(1, 2) const sg_resource_slot_t *stale(
   }
   return row;
 }
+static SHELL_NONNULL(1, 2, 3) void retain(const sg_ledger_t *l,
+                                          const shell_act_request_t *r,
+                                          sg_act_result_t *result) {
+  if (!l->retained || result->finding != SG_ACT_CLEAR)
+    return;
+  for (unsigned j = 0; j < l->count; ++j) {
+    const sg_resource_slot_t *row = l->rows + j;
+    if ((row->facts & l->retained) && stale(l, row, NULL)) {
+      witness(result, r, row->key, SG_ACT_RESOURCE_RETENTION,
+              row->facts & l->retained);
+      return;
+    }
+  }
+}
 void sg_ledger_rewrite(sg_ledger_t *l, const shell_act_open_t *q,
                        sg_act_result_t *result) {
   for (unsigned j = 0; j < l->count; ++j) {
@@ -113,6 +128,9 @@ void sg_ledger_rewrite(sg_ledger_t *l, const shell_act_open_t *q,
       witness(result, &at, row->key, SG_ACT_RESOURCE_UNUSED, 0);
     }
     row->revision = (shell_source_span_t){0};
+    const shell_act_request_t boundary = {.site = q->site,
+                                          .ordinal = q->next_request};
+    retain(l, &boundary, result);
     return;
   }
 }
@@ -130,11 +148,15 @@ void sg_ledger_expire(sg_ledger_t *l, unsigned call, unsigned pass,
     row->call = 0;
     row->pass = 0;
   }
+  const shell_act_request_t boundary = {.site = site,
+                                        .ordinal = result->report.requests};
+  retain(l, &boundary, result);
 }
 
 void sg_ledger_finish(const sg_ledger_t *l, const sg_act_ledger_t *q,
                       sg_act_result_t *result) {
   const shell_act_request_t end = {.ordinal = result->report.requests};
+  retain(l, &end, result);
   if (q->finish_tokens && !result->report.status &&
       result->finding == SG_ACT_CLEAR) {
     for (unsigned j = 0; j < l->token_count; ++j) {
@@ -503,6 +525,7 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
     row->facts = (row->facts & ~x->failure_clear) | x->failure_set;
   if (commits && peer)
     peer->facts = (peer->facts & ~x->peer->clear) | x->peer->set;
+  retain(l, r, result);
   if (q->relation_count > 64)
     return SHELL_DEP_ETRUNC;
   for (size_t j = 0; j < q->relation_count; ++j) {

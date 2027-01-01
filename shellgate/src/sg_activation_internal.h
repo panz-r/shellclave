@@ -182,6 +182,7 @@ typedef struct {
   bool sealed;
   sg_resource_token_t tokens[SHELL_ACT_EVENTS];
   unsigned token_count;
+  uint64_t retained;
 } sg_ledger_t;
 shell_dep_error_t sg_ledger_apply(sg_ledger_t *, const sg_act_ledger_t *,
                                   const shell_act_request_t *,
