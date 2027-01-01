@@ -4454,7 +4454,37 @@ static void directory_requires_exact_sorted_names(void) {
   CHECK(act_directory_check(s, 6, &dir) == SHELL_DEP_EUNMODELED);
 }
 
+static void component_match_uses_full_subject(void) {
+  const char *s = "a*?ba123bza123b";
+  bool matched;
+  CHECK(act_component(s, FIELD(0, 4), FIELD(4, 5), &matched) == SHELL_DEP_OK &&
+        matched);
+  CHECK(act_component(s, FIELD(0, 4), FIELD(4, 6), &matched) == SHELL_DEP_OK &&
+        !matched);
+  CHECK(act_component(s, FIELD(0, 4), FIELD(9, 6), &matched) == SHELL_DEP_OK &&
+        !matched);
+  CHECK(act_component("[abc", FIELD(0, 4), FIELD(1, 1), &matched) ==
+        SHELL_DEP_EUNMODELED);
+}
+
+static void dot_prefix_is_not_a_bracket_member(void) {
+  const char *s = "*.x.xa.x.b.*[.]*";
+  shell_source_span_t names[] = {FIELD(3, 2), FIELD(5, 3)};
+  shell_act_directory_t dir = {.names = names, .count = 2};
+  act_values_t values;
+  CHECK(act_matches(s, FIELD(0, 3), &dir, false, &values) == SHELL_DEP_OK &&
+        values.count == 1 && values.fields[0].start == 5);
+  CHECK(act_matches(s, FIELD(0, 3), &dir, true, &values) == SHELL_DEP_OK &&
+        values.count == 2 && values.fields[0].start == 3);
+  CHECK(act_matches(s, FIELD(10, 2), &dir, false, &values) == SHELL_DEP_OK &&
+        values.count == 1);
+  CHECK(act_matches(s, FIELD(12, 4), &dir, false, &values) == SHELL_DEP_OK &&
+        !values.count);
+}
+
 int main(void) {
+  dot_prefix_is_not_a_bracket_member();
+  component_match_uses_full_subject();
   directory_requires_exact_sorted_names();
   tls_requires_peer_and_name_on_effective_routes();
   settings_cost_never_truncates_to_success();

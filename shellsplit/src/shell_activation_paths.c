@@ -25,4 +25,42 @@ shell_dep_error_t act_directory_check(const char *s, size_t size,
   }
   return SHELL_DEP_OK;
 }
+shell_dep_error_t act_component(const char *s, shell_source_span_t pattern,
+                                shell_source_span_t name, bool *match) {
+  const char *p = s + pattern.start, *value = s + name.start;
+  if (!pattern.length || pattern.length > SHELL_SCALAR_PATTERN_BYTES ||
+      memchr(p, '/', pattern.length) ||
+      !shell_scalar_trim_pattern(p, pattern.length))
+    return SHELL_DEP_EUNMODELED;
+  shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+  size_t count = shell_scalar_pattern_atoms(p, pattern.length, atoms),
+         remaining = name.length;
+  bool matched = false;
+  if (!shell_scalar_pattern_match(atoms, count, true, true, false, &value,
+                                  &remaining, &matched))
+    return SHELL_DEP_ETRUNC;
+  *match = matched;
+  return SHELL_DEP_OK;
+}
+shell_dep_error_t act_matches(const char *s, shell_source_span_t pattern,
+                              const shell_act_directory_t *dir, bool dot,
+                              act_values_t *out) {
+  act_values_t values = {0};
+  for (unsigned j = 0; j < dir->count; ++j) {
+    shell_source_span_t name = dir->names[j];
+    if (!dot && s[name.start] == '.' && s[pattern.start] != '.')
+      continue;
+    bool match;
+    shell_dep_error_t st = act_component(s, pattern, name, &match);
+    if (st != SHELL_DEP_OK)
+      return st;
+    if (!match)
+      continue;
+    if (values.count == SHELL_ACT_ARGS)
+      return SHELL_DEP_ETRUNC;
+    values.fields[values.count++] = name;
+  }
+  *out = values;
+  return SHELL_DEP_OK;
+}
 /* Path transfers. */

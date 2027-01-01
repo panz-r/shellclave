@@ -408,4 +408,13 @@ shell_dep_error_t act_export(act_jobs_t *state, const char *source,
 shell_dep_error_t act_directory_check(const char *source, size_t size,
                                       const shell_act_directory_t *dir)
     SHELL_NONNULL(1, 3);
+
+shell_dep_error_t act_component(const char *source, shell_source_span_t pattern,
+                                shell_source_span_t name, bool *match)
+    SHELL_NONNULL(1, 4);
+
+/* A nonempty admitted pattern, validated directory and disjoint output. */
+shell_dep_error_t act_matches(const char *source, shell_source_span_t pattern,
+                              const shell_act_directory_t *dir, bool dot,
+                              act_values_t *out) SHELL_NONNULL(1, 3, 5);
 #endif
