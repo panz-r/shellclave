@@ -376,4 +376,8 @@ shell_dep_error_t act_bank_compile(act_program_t *program,
 const shell_act_candidate_t *act_candidate(const shell_act_search_t *search,
                                            const char *name, size_t length)
     SHELL_NONNULL(1, 2);
+
+shell_dep_error_t act_resolve(const shell_act_search_t *search,
+                              const char *head, size_t length, uint64_t *out)
+    SHELL_NONNULL(1, 2, 4);
 #endif

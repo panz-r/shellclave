@@ -2045,3 +2045,46 @@ const shell_act_candidate_t *act_candidate(const shell_act_search_t *search,
   }
   return NULL;
 }
+
+shell_dep_error_t act_resolve(const shell_act_search_t *search,
+                              const char *head, size_t n, uint64_t *out) {
+  char key[4096];
+  if (n > sizeof key)
+    return SHELL_DEP_ETRUNC;
+  if (memchr(head, '/', n)) {
+    if (head[0] != '/')
+      return SHELL_DEP_EUNMODELED;
+    const shell_act_candidate_t *f = act_candidate(search, head, n);
+    if (!f || !f->identity)
+      return SHELL_DEP_EUNMODELED;
+    *out = f->identity;
+    return SHELL_DEP_OK;
+  }
+  if (search->length > sizeof key)
+    return SHELL_DEP_ETRUNC;
+  size_t at = 0;
+  while (at < search->length) {
+    const char *dir = search->path + at;
+    size_t end = at;
+    while (end < search->length && search->path[end] != ':')
+      ++end;
+    size_t m = end - at;
+    at = end + 1;
+    if (!m || *dir != '/')
+      return SHELL_DEP_EUNMODELED;
+    if (m + n + 1 > sizeof key)
+      return SHELL_DEP_ETRUNC;
+    memcpy(key, dir, m);
+    if (key[m - 1] != '/')
+      key[m++] = '/';
+    memcpy(key + m, head, n);
+    const shell_act_candidate_t *f = act_candidate(search, key, m + n);
+    if (!f)
+      return SHELL_DEP_EUNMODELED;
+    if (f->identity) {
+      *out = f->identity;
+      return SHELL_DEP_OK;
+    }
+  }
+  return SHELL_DEP_EUNMODELED;
+}

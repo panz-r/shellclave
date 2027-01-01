@@ -2433,7 +2433,22 @@ static void executable_miss_is_not_an_unknown_slot(void) {
         !act_candidate(&search, "/b/opp", 6));
 }
 
+static void path_lookup_requires_the_entire_prefix(void) {
+  shell_act_candidate_t t[] = {{"/a/op", 5, 0}, {"/b/op", 5, 22}};
+  shell_act_search_t search = {t, 2, "/a:/b", 5};
+  uint64_t id = 0;
+  CHECK(act_resolve(&search, "op", 2, &id) == SHELL_DEP_OK && id == 22);
+  t[0].identity = 11;
+  CHECK(act_resolve(&search, "op", 2, &id) == SHELL_DEP_OK && id == 11);
+  search.candidates = t + 1;
+  search.count = 1;
+  CHECK(act_resolve(&search, "op", 2, &id) == SHELL_DEP_EUNMODELED);
+  CHECK(act_resolve(&search, "/b/op", 5, &id) == SHELL_DEP_OK && id == 22);
+  CHECK(act_resolve(&search, "./op", 4, &id) == SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  path_lookup_requires_the_entire_prefix();
   executable_miss_is_not_an_unknown_slot();
   source_trap_keeps_early_payload();
   source_set_replaces_only_the_effective_frame();
