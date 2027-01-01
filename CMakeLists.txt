@@ -216,6 +216,7 @@ endif()
 
 set(SHELLGATE_SOURCES shellgate/src/shellgate.c shellgate/src/sg_anomaly.c
                       shellgate/src/sg_activation_trace.c
+                      shellgate/src/sg_activation_ledger.c
                       shellgate/src/sg_activation.c
                       shellgate/src/sg_activation_settings.c
                       shellgate/src/sg_activation_data.c

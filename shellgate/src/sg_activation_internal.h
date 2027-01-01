@@ -144,4 +144,19 @@ shell_dep_error_t sg_trace_close(sg_trace_t *, const sg_act_result_t *)
 sg_act_paths_t sg_trace_walk(const char *, size_t, const shell_act_entry_t *,
                              const sg_act_rule_t *, sg_trace_t *)
     SHELL_NONNULL(1, 3, 4);
+/* Stable slots with a sorted index. The bank is shared across one
+activation walk. No storage is retained by the policy. */
+typedef struct {
+  shell_source_span_t key;
+  uint64_t facts;
+} sg_resource_slot_t;
+typedef struct {
+  sg_resource_slot_t rows[SHELL_ACT_EVENTS];
+  unsigned char order[SHELL_ACT_EVENTS];
+  unsigned count;
+} sg_ledger_t;
+shell_dep_error_t sg_ledger_apply(sg_ledger_t *, const sg_act_ledger_t *,
+                                  const shell_act_request_t *,
+                                  const sg_act_selection_t *, sg_act_result_t *)
+    SHELL_NONNULL(1, 2, 3, 4, 5);
 #endif

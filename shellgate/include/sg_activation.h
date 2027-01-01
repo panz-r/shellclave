@@ -592,6 +592,17 @@ typedef struct {
   bool call_context; /* Name, caller test context and effective errexit of the
                         active call. */
 } sg_act_public_t;
+/* A bounded, route-local resource protocol. Keys are nonempty actual
+field bytes, not filesystem identities. Direct synchronous forms only.
+All reached forms need explicit declarations. A zero action on an unkeyed
+form declares it inert. No external semantics are inferred. */
+typedef struct {
+  uint64_t initial; /* Initial facts for each encountered key. */
+} sg_act_ledger_t;
+typedef struct {
+  uint64_t need, forbid; /* Checked on attempt. */
+  uint64_t set, clear;   /* Disjoint updates on raw zero. */
+} sg_act_resource_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
   /* NULL declares no nested invocation; otherwise a single successful
@@ -620,6 +631,8 @@ typedef struct {
   const sg_act_change_t *change;
   const sg_act_public_t
       *expose; /* Borrowed; NULL omits this request from paired observations. */
+  const sg_act_resource_t
+      *resource; /* Borrow through evaluation; NULL without a ledger. */
   const sg_act_delivery_t *delivery; /* NULL without a delivery. */
   const sg_act_consume_t *consume;   /* Required under IO inputs. */
   const sg_act_receipt_t *receipt;   /* NULL without a use condition. */
@@ -700,6 +713,8 @@ typedef struct {
   const sg_act_change_t *change;
   const sg_act_public_t
       *expose; /* Borrowed; NULL omits this request from paired observations. */
+  const sg_act_resource_t
+      *resource; /* Borrow through evaluation; NULL without a ledger. */
   const sg_act_delivery_t *delivery; /* NULL without a delivery. */
   const sg_act_consume_t *consume;   /* Required under IO inputs. */
   const sg_act_receipt_t *receipt;   /* NULL without a use condition. */
@@ -1147,7 +1162,8 @@ typedef struct {
       *data; /* Non-NULL demands a data contract for each reached form. */
   bool check_handlers; /* Apply handler declarations to direct and delegated
                             forms. */
-  const sg_act_flow_t *flow; /* Optional borrowed relation. */
+  const sg_act_ledger_t *ledger; /* NULL disables resource tracking. */
+  const sg_act_flow_t *flow;     /* Optional borrowed relation. */
   /* Count attempts, not raw successes, across this one reached route.
    * Worker requests count in submission order, not scheduling order. */
   bool check_attempts;
@@ -1408,6 +1424,7 @@ typedef enum {
   SG_ACT_HANDLER,
   SG_ACT_EXTRA_HANDLER,
   SG_ACT_MISSING_HANDLER,
+  SG_ACT_RESOURCE_PRECONDITION,
   SG_ACT_FLOW_MISSING,
   SG_ACT_FLOW_DISPATCH,
   SG_ACT_FLOW_SCOPE,
@@ -1538,6 +1555,10 @@ typedef struct {
   uint64_t executable; /* Disallowed external identity for SG_ACT_TOOL. */
   unsigned ordinal;
   shell_source_span_t site;
+  unsigned resources; /* Distinct keys encountered. */
+  shell_source_span_t
+      resource_key;       /* First resource violation, source-bank span. */
+  uint64_t resource_bits; /* Missing or forbidden facts at that witness. */
   unsigned peak_saved, peak_selected;
   size_t largest_payload;
   unsigned payloads;

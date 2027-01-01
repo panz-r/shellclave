@@ -20653,7 +20653,43 @@ static void repeated_content_does_not_hide_the_retired_offset(void) {
   st_policy_free(b);
 }
 
+static void keyed_protocol_does_not_borrow_other_resources(void) {
+  const char *s = "issue red; issue blue; drop red; use blue";
+  shell_act_entry_t e = clean;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  e.brace_groups = true;
+  st_policy_t *p = shape("issue *"), *b = shape("use *"), *z = shape("drop *");
+  sg_act_resource_t issue = {.set = 1}, use = {.need = 1}, drop = {.clear = 1};
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .resource = &issue},
+                       {.shape = b, .key = 1, .resource = &use},
+                       {.shape = z, .key = 1, .resource = &drop}};
+  sg_act_ledger_t ledger = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .ledger = &ledger};
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.resources == 2);
+  s = "issue red; use blue";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH &&
+        got.finding == SG_ACT_RESOURCE_PRECONDITION &&
+        (got.resource_bits == 1 && got.resource_key.length == 4));
+  s = "issue ''; use ''";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_UNKNOWN && (true));
+  s = "issue red; use red";
+  f[1].resource = NULL;
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_UNKNOWN && (true));
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  keyed_protocol_does_not_borrow_other_resources();
   repeated_content_does_not_hide_the_retired_offset();
   equal_byte_counts_do_not_hide_extra_probes();
   summary_projection_reveals_only_shape();

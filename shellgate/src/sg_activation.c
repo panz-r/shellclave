@@ -41,8 +41,9 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
         ((uint32_t)f->write_fields >> request->args.count) ||
         f->key > request->args.count ||
         (selected &&
-         (f->expose != selected->expose || f->data != selected->data ||
-          f->stream != selected->stream || f->channels != selected->channels ||
+         (f->resource != selected->resource || f->expose != selected->expose ||
+          f->data != selected->data || f->stream != selected->stream ||
+          f->channels != selected->channels ||
           f->handler != selected->handler ||
           f->flow_role != selected->flow_role ||
           f->delivery != selected->delivery ||
@@ -76,7 +77,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   }
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
-  sg_act_selection_t found = {.expose = selected->expose,
+  sg_act_selection_t found = {.resource = selected->resource,
+                              .expose = selected->expose,
                               .data = selected->data,
                               .stream = selected->stream,
                               .channels = selected->channels,
@@ -158,6 +160,7 @@ typedef struct {
   const sg_act_rule_t *rule;
   size_t bank_size;
   const shell_act_args_t *inputs;
+  sg_ledger_t ledger;
   bool has_field;
   uint64_t separators;
   bool journal_diff;
@@ -2705,6 +2708,12 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   st = choose_result(a, &f);
   if (st != SHELL_DEP_OK)
     return st;
+  if (a->rule->ledger) {
+    st = sg_ledger_apply(&a->ledger, a->rule->ledger, r, &f, &a->result);
+    if (st)
+      return st;
+  } else if (f.resource)
+    return SHELL_DEP_EUNMODELED;
   if (a->rule->check_tools) {
     if (!r->executable)
       return SHELL_DEP_EUNMODELED;
