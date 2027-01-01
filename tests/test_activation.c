@@ -1523,7 +1523,28 @@ static void receipt_policy_checks_registration_time_not_value_equality(void) {
   st_policy_free(receipt);
 }
 
+static void only_the_final_reached_exit_disposition_runs(void) {
+  const char *s = "id=A; trap \"receipt $id\" EXIT; id=B; trap \"receipt $id\" "
+                  "EXIT; false && trap - EXIT";
+  seen_t seen = {0};
+  shell_act_report_t r;
+  CHECK(shell_act_analyze(s, strlen(s), &exit_entry, observe, &seen, &r) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && s[seen.arg[0]] == 'B' && r.action_writes == 2 &&
+        r.status == 1);
+  s = "id=A; trap \"receipt $id\" EXIT; trap '' EXIT";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &exit_entry, observe, &seen, &r) ==
+            SHELL_DEP_OK &&
+        !seen.count && !r.action_ran && r.action_ignored);
+  s = "trap '' EXIT; trap - EXIT";
+  CHECK(shell_act_analyze(s, strlen(s), &exit_entry, observe, &seen, &r) ==
+            SHELL_DEP_OK &&
+        !r.action_ignored && !r.action_ran && r.action_writes == 2);
+}
+
 int main(void) {
+  only_the_final_reached_exit_disposition_runs();
   receipt_policy_checks_registration_time_not_value_equality();
   only_reached_registrations_schedule_one_request();
   typed_exit_dispatch_does_not_replace_script_status();

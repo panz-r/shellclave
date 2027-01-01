@@ -61,6 +61,10 @@ typedef struct {
   uint32_t pending;
   unsigned char status;
   bool aborted;
+  /* Distinguish an explicit ignored EXIT disposition from default.
+   * Count reached writes, not merely lexical trap statements. */
+  unsigned action_writes;
+  bool action_ignored;
   bool action_ran;
   unsigned char before_action, action_raw;
 } shell_act_report_t;

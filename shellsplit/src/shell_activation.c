@@ -217,6 +217,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                              .site = op->site};
       shell_dep_error_t st =
           act_register(&m->jobs, p->source, &action, &m->registration);
+      ++m->report.action_writes;
       if (st != SHELL_DEP_OK)
         return st;
       current = (act_completion_t){0};
@@ -446,6 +447,7 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
   m.report.pending = m.jobs.live;
   m.report.peak_pending = m.jobs.peak;
   const act_registration_t *reg = &m.registration;
+  m.report.action_ignored = reg->action.kind == ACT_EXIT_IGNORE;
   if (reg->action.kind == ACT_EXIT_CAPTURE ||
       reg->action.kind == ACT_EXIT_LOOKUP) {
     if (m.report.requests == SHELL_ACT_EVENTS || m.report.steps == ACT_STEPS)
@@ -854,8 +856,13 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       if (function || p->errexit || r->count != 2 ||
           !spelling(s, r->words[1].bytes, "EXIT") || r->background)
         return SHELL_DEP_EUNMODELED;
-      act_action_t action;
-      if (!act_action_decode(s, r->words[0].bytes, &action))
+      act_action_t action = {0};
+      shell_source_span_t word = r->words[0].bytes;
+      if (spelling(s, word, "-"))
+        action.kind = ACT_EXIT_DEFAULT;
+      else if (spelling(s, word, "''") || spelling(s, word, "\"\""))
+        action.kind = ACT_EXIT_IGNORE;
+      else if (!act_action_decode(s, word, &action))
         return SHELL_DEP_EUNMODELED;
       for (unsigned d = 0; d < p->definitions; ++d)
         if (same(s, action.command, p->defs[d].name))
