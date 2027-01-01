@@ -6686,7 +6686,32 @@ static void arity_case_uses_the_current_positional_count(void) {
         seen.count == 2 && s[seen.head[0]] == 'a' && s[seen.head[1]] == 'b');
 }
 
+static void empty_case_value_needs_absence_evidence(void) {
+  const char *s = "case $MODE in \"\") alpha ;; *) beta ;; esac"
+                  "MODEyes";
+  unsigned n = 42;
+  shell_act_entry_t e = clean;
+  shell_act_initial_t init = {
+      .name = FIELD(n, 4), .value = FIELD(n + 4, 3), .exported = true};
+  e.initial = &init;
+  e.initial_count = 1;
+  e.bank_size = strlen(s);
+  e.case_dispatch = true;
+  init.absent = true;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &report) == SHELL_DEP_OK &&
+        s[seen.head[0]] == 'a');
+  e.initial_count = 0;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &report) ==
+        SHELL_DEP_EUNMODELED);
+  s = "export MODE; case $MODE in '') alpha ;; esac";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  empty_case_value_needs_absence_evidence();
   arity_case_uses_the_current_positional_count();
   case_question_mark_uses_effective_locale();
   absent_positional_selects_empty_not_missing_branch();
