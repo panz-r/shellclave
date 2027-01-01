@@ -451,17 +451,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         break;
       continue;
     }
-    if (op->kind == ACT_TERMINATE_LAST || op->kind == ACT_TERMINATE_BYTE) {
-      if (!m->worker) {
-        m->exit_depth = m->stack.depth;
-        m->exit_activation = m->activations[m->exit_depth];
-      }
-      current = (act_completion_t){
-          .byte = op->kind == ACT_TERMINATE_LAST ? current.byte : op->value,
-          .reason = ACT_TERMINATE};
-      break;
-    }
-    if (op->kind == ACT_RETURN_VALUE) {
+    if (op->kind == ACT_TERMINATE_VALUE || op->kind == ACT_RETURN_VALUE) {
       act_values_t values;
       shell_dep_error_t st =
           act_expand_bound(&m->jobs, p->source, p->words + op->words, 1, args,
@@ -473,6 +463,17 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       st = act_status_operand(p->source, values.fields[0], &raw);
       if (st != SHELL_DEP_OK)
         return st;
+    }
+    if (op->kind == ACT_TERMINATE_LAST || op->kind == ACT_TERMINATE_BYTE ||
+        op->kind == ACT_TERMINATE_VALUE) {
+      if (!m->worker) {
+        m->exit_depth = m->stack.depth;
+        m->exit_activation = m->activations[m->exit_depth];
+      }
+      current = (act_completion_t){
+          .byte = op->kind == ACT_TERMINATE_LAST ? current.byte : raw,
+          .reason = ACT_TERMINATE};
+      break;
     }
     if (op->kind == ACT_RETURN_BYTE || op->kind == ACT_RETURN_LAST ||
         op->kind == ACT_RETURN_VALUE) {
@@ -1654,9 +1655,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       if ((!terminate && !function) || r->count > 1)
         return SHELL_DEP_EUNMODELED;
       op.kind = terminate ? ACT_TERMINATE_LAST : ACT_RETURN_LAST;
-      if (!terminate && p->extended_loops && r->count &&
-          r->words[0].role != ACT_VECTOR)
-        op.kind = ACT_RETURN_VALUE;
+      if (p->extended_loops && r->count && r->words[0].role != ACT_VECTOR)
+        op.kind = terminate ? ACT_TERMINATE_VALUE : ACT_RETURN_VALUE;
       else if (r->count) {
         const act_word_t *w = r->words;
         unsigned cursor = 0, value;

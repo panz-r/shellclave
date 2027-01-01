@@ -5893,7 +5893,23 @@ static void return_value_comes_from_the_selected_iteration(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void dynamic_exit_is_not_ordinary_loop_completion(void) {
+  const char *s = "f(){ local v=A; trap 'op \"$v\"' EXIT; for x in \"$@\"; do "
+                  "exit \"$x\"; done; }; f 511; op missed";
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  seen_t seen = {.status = {7}};
+  shell_act_report_t report;
+  e.exit_actions = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        report.explicit_exit && report.status == 255 &&
+        report.before_action == 255 && seen.count == 1 &&
+        s[seen.arg[0]] == 'A');
+}
+
 int main(void) {
+  dynamic_exit_is_not_ordinary_loop_completion();
   return_value_comes_from_the_selected_iteration();
   signed_status_uses_low_byte_and_rejects_overflow();
   test_negation_keeps_argument_error();
