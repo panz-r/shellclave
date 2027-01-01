@@ -1045,6 +1045,9 @@ typedef struct {
   bool immutable,
       close_success; /* Reject reclaims or old ACKs after retirement; require
                         full retirement at successful exit, respectively. */
+  unsigned limit_axis,
+      max_per_choice; /* Optional one-based axis and nonzero cap on distinct
+                         targeted ranks per alternative, including failures. */
 } sg_act_product_rule_t;
 struct sg_act_companion {
   bool dispatched, by_argument; /* Innermost case must match this option
@@ -2147,6 +2150,7 @@ typedef enum {
   SG_ACT_PRODUCT_GAP,
   SG_ACT_PRODUCT_RETIRED,
   SG_ACT_PRODUCT_OPEN,
+  SG_ACT_PRODUCT_FANOUT,
   SG_ACT_TUPLE_WIDTH,
   SG_ACT_TUPLE_DENIED,
   SG_ACT_TUPLE_AXES,

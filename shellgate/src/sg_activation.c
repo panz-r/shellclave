@@ -251,6 +251,7 @@ typedef struct {
   act_match_event_t hits[SHELL_ACT_EVENTS];
   bool used_hit[SHELL_ACT_EVENTS];
   unsigned rank_attempts[SHELL_PRODUCT_FIELDS];
+  unsigned fanout[SHELL_PRODUCT_SPANS];
   const shell_product_t *product_site;
   sg_act_result_t result;
   uint16_t handled[ACT_STEPS + 1];
@@ -3591,6 +3592,22 @@ static void product_claim(audit_t *a, const shell_act_request_t *r,
     tuple_note(a, r, SG_ACT_PRODUCT_RETRY, field);
     a->result.product_rank = ref.rank + 1u;
   }
+  if (a->rule->product->limit_axis && !(a->result.attempted_ranks & bit)) {
+    shell_product_source_t parts[SHELL_PRODUCT_PIECES];
+    unsigned n = shell_product_project(r->products, r->args.fields[field - 1],
+                                       parts),
+             choice = 0;
+    for (unsigned j = 0; j < n; ++j)
+      if (parts[j].axis == a->rule->product->limit_axis)
+        choice = parts[j].choice;
+    if (!choice ||
+        ++a->fanout[choice - 1u] > a->rule->product->max_per_choice) {
+      if (a->result.finding == SG_ACT_CLEAR) {
+        tuple_note(a, r, SG_ACT_PRODUCT_FANOUT, field);
+        a->result.product_rank = ref.rank + 1u;
+      }
+    }
+  }
   a->result.attempted_ranks |= bit;
   if (!permits_byte(a->rule->product->accepted, raw))
     return;
@@ -5595,6 +5612,9 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->product &&
+      (!!rule->product->limit_axis != !!rule->product->max_per_choice))
+    return true;
   if (rule->queue && rule->queue->target_classes && !rule->data)
     return true;
   if (rule->queue && (rule->queue->journal || rule->queue->journal_ack) &&
