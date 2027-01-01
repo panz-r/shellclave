@@ -660,6 +660,10 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
   if (h->count > SG_EFFECT_MAX_RULES)
     return SHELL_DEP_ETRUNC;
   const shell_act_case_t *visit = r->dispatch;
+  if (h->owner.length)
+    while (visit && (visit->site.start != h->owner.start ||
+                     visit->site.length != h->owner.length))
+      visit = visit->outer;
   bool allowed = false;
   if (visit)
     for (size_t j = 0; j < h->count; ++j) {
