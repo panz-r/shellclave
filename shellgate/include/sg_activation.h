@@ -291,6 +291,11 @@ typedef struct {
   bool bound_units;
   uint64_t capacity;
 } sg_act_window_t;
+/* Policy over successfully materialized scalar outputs, not arbitrary
+ * shell assignments. Names and values borrow the source bank. */
+typedef struct {
+  bool local_only; /* Require current function ownership. */
+} sg_act_scalar_write_t;
 /* Borrow immutable service declarations throughout analysis. Each bit
  * denotes one independent policy fact, not a shell or filesystem fact.
  * Preconditions hold on entry even if the request fails. Disjoint set
@@ -958,11 +963,12 @@ typedef struct {
   /* Borrow exact definition name spans in this same immutable source.
    * A call-site spelling, even with equal bytes, cannot grant a body. */
   bool check_functions;
-  const sg_act_window_t *window;   /* NULL disables timing. */
-  const sg_act_service_t *service; /* NULL disables state analysis. */
-  const sg_act_branch_t *branch;   /* Optional borrowed branch rule. */
-  const sg_act_input_t *input;     /* Optional borrowed root obligation. */
-  const sg_act_frame_t *frame;     /* Optional borrowed function contract. */
+  const sg_act_scalar_write_t *write; /* NULL disables output policy. */
+  const sg_act_window_t *window;      /* NULL disables timing. */
+  const sg_act_service_t *service;    /* NULL disables state analysis. */
+  const sg_act_branch_t *branch;      /* Optional borrowed branch rule. */
+  const sg_act_input_t *input;        /* Optional borrowed root obligation. */
+  const sg_act_frame_t *frame;        /* Optional borrowed function contract. */
   /* Scope only true, false and colon. Use SHELL_ACT_FIXED_* bits. */
   bool check_fixed;
   unsigned fixed_allowed;
@@ -1066,6 +1072,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_WRITE_ESCAPE,
   SG_ACT_SERVICE_DISK,
   SG_ACT_SERVICE_SLICE,
   SG_ACT_SERVICE_CLOBBER,
@@ -1203,10 +1210,12 @@ typedef struct {
   uint64_t id;
   sg_effect_status_t status;
   shell_dep_error_t analysis;
-  uint64_t work;        /* Sum of reached request bounds. */
-  uint64_t peak_units;  /* With bound_units only. */
-  uint64_t elapsed;     /* Route makespan under declared upper bounds. */
-  unsigned block;       /* One plus first block witness, zero if absent. */
+  uint64_t work;       /* Sum of reached request bounds. */
+  uint64_t peak_units; /* With bound_units only. */
+  uint64_t elapsed;    /* Route makespan under declared upper bounds. */
+  unsigned block;      /* One plus first block witness, zero if absent. */
+  shell_source_span_t
+      write_name;       /* Resolved destination at first output violation. */
   uint64_t entry_state; /* Route-local volatile snapshot. */
   uint64_t durable;     /* Surviving service facts. */
   uint64_t retained;    /* Current roots, not all available data. */

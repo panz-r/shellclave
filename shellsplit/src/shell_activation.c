@@ -316,8 +316,23 @@ static bool scalar_format(const char *s, shell_source_span_t fmt,
   return true;
 }
 
-/* Observe a successful ordinary scalar store only when a policy
- * asks. A missing unset target belongs to the outermost scope. */
+static void write_event(act_machine_t *m, const act_op_t *op,
+                        shell_source_span_t name, shell_source_span_t format) {
+  if (!m->program->on_write)
+    return;
+  const char *s = m->program->source;
+  const act_binding_t *b = act_lookup(&m->jobs, s, name);
+  act_write_t event = {.name = name,
+                       .site = op->site,
+                       .format = format,
+                       .value = b->value,
+                       .exported = b->exported,
+                       .depth = m->stack.depth,
+                       .owner = b->scope,
+                       .ordinal = m->report.requests};
+  m->program->on_write(m->context, s, &event);
+}
+/* Ordinary binding observation for frame contracts. */
 static void binding_event(act_machine_t *m, shell_source_span_t name) {
   if (!m->program->on_binding || !m->call)
     return;
@@ -817,6 +832,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                      (act_binding_t){.name = name, .value = fmt});
       if (st != SHELL_DEP_OK)
         return st;
+      write_event(m, op, name, values.fields[format]);
       binding_event(m, name);
       current = (act_completion_t){.byte = op->negated};
       continue;

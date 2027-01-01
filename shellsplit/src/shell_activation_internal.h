@@ -187,9 +187,15 @@ typedef struct {
   unsigned char value;
 } act_op_t;
 typedef struct {
+  shell_source_span_t site, name, value, format;
+  unsigned depth, owner, ordinal;
+  bool exported;
+} act_write_t;
+typedef struct {
   const char *source;
   /* Definition ranges precede the root entry point. */
   unsigned entry, definitions, root_end;
+  void (*on_write)(void *, const char *, const act_write_t *);
   bool scalar_output;
   bool indexed_arrays;
   bool subshells, has_children, braces;

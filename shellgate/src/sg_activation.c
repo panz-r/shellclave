@@ -2937,6 +2937,17 @@ static shell_dep_error_t frame_vector(audit_t *a, const char *source,
   }
   return SHELL_DEP_OK;
 }
+static void audit_write(void *opaque, const char *s, const act_write_t *event) {
+  audit_t *a = opaque;
+  const sg_act_scalar_write_t *q = a->rule->write;
+  (void)s;
+  if (a->result.finding != SG_ACT_CLEAR)
+    return;
+  if (q->local_only && (!event->depth || event->owner != event->depth)) {
+    a->result.write_name = event->name;
+    note(a, SG_ACT_WRITE_ESCAPE, event->site, event->ordinal);
+  }
+}
 static void audit_binding(void *opaque, const char *s,
                           const shell_act_call_t *call,
                           const shell_act_child_t *shell,
@@ -3129,6 +3140,8 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
       p.on_list = audit_list;
     if (rule->check_handlers && rule->required_case.length)
       p.on_case_end = close_case;
+    if (rule->write)
+      p.on_write = audit_write;
     if (rule->check_functions)
       p.on_call = audit_function;
     if (rule->frame || (rule->flow && rule->flow->before_unwind))
@@ -3178,6 +3191,8 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
     p.on_list = audit_list;
   if (rule->check_handlers && rule->required_case.length)
     p.on_case_end = close_case;
+  if (rule->write)
+    p.on_write = audit_write;
   if (rule->check_functions)
     p.on_call = audit_function;
   if (rule->frame || (rule->flow && rule->flow->before_unwind))

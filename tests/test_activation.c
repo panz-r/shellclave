@@ -16029,7 +16029,22 @@ static void negated_output_assignment_is_not_rolled_back(void) {
         !memcmp(s + seen.arg[1], "blue", 4));
 }
 
+static void output_policy_compares_actual_writer_and_target_owner(void) {
+  const char *s = "f(){ local x; printf -v \"$1\" red; }; f x";
+  shell_act_entry_t e = clean;
+  e.scalar_output = true;
+  sg_act_scalar_write_t policy = {0};
+  sg_act_rule_t rule = {.write = &policy};
+  policy.local_only = true;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "f(){ printf -v \"$1\" red; }; g(){ local x; f x; }; g";
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_WRITE_ESCAPE);
+  CHECK(got.write_name.length == 1 && s[got.write_name.start] == 'x');
+}
+
 int main(void) {
+  output_policy_compares_actual_writer_and_target_owner();
   negated_output_assignment_is_not_rolled_back();
   local_export_exposes_printf_output_only_inside_the_frame();
   local_inherit_copies_before_callee_mutation();
