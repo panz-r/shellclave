@@ -32203,7 +32203,7 @@ static void case_status_family(void) {
   st_policy_free(b);
 }
 
-static void case_forwarded_family_handlers(void) {
+static void case_stored_family_handlers(void) {
   const char *s = "f(){ probe A; return; }; f; case $? in 1) hit A ;; esac";
   shell_act_entry_t e = clean;
   e.case_dispatch = e.extended_loops = true;
@@ -32223,12 +32223,19 @@ static void case_forwarded_family_handlers(void) {
   s = "f(){ probe A; return 1; }; f; case $? in 1) hit A ;; esac";
   got = sg_act_evaluate(s, strlen(s), &e, &rule);
   CHECK(got.finding == SG_ACT_HANDLER);
+  h.forwarded_source = false;
+  h.stored_source = true;
+  s = "probe A; rc=$?; true; case $rc in 1) hit A ;; esac";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "probe A; rc=1; case $rc in 1) hit A ;; esac";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_HANDLER);
   st_policy_free(a);
   st_policy_free(b);
 }
 
 int main(void) {
-  case_forwarded_family_handlers();
+  case_stored_family_handlers();
   case_status_family();
   case_loop_delivery();
   case_dynamic_frame_check();
