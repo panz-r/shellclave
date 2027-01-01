@@ -58,6 +58,46 @@ static SHELL_NONNULL(1, 3, 4) bool amount(const char *s, unsigned n,
   *result = value;
   return *i < n;
 }
+static SHELL_NONNULL(1, 3, 4, 5, 7,
+                     8) bool control(const char *s, unsigned n, unsigned *i,
+                                     unsigned *result, const char *bank,
+                                     shell_act_args_t args, unsigned *next,
+                                     unsigned *missing, bool *left) {
+  if (*i == n || s[*i] != '*')
+    return amount(s, n, i, result);
+  if (++*i == n)
+    return false;
+  if (*next == args.count) {
+    ++*missing;
+    *result = 0;
+    return true;
+  }
+  shell_source_span_t a = args.fields[(*next)++];
+  bool negative = a.length && bank[a.start] == '-';
+  if (negative) {
+    a.start++;
+    a.length--;
+  }
+  if (!a.length || (a.length > 1 && bank[a.start] == '0'))
+    return false;
+  unsigned v = 0;
+  for (unsigned j = 0; j < a.length; ++j) {
+    char c = bank[a.start + j];
+    if (c < '0' || c > '9')
+      return false;
+    v = v * 10u + (unsigned)(c - '0');
+    if (v > 65536)
+      return false;
+  }
+  if (negative && v) {
+    if (left)
+      *left = true;
+    else
+      v = 65536;
+  }
+  *result = v;
+  return true;
+}
 shell_dep_error_t shell_act_format(const char *bank, size_t size,
                                    shell_act_args_t args,
                                    shell_act_bytes_t *out) {
@@ -110,16 +150,21 @@ shell_dep_error_t shell_act_format(const char *bank, size_t size,
         continue;
       }
       bool left = s[i] == '-';
+      bool star =
+          s[i] == '*' || (left && i + 1 < fmt.length && s[i + 1] == '*');
       if (left)
         ++i;
       unsigned width;
-      if (!amount(s, fmt.length, &i, &width) ||
-          ((width || left) && s[i] != 's' && s[i] != '.'))
+      if (!control(s, fmt.length, &i, &width, bank, args, &next, &b.missing,
+                   &left) ||
+          ((width || left || star) && s[i] != 's' && s[i] != '.'))
         return SHELL_DEP_EUNMODELED;
       unsigned precision = 65536;
       if (s[i] == '.') {
         ++i;
-        if (!amount(s, fmt.length, &i, &precision) || s[i] != 's')
+        if (!control(s, fmt.length, &i, &precision, bank, args, &next,
+                     &b.missing, NULL) ||
+            s[i] != 's')
           return SHELL_DEP_EUNMODELED;
       }
       if (s[i] != 's' && s[i] != 'b')

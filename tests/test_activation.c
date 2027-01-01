@@ -18474,7 +18474,31 @@ static void field_width_handles_implicit_values(void) {
   }
 }
 
+static void star_fields_are_consumed_each_pass(void) {
+  const char *s = "%*.*s32abcd21b";
+  shell_source_span_t fields[] = {FIELD(0, 5), FIELD(5, 1),  FIELD(6, 1),
+                                  FIELD(7, 4), FIELD(11, 1), FIELD(12, 1),
+                                  FIELD(13, 1)};
+  shell_act_bytes_t b = {.length = 42};
+  CHECK(shell_act_format(s, strlen(s), (shell_act_args_t){fields, 7}, &b) ==
+        SHELL_DEP_OK);
+  CHECK(b.length == 5 && !memcmp(b.bytes, " ab b", 5) &&
+        (b.cycles == 2 && b.consumed == 6));
+}
+
+static void negative_stars_keep_unclipped_text(void) {
+  const char *s = "%*.*s!-6-1text";
+  shell_source_span_t fields[] = {FIELD(0, 6), FIELD(6, 2), FIELD(8, 2),
+                                  FIELD(10, 4)};
+  shell_act_bytes_t b = {.length = 42};
+  CHECK(shell_act_format(s, strlen(s), (shell_act_args_t){fields, 4}, &b) ==
+        SHELL_DEP_OK);
+  CHECK(b.length == 7 && !memcmp(b.bytes, "text  !", 7) && (true));
+}
+
 int main(void) {
+  negative_stars_keep_unclipped_text();
+  star_fields_are_consumed_each_pass();
   field_width_handles_implicit_values();
   byte_precision_does_not_count_delimiters();
   byte_conversions_preserve_explicit_empties();
