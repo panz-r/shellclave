@@ -109,7 +109,7 @@ typedef struct {
     unsigned ordinal;
   } launches[ACT_JOBS];
   struct {
-    unsigned activation;
+    unsigned activation, pass;
     bool prepared;
     shell_source_span_t key;
   } credit[ACT_JOBS + SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
@@ -399,6 +399,13 @@ static void close_pass(void *opaque, const shell_act_iteration_t *visit,
     a->result.pass_id = visit->id;
   }
 }
+static unsigned selected_pass(const sg_act_pass_t *rule,
+                              const shell_act_request_t *r) {
+  const shell_act_iteration_t *v = r->iteration;
+  while (v && !same_owner(rule, v))
+    v = v->outer;
+  return v ? v->id : 0;
+}
 static shell_dep_error_t pass_event(audit_t *a, const shell_act_request_t *r,
                                     const sg_act_selection_t *form) {
   const sg_act_pass_t *rule = a->rule->pass;
@@ -643,7 +650,11 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   }
   if (a->rule->prepared) {
     unsigned d = r->depth ? ACT_JOBS + r->depth : r->worker;
-    if (a->credit[d].activation != r->activation) {
+    unsigned pass = a->rule->pass && a->rule->pass->fresh_prepare
+                        ? selected_pass(a->rule->pass, r)
+                        : 0;
+    if (a->credit[d].activation != r->activation || a->credit[d].pass != pass) {
+      a->credit[d].pass = pass;
       a->credit[d].activation = r->activation;
       a->credit[d].prepared = false;
     }

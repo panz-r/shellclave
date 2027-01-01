@@ -6154,7 +6154,29 @@ static void extra_event_after_the_list_is_not_owned(void) {
   st_policy_free(p);
 }
 
+static void preparation_cannot_cross_the_back_edge(void) {
+  const char *s = "for x in A B; do test \"$x\" = A && prepare K; use K; done";
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  st_policy_t *a = shape("prepare *"), *b = shape("use *");
+  sg_act_form_t forms[] = {{.shape = a, .role = SG_ACT_PREPARE, .key = 1},
+                           {.shape = b, .role = SG_ACT_USE, .key = 1}};
+  sg_act_pass_t pass = {.site = FIELD(0, strlen(s))};
+  sg_act_rule_t rule = {.forms = forms,
+                        .count = 2,
+                        .pass = &pass,
+                        .prepared = true,
+                        .same_prepared_key = true};
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  pass.fresh_prepare = true;
+  sg_act_result_t r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_UNPREPARED && r.ordinal == 2);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  preparation_cannot_cross_the_back_edge();
   extra_event_after_the_list_is_not_owned();
   zero_pass_is_not_proof_of_participation();
   wrapped_events_use_their_own_key_and_raw_result();

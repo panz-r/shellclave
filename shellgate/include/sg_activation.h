@@ -280,6 +280,7 @@ typedef struct {
                            attempts. */
   bool require_entry;   /* Require at least one completed selected body. */
   bool exclusive;       /* Selected requests must be inside the body. */
+  bool fresh_prepare; /* With prepared, no credit crosses this pass boundary. */
 } sg_act_pass_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
