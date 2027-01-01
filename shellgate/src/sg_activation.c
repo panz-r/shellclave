@@ -198,6 +198,8 @@ typedef struct {
   unsigned char row_attempts[SHELL_RECORD_LIMIT];
   unsigned active_fill; /* First event in the latest observed batch. */
   unsigned char source_width[ACT_STEPS + 1]; /* Zero means no array record. */
+  uint64_t rendered_events[ACT_STEPS / 64u +
+                           1u]; /* Dynamic read, not physical row. */
   unsigned queue_origin;
   bool read_failed[ACT_STEPS + 1];
   unsigned char row_number[ACT_STEPS + 1];
@@ -2517,6 +2519,9 @@ static shell_dep_error_t delivery_event(audit_t *a,
                                         const shell_act_request_t *r,
                                         const sg_act_selection_t *form) {
   const sg_act_delivery_t *d = form->delivery;
+  if (d->after_print && (!a->rule->stream || !a->rule->stream->row_cycles ||
+                         d->action == SG_ACT_ROW_SEAL))
+    return SHELL_DEP_EUNMODELED;
   if (d->action == SG_ACT_ROW_SEAL) {
     if (!a->rule->queue || !a->rule->queue->unique || d->field || d->peer)
       return SHELL_DEP_EUNMODELED;
@@ -2549,6 +2554,9 @@ static shell_dep_error_t delivery_event(audit_t *a,
     note(a, SG_ACT_QUEUE_SOURCE, r->site, r->ordinal);
   else if ((d->payload || d->physical) && !row_extent(a, r, d, number))
     note(a, SG_ACT_QUEUE_PAYLOAD, r->site, r->ordinal);
+  else if (d->after_print && !(a->rendered_events[ref.identity / 64u] &
+                               (UINT64_C(1) << (ref.identity % 64u))))
+    note(a, SG_ACT_QUEUE_UNPRINTED, r->site, r->ordinal);
   else if (d->terminated && a->read_failed[ref.identity])
     note(a, SG_ACT_QUEUE_PARTIAL, r->site, r->ordinal);
   else if (d->latest_fill && (!a->active_fill || ref.identity < a->active_fill))
@@ -4736,6 +4744,7 @@ static void audit_print(void *opaque, const act_print_t *event) {
           a->result.row = number;
           a->result.cycle = j + 1u;
         }
+        a->rendered_events[id / 64u] |= UINT64_C(1) << (id % 64u);
         a->result.rendered_rows |= bit;
       } else if (q->sweep)
         note(a, SG_ACT_STREAM_SWEEP, event->site, event->ordinal);

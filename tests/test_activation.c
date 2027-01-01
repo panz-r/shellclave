@@ -30110,7 +30110,44 @@ static void per_row_transcript_detects_framing_drift(void) {
   CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
 }
 
+static void printing_a_sibling_or_repairing_late_cannot_credit_delivery(void) {
+  const char *s =
+      "mapfile -t a; printf '%s\\n' \"${a[0]}\"; emit \"${a[0]}\"; emit "
+      "\"${a[1]}\"; printf '%s\\n' \"${a[1]}\"x\nx\n0123456789101112131415";
+  unsigned n = 94;
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = e.conditions = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.bank_size = n + 4 + 22;
+  shell_act_feed_t feed = {.bytes = FIELD(n, 4), .seekable = true};
+  shell_act_inputs_t input = {
+      .feeds = &feed, .count = 1, .array_indices = FIELD(n + 4, 22)};
+  shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+  e.io = &io;
+  st_policy_t *b = shape("emit *"), *z = shape("probe");
+  sg_act_queue_t queue = {
+      .delimiter = '\n', .require_reads = true, .aligned = true};
+  sg_act_consume_t take = {0};
+  sg_act_delivery_t delivery = {.field = 1};
+  sg_act_form_t f[] = {{.shape = b, .consume = &take, .delivery = &delivery},
+                       {.shape = z, .consume = &take}};
+  sg_act_rule_t rule = {.forms = f, .count = 2, .queue = &queue};
+  (void)delivery;
+  io.print_stream = true;
+  sg_act_transcript_t transcript = {.row_cycles = true};
+  rule.stream = &transcript;
+  delivery.after_print = true;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_QUEUE_UNPRINTED && got.rendered_rows == 3 &&
+        got.delivered == 1);
+  delivery.after_print = false;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).delivered == 3);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  printing_a_sibling_or_repairing_late_cannot_credit_delivery();
   per_row_transcript_detects_framing_drift();
   output_byte_equality_does_not_prove_exactly_once_order();
   row_width_does_not_authorize_swapped_columns();

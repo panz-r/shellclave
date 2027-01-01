@@ -610,6 +610,9 @@ typedef struct {
    * and advances in parallel. Incompatible with logging or seal. */
   unsigned stride;
   bool latest_fill; /* Same most recent mapfile or read -a, any member. */
+  bool after_print; /* Require an earlier selected row_cycles pass
+                     * on the identical read occurrence. Not proof of durable
+                     * writes. */
   unsigned peer, peer_column; /* Optional second field from this very read. */
   bool terminated; /* Require raw read success, not just a true guard. */
   bool latest;     /* Most recent read of this feed, including empty EOF. */
@@ -1822,6 +1825,7 @@ typedef enum {
   SG_ACT_QUEUE_CAPACITY,
   SG_ACT_QUEUE_RETAINED,
   SG_ACT_QUEUE_AUTHORITY,
+  SG_ACT_QUEUE_UNPRINTED,
   SG_ACT_QUEUE_UNSETTLED,
   SG_ACT_QUEUE_SEAL,
   SG_ACT_QUEUE_WINDOW,
