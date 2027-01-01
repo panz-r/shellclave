@@ -8826,7 +8826,32 @@ static void setup_failure_is_a_stage_not_an_external_result(void) {
         !report.masked_pipelines && report.status == 1);
 }
 
+static void pipe_both_copies_the_final_stdout(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  act_program_t p = {.source = "okbad", .io = &io, .count = 4};
+  seen_t seen = {.status = {7, 1, 0}};
+  shell_act_report_t report;
+  p.ops[0] = (act_op_t){.kind = ACT_PIPELINE, .end = 4};
+  for (unsigned i = 1; i < 4; i++)
+    p.ops[i].kind = ACT_REQUEST;
+  p.ops[1].pipe_both = true;
+  p.ops[1].actions = 1;
+  p.redirect[0] = (act_redir_t){
+      .dst = 1, .mode = SHELL_ACT_TRUNCATE, .target = {.bytes = FIELD(0, 2)}};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.err_fd[0] == 11 && seen.out_fd[0] == 11);
+  p.redirect[0].kind = ACT_CLOSE;
+  seen = (seen_t){0};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        report.last_pipeline.setup_failed == 1 && seen.count == 2);
+  p.ops[1].kind = ACT_FIXED;
+  seen = (seen_t){0};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        report.setup_failures == 1 && !report.fixed_used);
+}
+
 int main(void) {
+  pipe_both_copies_the_final_stdout();
   setup_failure_is_a_stage_not_an_external_result();
   the_last_stage_inherits_the_list_context();
   tested_lists_consume_the_aggregate_status();

@@ -123,6 +123,18 @@ shell_dep_error_t act_setup(const act_program_t *p, const act_op_t *op,
       break;
     }
   }
+  if (*ok && op->pipe_both) {
+    if (report->actions == ACT_STEPS ||
+        (p->io->action_limit && report->actions == p->io->action_limit))
+      return SHELL_DEP_ETRUNC;
+    ++report->actions;
+    *ok = act_fd_dup(f, 2, 1);
+    if (!*ok) {
+      if (!report->setup_failures)
+        report->failed_action = op->site;
+      ++report->setup_failures;
+    }
+  }
   return SHELL_DEP_OK;
 }
 bool act_fd_prefix(const char *s, unsigned at, unsigned end, unsigned *pos,

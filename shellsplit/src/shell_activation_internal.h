@@ -151,6 +151,7 @@ typedef struct {
   unsigned first_action, actions;
   unsigned words, count, definition, end, then_start, else_start;
   shell_source_span_t descriptor_source;
+  bool pipe_both;
   bool background, negated, override_path, exporting, status_subject,
       arity_subject;
   shell_source_span_t environment_name;

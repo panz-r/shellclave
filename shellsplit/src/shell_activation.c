@@ -1043,7 +1043,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (projected.failed)
         return expansion_failure(m, &projected, out);
       shell_act_fds_t local_fds;
-      if (op->actions) {
+      if (op->actions || op->pipe_both) {
         local_fds = m->fds;
         bool ok;
         st = act_setup(p, op, &m->jobs, args, &m->report, &local_fds, m->worker,
@@ -1057,7 +1057,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         }
       }
       shell_act_request_t r = {
-          .fds = p->io ? (op->actions ? &local_fds : &m->fds) : NULL,
+          .fds = p->io ? ((op->actions || op->pipe_both) ? &local_fds : &m->fds)
+                       : NULL,
           .source = p->source,
           .globs = projected.events,
           .glob_count = projected.used,
@@ -1120,7 +1121,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         raw = 0;
       }
     } else if (op->kind == ACT_FIXED) {
-      if (op->actions) {
+      if (op->actions || op->pipe_both) {
         shell_act_fds_t local = m->fds;
         bool ok;
         shell_dep_error_t st = act_setup(p, op, &m->jobs, args, &m->report,
