@@ -1830,7 +1830,41 @@ static void writer_role_is_exact_and_name_bound(void) {
   }
 }
 
+static const char released_source[] =
+    "coproc C { drain; }; p=$C_PID; fd=${C[1]}; exec {fd}>&-; wait \"$p\"";
+static const char blocked_source[] =
+    "coproc C { drain; }; p=$C_PID; fd=${C[1]}; wait \"$p\"; exec {fd}>&-";
+static const shell_act_entry_t drain_entry = {.clean_entry = true,
+                                              .ordinary_bindings = true,
+                                              .fixed_jobs = true,
+                                              .fixed_drain = true};
+static sg_act_result_t drain_proof(const char *s, const sg_act_rule_t *rule) {
+  return sg_act_evaluate(s, strlen(s), &drain_entry, rule);
+}
+static void only_closure_before_the_join_releases_the_reader(void) {
+  st_policy_t *p = shape("drain");
+  sg_act_form_t f = {.shape = p, .role = SG_ACT_DRAIN, .raw = 17};
+  sg_act_rule_t rule = {
+      .id = 71, .forms = &f, .count = 1, .close_before_join = true};
+  sg_act_result_t r = drain_proof(released_source, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.report.status == 17 &&
+        !r.report.pending && !r.report.writers && !r.report.blocked);
+  r = drain_proof(blocked_source, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.finding == SG_ACT_RETAINED_WRITER &&
+        r.report.blocked && r.report.pending == 1 && r.report.writers == 1 &&
+        !memcmp(blocked_source + r.site.start, "wait", 4));
+  CHECK(job_proof(released_source, &rule).status == SG_EFFECT_UNKNOWN);
+  sg_act_paths_t paths =
+      sg_act_paths(blocked_source, strlen(blocked_source), &drain_entry, &rule);
+  CHECK(paths.status == SG_EFFECT_MATCH && !paths.complete &&
+        !paths.normal[0] && paths.witness.report.blocked);
+  f.role = SG_ACT_OTHER;
+  CHECK(drain_proof(released_source, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  only_closure_before_the_join_releases_the_reader();
   writer_role_is_exact_and_name_bound();
   drain_owner_rejects_trailing_or_nested_requests();
   drain_contract_cannot_be_borrowed_by_regular_requests();

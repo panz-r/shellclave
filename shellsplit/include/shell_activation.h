@@ -95,6 +95,12 @@ typedef struct {
    * identities remain stable without recycling and joins complete
    * uninterrupted. Credits represent unjoined work, not wall time. */
   bool fixed_jobs;
+  /* In addition to fixed_jobs, require successful named coprocess
+   * creation and descriptor actions, fresh ordinary name/PID storage,
+   * no descriptor recycling, no other writers, no output backpressure,
+   * and a declared reader which waits for stdin EOF. A blocked report
+   * has no completed status. No OS descriptors are opened by analysis. */
+  bool fixed_drain;
   /* Opt in only when LC_ALL is writable, the requested C/POSIX or
    * C.UTF-8 locale exists, and the executor permits shell locale
    * changes. This models Bash interpretation, not external behavior. */

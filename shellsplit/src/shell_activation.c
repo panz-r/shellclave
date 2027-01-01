@@ -853,6 +853,9 @@ shell_dep_error_t act_inventory(const char *s, size_t length,
   }
   for (unsigned i = 0; i < inv.count; ++i) {
     const shell_loop_span_t *f = inv.spans + i;
+    if (!i && f->kind == SHELL_LOOP_BRACE && end - at >= 6u &&
+        !memcmp(s + at, "coproc", 6))
+      continue;
     if (f->kind != SHELL_LOOP_FUNCTION) {
       if (f->kind != SHELL_LOOP_IF && f->kind != SHELL_LOOP_FOR_LIST)
         return SHELL_DEP_EUNMODELED;
@@ -1070,6 +1073,20 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
     return SHELL_DEP_EUNMODELED;
   act_link_t link = ACT_ALWAYS;
   while (at < end) {
+    if (p->coprocess.length) {
+      act_op_t writer;
+      unsigned after;
+      if (act_writer_statement(s, at, end, p->coprocess, &writer, &after) ==
+          SHELL_DEP_OK) {
+        if (link != ACT_ALWAYS || p->used == ACT_WORDS || p->count == ACT_OPS)
+          return link != ACT_ALWAYS ? SHELL_DEP_EUNMODELED : SHELL_DEP_ETRUNC;
+        writer.words = p->used;
+        p->words[p->used++] = (act_word_t){.bytes = p->coprocess};
+        p->ops[p->count++] = writer;
+        at = newlines(s, after, end);
+        continue;
+      }
+    }
     const shell_loop_span_t *span = NULL;
     for (size_t j = 0; j < inv->count; ++j)
       if (inv->spans[j].start == at) {
@@ -1191,6 +1208,8 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
   }
   return link == ACT_ALWAYS ? SHELL_DEP_OK : SHELL_DEP_EUNMODELED;
 }
+static bool drain_reserved(const char *s, shell_source_span_t n,
+                           shell_source_span_t owner);
 shell_dep_error_t act_compile(const char *s, size_t length,
                               act_program_t *out) {
   act_inventory_t inv;
@@ -1216,8 +1235,37 @@ shell_dep_error_t act_compile(const char *s, size_t length,
     p.defs[j].end = p.count;
   }
   p.entry = p.count;
-  st = compile_list(&p, &inv, inv.root, (unsigned)length, false,
-                    (shell_source_span_t){0}, 0);
+  unsigned root = inv.root;
+  if (inv.count && inv.spans[0].kind == SHELL_LOOP_BRACE) {
+    if (p.definitions)
+      return SHELL_DEP_EUNMODELED;
+    act_drain_header_t header;
+    st = act_drain_header(s, root, (unsigned)length, inv.spans, &header);
+    if (st != SHELL_DEP_OK)
+      return st;
+    st = emit_request(&p, &header.child, ACT_ALWAYS, false);
+    if (st != SHELL_DEP_OK)
+      return st;
+    if (p.ops[0].kind != ACT_REQUEST)
+      return SHELL_DEP_EUNMODELED;
+    p.ops[0].kind = ACT_DRAIN;
+    p.ops[0].site = header.site;
+    p.coprocess = header.name;
+    p.uses_jobs = true;
+    root = header.next;
+  }
+  if (root < length)
+    st = compile_list(&p, &inv, root, (unsigned)length, false,
+                      (shell_source_span_t){0}, 0);
+  if (st == SHELL_DEP_OK && p.coprocess.length) {
+    for (unsigned j = 1; j < p.count; ++j) {
+      const act_op_t *item = p.ops + j;
+      if (item->background ||
+          ((item->kind == ACT_ASSIGN || item->kind == ACT_SAVE_JOB) &&
+           drain_reserved(s, item->head, p.coprocess)))
+        return SHELL_DEP_EUNMODELED;
+    }
+  }
   if (st == SHELL_DEP_OK)
     *out = p;
   return st;
@@ -1469,6 +1517,8 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
   if (st != SHELL_DEP_OK)
     return st;
   if (out->uses_exit && !entry->exit_actions)
+    return SHELL_DEP_EUNMODELED;
+  if (out->coprocess.length && !entry->fixed_drain)
     return SHELL_DEP_EUNMODELED;
   if (out->uses_locale && !entry->mutable_locale)
     return SHELL_DEP_EUNMODELED;
