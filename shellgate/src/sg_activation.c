@@ -331,7 +331,7 @@ typedef struct {
     uint64_t initial_live, initial_disk;
     uint64_t began, work_base;
     unsigned char last_raw;
-    unsigned transactions;
+    unsigned transactions, shifted;
     unsigned events, credit, last, failed, progress;
     unsigned char first_error;
   } frames[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
@@ -6321,7 +6321,10 @@ static shell_dep_error_t audit_position(void *opaque, const act_position_t *v) {
   }
   unsigned d = v->call->depth;
   ++a->frames[d].transactions;
-  if (q->transactions && a->frames[d].transactions > q->transactions)
+  if (!v->replace && !v->raw)
+    a->frames[d].shifted += v->amount;
+  if ((q->transactions && a->frames[d].transactions > q->transactions) ||
+      (q->shifted_limit && a->frames[d].shifted > q->shifted_limit))
     frame_note(a, v->call, SG_ACT_FRAME_CHURN, v->raw);
   if (q->immutable && (v->replace || (!v->raw && v->amount)))
     frame_note(a, v->call, SG_ACT_FRAME_MUTATED, v->raw);

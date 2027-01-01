@@ -1697,8 +1697,8 @@ typedef struct {
   /* Borrow a trie over function name and each new vector committed
    * by a successful transaction, not just the remaining vector at exit. */
   const st_policy_t *checkpoint;
-  /* Cap attempted transactions per call. Zero disables the cap. */
-  unsigned transactions;
+  /* Cap attempted transactions and successfully shifted fields per call. */
+  unsigned transactions, shifted_limit;
 } sg_act_cursor_t;
 /* Per actual activation of the exact definition name span in this
  * immutable source. Setup failures do not enter a function. */
