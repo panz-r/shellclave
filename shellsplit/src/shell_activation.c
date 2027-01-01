@@ -144,6 +144,7 @@ typedef struct {
   const act_program_t *program;
   shell_act_fds_t fds;
   const shell_act_iteration_t *iteration;
+  const shell_act_stage_t *stage;
   const shell_act_case_t *dispatch;
   shell_act_model_fn model;
   void *context;
@@ -192,6 +193,7 @@ static shell_dep_error_t dispatch(act_machine_t *m, shell_act_request_t *r,
   r->environment = &view;
   r->iteration = m->iteration;
   r->dispatch = m->dispatch;
+  r->stage = m->stage;
   return m->model(r, raw, m->context);
 }
 static bool identifier(const char *s, shell_source_span_t n);
@@ -338,7 +340,16 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         m->fds = caller;
         act_pipe_bind(&m->fds, group, j, run.count);
         act_completion_t leaf = current;
-        st = walk(m, body + j, body + j + 1, true, iterator, &leaf);
+        shell_act_stage_t stage = {.site = op->site,
+                                   .identity = group,
+                                   .number = j + 1,
+                                   .count = run.count,
+                                   .pipefail = run.pipefail,
+                                   .negated = run.negated};
+        m->stage = &stage;
+        st = walk(m, body + j, body + j + 1,
+                  context.tested || j + 1 < run.count, iterator, &leaf);
+        m->stage = NULL;
         m->fds = caller;
         if (st != SHELL_DEP_OK)
           return st;
@@ -1130,7 +1141,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     bool compound = op->kind == ACT_CASE || op->kind == ACT_IF ||
                     op->kind == ACT_FOR || op->kind == ACT_LIST ||
                     op->kind == ACT_WHILE || op->kind == ACT_UNTIL;
-    current = act_complete(raw, p->errexit, context.tested || compound, false);
+    current = act_complete(raw, p->errexit,
+                           context.tested || compound || m->stage, false);
     if (op->kind == ACT_REQUEST && !op->negated && !setup_failed)
       current.producer = m->report.requests;
     if (current.reason != ACT_FALLTHROUGH)

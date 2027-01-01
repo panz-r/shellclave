@@ -139,6 +139,13 @@ typedef struct {
                                void *); /* NULL: unknown. */
   void *context;                        /* Optional resolver storage. */
 } shell_act_io_t;
+/* Borrowed during one request. Stage number and dynamic group
+ * identity are one-based. Order is lexical, not a happens-before edge. */
+typedef struct {
+  shell_source_span_t site;
+  unsigned identity, number, count;
+  bool pipefail, negated;
+} shell_act_stage_t;
 /* The provider receives only a reached request. The source and argv
  * borrow immutable storage for this callback. Supply a known raw byte
  * under an explicit invocation contract, or return EUNMODELED. This
@@ -150,7 +157,8 @@ typedef struct {
       *fds; /* Borrowed during callback, NULL outside IO profile. */
   shell_act_args_t args;
   unsigned ordinal, depth;
-  const shell_act_case_t *dispatch;       /* NULL outside case execution. */
+  const shell_act_stage_t *stage;   /* NULL outside a foreground pipeline. */
+  const shell_act_case_t *dispatch; /* NULL outside case execution. */
   const shell_act_iteration_t *iteration; /* NULL outside active loops. */
   /* Borrowed trace of direct or positionally forwarded expansions,
    * never an inference from matching field text. */

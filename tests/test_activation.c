@@ -108,7 +108,7 @@ typedef struct {
   bool forced[128];
   bool guard[128];
   unsigned pass[128], item[128], parent[128];
-  unsigned fields[128], globs[128];
+  unsigned fields[128], globs[128], stage[128], group[128];
   uint64_t executables[128];
   uint32_t masks[128];
   unsigned char status[128];
@@ -123,6 +123,10 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
   unsigned n = s->count++;
   CHECK(r->ordinal == n && n < 128);
   s->workers[n] = r->worker;
+  if (r->stage) {
+    s->stage[n] = r->stage->number;
+    s->group[n] = r->stage->identity;
+  }
   if (r->fds) {
     s->in_fd[n] = r->fds->slot[0].origin;
     s->out_fd[n] = r->fds->slot[1].origin;
@@ -8776,7 +8780,30 @@ static void tested_lists_consume_the_aggregate_status(void) {
         !report.aborted && report.status == 1);
 }
 
+static void the_last_stage_inherits_the_list_context(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  act_program_t p = {.source = "okbad", .io = &io, .count = 4};
+  seen_t seen = {.status = {7, 1, 0}};
+  shell_act_report_t report;
+  p.ops[0] = (act_op_t){.kind = ACT_PIPELINE, .end = 4};
+  for (unsigned i = 1; i < 4; i++)
+    p.ops[i].kind = ACT_REQUEST;
+  p.errexit = true;
+  seen.status[2] = 9;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 3 && report.aborted && report.status == 9);
+  CHECK(seen.tested[0] && seen.tested[1] && !seen.tested[2] &&
+        seen.stage[2] == 3 && seen.group[0] == 1);
+  p.count = 5;
+  p.ops[4].kind = ACT_REQUEST;
+  p.ops[4].incoming = ACT_AND;
+  seen = (seen_t){0};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.tested[2] && !seen.group[3]);
+}
+
 int main(void) {
+  the_last_stage_inherits_the_list_context();
   tested_lists_consume_the_aggregate_status();
   stage_setup_cannot_leak_to_siblings_or_parent();
   pipeline_shape_must_have_only_independent_leaves();
