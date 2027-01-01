@@ -2268,6 +2268,11 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
              (b->window->role == ACT_MATCH && b->window->limited)))
           t->vectors |= 1u << j;
       }
+      if (p->on_install) {
+        st = p->on_install(m->context, t);
+        if (st)
+          return st;
+      }
       current = (act_completion_t){.byte = op->negated ? 1u : 0u};
       continue;
     }

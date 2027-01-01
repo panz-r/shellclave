@@ -288,6 +288,7 @@ typedef struct {
   unsigned used, top[ACT_JOBS + 1], depth[ACT_JOBS + 1];
   uint32_t jobs;
   uint32_t drain;
+  bool armed;
   bool exit_selected;
   sg_act_order_t order;
   sg_act_writes_t writes;
@@ -5229,6 +5230,18 @@ static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
   a->result.status =
       a->result.finding == SG_ACT_CLEAR ? SG_EFFECT_NO_MATCH : SG_EFFECT_MATCH;
 }
+static shell_dep_error_t audit_install(void *opaque,
+                                       const shell_act_install_t *t) {
+  audit_t *a = opaque;
+  const sg_act_exit_rule_t *q = a->rule->exit_rule;
+  if ((q->forbid_reset && t->kind == SHELL_ACT_TRAP_RESET) ||
+      (q->forbid_ignore && t->kind == SHELL_ACT_TRAP_IGNORE) ||
+      (q->forbid_replace && a->armed && t->kind == SHELL_ACT_TRAP_INSTALL) ||
+      (q->write_limit && t->serial > q->write_limit))
+    note(a, SG_ACT_EXIT_WRITE, t->site, t->requests);
+  a->armed = t->kind == SHELL_ACT_TRAP_INSTALL;
+  return SHELL_DEP_OK;
+}
 static void audit_options(void *opaque, shell_source_span_t site,
                           unsigned options, unsigned step) {
   audit_t *a = opaque;
@@ -6159,6 +6172,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
       p.on_case_end = close_case;
     if (rule->write)
       p.on_write = audit_write;
+    if (rule->exit_rule)
+      p.on_install = audit_install;
     if (rule->check_functions)
       p.on_call = audit_function;
     if (rule->settle_before_return || rule->parser || rule->matches ||
@@ -6250,6 +6265,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
     p.on_case_end = close_case;
   if (rule->write)
     p.on_write = audit_write;
+  if (rule->exit_rule)
+    p.on_install = audit_install;
   if (rule->check_functions)
     p.on_call = audit_function;
   if (rule->settle_before_return || rule->parser || rule->matches ||

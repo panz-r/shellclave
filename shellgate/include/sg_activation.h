@@ -1767,6 +1767,12 @@ typedef struct {
    * require_setup separately for it. */
   bool require_launch;
 } sg_act_transfer_t;
+/* Applies to each reached write, including a registration superseded
+ * before shell exit. No appeal to unreachable syntax. */
+typedef struct {
+  bool forbid_reset, forbid_ignore, forbid_replace;
+  unsigned write_limit; /* Optional nonzero cap, includes reset and ignore. */
+} sg_act_exit_rule_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
  * Form array, tries, source and entry remain immutable during the call.
@@ -1984,7 +1990,8 @@ typedef struct {
   /* Optional positive ceiling at each completed producer, not
    * just at submission exit. */
   unsigned result_limit;
-  const sg_act_arm_rule_t *arms; /* Optional borrowed per-arm contract. */
+  const sg_act_arm_rule_t *arms;       /* Optional borrowed per-arm contract. */
+  const sg_act_exit_rule_t *exit_rule; /* Optional borrowed action policy. */
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
@@ -2292,6 +2299,7 @@ typedef enum {
   SG_ACT_TRANSFER_SCOPE,
   SG_ACT_TRANSFER_KEY,
   SG_ACT_TRANSFER_ACCOUNT,
+  SG_ACT_EXIT_WRITE,
   SG_ACT_EXIT_MISSING,
   SG_ACT_EXIT_BINDING,
   SG_ACT_PAYLOAD_LIMIT,

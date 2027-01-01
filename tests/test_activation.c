@@ -33283,7 +33283,33 @@ static void exit_registration_identity(void) {
         !seen.depth[0] && s[seen.arg[0]] == '-');
 }
 
+static void exit_action_history(void) {
+  const char *s = "trap 'ack A' EXIT; false && trap - EXIT";
+  shell_act_entry_t e = exit_entry;
+  st_policy_t *a = shape("ack *");
+  sg_act_form_t f = {.shape = a, .role = SG_ACT_EXIT_FIELD, .key = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_exit_rule_t policy = {0};
+  rule.exit_rule = &policy;
+  policy.forbid_reset = policy.forbid_replace = policy.forbid_ignore = true;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "trap 'ack A' EXIT; trap - EXIT; trap 'ack A' EXIT";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_EXIT_WRITE);
+  s = "trap '' EXIT; trap 'ack A' EXIT";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_EXIT_WRITE);
+  s = "trap 'ack A' EXIT; trap 'ack B' EXIT";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_EXIT_WRITE);
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).witness.finding ==
+        SG_ACT_EXIT_WRITE);
+  st_policy_free(a);
+}
+
 int main(void) {
+  exit_action_history();
   exit_registration_identity();
   exit_composite_values();
   exit_live_counts();
