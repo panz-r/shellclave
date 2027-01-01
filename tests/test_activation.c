@@ -5863,7 +5863,19 @@ static void test_negation_keeps_argument_error(void) {
         !report.status);
 }
 
+static void signed_status_uses_low_byte_and_rejects_overflow(void) {
+  const char *s = "-1+25818446744073709551616";
+  unsigned char byte;
+  CHECK(act_status_operand(s, FIELD(0, 2), &byte) == SHELL_DEP_OK &&
+        byte == 255);
+  CHECK(act_status_operand(s, FIELD(2, 4), &byte) == SHELL_DEP_OK && byte == 2);
+  CHECK(act_status_operand(s, FIELD(6, 20), &byte) == SHELL_DEP_EUNMODELED &&
+        byte == 2);
+  CHECK(act_status_operand(s, FIELD(0, 1), &byte) == SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  signed_status_uses_low_byte_and_rejects_overflow();
   test_negation_keeps_argument_error();
   bracket_filter_excludes_its_closing_word();
   predicate_filter_selects_a_specific_transfer();

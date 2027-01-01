@@ -498,4 +498,8 @@ shell_dep_error_t act_list_words(act_program_t *program, unsigned at,
 shell_dep_error_t act_predicate(const char *s, const shell_source_span_t *v,
                                 unsigned count, unsigned char *raw)
     SHELL_NONNULL(1, 2, 4);
+
+shell_dep_error_t act_status_operand(const char *source,
+                                     shell_source_span_t span,
+                                     unsigned char *out) SHELL_NONNULL(1, 3);
 #endif

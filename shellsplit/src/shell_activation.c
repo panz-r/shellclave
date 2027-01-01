@@ -2899,3 +2899,14 @@ shell_dep_error_t act_predicate(const char *s, const shell_source_span_t *v,
   *raw = truth ? 0u : 1u;
   return SHELL_DEP_OK;
 }
+
+shell_dep_error_t act_status_operand(const char *s, shell_source_span_t span,
+                                     unsigned char *out) {
+  shell_test_value_t value = {0};
+  if (!shell_test_set_value(&value, s + span.start, span.length))
+    return SHELL_DEP_ETRUNC;
+  if (!value.number)
+    return SHELL_DEP_EUNMODELED;
+  *out = (unsigned char)value.integer;
+  return SHELL_DEP_OK;
+}
