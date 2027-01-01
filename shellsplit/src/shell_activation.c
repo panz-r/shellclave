@@ -3208,8 +3208,25 @@ shell_dep_error_t act_expand_bound(const act_jobs_t *state, const char *s,
   if (count > SHELL_ACT_ARGS)
     return SHELL_DEP_ETRUNC;
   act_word_t plan[SHELL_ACT_ARGS];
-  for (unsigned i = 0; i < count; ++i) {
-    plan[i] = words[i];
+  unsigned width = 0;
+  for (unsigned k = 0; k < count; k++) {
+    const act_word_t *w = words + k;
+    if (w->role == ACT_KEYS || w->role == ACT_VALUES) {
+      const act_array_t *map = act_array_get(state, s, w->bytes);
+      if (!map)
+        return SHELL_DEP_EUNMODELED;
+      if (map->count > SHELL_ACT_ARGS - width)
+        return SHELL_DEP_ETRUNC;
+      for (unsigned j = 0; j < map->count; ++j)
+        plan[width++] =
+            (act_word_t){.bytes = w->role == ACT_KEYS ? map->cells[j].key
+                                                      : map->cells[j].value};
+      continue;
+    }
+    if (width == SHELL_ACT_ARGS)
+      return SHELL_DEP_ETRUNC;
+    unsigned i = width++;
+    plan[i] = *w;
     if (plan[i].role == ACT_CHOICE) {
       shell_dep_error_t st = act_choose(state, s, plan[i], args, &plan[i]);
       if (st != SHELL_DEP_OK)
@@ -3222,7 +3239,7 @@ shell_dep_error_t act_expand_bound(const act_jobs_t *state, const char *s,
       return SHELL_DEP_EUNMODELED;
     plan[i] = (act_word_t){.role = ACT_LITERAL, .bytes = binding->value};
   }
-  return act_expand(plan, count, args, iterator, out);
+  return act_expand(plan, width, args, iterator, out);
 }
 
 shell_dep_error_t act_declare(act_jobs_t *state, const char *s,

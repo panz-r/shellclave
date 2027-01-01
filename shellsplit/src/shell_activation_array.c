@@ -93,3 +93,8 @@ shell_dep_error_t act_array_install(act_jobs_t *state, const char *s,
   state->arrays[state->array_count++] = *map;
   return SHELL_DEP_OK;
 }
+const act_array_t *act_array_get(const act_jobs_t *state, const char *s,
+                                 shell_source_span_t name) {
+  const act_binding_t *b = act_lookup(state, s, name);
+  return b && b->kind == ACT_BIND_ARRAY ? state->arrays + b->token : NULL;
+}

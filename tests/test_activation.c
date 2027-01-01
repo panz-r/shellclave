@@ -13445,7 +13445,29 @@ static void indexed_storage_cannot_be_coerced_to_scalar(void) {
         jobs.array_count == 1 && jobs.arrays[0].count == 0);
 }
 
+static void mixed_array_expansion_projects_populated_indices_only(void) {
+  const char *s = "A 9 2 B C i 5 0";
+  act_array_t map = {0};
+  act_jobs_t jobs = {0};
+  CHECK(act_array_put(&map, s, FIELD(2, 1), FIELD(6, 1)) == SHELL_DEP_OK &&
+        act_array_put(&map, s, FIELD(4, 1), FIELD(8, 1)) == SHELL_DEP_OK);
+  CHECK(act_array_install(&jobs, s, FIELD(0, 1), &map) == SHELL_DEP_OK);
+  act_word_t v[] = {{.role = ACT_KEYS, .bytes = FIELD(0, 1)},
+                    {.role = ACT_LITERAL, .bytes = FIELD(0, 1)},
+                    {.role = ACT_VALUES, .bytes = FIELD(0, 1)}};
+  act_values_t out;
+  CHECK(act_expand_bound(&jobs, s, v, 3, (shell_act_args_t){0}, NULL, &out) ==
+            SHELL_DEP_OK &&
+        out.count == 5 && out.fields[0].start == 4 &&
+        out.fields[3].start == 8 && out.fields[4].start == 6);
+  jobs.arrays[0].count = 0;
+  CHECK(act_expand_bound(&jobs, s, v, 3, (shell_act_args_t){0}, NULL, &out) ==
+            SHELL_DEP_OK &&
+        out.count == 1);
+}
+
 int main(void) {
+  mixed_array_expansion_projects_populated_indices_only();
   indexed_storage_cannot_be_coerced_to_scalar();
   sparse_negative_offsets_count_holes();
   sparse_cells_preserve_order_and_replacement();
