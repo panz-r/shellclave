@@ -19,7 +19,8 @@ typedef enum {
   SG_ACT_JOB,
   SG_ACT_ACQUIRE,
   SG_ACT_RELEASE,
-  SG_ACT_PAYLOAD
+  SG_ACT_PAYLOAD,
+  SG_ACT_EXIT_FIELD
 } sg_act_role_t;
 typedef struct {
   const st_policy_t *shape;
@@ -54,6 +55,13 @@ typedef struct {
   size_t count;
   /* Restoration is local to each worker and its synchronous calls. */
   bool lifo;
+  /* A matching EXIT_FIELD form must observe the named captured
+   * scalar as its actual selected payload at shell exit. Equal bytes
+   * from a deferred read are not proof of registration-time binding.
+   * Borrow the nonempty name for the duration of evaluation. */
+  bool require_exit_capture;
+  const char *exit_name;
+  size_t exit_name_length;
   /* SG_ACT_PAYLOAD selects a one-based field. Count bytes delivered,
    * not characters, quoting, or the canonical transport overhead. */
   bool bound_payload;
@@ -81,6 +89,8 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_EXIT_MISSING,
+  SG_ACT_EXIT_BINDING,
   SG_ACT_PAYLOAD_LIMIT,
   SG_ACT_UNDERFLOW,
   SG_ACT_ORDER,

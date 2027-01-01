@@ -65,6 +65,7 @@ typedef struct {
    * Recursive calls in a worker share its stack, not the parent's. */
   unsigned used, top[ACT_JOBS + 1], depth[ACT_JOBS + 1];
   uint32_t jobs;
+  bool exit_selected;
   sg_act_order_t order;
   struct {
     shell_source_span_t site;
@@ -109,6 +110,17 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       f.raw = f.other;
   }
   *raw = f.raw;
+  if (a->rule->require_exit_capture && r->exit_action) {
+    if (f.role != SG_ACT_EXIT_FIELD || !f.keyed || !a->rule->exit_name_length)
+      return SHELL_DEP_EUNMODELED;
+    a->exit_selected = true;
+    if (!r->captured || !r->registered_known ||
+        !key_equal(r->source, f.key, r->registered) ||
+        r->action_name.length != a->rule->exit_name_length ||
+        memcmp(r->source + r->action_name.start, a->rule->exit_name,
+               r->action_name.length))
+      note(a, SG_ACT_EXIT_BINDING, r->site, r->ordinal);
+  }
   if (f.role == SG_ACT_PAYLOAD) {
     if (!f.keyed)
       return SHELL_DEP_EUNMODELED;
@@ -208,6 +220,9 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   return SHELL_DEP_OK;
 }
 static void finish_audit(audit_t *a) {
+  if (a->rule->require_exit_capture && !a->exit_selected)
+    note(a, SG_ACT_EXIT_MISSING, (shell_source_span_t){0},
+         a->result.report.requests);
   a->result.pending_selected = a->result.report.pending & a->jobs;
   if (a->rule->require_join && a->result.pending_selected) {
     unsigned i = 0;

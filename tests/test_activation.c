@@ -1495,7 +1495,36 @@ static void only_reached_registrations_schedule_one_request(void) {
                             &report) != SHELL_DEP_OK);
 }
 
+static void receipt_policy_checks_registration_time_not_value_equality(void) {
+  st_policy_t *receipt = shape("receipt *");
+  sg_act_form_t f = {.shape = receipt, .role = SG_ACT_EXIT_FIELD, .key = 1};
+  sg_act_rule_t rule = {.forms = &f,
+                        .count = 1,
+                        .id = 42,
+                        .require_exit_capture = true,
+                        .exit_name = "id",
+                        .exit_name_length = 2};
+  sg_act_result_t r =
+      sg_act_evaluate(early_action, strlen(early_action), &exit_entry, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.report.action_ran);
+  r = sg_act_evaluate(late_action, strlen(late_action), &exit_entry, &rule);
+  CHECK(r.finding == SG_ACT_EXIT_BINDING && r.status == SG_EFFECT_MATCH &&
+        r.id == 42);
+  const char *same = "id=A; trap 'receipt \"$id\"' EXIT; id=A";
+  CHECK(sg_act_paths(same, strlen(same), &exit_entry, &rule).witness.finding ==
+        SG_ACT_EXIT_BINDING);
+  const char *ordinary = "id=A; receipt \"$id\"";
+  CHECK(
+      sg_act_evaluate(ordinary, strlen(ordinary), &exit_entry, &rule).finding ==
+      SG_ACT_EXIT_MISSING);
+  rule.exit_name = "xx";
+  CHECK(sg_act_evaluate(early_action, strlen(early_action), &exit_entry, &rule)
+            .finding == SG_ACT_EXIT_BINDING);
+  st_policy_free(receipt);
+}
+
 int main(void) {
+  receipt_policy_checks_registration_time_not_value_equality();
   only_reached_registrations_schedule_one_request();
   typed_exit_dispatch_does_not_replace_script_status();
   registered_value_is_a_snapshot_not_a_live_slot();
