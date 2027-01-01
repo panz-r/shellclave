@@ -15,7 +15,8 @@ typedef enum {
   SG_ACT_SAVE,
   SG_ACT_RESTORE,
   SG_ACT_PREPARE,
-  SG_ACT_USE
+  SG_ACT_USE,
+  SG_ACT_JOB
 } sg_act_role_t;
 typedef struct {
   const st_policy_t *shape;
@@ -49,6 +50,10 @@ typedef struct {
   const sg_act_form_t *forms;
   size_t count;
   bool lifo;
+  /* A matched job counts its enclosing asynchronous submission once,
+   * not each request and not each lexical source site. */
+  bool bound_pending;
+  unsigned pending_limit;
   /* A failed preparation invalidates prior credit. No sibling or child
    * call may supply the parent activation's evidence. */
   bool prepared;
@@ -64,6 +69,7 @@ typedef enum {
   SG_ACT_UNDERFLOW,
   SG_ACT_ORDER,
   SG_ACT_UNPREPARED,
+  SG_ACT_JOB_LIMIT,
   SG_ACT_UNBALANCED
 } sg_act_finding_t;
 typedef struct {
@@ -73,7 +79,8 @@ typedef struct {
   sg_act_finding_t finding;
   unsigned ordinal;
   shell_source_span_t site;
-  unsigned peak_saved;
+  unsigned peak_saved, peak_selected;
+  uint32_t pending_selected;
   shell_act_report_t report;
 } sg_act_result_t;
 sg_act_result_t sg_act_evaluate(const char *source, size_t length,

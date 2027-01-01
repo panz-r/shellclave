@@ -61,6 +61,7 @@ typedef struct {
   sg_act_result_t result;
   saved_t stack[SHELL_ACT_EVENTS];
   unsigned depth;
+  uint32_t jobs;
   struct {
     unsigned activation;
     bool prepared;
@@ -100,6 +101,19 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       f.raw = f.other;
   }
   *raw = f.raw;
+  if (r->worker && f.role == SG_ACT_JOB) {
+    a->jobs |= UINT32_C(1) << (r->worker - 1u);
+    uint32_t live = r->live & a->jobs;
+    unsigned n = 0;
+    while (live) {
+      ++n;
+      live &= live - 1u;
+    }
+    if (n > a->result.peak_selected)
+      a->result.peak_selected = n;
+    if (a->rule->bound_pending && n > a->rule->pending_limit)
+      note(a, SG_ACT_JOB_LIMIT, r->site, r->ordinal);
+  }
   if (a->rule->prepared) {
     unsigned d = r->depth;
     if (a->credit[d].activation != r->activation) {
@@ -142,6 +156,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   return SHELL_DEP_OK;
 }
 static void finish_audit(audit_t *a) {
+  a->result.pending_selected = a->result.report.pending & a->jobs;
   if (a->depth) {
     const saved_t *top = &a->stack[a->depth - 1u];
     note(a, SG_ACT_UNBALANCED, top->site, top->ordinal);

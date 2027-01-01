@@ -780,7 +780,33 @@ static void actual_join_and_unknown_or_overwritten_handle(void) {
   }
 }
 
+static void selected_peak_counts_unjoined_submissions(void) {
+  st_policy_t *render = shape("render *");
+  sg_act_form_t f = {.shape = render, .role = SG_ACT_JOB, .raw = 7};
+  sg_act_rule_t rule = {.id = 68,
+                        .forms = &f,
+                        .count = 1,
+                        .bound_pending = true,
+                        .pending_limit = 2};
+  const char *good = "render a & a=$!; render b & wait \"$a\"; render c & wait";
+  const char *bad = "render a & render b & render c & wait";
+  sg_act_result_t r = sg_act_evaluate(good, strlen(good), &job_entry, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.report.launches == 3 &&
+        r.peak_selected == 2 && !r.pending_selected && !r.report.status);
+  r = sg_act_evaluate(bad, strlen(bad), &job_entry, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.id == 68 &&
+        r.finding == SG_ACT_JOB_LIMIT && r.peak_selected == 3 &&
+        r.ordinal == 2 && !r.pending_selected);
+  const char *repeated =
+      "f(){ render \"$1\"; render \"$1\"; }; f a & f b & wait";
+  r = sg_act_evaluate(repeated, strlen(repeated), &job_entry, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.report.requests == 4 &&
+        r.peak_selected == 2);
+  st_policy_free(render);
+}
+
 int main(void) {
+  selected_peak_counts_unjoined_submissions();
   actual_join_and_unknown_or_overwritten_handle();
   background_and_wait_require_explicit_premises();
   join_observes_child_failure_and_frees_a_slot();
