@@ -574,6 +574,8 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
   evidence_t *previous = a->evidence + lo;
   if (lo == a->evidence_count || previous->worker != r->worker ||
       !key_equal(r->source, key, previous->key)) {
+    if (f->flow_role == SG_ACT_INVALIDATE)
+      return SHELL_DEP_OK;
     if (f->flow_role != SG_ACT_PRODUCE) {
       note(a, SG_ACT_FLOW_MISSING, r->site, r->ordinal);
       return SHELL_DEP_OK;
@@ -581,6 +583,10 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
     memmove(previous + 1, previous,
             (a->evidence_count - lo) * sizeof *previous);
     ++a->evidence_count;
+  }
+  if (f->flow_role == SG_ACT_INVALIDATE) {
+    previous->known = false;
+    return SHELL_DEP_OK;
   }
   if (f->flow_role == SG_ACT_PRODUCE) {
     *previous = (evidence_t){.known = true,

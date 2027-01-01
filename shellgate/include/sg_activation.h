@@ -14,7 +14,8 @@ typedef struct {
 typedef enum {
   SG_ACT_NO_FLOW,
   SG_ACT_PRODUCE,
-  SG_ACT_CONSUME
+  SG_ACT_CONSUME,
+  SG_ACT_INVALIDATE /* Forget even on raw failure. */
 } sg_act_flow_role_t;
 /* Each stable borrowed trie is an explicit external-resolution and
  * outcome premise for precisely the matched argv. Matching forms must

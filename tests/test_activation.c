@@ -6944,7 +6944,44 @@ static void flow_history_is_per_worker_and_key(void) {
   st_policy_free(b);
 }
 
+static void attempted_rewrite_removes_stale_credit(void) {
+  const char *s = "lookup A; rewrite B; create A";
+  shell_act_entry_t e = clean;
+  e.case_dispatch = true;
+  e.extended_loops = true;
+  e.fixed_jobs = true;
+  st_policy_t *a = shape("lookup *"), *b = shape("create *");
+  sg_act_outcomes_t outcomes = {{7}};
+  sg_act_form_t forms[] = {{.shape = a,
+                            .flow_role = SG_ACT_PRODUCE,
+                            .outcomes = &outcomes,
+                            .key = 1},
+                           {.shape = b, .flow_role = SG_ACT_CONSUME, .key = 1}};
+  sg_act_flow_t flow = {.accepted = {{2}}};
+  sg_act_rule_t rule = {.forms = forms, .count = 2, .flow = &flow};
+  forms[0].outcomes = NULL;
+  forms[0].raw = 1;
+  flow.keyed = true;
+  st_policy_t *c = shape("rewrite *");
+  sg_act_form_t all[] = {
+      forms[0],
+      forms[1],
+      {.shape = c, .raw = 6, .flow_role = SG_ACT_INVALIDATE, .key = 1}};
+  rule.forms = all;
+  rule.count = 3;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "lookup A; rewrite A; create A";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_FLOW_MISSING);
+  s = "lookup A; rewrite A; lookup A; create A";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(c);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  attempted_rewrite_removes_stale_credit();
   flow_history_is_per_worker_and_key();
   only_absent_lookup_may_create();
   dispatch_ranges_are_not_a_single_route_report();
