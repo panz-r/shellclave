@@ -80,6 +80,7 @@ typedef enum {
   ACT_FOR,
   ACT_REPLACE,
   ACT_SHIFT,
+  ACT_LOCALE,
   ACT_LENGTH,
   ACT_ARITY,
   ACT_RETURN_LAST

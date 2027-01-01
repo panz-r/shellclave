@@ -107,6 +107,7 @@ typedef struct {
   unsigned workers[128];
   uint32_t masks[128];
   unsigned char status[128];
+  unsigned modes[128];
   unsigned depth[128], arg[128], head[128];
   bool tested[128];
 } seen_t;
@@ -118,6 +119,7 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
   s->workers[n] = r->worker;
   s->masks[n] = r->live;
   s->depth[n] = r->depth;
+  s->modes[n] = r->character_mode;
   s->tested[n] = r->tested;
   s->head[n] = r->command.start;
   s->arg[n] = r->args.count ? r->args.fields[0].start : UINT32_MAX;
@@ -1288,6 +1290,30 @@ static void all_queries_share_entry_character_contract(void) {
   CHECK(act_prepare("alpha & wait", 12, &e, &p) == SHELL_DEP_EUNMODELED);
 }
 
+static void effective_locale_is_scope_sensitive(void) {
+  act_program_t p = {
+      .source = "ab",
+      .character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8,
+      .entry = 2,
+      .definitions = 1,
+      .defs = {{.end = 2}},
+      .count = 4,
+      .ops = {{.kind = ACT_LOCALE, .value = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX},
+              {.head = FIELD(0, 1)},
+              {.kind = ACT_CALL, .background = true},
+              {.head = FIELD(1, 1)}}};
+  seen_t seen = {0};
+  shell_act_report_t r;
+  CHECK(act_analyze(&p, observe, &seen, &r) == SHELL_DEP_OK &&
+        seen.count == 2 &&
+        seen.modes[0] == SHELL_DEP_ENTRY_CHARACTERS_C_POSIX &&
+        seen.modes[1] == SHELL_DEP_ENTRY_CHARACTERS_UTF8);
+  seen = (seen_t){0};
+  p.ops[2].background = false;
+  CHECK(act_analyze(&p, observe, &seen, &r) == SHELL_DEP_OK &&
+        seen.modes[1] == SHELL_DEP_ENTRY_CHARACTERS_C_POSIX);
+}
+
 static void multibyte_assignment_is_one_exact_field(void) {
   const char *s = "s=éé; x=$s; alpha \"$x\"";
   seen_t seen = {0};
@@ -1304,6 +1330,7 @@ static void multibyte_assignment_is_one_exact_field(void) {
 
 int main(void) {
   multibyte_assignment_is_one_exact_field();
+  effective_locale_is_scope_sensitive();
   all_queries_share_entry_character_contract();
   length_guard_preserves_raw_and_errexit();
   length_agreement_is_relation_specific();

@@ -141,6 +141,7 @@ typedef struct {
   shell_act_report_t report;
   act_stack_t stack;
   act_jobs_t jobs;
+  unsigned mode;
   /* One reusable save area. Nested asynchronous submissions are not
    * admitted; synchronous nested frames see the same worker state. */
   act_binding_t parent[ACT_OPS];
@@ -186,6 +187,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (st != SHELL_DEP_OK)
         return st;
       act_completion_t child = current;
+      unsigned parent_mode = m->mode;
       unsigned saved = m->jobs.bindings;
       memcpy(m->parent, m->jobs.saved, saved * sizeof *m->parent);
       m->worker = token;
@@ -193,6 +195,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       m->worker = 0;
       memcpy(m->jobs.saved, m->parent, saved * sizeof *m->parent);
       m->jobs.bindings = saved;
+      m->mode = parent_mode;
       if (st != SHELL_DEP_OK)
         return st;
       st = act_finish(&m->jobs, token, child.byte);
@@ -330,11 +333,14 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       raw = op->value > args.count ? 1u : 0u;
       if (!raw)
         frame->offset += op->value;
+    } else if (op->kind == ACT_LOCALE) {
+      m->mode = op->value;
+      raw = 0;
     } else if (op->kind == ACT_LENGTH) {
       act_length_t q = {
           .name = op->head, .op = (act_compare_t)op->value, .limit = op->count};
       shell_dep_error_t st =
-          act_length_test(&m->jobs, p->source, &q, p->character_mode, &raw);
+          act_length_test(&m->jobs, p->source, &q, m->mode, &raw);
       if (st != SHELL_DEP_OK)
         return st;
     } else if (op->kind == ACT_ARITY) {
@@ -382,7 +388,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                .command = op->head,
                                .args = {expanded.fields, expanded.count},
                                .ordinal = m->report.requests,
-                               .character_mode = p->character_mode,
+                               .character_mode = m->mode,
                                .worker = m->worker,
                                .launch = m->worker
                                              ? m->jobs.sites[m->worker - 1u]
@@ -413,7 +419,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
 }
 shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
                               void *context, shell_act_report_t *out) {
-  act_machine_t m = {.program = p, .model = model, .context = context};
+  act_machine_t m = {.program = p,
+                     .model = model,
+                     .context = context,
+                     .mode = p->character_mode};
   act_completion_t result = {0};
   shell_dep_error_t st = walk(&m, p->entry, p->count, false, NULL, &result);
   if (st != SHELL_DEP_OK)
