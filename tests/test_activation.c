@@ -8049,7 +8049,39 @@ static void disjointness_includes_caller_redirections(void) {
   st_policy_free(p);
 }
 
+static void append_authority_is_not_general_write_access(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  sg_act_grant_t grant = {
+      .root = {"/audit", 6}, .operations = SG_ACT_APPEND, .exact = true};
+  sg_act_rule_t rule = {
+      .check_access = true, .grants = &grant, .grant_count = 1};
+  const char *s;
+  sg_act_result_t r;
+  s = ": >>/audit";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = ": &>>/audit";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = ": >|/audit";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_ACCESS && r.denied == SG_ACT_WRITE);
+  s = ": <>/audit";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.denied == (SG_ACT_READ | SG_ACT_WRITE));
+  grant.operations = SG_ACT_WRITE;
+  s = ": >>/audit";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = ": >>/other";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.denied == SG_ACT_APPEND);
+}
+
 int main(void) {
+  append_authority_is_not_general_write_access();
   disjointness_includes_caller_redirections();
   workspace_reaches_function_and_failed_setup_opens();
   open_permissions_cover_displaced_destinations();

@@ -295,7 +295,8 @@ enum {
   SG_ACT_READ = 1,
   SG_ACT_WRITE = 2,
   SG_ACT_METADATA = 4,
-  SG_ACT_REMOVE = 8
+  SG_ACT_REMOVE = 8,
+  SG_ACT_APPEND = 16 /* Append opens only. WRITE also grants append. */
 };
 /* Borrow canonical absolute roots through the query. A permission
  * applies only to strict descendants. Independent grants may combine. */

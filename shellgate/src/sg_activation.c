@@ -224,8 +224,11 @@ static shell_dep_error_t access_grants(audit_t *a, const shell_act_request_t *r,
     size_t i = 0;
     while (i < n && path_byte(path, i) == (unsigned char)g->root.data[i])
       ++i;
-    if (i == n)
+    if (i == n) {
       required &= ~g->operations;
+      if (g->operations & SG_ACT_WRITE)
+        required &= ~(unsigned)SG_ACT_APPEND;
+    }
   }
   if (required && a->result.finding == SG_ACT_CLEAR) {
     note(a, SG_ACT_ACCESS, r->site, r->ordinal);
@@ -284,7 +287,8 @@ static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
   }
   if (!rule->check_access)
     return SHELL_DEP_OK;
-  unsigned ops = q->mode == SHELL_ACT_INPUT    ? SG_ACT_READ
+  unsigned ops = q->mode == SHELL_ACT_APPEND   ? SG_ACT_APPEND
+                 : q->mode == SHELL_ACT_INPUT  ? SG_ACT_READ
                  : q->mode == SHELL_ACT_UPDATE ? SG_ACT_READ | SG_ACT_WRITE
                                                : SG_ACT_WRITE;
   bool clear = a->result.finding == SG_ACT_CLEAR;
