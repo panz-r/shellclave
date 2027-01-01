@@ -72,6 +72,8 @@ void sg_ledger_finish(const sg_ledger_t *l, const sg_act_ledger_t *q,
   for (unsigned i = 0; i < l->count; ++i) {
     const sg_resource_slot_t *row = l->rows + i;
     uint64_t gap = (q->required & ~row->facts) | (q->forbidden & row->facts);
+    gap |= result->report.status ? (q->rollback & row->facts)
+                                 : (q->publish & ~row->facts);
     if (gap) {
       witness(result, &end, row->key, SG_ACT_RESOURCE_EXIT, gap);
       return;

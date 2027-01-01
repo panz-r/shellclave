@@ -610,6 +610,8 @@ typedef struct {
                  facts. NULL for zero count. */
   unsigned seed_count;
   bool closed; /* Every keyed request must reference a seeded key. */
+  uint64_t publish, rollback; /* Require publish bits at zero exit; forbid
+                                 rollback bits on nonzero. */
 } sg_act_ledger_t;
 typedef struct {
   uint64_t need, forbid; /* Checked on attempt. */
