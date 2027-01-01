@@ -307,7 +307,8 @@ typedef struct {
   uint64_t max_bytes; /* Across all selected calls on the route. */
   bool one_record;
   unsigned char
-      delimiter; /* Exactly one terminal separator per selected call. */
+      delimiter;      /* Exactly one terminal separator per selected call. */
+  bool whole_records; /* No unterminated partial record at exit. */
 } sg_act_transcript_t;
 /* Policy over successfully materialized scalar outputs, not arbitrary
  * shell assignments. Names and values borrow the source bank. */
@@ -1254,6 +1255,7 @@ typedef enum {
   SG_ACT_STREAM_COUNT,
   SG_ACT_STREAM_LIMIT,
   SG_ACT_STREAM_FRAME,
+  SG_ACT_STREAM_TAIL,
   SG_ACT_TRANSCRIPT,
   SG_ACT_WRITE_ARGUMENT,
   SG_ACT_WRITE_BUDGET,
@@ -1410,6 +1412,7 @@ typedef struct {
       write_name;         /* Resolved destination at first output violation. */
   unsigned stream_origin; /* First selected open when shared_open. */
   unsigned emissions;     /* Selected calls, including zero bytes. */
+  bool partial_record;    /* Nonempty unterminated suffix. */
   uint64_t emitted;       /* Selected byte count. */
   uint64_t consumed;      /* External bytes across direct declared demands. */
   unsigned peak_rows;     /* Maximum outstanding rows with bound_window. */
