@@ -83,6 +83,24 @@ shell_dep_error_t sg_trace_request(sg_trace_t *t, const shell_act_request_t *r,
     if (st)
       return st;
   }
+  if (q->descriptors) {
+    if (!r->fds || q->descriptors >> SHELL_ACT_FDS)
+      return SHELL_DEP_EUNMODELED;
+    for (unsigned j = 0; j < SHELL_ACT_FDS; ++j)
+      if (q->descriptors & (1u << j)) {
+        const shell_act_fd_t *fd = r->fds->slot + j;
+        unsigned keys[] = {j, fd->mode, fd->readable, fd->writable,
+                           fd->mode == SHELL_ACT_INHERITED ? fd->origin : 0};
+        st = sg_trace_put(t, 8, keys, sizeof keys);
+        if (st)
+          return st;
+        if (fd->path.length) {
+          st = sg_trace_put(t, 9, r->source + fd->path.start, fd->path.length);
+          if (st)
+            return st;
+        }
+      }
+  }
   return SHELL_DEP_OK;
 }
 void sg_trace_close(sg_trace_t *t) { t->end[t->count++] = t->used; }
