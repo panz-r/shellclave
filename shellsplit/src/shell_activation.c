@@ -590,6 +590,10 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
                         name;
     if (job_ref(s, x, true, &name) && name.length) {
       const act_binding_t *b = act_lookup(&m->jobs, s, name);
+      if (known_unset(m, name)) {
+        values[j] = (shell_conditional_value_t){s, 0, true};
+        continue;
+      }
       if (!b || b->kind != ACT_BIND_BYTES)
         return SHELL_DEP_EUNMODELED;
       values[j] = (shell_conditional_value_t){s + b->value.start,
@@ -3354,7 +3358,9 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t
     shell_condition_node_t node = tree.nodes[j];
     shell_conditional_predicate_t pred = node.primary.predicate;
     if (node.operation != SHELL_CONDITION_PRIMARY ||
-        (pred != SHELL_CONDITIONAL_STRING_EQUAL &&
+        (pred != SHELL_CONDITIONAL_STRING_NONEMPTY &&
+         pred != SHELL_CONDITIONAL_STRING_EMPTY &&
+         pred != SHELL_CONDITIONAL_STRING_EQUAL &&
          pred != SHELL_CONDITIONAL_STRING_NOT_EQUAL))
       return SHELL_DEP_EUNMODELED;
     p->predicates[p->nodes + j] = node;

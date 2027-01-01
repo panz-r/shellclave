@@ -19449,7 +19449,25 @@ static void quoted_star_and_dynamic_rhs_are_literals(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void unset_expands_empty_not_unknown(void) {
+  const char *s =
+      "unset -v z; x=; [[ -z $z ]] && [[ -z \"$x\" ]] && [[ $x ]] || ok";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = true;
+  e.extended_loops = true;
+  e.parameter_choices = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && !r.status);
+  s = "[[ -z $absent ]]";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  unset_expands_empty_not_unknown();
   quoted_star_and_dynamic_rhs_are_literals();
   conditional_selects_one_exact_scalar();
   ack_cannot_borrow_a_later_repaired_transcript();
