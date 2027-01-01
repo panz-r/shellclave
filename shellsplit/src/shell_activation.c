@@ -848,6 +848,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (st != SHELL_DEP_OK)
         return st;
       m->report.captures++;
+      m->report.captured_bytes += (uint64_t)value.length + lost + escapes;
       m->report.trimmed += (uint64_t)lost + escapes;
       write_event(m, op, op->capture, values.fields[first],
                   (uint64_t)lost + escapes);
@@ -1886,6 +1887,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         if (st != SHELL_DEP_OK)
           return st;
         ++m->report.captures;
+        m->report.captured_bytes += output.bytes.length;
         m->report.trimmed += lost;
         write_event(m, op, op->capture, (shell_source_span_t){0}, lost);
         binding_event(m, op->capture);

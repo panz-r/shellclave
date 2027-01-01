@@ -16463,7 +16463,29 @@ static void captured_environment_observes_export_visibility(void) {
   st_policy_free(b);
 }
 
+static void capture_budget_charges_bytes_discarded_by_the_shell(void) {
+  const char *s = "f(){ x=$(fetch); }; f; f; y=$(printf 'a\\n')a\n\n";
+  unsigned n = 43;
+  shell_act_entry_t e = clean;
+  e.scalar_output = true;
+  e.bank_size = strlen(s);
+  st_policy_t *p = shape("fetch"), *b = shape("emit *");
+  sg_act_output_t output = {.bytes = FIELD(n, 3)};
+  sg_act_form_t f[] = {{.shape = p, .output = &output}, {.shape = b}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_scalar_write_t w = {.bound_capture = true, .capture_limit = 8};
+  rule.write = &w;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH &&
+        (got.report.trimmed == 5 && got.report.captured_bytes == 8));
+  w.capture_limit = 7;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_WRITE_BUDGET);
+  st_policy_free(p);
+  st_policy_free(b);
+}
+
 int main(void) {
+  capture_budget_charges_bytes_discarded_by_the_shell();
   captured_environment_observes_export_visibility();
   entry_getter_can_restore_each_distinct_snapshot();
   three_way_query_distinguishes_empty_from_failure();

@@ -295,8 +295,9 @@ typedef struct {
 typedef struct {
   shell_act_pipeline_t last_pipeline; /* Only if pipelines is nonzero. */
   unsigned masked_pipelines;
-  unsigned captures; /* Completed simple scalar substitutions. */
-  uint64_t trimmed;  /* Total terminal LFs removed, not characters. */
+  unsigned captures;       /* Completed simple scalar substitutions. */
+  uint64_t captured_bytes; /* Before newline removal. */
+  uint64_t trimmed;        /* Total terminal LFs removed, not characters. */
   unsigned requests, steps, calls, peak_depth;
   /* Synchronous child shells only. Counts exclude skipped groups. */
   unsigned children, peak_children;

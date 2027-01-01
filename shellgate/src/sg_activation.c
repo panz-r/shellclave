@@ -2848,6 +2848,10 @@ static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
   if (service && service->final_slice && !a->result.report.blocked)
     check_slice(a, service->final_slice, (shell_source_span_t){0},
                 a->result.report.requests);
+  if (a->rule->write && a->rule->write->bound_capture &&
+      a->result.report.captured_bytes > a->rule->write->capture_limit)
+    note(a, SG_ACT_WRITE_BUDGET, (shell_source_span_t){0},
+         a->result.report.requests);
   if (a->rule->input && a->rule->input->record_width && a->inputs &&
       a->inputs->count % a->rule->input->record_width)
     note(a, SG_ACT_INPUT_SHAPE, (shell_source_span_t){0},
