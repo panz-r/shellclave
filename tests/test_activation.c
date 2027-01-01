@@ -35119,6 +35119,10 @@ static void counter_signed_policy(void) {
     got = sg_act_evaluate(bank, n, &e, &rule);
     CHECK(got.finding == SG_ACT_COUNTER_RANGE && got.counter_pass == 5 &&
           got.counter_value == 2);
+    q.bounded = false;
+    q.name = (sg_effect_operand_bytes_t){"j", 1};
+    CHECK(sg_act_paths(bank, n, &e, &rule).witness.finding ==
+          SG_ACT_COUNTER_NAME);
     st_policy_free(a);
   }
 }

@@ -936,6 +936,10 @@ counter_event(void *opaque, const shell_act_iteration_t *v,
     return SHELL_DEP_OK;
   if (!v->measured)
     return SHELL_DEP_EUNMODELED;
+  if (q->name.length &&
+      (v->counter.length != q->name.length ||
+       memcmp(a->bank + v->counter.start, q->name.data, q->name.length)))
+    counter_note(a, v, ordinal, v->pass + 1, SG_ACT_COUNTER_NAME);
   if (q->bounded && (v->index < q->low || v->index > q->high))
     counter_note(a, v, ordinal, v->pass + 1, SG_ACT_COUNTER_RANGE);
   ++a->result.counted_bodies;

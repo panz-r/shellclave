@@ -1474,9 +1474,11 @@ typedef struct {
 } sg_act_version_t;
 /* Arithmetic for only. Empty site selects every reached counted
  * loop. Otherwise use the exact source span through done. Each
- * successful guard must supply an exact numeric binding. */
+ * successful guard must supply an exact numeric binding. Optional
+ * name is an additional assertion, not a way to skip other loops. */
 typedef struct {
   shell_source_span_t site;
+  sg_effect_operand_bytes_t name;
   bool bounded;
   int64_t low, high; /* Inclusive body-entry range. */
 } sg_act_counter_t;
@@ -2266,6 +2268,7 @@ typedef enum {
   SG_ACT_PASS_KEY,
   SG_ACT_PASS_STALE,
   SG_ACT_COUNTER_RANGE,
+  SG_ACT_COUNTER_NAME,
   SG_ACT_PASS_DOMAIN,
   SG_ACT_PASS_ELEMENT,
   SG_ACT_SOURCE_VERSION,
