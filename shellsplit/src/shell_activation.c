@@ -8008,7 +8008,8 @@ shell_dep_error_t act_selector(act_program_t *p, shell_source_span_t selector,
     return SHELL_DEP_OK;
   }
   act_word_t word = {0};
-  if (act_match_word(s, selector, false, &word))
+  if (p->numbers && number_word(s, selector, true, &word)) { /* Pure scalar. */
+  } else if (act_match_word(s, selector, false, &word))
     p->uses_matches = true;
   else if (p->indexed_arrays && act_array_subject(s, selector, &word)) {
     if ((word.role != ACT_SIZE && word.role != ACT_ELEMENT) ||
