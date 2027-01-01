@@ -4552,10 +4552,16 @@ static shell_dep_error_t exit_words(act_program_t *p, shell_source_span_t word,
     shell_source_span_t part = {start, at - start};
     act_word_t field = {.index = ACT_EXIT_LITERAL, .bytes = part};
     if (!atom(s, part)) {
-      if (s[word.start] != '"' || s[part.start] != '$' ||
-          !job_ref(s, part, true, &field.bytes) || !field.bytes.length)
-        return SHELL_DEP_EUNMODELED;
-      field.index = ACT_EXIT_CAPTURE;
+      if (s[word.start] == 39 && s[part.start] == '"') {
+        if (!job_ref(s, part, false, &field.bytes) || !field.bytes.length)
+          return SHELL_DEP_EUNMODELED;
+        field.index = ACT_EXIT_LOOKUP;
+      } else {
+        if (s[word.start] != '"' || s[part.start] != '$' ||
+            !job_ref(s, part, true, &field.bytes) || !field.bytes.length)
+          return SHELL_DEP_EUNMODELED;
+        field.index = ACT_EXIT_CAPTURE;
+      }
     }
     p->words[p->used++] = field;
     ++op->count;

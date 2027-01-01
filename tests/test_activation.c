@@ -32952,7 +32952,23 @@ static void exit_named_coordinates(void) {
   st_policy_free(a);
 }
 
+static void exit_live_vector(void) {
+  const char *s = "f(){ local x=B; y=; exit 7; }; x=A; y=K; trap 'ack \"$x\" "
+                  "\"$y\" end' EXIT; f";
+  shell_act_entry_t e = exit_entry;
+  st_policy_t *a = shape("ack B * end");
+  sg_act_form_t f = {.shape = a, .role = SG_ACT_EXIT_FIELD, .key = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.report.status == 7 &&
+        got.report.action_ran);
+  s = "y=K; trap 'ack \"$x\" \"$y\" end' EXIT";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(a);
+}
+
 int main(void) {
+  exit_live_vector();
   exit_named_coordinates();
   exit_static_vector();
   exit_option_and_status();
