@@ -59,7 +59,8 @@ typedef enum {
   ACT_FALLTHROUGH,
   ACT_RETURN,
   ACT_ABORT,
-  ACT_TERMINATE
+  ACT_TERMINATE,
+  ACT_BLOCKED
 } act_exit_t;
 typedef struct {
   unsigned char byte;
@@ -313,4 +314,11 @@ shell_dep_error_t act_drain_capture(act_jobs_t *state, const char *source,
                                     shell_source_span_t name,
                                     shell_source_span_t pid)
     SHELL_NONNULL(1, 2);
+
+/* A blocked result has no status byte. An operandless barrier does
+ * not claim a retirement order among the other submitted workers. */
+shell_dep_error_t act_wait_boundary(act_jobs_t *jobs, const char *source,
+                                    const shell_source_span_t *selectors,
+                                    unsigned count, act_completion_t *out)
+    SHELL_NONNULL(1, 2, 5);
 #endif

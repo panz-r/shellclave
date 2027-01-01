@@ -1238,12 +1238,14 @@ shell_dep_error_t act_save_job(act_jobs_t *jobs, const char *s,
       (act_binding_t){.name = name, .kind = ACT_BIND_JOB, .token = token});
 }
 
-shell_dep_error_t act_join(act_jobs_t *jobs, const char *s,
-                           const shell_source_span_t *selectors, unsigned count,
-                           unsigned char *raw) {
+shell_dep_error_t act_wait_boundary(act_jobs_t *jobs, const char *s,
+                                    const shell_source_span_t *selectors,
+                                    unsigned count, act_completion_t *out) {
   if (count > ACT_JOBS)
     return SHELL_DEP_ETRUNC;
-  uint32_t retired = count ? 0 : jobs->live;
+  uint32_t retired = 0;
+  uint32_t drain =
+      jobs->pipe.child ? UINT32_C(1) << (jobs->pipe.child - 1u) : 0u;
   unsigned char byte = 0;
   for (unsigned i = 0; i < count; ++i) {
     unsigned token;
@@ -1253,13 +1255,45 @@ shell_dep_error_t act_join(act_jobs_t *jobs, const char *s,
     uint32_t bit = UINT32_C(1) << (token - 1u);
     if (retired & bit)
       return SHELL_DEP_EUNMODELED;
+    if (bit == drain && jobs->pipe.writers) {
+      /* Only completed operands strictly before the blocked operand
+       * can be retired. Nothing after it has a raw completion. */
+      if (retired & ~jobs->completed)
+        return SHELL_DEP_EUNMODELED;
+      jobs->live &= ~retired;
+      *out = (act_completion_t){.reason = ACT_BLOCKED};
+      return SHELL_DEP_OK;
+    }
     retired |= bit;
-    byte = jobs->status[token - 1u];
+    byte = bit == drain ? jobs->pipe.completion : jobs->status[token - 1u];
   }
-  if (retired & ~jobs->completed)
+  if (!count) {
+    retired = jobs->live;
+    if ((retired & drain) && jobs->pipe.writers) {
+      *out = (act_completion_t){.reason = ACT_BLOCKED};
+      return SHELL_DEP_OK;
+    }
+  }
+  if (retired & ~(jobs->completed | drain))
     return SHELL_DEP_EUNMODELED;
+  if (retired & drain) {
+    jobs->status[jobs->pipe.child - 1u] = jobs->pipe.completion;
+    jobs->completed |= drain;
+  }
   jobs->live &= ~retired;
-  *raw = byte;
+  *out = (act_completion_t){.byte = byte};
+  return SHELL_DEP_OK;
+}
+shell_dep_error_t act_join(act_jobs_t *jobs, const char *s,
+                           const shell_source_span_t *selectors, unsigned count,
+                           unsigned char *raw) {
+  act_completion_t result;
+  shell_dep_error_t st = act_wait_boundary(jobs, s, selectors, count, &result);
+  if (st != SHELL_DEP_OK)
+    return st;
+  if (result.reason == ACT_BLOCKED)
+    return SHELL_DEP_EUNMODELED;
+  *raw = result.byte;
   return SHELL_DEP_OK;
 }
 

@@ -1702,7 +1702,29 @@ static void named_drain_pid_is_not_the_latest_other_launch(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void writer_blocks_only_waits_selecting_its_reader(void) {
+  act_jobs_t t = {0};
+  const char *s = "C_PIDpfa";
+  act_completion_t result;
+  unsigned token;
+  CHECK(act_drain_start(&t, FIELD(0, 1), FIELD(0, 5), 17) == SHELL_DEP_OK);
+  CHECK(act_drain_capture(&t, s, FIELD(5, 1), FIELD(0, 5)) == SHELL_DEP_OK);
+  CHECK(act_launch(&t, FIELD(7, 1), &token) == SHELL_DEP_OK &&
+        act_finish(&t, token, 8) == SHELL_DEP_OK);
+  CHECK(act_save_job(&t, s, FIELD(7, 1), FIELD(0, 0)) == SHELL_DEP_OK);
+  shell_source_span_t selectors[] = {FIELD(7, 1), FIELD(5, 1)};
+  CHECK(act_wait_boundary(&t, s, NULL, 0, &result) == SHELL_DEP_OK &&
+        result.reason == ACT_BLOCKED && t.live == 3);
+  CHECK(act_wait_boundary(&t, s, selectors, 2, &result) == SHELL_DEP_OK &&
+        result.reason == ACT_BLOCKED && t.live == 1 && t.completed == 2);
+  CHECK(act_writer_bind(&t, s, FIELD(6, 1), 1) == SHELL_DEP_OK &&
+        act_writer_close(&t, s, FIELD(6, 1)) == SHELL_DEP_OK);
+  CHECK(act_wait_boundary(&t, s, selectors + 1, 1, &result) == SHELL_DEP_OK &&
+        result.reason == ACT_FALLTHROUGH && result.byte == 17 && !t.live);
+}
+
 int main(void) {
+  writer_blocks_only_waits_selecting_its_reader();
   named_drain_pid_is_not_the_latest_other_launch();
   closing_the_original_leaves_duplicated_writers();
   descriptor_spellings_are_not_descriptor_duplicates();
