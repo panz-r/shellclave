@@ -9179,7 +9179,37 @@ static void case_stage_producer_is_not_the_pipeline_tail(void) {
         seen.stage_source[2] == 2);
 }
 
+static void endpoint_masks_distinguish_closed_displaced_and_duplicated(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  e.foreground_pipes = true;
+  const char *s;
+  s = "alpha 3>&1 >log | beta 4<&0 |& true";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        report.last_pipeline.writers[0] == 8 &&
+        report.last_pipeline.readers[1] == 17 &&
+        report.last_pipeline.writers[1] == 6 &&
+        report.last_pipeline.readers[2] == 1);
+  s = "true >log | beta <bad";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        !report.last_pipeline.writers[0] && !report.last_pipeline.readers[1] &&
+        report.last_pipeline.setup_failed == 2);
+  s = "false 2>&1 | true";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        report.last_pipeline.writers[0] == 6);
+}
+
 int main(void) {
+  endpoint_masks_distinguish_closed_displaced_and_duplicated();
   case_stage_producer_is_not_the_pipeline_tail();
   function_local_options_do_not_change_caller_pipefail();
   stage_count_and_tail_dispatch_follow_actual_width();

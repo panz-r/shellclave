@@ -210,6 +210,10 @@ enum {
 typedef struct {
   shell_source_span_t site;
   unsigned identity, count, failures, setup_failed, requests[SHELL_ACT_STAGES];
+  unsigned readers[SHELL_ACT_STAGES],
+      writers[SHELL_ACT_STAGES]; /* Final
+                                  * descriptor masks for incoming/outgoing
+                                  * links. Zero on failed setup. */
   unsigned char bytes[SHELL_ACT_STAGES], raw, exposed;
   bool negated, pipefail, masked;
 } shell_act_pipeline_t;

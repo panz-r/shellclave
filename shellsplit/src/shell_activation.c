@@ -144,6 +144,7 @@ typedef struct {
   const act_program_t *program;
   shell_act_fds_t fds;
   const shell_act_iteration_t *iteration;
+  unsigned readers, writers;
   const shell_act_stage_t *stage;
   const shell_act_case_t *dispatch;
   shell_act_model_fn model;
@@ -177,6 +178,12 @@ typedef struct {
 struct shell_act_environment {
   const act_machine_t *machine;
 };
+static void stage_masks(act_machine_t *m, const shell_act_fds_t *fds) {
+  const shell_act_stage_t *stage = m->stage;
+  unsigned link = (stage->identity - 1u) * SHELL_ACT_STAGES + stage->number;
+  m->readers = act_pipe_mask(fds, link - 1, true);
+  m->writers = act_pipe_mask(fds, link, false);
+}
 static shell_dep_error_t dispatch(act_machine_t *m, shell_act_request_t *r,
                                   unsigned char *raw) {
   if (m->program->search) {
@@ -360,6 +367,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                    .pipefail = run.pipefail,
                                    .negated = run.negated};
         unsigned before = m->report.setup_failures;
+        m->readers = m->writers = 0;
         m->stage = &stage;
         st = walk(m, body + j, body + j + 1,
                   context.tested || j + 1 < run.count, iterator, &leaf);
@@ -371,6 +379,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           return SHELL_DEP_EUNMODELED;
         if (m->report.setup_failures != before)
           run.setup_failed |= 1u << j;
+        run.readers[j] = m->readers;
+        run.writers[j] = m->writers;
         run.requests[j] = leaf.producer;
         run.bytes[j] = leaf.byte;
         ++m->report.stages;
@@ -1089,9 +1099,12 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           goto complete_command;
         }
       }
+      const shell_act_fds_t *effective =
+          op->actions || op->pipe_both ? &local_fds : &m->fds;
+      if (m->stage)
+        stage_masks(m, effective);
       shell_act_request_t r = {
-          .fds = p->io ? ((op->actions || op->pipe_both) ? &local_fds : &m->fds)
-                       : NULL,
+          .fds = p->io ? effective : NULL,
           .source = p->source,
           .globs = projected.events,
           .glob_count = projected.used,
@@ -1165,7 +1178,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           raw = 1;
           goto complete_command;
         }
-      }
+        if (m->stage)
+          stage_masks(m, &local);
+      } else if (m->stage)
+        stage_masks(m, &m->fds);
       unsigned k = op->value ? 1u : op->head.length == 1 ? 2u : 0u;
       unsigned flag = 1u << k;
       if (!(m->report.fixed_used & flag))
