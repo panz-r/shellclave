@@ -24575,7 +24575,29 @@ final_access_mode_distinguishes_append_and_update_from_write_permission(void) {
   st_policy_free(p);
 }
 
+static void reopened_equal_path_is_not_the_function_entry_description(void) {
+  shell_act_entry_t e = clean;
+  e.handoffs = true;
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  io.persist = true;
+  st_policy_t *p = shape("worker");
+  sg_act_channels_t channels = {.call_entry = 2};
+  sg_act_form_t f = {.shape = p, .channels = &channels, .handoff = true};
+  sg_act_rule_t rule = {
+      .forms = &f, .count = 1, .check_channels = true, .cwd = {"/work", 5}};
+  const char *s = "f(){ exec 3>&1; exec >temp; exec worker >&3-; }; f >out";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "f(){ exec >out; exec worker; }; f >out";
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH && got.finding == SG_ACT_CHANNEL);
+  s = "exec worker";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  reopened_equal_path_is_not_the_function_entry_description();
   final_access_mode_distinguishes_append_and_update_from_write_permission();
   inherited_channels_cannot_migrate_to_unapproved_slots();
   aliases_track_open_identity_through_duplication_and_closure();

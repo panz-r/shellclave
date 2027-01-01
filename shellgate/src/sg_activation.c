@@ -1142,7 +1142,9 @@ static shell_dep_error_t check_channels(audit_t *a,
         c->protect_inputs | c->exclude_writes | c->share) >>
        SHELL_ACT_FDS))
     return SHELL_DEP_EUNMODELED;
-  if ((c->restrict_inherited | c->append_file | c->input_file) >> SHELL_ACT_FDS)
+  if ((c->restrict_inherited | c->append_file | c->input_file |
+       c->call_entry) >>
+      SHELL_ACT_FDS)
     return SHELL_DEP_EUNMODELED;
   for (unsigned mask = c->restrict_inherited; mask; mask &= mask - 1u)
     if (c->allowed_slots[shell_ctz64(mask)] >> SHELL_ACT_FDS)
@@ -1172,6 +1174,12 @@ static shell_dep_error_t check_channels(audit_t *a,
     if (((c->append_file & bit) && slot->mode != SHELL_ACT_APPEND) ||
         ((c->input_file & bit) && slot->mode != SHELL_ACT_INPUT))
       bad = true;
+    if (c->call_entry & bit) {
+      if (!r->call || !r->call->fds)
+        return SHELL_DEP_EUNMODELED;
+      if (!slot->origin || r->call->fds->slot[i].origin != slot->origin)
+        bad = true;
+    }
     if (c->share) {
       unsigned expected = r->fds->slot[shell_ctz64(c->share)].origin;
       if (c->share & bit) {
