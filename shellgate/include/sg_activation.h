@@ -593,6 +593,9 @@ typedef struct {
   /* No zero completion after any selected nonzero raw outcome.
    * Does not treat a retry or tested context as handling that failure. */
   bool no_mask;
+  /* Selected commands must run in the same shell context as the
+   * invocation. No nested forks or pipeline members. */
+  bool same_shell;
 } sg_act_frame_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.

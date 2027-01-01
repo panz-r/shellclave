@@ -1863,6 +1863,8 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
         note(a, SG_ACT_FRAME_ESCAPE, r->site, r->ordinal);
     } else {
       unsigned d = owner->depth;
+      if (contract->same_shell && (r->stage || owner->shell != r->child))
+        frame_note(a, owner, SG_ACT_FRAME_ESCAPE, f.raw);
       if (contract->entry_field) {
         if (!f.keyed)
           return SHELL_DEP_EUNMODELED;
