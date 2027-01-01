@@ -242,6 +242,7 @@ typedef struct {
     uint64_t family;
     bool spent;
     unsigned activation, pass;
+    bool due;
   } stage_keys[SHELL_ACT_EVENTS];
   unsigned
       pending_stage[SHELL_ACT_EVENTS]; /* Producer ordinal -> dynamic group. */
@@ -1627,6 +1628,8 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
       a->pending_stage[supplying - 1] = 0;
     if (h->consume_source)
       a->stage_keys[witness - 1].spent = true;
+    if (witness)
+      a->stage_keys[witness - 1].due = false;
     ++a->result.handlers;
     if (++a->handled[visit->identity] > 1 && a->rule->single_handler &&
         a->result.finding == SG_ACT_CLEAR) {
@@ -4251,6 +4254,11 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   st = choose_result(a, &f);
   if (st != SHELL_DEP_OK)
     return st;
+  if (a->rule->required_family && f.result_family == a->rule->required_family &&
+      permits_byte(a->rule->demand_results, f.raw)) {
+    a->stage_keys[r->ordinal].due = true;
+    a->stage_keys[r->ordinal].raw = f.raw;
+  }
   if (a->rule->transfer) {
     st = transfer_event(a, r, &f);
     if (st)
@@ -4825,6 +4833,13 @@ static void parser_close(audit_t *a, const shell_act_call_t *call,
          ordinal);
 }
 static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
+  if (a->rule->required_family && !a->result.report.blocked)
+    for (unsigned j = 0; j < a->result.report.requests; ++j)
+      if (a->stage_keys[j].due && a->result.finding == SG_ACT_CLEAR) {
+        a->result.prior_status = a->stage_keys[j].raw;
+        note(a, SG_ACT_MISSING_HANDLER, a->stage_keys[j].site, j);
+        break;
+      }
   if (a->rule->product && a->rule->product->close_success &&
       !a->result.report.blocked && !a->result.report.status &&
       a->result.finding == SG_ACT_CLEAR) {
@@ -5754,6 +5769,9 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if ((rule->required_family && !rule->check_handlers) ||
+      (rule->demand_results && !rule->required_family))
+    return true;
   if (rule->product &&
       (!!rule->product->limit_axis != !!rule->product->max_per_choice))
     return true;

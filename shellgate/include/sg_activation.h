@@ -1918,6 +1918,11 @@ typedef struct {
   /* With required_statuses, require a saved status selector instead
    * of direct $?; the intervening command is not the selected result. */
   bool saved_partition;
+  /* Nonzero with check_handlers requires a family-qualified handler
+   * for each matching direct request on every completed submission.
+   * Optional borrowed demand set filters raw results. */
+  uint64_t required_family;
+  const sg_act_outcomes_t *demand_results;
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
