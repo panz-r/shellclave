@@ -1118,14 +1118,21 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
   if (allowed && h->saved_external &&
       (!visit->saved_subject || !visit->saved_source))
     allowed = false;
-  if (allowed && h->member &&
-      (!visit->stage_producer || visit->stage != h->member))
+  unsigned supplying = visit ? visit->stage_producer : 0;
+  unsigned member = visit ? visit->stage : 0;
+  if (allowed && h->saved_member) {
+    member = visit->saved_stage;
+    supplying = visit->saved_source;
+    if (!member || !supplying)
+      allowed = false;
+  }
+  if (allowed && h->member && (!supplying || member != h->member))
     allowed = false;
   if (allowed && h->producer_key) {
-    if (!visit->stage_producer)
+    if (!supplying)
       allowed = false;
     else {
-      unsigned ordinal = visit->stage_producer - 1;
+      unsigned ordinal = supplying - 1;
       if (!form->keyed || !a->stage_keys[ordinal].known)
         return SHELL_DEP_EUNMODELED;
       allowed = key_equal(r->source, form->key, a->stage_keys[ordinal].key);
@@ -1139,8 +1146,8 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
         !memcmp(visit->subject, r->source + form->key.start, visit->length);
   }
   if (allowed) {
-    if (visit->stage_producer)
-      a->pending_stage[visit->stage_producer - 1] = 0;
+    if (supplying)
+      a->pending_stage[supplying - 1] = 0;
     ++a->result.handlers;
     if (++a->handled[visit->identity] > 1 && a->rule->single_handler &&
         a->result.finding == SG_ACT_CLEAR) {

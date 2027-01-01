@@ -13049,7 +13049,38 @@ static void stored_stage_survives_later_pipeline_and_copy(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void stored_pipeline_handler_uses_original_key(void) {
+  shell_act_entry_t e = clean;
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  e.case_dispatch = e.saved_results = e.foreground_pipes = true;
+  st_policy_t *a = shape("alpha *"), *b = shape("beta"), *c = shape("gamma *");
+  sg_effect_operand_bytes_t subject = {"7", 1};
+  sg_act_handler_t h = {.subjects = &subject,
+                        .count = 1,
+                        .member = 1,
+                        .producer_key = true,
+                        .saved_member = true};
+  sg_act_form_t f[] = {{.shape = a, .raw = 7, .key = 1},
+                       {.shape = b},
+                       {.shape = c, .key = 1, .handler = &h}};
+  sg_act_pipeline_rule_t pipe = {0};
+  sg_act_rule_t rule = {
+      .forms = f, .count = 3, .pipeline = &pipe, .check_handlers = true};
+  const char *s = "alpha A | beta; X=${PIPESTATUS[0]}; alpha B | beta; case $X "
+                  "in 7) gamma A;; esac";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "alpha A | beta; X=${PIPESTATUS[0]}; alpha B | beta; case $X in 7) gamma "
+      "B;; esac";
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).witness.finding ==
+        SG_ACT_HANDLER);
+  st_policy_free(a);
+  st_policy_free(b);
+  st_policy_free(c);
+}
+
 int main(void) {
+  stored_pipeline_handler_uses_original_key();
   stored_stage_survives_later_pipeline_and_copy();
   stage_selection_refuses_stale_and_out_of_range_evidence();
   pipeline_provenance_follows_rightmost_determining_stage();

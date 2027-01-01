@@ -86,6 +86,10 @@ typedef struct {
   /* Require a saved unmodified external result; builtins and explicit
    * literal statuses are not producers. */
   bool saved_external;
+  /* Read member, producer key and discharge identity from a saved
+   * stage result instead of a direct selector. No width or setup-only
+   * result qualifies. */
+  bool saved_member;
   bool matched_only; /* Disallow entry by ;& even for an admissible subject. */
   bool same_key; /* Exact declared field, not the current selector binding. */
 } sg_act_handler_t;
