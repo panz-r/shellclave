@@ -328,6 +328,9 @@ typedef struct {
   bool keyed; /* Group by nonempty actual key bytes in addition to worker. */
   bool single_use; /* A reached consumer exhausts its predecessor. */
   bool on_success; /* Consume only on raw zero, but check every attempt. */
+  /* Every accepted producer needs a qualifying handler before another
+   * write to its slot or route end. Does not require single_use. */
+  bool require_handler;
 } sg_act_flow_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -462,6 +465,7 @@ typedef struct {
 typedef enum {
   SG_ACT_CLEAR,
   SG_ACT_FLOW_MISSING,
+  SG_ACT_FLOW_UNHANDLED,
   SG_ACT_FLOW_STATUS,
   SG_ACT_RETRY,
   SG_ACT_DISTINCT_LIMIT,

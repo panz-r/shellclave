@@ -121,6 +121,8 @@ typedef struct {
   bool known;
   unsigned worker;
   shell_source_span_t key;
+  bool pending;
+  shell_source_span_t site;
 } evidence_t;
 typedef struct {
   const sg_act_rule_t *rule;
@@ -583,13 +585,20 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
     memmove(previous + 1, previous,
             (a->evidence_count - lo) * sizeof *previous);
     ++a->evidence_count;
+    *previous = (evidence_t){0};
   }
+  if (f->flow_role != SG_ACT_CONSUME && previous->pending)
+    note(a, SG_ACT_FLOW_UNHANDLED, previous->site, previous->ordinal);
   if (f->flow_role == SG_ACT_INVALIDATE) {
     previous->known = false;
     return SHELL_DEP_OK;
   }
   if (f->flow_role == SG_ACT_PRODUCE) {
     *previous = (evidence_t){.known = true,
+                             .site = r->site,
+                             .pending = rule->require_handler &&
+                                        (rule->accepted.bits[f->raw / 64u] &
+                                         (UINT64_C(1) << (f->raw % 64u))),
                              .worker = r->worker,
                              .key = key,
                              .ordinal = r->ordinal,
@@ -603,6 +612,8 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
     a->result.prior_status = previous->raw;
     a->result.other_ordinal = previous->ordinal;
   }
+  if (f->flow_role == SG_ACT_CONSUME && (!rule->on_success || !f->raw))
+    previous->pending = false;
   if (f->flow_role == SG_ACT_CONSUME && rule->single_use &&
       (!rule->on_success || !f->raw))
     previous->known = false;
@@ -949,6 +960,10 @@ static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
   if (a->rule->pass && a->rule->pass->require_entry &&
       !a->result.completed_passes)
     note(a, SG_ACT_PASS_ABSENT, a->rule->pass->site, a->result.report.requests);
+  for (unsigned i = 0; i < a->evidence_count; ++i)
+    if (a->evidence[i].pending)
+      note(a, SG_ACT_FLOW_UNHANDLED, a->evidence[i].site,
+           a->evidence[i].ordinal);
   if (a->rule->join_drains && (a->drain & a->result.report.pending)) {
     unsigned i = shell_ctz64(a->drain);
     note(a, SG_ACT_UNJOINED_DRAIN, a->launches[i].site, a->launches[i].ordinal);
