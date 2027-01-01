@@ -27626,7 +27626,24 @@ static void loop_matches_belong_to_list_not_current_register(void) {
         seen.match[1].group == 1 && r.match_hits == 3);
 }
 
+static void worker_match_cannot_replace_parent(void) {
+  const char *s =
+      "f(){ [[ zone7 =~ zone([0-9]+) ]]; show \"${BASH_REMATCH[1]}\"; }; [[ "
+      "inv42 =~ inv([0-9]+) ]]; f & wait; bill \"${BASH_REMATCH[1]}\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = e.decimal_matches = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.fixed_jobs = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && seen.workers[0] && seen.match[0].identity == 2 &&
+        seen.match[1].identity == 1);
+}
+
 int main(void) {
+  worker_match_cannot_replace_parent();
   loop_matches_belong_to_list_not_current_register();
   match_vector_preserves_field_membership();
   callee_keeps_entry_capture_after_global_clobber();

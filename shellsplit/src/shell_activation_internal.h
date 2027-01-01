@@ -442,14 +442,15 @@ typedef struct {
   unsigned owner;
   shell_act_parse_event_t event;
 } option_cursor_t;
+typedef struct {
+  unsigned identity;
+  shell_source_span_t pattern, group[2];
+} act_match_state_t;
 enum { ACT_ARRAYS = 8 };
 typedef struct {
   shell_source_span_t cwd;
   unsigned creation; /* Mask + 1; zero if untracked. */
-  struct {
-    unsigned identity;
-    shell_source_span_t pattern, group[2];
-  } rematch;
+  act_match_state_t rematch;
   option_cursor_t scanner;
   const shell_act_parser_t *parser;
   unsigned array_count, array_clock;

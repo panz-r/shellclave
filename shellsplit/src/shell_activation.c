@@ -868,7 +868,7 @@ static SHELL_NONNULL(1, 5, 6) shell_dep_error_t
   const shell_condition_node_t *node = m->program->predicates + index;
   if (node->operation == SHELL_CONDITION_PRIMARY &&
       node->primary.predicate == SHELL_CONDITIONAL_DECIMAL_CAPTURE) {
-    if (m->worker || m->stage)
+    if (m->stage)
       return SHELL_DEP_EUNMODELED;
     return act_match_decimal(
         &m->jobs, &m->report, m->program->source, &node->primary,
@@ -1049,6 +1049,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         p->on_fork(m->context, token, op->site, m->report.requests);
       act_completion_t child = current;
       unsigned saved_creation = m->jobs.creation;
+      act_match_state_t parent_match = m->jobs.rematch;
       option_cursor_t parent_parser = m->jobs.scanner;
       shell_source_span_t saved_cwd = m->jobs.cwd;
       bool saved_execfail = m->execfail;
@@ -1070,6 +1071,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       memcpy(m->jobs.saved, m->parent, saved * sizeof *m->parent);
       m->jobs.bindings = saved;
       m->jobs.creation = saved_creation;
+      m->jobs.rematch = parent_match;
       m->jobs.scanner = parent_parser;
       m->jobs.cwd = saved_cwd;
       m->execfail = saved_execfail;
