@@ -18384,7 +18384,17 @@ static void reuse_distinguishes_empty_from_missing(void) {
   }
 }
 
+static void format_escaping_is_not_a_field(void) {
+  const char *s = "%%\\t%s\\n12";
+  shell_source_span_t fields[] = {FIELD(0, 8), FIELD(8, 1), FIELD(9, 1)};
+  shell_act_bytes_t b = {.length = 42};
+  CHECK(shell_act_format(s, strlen(s), (shell_act_args_t){fields, 3}, &b) ==
+        SHELL_DEP_OK);
+  CHECK(b.length == 8 && !memcmp(b.bytes, "%\t1\n%\t2\n", 8) && (true));
+}
+
 int main(void) {
+  format_escaping_is_not_a_field();
   reuse_distinguishes_empty_from_missing();
   format_accepts_actual_bytes_only();
   a_late_dispatch_cannot_repair_the_previous_read_boundary();
