@@ -18352,7 +18352,21 @@ static void a_late_dispatch_cannot_repair_the_previous_read_boundary(void) {
   st_policy_free(b);
 }
 
+static void format_accepts_actual_bytes_only(void) {
+  const char *s = "%s:%s%s\\n";
+  shell_source_span_t fields[] = {FIELD(0, 5), FIELD(5, 2), FIELD(7, 2)};
+  shell_act_bytes_t b = {.length = 42};
+  CHECK(shell_act_format(s, strlen(s), (shell_act_args_t){fields, 3}, &b) ==
+        SHELL_DEP_OK);
+  CHECK(b.length == 5 && !memcmp(b.bytes, "%s:\\n", 5) && (true));
+  fields[1].length = 99;
+  CHECK(shell_act_format(s, strlen(s), (shell_act_args_t){fields, 3}, &b) ==
+            SHELL_DEP_EUNMODELED &&
+        b.length == 5);
+}
+
 int main(void) {
+  format_accepts_actual_bytes_only();
   a_late_dispatch_cannot_repair_the_previous_read_boundary();
   queue_ack_outcome_projection_distinguishes_masked_failures();
   queue_reconciliation_is_a_boundary_not_an_exit_check();

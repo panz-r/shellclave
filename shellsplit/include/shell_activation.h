@@ -634,6 +634,18 @@ shell_dep_error_t shell_act_capture(const char *bank, size_t size,
                                     shell_source_span_t bytes,
                                     shell_source_span_t *value, unsigned *lost)
     SHELL_NONNULL(1, 4, 5);
+
+/* Format and expanded operands (no command name or options), borrowed
+from a NUL-free argv in bank. Byte string result is not NUL terminated.
+No write success is implied. Out disjoint and unchanged on refusal. */
+enum { SHELL_ACT_BYTES = 4096 };
+typedef struct {
+  unsigned length;
+  char bytes[SHELL_ACT_BYTES];
+} shell_act_bytes_t;
+shell_dep_error_t shell_act_format(const char *bank, size_t size,
+                                   shell_act_args_t args,
+                                   shell_act_bytes_t *out) SHELL_NONNULL(1, 4);
 #ifdef __cplusplus
 }
 #endif
