@@ -1,5 +1,6 @@
 #include "shell_activation_internal.h"
 #include "shell_ascii.h"
+#include "shell_builtin_internal.h"
 #include <string.h>
 
 /* This profile accepts canonical decimal subscripts only. Never
@@ -149,4 +150,83 @@ shell_dep_error_t act_array_build(act_jobs_t *state, const act_program_t *p,
       return err;
   }
   return act_array_install(state, p->source, op->head, &next);
+}
+
+static bool ordinary(const char *s, shell_source_span_t n) {
+  if (!n.length ||
+      (!shell_ascii_alpha((unsigned char)s[n.start]) && s[n.start] != '_'))
+    return false;
+  for (unsigned j = 1; j < n.length; ++j)
+    if (!shell_ascii_alnum((unsigned char)s[n.start + j]) &&
+        s[n.start + j] != '_')
+      return false;
+  return !(n.length == 4 && !memcmp(s + n.start, "PATH", 4)) &&
+         !(n.length == 6 && !memcmp(s + n.start, "LC_ALL", 6)) &&
+         shell_builtin_plain_scalar_name(s + n.start, n.length);
+}
+shell_dep_error_t act_array_compile(act_program_t *p, unsigned start,
+                                    unsigned end, act_link_t link,
+                                    unsigned *after) {
+  const char *s = p->source;
+  size_t prefix;
+  *after = start;
+  array_word_t kind =
+      shell_tokenizer_array_assignment_probe(s, end, start, true, &prefix);
+  if (kind != ARRAY_WORD_COMPOUND)
+    return SHELL_DEP_OK;
+  if (prefix <= start + 1u || prefix >= end || s[prefix - 1] != '=')
+    return SHELL_DEP_EUNMODELED;
+  shell_source_span_t name = {start, (unsigned)prefix - start - 1u};
+  if (!ordinary(s, name))
+    return SHELL_DEP_EUNMODELED;
+  if (p->count == ACT_OPS)
+    return SHELL_DEP_ETRUNC;
+  act_op_t op = {.kind = ACT_ARRAY_BUILD,
+                 .head = name,
+                 .incoming = link,
+                 .words = p->used};
+  unsigned at = (unsigned)prefix + 1u;
+  for (;;) {
+    while (at < end && shell_ascii_in(" \t\n", s[at]))
+      ++at;
+    if (at == end)
+      return SHELL_DEP_EUNMODELED;
+    if (s[at] == ')')
+      break;
+    if (op.count == SHELL_ACT_ARGS ||
+        p->used + 2u * (op.count + 1u) > ACT_WORDS)
+      return SHELL_DEP_ETRUNC;
+    if (s[at++] != '[')
+      return SHELL_DEP_EUNMODELED;
+    unsigned begin = at;
+    while (at < end && shell_ascii_digit((unsigned char)s[at]))
+      ++at;
+    shell_source_span_t key = {begin, at - begin};
+    unsigned index;
+    if (at + 2u > end || s[at] != ']' || s[at + 1] != '=' ||
+        !number(s, key, &index))
+      return SHELL_DEP_EUNMODELED;
+    at += 2u;
+    act_word_t *pair = p->words + p->used + 2u * op.count++;
+    pair[0] = (act_word_t){.bytes = key};
+    pair[1] = (act_word_t){.bytes = {at, 0}};
+    if (at < end && !shell_ascii_in(" \t\n)", s[at])) {
+      size_t stop;
+      if (!shell_source_skip_shell_word(s, end, at, &stop) || stop <= at ||
+          stop > end)
+        return SHELL_DEP_EUNMODELED;
+      shell_source_span_t rhs = {at, (unsigned)stop - at};
+      if (!act_operand(s, rhs, (shell_source_span_t){0}, pair + 1) ||
+          pair[1].role != ACT_LITERAL)
+        return SHELL_DEP_EUNMODELED;
+      at = (unsigned)stop;
+    }
+    if (at < end && !shell_ascii_in(" \t\n)", s[at]))
+      return SHELL_DEP_EUNMODELED;
+  }
+  op.site = (shell_source_span_t){start, at + 1u - start};
+  p->ops[p->count++] = op;
+  p->used += 2u * op.count;
+  *after = at + 1u;
+  return SHELL_DEP_OK;
 }

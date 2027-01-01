@@ -13519,7 +13519,24 @@ static void array_replacement_reads_old_values_and_commits_as_unit(void) {
         jobs.arrays[0].cells[1].number == 5);
 }
 
+static void indexed_initializer_requires_a_complete_bounded_plan(void) {
+  const char *s = "jobs=([9]=z [2]=\"two words\" [0]=)";
+  act_program_t p = {.source = s};
+  unsigned after = 0;
+  CHECK(act_array_compile(&p, 0, (unsigned)strlen(s), ACT_ALWAYS, &after) ==
+            SHELL_DEP_OK &&
+        after == strlen(s) && p.count == 1 && p.used == 6 &&
+        p.ops[0].count == 3 && p.words[3].bytes.length == 9 &&
+        !p.words[5].bytes.length);
+  s = "A=([02]=a)";
+  p = (act_program_t){.source = s};
+  CHECK(act_array_compile(&p, 0, (unsigned)strlen(s), ACT_ALWAYS, &after) ==
+            SHELL_DEP_EUNMODELED &&
+        !p.count && !p.used);
+}
+
 int main(void) {
+  indexed_initializer_requires_a_complete_bounded_plan();
   array_replacement_reads_old_values_and_commits_as_unit();
   dynamic_subscripts_are_checked_decimal_values();
   mixed_array_expansion_projects_populated_indices_only();
