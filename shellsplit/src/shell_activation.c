@@ -1626,7 +1626,8 @@ static shell_dep_error_t read_request(bool patterns, bool choices,
           r.assign = true;
           if (!rhs.length || multibyte_rhs(s, rhs))
             r.words[0].bytes = rhs;
-          else if (!act_operand(s, rhs, (shell_source_span_t){0}, r.words) ||
+          else if ((!act_operand(s, rhs, (shell_source_span_t){0}, r.words) &&
+                    !(choices && act_choice_decode(s, rhs, r.words))) ||
                    r.words[0].role == ACT_VECTOR)
             return SHELL_DEP_EUNMODELED;
         }
@@ -1793,8 +1794,9 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       break;
     }
   if (r->override_path || r->environment_name.length) {
-    if (op.kind != ACT_REQUEST || (!function && r->prefix.role != ACT_LITERAL &&
-                                   r->prefix.role != ACT_NAMED))
+    if (op.kind != ACT_REQUEST ||
+        (!function && r->prefix.role != ACT_LITERAL &&
+         r->prefix.role != ACT_NAMED && r->prefix.role != ACT_CHOICE))
       return SHELL_DEP_EUNMODELED;
     op.override_path = r->override_path;
     op.environment_name = r->environment_name;
@@ -2071,7 +2073,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   }
   for (unsigned i = 0; i < r->count; ++i) {
     if (r->words[i].role == ACT_CHOICE) {
-      if (op.kind != ACT_REQUEST && op.kind != ACT_CALL &&
+      if (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL &&
+          op.kind != ACT_REQUEST && op.kind != ACT_CALL &&
           op.kind != ACT_REPLACE && op.kind != ACT_TEST &&
           op.kind != ACT_RETURN_VALUE && op.kind != ACT_TERMINATE_VALUE)
         return SHELL_DEP_EUNMODELED;

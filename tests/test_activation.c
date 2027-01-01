@@ -10309,7 +10309,31 @@ static void quoted_choices_supply_only_the_reached_argument(void) {
         !seen.count);
 }
 
+static void choice_stores_restore_outer_values(void) {
+  shell_act_entry_t e = clean;
+  e.parameter_choices = true;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  const char *s;
+  s = "f(){ local X=\"${1:-inner}\"; alpha \"$X\"; }; X=outer; f; beta \"$X\"";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 2 && seen.arg[0] != seen.arg[1]);
+  s = "X=; export Y=\"${X:-word}\"; alpha \"$Y\"";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && seen.arg[0] == 19);
+  s = "X=ok; X=\"${X:+$X}\"; alpha \"$X\"";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.arg[0] == 2);
+}
+
 int main(void) {
+  choice_stores_restore_outer_values();
   quoted_choices_supply_only_the_reached_argument();
   nested_reference_syntax_keeps_parameter_boundaries();
   choice_decoder_excludes_effectful_or_composite_words();
