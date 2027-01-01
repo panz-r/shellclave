@@ -3221,6 +3221,42 @@ static shell_dep_error_t compound_setup(act_program_t *p, act_op_t *op,
   }
   return SHELL_DEP_OK;
 }
+static shell_dep_error_t record_test(act_program_t *p, unsigned at,
+                                     unsigned end, bool negate, act_link_t link,
+                                     act_request_t *tail) {
+  const char *s = p->source;
+  unsigned flag = blanks(s, at + 2, end);
+  if (flag == at + 2 || end - flag < 3 || s[flag] != '-' ||
+      (s[flag + 1] != 'n' && s[flag + 1] != 'z'))
+    return SHELL_DEP_EUNMODELED;
+  unsigned arg = blanks(s, flag + 2, end);
+  if (arg == flag + 2 || arg >= end)
+    return SHELL_DEP_EUNMODELED;
+  size_t after;
+  if (!shell_source_skip_shell_word(s, end, arg, &after) || after <= arg ||
+      after > end)
+    return SHELL_DEP_EUNMODELED;
+  shell_source_span_t word = {arg, (unsigned)after - arg}, name;
+  if (!job_ref(s, word, true, &name) || !name.length)
+    return SHELL_DEP_EUNMODELED;
+  unsigned close = blanks(s, (unsigned)after, end);
+  if (close == after || end - close < 2 || memcmp(s + close, "]]", 2))
+    return SHELL_DEP_EUNMODELED;
+  if (p->count == ACT_OPS || p->used > ACT_WORDS - 2u)
+    return SHELL_DEP_ETRUNC;
+  p->ops[p->count++] = (act_op_t){.kind = ACT_TEST,
+                                  .site = {at, close + 2u - at},
+                                  .incoming = link,
+                                  .negated = negate,
+                                  .words = p->used,
+                                  .count = 2};
+  p->words[p->used++] = (act_word_t){.bytes = {flag, 2}};
+  p->words[p->used++] = (act_word_t){.role = ACT_NAMED, .bytes = name};
+  shell_dep_error_t st = connector(s, close + 2, end, tail);
+  if (st != SHELL_DEP_OK || tail->background)
+    return SHELL_DEP_EUNMODELED;
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t compile_record(act_program_t *p, unsigned at,
                                         unsigned end, act_link_t link,
                                         bool negate, act_request_t *tail) {
@@ -3657,6 +3693,15 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
                   (s[at + 1u] == ' ' || s[at + 1u] == '\t');
     if (negate)
       at = blanks(s, at + 1u, end);
+    if (p->io && p->io->inputs && p->extended_loops && end - at >= 2u &&
+        !memcmp(s + at, "[[", 2)) {
+      shell_dep_error_t st = record_test(p, at, end, negate, link, &request);
+      if (st != SHELL_DEP_OK)
+        return st;
+      link = request.next;
+      at = newlines(s, request.after, end);
+      continue;
+    }
     if (p->io && p->io->inputs && end - at >= 4u &&
         (!memcmp(s + at, "IFS=", 4) ||
          (!memcmp(s + at, "read", 4) &&
