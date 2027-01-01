@@ -107,6 +107,25 @@ static bool operand_boundary(char c) {
   return !shell_ascii_alnum((unsigned char)c) && c != '_' && c != '#' &&
          c != '@' && c != '$';
 }
+/* An expanded negative token can fuse with an adjacent operator.
+ * Only canonical nonnegative numbers are admitted at substitution sites. */
+static bool natural(const char *s, shell_source_span_t bytes, uint64_t *out) {
+  int64_t value;
+  if (!decimal_value(s + bytes.start, bytes.length, &value) || value < 0)
+    return false;
+  *out = (uint64_t)value;
+  return true;
+}
+static bool plain_key(const char *s, shell_source_span_t key) {
+  if (!key.length || shell_ascii_digit((unsigned char)s[key.start]))
+    return false;
+  for (unsigned j = 0; j < key.length; ++j) {
+    unsigned char c = (unsigned char)s[key.start + j];
+    if (c != '_' && !shell_ascii_alnum(c))
+      return false;
+  }
+  return shell_builtin_plain_scalar_name(s + key.start, key.length);
+}
 static bool number_parameter(const number_context_t *ctx,
                              act_number_frame_t frame, shell_source_span_t key,
                              uint64_t *out) {
@@ -114,6 +133,20 @@ static bool number_parameter(const number_context_t *ctx,
   if (key.length == 1 && (s[key.start] == '?' || s[key.start] == '#')) {
     *out = s[key.start] == '?' ? frame.byte : frame.args.count;
     return true;
+  }
+  unsigned index;
+  if (act_array_number(s, key, &index))
+    return index && index <= frame.args.count &&
+           natural(s, frame.args.fields[index - 1], out);
+  if (plain_key(s, key)) {
+    const act_binding_t *b = act_lookup(ctx->jobs, s, key);
+    if (!b)
+      return false;
+    if (b->kind == ACT_BIND_RESULT) {
+      *out = b->result.byte;
+      return true;
+    }
+    return b->kind == ACT_BIND_BYTES && natural(s, b->value, out);
   }
   return false;
 }
@@ -144,6 +177,9 @@ static bool expand_number(number_context_t *ctx, act_number_frame_t frame,
         ++j;
       if (j == end)
         return false;
+    } else if (shell_ascii_alpha((unsigned char)s[j]) || s[j] == '_') {
+      while (j < end && (shell_ascii_alnum((unsigned char)s[j]) || s[j] == '_'))
+        ++j;
     } else
       ++j;
     shell_source_span_t key = {start, j - start};
