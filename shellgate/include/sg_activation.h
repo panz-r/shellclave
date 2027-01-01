@@ -105,6 +105,11 @@ typedef struct {
   /* Require this same live list pass and the declared nonempty
    * handler key equal to the list's frozen item, not the current binding. */
   bool loop_item;
+  /* Nonzero requires a raw status supplied directly by a reached
+   * request in this declared family. A literal byte is not evidence.
+   * Compare the handler key with that request when source_key is set. */
+  uint64_t source_family;
+  bool source_key;
 } sg_act_handler_t;
 /* Bit i addresses final descriptor i (0..9). Unset bits impose no
  * condition. A grant describes a capability, never actual byte use. */
@@ -1165,6 +1170,7 @@ typedef struct {
   const sg_act_channels_t *channels; /* Borrow through evaluation. */
   const sg_act_data_form_t *data;
   const sg_act_handler_t *handler; /* NULL for non-handlers. */
+  uint64_t result_family; /* Nonzero labels this direct request's result. */
 } sg_act_form_t;
 /* field is the one-based actual helper head. Borrow an independent
  * stable catalog and nonempty set of SG_ACT_OTHER contracts. Helper
@@ -1257,6 +1263,7 @@ typedef struct {
   const sg_act_channels_t *channels; /* Borrow through evaluation. */
   const sg_act_data_form_t *data;
   const sg_act_handler_t *handler; /* NULL for non-handlers. */
+  uint64_t result_family; /* Nonzero labels this direct request's result. */
 } sg_act_selection_t;
 /* On success the key span borrows the reached request's source. */
 shell_dep_error_t sg_act_select(const shell_act_request_t *request,

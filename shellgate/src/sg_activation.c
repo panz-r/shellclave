@@ -58,6 +58,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
           f->resource != selected->resource || f->expose != selected->expose ||
           f->data != selected->data || f->stream != selected->stream ||
           f->channels != selected->channels ||
+          f->result_family != selected->result_family ||
           f->handler != selected->handler ||
           f->flow_role != selected->flow_role ||
           f->delivery != selected->delivery ||
@@ -109,6 +110,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
                               .data = selected->data,
                               .stream = selected->stream,
                               .channels = selected->channels,
+                              .result_family = selected->result_family,
                               .handler = selected->handler,
                               .flow_role = selected->flow_role,
                               .receipt = selected->receipt,
@@ -237,6 +239,7 @@ typedef struct {
     bool known;
     shell_source_span_t site;
     unsigned char raw;
+    uint64_t family;
   } stage_keys[SHELL_ACT_EVENTS];
   unsigned
       pending_stage[SHELL_ACT_EVENTS]; /* Producer ordinal -> dynamic group. */
@@ -1540,6 +1543,19 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
       return SHELL_DEP_EUNMODELED;
     else
       allowed = key_equal(r->source, form->key, v->item);
+  }
+  if (h->source_key && !h->source_family)
+    return SHELL_DEP_EUNMODELED;
+  if (allowed && h->source_family) {
+    unsigned id = visit->status_subject ? visit->producer : 0;
+    if (!id || a->stage_keys[id - 1].family != h->source_family)
+      allowed = false;
+    else if (h->source_key) {
+      if (!form->keyed || !a->stage_keys[id - 1].known)
+        return SHELL_DEP_EUNMODELED;
+      allowed = form->key.length &&
+                key_equal(r->source, form->key, a->stage_keys[id - 1].key);
+    }
   }
   if (allowed && h->saved_external &&
       (!visit->saved_subject || !visit->saved_source))
@@ -3887,8 +3903,10 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       return st;
   }
 
-  if ((a->rule->reap && f.role == SG_ACT_JOB) || r->output || f.receipt ||
-      r->stage || (a->rule->branch && a->rule->branch->producer_key)) {
+  if (a->rule->check_handlers || (a->rule->reap && f.role == SG_ACT_JOB) ||
+      r->output || f.receipt || r->stage ||
+      (a->rule->branch && a->rule->branch->producer_key)) {
+    a->stage_keys[r->ordinal].family = f.result_family;
     a->stage_keys[r->ordinal].site = r->site;
     a->stage_keys[r->ordinal].known = f.keyed;
     a->stage_keys[r->ordinal].key = f.key;
