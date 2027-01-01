@@ -2766,7 +2766,12 @@ shell_dep_error_t act_bank_compile(act_program_t *p,
       return st;
     for (size_t k = 0; k < inv.count; ++k) {
       shell_loop_span_t *span = inv.spans + k;
-      if (span->kind == SHELL_LOOP_FOR_LIST) {
+      if (span->kind == SHELL_LOOP_CASE || span->kind == SHELL_LOOP_CASE_ARM) {
+        if (!p->case_dispatch)
+          return SHELL_DEP_EUNMODELED;
+        span->words_start += b.start;
+        span->words_end += b.start;
+      } else if (span->kind == SHELL_LOOP_FOR_LIST) {
         span->name_start += b.start;
         span->name_end += b.start;
         if (span->words_start) {

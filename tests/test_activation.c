@@ -6609,7 +6609,27 @@ static void source_case_ownership_is_structural(void) {
         !report.status && !report.arms);
 }
 
+static void sourced_case_keeps_the_callers_scope(void) {
+  const char *s = ". /i yes; alpha \"$v\""
+                  "/i"
+                  "case \"$1\" in yes) v=A ;; *) v=B ;; esac";
+  unsigned n = 20;
+  shell_act_file_t file = {FIELD(n, 2), FIELD(n + 2, 39), 23, 42};
+  shell_act_entry_t entry = clean;
+  entry.files = &file;
+  entry.file_count = 1;
+  entry.bank_size = strlen(s);
+  entry.case_dispatch = true;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, n, &entry, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && report.reads == 1 && report.dispatches == 1 &&
+        s[seen.arg[0]] == 'A');
+}
+
 int main(void) {
+  sourced_case_keeps_the_callers_scope();
   source_case_ownership_is_structural();
   case_selector_is_never_an_argv_list();
   case_headers_keep_their_own_boundaries();
