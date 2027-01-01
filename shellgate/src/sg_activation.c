@@ -46,6 +46,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
           f->handler != selected->handler ||
           f->flow_role != selected->flow_role ||
           f->attempt != selected->attempt ||
+          f->frame_event != selected->frame_event ||
           f->pass_event != selected->pass_event ||
           f->footer != selected->footer || f->marker != selected->marker ||
           f->dash_sensitive != selected->dash_sensitive ||
@@ -75,6 +76,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
                               .handler = selected->handler,
                               .flow_role = selected->flow_role,
                               .attempt = selected->attempt,
+                              .frame_event = selected->frame_event,
                               .pass_event = selected->pass_event,
                               .footer = selected->footer,
                               .marker = selected->marker,
@@ -193,6 +195,9 @@ typedef struct {
     bool prepared;
     shell_source_span_t key;
   } credit[ACT_JOBS + SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1 + ACT_CHILDREN];
+  struct {
+    unsigned events, credit;
+  } frames[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
 } audit_t;
 static void note(audit_t *a, sg_act_finding_t finding, shell_source_span_t site,
                  unsigned ordinal) {
@@ -1564,6 +1569,9 @@ static shell_dep_error_t data_event(audit_t *a, const shell_act_request_t *r,
   /* Selected sinks. */
   return SHELL_DEP_OK;
 }
+static bool selected_frame(const sg_act_frame_t *, const shell_act_call_t *);
+static void frame_note(audit_t *, const shell_act_call_t *, sg_act_finding_t,
+                       unsigned char);
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
@@ -1844,6 +1852,18 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   st = pass_event(a, r, &f);
   if (st != SHELL_DEP_OK)
     return st;
+  if (f.frame_event && a->rule->frame) {
+    const sg_act_frame_t *contract = a->rule->frame;
+    const shell_act_call_t *owner = r->call;
+    if (owner && selected_frame(contract, owner)) {
+      unsigned d = owner->depth;
+      unsigned n = ++a->frames[d].events;
+      if (contract->bound_events && n > contract->maximum_events)
+        frame_note(a, owner, SG_ACT_FRAME_EVENTS, f.raw);
+      if (!contract->success_only || !f.raw)
+        ++a->frames[d].credit;
+    }
+  }
   *raw = f.raw;
   st = footprint(a, r, f, a->rule);
   if (st != SHELL_DEP_OK)
@@ -2150,6 +2170,7 @@ static shell_dep_error_t start_call(void *opaque, const char *source,
   if ((f->require_errexit && !call->errexit) ||
       (f->require_tested && !call->tested))
     frame_note(a, call, SG_ACT_FRAME_CONTEXT, 0);
+  memset(&a->frames[call->depth], 0, sizeof a->frames[call->depth]);
   ++a->result.selected_calls;
   if (f->limit_calls && a->result.selected_calls > f->maximum_calls)
     frame_note(a, call, SG_ACT_FRAME_COUNT, 0);
@@ -2170,6 +2191,9 @@ static shell_dep_error_t close_call(void *opaque, const char *source,
                                     shell_act_args_t remaining) {
   audit_t *a = opaque;
   const sg_act_frame_t *frame = a->rule->frame;
+  if (selected_frame(frame, call) &&
+      a->frames[call->depth].credit < frame->minimum_events)
+    frame_note(a, call, SG_ACT_FRAME_EVENTS, completion.byte);
   if (selected_frame(frame, call) && frame->returns) {
     unsigned char b = completion.byte;
     if ((completion.reason != ACT_RETURN &&

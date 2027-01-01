@@ -12125,7 +12125,31 @@ static void entry_budget_counts_body_not_syntax(void) {
   CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding == SG_ACT_FRAME_COUNT);
 }
 
+static void one_call_cannot_compensate_for_another(void) {
+  const char *s = "f(){ emit \"$1\"; }; f A; f B";
+  shell_act_entry_t e = clean;
+  sg_act_frame_t frame = {.definition = FIELD(0, 1)};
+  sg_act_rule_t rule = {.frame = &frame};
+  st_policy_t *p = shape("emit *");
+  sg_act_form_t form = {.shape = p, .frame_event = true, .key = 1};
+  rule.forms = &form;
+  rule.count = 1;
+  e.extended_loops = true;
+  frame.minimum_events = 1;
+  frame.success_only = true;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "f(){ if test \"$1\" = A; then emit A; emit A; fi; }; f A; f B";
+  sg_act_result_t result = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(result.finding == SG_ACT_FRAME_EVENTS);
+  CHECK(result.frame_id == 2);
+  frame.bound_events = true;
+  frame.maximum_events = 1;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).frame_id == 1);
+  st_policy_free(p);
+}
+
 int main(void) {
+  one_call_cannot_compensate_for_another();
   entry_budget_counts_body_not_syntax();
   testing_an_outer_function_changes_nested_failure_discipline();
   remaining_fields_checked_before_pop();

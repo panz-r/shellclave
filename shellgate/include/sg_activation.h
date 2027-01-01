@@ -225,7 +225,8 @@ typedef struct {
   unsigned pattern_limit; /* Optional nonzero cap per word. */
   bool require_pattern;   /* A direct expansion occurrence, even if omitted. */
   const sg_act_attempt_t *attempt; /* NULL declares no selected effect. */
-  bool pass_event; /* Select an actual occurrence for pass-local policy. */
+  bool frame_event; /* Select the direct command for call-local checks. */
+  bool pass_event;  /* Select an actual occurrence for pass-local policy. */
   const st_policy_t *shape;
   /* Optional identity restriction; zero means this contract applies
    * to every resolution of these precise arguments. */
@@ -290,6 +291,7 @@ typedef struct {
   unsigned pattern_limit; /* Optional nonzero cap per word. */
   bool require_pattern;   /* A direct expansion occurrence, even if omitted. */
   const sg_act_attempt_t *attempt; /* NULL declares no selected effect. */
+  bool frame_event; /* Select the direct command for call-local checks. */
   bool pass_event;
   /* With a domain, raw and other are just the first two members.
    * width is the number of possible results, never a status byte. */
@@ -573,6 +575,10 @@ typedef struct {
    * A blocked route cannot establish a missing future entry. */
   unsigned minimum_calls, maximum_calls;
   bool limit_calls;
+  /* Per invocation, direct selected commands only. Every attempt
+   * spends the upper budget. Optionally require raw success for credit. */
+  unsigned minimum_events, maximum_events;
+  bool bound_events, success_only;
 } sg_act_frame_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -792,6 +798,7 @@ typedef enum {
   SG_ACT_FRAME_CALLER,
   SG_ACT_FRAME_CONTEXT,
   SG_ACT_FRAME_COUNT,
+  SG_ACT_FRAME_EVENTS,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
   SG_ACT_EXIT_FAILED,
