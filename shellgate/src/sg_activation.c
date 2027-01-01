@@ -1842,6 +1842,28 @@ static shell_dep_error_t input_event(audit_t *a, const shell_act_request_t *r,
        r->ordinal);
   return SHELL_DEP_OK;
 }
+static shell_dep_error_t service_check(audit_t *a,
+                                       const shell_act_request_t *r) {
+  const sg_act_service_t *q = a->rule->service;
+  if (a->remaining) {
+    if (*a->remaining < q->relation_count)
+      return SHELL_DEP_ETRUNC;
+    *a->remaining -= q->relation_count;
+  }
+  if (q->relation_count > SG_EFFECT_MAX_RULES)
+    return SHELL_DEP_ETRUNC;
+  for (size_t j = 0; j < q->relation_count; ++j) {
+    const sg_act_relation_t *link = q->relations + j;
+    uint64_t live = a->result.state;
+    if ((live & link->trigger) &&
+        ((live & link->requires_all) != link->requires_all ||
+         (live & link->conflicts))) {
+      note(a, SG_ACT_SERVICE_CONFLICT, r->site, r->ordinal);
+      break;
+    }
+  }
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t service_event(audit_t *a, const shell_act_request_t *r,
                                        const sg_act_selection_t *form) {
   const sg_act_change_t *x = form->change;
@@ -1854,7 +1876,7 @@ static shell_dep_error_t service_event(audit_t *a, const shell_act_request_t *r,
     note(a, SG_ACT_SERVICE_PRE, r->site, r->ordinal);
   if (!form->raw)
     a->result.state = (old & ~x->clear) | x->set;
-  return SHELL_DEP_OK;
+  return service_check(a, r);
 }
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {

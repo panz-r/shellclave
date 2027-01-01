@@ -233,12 +233,19 @@ typedef enum {
 typedef struct {
   uint64_t need, forbid, set, clear;
 } sg_act_change_t;
+/* Each active trigger requires every dependency and excludes each
+ * conflict. Checked on the committed map with no intermediate state. */
+typedef struct {
+  uint64_t trigger, requires_all, conflicts;
+} sg_act_relation_t;
 typedef struct {
   uint64_t initial;
   /* At every completed exit, demand all required and no forbidden bits. */
   uint64_t required, forbidden;
   /* Restore these entry facts on normal completion, even nonzero. */
   uint64_t restore;
+  const sg_act_relation_t *relations; /* NULL for zero count. */
+  size_t relation_count;
 } sg_act_service_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -924,6 +931,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_SERVICE_CONFLICT,
   SG_ACT_SERVICE_RESTORE,
   SG_ACT_SERVICE_EXIT,
   SG_ACT_SERVICE_PRE,

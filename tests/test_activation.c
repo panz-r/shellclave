@@ -14467,7 +14467,36 @@ static void restore_compares_only_selected_observables(void) {
   st_policy_free(p2);
 }
 
+static void rolling_upgrades_cannot_ignore_stragglers(void) {
+  shell_act_entry_t e = clean;
+  st_policy_t *p0 = shape("add");
+  st_policy_t *p1 = shape("remove");
+  st_policy_t *p2 = shape("upgrade");
+  sg_act_change_t x[3] = {{.set = 1}, {.clear = 1}, {.need = 1}};
+  sg_act_form_t f[] = {{.shape = p0, .change = &x[0]},
+                       {.shape = p1, .change = &x[1]},
+                       {.shape = p2, .change = &x[2]}};
+  sg_act_service_t q = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .service = &q};
+  q.initial = 1;
+  x[0].set = 2;
+  x[2] = (sg_act_change_t){.set = 4};
+  sg_act_relation_t link = {.trigger = 4, .conflicts = 1, .requires_all = 2};
+  q.relations = &link;
+  q.relation_count = 1;
+  const char *s = "add; remove; upgrade";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "add; upgrade; remove";
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_SERVICE_CONFLICT);
+  CHECK(got.ordinal == 1);
+  st_policy_free(p0);
+  st_policy_free(p1);
+  st_policy_free(p2);
+}
+
 int main(void) {
+  rolling_upgrades_cannot_ignore_stragglers();
   restore_compares_only_selected_observables();
   service_exit_debts_follow_raw_results();
   service_preconditions_follow_actual_function_calls();
