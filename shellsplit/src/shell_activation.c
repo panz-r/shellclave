@@ -246,6 +246,29 @@ shell_dep_error_t shell_act_take(const shell_act_request_t *r, unsigned fd,
   *at += n;
   return SHELL_DEP_OK;
 }
+shell_dep_error_t shell_act_take_records(const shell_act_request_t *r,
+                                         unsigned fd, unsigned count,
+                                         unsigned char delimiter,
+                                         shell_act_take_t *out) {
+  shell_act_take_t start;
+  shell_dep_error_t st = shell_act_take(r, fd, 0, &start);
+  if (st != SHELL_DEP_OK)
+    return st;
+  const shell_act_feed_t *f =
+      r->environment->machine->program->io->inputs->feeds + start.feed;
+  const char *bytes = r->source + f->bytes.start;
+  unsigned end = start.start, read = 0;
+  while (read < count && end < f->bytes.length) {
+    const char *stop = memchr(bytes + end, delimiter, f->bytes.length - end);
+    end = stop ? (unsigned)(stop - bytes) + 1u : f->bytes.length;
+    ++read;
+  }
+  start.next = end;
+  start.short_read = read < count;
+  r->cursor->offset[start.origin] = end;
+  *out = start;
+  return SHELL_DEP_OK;
+}
 static bool same(const char *src, shell_source_span_t a, shell_source_span_t b);
 static shell_dep_error_t expansion_failure(act_machine_t *m,
                                            const act_globs_t *projection,

@@ -444,6 +444,9 @@ typedef struct {
 /* Explicit direct tool consumption. A zero count is inert. */
 typedef struct {
   unsigned fd, count;
+  /* Count physical records, including a nonempty unterminated tail. */
+  bool records;
+  unsigned char delimiter;
 } sg_act_consume_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {

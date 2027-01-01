@@ -310,6 +310,13 @@ typedef struct {
 shell_dep_error_t shell_act_take(const shell_act_request_t *request,
                                  unsigned fd, unsigned count,
                                  shell_act_take_t *out) SHELL_NONNULL(1, 4);
+/* Like shell_act_take, in physical records with one byte delimiter.
+ * Includes a final nonempty unterminated record. */
+shell_dep_error_t shell_act_take_records(const shell_act_request_t *request,
+                                         unsigned fd, unsigned count,
+                                         unsigned char delimiter,
+                                         shell_act_take_t *out)
+    SHELL_NONNULL(1, 5);
 /* Query an exact ordinary name at this request. On OK, present
  * distinguishes absence from empty. Value is meaningful only if
  * present. No ambient process environment is consulted. */

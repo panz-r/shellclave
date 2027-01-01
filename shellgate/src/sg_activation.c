@@ -2719,7 +2719,10 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       return SHELL_DEP_EUNMODELED;
     if (f.consume->count) {
       shell_act_take_t used;
-      st = shell_act_take(r, f.consume->fd, f.consume->count, &used);
+      st = f.consume->records
+               ? shell_act_take_records(r, f.consume->fd, f.consume->count,
+                                        f.consume->delimiter, &used)
+               : shell_act_take(r, f.consume->fd, f.consume->count, &used);
       if (st != SHELL_DEP_OK)
         return st;
       a->result.consumed += used.next - used.start;
