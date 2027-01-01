@@ -453,6 +453,7 @@ typedef struct {
   bool separate_failure;
   unsigned failure_count; /* Nonzero result demand. */
   bool rewind;            /* Require seekability and reset before consuming. */
+  bool require_end;       /* No residual bytes after this request. */
 } sg_act_consume_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1148,6 +1149,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_CONSUME_TAIL,
   SG_ACT_CONSUME_SEEK,
   SG_ACT_CONSUME_START,
   SG_ACT_CONSUME_SHORT,

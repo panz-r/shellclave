@@ -2728,7 +2728,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       if (!changed)
         note(a, SG_ACT_CONSUME_SEEK, r->site, r->ordinal);
     }
-    if (count || f.consume->check_start) {
+    if (count || f.consume->check_start || f.consume->require_end) {
       shell_act_take_t used;
       st = f.consume->records
                ? shell_act_take_records(r, f.consume->fd, count,
@@ -2738,11 +2738,13 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
         return st;
       if (f.consume->check_start && used.start != f.consume->start)
         note(a, SG_ACT_CONSUME_START, r->site, r->ordinal);
+      if (f.consume->require_end && !used.exhausted)
+        note(a, SG_ACT_CONSUME_TAIL, r->site, r->ordinal);
       if (f.consume->require_full && used.short_read)
         note(a, SG_ACT_CONSUME_SHORT, r->site, r->ordinal);
       a->result.consumed += used.next - used.start;
     }
-  } else if (f.consume && (f.consume->rewind ||
+  } else if (f.consume && (f.consume->require_end || f.consume->rewind ||
                            (f.consume->count || f.consume->separate_failure ||
                             f.consume->check_start)))
     return SHELL_DEP_EUNMODELED;

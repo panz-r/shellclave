@@ -180,6 +180,7 @@ typedef struct shell_act_cursor shell_act_cursor_t;
 typedef struct {
   unsigned feed, origin, start, next;
   bool short_read;
+  bool exhausted; /* No bytes after next. */
 } shell_act_take_t;
 /* Synchronous regular-file premise. Resolve each reached open in
  * order. Return OK with success set only for a guaranteed outcome,

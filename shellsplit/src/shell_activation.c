@@ -242,6 +242,7 @@ shell_dep_error_t shell_act_take(const shell_act_request_t *r, unsigned fd,
                             .feed = i,
                             .start = *at,
                             .next = *at + n,
+                            .exhausted = n == available,
                             .short_read = n < count};
   *at += n;
   return SHELL_DEP_OK;
@@ -264,6 +265,7 @@ shell_dep_error_t shell_act_take_records(const shell_act_request_t *r,
     ++read;
   }
   start.next = end;
+  start.exhausted = end == f->bytes.length;
   start.short_read = read < count;
   r->cursor->offset[start.origin] = end;
   *out = start;
