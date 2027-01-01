@@ -1039,6 +1039,8 @@ static shell_dep_error_t close_pipeline(void *opaque,
     if (sink && sink->require &&
         (!sends || !receives || (src->emits & sink->require) != sink->require))
       pipe_note(a, run, SG_ACT_PIPE_SUPPLIER, j + 2);
+    if (receives && sink->early_close && (!sends || !src->cancellable))
+      pipe_note(a, run, SG_ACT_PIPE_CANCEL, j + 2);
     /* Stream obligations. */
   }
   if (a->streams[0] && a->streams[0]->require)
