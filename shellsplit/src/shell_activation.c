@@ -3299,6 +3299,14 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       bool keys = false;
       const act_word_t *head =
           op->kind == ACT_LIST && op->count == 1 ? p->words + op->words : NULL;
+      act_word_t selected;
+      if (head && head->role == ACT_WINDOW && head->other == ACT_VALUES) {
+        shell_dep_error_t err =
+            act_number_window(&m->jobs, args, head, &selected);
+        if (err)
+          return err;
+        head = &selected;
+      }
       if (head && (head->role == ACT_KEYS || head->role == ACT_VALUES)) {
         act_window_t view;
         shell_dep_error_t st =
@@ -8156,7 +8164,9 @@ shell_dep_error_t act_list_words(act_program_t *p, unsigned at, unsigned end,
       return SHELL_DEP_ETRUNC;
     shell_source_span_t word = {at, (unsigned)after - at};
     act_word_t *w = p->words + p->used + count;
-    if (p->numbers && positional && act_window_word(s, word, w)) {
+    if (p->numbers && act_window_word(s, word, w)) {
+      if (w->other == ACT_VALUES ? !p->indexed_arrays : !positional)
+        return SHELL_DEP_EUNMODELED;
       /* One snapshot before the first assignment to the loop variable. */
     } else if (p->numbers && number_word(s, word, false, w)) {
     } else if (act_match_word(s, word, true, w))

@@ -38120,7 +38120,51 @@ static void computed_sparse_selection(void) {
   }
 }
 
+static void computed_sparse_iteration(void) {
+  {
+    char bank[4096] = "A[1]=a; A[3]=b; A[6]=c; i=2; for x in \"${A[@]:i:2}\"; "
+                      "do hit \"$x\"; i=9; A[6]=c; done";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    e.indexed_arrays = true;
+    seen_t seen = {0};
+    shell_act_report_t report = {0};
+    CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+          SHELL_DEP_OK);
+    CHECK(seen.count == 2 && seen.population[0] == 3 &&
+          bank[seen.map_key[0]] == 51 && bank[seen.map_key[1]] == 54 &&
+          seen.live_cell[0] && !seen.live_cell[1]);
+  }
+  {
+    char bank[4096] =
+        "A[2]=x; n=0; for x in \"${A[@]:n:n}\"; do hit \"$x\"; done";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    e.indexed_arrays = true;
+    seen_t seen = {0};
+    shell_act_report_t report = {0};
+    CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+          SHELL_DEP_OK);
+    CHECK(!seen.count && !report.status);
+  }
+}
+
 int main(void) {
+  computed_sparse_iteration();
   computed_sparse_selection();
   computed_iteration_window();
   computed_vector_bounds();
