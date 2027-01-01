@@ -350,8 +350,11 @@ typedef struct {
                         builtin printf pass. */
   bool row_cycles;   /* Each builtin printf cycle uses supplied fields from one
                         actual read of rule.queue. Defaults cannot count. */
-  bool frame_cycles; /* Builtins: require exactly one terminated record per
-                        actual format pass. */
+  bool source_columns; /* With row_cycles: consume all actual array
+                        * columns exactly once in order. Padded scalar reads do
+                        * not qualify. */
+  bool frame_cycles;   /* Builtins: require exactly one terminated record per
+                          actual format pass. */
 } sg_act_transcript_t;
 /* Policy over successfully materialized scalar outputs, not arbitrary
  * shell assignments. Names and values borrow the source bank. */
@@ -1860,6 +1863,7 @@ typedef enum {
   SG_ACT_STREAM_WIDTH,
   SG_ACT_STREAM_EMPTY,
   SG_ACT_STREAM_ROW,
+  SG_ACT_STREAM_COLUMN,
   SG_ACT_STREAM_ARITY,
   SG_ACT_STREAM_FORMAT,
   SG_ACT_STREAM_OPERAND,

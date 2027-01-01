@@ -197,6 +197,7 @@ typedef struct {
   } guard_reads[ACT_STEPS + 1];
   unsigned char row_attempts[SHELL_RECORD_LIMIT];
   unsigned active_fill; /* First event in the latest observed batch. */
+  unsigned char source_width[ACT_STEPS + 1]; /* Zero means no array record. */
   unsigned queue_origin;
   bool read_failed[ACT_STEPS + 1];
   unsigned char row_number[ACT_STEPS + 1];
@@ -4705,6 +4706,17 @@ static void audit_print(void *opaque, const act_print_t *event) {
         a->result.cycle = j + 1u;
         break;
       }
+      if (valid && q->source_columns) {
+        bool ordered = width == a->source_width[id];
+        for (unsigned k = 0; k < width; k++)
+          if (event->rows[at + k].column != k + 1u)
+            ordered = false;
+        if (!ordered && a->result.finding == SG_ACT_CLEAR) {
+          note(a, SG_ACT_STREAM_COLUMN, event->site, event->ordinal);
+          a->result.cycle = j + 1u;
+          break;
+        }
+      }
       at += width;
     }
   }
@@ -5139,6 +5151,8 @@ static void audit_record(void *opaque, const act_record_event_t *event) {
       a->guard_reads[event->identity].owner = (uint16_t)event->iteration->owner;
       a->guard_reads[event->identity].pass = (uint16_t)event->iteration->pass;
     }
+    if (event->bulk)
+      a->source_width[event->identity] = (unsigned char)r->count;
     a->row_number[event->identity] = (unsigned char)(j + 1u);
     a->result.read_rows |= UINT64_C(1) << j;
     if (q->bound_window) {
@@ -5181,6 +5195,8 @@ static bool missing_ledger(const sg_act_rule_t *rule) {
     return true;
   if (rule->queue && (rule->queue->journal || rule->queue->journal_ack) &&
       (!rule->stream || !rule->stream->external))
+    return true;
+  if (rule->stream && rule->stream->source_columns && !rule->stream->row_cycles)
     return true;
   if (rule->stream && rule->stream->row_cycles && !rule->queue)
     return true;
