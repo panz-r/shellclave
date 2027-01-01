@@ -41,7 +41,9 @@ void act_pipe_finish(act_pipe_run_t *run) {
   for (unsigned j = 0; j < run->count; j++)
     if (run->bytes[j])
       run->failures |= 1u << j;
-  run->raw = act_pipe_result(run->bytes, run->count, run->pipefail);
+  unsigned at = result_index(run->bytes, run->count, run->pipefail);
+  run->selected = at + 1u;
+  run->raw = run->bytes[at];
   run->exposed = run->negated ? (unsigned char)!run->raw : run->raw;
   run->masked = run->failures && !run->exposed;
 }

@@ -244,6 +244,7 @@ enum {
 typedef struct {
   shell_source_span_t site;
   unsigned identity, count, failures, setup_failed, requests[SHELL_ACT_STAGES];
+  unsigned selected; /* One-based member supplying raw, before inversion. */
   unsigned readers[SHELL_ACT_STAGES],
       writers[SHELL_ACT_STAGES]; /* Final
                                   * descriptor masks for incoming/outgoing

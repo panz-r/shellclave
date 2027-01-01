@@ -12989,7 +12989,29 @@ static void elif_suppresses_errexit_only_in_reached_guards(void) {
         !seen.tested[2] && seen.forwarded[3] == 3);
 }
 
+static void pipeline_provenance_follows_rightmost_determining_stage(void) {
+  const char *s = "alpha | beta | gamma; case $? in 7) after;; esac; ! alpha | "
+                  "beta; case $? in 0) ok;; esac";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.extended_loops = true;
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  e.foreground_pipes = e.pipefail = true;
+  seen.status[0] = 7;
+  seen.status[1] = 7;
+  seen.status[4] = 5;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 7 && seen.forwarded[3] == 2 && !seen.forwarded[6] &&
+        r.last_pipeline.selected == 1);
+}
+
 int main(void) {
+  pipeline_provenance_follows_rightmost_determining_stage();
   elif_suppresses_errexit_only_in_reached_guards();
   arity_test_sees_each_shifted_root_and_function_count();
   quoted_exit_and_return_forward_actual_status();

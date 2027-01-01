@@ -579,6 +579,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           return st;
       }
       raw = run.raw;
+      forwarded = run.requests[run.selected - 1u];
       goto complete_command;
     } else if (op->kind == ACT_LOCAL_FLAGS) {
       unsigned d = m->stack.depth;
