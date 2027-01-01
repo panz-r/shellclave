@@ -4,12 +4,17 @@
 enum { TRACE_MAX = 1048576 };
 shell_dep_error_t sg_trace_put(sg_trace_t *t, unsigned char kind,
                                const void *data, size_t n) {
+  bool join = kind == 27 && t->view->coalesce;
+  if (join && !n)
+    return SHELL_DEP_OK;
+  bool merge = join && t->continuing;
+  size_t header = merge ? 0 : 5;
   size_t limit = t->view->budget;
   if (!limit || limit > TRACE_MAX)
     limit = TRACE_MAX;
-  if (n > limit || n + 5 + t->used > limit)
+  if (n > limit || n + header + t->used > limit)
     return SHELL_DEP_ETRUNC;
-  size_t end = t->used + 5 + n;
+  size_t end = t->used + header + n;
   if (end > t->space) {
     size_t cap = t->space ? t->space : 128;
     while (cap < end)
@@ -22,12 +27,15 @@ shell_dep_error_t sg_trace_put(sg_trace_t *t, unsigned char kind,
     t->bytes = p;
     t->space = cap;
   }
-  unsigned char *dst = t->bytes + t->used;
+  if (!merge)
+    t->chunk = t->used;
+  t->continuing = join;
+  unsigned char *dst = t->bytes + t->chunk;
   *dst = kind;
-  uint32_t width = (uint32_t)n;
+  uint32_t width = (uint32_t)(end - t->chunk - 5);
   memcpy(dst + 1, &width, 4);
   if (n)
-    memcpy(dst + 5, data, n);
+    memcpy(t->bytes + t->used + header, data, n);
   t->used = end;
   return SHELL_DEP_OK;
 }
@@ -186,6 +194,7 @@ shell_dep_error_t sg_trace_close(sg_trace_t *t, const sg_act_result_t *r) {
     if (st)
       return st;
   }
+  t->continuing = false;
   t->end[t->count++] = t->used;
   return SHELL_DEP_OK;
 }

@@ -130,6 +130,8 @@ typedef struct {
   size_t used, space, end[256];
   unsigned count;
   shell_dep_error_t error; /* Deferred from void observers. */
+  size_t chunk;
+  bool continuing;
   const sg_act_view_t *view;
 } sg_trace_t;
 shell_dep_error_t sg_trace_put(sg_trace_t *, unsigned char, const void *,

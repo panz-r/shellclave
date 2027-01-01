@@ -1639,6 +1639,8 @@ typedef struct {
                      modes, paths and success. */
   bool output;    /* Include each emission selected by rule.stream, binary and
                      length framed. */
+  bool coalesce;  /* With output, ignore empty writes and join adjacent visible
+                     chunks within one route. */
 } sg_act_view_t;
 typedef struct {
   sg_effect_status_t status;
