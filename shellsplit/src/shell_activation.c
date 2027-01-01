@@ -565,6 +565,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         if (st != SHELL_DEP_OK)
           return st;
         if (branch.reason != ACT_FALLTHROUGH) {
+          if (p->on_case_end && branch.reason != ACT_BLOCKED)
+            p->on_case_end(m->context, &active, m->report.requests);
           *out = branch;
           return SHELL_DEP_OK;
         }
@@ -588,6 +590,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
             return st;
         }
       }
+      if (p->on_case_end)
+        p->on_case_end(m->context, &active, m->report.requests);
     } else if (op->kind == ACT_IF) {
       act_completion_t branch = current;
       shell_dep_error_t st =

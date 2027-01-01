@@ -7345,7 +7345,35 @@ static void fallthrough_spends_a_second_handler_slot(void) {
   st_policy_free(b);
 }
 
+static void a_return_or_empty_arm_is_not_a_handler(void) {
+  const char *s = "case normal in normal) ;; esac";
+  shell_act_entry_t e = clean;
+  e.case_dispatch = true;
+  st_policy_t *a = shape("page_team"), *b = shape("enqueue");
+  sg_effect_operand_bytes_t normal = {"normal", 6};
+  sg_act_handler_t handler = {.subjects = &normal, .count = 1};
+  sg_act_form_t forms[] = {{.shape = a}, {.shape = b, .handler = &handler}};
+  sg_act_rule_t rule = {.forms = forms, .count = 2, .check_handlers = true};
+  rule.required_case = FIELD(0, strlen(s));
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).witness.finding ==
+        SG_ACT_MISSING_HANDLER);
+  s = "case normal in x) enqueue ;; esac";
+  rule.required_case.length = strlen(s);
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_MISSING_HANDLER);
+  s = "case normal in normal) exit 7 ;; esac";
+  rule.required_case.length = strlen(s);
+  sg_act_result_t r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_MISSING_HANDLER && r.report.status == 7);
+  s = "case normal in normal) enqueue ;; esac";
+  rule.required_case.length = strlen(s);
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).complete);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  a_return_or_empty_arm_is_not_a_handler();
   fallthrough_spends_a_second_handler_slot();
   handler_payload_uses_dispatch_snapshot();
   a_compatible_subject_is_not_a_tested_arm();

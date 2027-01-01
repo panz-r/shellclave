@@ -1085,6 +1085,16 @@ static void audit_options(void *opaque, shell_source_span_t site,
   if (options & a->rule->forbidden_glob_options)
     note(a, SG_ACT_GLOB_MODE, site, step);
 }
+static void close_case(void *opaque, const shell_act_case_t *visit,
+                       unsigned ordinal) {
+  audit_t *a = opaque;
+  shell_source_span_t site = a->rule->required_case;
+  if (site.start == visit->site.start && site.length == visit->site.length &&
+      !a->handled[visit->identity] && a->result.finding == SG_ACT_CLEAR) {
+    note(a, SG_ACT_MISSING_HANDLER, site, ordinal);
+    a->result.dispatch_id = visit->identity;
+  }
+}
 static void audit_function(void *opaque, shell_source_span_t site,
                            shell_source_span_t definition, unsigned ordinal) {
   audit_t *a = opaque;
@@ -1104,6 +1114,8 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
   if (st == SHELL_DEP_OK) {
     if (rule->pass)
       p.on_pass = close_pass;
+    if (rule->check_handlers && rule->required_case.length)
+      p.on_case_end = close_case;
     if (rule->check_functions)
       p.on_call = audit_function;
     if (rule->forbidden_glob_options) {
@@ -1135,6 +1147,8 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
     return result;
   if (rule->pass)
     p.on_pass = close_pass;
+  if (rule->check_handlers && rule->required_case.length)
+    p.on_case_end = close_case;
   if (rule->check_functions)
     p.on_call = audit_function;
   uint64_t normal[4] = {0}, aborted[4] = {0};
