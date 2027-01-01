@@ -133,6 +133,8 @@ typedef struct {
   bool include_patterns; /* Also label delivered fields by the
                           * originating glob expression where expansion metadata
                           * is present. */
+  uint64_t deny_input_path,
+      deny_output_path; /* Open-name origins, not file contents. */
   const sg_act_mark_t *marks;
   size_t count;
 } sg_act_data_t;
@@ -648,6 +650,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_DATA_OPEN,
   SG_ACT_DATA_ENV,
   SG_ACT_DATA_BOUNDARY,
   SG_ACT_DATA_CONTROL,

@@ -327,6 +327,20 @@ static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
                                     bool ok) {
   audit_t *a = opaque;
   const sg_act_rule_t *rule = a->rule;
+  if (rule->data && a->result.finding == SG_ACT_CLEAR) {
+    uint64_t mask =
+        q->mode == SHELL_ACT_INPUT ? 0 : rule->data->deny_output_path;
+    if (q->mode == SHELL_ACT_INPUT || q->mode == SHELL_ACT_UPDATE)
+      mask |= rule->data->deny_input_path;
+    uint64_t bad = mask & sg_act_classes(rule->data, q->path);
+    if (bad) {
+      note(a, SG_ACT_DATA_OPEN, q->site, q->next_request);
+      a->result.open_serial = q->serial;
+      a->result.classes = bad;
+      a->result.origin = q->path;
+      a->result.fd = q->dst;
+    }
+  }
   bool truncates = ok && q->mode == SHELL_ACT_TRUNCATE && rule->check_channels;
   bool workspace =
       q->worker && (rule->workspace_access ||

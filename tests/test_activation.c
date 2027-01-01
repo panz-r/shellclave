@@ -10937,7 +10937,44 @@ static void environment_exposure_follows_the_real_exported_value(void) {
   st_policy_free(p);
 }
 
+static void data_policy_sees_the_first_attempted_open_only(void) {
+  shell_act_entry_t e = clean;
+  e.parameter_choices = true;
+  e.extended_loops = true;
+  st_policy_t *p = shape("send *");
+  sg_act_mark_t mark = {FIELD(2, 3), 1};
+  sg_act_data_t data = {.marks = &mark, .count = 1};
+  sg_act_data_form_t spec = {.deny_argv = 1};
+  sg_act_form_t f = {.shape = p, .data = &spec};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .data = &data};
+  const char *s;
+  sg_act_result_t r;
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  data.deny_output_path = 1;
+  s = "X=key; : >\"$X\" 1>&2";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DATA_OPEN && r.origin.start == 2 &&
+        r.open_serial == 1);
+  s = "X=key; : <\"$X\"";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = "X=bad; : >\"$X\"";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DATA_OPEN && r.report.setup_failures == 1);
+  s = "X=key; : <bad >\"$X\"";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  data.deny_input_path = 1;
+  data.deny_output_path = 0;
+  s = "X=key; : <>\"$X\"";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DATA_OPEN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  data_policy_sees_the_first_attempted_open_only();
   environment_exposure_follows_the_real_exported_value();
   data_guard_requires_an_active_hard_boundary();
   code_position_resets_across_transfer_segments();
