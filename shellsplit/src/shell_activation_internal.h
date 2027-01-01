@@ -47,6 +47,7 @@ typedef struct {
   shell_act_glob_t events[SHELL_ACT_ARGS];
   unsigned count;
   unsigned char suppliers[SHELL_ACT_ARGS];
+  shell_act_row_ref_t rows[SHELL_ACT_ARGS];
 } act_trace_t;
 typedef struct {
   unsigned definition;

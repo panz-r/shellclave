@@ -191,6 +191,8 @@ shell_dep_error_t act_glob_args(const char *s, const act_jobs_t *state,
         (w->role == ACT_INDEX || w->role == ACT_VECTOR)) {
       unsigned first = w->index > 0 ? (unsigned)w->index - 1u
                                     : (unsigned)((int)args.count + w->index);
+      memcpy(v.rows + v.values.count, frame->trace.rows + frame->offset + first,
+             part.count * sizeof *v.rows);
       memcpy(v.suppliers + v.values.count,
              frame->trace.suppliers + frame->offset + first, part.count);
     }

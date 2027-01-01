@@ -89,6 +89,7 @@ shell_dep_error_t act_enter(act_stack_t *s, unsigned definition,
   f->tested = tested;
   f->offset = 0;
   f->entry_count = values->count;
+  memset(f->trace.rows, 0, sizeof f->trace.rows);
   memset(f->trace.suppliers, 0, sizeof f->trace.suppliers);
   f->trace.count = 0;
   f->values.count = values->count;
@@ -1122,9 +1123,11 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         if (expanded.count != 1)
           return SHELL_DEP_EUNMODELED;
         if (rhs->role == ACT_INDEX && frame &&
-            args.fields == frame->values.fields + frame->offset)
-          b.supplier =
-              frame->trace.suppliers[frame->offset + (unsigned)rhs->index - 1u];
+            args.fields == frame->values.fields + frame->offset) {
+          unsigned slot = frame->offset + (unsigned)rhs->index - 1u;
+          b.supplier = frame->trace.suppliers[slot];
+          b.row = frame->trace.rows[slot];
+        }
         b.value = expanded.fields[0];
         if (rhs->role == ACT_INDEX && frame && frame->trace.count) {
           act_globs_t projected = {0};
@@ -1628,6 +1631,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           return SHELL_DEP_EUNMODELED;
         frame->values = values;
         frame->offset = 0;
+        memcpy(frame->trace.rows, replaced.rows, sizeof frame->trace.rows);
         memcpy(frame->trace.suppliers, replaced.suppliers,
                sizeof frame->trace.suppliers);
         frame->trace.count = replaced.used;
@@ -1833,6 +1837,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (st != SHELL_DEP_OK)
         return st;
       act_trace_t *trace = &m->stack.frames[m->stack.depth - 1u].trace;
+      memcpy(trace->rows, call.rows, sizeof trace->rows);
       memcpy(trace->suppliers, call.suppliers, sizeof trace->suppliers);
       trace->count = call.used;
       memcpy(trace->events, call.events, call.used * sizeof *call.events);
