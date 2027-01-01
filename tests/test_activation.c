@@ -5874,7 +5874,27 @@ static void signed_status_uses_low_byte_and_rejects_overflow(void) {
   CHECK(act_status_operand(s, FIELD(0, 1), &byte) == SHELL_DEP_EUNMODELED);
 }
 
+static void return_value_comes_from_the_selected_iteration(void) {
+  const char *s = "f(){ for x in \"$@\"; do test \"$x\" = 0 && continue; "
+                  "return \"$x\"; done; }; f 0 -7 2";
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  seen_t seen = {.status = {0}};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        !seen.count && report.status == 249 && !report.aborted);
+  s = "f(){ return 1027; }; f";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        report.status == 3);
+  s = "f(){ return \"$1\"; }; f bad";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  return_value_comes_from_the_selected_iteration();
   signed_status_uses_low_byte_and_rejects_overflow();
   test_negation_keeps_argument_error();
   bracket_filter_excludes_its_closing_word();

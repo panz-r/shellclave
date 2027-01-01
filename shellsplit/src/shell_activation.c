@@ -461,7 +461,21 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           .reason = ACT_TERMINATE};
       break;
     }
-    if (op->kind == ACT_RETURN_BYTE || op->kind == ACT_RETURN_LAST) {
+    if (op->kind == ACT_RETURN_VALUE) {
+      act_values_t values;
+      shell_dep_error_t st =
+          act_expand_bound(&m->jobs, p->source, p->words + op->words, 1, args,
+                           iterator, &values);
+      if (st != SHELL_DEP_OK)
+        return st;
+      if (values.count != 1)
+        return SHELL_DEP_EUNMODELED;
+      st = act_status_operand(p->source, values.fields[0], &raw);
+      if (st != SHELL_DEP_OK)
+        return st;
+    }
+    if (op->kind == ACT_RETURN_BYTE || op->kind == ACT_RETURN_LAST ||
+        op->kind == ACT_RETURN_VALUE) {
       if (!m->stack.depth && !m->reading)
         return SHELL_DEP_EUNMODELED;
       if (op->kind == ACT_RETURN_LAST)
@@ -1640,7 +1654,10 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       if ((!terminate && !function) || r->count > 1)
         return SHELL_DEP_EUNMODELED;
       op.kind = terminate ? ACT_TERMINATE_LAST : ACT_RETURN_LAST;
-      if (r->count) {
+      if (!terminate && p->extended_loops && r->count &&
+          r->words[0].role != ACT_VECTOR)
+        op.kind = ACT_RETURN_VALUE;
+      else if (r->count) {
         const act_word_t *w = r->words;
         unsigned cursor = 0, value;
         if (w->role != ACT_LITERAL ||
