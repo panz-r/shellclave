@@ -146,7 +146,8 @@ shell_dep_error_t act_array_build(act_jobs_t *state, const act_program_t *p,
     if (old)
       next = *old;
   }
-  uint64_t cursor = 0;
+  uint64_t cursor =
+      next.count ? (uint64_t)next.cells[next.count - 1u].number + 1u : 0;
   for (unsigned j = 0; j < op->count; ++j) {
     const act_word_t *key = p->words + op->words + 2u * j;
     act_globs_t value;
@@ -278,8 +279,6 @@ shell_dep_error_t act_array_compile(act_program_t *p, unsigned start,
         p->used + 2u * (op.count + 1u) > ACT_WORDS)
       return SHELL_DEP_ETRUNC;
     if (s[at] != '[') {
-      if (merge)
-        return SHELL_DEP_EUNMODELED;
       size_t stop;
       if (!shell_source_skip_shell_word(s, end, at, &stop) || stop <= at ||
           stop > end || (stop < end && !shell_ascii_in(" \t\n)", s[stop])))
