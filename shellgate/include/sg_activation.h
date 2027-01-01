@@ -385,6 +385,13 @@ typedef struct {
   shell_act_access_t mode;
   shell_source_span_t site;
 } sg_act_required_open_t;
+/* A reached pipeline requires this borrowed contract. External stage
+ * forms describe the actual plumbing. Normal completion, no unmodeled
+ * concurrent effects. No sequential policy credit between siblings.
+ * Independent alternatives require explicit Cartesian feasibility. */
+typedef struct {
+  bool independent;
+} sg_act_pipeline_rule_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
  * Form array, tries, source and entry remain immutable during the call.
@@ -398,6 +405,7 @@ typedef struct {
    * of nonzero approved identities through evaluation. Missing search
    * evidence is unknown. A matched command trie alone never suffices. */
   bool check_tools;
+  const sg_act_pipeline_rule_t *pipeline; /* NULL refuses reached groups. */
   bool check_channels; /* Demand explicit channels on every reached form. */
   bool check_handlers; /* Apply handler declarations to direct and delegated
                             forms. */

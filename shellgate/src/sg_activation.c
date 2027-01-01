@@ -981,6 +981,14 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
   }
   return SHELL_DEP_OK;
 }
+static shell_dep_error_t begin_pipeline(void *opaque,
+                                        const shell_act_pipeline_t *run) {
+  audit_t *a = opaque;
+  (void)run;
+  if (!a->rule->pipeline)
+    return SHELL_DEP_EUNMODELED;
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
@@ -993,6 +1001,14 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   shell_dep_error_t st = sg_act_select(r, a->rule->forms, a->rule->count, &f);
   if (st != SHELL_DEP_OK)
     return st;
+  if (r->stage) {
+    if (f.role != SG_ACT_OTHER || f.helper || f.flow_role != SG_ACT_NO_FLOW ||
+        f.pass_event || f.attempt ||
+        (f.alternative && !a->rule->pipeline->independent) ||
+        (a->rule->check_channels && f.channels &&
+         (f.channels->protect_reads || f.channels->protect_inputs)))
+      return SHELL_DEP_EUNMODELED;
+  }
   if (a->rule->check_channels) {
     st = check_channels(a, r, &f);
     if (st != SHELL_DEP_OK)
@@ -1427,6 +1443,7 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
           ? SHELL_DEP_EUNMODELED
           : act_prepare(source, length, entry, &p);
   if (st == SHELL_DEP_OK) {
+    p.before_pipeline = begin_pipeline;
     p.on_open = audit_open;
     p.observer = &a;
     if (rule->pass)
@@ -1489,6 +1506,7 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
       p.on_options = audit_options;
       audit_options(&a, (shell_source_span_t){0}, entry->glob_options, 0);
     }
+    p.before_pipeline = begin_pipeline;
     p.on_open = audit_open;
     p.observer = &a;
     p.choose_open = choose_open;

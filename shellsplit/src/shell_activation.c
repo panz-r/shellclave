@@ -355,6 +355,11 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       unsigned group = ++m->report.pipelines;
       run.identity = group;
       run.site = op->site;
+      if (p->before_pipeline) {
+        st = p->before_pipeline(m->context, &run);
+        if (st != SHELL_DEP_OK)
+          return st;
+      }
       shell_act_fds_t caller = m->fds;
       for (unsigned j = 0; j < run.count; j++) {
         m->fds = caller;

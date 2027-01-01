@@ -9208,7 +9208,50 @@ static void endpoint_masks_distinguish_closed_displaced_and_duplicated(void) {
         report.last_pipeline.writers[0] == 6);
 }
 
+static void stage_callbacks_are_not_a_sequential_proof(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  e.foreground_pipes = true;
+  st_policy_t *a = shape("alpha"), *b = shape("beta"), *c = shape("gamma");
+  sg_act_form_t f[] = {{.shape = a, .raw = 7}, {.shape = b}, {.shape = c}};
+  sg_act_pipeline_rule_t pipes = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .pipeline = &pipes};
+  const char *s;
+  sg_act_result_t r;
+  s = "alpha | beta";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && !r.report.status);
+  rule.pipeline = NULL;
+  s = "alpha | beta";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_UNKNOWN);
+  s = "false && alpha | beta";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  rule.pipeline = &pipes;
+  f[0].role = SG_ACT_PREPARE;
+  f[1].role = SG_ACT_USE;
+  rule.prepared = true;
+  s = "alpha | beta";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_UNKNOWN);
+  f[0].role = f[1].role = SG_ACT_OTHER;
+  f[0].alternative = true;
+  f[0].other = 0;
+  s = "alpha | beta";
+  sg_act_paths_t paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_UNKNOWN);
+  pipes.independent = true;
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.routes == 2);
+  st_policy_free(a);
+  st_policy_free(b);
+  st_policy_free(c);
+}
+
 int main(void) {
+  stage_callbacks_are_not_a_sequential_proof();
   endpoint_masks_distinguish_closed_displaced_and_duplicated();
   case_stage_producer_is_not_the_pipeline_tail();
   function_local_options_do_not_change_caller_pipefail();
