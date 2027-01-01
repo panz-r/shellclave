@@ -2469,6 +2469,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           raw = 0;
         if (st != SHELL_DEP_OK)
           return st;
+        m->report.capture_handoffs += op->handoff;
         ++m->report.captures;
         m->report.captured_bytes += output.bytes.length;
         m->report.trimmed += lost;
@@ -2476,7 +2477,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         binding_event(m, op->capture);
       }
       ++m->report.requests;
-      if (op->handoff) {
+      if (op->handoff && !r.output) {
         *out = (act_completion_t){.byte = raw,
                                   .reason = ACT_HANDOFF,
                                   .producer = m->report.requests,
@@ -3920,8 +3921,7 @@ static shell_dep_error_t capture_word(act_program_t *p, unsigned at,
   st = emit_request(p, &inner, link, function);
   if (st != SHELL_DEP_OK)
     return st;
-  if (p->ops[p->count - 1u].handoff ||
-      p->ops[p->count - 1u].kind != (builtin ? ACT_CAPTURE_PRINT : ACT_REQUEST))
+  if (p->ops[p->count - 1u].kind != (builtin ? ACT_CAPTURE_PRINT : ACT_REQUEST))
     return SHELL_DEP_EUNMODELED;
   p->ops[p->count - 1u].capture = name;
   p->ops[p->count - 1u].declare_capture = local;

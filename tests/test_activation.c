@@ -24281,7 +24281,28 @@ static void exec_cannot_hide_a_lost_positional_record(void) {
   st_policy_free(p);
 }
 
+static void exec_in_substitution_returns_bytes_and_failure_to_assignment(void) {
+  const char *s = "x=$(exec fetch) || emit \"$x\"row\n\n";
+  unsigned n = (unsigned)strlen(s) - 5;
+  shell_act_entry_t e = clean;
+  e.scalar_output = true;
+  e.handoffs = true;
+  e.bank_size = strlen(s);
+  st_policy_t *p = shape("fetch"), *b = shape("emit row");
+  sg_act_output_t output = {.bytes = FIELD(n, 5)};
+  sg_act_form_t f[] = {
+      {.shape = p, .handoff = true, .output = &output, .raw = 7}, {.shape = b}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && !got.report.replaced &&
+        got.report.capture_handoffs == 1 && got.report.trimmed == 2 &&
+        got.report.requests == 2);
+  st_policy_free(p);
+  st_policy_free(b);
+}
+
 int main(void) {
+  exec_in_substitution_returns_bytes_and_failure_to_assignment();
   exec_cannot_hide_a_lost_positional_record();
   equivalent_status_is_not_equivalent_termination();
   normal_and_replaced_paths_can_share_a_byte();
