@@ -101,6 +101,9 @@ typedef struct {
    * bounds every alias, including copies through temporary handles.
    * Zero permits no surviving slot. Does not require presence. */
   unsigned restrict_inherited, allowed_slots[SHELL_ACT_FDS];
+  /* Exact ordinary open modes, not generic read/write capability.
+   * Unclassified inherited origins do not satisfy either requirement. */
+  unsigned append_file, input_file;
   /* Require one live description across selected slots. With exact_share
    * no other slot may alias it. Equal path bytes do not establish this. */
   unsigned share;

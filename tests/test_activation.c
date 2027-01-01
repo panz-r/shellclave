@@ -24552,7 +24552,31 @@ static void inherited_channels_cannot_migrate_to_unapproved_slots(void) {
   st_policy_free(p);
 }
 
+static void
+final_access_mode_distinguishes_append_and_update_from_write_permission(void) {
+  shell_act_entry_t e = clean;
+  e.handoffs = true;
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  io.persist = true;
+  st_policy_t *p = shape("worker");
+  sg_act_channels_t channels = {.append_file = 2, .input_file = 1};
+  sg_act_form_t f = {.shape = p, .channels = &channels, .handoff = true};
+  sg_act_rule_t rule = {
+      .forms = &f, .count = 1, .check_channels = true, .cwd = {"/work", 5}};
+  const char *s = "exec 3>>log; exec worker <queue >&3";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "exec worker <queue >log";
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH && got.finding == SG_ACT_CHANNEL);
+  CHECK(got.fd == 1);
+  s = "exec worker <>queue >>log";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding == SG_ACT_CHANNEL);
+  st_policy_free(p);
+}
+
 int main(void) {
+  final_access_mode_distinguishes_append_and_update_from_write_permission();
   inherited_channels_cannot_migrate_to_unapproved_slots();
   aliases_track_open_identity_through_duplication_and_closure();
   bare_redirect_is_an_effect_not_an_exec_or_a_fixed_builtin();
