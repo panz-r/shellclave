@@ -97,6 +97,10 @@ typedef struct {
  * condition. A grant describes a capability, never actual byte use. */
 typedef struct {
   unsigned readable, writable, closed;
+  /* Require one live description across selected slots. With exact_share
+   * no other slot may alias it. Equal path bytes do not establish this. */
+  unsigned share;
+  bool exact_share;
   unsigned exclude_writes; /* Require readable file distinct from all direct
                               write fields. */
   unsigned protect_inputs; /* Require readable file names with no prior

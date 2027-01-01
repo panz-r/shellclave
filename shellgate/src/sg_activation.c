@@ -1136,10 +1136,10 @@ static shell_dep_error_t check_channels(audit_t *a,
                                         const shell_act_request_t *r,
                                         const sg_act_selection_t *form) {
   const sg_act_channels_t *c = form->channels;
-  if (!c || !r->fds ||
+  if (!c || !r->fds || (c->exact_share && !c->share) ||
       ((c->readable | c->writable | c->closed | c->forbidden_origins |
         c->explicit_input | c->separate | c->distinct_files | c->same_key |
-        c->protect_inputs | c->exclude_writes) >>
+        c->protect_inputs | c->exclude_writes | c->share) >>
        SHELL_ACT_FDS))
     return SHELL_DEP_EUNMODELED;
   if (c->protect_reads) {
@@ -1164,6 +1164,14 @@ static shell_dep_error_t check_channels(audit_t *a,
     bool bad = ((c->closed & bit) && slot->origin) ||
                ((c->readable & bit) && !slot->readable) ||
                ((c->writable & bit) && !slot->writable);
+    if (c->share) {
+      unsigned expected = r->fds->slot[shell_ctz64(c->share)].origin;
+      if (c->share & bit) {
+        if (!expected || slot->origin != expected)
+          bad = true;
+      } else if (c->exact_share && expected && slot->origin == expected)
+        bad = true;
+    }
     if ((c->explicit_input & bit) &&
         (!slot->readable || slot->mode == SHELL_ACT_INHERITED))
       bad = true;
