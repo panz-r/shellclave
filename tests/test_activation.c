@@ -8922,6 +8922,18 @@ static void case_can_inspect_a_hidden_stage_without_stale_reuse(void) {
         !seen.count);
 }
 
+static void relative_stage_selection_uses_the_group_width(void) {
+  shell_act_pipeline_t r = {.count = 3, .bytes = {11, 12, 13}};
+  unsigned char byte = 0;
+  CHECK(act_pipe_scalar(&r, -1, false, &byte) == SHELL_DEP_OK && byte == 13);
+  CHECK(act_pipe_scalar(&r, -3, false, &byte) == SHELL_DEP_OK && byte == 11);
+  CHECK(act_pipe_scalar(&r, -4, false, &byte) == SHELL_DEP_EUNMODELED &&
+        byte == 11);
+  CHECK(act_pipe_scalar(&r, INT32_MIN, false, &byte) == SHELL_DEP_EUNMODELED);
+  CHECK(act_pipe_scalar(&r, 0, true, &byte) == SHELL_DEP_OK && byte == 3);
+  CHECK(act_pipe_scalar(&r, 0, false, &byte) == SHELL_DEP_OK && byte == 11);
+}
+
 static void single_pipe_and_logical_or_are_distinct(void) {
   bool both = false;
   unsigned next;
@@ -9122,6 +9134,7 @@ int main(void) {
   pipeline_syntax_is_opt_in_and_all_or_unknown();
   stage_group_owns_the_outer_connector();
   single_pipe_and_logical_or_are_distinct();
+  relative_stage_selection_uses_the_group_width();
   case_can_inspect_a_hidden_stage_without_stale_reuse();
   pipefail_query_can_drive_short_circuiting();
   pipefail_is_read_at_each_reached_group();

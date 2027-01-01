@@ -59,6 +59,19 @@ shell_dep_error_t act_pipe_shape(const act_program_t *p, unsigned begin,
   }
   return SHELL_DEP_OK;
 }
+shell_dep_error_t act_pipe_scalar(const shell_act_pipeline_t *run, int index,
+                                  bool count, unsigned char *out) {
+  if (count) {
+    *out = (unsigned char)run->count;
+    return SHELL_DEP_OK;
+  }
+  if (index < 0)
+    index += (int)run->count;
+  if (index < 0 || (unsigned)index >= run->count)
+    return SHELL_DEP_EUNMODELED;
+  *out = run->bytes[index];
+  return SHELL_DEP_OK;
+}
 bool act_pipe_link(const char *s, unsigned pos, unsigned end, bool *both,
                    unsigned *after) {
   if (pos == end || s[pos++] != '|' || (pos < end && s[pos] == '|'))

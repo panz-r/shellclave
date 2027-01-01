@@ -632,6 +632,10 @@ void act_pipe_finish(act_pipe_run_t *run) SHELL_NONNULL(1);
 shell_dep_error_t act_pipe_shape(const act_program_t *p, unsigned begin,
                                  unsigned end) SHELL_NONNULL(1);
 
+shell_dep_error_t act_pipe_scalar(const shell_act_pipeline_t *run, int index,
+                                  bool count, unsigned char *out)
+    SHELL_NONNULL(1, 4);
+
 bool act_pipe_link(const char *s, unsigned pos, unsigned end, bool *both,
                    unsigned *after) SHELL_NONNULL(1, 4, 5);
 
