@@ -7046,7 +7046,33 @@ static void accepted_status_must_be_handled_before_overwrite(void) {
   st_policy_free(b);
 }
 
+static void lookup_in_a_sibling_does_not_authorize_creation(void) {
+  const char *s = "f(){ lookup A; }; g(){ create A; }; f; g";
+  shell_act_entry_t e = clean;
+  e.case_dispatch = true;
+  e.extended_loops = true;
+  e.fixed_jobs = true;
+  st_policy_t *a = shape("lookup *"), *b = shape("create *");
+  sg_act_outcomes_t outcomes = {{7}};
+  sg_act_form_t forms[] = {{.shape = a,
+                            .flow_role = SG_ACT_PRODUCE,
+                            .outcomes = &outcomes,
+                            .key = 1},
+                           {.shape = b, .flow_role = SG_ACT_CONSUME, .key = 1}};
+  sg_act_flow_t flow = {.accepted = {{2}}};
+  sg_act_rule_t rule = {.forms = forms, .count = 2, .flow = &flow};
+  forms[0].outcomes = NULL;
+  forms[0].raw = 1;
+  flow.same_activation = true;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding == SG_ACT_FLOW_SCOPE);
+  s = "f(){ lookup A; create A; }; f; f";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  lookup_in_a_sibling_does_not_authorize_creation();
   accepted_status_must_be_handled_before_overwrite();
   single_use_credit_requires_fresh_evidence();
   attempted_rewrite_removes_stale_credit();

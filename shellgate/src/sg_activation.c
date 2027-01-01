@@ -123,6 +123,7 @@ typedef struct {
   shell_source_span_t key;
   bool pending;
   shell_source_span_t site;
+  unsigned activation;
 } evidence_t;
 typedef struct {
   const sg_act_rule_t *rule;
@@ -603,8 +604,11 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
                              .key = key,
                              .ordinal = r->ordinal,
                              .raw = f->raw};
+    previous->activation = r->activation;
   } else if (!previous->known)
     note(a, SG_ACT_FLOW_MISSING, r->site, r->ordinal);
+  else if (rule->same_activation && previous->activation != r->activation)
+    note(a, SG_ACT_FLOW_SCOPE, r->site, r->ordinal);
   else if (!(rule->accepted.bits[previous->raw / 64u] &
              (UINT64_C(1) << (previous->raw % 64u))) &&
            a->result.finding == SG_ACT_CLEAR) {

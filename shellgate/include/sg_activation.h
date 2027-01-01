@@ -331,6 +331,7 @@ typedef struct {
   /* Every accepted producer needs a qualifying handler before another
    * write to its slot or route end. Does not require single_use. */
   bool require_handler;
+  bool same_activation; /* Check dynamic invocation, not definition. */
 } sg_act_flow_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -465,6 +466,7 @@ typedef struct {
 typedef enum {
   SG_ACT_CLEAR,
   SG_ACT_FLOW_MISSING,
+  SG_ACT_FLOW_SCOPE,
   SG_ACT_FLOW_UNHANDLED,
   SG_ACT_FLOW_STATUS,
   SG_ACT_RETRY,
