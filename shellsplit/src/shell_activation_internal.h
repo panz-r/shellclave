@@ -138,6 +138,7 @@ typedef enum {
   ACT_PERSIST,
   ACT_CD,
   ACT_MASK,
+  ACT_MASK_CAPTURE,
   ACT_PWD,
   ACT_TRANSIENT,
   ACT_PRINT_SET,
@@ -248,6 +249,8 @@ typedef struct {
   void *image_context;
   unsigned (*choose_directory)(void *, unsigned);
   shell_dep_error_t (*on_directory)(void *, const shell_act_request_t *);
+  const shell_source_span_t *mask_spellings;
+  unsigned spelling_count;
   bool uses_mask;
   unsigned entry_mask; /* Encoded as value + 1; zero disables tracking. */
   bool uses_cd;

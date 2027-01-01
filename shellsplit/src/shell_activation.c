@@ -1283,7 +1283,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       }
       goto complete_command;
     }
-    if (op->kind == ACT_MASK) {
+    if (op->kind == ACT_MASK || op->kind == ACT_MASK_CAPTURE) {
       shell_act_fds_t local = m->fds;
       if (op->actions || op->pipe_both) {
         bool ok;
@@ -1327,6 +1327,40 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           else
             return SHELL_DEP_EUNMODELED;
         }
+      }
+      if (op->kind == ACT_MASK_CAPTURE) {
+        if (first != values.count)
+          return SHELL_DEP_EUNMODELED;
+        shell_act_bytes_t bytes = {0};
+        mask_line(m->jobs.creation - 1u, symbolic, reusable, &bytes);
+        shell_source_span_t value = {0};
+        for (unsigned j = 0; j < p->spelling_count; j++) {
+          shell_source_span_t word = p->mask_spellings[j];
+          if (word.length == bytes.length - 1u &&
+              !memcmp(p->source + word.start, bytes.bytes, word.length)) {
+            if (value.length)
+              return SHELL_DEP_EUNMODELED;
+            value = word;
+          }
+        }
+        if (!value.length)
+          return SHELL_DEP_EUNMODELED;
+        act_binding_t set = {.name = op->capture, .value = value};
+        shell_dep_error_t st =
+            op->declare_capture
+                ? act_declare(&m->jobs, p->source, set, m->stack.depth)
+                : act_store(&m->jobs, p->source, set);
+        if (!st && op->exporting)
+          st = act_export(&m->jobs, p->source, op->capture, true);
+        if (st)
+          return st;
+        ++m->report.captures;
+        m->report.captured_bytes += bytes.length;
+        ++m->report.trimmed;
+        write_event(m, op, op->capture, (shell_source_span_t){0}, 1, 0);
+        binding_event(m, op->capture);
+        current = (act_completion_t){0};
+        continue;
       }
       if (first == values.count) {
         shell_dep_error_t output = mask_output(
@@ -3806,7 +3840,11 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   }
   if (op.kind == ACT_REQUEST) {
     const char *s = p->source;
-    if (r->capture.length && spelling(s, r->head, "pwd") && !r->count) {
+    if (r->capture.length && spelling(s, r->head, "umask")) {
+      op.kind = ACT_MASK_CAPTURE;
+      p->uses_mask = true;
+      op.capture = r->capture;
+    } else if (r->capture.length && spelling(s, r->head, "pwd") && !r->count) {
       op.kind = ACT_CAPTURE_PWD;
       op.capture = r->capture;
     } else if (r->capture.length) {
@@ -4504,7 +4542,8 @@ static shell_dep_error_t capture_word(act_program_t *p, unsigned at,
   if (local && !function)
     return SHELL_DEP_EUNMODELED;
   bool pwd = spelling(s, inner.head, "pwd");
-  bool builtin = pwd || spelling(s, inner.head, "printf");
+  bool mask = spelling(s, inner.head, "umask");
+  bool builtin = mask || pwd || spelling(s, inner.head, "printf");
   if (!builtin && p->io)
     return SHELL_DEP_EUNMODELED;
   if (builtin)
@@ -4512,7 +4551,8 @@ static shell_dep_error_t capture_word(act_program_t *p, unsigned at,
   st = emit_request(p, &inner, link, function);
   if (st != SHELL_DEP_OK)
     return st;
-  if (p->ops[p->count - 1u].kind != (pwd       ? ACT_CAPTURE_PWD
+  if (p->ops[p->count - 1u].kind != (mask      ? ACT_MASK_CAPTURE
+                                     : pwd     ? ACT_CAPTURE_PWD
                                      : builtin ? ACT_CAPTURE_PRINT
                                                : ACT_REQUEST))
     return SHELL_DEP_EUNMODELED;
@@ -5434,6 +5474,17 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
   if (entry->track_mask) {
     if (entry->initial_mask > 0777u)
       return SHELL_DEP_EUNMODELED;
+    if (entry->spelling_count > 512u ||
+        (entry->spelling_count && out->bank_size > 65536u))
+      return SHELL_DEP_ETRUNC;
+    for (unsigned j = 0; j < entry->spelling_count; j++) {
+      shell_source_span_t word = entry->mask_spellings[j];
+      if (word.start > out->bank_size ||
+          word.length > out->bank_size - word.start)
+        return SHELL_DEP_EUNMODELED;
+    }
+    out->mask_spellings = entry->mask_spellings;
+    out->spelling_count = entry->spelling_count;
     out->entry_mask = entry->initial_mask + 1u;
   }
   if (out->uses_cd) {

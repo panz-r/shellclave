@@ -593,6 +593,11 @@ typedef struct {
    * No ACL, actual file permission or creation claim. */
   bool track_mask;
   unsigned initial_mask;
+  /* Optional borrowed canonical spellings for $(umask) queries.
+   * Each span is one output without the final newline. Require a
+   * unique exact match. These are synthetic data, not earlier stores. */
+  const shell_source_span_t *mask_spellings;
+  unsigned spelling_count;
   const shell_act_navigation_t
       *location; /* Optional. Overrides search.directory. */
   /* Optional borrowed descriptor profile. Require independent inherited

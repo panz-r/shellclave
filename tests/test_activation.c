@@ -25787,7 +25787,30 @@ symbolic_report_is_post_change_and_presentation_is_not_a_query(void) {
         got.emissions == 2);
 }
 
+static void
+captured_mask_restores_the_original_even_after_intervening_changes(void) {
+  const char *s =
+      "f(){ local old=$(umask); umask 077; umask \"$old\"; }; f0022";
+  unsigned n = (unsigned)strlen(s) - 4;
+  shell_source_span_t table[] = {FIELD(n, 4), FIELD(n, 4)};
+  shell_act_entry_t e = clean;
+  e.track_mask = true;
+  e.initial_mask = 022;
+  e.bank_size = strlen(s);
+  e.mask_spellings = table;
+  e.spelling_count = 1;
+  e.scalar_output = true;
+  shell_act_report_t r;
+  seen_t seen = {0};
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK &&
+        r.mask == 022 && r.mask_changes == 2 && r.trimmed == 1 && !seen.count);
+  e.spelling_count = 2;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  captured_mask_restores_the_original_even_after_intervening_changes();
   symbolic_report_is_post_change_and_presentation_is_not_a_query();
   mask_queries_emit_exact_octal_and_symbolic_permission_lines();
   forked_masks_are_not_parent_state_and_bad_stage_modes_still_fail();
