@@ -153,6 +153,7 @@ shell_dep_error_t sg_act_settings_eval(const shell_act_request_t *r,
   sg_act_layers_t l = {0};
   sg_act_overlay(&l.base, spec->defaults);
   sg_act_overlay(&l.inherited, spec->inherited);
+  sg_act_overlay(&l.config, spec->config);
   if (spec->environment_count > SHELL_ACT_EVENTS)
     return SHELL_DEP_ETRUNC;
   for (size_t i = 0; i < spec->environment_count; ++i) {
@@ -176,9 +177,9 @@ shell_dep_error_t sg_act_settings_eval(const shell_act_request_t *r,
       }
     } else if (st != SHELL_DEP_EUNMODELED)
       return st;
-    sg_act_overlay(&l.inherited, value);
+    sg_act_overlay(b->configuration ? &l.config : &l.inherited, value);
   }
-  sg_act_overlay(&l.config, spec->config);
+
   if (spec->profile) {
     if (!spec->profile_field || spec->profile_field > r->args.count)
       return SHELL_DEP_EUNMODELED;
