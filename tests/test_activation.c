@@ -122,6 +122,7 @@ typedef struct {
   bool forced[128];
   bool guard[128];
   bool live_cell[128];
+  bool same_counter[128];
   int64_t index[128];
   bool measured[128];
   unsigned pass[128], item[128], parent[128], map_key[128], map_value[128],
@@ -202,6 +203,8 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
   if (r->iteration) {
     s->measured[n] = r->iteration->measured;
     s->index[n] = r->iteration->index;
+    if (r->iteration->counted)
+      s->same_counter[n] = shell_act_counter_current(r, r->iteration);
     s->pass[n] = r->iteration->pass;
     s->guard[n] = r->iteration->guard;
     s->item[n] = r->iteration->item.start;
@@ -35068,7 +35071,30 @@ static void counter_explicit_watch(void) {
   }
 }
 
+static void counter_shadow_check(void) {
+  {
+    char bank[4096] = "f(){ local i=1; hit; }; for ((i=1;i<2;++i)); do f; hit; "
+                      "((i+=1)); hit; done";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    seen_t seen = {0};
+    shell_act_report_t report = {0};
+    CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+          SHELL_DEP_OK);
+    CHECK(seen.count == 3 && !seen.same_counter[0] && seen.same_counter[1] &&
+          !seen.same_counter[2]);
+  }
+}
+
 int main(void) {
+  counter_shadow_check();
   counter_explicit_watch();
   counter_entry_snapshot();
   counter_option_fields();

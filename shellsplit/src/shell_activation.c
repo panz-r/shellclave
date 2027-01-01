@@ -8222,3 +8222,13 @@ shell_act_prepare_products(char *bank, size_t n, size_t capacity,
   *out = (shell_product_table_t){scratch, 0, (unsigned)used, (unsigned)used};
   return SHELL_DEP_OK;
 }
+
+bool shell_act_counter_current(const shell_act_request_t *r,
+                               const shell_act_iteration_t *v) {
+  if (!v->measured)
+    return false;
+  shell_act_iteration_t live = {.counter = v->counter};
+  act_counter_sample(&r->environment->machine->jobs, r->source, &live);
+  return live.measured && live.index == v->index &&
+         live.counter_scope == v->counter_scope;
+}

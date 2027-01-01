@@ -128,6 +128,7 @@ typedef struct shell_act_iteration {
   bool counted, measured;
   shell_source_span_t counter;
   int64_t index;
+  unsigned counter_scope;
 } shell_act_iteration_t;
 /* Callback-lifetime dynamic case context. The same frozen subject
  * backs all arm visits for a dispatch. An unconditional fall-through
@@ -1075,6 +1076,13 @@ shell_dep_error_t shell_act_prepare_products(
     char *bank, size_t length, size_t capacity, const shell_act_entry_t *entry,
     shell_product_t *scratch, unsigned slots, shell_product_table_t *out)
     SHELL_NONNULL(1, 4, 5, 7);
+
+/* visit belongs to this request's active iteration chain. True
+ * for the same dynamic binding and numeric value at this request,
+ * not proof that no write intervened. */
+bool shell_act_counter_current(const shell_act_request_t *request,
+                               const shell_act_iteration_t *visit)
+    SHELL_NONNULL(1, 2);
 #ifdef __cplusplus
 }
 #endif

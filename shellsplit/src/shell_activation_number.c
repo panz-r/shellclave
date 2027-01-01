@@ -75,6 +75,7 @@ void act_counter_sample(const act_jobs_t *jobs, const char *s,
   if (!b || b->kind != ACT_BIND_BYTES ||
       !decimal_value(s + b->value.start, b->value.length, &v->index))
     return;
+  v->counter_scope = b->scope;
   v->measured = true;
 }
 static bool number_read(const char *name, size_t n, int64_t *out,
