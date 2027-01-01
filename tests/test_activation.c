@@ -13398,7 +13398,25 @@ static void branch_failure_transfer_rejects_literal_and_masked_exits(void) {
   st_policy_free(b);
 }
 
+static void sparse_cells_preserve_order_and_replacement(void) {
+  act_array_t map = {0};
+  const char *s = "10 2 0 04 4294967296 X Y";
+  CHECK(act_array_put(&map, s, FIELD(0, 2), FIELD(21, 1)) == SHELL_DEP_OK);
+  CHECK(act_array_put(&map, s, FIELD(3, 1), FIELD(23, 1)) == SHELL_DEP_OK);
+  CHECK(map.count == 2 && map.cells[0].number == 2 &&
+        map.cells[1].number == 10);
+  CHECK(act_array_put(&map, s, FIELD(3, 1), FIELD(23, 0)) == SHELL_DEP_OK &&
+        map.count == 2 && !map.cells[0].value.length);
+  CHECK(act_array_put(&map, s, FIELD(7, 2), FIELD(0, 1)) ==
+        SHELL_DEP_EUNMODELED);
+  CHECK(act_array_put(&map, s, FIELD(10, 10), FIELD(0, 1)) ==
+        SHELL_DEP_EUNMODELED);
+  CHECK(act_array_put(&map, s, FIELD(5, 1), FIELD(0, 1)) == SHELL_DEP_OK &&
+        map.cells[0].number == 0 && map.count == 3);
+}
+
 int main(void) {
+  sparse_cells_preserve_order_and_replacement();
   branch_failure_transfer_rejects_literal_and_masked_exits();
   failed_handler_can_retry_but_not_double_credit();
   comparison_true_does_not_authorize_all_nonzero_outcomes();

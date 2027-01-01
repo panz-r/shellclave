@@ -303,6 +303,16 @@ typedef struct {
     } result;
   };
 } act_binding_t;
+/* A bounded, sorted sparse map. Numbers and canonical source spellings
+ * stay together. No allocation proportional to the largest key. */
+typedef struct {
+  unsigned number;
+  shell_source_span_t key, value;
+} act_cell_t;
+typedef struct {
+  unsigned count;
+  act_cell_t cells[SHELL_ACT_ARGS];
+} act_array_t;
 typedef struct {
   uint32_t live, completed;
   /* One named regular-input drain. Bits denote distinct parent writer
@@ -702,4 +712,8 @@ typedef struct {
 } act_member_t;
 shell_dep_error_t act_member(const shell_act_pipeline_t *, bool, unsigned, bool,
                              bool, act_member_t *) SHELL_NONNULL(1, 6);
+
+shell_dep_error_t act_array_put(act_array_t *, const char *,
+                                shell_source_span_t, shell_source_span_t)
+    SHELL_NONNULL(1, 2);
 #endif
