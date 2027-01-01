@@ -194,7 +194,8 @@ typedef struct shell_act_decision {
   shell_source_span_t site;
   unsigned identity, producer; /* One plus forwarded request ordinal or zero. */
   unsigned char status;
-  bool positive;
+  bool positive;      /* True when the guard returned zero. */
+  unsigned iteration; /* Body ID for while or until; zero for if. */
 } shell_act_decision_t;
 /* The provider receives only a reached request. The source and argv
  * borrow immutable storage for this callback. Supply a known raw byte

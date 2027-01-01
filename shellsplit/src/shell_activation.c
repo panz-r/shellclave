@@ -1047,7 +1047,16 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         visit.guard = false;
         visit.id = ++m->report.iterations;
         m->iteration = &visit;
+        shell_act_decision_t selected = {.outer = m->decision,
+                                         .site = op->site,
+                                         .identity = ++m->report.decisions,
+                                         .producer = edge.forwarded,
+                                         .status = edge.byte,
+                                         .positive = !edge.byte,
+                                         .iteration = visit.id};
+        m->decision = &selected;
         st = walk(m, op->then_start, op->end, context.tested, iterator, &edge);
+        m->decision = selected.outer;
         m->iteration = visit.outer;
         if (st != SHELL_DEP_OK)
           return st;

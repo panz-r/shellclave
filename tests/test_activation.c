@@ -13144,7 +13144,25 @@ static void decision_chain_inherits_negative_and_positive_guards(void) {
         seen.outer_guard[2] == 1 && !seen.decision[3]);
 }
 
+static void each_iteration_gets_a_fresh_guard_owner(void) {
+  const char *s = "until alpha; do beta; done; gamma";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.extended_loops = true;
+  seen.status[0] = 7;
+  seen.status[2] = 9;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 6 && r.decisions == 2 && seen.guard_source[1] == 1 &&
+        seen.guard_source[3] == 3 && !seen.decision[2] && !seen.decision[4] &&
+        !seen.decision[5]);
+}
+
 int main(void) {
+  each_iteration_gets_a_fresh_guard_owner();
   decision_chain_inherits_negative_and_positive_guards();
   stage_return_bypasses_aggregate_and_preserves_ordinal();
   pipeline_comparison_reads_same_group_twice();
