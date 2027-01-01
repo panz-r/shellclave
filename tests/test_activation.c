@@ -18456,7 +18456,26 @@ static void byte_precision_does_not_count_delimiters(void) {
   }
 }
 
+static void field_width_handles_implicit_values(void) {
+  const char *s = "%4.2s|%-3s|%2sabcx";
+  shell_source_span_t fields[] = {FIELD(0, 14), FIELD(14, 3), FIELD(17, 1)};
+  shell_act_bytes_t b = {.length = 42};
+  CHECK(shell_act_format(s, strlen(s), (shell_act_args_t){fields, 3}, &b) ==
+        SHELL_DEP_OK);
+  CHECK(b.length == 11 && !memcmp(b.bytes, "  ab|x  |  ", 11) &&
+        (b.missing == 1));
+  {
+    const char *s = "%4097s";
+    shell_source_span_t fields[] = {FIELD(0, 6)};
+    shell_act_bytes_t b = {.length = 42};
+    CHECK(shell_act_format(s, strlen(s), (shell_act_args_t){fields, 1}, &b) ==
+          SHELL_DEP_ETRUNC);
+    CHECK(b.length == 42 && (true));
+  }
+}
+
 int main(void) {
+  field_width_handles_implicit_values();
   byte_precision_does_not_count_delimiters();
   byte_conversions_preserve_explicit_empties();
   cancellation_drops_the_format_suffix();

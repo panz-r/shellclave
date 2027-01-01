@@ -109,6 +109,13 @@ shell_dep_error_t shell_act_format(const char *bank, size_t size,
           return SHELL_DEP_ETRUNC;
         continue;
       }
+      bool left = s[i] == '-';
+      if (left)
+        ++i;
+      unsigned width;
+      if (!amount(s, fmt.length, &i, &width) ||
+          ((width || left) && s[i] != 's' && s[i] != '.'))
+        return SHELL_DEP_EUNMODELED;
       unsigned precision = 65536;
       if (s[i] == '.') {
         ++i;
@@ -117,11 +124,11 @@ shell_dep_error_t shell_act_format(const char *bank, size_t size,
       }
       if (s[i] != 's' && s[i] != 'b')
         return SHELL_DEP_EUNMODELED;
-      if (next == args.count) {
+      shell_source_span_t arg = {0};
+      if (next == args.count)
         b.missing++;
-        continue;
-      }
-      shell_source_span_t arg = args.fields[next++];
+      else
+        arg = args.fields[next++];
       const char *v = bank + arg.start;
       if (s[i] == 'b') {
         for (unsigned j = 0; j < arg.length; ++j) {
@@ -136,9 +143,16 @@ shell_dep_error_t shell_act_format(const char *bank, size_t size,
           } else if (!append(&b, v + j, 1))
             return SHELL_DEP_ETRUNC;
         }
-      } else if (!append(&b, v,
-                         arg.length < precision ? arg.length : precision))
-        return SHELL_DEP_ETRUNC;
+      } else {
+        unsigned n = arg.length < precision ? arg.length : precision;
+        unsigned pad = width > n ? width - n : 0;
+        if (pad > SHELL_ACT_BYTES - b.length ||
+            n > SHELL_ACT_BYTES - b.length - pad)
+          return SHELL_DEP_ETRUNC;
+        memset(b.bytes + b.length + (left ? n : 0), ' ', pad);
+        memcpy(b.bytes + b.length + (left ? 0 : pad), v, n);
+        b.length += pad + n;
+      }
     }
     if (next == begin)
       break;
