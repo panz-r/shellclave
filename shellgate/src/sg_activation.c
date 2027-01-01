@@ -240,6 +240,7 @@ typedef struct {
     shell_source_span_t site;
     unsigned char raw;
     uint64_t family;
+    bool spent;
   } stage_keys[SHELL_ACT_EVENTS];
   unsigned
       pending_stage[SHELL_ACT_EVENTS]; /* Producer ordinal -> dynamic group. */
@@ -1544,11 +1545,12 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
     else
       allowed = key_equal(r->source, form->key, v->item);
   }
-  if (((h->latest_source || h->source_key || h->stored_source ||
-        h->forwarded_source) &&
+  if (((h->consume_source || h->latest_source || h->source_key ||
+        h->stored_source || h->forwarded_source) &&
        !h->source_family) ||
       (h->stored_source && h->forwarded_source))
     return SHELL_DEP_EUNMODELED;
+  unsigned witness = 0;
   if (allowed && h->source_family) {
     unsigned id =
         h->stored_source ? (visit->saved_subject ? visit->saved_source : 0)
@@ -1563,6 +1565,9 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
       allowed = form->key.length &&
                 key_equal(r->source, form->key, a->stage_keys[id - 1].key);
     }
+    witness = id;
+    if (allowed && h->consume_source && a->stage_keys[id - 1].spent)
+      allowed = false;
     if (allowed && h->latest_source) {
       for (unsigned prior = id; prior < r->ordinal; ++prior) {
         if (a->stage_keys[prior].family != h->source_family)
@@ -1611,6 +1616,8 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
   if (allowed) {
     if (supplying)
       a->pending_stage[supplying - 1] = 0;
+    if (h->consume_source)
+      a->stage_keys[witness - 1].spent = true;
     ++a->result.handlers;
     if (++a->handled[visit->identity] > 1 && a->rule->single_handler &&
         a->result.finding == SG_ACT_CLEAR) {

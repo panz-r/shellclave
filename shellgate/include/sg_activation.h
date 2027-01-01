@@ -117,6 +117,9 @@ typedef struct {
   /* Require the supplying request to be latest in submission order
    * for its family. With source_key, ignore other proved keys. */
   bool latest_source;
+  /* With source_family, spend this request's one-shot eligibility
+   * on the first permitted attempt, even across distinct dispatches. */
+  bool consume_source;
 } sg_act_handler_t;
 /* Bit i addresses final descriptor i (0..9). Unset bits impose no
  * condition. A grant describes a capability, never actual byte use. */
