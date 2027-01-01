@@ -27803,7 +27803,47 @@ static void match_vector_printf_repeats_and_misses_omit_fields(void) {
   CHECK(r.prints == 2 && r.printed_bytes == 10 && !r.status);
 }
 
+static void capture_sink_rejects_literal_lookalikes(void) {
+  {
+    const char *s = "[[ inv42 =~ inv([0-9]+) ]]; bill \"${BASH_REMATCH[1]}\"";
+    unsigned n = strlen(s);
+    shell_act_entry_t e = clean;
+    e.conditions = e.decimal_matches = e.extended_loops = e.case_dispatch =
+        true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    st_policy_t *b = shape("bill *"), *z = shape("probe");
+    sg_act_form_t f[] = {{.shape = b, .key = 1}, {.shape = z}};
+    sg_act_match_use_t use = {.field = 1, .group = 1};
+    f[0].match_use = &use;
+    sg_act_rule_t rule = {.forms = f, .count = 2};
+    sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+    CHECK(got.status == SG_EFFECT_NO_MATCH && got.capture_uses == 1);
+    use.group = 0;
+    CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_CAPTURE_REQUIRED);
+    st_policy_free(b);
+    st_policy_free(z);
+  }
+  {
+    const char *s = "[[ inv42 =~ inv([0-9]+) ]]; bill 42";
+    unsigned n = strlen(s);
+    shell_act_entry_t e = clean;
+    e.conditions = e.decimal_matches = e.extended_loops = e.case_dispatch =
+        true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    st_policy_t *b = shape("bill *"), *z = shape("probe");
+    sg_act_form_t f[] = {{.shape = b, .key = 1}, {.shape = z}};
+    sg_act_match_use_t use = {.field = 1, .group = 1};
+    f[0].match_use = &use;
+    sg_act_rule_t rule = {.forms = f, .count = 2};
+    sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+    CHECK(got.finding == SG_ACT_CAPTURE_REQUIRED && !got.capture_uses);
+    st_policy_free(b);
+    st_policy_free(z);
+  }
+}
+
 int main(void) {
+  capture_sink_rejects_literal_lookalikes();
   match_vector_printf_repeats_and_misses_omit_fields();
   negated_else_guard_tracks_actual_match_event();
   match_driven_return_and_exit_are_not_raw_match_success();

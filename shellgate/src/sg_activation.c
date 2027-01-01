@@ -47,6 +47,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
         f->key > request->args.count ||
         (selected &&
          (f->revoke_account != selected->revoke_account ||
+          f->match_use != selected->match_use ||
           f->parser_tail != selected->parser_tail ||
           f->companion != selected->companion ||
           f->create != selected->create || f->mask != selected->mask ||
@@ -89,6 +90,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
   sg_act_selection_t found = {.parser_tail = selected->parser_tail,
+                              .match_use = selected->match_use,
                               .companion = selected->companion,
                               .create = selected->create,
                               .mask = selected->mask,
@@ -3071,6 +3073,21 @@ static shell_dep_error_t parser_suffix(audit_t *a, const shell_act_request_t *r,
     note(a, SG_ACT_PARSER_SUFFIX, r->site, r->ordinal);
   return SHELL_DEP_OK;
 }
+static shell_dep_error_t require_capture(audit_t *a,
+                                         const shell_act_request_t *r,
+                                         const sg_act_match_use_t *use) {
+  if (!use->field || use->group > 1)
+    return SHELL_DEP_EUNMODELED;
+  const shell_act_match_ref_t *ref = r->matches && use->field <= r->args.count
+                                         ? r->matches + use->field - 1
+                                         : NULL;
+  if (!ref || !ref->identity || ref->group != use->group) {
+    note(a, SG_ACT_CAPTURE_REQUIRED, r->site, r->ordinal);
+    return SHELL_DEP_OK;
+  }
+  ++a->result.capture_uses;
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t companion_event(audit_t *a,
                                          const shell_act_request_t *r,
                                          const sg_act_selection_t *f) {
@@ -3441,6 +3458,11 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     return st;
   if (a->rule->transfer) {
     st = transfer_event(a, r, &f);
+    if (st)
+      return st;
+  }
+  if (f.match_use) {
+    st = require_capture(a, r, f.match_use);
     if (st)
       return st;
   }

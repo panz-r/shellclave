@@ -881,6 +881,12 @@ typedef struct {
                                       * returned in each visited activation, not
                                       * just somewhere in the route. */
 } sg_act_parser_rule_t;
+/* A borrowed direct-form constraint. Field is one-based after
+ * expansion, group is 0 for the entire match or 1 for the subgroup.
+ * No origin certificate (including an equal literal) fails REQUIRE. */
+typedef struct {
+  unsigned field, group;
+} sg_act_match_use_t;
 struct sg_act_companion {
   bool dispatched, by_argument; /* Innermost case must match this option
                                  * destination (or its OPTARG with by_argument),
@@ -932,6 +938,7 @@ typedef struct {
   /* Nonzero: require all arguments starting at this one-based data
    * field to preserve the original suffix of a terminal option scan.
    * The suffix may be empty; source occurrences, not only bytes, count. */
+  const sg_act_match_use_t *match_use; /* NULL without a capture requirement. */
   unsigned parser_tail;
   const sg_act_companion_t *companion; /* Optional borrowed option handler. */
   const sg_act_create_t *create;       /* Borrowed direct creation guarantee. */
@@ -1036,6 +1043,7 @@ typedef struct {
   /* Nonzero: require all arguments starting at this one-based data
    * field to preserve the original suffix of a terminal option scan.
    * The suffix may be empty; source occurrences, not only bytes, count. */
+  const sg_act_match_use_t *match_use; /* NULL without a capture requirement. */
   unsigned parser_tail;
   const sg_act_companion_t *companion; /* Optional borrowed option handler. */
   const sg_act_create_t *create;       /* Borrowed direct creation guarantee. */
@@ -1933,6 +1941,7 @@ typedef enum {
   SG_ACT_OPTION_OMITTED,
   SG_ACT_PARSER_INCOMPLETE,
   SG_ACT_PARSER_SKIPPED,
+  SG_ACT_CAPTURE_REQUIRED,
   SG_ACT_PARSER_CLASS,
   SG_ACT_PARSER_SHIFT,
   SG_ACT_PARSER_SUFFIX,
@@ -2048,6 +2057,7 @@ typedef struct {
   unsigned observed_mask;  /* At a mask violation. */
   shell_source_span_t
       offending_option;     /* Actual byte, not the diagnostic marker. */
+  unsigned capture_uses;    /* Reached fields with a proven capture. */
   unsigned handled_options; /* Distinct demanded scans handled. */
   sg_act_outcomes_t
       option_bytes; /* Selected option results, excluding end probes. */
