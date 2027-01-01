@@ -12775,7 +12775,25 @@ static void status_zero_is_present_and_nonempty_in_choices(void) {
         !memcmp(s + seen.arg[1], "ok", 2));
 }
 
+static void saved_pattern_retest_sees_new_binding_only(void) {
+  const char *s = "alpha; X=$?; case \"$X\" in 12) beta; X=$?;;& \"$X\") "
+                  "wrong;; 12) gamma;; esac";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.extended_loops = true;
+  seen.status[0] = 12;
+  seen.status[1] = 13;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 3 && seen.captured[2] == 1 && seen.saved_byte[2] == 12 &&
+        s[seen.head[2]] == 'g');
+}
+
 int main(void) {
+  saved_pattern_retest_sees_new_binding_only();
   status_zero_is_present_and_nonempty_in_choices();
   status_copy_survives_nested_shadow_and_later_commands();
   saved_case_projects_decimal_without_relabeling_current_status();

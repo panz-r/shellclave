@@ -78,6 +78,11 @@ shell_dep_error_t act_next_arm(const act_program_t *p, unsigned at,
         if (!absent)
           return SHELL_DEP_EUNMODELED;
         hit = !subject->length;
+      } else if (b->kind == ACT_BIND_RESULT) {
+        act_subject_t saved;
+        act_status_subject(b->result.byte, &saved);
+        hit = saved.length == subject->length &&
+              !memcmp(saved.bytes, subject->bytes, saved.length);
       } else if (b->kind != ACT_BIND_BYTES)
         return SHELL_DEP_EUNMODELED;
       else
