@@ -10332,7 +10332,34 @@ static void choice_stores_restore_outer_values(void) {
         seen.arg[0] == 2);
 }
 
+static void loop_choices_are_resolved_once_per_owner(void) {
+  shell_act_entry_t e = clean;
+  e.parameter_choices = true;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  const char *s;
+  e.extended_loops = true;
+  s = "X=one; for item in \"${X:-a}\" \"${X:+$X}\"; do X=two; alpha \"$item\"; "
+      "done";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 2 && seen.arg[0] == 2 && seen.arg[1] == 2);
+  s = "f(){ for x in \"${1:-safe}\" \"${2:-$1}\"; do shift; alpha \"$x\"; "
+      "done; }; f aa bb";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 2 && seen.arg[0] != seen.arg[1]);
+  s = "X=; for item in \"${X:+never}\"; do alpha \"$item\"; done";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && seen.fields[0] == 1);
+}
+
 int main(void) {
+  loop_choices_are_resolved_once_per_owner();
   choice_stores_restore_outer_values();
   quoted_choices_supply_only_the_reached_argument();
   nested_reference_syntax_keeps_parameter_boundaries();

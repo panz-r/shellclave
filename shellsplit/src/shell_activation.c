@@ -3331,7 +3331,8 @@ shell_dep_error_t act_list_words(act_program_t *p, unsigned at, unsigned end,
       return SHELL_DEP_ETRUNC;
     shell_source_span_t word = {at, (unsigned)after - at};
     act_word_t *w = p->words + p->used + count;
-    if (!act_operand(s, word, (shell_source_span_t){0}, w)) {
+    if (!act_operand(s, word, (shell_source_span_t){0}, w) &&
+        !(p->choices && act_choice_decode(s, word, w))) {
       if (!act_pattern_word(s, word))
         return SHELL_DEP_EUNMODELED;
       *w = (act_word_t){.role = ACT_PATHNAME, .bytes = word};
