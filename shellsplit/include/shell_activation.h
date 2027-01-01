@@ -799,6 +799,30 @@ shell_dep_error_t shell_act_job_binding(const shell_act_request_t *request,
 shell_dep_error_t shell_act_umask(const char *text, size_t length,
                                   unsigned before, unsigned *after,
                                   unsigned char *raw) SHELL_NONNULL(1, 4, 5);
+
+/* Actual getopts coordinates, both one-based. offset is the byte
+ * position after the leading dash (one at a fresh boundary). */
+typedef struct {
+  unsigned index, offset;
+} shell_act_scan_pos_t;
+typedef struct {
+  shell_act_scan_pos_t before, after;
+  unsigned char option, raw; /* End is 1, parser diagnostics return 0. */
+  shell_source_span_t letter, argument; /* Original input occurrences.
+                                         * End has no letter. An empty present
+                                         * argument still has an occurrence. */
+  bool present, marker; /* OPTARG assigned; consumed an explicit --. */
+} shell_act_option_t;
+/* Apply one step to a certified current vector and cursor. All fields
+ * and header spans borrow disjoint-from-out, in-bounds, NUL-free bytes
+ * in bank. Empty vectors may use NULL fields. Use an ordinary writable
+ * identifier and a plain ASCII alphanumeric/colon optstring. No rereading
+ * source syntax from data. No mutation of out on refusal. */
+shell_dep_error_t
+shell_act_option_step(const char *bank, shell_source_span_t spec,
+                      shell_source_span_t name, shell_act_args_t data,
+                      shell_act_scan_pos_t pos, shell_act_option_t *out)
+    SHELL_NONNULL(1, 6);
 #ifdef __cplusplus
 }
 #endif

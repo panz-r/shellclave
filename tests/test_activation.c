@@ -26196,7 +26196,41 @@ wrapper_and_helper_do_not_share_an_implicit_working_directory(void) {
   st_policy_free(u);
 }
 
+static void option_steps_preserve_cluster_offset_and_argument_occurrence(void) {
+  const char *s = ":ab:o-abVALUE-a--";
+  shell_source_span_t fields[] = {FIELD(5, 8), FIELD(13, 2), FIELD(15, 2)};
+  shell_act_args_t data = {fields, 3};
+  shell_act_option_t out;
+  shell_act_scan_pos_t pos = {1, 1};
+  CHECK(shell_act_option_step(s, FIELD(0, 4), FIELD(4, 1), data, pos, &out) ==
+            SHELL_DEP_OK &&
+        !out.raw && out.option == 'a' && out.after.index == 1 &&
+        out.after.offset == 2 && !out.present);
+  CHECK(shell_act_option_step(s, FIELD(0, 4), FIELD(4, 1), data, out.after,
+                              &out) == SHELL_DEP_OK &&
+        out.option == 'b' && out.present && out.argument.start == 8 &&
+        out.argument.length == 5 && out.after.index == 2);
+  CHECK(shell_act_option_step(s, FIELD(0, 4), FIELD(4, 1), data, out.after,
+                              &out) == SHELL_DEP_OK &&
+        out.option == 'a' && out.after.index == 3);
+  CHECK(shell_act_option_step(s, FIELD(0, 4), FIELD(4, 1), data, out.after,
+                              &out) == SHELL_DEP_OK &&
+        out.raw == 1 && out.marker && out.after.index == 4 && !out.present);
+  CHECK(shell_act_option_step(s, FIELD(0, 4), FIELD(4, 1), data,
+                              (shell_act_scan_pos_t){1, 90},
+                              &out) == SHELL_DEP_EUNMODELED &&
+        out.marker);
+  s = ":b:o-b";
+  data.count = 1;
+  fields[0] = FIELD(4, 2);
+  CHECK(shell_act_option_step(s, FIELD(0, 3), FIELD(3, 1), data, pos, &out) ==
+            SHELL_DEP_OK &&
+        out.option == ':' && out.present && out.argument.start == 5 &&
+        !out.raw);
+}
+
 int main(void) {
+  option_steps_preserve_cluster_offset_and_argument_occurrence();
   wrapper_and_helper_do_not_share_an_implicit_working_directory();
   entry_relative_keys_survive_cd_only_when_the_effect_still_names_the_same_file();
   relative_artifacts_neither_cross_directories_nor_survive_absolute_rewrites();
