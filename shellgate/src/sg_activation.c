@@ -945,6 +945,18 @@ counter_event(void *opaque, const shell_act_iteration_t *v,
   }
   if (phase == SHELL_ARITH_FOR_CONDITION && q->pure_guard && v->guard_writes)
     counter_note(a, v, ordinal, v->pass + 1, SG_ACT_COUNTER_GUARD);
+  if (phase == SHELL_ARITH_FOR_ADVANCE && q->exact_advance) {
+    if (!v->previous_measured || !v->measured)
+      return SHELL_DEP_EUNMODELED;
+    if (v->advance_writes != 1 || !value->store ||
+        value->update.name_length != v->counter.length ||
+        memcmp(value->update.name, a->bank + v->counter.start,
+               v->counter.length) ||
+        (q->advance > 0 && v->previous_index > INT64_MAX - q->advance) ||
+        (q->advance < 0 && v->previous_index < INT64_MIN - q->advance) ||
+        v->index != v->previous_index + q->advance)
+      counter_note(a, v, ordinal, v->pass, SG_ACT_COUNTER_ADVANCE);
+  }
   if (phase != SHELL_ARITH_FOR_CONDITION || !value->value)
     return SHELL_DEP_OK;
   if (!v->measured)

@@ -3100,6 +3100,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
             return st;
           if (phase == SHELL_ARITH_FOR_CONDITION)
             visit.guard_writes = m->report.number_writes - before;
+          if (phase == SHELL_ARITH_FOR_ADVANCE)
+            visit.advance_writes = m->report.number_writes - before;
           visit.counted = true;
           if (phase == SHELL_ARITH_FOR_INITIALIZE && value.store) {
             shell_source_span_t init = p->words[op->words].bytes;
