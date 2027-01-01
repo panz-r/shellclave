@@ -1276,8 +1276,6 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     return st;
   sg_act_projection_t projected;
   if (a->rule->data) {
-    if (f.helper)
-      return SHELL_DEP_EUNMODELED;
     sg_act_project(a->rule->data, r, &projected);
     st = data_event(a, r, &f, &projected);
     if (st != SHELL_DEP_OK)
@@ -1401,6 +1399,18 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
         child.fds = &forwarded;
       }
       st = check_channels(a, &child, &nested);
+      if (st != SHELL_DEP_OK)
+        return st;
+      if (clear && a->result.finding != SG_ACT_CLEAR)
+        a->result.helper = child.executable;
+    }
+    if (a->rule->data) {
+      unsigned offset = f.helper->field;
+      sg_act_projection_t delegated = {.head = projected.fields[offset - 1]};
+      memcpy(delegated.fields, projected.fields + offset,
+             child.args.count * sizeof *delegated.fields);
+      bool clear = a->result.finding == SG_ACT_CLEAR;
+      st = data_event(a, &child, &nested, &delegated);
       if (st != SHELL_DEP_OK)
         return st;
       if (clear && a->result.finding != SG_ACT_CLEAR)
