@@ -2542,7 +2542,7 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
     out->single_input = !memchr(s, '\n', n);
   }
   if (entry->io &&
-      (out->uses_exit || out->coprocess.length || out->uses_jobs ||
+      (out->uses_exit || out->coprocess.length ||
        ((entry->io->read_mask | entry->io->write_mask) & 7u) != 7u))
     return SHELL_DEP_EUNMODELED;
   if (out->uses_exit && !entry->exit_actions)

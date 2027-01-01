@@ -7915,7 +7915,36 @@ static void leading_opens_preserve_command_coordinates(void) {
         !seen.count);
 }
 
+static void async_redirection_failure_is_a_wait_result(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  const char *s;
+  e.fixed_jobs = true;
+  s = "alpha >bad & wait \"$!\"";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        !seen.count && report.status == 1 && report.launches == 1 &&
+        report.setup_failures == 1);
+  s = "alpha >log & beta; wait";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 2 && seen.in_fd[0] > 10 && seen.in_fd[1] == 1 &&
+        seen.out_fd[0] == 11 && seen.out_fd[1] == 2);
+  s = "alpha &>>log";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && !report.launches && seen.err_fd[0] == 11 &&
+        seen.out_fd[0] == 11);
+}
+
 int main(void) {
+  async_redirection_failure_is_a_wait_result();
   leading_opens_preserve_command_coordinates();
   interleaved_actions_do_not_occupy_fields();
   builtin_opens_survive_without_child_requests();

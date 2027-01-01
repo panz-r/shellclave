@@ -281,8 +281,10 @@ typedef struct {
    * duplication of live handles, no internal descriptor conflicts.
    * Noclobber off. Resolver covers only ordinary files (no magic names,
    * devices, FIFOs or shell-specific paths), with no other shell-visible
-   * effects. Stable lookup, inventory and external result premises must
-   * account for all prior opens. No shell diagnostic bytes are modeled. */
+   * effects. With fixed_jobs, require successful asynchronous null input setup
+   * and resolver outcomes stable under concurrent launches. Stable lookup,
+   * inventory and external result premises must account for all prior opens. No
+   * shell diagnostic bytes are modeled. */
   const shell_act_io_t *io;
   /* Opt in to bounded loop lowering. While and until guards are tested.
    * Explicit for lists are expanded once before iteration. The default profile
