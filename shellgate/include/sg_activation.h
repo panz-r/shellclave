@@ -233,6 +233,8 @@ typedef struct {
   /* Checked before any operand commits. */
   uint64_t need, forbid;
   uint64_t flush; /* Persist the corresponding committed cells. */
+  /* Nonzero labels identify exclusive resource groups per request. */
+  uint64_t exclusive;
 } sg_act_item_t;
 /* Borrow immutable service declarations throughout analysis. Each bit
  * denotes one independent policy fact, not a shell or filesystem fact.
@@ -975,6 +977,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_SERVICE_DUPLICATE,
   SG_ACT_SERVICE_DIRTY,
   SG_ACT_SERVICE_CRASH,
   SG_ACT_SERVICE_QUORUM,

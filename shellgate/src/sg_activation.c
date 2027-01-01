@@ -1921,6 +1921,7 @@ static shell_dep_error_t service_event(audit_t *a, const shell_act_request_t *r,
     if (!x->field || x->field > r->args.count)
       return SHELL_DEP_EUNMODELED;
     bound = *x;
+    uint64_t touched = 0;
     unsigned end = x->suffix ? r->args.count : x->field;
     for (unsigned j = x->field - 1u; j < end; ++j) {
       const sg_act_item_t *it = service_item(x, r->source, r->args.fields[j]);
@@ -1930,6 +1931,9 @@ static shell_dep_error_t service_event(audit_t *a, const shell_act_request_t *r,
       bound.need |= it->need;
       bound.forbid |= it->forbid;
       bound.flush |= it->flush;
+      if (touched & it->exclusive)
+        note(a, SG_ACT_SERVICE_DUPLICATE, r->site, r->ordinal);
+      touched |= it->exclusive;
       bound.clear |= it->clear;
     }
     x = &bound;
