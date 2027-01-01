@@ -1131,7 +1131,21 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   }
   if (op.kind == ACT_REQUEST) {
     const char *s = p->source;
-    if (spelling(s, r->head, "source") || spelling(s, r->head, ".")) {
+    if (spelling(s, r->head, "command")) {
+      unsigned first = 0;
+      if (r->count && r->words[0].role == ACT_LITERAL &&
+          spelling(s, r->words[0].bytes, "--"))
+        ++first;
+      if (first == r->count || r->words[first].role != ACT_LITERAL)
+        return SHELL_DEP_EUNMODELED;
+      shell_source_span_t name = r->words[first].bytes;
+      if (!atom(s, name) || s[name.start] == '-' ||
+          shell_source_word_is_builtin(s + name.start, name.length))
+        return SHELL_DEP_EUNMODELED;
+      op.head = name;
+      op.words += first + 1u;
+      op.count -= first + 1u;
+    } else if (spelling(s, r->head, "source") || spelling(s, r->head, ".")) {
       if (!r->count)
         return SHELL_DEP_EUNMODELED;
       op.kind = ACT_INCLUDE;

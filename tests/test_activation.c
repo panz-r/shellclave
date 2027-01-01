@@ -2636,7 +2636,32 @@ static void local_path_scopes_nested_calls(void) {
   st_policy_free(shape_op);
 }
 
+static void command_bypass_resolves_a_shadowed_tool(void) {
+  st_policy_t *shape_op = shape("op");
+  shell_act_candidate_t table[] = {{"/a/op", 5, 11}, {"/b/op", 5, 22}};
+  shell_act_search_t search = {
+      .candidates = table, .count = 2, .path = "/a:/b", .length = 5};
+  shell_act_entry_t e = clean;
+  e.search = &search;
+  sg_act_form_t f = {.shape = shape_op, .raw = 7};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  uint64_t ids[] = {11};
+  rule.check_tools = true;
+  rule.tools = ids;
+  rule.tool_count = 1;
+  const char *s = "op(){ true; }; op; command -- op";
+  sg_act_result_t r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.report.calls == 1 &&
+        r.report.requests == 1 && r.report.status == 7);
+  CHECK(sg_act_evaluate("command -p op", 13, &e, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  CHECK(sg_act_evaluate("command true", 12, &e, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  st_policy_free(shape_op);
+}
+
 int main(void) {
+  command_bypass_resolves_a_shadowed_tool();
   local_path_scopes_nested_calls();
   temporary_path_wins_for_one_external();
   typed_override_is_not_an_operand();
