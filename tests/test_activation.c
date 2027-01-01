@@ -24455,7 +24455,24 @@ static void group_unwind_preserves_only_independent_persistent_handles(void) {
         seen.out_fd[1] == 2 && seen.err_fd[1] == 3);
 }
 
+static void worker_fd_changes_never_reach_the_waiting_shell(void) {
+  const char *s = "f(){ exec >log; work; }; f & parent; wait";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.handoffs = true;
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  io.persist = true;
+  e.fixed_jobs = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && seen.workers[0] && seen.out_fd[0] == 11 &&
+        seen.out_fd[1] == 2 && !r.pending);
+}
+
 int main(void) {
+  worker_fd_changes_never_reach_the_waiting_shell();
   group_unwind_preserves_only_independent_persistent_handles();
   persistent_alias_survives_function_redirection_undo();
   persistent_setup_failure_restores_handles_but_not_open_effects();

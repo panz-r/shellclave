@@ -933,7 +933,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       bool parent_set = m->path_set;
       unsigned saved = m->jobs.bindings;
       memcpy(m->parent, m->jobs.saved, saved * sizeof *m->parent);
-      shell_act_fd_t input = m->fds.slot[0];
+      shell_act_fds_t parent_fds = m->fds;
       if (p->io && !act_input_redirect(p, op))
         m->fds.slot[0] =
             (shell_act_fd_t){.mode = SHELL_ACT_ASYNC_NULL,
@@ -942,7 +942,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       m->worker = token;
       st = walk(m, i, i + 1u, false, NULL, &child);
       m->worker = 0;
-      m->fds.slot[0] = input;
+      m->fds = parent_fds;
       memcpy(m->jobs.saved, m->parent, saved * sizeof *m->parent);
       m->jobs.bindings = saved;
       m->mode = parent_mode;
@@ -965,7 +965,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     bool setup_failed = false;
     unsigned char raw = op->value;
     if (op->kind == ACT_PERSIST) {
-      if (m->worker || m->stage)
+      if (m->stage)
         return SHELL_DEP_EUNMODELED;
       shell_act_fds_t changed = m->fds;
       bool ok;
