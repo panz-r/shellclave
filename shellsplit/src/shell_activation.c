@@ -288,6 +288,17 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       current = (act_completion_t){0};
       continue;
     }
+    if (op->kind == ACT_UNSET) {
+      const act_binding_t *b = act_lookup(&m->jobs, p->source, op->head);
+      if (b) {
+        if (b->scope || m->jobs.pipe.child)
+          return SHELL_DEP_EUNMODELED;
+        m->jobs.saved[b - m->jobs.saved] =
+            (act_binding_t){.name = op->head, .kind = ACT_BIND_UNSET};
+      }
+      current = (act_completion_t){0};
+      continue;
+    }
     if (op->kind == ACT_ATTRIBUTE) {
       for (unsigned j = 0; j < op->count; ++j) {
         shell_source_span_t name = p->words[op->words + j].bytes;
@@ -1197,7 +1208,19 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   }
   if (op.kind == ACT_REQUEST) {
     const char *s = p->source;
-    if (spelling(s, r->head, "export")) {
+    if (spelling(s, r->head, "unset")) {
+      if (r->count != 2 || r->words[0].role != ACT_LITERAL ||
+          !spelling(s, r->words[0].bytes, "-v") ||
+          r->words[1].role != ACT_LITERAL)
+        return SHELL_DEP_EUNMODELED;
+      shell_source_span_t n = r->words[1].bytes;
+      if (!identifier(s, n) ||
+          !shell_builtin_plain_scalar_name(s + n.start, n.length) ||
+          spelling(s, n, "PATH") || spelling(s, n, "LC_ALL"))
+        return SHELL_DEP_EUNMODELED;
+      op.head = n;
+      op.kind = ACT_UNSET;
+    } else if (spelling(s, r->head, "export")) {
       unsigned first = 0;
       op.value = 1;
       if (r->count && r->words[0].role == ACT_LITERAL &&

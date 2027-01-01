@@ -4125,6 +4125,34 @@ static void command_prefix_wins_only_at_its_own_launch(void) {
   st_policy_free(p);
 }
 
+static void unset_removes_both_value_and_export_credit(void) {
+  const char *s = "unset -v MODE; MODE=no; fetch x; export MODE; fetch x"
+                  "MODEyes";
+  unsigned n = 53;
+  shell_act_entry_t e = clean;
+  shell_act_initial_t init = {
+      .name = FIELD(n, 4), .value = FIELD(n + 4, 3), .exported = true};
+  e.initial = &init;
+  e.initial_count = 1;
+  e.bank_size = strlen(s);
+  st_policy_t *p = shape("fetch *");
+  sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
+  sg_act_form_t f = {.shape = p, .settings = &cfg, .raw = 18};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .check_settings = true};
+  sg_act_choice_t choices[] = {{{"yes", 3}, {.mask = 3, .on = 3}},
+                               {{"no", 2}, {.mask = 3}}};
+  sg_act_values_t map = {.choices = choices, .count = 2, .footprint = 3};
+  sg_act_env_setting_t binding = {.name = {"MODE", 4}, .values = &map};
+  cfg.environment = &binding;
+  cfg.environment_count = 1;
+  sg_act_result_t r = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.ordinal == 1);
+  const char *bad = "f(){ local MODE=no; unset -v MODE; }; f";
+  CHECK(sg_act_evaluate(bad, strlen(bad), &clean, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 static void short_index_is_scoped_and_demand_driven(void) {
   st_policy_t *p = shape("fetch *");
   sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
@@ -4154,6 +4182,7 @@ static void short_index_is_scoped_and_demand_driven(void) {
 
 int main(void) {
   short_index_is_scoped_and_demand_driven();
+  unset_removes_both_value_and_export_credit();
   command_prefix_wins_only_at_its_own_launch();
   typed_environment_prefix_does_not_touch_parent();
   helper_environment_is_not_implicit();
