@@ -12448,7 +12448,25 @@ static void root_replacements_do_not_escape_or_alias_function_arguments(void) {
         seen.arg[2] == n + 1 && seen.fields[2] == 3 && fields[0].start == n);
 }
 
+static void root_loop_keeps_snapshot_when_shifted(void) {
+  const char *s = "for x; do alpha \"$x\"; shift; done; set -- A B C; for x in "
+                  "\"${@:2}\"; do beta \"$x\"; set --; doneDE";
+  unsigned n = 94;
+  shell_source_span_t fields[] = {FIELD(94, 1), FIELD(95, 1)};
+  shell_act_args_t initial = {fields, 2};
+  shell_act_entry_t e = clean;
+  e.positionals = &initial;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t report = {0};
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &report) == SHELL_DEP_OK);
+  CHECK(seen.count == 4 && report.iterations == 4 && seen.arg[1] == n + 1 &&
+        s[seen.arg[2]] == 'B' && s[seen.arg[3]] == 'C');
+}
+
 int main(void) {
+  root_loop_keeps_snapshot_when_shifted();
   root_replacements_do_not_escape_or_alias_function_arguments();
   bank_positionals_distinguish_zero_and_one_empty_argument();
   option_contract_distinguishes_local_flags_from_shopt_leaks();

@@ -905,7 +905,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         raw = edge.byte;
       }
     } else if (op->kind == ACT_FOR || op->kind == ACT_LIST) {
-      if (op->kind == ACT_FOR && !m->stack.depth && !m->reading)
+      if (op->kind == ACT_FOR && !frame && !m->reading)
         return SHELL_DEP_EUNMODELED;
       /* A positional for-list expands before its first iteration.
        * Subsequent set -- writes cannot redirect an existing snapshot. */
@@ -2539,12 +2539,13 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
           if (!p->extended_loops)
             return SHELL_DEP_EUNMODELED;
           err = act_list_words(p, (unsigned)span->words_start,
-                               (unsigned)span->words_end, function, owner);
+                               (unsigned)span->words_end,
+                               function || p->positionals, owner);
           if (err != SHELL_DEP_OK)
             return err;
           owner->kind = ACT_LIST;
         } else {
-          if (!function)
+          if (!function && !p->positionals)
             return SHELL_DEP_EUNMODELED;
           owner->kind = ACT_FOR;
         }
