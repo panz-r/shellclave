@@ -46,8 +46,8 @@ static SHELL_NONNULL(1, 3) bool integer(const char *s, shell_source_span_t word,
 static SHELL_NONNULL(1, 2) const sg_act_update_t *variant(
     const shell_act_request_t *r, const sg_act_update_t *x) {
   if (x->selector > r->args.count || x->family || x->scale || x->offset ||
-      x->map || x->flags || x->value || x->partition || x->otherwise ||
-      x->commits)
+      x->map || x->flags || x->value || x->suffix || x->partition ||
+      x->otherwise || x->commits)
     return NULL;
   shell_source_span_t key = r->args.fields[x->selector - 1];
   size_t lo = 0, hi = x->count;
@@ -137,38 +137,55 @@ shell_dep_error_t sg_parallel_apply(sg_parallel_t *p,
       (x->value > r->args.count ||
        !integer(r->source, r->args.fields[x->value - 1], &e.offset)))
     return SHELL_DEP_EUNMODELED;
-  for (unsigned i = 0; i < p->count; ++i) {
-    const sg_parallel_event_t *other = p->events + i;
-    if (other->worker == e.worker ||
-        !(r->live & (UINT32_C(1) << (other->worker - 1))) ||
-        other->family != e.family || other->key.length != e.key.length ||
-        memcmp(r->source + other->key.start, r->source + e.key.start,
-               e.key.length))
-      continue;
-    if (!!other->partition.length != !!e.partition.length)
+  unsigned first = f->key_field - 1u,
+           limit = x->suffix ? r->args.count : first + 1u;
+  for (unsigned k = first; k < limit; ++k) {
+    e.key = r->args.fields[k];
+    if (!e.key.length)
       return SHELL_DEP_EUNMODELED;
-    if (other->partition.length != e.partition.length ||
-        memcmp(r->source + other->partition.start,
-               r->source + e.partition.start, e.partition.length))
-      continue;
-    if (!!other->flags != !!e.flags || !!other->map != !!e.map ||
-        (e.map && (e.map->count != other->map->count ||
-                   e.map->domain != other->map->domain)))
-      return SHELL_DEP_EUNMODELED;
-    ++result->overlaps;
-    if (result->finding == SG_ACT_CLEAR &&
-        (q->exclusive || !commute(other, &e))) {
-      result->finding = SG_ACT_PARALLEL_ORDER;
-      result->site = r->site;
-      result->ordinal = r->ordinal;
-      result->other_ordinal = other->ordinal;
-      result->prior_worker = other->worker;
-      result->current_worker = e.worker;
+    for (unsigned j = first; j < k; ++j) {
+      shell_source_span_t prev = r->args.fields[j];
+      if (prev.length == e.key.length &&
+          !memcmp(r->source + prev.start, r->source + e.key.start,
+                  e.key.length))
+        return SHELL_DEP_EUNMODELED;
+    }
+    for (unsigned i = 0; i < p->count; ++i) {
+      const sg_parallel_event_t *other = p->events + i;
+      if (other->worker == e.worker ||
+          !(r->live & (UINT32_C(1) << (other->worker - 1))) ||
+          other->family != e.family || other->key.length != e.key.length ||
+          memcmp(r->source + other->key.start, r->source + e.key.start,
+                 e.key.length))
+        continue;
+      if (!!other->partition.length != !!e.partition.length)
+        return SHELL_DEP_EUNMODELED;
+      if (other->partition.length != e.partition.length ||
+          memcmp(r->source + other->partition.start,
+                 r->source + e.partition.start, e.partition.length))
+        continue;
+      if (!!other->flags != !!e.flags || !!other->map != !!e.map ||
+          (e.map && (e.map->count != other->map->count ||
+                     e.map->domain != other->map->domain)))
+        return SHELL_DEP_EUNMODELED;
+      ++result->overlaps;
+      if (result->finding == SG_ACT_CLEAR &&
+          (q->exclusive || !commute(other, &e))) {
+        result->finding = SG_ACT_PARALLEL_ORDER;
+        result->site = r->site;
+        result->ordinal = r->ordinal;
+        result->other_ordinal = other->ordinal;
+        result->prior_worker = other->worker;
+        result->current_worker = e.worker;
+      }
+    }
+    /* Parent operations precede later submissions. Workers stay visible
+    until the corresponding wait, not merely through lexical completion. */
+    if (r->worker) {
+      if (p->count == SHELL_ACT_EVENTS)
+        return SHELL_DEP_ETRUNC;
+      p->events[p->count++] = e;
     }
   }
-  /* Parent operations precede later submissions. Workers stay visible
-  until the corresponding wait, not merely through lexical completion. */
-  if (r->worker)
-    p->events[p->count++] = e;
   return SHELL_DEP_OK;
 }

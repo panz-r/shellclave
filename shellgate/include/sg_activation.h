@@ -786,6 +786,8 @@ typedef struct sg_act_update {
   const sg_act_variant_t *variants;
   size_t count; /* Optional one-based data field and borrowed sorted table.
                    Select before the raw outcome. */
+  bool suffix;  /* Apply the same update independently to all distinct fields
+                   from form.key onward. Reject duplicates and empty keys. */
 } sg_act_update_t;
 /* Check possible overlap until a proved join. The comparison covers
 final state under both serializations, not return values, intermediate
