@@ -46,6 +46,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
           f->handler != selected->handler ||
           f->flow_role != selected->flow_role ||
           f->attempt != selected->attempt ||
+          f->input_event != selected->input_event ||
           f->frame_event != selected->frame_event ||
           f->pass_event != selected->pass_event ||
           f->footer != selected->footer || f->marker != selected->marker ||
@@ -76,6 +77,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
                               .handler = selected->handler,
                               .flow_role = selected->flow_role,
                               .attempt = selected->attempt,
+                              .input_event = selected->input_event,
                               .frame_event = selected->frame_event,
                               .pass_event = selected->pass_event,
                               .footer = selected->footer,
@@ -138,6 +140,7 @@ typedef struct {
 } evidence_t;
 typedef struct {
   const sg_act_rule_t *rule;
+  const shell_act_args_t *inputs;
   const unsigned char *choices;
   unsigned short widths[2 * SHELL_ACT_EVENTS + 2 * ACT_STEPS];
   uint64_t emitted[SHELL_ACT_STAGES];
@@ -1573,6 +1576,20 @@ static shell_dep_error_t data_event(audit_t *a, const shell_act_request_t *r,
 static bool selected_frame(const sg_act_frame_t *, const shell_act_call_t *);
 static void frame_note(audit_t *, const shell_act_call_t *, sg_act_finding_t,
                        unsigned char);
+static shell_dep_error_t input_event(audit_t *a, const shell_act_request_t *r,
+                                     const sg_act_selection_t *form) {
+  const sg_act_input_t *q = a->rule->input;
+  if (!a->inputs || !form->keyed)
+    return SHELL_DEP_EUNMODELED;
+  for (unsigned j = 0; j < a->inputs->count; ++j) {
+    shell_source_span_t x = a->inputs->fields[j];
+    if (key_equal(r->source, x, form->key) &&
+        (!q->same_origin || x.start == form->key.start))
+      return SHELL_DEP_OK;
+  }
+  note(a, SG_ACT_INPUT_KEY, r->site, r->ordinal);
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
@@ -1853,6 +1870,11 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   st = pass_event(a, r, &f);
   if (st != SHELL_DEP_OK)
     return st;
+  if (f.input_event && a->rule->input) {
+    st = input_event(a, r, &f);
+    if (st != SHELL_DEP_OK)
+      return st;
+  }
   if (f.frame_event && a->rule->frame) {
     const sg_act_frame_t *contract = a->rule->frame;
     const shell_act_call_t *owner = r->call;
@@ -2349,7 +2371,8 @@ static void audit_function(void *opaque, shell_source_span_t site,
 sg_act_result_t sg_act_evaluate(const char *source, size_t length,
                                 const shell_act_entry_t *entry,
                                 const sg_act_rule_t *rule) {
-  audit_t a = {.rule = rule, .result = {.id = rule->id}};
+  audit_t a = {
+      .inputs = entry->positionals, .rule = rule, .result = {.id = rule->id}};
   act_program_t p;
   shell_dep_error_t st =
       (rule->require_setup || rule->required_open) && !entry->io
@@ -2430,7 +2453,8 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
   unsigned char choices[2 * SHELL_ACT_EVENTS + 2 * ACT_STEPS] = {0};
   size_t remaining = 1u << 22;
   for (;;) {
-    audit_t a = {.rule = rule,
+    audit_t a = {.inputs = entry->positionals,
+                 .rule = rule,
                  .choices = choices,
                  .remaining = &remaining,
                  .result = {.id = rule->id}};

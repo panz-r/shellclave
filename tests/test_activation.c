@@ -12542,7 +12542,36 @@ static void indexed_length_respects_active_character_mode(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void root_input_membership_uses_bank_not_replacement(void) {
+  const char *base = "shift; emit \"$1\"", *s = "shift; emit \"$1\"AB";
+  unsigned n = (unsigned)strlen(base);
+  shell_source_span_t data[2] = {FIELD(n + 0, 1), FIELD(n + 1, 1)};
+  shell_act_args_t initial = {data, 2};
+  shell_act_entry_t e = clean;
+  e.positionals = &initial;
+  e.bank_size = strlen(s);
+  st_policy_t *p = shape("emit *");
+  sg_act_form_t form = {.shape = p, .input_event = true, .key = 1};
+  sg_act_input_t input = {0};
+  sg_act_rule_t rule = {.forms = &form, .count = 1, .input = &input};
+  input.same_origin = true;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  base = "set -- A B; emit \"$1\"";
+  s = "set -- A B; emit \"$1\"AB";
+  n = (unsigned)strlen(base);
+  e.bank_size = strlen(s);
+  for (unsigned j = 0; j < initial.count; ++j)
+    data[j].start = n + j;
+
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_INPUT_KEY);
+  input.same_origin = false;
+  CHECK(sg_act_paths(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+}
+
 int main(void) {
+  root_input_membership_uses_bank_not_replacement();
   indexed_length_respects_active_character_mode();
   positional_prefix_does_not_replace_inherited_value();
   root_case_retest_reads_updated_frame();

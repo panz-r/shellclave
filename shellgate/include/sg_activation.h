@@ -225,6 +225,7 @@ typedef struct {
   unsigned pattern_limit; /* Optional nonzero cap per word. */
   bool require_pattern;   /* A direct expansion occurrence, even if omitted. */
   const sg_act_attempt_t *attempt; /* NULL declares no selected effect. */
+  bool input_event; /* Direct request references submitted input. */
   bool frame_event; /* Select the direct command for call-local checks. */
   bool pass_event;  /* Select an actual occurrence for pass-local policy. */
   const st_policy_t *shape;
@@ -291,6 +292,7 @@ typedef struct {
   unsigned pattern_limit; /* Optional nonzero cap per word. */
   bool require_pattern;   /* A direct expansion occurrence, even if omitted. */
   const sg_act_attempt_t *attempt; /* NULL declares no selected effect. */
+  bool input_event; /* Direct request references submitted input. */
   bool frame_event; /* Select the direct command for call-local checks. */
   bool pass_event;
   /* With a domain, raw and other are just the first two members.
@@ -625,6 +627,12 @@ typedef struct {
    * temporary changes and does not compare unmodeled shell state. */
   bool restore_options;
 } sg_act_frame_t;
+/* A selected direct effect must reference one original argument by
+ * its declared key, including empty arguments. Require the exact
+ * supplying span too with same_origin. Source ranges are not file IDs. */
+typedef struct {
+  bool same_origin;
+} sg_act_input_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
  * Form array, tries, source and entry remain immutable during the call.
@@ -680,6 +688,7 @@ typedef struct {
   /* Borrow exact definition name spans in this same immutable source.
    * A call-site spelling, even with equal bytes, cannot grant a body. */
   bool check_functions;
+  const sg_act_input_t *input; /* Optional borrowed root obligation. */
   const sg_act_frame_t *frame; /* Optional borrowed function contract. */
   /* Scope only true, false and colon. Use SHELL_ACT_FIXED_* bits. */
   bool check_fixed;
@@ -838,6 +847,7 @@ typedef enum {
   SG_ACT_HELPER,
   SG_ACT_FUNCTION,
   SG_ACT_FRAME_RESULT,
+  SG_ACT_INPUT_KEY,
   SG_ACT_FRAME_OPTIONS,
   SG_ACT_FRAME_STORE,
   SG_ACT_FRAME_SETUP,
