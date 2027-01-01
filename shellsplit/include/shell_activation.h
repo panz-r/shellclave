@@ -224,12 +224,12 @@ typedef struct {
   /* Enable bounded builtin printf to writable stdout. Assumes complete
    * successful delivery without write errors or observers mutating shell state.
    * No override or tracing. */
-  bool persist; /* Commandless exec, ordinary user fds 0..9.
-                 * Bash-private descriptors must be disjoint; no asynchronous fd
-                 * changes. Successful setup updates the current shell. Failed
-                 * setup restores the handles, not filesystem effects of earlier
-                 * opens. */
   bool print_stream;
+  bool persist;          /* Bare redirections and commandless exec on fds 0..9.
+                          * Bash-private descriptors must be disjoint; no asynchronous fd
+                          * changes. Successful setup updates the current shell. Failed
+                          * setup restores the handles, not filesystem effects of earlier
+                          * opens. */
   unsigned action_limit; /* Optional smaller route budget, default 512. */
   unsigned read_mask, write_mask; /* Independent inherited descriptors 0..9. */
   shell_dep_error_t (*resolve)(const shell_act_open_t *, bool *,

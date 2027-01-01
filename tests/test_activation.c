@@ -24493,7 +24493,23 @@ static void stage_local_persistence_keeps_pipe_and_failure_projections(void) {
         r.status == 1 && r.last_pipeline.setup_failed == 1);
 }
 
+static void bare_redirect_is_an_effect_not_an_exec_or_a_fixed_builtin(void) {
+  const char *s = "exec >outer; >inner; >report <bad || recover; after";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.handoffs = true;
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  io.persist = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && seen.out_fd[0] == 11 && seen.out_fd[1] == 11 &&
+        r.opens == 4 && r.setup_failures == 1 && !r.fixed_used);
+}
+
 int main(void) {
+  bare_redirect_is_an_effect_not_an_exec_or_a_fixed_builtin();
   stage_local_persistence_keeps_pipe_and_failure_projections();
   worker_fd_changes_never_reach_the_waiting_shell();
   group_unwind_preserves_only_independent_persistent_handles();
