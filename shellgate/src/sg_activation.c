@@ -2743,6 +2743,9 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
         note(a, SG_ACT_CONSUME_TAIL, r->site, r->ordinal);
       if (f.consume->require_full && used.short_read)
         note(a, SG_ACT_CONSUME_SHORT, r->site, r->ordinal);
+      if (a->rule->queue && a->rule->queue->guard_only &&
+          used.feed == a->rule->queue->feed && used.next != used.start)
+        note(a, SG_ACT_QUEUE_DRAIN, r->site, r->ordinal);
       a->result.consumed += used.next - used.start;
     }
   } else if (f.consume && (f.consume->require_end || f.consume->rewind ||

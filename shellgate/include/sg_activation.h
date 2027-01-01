@@ -464,6 +464,7 @@ typedef struct {
   bool require_reads;
   bool aligned;      /* Forbid a nonempty interval not equal to one record. */
   bool unique_reads; /* Include reopens and rewinds of this feed. */
+  bool guard_only; /* Declared external reads must not spend any queue bytes. */
 } sg_act_queue_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1160,6 +1161,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_QUEUE_DRAIN,
   SG_ACT_QUEUE_REREAD,
   SG_ACT_QUEUE_FRAGMENT,
   SG_ACT_QUEUE_SKIP,
