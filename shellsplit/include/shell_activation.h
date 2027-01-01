@@ -70,7 +70,13 @@ typedef struct shell_act_iteration {
   const struct shell_act_iteration *outer;
   shell_source_span_t site, name, item;
   unsigned owner, pass, id;
-  bool guard; /* Prospective pass only. id is zero on guard probes. */
+  unsigned extent; /* Original field count for list loops. */
+  /* For a single direct array vector only. Always the expansion-time
+   * pair, even after overwrite or deletion. Empty array name otherwise. */
+  shell_source_span_t array, subscript, element;
+  bool by_key;
+  unsigned population; /* Before slicing. */
+  bool guard;          /* Prospective pass only. id is zero on guard probes. */
 } shell_act_iteration_t;
 /* Callback-lifetime dynamic case context. The same frozen subject
  * backs all arm visits for a dispatch. An unconditional fall-through

@@ -1145,7 +1145,26 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       act_trace_t origins = {0};
       unsigned offset = 0;
       unsigned count = args.count;
-      if (op->kind == ACT_LIST) {
+      shell_source_span_t paired[SHELL_ACT_ARGS], array = {0};
+      unsigned population = 0;
+      bool keys = false;
+      const act_word_t *head =
+          op->kind == ACT_LIST && op->count == 1 ? p->words + op->words : NULL;
+      if (head && (head->role == ACT_KEYS || head->role == ACT_VALUES)) {
+        act_window_t view;
+        shell_dep_error_t st =
+            act_array_window(&m->jobs, p->source, *head, &view);
+        if (st != SHELL_DEP_OK)
+          return st;
+        count = view.count;
+        population = view.population;
+        array = head->bytes;
+        keys = head->role == ACT_KEYS;
+        for (unsigned k = 0; k < count; ++k) {
+          snapshot[k] = keys ? view.cells[k].key : view.cells[k].value;
+          paired[k] = keys ? view.cells[k].value : view.cells[k].key;
+        }
+      } else if (op->kind == ACT_LIST) {
         act_globs_t list;
         shell_dep_error_t st = act_glob_args(
             p->source, &m->jobs, p->words + op->words, op->count, args,
@@ -1172,10 +1191,18 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         shell_act_iteration_t visit = {.site = op->site,
                                        .name = op->head,
                                        .item = snapshot[j],
+                                       .array = array,
+                                       .by_key = keys,
+                                       .population = population,
+                                       .extent = count,
                                        .outer = m->iteration,
                                        .owner = owner,
                                        .pass = j + 1,
                                        .id = ++m->report.iterations};
+        if (array.length) {
+          visit.subscript = keys ? snapshot[j] : paired[j];
+          visit.element = keys ? paired[j] : snapshot[j];
+        }
         if (op->head.length) {
           act_binding_t b = {.name = op->head, .value = snapshot[j]};
           if (origins.count) {

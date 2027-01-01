@@ -111,7 +111,8 @@ typedef struct {
   unsigned workers[128], arm[128], producer[128], forwarded[128];
   bool forced[128];
   bool guard[128];
-  unsigned pass[128], item[128], parent[128];
+  unsigned pass[128], item[128], parent[128], map_key[128], map_value[128],
+      population[128];
   unsigned fields[128], globs[128], stage[128], group[128], stage_source[128];
   uint64_t executables[128];
   uint32_t masks[128];
@@ -166,6 +167,9 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
     s->pass[n] = r->iteration->pass;
     s->guard[n] = r->iteration->guard;
     s->item[n] = r->iteration->item.start;
+    s->map_key[n] = r->iteration->subscript.start;
+    s->map_value[n] = r->iteration->element.start;
+    s->population[n] = r->iteration->population;
     s->parent[n] = r->iteration->outer ? r->iteration->outer->id : 0;
   }
   s->fields[n] = r->args.count;
@@ -13817,7 +13821,24 @@ static void indexed_choices_preserve_empty_versus_absent_branches(void) {
         !memcmp(s + seen.arg[3], "yes", 3));
 }
 
+static void array_iteration_context_is_a_snapshot_not_a_live_lookup(void) {
+  const char *s =
+      "A=([2]=a [8]=b); for k in \"${!A[@]}\"; do A[8]=z; alpha \"${A[k]}\"; "
+      "done; for x in \"${A[@]:3}\"; do beta \"$x\"; done";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.indexed_arrays = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 3 && s[seen.map_value[1]] == 'b' &&
+        s[seen.arg[1]] == 'z' && seen.population[2] == 2 &&
+        s[seen.map_key[2]] == '8');
+}
+
 int main(void) {
+  array_iteration_context_is_a_snapshot_not_a_live_lookup();
   indexed_choices_preserve_empty_versus_absent_branches();
   indexed_setup_fails_before_invocation_and_restores_handles();
   quoted_array_pattern_is_literal_and_reloaded_on_retest();
