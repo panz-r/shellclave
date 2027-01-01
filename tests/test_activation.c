@@ -5783,7 +5783,31 @@ static void numeric_test_error_is_neither_false_nor_true(void) {
   CHECK(act_predicate(s, v, 3, &raw) == SHELL_DEP_EUNMODELED);
 }
 
+static void guard_values_are_decoded_at_each_iteration(void) {
+  const char *s = "xABop";
+  act_program_t p = {
+      .source = s,
+      .count = 2,
+      .ops = {{.kind = ACT_LIST, .head = FIELD(0, 1), .count = 2, .end = 2},
+              {.head = FIELD(3, 2), .words = 2, .count = 1}},
+      .words = {{.bytes = FIELD(1, 1)},
+                {.bytes = FIELD(2, 1)},
+                {.role = ACT_NAMED, .bytes = FIELD(0, 1)}}};
+  seen_t seen = {.status = {7, 19}};
+  shell_act_report_t report;
+  p.count = p.ops[0].end = 3;
+  p.ops[2] = p.ops[1];
+  p.ops[2].incoming = ACT_AND;
+  p.source = "xABop=";
+  p.ops[1] = (act_op_t){.kind = ACT_TEST, .words = 2, .count = 3};
+  p.words[3].bytes = FIELD(5, 1);
+  p.words[4].bytes = FIELD(2, 1);
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 1 && seen.arg[0] == 2 && report.status == 7);
+}
+
 int main(void) {
+  guard_values_are_decoded_at_each_iteration();
   numeric_test_error_is_neither_false_nor_true();
   binary_test_is_not_pattern_matching();
   predicate_arity_matters_after_expansion();

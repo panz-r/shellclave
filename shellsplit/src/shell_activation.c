@@ -682,6 +682,16 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       raw = 0;
     } else if (op->kind == ACT_GLOB_TEST) {
       raw = (m->options & op->value) == op->value ? 0u : 1u;
+    } else if (op->kind == ACT_TEST) {
+      act_values_t values;
+      shell_dep_error_t st =
+          act_expand_bound(&m->jobs, p->source, p->words + op->words, op->count,
+                           args, iterator, &values);
+      if (st != SHELL_DEP_OK)
+        return st;
+      st = act_predicate(p->source, values.fields, values.count, &raw);
+      if (st != SHELL_DEP_OK)
+        return st;
     } else if (op->kind == ACT_ARITY_COMPARE) {
       if (!frame && !m->reading)
         return SHELL_DEP_EUNMODELED;
