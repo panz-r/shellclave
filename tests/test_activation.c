@@ -13552,7 +13552,25 @@ static void indexed_vectors_are_opt_in_and_do_not_create_phantom_fields(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void quoted_hole_is_one_empty_argument_not_a_missing_word(void) {
+  const char *s = "A=([2]=a [5]=b); i=5; alpha \"${A[i]}\"; beta \"${A[-1]}\"; "
+                  "gamma \"${A[1]}\" tail";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.indexed_arrays = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 3 && seen.arg[0] == seen.arg[1] &&
+        s[seen.arg[1]] == 'b' && seen.fields[2] == 2 && !r.status);
+  s = "A=([2]=a); i=02; alpha \"${A[i]}\"";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &(seen_t){0}, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  quoted_hole_is_one_empty_argument_not_a_missing_word();
   indexed_vectors_are_opt_in_and_do_not_create_phantom_fields();
   indexed_initializer_requires_a_complete_bounded_plan();
   array_replacement_reads_old_values_and_commits_as_unit();

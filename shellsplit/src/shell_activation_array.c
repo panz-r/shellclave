@@ -231,6 +231,22 @@ shell_dep_error_t act_array_compile(act_program_t *p, unsigned start,
   return SHELL_DEP_OK;
 }
 
+static bool subscript(const char *s, shell_source_span_t key, act_word_t *out) {
+  if (!key.length)
+    return false;
+  out->fallback = key;
+  if (ordinary(s, key)) {
+    out->other = ACT_NAMED;
+    return true;
+  }
+  bool neg = s[key.start] == '-';
+  if (neg) {
+    ++key.start;
+    --key.length;
+  }
+  unsigned n;
+  return number(s, key, &n) && (!neg || n);
+}
 bool act_array_word(const char *s, shell_source_span_t w, act_word_t *out) {
   unsigned at = w.start, end = w.start + w.length;
   if (w.length < 9 || s[at] != '"' || s[at + 1] != '$' || s[at + 2] != '{' ||
@@ -245,8 +261,16 @@ bool act_array_word(const char *s, shell_source_span_t w, act_word_t *out) {
   while (at < end && s[at] != '[')
     ++at;
   shell_source_span_t name = {begin, at - begin};
-  if (!ordinary(s, name) || end - at != 3u || memcmp(s + at, "[@]", 3))
+  if (!ordinary(s, name) || end - at < 3u || s[end - 1] != ']')
     return false;
+  if (end - at != 3u || s[at + 1] != '@') {
+    act_word_t result = {.role = ACT_ELEMENT, .bytes = name};
+    if (keys ||
+        !subscript(s, (shell_source_span_t){at + 1u, end - at - 2u}, &result))
+      return false;
+    *out = result;
+    return true;
+  }
   *out = (act_word_t){.role = keys ? ACT_KEYS : ACT_VALUES, .bytes = name};
   return true;
 }
