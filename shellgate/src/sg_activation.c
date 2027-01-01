@@ -1842,6 +1842,15 @@ static shell_dep_error_t input_event(audit_t *a, const shell_act_request_t *r,
        r->ordinal);
   return SHELL_DEP_OK;
 }
+static uint64_t backing(const uint64_t *deps, uint64_t roots) {
+  uint64_t seen = 0;
+  while (roots & ~seen) {
+    unsigned i = shell_ctz64(roots & ~seen);
+    seen |= UINT64_C(1) << i;
+    roots |= deps[i];
+  }
+  return seen;
+}
 static shell_dep_error_t service_check(audit_t *a,
                                        const shell_act_request_t *r) {
   const sg_act_service_t *q = a->rule->service;
@@ -1850,6 +1859,13 @@ static shell_dep_error_t service_check(audit_t *a,
         *a->remaining - q->relation_count < q->recovery_count)
       return SHELL_DEP_ETRUNC;
     *a->remaining -= q->relation_count + q->recovery_count;
+  }
+  if (q->dependencies && a->result.finding == SG_ACT_CLEAR) {
+    uint64_t missing = backing(q->dependencies, q->roots) & ~a->result.state;
+    if (missing) {
+      a->result.missing = missing;
+      note(a, SG_ACT_SERVICE_MISSING, r->site, r->ordinal);
+    }
   }
   if (q->recovery_count > SG_EFFECT_MAX_RULES)
     return SHELL_DEP_ETRUNC;

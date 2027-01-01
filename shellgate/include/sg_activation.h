@@ -292,6 +292,10 @@ typedef struct {
    * Durable entry stays common. More than one row requires paths. */
   const uint64_t *worlds;
   unsigned world_count;
+  /* Optional 64-entry dependency graph: bit i needs dependencies[i].
+   * Check the complete reachable set including retained roots. */
+  const uint64_t *dependencies;
+  uint64_t roots;
 } sg_act_service_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -977,6 +981,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_SERVICE_MISSING,
   SG_ACT_SERVICE_DUPLICATE,
   SG_ACT_SERVICE_DIRTY,
   SG_ACT_SERVICE_CRASH,
@@ -1104,6 +1109,7 @@ typedef struct {
   shell_dep_error_t analysis;
   uint64_t entry_state; /* Route-local volatile snapshot. */
   uint64_t durable;     /* Surviving service facts. */
+  uint64_t missing;     /* Unavailable closure at first retention violation. */
   uint64_t state;       /* Last committed service bits on this route. */
   sg_act_finding_t finding;
   unsigned
