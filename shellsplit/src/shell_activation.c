@@ -820,7 +820,7 @@ static SHELL_NONNULL(1, 2, 5, 6) shell_dep_error_t
       continue;
     }
     act_word_t cell;
-    if (p->indexed_arrays && act_array_word(s, x, &cell)) {
+    if (p->indexed_arrays && act_array_subject(s, x, &cell)) {
       if (cell.role == ACT_SIZE) {
         const act_array_t *a = act_array_get(&m->jobs, s, cell.bytes);
         if (!a)
@@ -906,7 +906,7 @@ static SHELL_NONNULL(1, 5, 6) shell_dep_error_t
     shell_act_match_ref_t parent = {0};
     bool resolved = false;
     act_word_t subject;
-    if ((m->program->indexed_arrays && act_array_word(s, x, &subject)) ||
+    if ((m->program->indexed_arrays && act_array_subject(s, x, &subject)) ||
         (m->program->choices && act_choice_decode(s, x, &subject))) {
       if (subject.role == ACT_ELEMENT) {
         const act_cell_t *origin;
@@ -7010,7 +7010,7 @@ shell_dep_error_t act_selector(act_program_t *p, shell_source_span_t selector,
   act_word_t word = {0};
   if (act_match_word(s, selector, false, &word))
     p->uses_matches = true;
-  else if (p->indexed_arrays && act_array_word(s, selector, &word)) {
+  else if (p->indexed_arrays && act_array_subject(s, selector, &word)) {
     if ((word.role != ACT_SIZE && word.role != ACT_ELEMENT) ||
         (!positional && word.other == ACT_INDEX))
       return SHELL_DEP_EUNMODELED;

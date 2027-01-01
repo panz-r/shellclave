@@ -29883,7 +29883,42 @@ static void mixed_ifs_array_does_not_trim_nonwhitespace_empty_cells(void) {
         seen.width[2] == 3);
 }
 
+static void array_tail_recovery_checks_real_element_after_failed_read(void) {
+  const char *s =
+      "while IFS=: read -ra a || [[ -n ${a[0]} ]]; do case ${a[0]} in x) emit "
+      "\"${a[1]}\";; esac; donex:1\nx:20123456789101112131415";
+  unsigned n = 93;
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = e.conditions = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.bank_size = n + 7 + 22;
+  shell_act_feed_t feed = {.bytes = FIELD(n, 7), .seekable = true};
+  shell_act_inputs_t input = {
+      .feeds = &feed, .count = 1, .array_indices = FIELD(n + 7, 22)};
+  shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+  e.io = &io;
+  st_policy_t *b = shape("emit *"), *z = shape("probe");
+  sg_act_queue_t queue = {
+      .delimiter = '\n', .require_reads = true, .aligned = true};
+  sg_act_consume_t take = {0};
+  sg_act_delivery_t delivery = {.field = 1};
+  sg_act_form_t f[] = {{.shape = b, .consume = &take, .delivery = &delivery},
+                       {.shape = z, .consume = &take}};
+  sg_act_rule_t rule = {.forms = f, .count = 2, .queue = &queue};
+  (void)delivery;
+  queue.complete = true;
+  delivery.column = 2;
+  delivery.guard_pass = true;
+  e.case_dispatch = true;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.delivered == 3 &&
+        got.report.record_failures == 2);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  array_tail_recovery_checks_real_element_after_failed_read();
   mixed_ifs_array_does_not_trim_nonwhitespace_empty_cells();
   array_target_is_an_option_value_not_a_trailing_assignment();
   marked_target_not_licensed_by_identical_payload();

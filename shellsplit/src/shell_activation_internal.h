@@ -916,6 +916,10 @@ shell_dep_error_t act_array_build(act_jobs_t *, const act_program_t *,
 shell_dep_error_t act_array_compile(act_program_t *, unsigned, unsigned,
                                     act_link_t, unsigned *) SHELL_NONNULL(1, 5);
 
+/* Quoted or bare scalar subject where splitting is suppressed.
+ * Callers must still exclude vector-valued roles. */
+bool act_array_subject(const char *, shell_source_span_t, act_word_t *)
+    SHELL_NONNULL(1, 3);
 bool act_array_word(const char *, shell_source_span_t, act_word_t *)
     SHELL_NONNULL(1, 3);
 

@@ -332,13 +332,16 @@ static bool subscript(const char *s, shell_source_span_t key, act_word_t *out) {
   unsigned n;
   return act_array_number(s, key, &n) && (!neg || n);
 }
-bool act_array_word(const char *s, shell_source_span_t w, act_word_t *out) {
+bool act_array_subject(const char *s, shell_source_span_t w, act_word_t *out) {
   unsigned at = w.start, end = w.start + w.length;
-  if (w.length < 9 || s[at] != '"' || s[at + 1] != '$' || s[at + 2] != '{' ||
-      s[end - 1] != '"' || s[end - 2] != '}')
+  if (w.length >= 2 && s[at] == '"' && s[end - 1] == '"') {
+    ++at;
+    --end;
+  }
+  if (end - at < 7 || s[at] != '$' || s[at + 1] != '{' || s[end - 1] != '}')
     return false;
-  at += 3u;
-  end -= 2u;
+  at += 2u;
+  --end;
   bool keys = s[at] == '!', count = s[at] == '#';
   if (keys || count)
     ++at;
@@ -427,6 +430,10 @@ bool act_array_word(const char *s, shell_source_span_t w, act_word_t *out) {
   return true;
 }
 
+bool act_array_word(const char *s, shell_source_span_t w, act_word_t *out) {
+  return w.length >= 2 && s[w.start] == '"' &&
+         s[w.start + w.length - 1] == '"' && act_array_subject(s, w, out);
+}
 bool act_array_target(const char *s, shell_source_span_t text,
                       act_word_t *out) {
   unsigned at = text.start, end = at + text.length;
