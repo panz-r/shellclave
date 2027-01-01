@@ -5603,7 +5603,28 @@ static void transfer_is_confined_to_its_lexical_owner(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void counted_break_and_continue_clamp_without_wrap(void) {
+  const char *s = "for x in A B; do for y in C D; do op \"$x\"; continue 9; "
+                  "done; lost; done; end";
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  seen_t seen = {.status = {0}};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 3 && s[seen.arg[1]] == 'B' && !report.status);
+  s = "for x in A B; do for y in C D; do op \"$x\"; break 2; done; lost; done";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && !report.status);
+  s = "for x in A B; do break 0; done";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  counted_break_and_continue_clamp_without_wrap();
   transfer_is_confined_to_its_lexical_owner();
   for_globs_transfer_individual_origins();
   nested_for_reads_outer_before_rebinding();

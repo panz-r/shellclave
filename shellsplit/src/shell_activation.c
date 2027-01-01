@@ -1370,10 +1370,21 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   if (op.kind == ACT_REQUEST) {
     const char *s = p->source;
     if (spelling(s, r->head, "break") || spelling(s, r->head, "continue")) {
-      if (!p->extended_loops || !p->lexical_loops || r->count)
+      if (!p->extended_loops || !p->lexical_loops || r->count > 1)
         return SHELL_DEP_EUNMODELED;
       op.kind = spelling(s, r->head, "break") ? ACT_BREAK : ACT_CONTINUE;
       op.value = 1;
+      if (r->count) {
+        const act_word_t *word = r->words;
+        unsigned level, cursor = 0;
+        if (word->role != ACT_LITERAL ||
+            !slice_decimal(s + word->bytes.start, word->bytes.length, &cursor,
+                           &level) ||
+            cursor != word->bytes.length || !level)
+          return SHELL_DEP_EUNMODELED;
+        op.value = (unsigned char)(level > p->lexical_loops ? p->lexical_loops
+                                                            : level);
+      }
     } else if (spelling(s, r->head, "local")) {
       if (!function || r->count != 1 || !spelling(s, r->words[0].bytes, "-"))
         return SHELL_DEP_EUNMODELED;
