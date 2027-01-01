@@ -15940,7 +15940,26 @@ static void printf_end_of_options_protects_dash_formats(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void local_list_freezes_names_before_installing_shadows(void) {
+  const char *s = "f(){ local x \"$x\"; x=new; y=scratch; emit \"$y\"; }; x=y; "
+                  "y=global; f; emit \"$y\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.scalar_output = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && !memcmp(s + seen.arg[0], "scratch", 7) &&
+        !memcmp(s + seen.arg[1], "global", 6));
+  s = "f(){ local x PATH; }; f";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  local_list_freezes_names_before_installing_shadows();
   printf_end_of_options_protects_dash_formats();
   dynamic_string_precision_consumes_its_own_argument();
   printf_destination_may_be_a_live_array_element();

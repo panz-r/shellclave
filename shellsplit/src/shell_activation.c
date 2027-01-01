@@ -822,18 +822,32 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       continue;
     }
     if (op->kind == ACT_SHADOW) {
-      shell_source_span_t name = p->words[op->words].bytes;
-      const act_binding_t *b = act_lookup(&m->jobs, p->source, name);
-      if (b && b->kind == ACT_BIND_ARRAY)
+      act_values_t names;
+      shell_dep_error_t expand =
+          act_expand_bound(&m->jobs, p->source, p->words + op->words, op->count,
+                           args, iterator, &names);
+      if (expand != SHELL_DEP_OK)
+        return expand;
+      if (!names.count)
         return SHELL_DEP_EUNMODELED;
-      if (!b || b->scope != m->stack.depth) {
-        shell_dep_error_t st =
-            act_declare(&m->jobs, p->source,
-                        (act_binding_t){.name = name, .kind = ACT_BIND_UNSET},
-                        m->stack.depth);
-        if (st != SHELL_DEP_OK)
-          return st;
-        binding_event(m, name);
+      for (unsigned j = 0; j < names.count; j++) {
+        shell_source_span_t name = names.fields[j];
+        if (!identifier(p->source, name) ||
+            !shell_builtin_plain_scalar_name(p->source + name.start,
+                                             name.length))
+          return SHELL_DEP_EUNMODELED;
+        const act_binding_t *b = act_lookup(&m->jobs, p->source, name);
+        if (b && b->kind == ACT_BIND_ARRAY)
+          return SHELL_DEP_EUNMODELED;
+        if (!b || b->scope != m->stack.depth) {
+          shell_dep_error_t st =
+              act_declare(&m->jobs, p->source,
+                          (act_binding_t){.name = name, .kind = ACT_BIND_UNSET},
+                          m->stack.depth);
+          if (st != SHELL_DEP_OK)
+            return st;
+          binding_event(m, name);
+        }
       }
       current = (act_completion_t){0};
       continue;
@@ -2516,10 +2530,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
         r->words->role == ACT_LITERAL && spelling(s, r->words[0].bytes, "-v")) {
       op.kind = ACT_PRINT_SET;
     } else if (p->scalar_output && function && spelling(s, r->head, "local") &&
-               r->count == 1 && r->words->role == ACT_LITERAL &&
-               identifier(s, r->words->bytes) &&
-               shell_builtin_plain_scalar_name(s + r->words->bytes.start,
-                                               r->words->bytes.length)) {
+               r->count && r->words->role == ACT_LITERAL &&
+               !spelling(s, r->words->bytes, "-")) {
       op.kind = ACT_SHADOW;
     } else if (spelling(s, r->head, "[")) {
       if (!p->extended_loops || !r->count ||
