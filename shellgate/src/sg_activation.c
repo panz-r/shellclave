@@ -5253,6 +5253,14 @@ static void close_arm(void *opaque, const shell_act_case_t *v, unsigned ordinal,
     a->result.prior_status = prior;
     return;
   }
+  if (a->trace && !a->trace->error &&
+      (a->trace->view->arm_steps || a->trace->view->arm_subjects)) {
+    unsigned stamp[] = {v->forced     ? SG_ACT_FORCED_ENTRY
+                        : v->retested ? SG_ACT_RETEST_HIT
+                                      : SG_ACT_FIRST_HIT,
+                        n, credit, (unsigned)end.reason, end.byte};
+    a->trace->error = sg_trace_put(a->trace, 57, stamp, sizeof stamp);
+  }
   ++a->visited[id];
   if (failed && end.forwarded != failed) {
     note(a, SG_ACT_ARM_MASKED, v->arm, ordinal);
@@ -5281,6 +5289,12 @@ static void close_case(void *opaque, const shell_act_case_t *visit,
   const sg_act_arm_rule_t *q = a->rule->arms;
   if (q && (!q->owner.length || (q->owner.start == visit->site.start &&
                                  q->owner.length == visit->site.length))) {
+    if (a->trace && !a->trace->error &&
+        (a->trace->view->arm_steps || a->trace->view->arm_subjects)) {
+      a->trace->error =
+          sg_trace_put(a->trace, 58, visit->subject,
+                       a->trace->view->arm_subjects ? visit->length : 0);
+    }
     unsigned n = a->visited[visit->identity];
     if ((n < q->least_visits || (q->most_visits && n > q->most_visits)) &&
         a->result.finding == SG_ACT_CLEAR) {
@@ -6159,6 +6173,9 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
   sg_act_paths_t result = {.status = SG_EFFECT_UNKNOWN,
                            .analysis = SHELL_DEP_EUNMODELED};
   act_program_t p;
+  if (trace && (trace->view->arm_steps || trace->view->arm_subjects) &&
+      (!rule->arms || !entry->case_dispatch || entry->fixed_jobs))
+    return result;
   if (trace && (trace->view->fill_shapes || trace->view->input_values) &&
       !rule->queue)
     return result;

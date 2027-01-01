@@ -2598,6 +2598,11 @@ typedef struct {
   bool completions;     /* Requires reap. Project each individually reported
                            selected key and wait status together in parent
                            observation order. Bare wait supplies no key. */
+  /* Require rule.arms. Compare selected arm entry kind, attempts,
+   * credits and completion in execution order; close each owner even
+   * after zero hits. arm_subjects adds exact frozen bytes at close.
+   * No comparison across private worker schedules. */
+  bool arm_steps, arm_subjects;
 } sg_act_view_t;
 typedef struct {
   sg_effect_status_t status;
