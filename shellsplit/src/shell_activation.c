@@ -800,7 +800,17 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       const act_binding_t *saved =
           word->role == ACT_NAMED ? act_lookup(&m->jobs, p->source, word->bytes)
                                   : NULL;
-      if (word->role == ACT_RESULT) {
+      if (word->role == ACT_MEMBER) {
+        act_member_t chosen_member;
+        shell_dep_error_t pick = act_member(
+            &m->report.last_pipeline, previous_end && previous_end == body - 1u,
+            op->stage_index, op->stage_reverse, op->stage_count,
+            &chosen_member);
+        if (pick != SHELL_DEP_OK)
+          return pick;
+        raw = chosen_member.byte;
+        forwarded = chosen_member.source;
+      } else if (word->role == ACT_RESULT) {
         raw = current.byte;
         forwarded = current.forwarded;
       } else if (saved && saved->kind == ACT_BIND_RESULT) {
@@ -2016,7 +2026,9 @@ static shell_dep_error_t read_request(bool results, bool patterns, bool choices,
         if (!job_ref(s, w, false, &r.words[r.count].bytes))
           return SHELL_DEP_EUNMODELED;
       } else if (results &&
-                 (spelling(s, r.head, "test") || spelling(s, r.head, "[")) &&
+                 (spelling(s, r.head, "return") ||
+                  spelling(s, r.head, "exit") || spelling(s, r.head, "test") ||
+                  spelling(s, r.head, "[")) &&
                  quoted_member(s, w, &r.words[r.count])) {
         /* index stored on each word, never shared between operands */
       } else if (results &&
@@ -2456,6 +2468,7 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
     if (r->words[i].role == ACT_MEMBER) {
       if (!p->foreground_pipes || !p->results ||
           (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL &&
+           op.kind != ACT_RETURN_VALUE && op.kind != ACT_TERMINATE_VALUE &&
            op.kind != ACT_TEST))
         return SHELL_DEP_EUNMODELED;
       int index = r->words[i].index;
