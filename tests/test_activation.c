@@ -25446,7 +25446,31 @@ static void cd_dash_swaps_and_emits_only_the_reached_directory(void) {
         got.report.directory_changes == 3 && got.report.cwd.start == 3);
 }
 
+static void
+same_named_output_in_another_directory_cannot_extend_a_receipt(void) {
+  const char *s = "exec 3>>audit; cd /safe; pwd >&3; pwd >>audit/work";
+  unsigned n = 45;
+  shell_act_navigation_t loc = {.cwd = FIELD(n, 5)};
+  shell_act_entry_t e = clean;
+  e.location = &loc;
+  e.bank_size = strlen(s);
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  io.print_stream = true;
+  io.persist = true;
+  loc.change = nav_answer;
+  sg_act_transcript_t stream = {.path = {"/work/audit", 11},
+                                .append_only = true,
+                                .exact = {"/safe\n", 6}};
+  sg_act_rule_t rule = {.stream = &stream};
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.emissions == 1);
+  stream.path = (sg_effect_operand_bytes_t){"/wrong/audit", 12};
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_MATCH);
+}
+
 int main(void) {
+  same_named_output_in_another_directory_cannot_extend_a_receipt();
   cd_dash_swaps_and_emits_only_the_reached_directory();
   directory_output_follows_the_live_description_and_preserves_a_newline();
   pwd_capture_freezes_the_directory_before_later_changes();
