@@ -509,6 +509,9 @@ typedef struct {
   /* Each selected request requires the original cell to remain
    * current, even if a replacement would carry the same value bytes. */
   bool current_cell;
+  /* With a success-only input rule, check all contiguous completed
+   * work for retirement at this pass boundary, including transfers. */
+  bool settle_prefix;
 } sg_act_pass_t;
 /* One declared producer/consumer relation per rule. The most recent
  * reached producer in this worker must have returned an accepted raw

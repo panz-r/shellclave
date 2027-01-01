@@ -14280,7 +14280,42 @@ static void attempt_limits_are_local_to_manifest_occurrences(void) {
   st_policy_free(end);
 }
 
+static void later_acknowledgement_cannot_repair_a_missed_pass_deadline(void) {
+  const char *s = "for k in 1 2; do handle \"$k\"; ack \"$k\"; done123";
+  unsigned n = 44;
+  shell_source_span_t rows[] = {FIELD(n + 0, 1), FIELD(n + 1, 1),
+                                FIELD(n + 2, 1)};
+  shell_act_args_t initial = {rows, 3};
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = true;
+  e.positionals = &initial;
+  e.bank_size = strlen(s);
+  st_policy_t *work = shape("handle *"), *end = shape("ack *");
+  sg_act_form_t f[] = {
+      {.shape = work, .key = 1, .input_event = true},
+      {.shape = end, .key = 1, .checkpoint = SG_ACT_CHECK_ACK}};
+  sg_act_input_t input = {.success_only = true};
+  sg_act_rule_t rule = {.forms = f, .count = 2, .input = &input};
+  sg_act_pass_t pass = {.site = FIELD(0, n), .settle_prefix = true};
+  rule.pass = &pass;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "for k in 1 2; do handle \"$k\"; done; ack 2123";
+  n = 41;
+  e.bank_size = strlen(s);
+  for (unsigned j = 0; j < initial.count; ++j)
+    rows[j].start = n + j;
+  pass.site.length = (unsigned)(strstr(s, "; ack") - s);
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_INPUT_PENDING);
+  CHECK(got.pass_id == 1 && got.gap_field == 1 && got.retired_mask == 3);
+  pass.settle_prefix = false;
+  CHECK(sg_act_paths(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(work);
+  st_policy_free(end);
+}
+
 int main(void) {
+  later_acknowledgement_cannot_repair_a_missed_pass_deadline();
   attempt_limits_are_local_to_manifest_occurrences();
   revision_reopens_exact_record_without_erasing_neighbors();
   unacknowledged_success_survives_early_exit_but_not_a_hole_above_it();

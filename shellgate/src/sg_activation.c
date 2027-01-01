@@ -704,6 +704,11 @@ static void close_pass(void *opaque, const shell_act_iteration_t *visit,
   const sg_act_pass_t *rule = a->rule->pass;
   if (same_owner(rule, visit)) {
     ++a->result.completed_passes;
+    if (rule->settle_prefix && a->result.finding == SG_ACT_CLEAR) {
+      settle(a, ordinal);
+      if (a->result.finding != SG_ACT_CLEAR)
+        a->result.pass_id = visit->id;
+    }
     if (rule->whole_array.length &&
         (!visit->array.length ||
          (visit->pass < visit->extent && completion.reason != ACT_FALLTHROUGH &&
@@ -2141,7 +2146,8 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   }
   if (f.input_event && a->rule->input) {
     if (r->stage || r->worker) {
-      if (a->rule->input->retire_prefix)
+      if (a->rule->input->retire_prefix ||
+          (a->rule->pass && a->rule->pass->settle_prefix))
         return SHELL_DEP_EUNMODELED;
       a->concurrent_inputs = true;
     }
@@ -2680,6 +2686,10 @@ static void audit_function(void *opaque, shell_source_span_t site,
   }
   note(a, SG_ACT_FUNCTION, site, ordinal);
 }
+static bool missing_ledger(const sg_act_rule_t *rule) {
+  return rule->pass && rule->pass->settle_prefix &&
+         (!rule->input || !rule->input->success_only);
+}
 sg_act_result_t sg_act_evaluate(const char *source, size_t length,
                                 const shell_act_entry_t *entry,
                                 const sg_act_rule_t *rule) {
@@ -2687,7 +2697,8 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
       .inputs = entry->positionals, .rule = rule, .result = {.id = rule->id}};
   act_program_t p;
   shell_dep_error_t st =
-      ((rule->require_setup || rule->required_open) && !entry->io) ||
+      missing_ledger(rule) ||
+              ((rule->require_setup || rule->required_open) && !entry->io) ||
               (rule->input &&
                (!entry->positionals ||
                 (rule->input->retire_prefix && !rule->input->success_only)))
@@ -2744,7 +2755,8 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
   sg_act_paths_t result = {.status = SG_EFFECT_UNKNOWN,
                            .analysis = SHELL_DEP_EUNMODELED};
   act_program_t p;
-  if (((rule->require_setup || rule->required_open) && !entry->io) ||
+  if (missing_ledger(rule) ||
+      ((rule->require_setup || rule->required_open) && !entry->io) ||
       (rule->input && (!entry->positionals || (rule->input->retire_prefix &&
                                                !rule->input->success_only))))
     return result;
