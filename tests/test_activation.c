@@ -5499,7 +5499,22 @@ static void outer_continue_skips_the_inner_and_outer_suffix(void) {
         seen.count == 6);
 }
 
+static void explicit_list_bounds_are_independent(void) {
+  const char *s = " A 'B C' '' \"$@\"";
+  act_program_t p = {.source = s};
+  act_op_t op = {0};
+  CHECK(act_list_words(&p, 0, strlen(s), true, &op) == SHELL_DEP_OK &&
+        op.count == 4 && p.used == 4 && p.words[1].bytes.length == 3 &&
+        !p.words[2].bytes.length && p.words[3].role == ACT_VECTOR);
+  CHECK(act_list_words(&p, 0, strlen(s), false, &op) == SHELL_DEP_EUNMODELED &&
+        p.used == 4);
+  p.used = ACT_WORDS - 1;
+  CHECK(act_list_words(&p, 0, strlen(s), true, &op) == SHELL_DEP_ETRUNC &&
+        p.used == ACT_WORDS - 1);
+}
+
 int main(void) {
+  explicit_list_bounds_are_independent();
   outer_continue_skips_the_inner_and_outer_suffix();
   break_levels_leave_the_correct_successor();
   list_snapshot_is_not_the_function_vector();

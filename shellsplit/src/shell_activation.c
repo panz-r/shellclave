@@ -2662,3 +2662,32 @@ shell_dep_error_t act_export(act_jobs_t *state, const char *s,
       (act_binding_t){.name = name, .kind = ACT_BIND_UNSET, .exported = true};
   return SHELL_DEP_OK;
 }
+
+shell_dep_error_t act_list_words(act_program_t *p, unsigned at, unsigned end,
+                                 bool positional, act_op_t *owner) {
+  const char *s = p->source;
+  unsigned count = 0;
+  at = blanks(s, at, end);
+  while (at < end) {
+    size_t after;
+    if (!shell_source_skip_shell_word(s, end, at, &after) || after <= at ||
+        after > end)
+      return SHELL_DEP_EUNMODELED;
+    if (count == SHELL_ACT_ARGS || count == ACT_WORDS - p->used)
+      return SHELL_DEP_ETRUNC;
+    shell_source_span_t word = {at, (unsigned)after - at};
+    act_word_t *w = p->words + p->used + count;
+    if (!act_operand(s, word, (shell_source_span_t){0}, w))
+      return SHELL_DEP_EUNMODELED;
+    if (!positional && (w->role == ACT_INDEX || w->role == ACT_VECTOR))
+      return SHELL_DEP_EUNMODELED;
+    ++count;
+    at = blanks(s, (unsigned)after, end);
+    if (at < end && at == after)
+      return SHELL_DEP_EUNMODELED;
+  }
+  owner->words = p->used;
+  owner->count = count;
+  p->used += count;
+  return SHELL_DEP_OK;
+}

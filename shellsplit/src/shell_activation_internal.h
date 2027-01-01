@@ -482,4 +482,10 @@ shell_dep_error_t act_locate(const char *s, shell_source_span_t word,
                              const shell_act_directory_t *dir,
                              shell_act_directory_t *out, unsigned *skip)
     SHELL_NONNULL(1, 3, 4, 5);
+
+/* Compile a tokenizer-owned half-open list before body lowering.
+ * Only the published arena prefix is live on refusal. */
+shell_dep_error_t act_list_words(act_program_t *program, unsigned at,
+                                 unsigned end, bool positional, act_op_t *owner)
+    SHELL_NONNULL(1, 5);
 #endif
