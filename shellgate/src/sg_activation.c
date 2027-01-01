@@ -246,6 +246,7 @@ typedef struct {
     unsigned ordinal;
     unsigned char status;
     bool next;
+    shell_source_span_t destination;
   } launches[ACT_JOBS];
   struct {
     unsigned activation, pass, shell;
@@ -2482,6 +2483,7 @@ static void audit_retire(void *opaque, const shell_act_join_t *join,
   if (q->limit_backlog && pending > q->backlog)
     note(a, SG_ACT_REAP_BACKLOG, join->site, ordinal);
   if (selected & owner) {
+    a->launches[join->owner - 1].destination = join->destination;
     a->launches[join->owner - 1].status = join->raw;
     a->launches[join->owner - 1].next = join->next;
   }
@@ -2522,6 +2524,13 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     if (a->result.finding == SG_ACT_CLEAR)
       a->result.joined_worker = token;
     note(a, SG_ACT_REAP_SOURCE, r->site, r->ordinal);
+    return SHELL_DEP_OK;
+  }
+  shell_source_span_t dst = a->launches[token - 1].destination;
+  if (q->destination.length &&
+      (dst.length != q->destination.length ||
+       memcmp(r->source + dst.start, q->destination.data, dst.length))) {
+    note(a, SG_ACT_REAP_DESTINATION, r->site, r->ordinal);
     return SHELL_DEP_OK;
   }
   unsigned src = a->launches[token - 1].ordinal;
