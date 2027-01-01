@@ -814,21 +814,25 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       shell_source_span_t value;
       if (!values.count)
         return SHELL_DEP_EUNMODELED;
-      shell_source_span_t format = values.fields[0];
+      unsigned first = values.fields[0].length == 2 &&
+                       !memcmp(p->source + values.fields[0].start, "--", 2);
+      if (first == values.count)
+        return SHELL_DEP_EUNMODELED;
+      shell_source_span_t format = values.fields[first];
       unsigned escapes = 0;
       while (format.length >= 2 &&
              !memcmp(p->source + format.start + format.length - 2u, "\\n", 2)) {
         format.length -= 2;
         ++escapes;
       }
-      if (escapes && values.count > 2)
+      if (escapes && values.count - first > 2)
         return SHELL_DEP_EUNMODELED;
       if (!format.length && escapes)
         value = format;
-      else if (values.fields[0].length == 0 ||
-               p->source[values.fields[0].start] == '-' ||
-               !scalar_format(p->source, format, values.fields + 1,
-                              values.count - 1, &value))
+      else if (!values.fields[first].length ||
+               (!first && p->source[format.start] == '-') ||
+               !scalar_format(p->source, format, values.fields + first + 1,
+                              values.count - first - 1, &value))
         return SHELL_DEP_EUNMODELED;
       unsigned lost;
       st = shell_act_capture(p->source, (size_t)value.start + value.length,
@@ -845,7 +849,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         return st;
       m->report.captures++;
       m->report.trimmed += (uint64_t)lost + escapes;
-      write_event(m, op, op->capture, values.fields[0],
+      write_event(m, op, op->capture, values.fields[first],
                   (uint64_t)lost + escapes);
       binding_event(m, op->capture);
       current = (act_completion_t){0};

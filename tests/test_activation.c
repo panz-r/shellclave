@@ -16249,7 +16249,24 @@ static void capture_reads_only_selected_cells_and_defaults(void) {
         !memcmp(s + seen.arg[2], "missing", 7));
 }
 
+static void capture_double_dash_keeps_dash_led_literal(void) {
+  const char *s = "x=$(printf -- '-x\\n'); emit \"$x\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.scalar_output = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.trimmed == 1 && seen.count == 1 && !memcmp(s + seen.arg[0], "-x", 2));
+  s = "x=$(printf --)";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  capture_double_dash_keeps_dash_led_literal();
   capture_reads_only_selected_cells_and_defaults();
   local_capture_can_read_the_outer_destination();
   quoted_capture_preserves_spaces_and_interior_lines();
