@@ -227,7 +227,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     if (!context.run)
       continue;
     if (frame && frame->trace.count) {
-      if (op->kind == ACT_INCLUDE || op->kind == ACT_FOR)
+      if (op->kind == ACT_INCLUDE)
         return SHELL_DEP_EUNMODELED;
     }
     if (op->background && !m->worker) {
@@ -465,14 +465,28 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       /* A positional for-list expands before its first iteration.
        * Subsequent set -- writes cannot redirect an existing snapshot. */
       shell_source_span_t snapshot[SHELL_ACT_ARGS];
+      act_trace_t origins = {0};
+      unsigned offset = 0;
+      if (frame) {
+        origins = frame->trace;
+        offset = frame->offset;
+      }
       if (args.count)
         memcpy(snapshot, args.fields, args.count * sizeof *snapshot);
       act_completion_t last = current;
       for (unsigned j = 0; j < args.count; ++j) {
         if (op->head.length) {
-          shell_dep_error_t bound = act_store(
-              &m->jobs, p->source,
-              (act_binding_t){.name = op->head, .value = snapshot[j]});
+          act_binding_t b = {.name = op->head, .value = snapshot[j]};
+          if (origins.count) {
+            act_globs_t item = {0};
+            shell_dep_error_t st =
+                act_project_globs(&origins, offset + j, 1, 1, &item);
+            if (st != SHELL_DEP_OK)
+              return st;
+            if (item.used)
+              b.origin = item.events[0];
+          }
+          shell_dep_error_t bound = act_store(&m->jobs, p->source, b);
           if (bound != SHELL_DEP_OK)
             return bound;
         }

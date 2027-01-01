@@ -5196,7 +5196,30 @@ static void scalar_copy_keeps_the_unmatched_origin(void) {
   st_policy_free(p);
 }
 
+static void loop_items_follow_the_original_expansion(void) {
+  const char *s = "f(){ for x; do set -- fixed; op \"$x\"; done; }; f *.x *.z"
+                  "a.xb.x";
+  unsigned n = 56;
+  shell_source_span_t names[] = {FIELD(56, 3), FIELD(59, 3)};
+  shell_act_directory_t dir = {.names = names, .count = 2};
+  shell_act_entry_t e = clean;
+  e.directory = &dir;
+  e.bank_size = strlen(s);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  st_policy_t *p = shape("op *");
+  sg_act_form_t f = {.shape = p, .destructive = true};
+  sg_act_rule_t rule = {.check_globs = true, .forms = &f, .count = 1};
+  sg_act_result_t r = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(r.finding == SG_ACT_UNMATCHED && r.ordinal == 2 &&
+        r.report.requests == 3);
+  e.glob_options = SHELL_ACT_NULL;
+  r = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.report.requests == 2);
+  st_policy_free(p);
+}
+
 int main(void) {
+  loop_items_follow_the_original_expansion();
   scalar_copy_keeps_the_unmatched_origin();
   function_glob_expansion_precedes_call();
   nested_forwarding_keeps_omission_credit_local();
