@@ -6586,7 +6586,31 @@ static void case_selector_is_never_an_argv_list(void) {
         !op.status_subject && p.words[2].bytes.length == 3);
 }
 
+static void source_case_ownership_is_structural(void) {
+  const char *s = "x=A; case \"$x\" in (A|C) case B in A) ;; B) alpha ;; esac "
+                  ";& D) beta ;; esac";
+  shell_act_entry_t e = clean;
+  e.case_dispatch = true;
+  seen_t seen = {.status = {3, 71}};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 2 && report.dispatches == 2 && report.arms == 3 &&
+        report.forced_arms == 1 && report.status == 71);
+  CHECK(shell_act_analyze(s, strlen(s), &clean, observe, &seen, &report) ==
+        SHELL_DEP_EUNMODELED);
+  s = "false; case A in A) ;; esac";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        !report.status);
+  s = "case A in esac";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        !report.status && !report.arms);
+}
+
 int main(void) {
+  source_case_ownership_is_structural();
   case_selector_is_never_an_argv_list();
   case_headers_keep_their_own_boundaries();
   case_witness_is_dynamic_not_just_a_site();

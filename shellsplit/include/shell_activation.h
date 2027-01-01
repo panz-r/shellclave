@@ -232,6 +232,10 @@ typedef struct {
    * remains unchanged. Unsupported transfers and exhausted budgets never imply
    * success. */
   bool extended_loops;
+  /* Opt-in case statements over one resolved scalar or status byte.
+   * Require default case options (case-sensitive, extglob disabled).
+   * Unsupported or ambiguous reached matches refuse the proof. */
+  bool case_dispatch;
   /* Optional complete fixed CWD inventory in the bank. LC_ALL=C,
    * ordinary byte ordering, globskipdots, no GLOBIGNORE, GLOBSORT
    * overrides, extglob, globstar or nocaseglob. Use SHELL_ACT_* bits

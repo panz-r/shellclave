@@ -149,7 +149,7 @@ typedef struct {
   const char *source;
   /* Definition ranges precede the root entry point. */
   unsigned entry, definitions, root_end;
-  bool extended_loops;
+  bool extended_loops, case_dispatch;
   unsigned lexical_loops; /* Lowering only, reset at definition boundaries. */
   const shell_act_directory_t *directory;
   unsigned options;
