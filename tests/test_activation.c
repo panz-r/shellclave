@@ -22601,7 +22601,39 @@ static void saved_handle_has_presence_not_numeric_bytes(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void next_wait_singleton_and_no_child_are_distinct(void) {
+  const char *s = "alpha & wait -n";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.fixed_jobs = true;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.next_jobs = true;
+  seen.status[0] = 127;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.last_join.next && r.last_join.eligible == 1 &&
+        r.last_join.owner == 1 && r.status == 127 && !r.pending);
+  s = "wait -n";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_OK &&
+        r.status == 127 && !r.last_join.owner && !r.last_join.retired);
+  s = "alpha & beta & wait -n";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+  e.next_jobs = false;
+  s = "alpha & wait -n";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  next_wait_singleton_and_no_child_are_distinct();
   saved_handle_has_presence_not_numeric_bytes();
   saved_handle_equality_survives_retirement();
   post_wait_view_is_borrowed_only_in_the_joining_shell();

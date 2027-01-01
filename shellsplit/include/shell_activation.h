@@ -290,6 +290,9 @@ typedef struct {
   uint32_t retired;
   unsigned owner;
   unsigned char raw;
+  bool next;
+  uint32_t
+      eligible; /* For wait -n only: actual selectable set before retirement. */
 } shell_act_join_t;
 /* The provider receives only a reached request. The source and argv
  * borrow immutable storage for this callback. Supply a known raw byte
@@ -616,6 +619,11 @@ typedef struct {
   /* No inherited jobs or monitor mode. All launches succeed, child
    * identities remain stable without recycling and joins complete
    * uninterrupted. Credits represent unjoined work, not wall time. */
+  /* With fixed_jobs, opt into wait -n. All unjoined submitted jobs
+  remain eligible until selected. Any eligible member may be next;
+  no competing consumers, timeout, lost status or signal delivery.
+  Do not enable on an executor that cannot ensure these premises. */
+  bool next_jobs;
   bool fixed_jobs;
   /* In addition to fixed_jobs, require successful named coprocess
    * creation and descriptor actions, fresh ordinary name/PID storage,

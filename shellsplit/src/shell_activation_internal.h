@@ -181,6 +181,7 @@ enum { ACT_ARM_STOP, ACT_ARM_FORCE, ACT_ARM_RETEST };
 typedef struct {
   act_kind_t kind;
   act_link_t incoming;
+  bool next_job;
   shell_source_span_t site, head;
   bool declare_capture;
   shell_source_span_t capture;
@@ -227,6 +228,7 @@ typedef struct {
   void (*on_print)(void *, const act_print_t *);
   void (*on_write)(void *, const char *, const act_write_t *);
   size_t bank_size;
+  bool uses_next;
   bool conditions;
   bool scalar_output;
   bool indexed_arrays;
@@ -318,6 +320,7 @@ typedef struct {
   act_link_t next;
   bool pipe_next, merge;
   bool background;
+  bool next_job;
 } act_request_t;
 shell_dep_error_t act_request(const char *source, unsigned start, unsigned end,
                               shell_source_span_t iterator, act_request_t *out)

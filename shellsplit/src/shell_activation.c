@@ -843,6 +843,22 @@ static SHELL_NONNULL(1, 5, 6) shell_dep_error_t
     return SHELL_DEP_OK;
   return condition_truth(m, node->right, prior, args, &discarded, truth, fresh);
 }
+static SHELL_NONNULL(1, 3) shell_dep_error_t
+    next_completion(act_jobs_t *jobs, uint32_t eligible,
+                    act_completion_t *out) {
+  if (!eligible) {
+    *out = (act_completion_t){.byte = 127};
+    return SHELL_DEP_OK;
+  }
+  if ((eligible & ~jobs->completed) || (eligible & (eligible - 1)))
+    return SHELL_DEP_EUNMODELED;
+  unsigned slot = 0;
+  while (!(eligible & (UINT32_C(1) << slot)))
+    ++slot;
+  jobs->live &= ~eligible;
+  *out = (act_completion_t){.joined = slot + 1, .byte = jobs->status[slot]};
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                               bool tested, const shell_source_span_t *iterator,
                               act_completion_t *out) {
@@ -1489,8 +1505,11 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           selected[j] = p->words[op->words + j].bytes;
         act_completion_t joined;
         uint32_t prior = m->jobs.live;
-        st = act_wait_boundary(&m->jobs, p->source, selected, op->count,
-                               &joined);
+        if (op->next_job)
+          st = next_completion(&m->jobs, prior, &joined);
+        else
+          st = act_wait_boundary(&m->jobs, p->source, selected, op->count,
+                                 &joined);
         if (st != SHELL_DEP_OK)
           return st;
         if (joined.reason == ACT_BLOCKED) {
@@ -1501,6 +1520,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         ++m->report.joins;
         m->report.last_join =
             (shell_act_join_t){.site = op->site,
+                               .next = op->next_job,
+                               .eligible = op->next_job ? prior : 0,
                                .owner = joined.joined,
                                .raw = joined.byte,
                                .retired = prior & ~m->jobs.live};
@@ -2924,6 +2945,14 @@ read_request(bool arrays, bool results, bool patterns, bool choices,
          * classified. It is not a normal one-pass operand expansion. */
         r.words[r.count].bytes = w;
       } else if (spelling(s, r.head, "wait")) {
+        if (!r.count && !wait_end && spelling(s, w, "-n")) {
+          if (r.next_job)
+            return SHELL_DEP_EUNMODELED;
+          r.next_job = true;
+          r.site.length = (unsigned)after - r.site.start;
+          at = blanks(s, (unsigned)after, end);
+          continue;
+        }
         if (!r.count && !wait_end &&
             (spelling(s, w, "--") || spelling(s, w, "-f"))) {
           if (spelling(s, w, "--"))
@@ -3382,6 +3411,12 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
     } else if (spelling(s, r->head, "wait")) {
       if (function)
         return SHELL_DEP_EUNMODELED;
+      if (r->next_job) {
+        if (r->count)
+          return SHELL_DEP_EUNMODELED;
+        op.next_job = true;
+        p->uses_next = true;
+      }
       op.kind = ACT_WAIT;
       p->uses_jobs = true;
     } else if (spelling(s, r->head, "exit") || spelling(s, r->head, "return")) {
@@ -4665,6 +4700,8 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
   if (out->indexed_arrays && out->uses_jobs)
     return SHELL_DEP_EUNMODELED;
   if (out->scalar_output && (out->coprocess.length || out->uses_patterns))
+    return SHELL_DEP_EUNMODELED;
+  if (out->uses_next && (!entry->next_jobs || out->coprocess.length))
     return SHELL_DEP_EUNMODELED;
   if (out->uses_jobs && !entry->fixed_jobs)
     return SHELL_DEP_EUNMODELED;
