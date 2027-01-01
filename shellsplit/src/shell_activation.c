@@ -896,7 +896,16 @@ shell_dep_error_t act_request(const char *s, unsigned start, unsigned end,
         after > end)
       return SHELL_DEP_EUNMODELED;
     shell_source_span_t w = {at, (unsigned)after - at};
-    if (!r.head.length || (!r.count && spelling(s, r.head, "local"))) {
+    if (r.assign && !r.local && spelling(s, r.head, "PATH")) {
+      if (!atom(s, w) || shell_source_word_is_builtin(s + w.start, w.length) ||
+          spelling(s, w, "local"))
+        return SHELL_DEP_EUNMODELED;
+      r.override_path = true;
+      r.prefix = r.words[0];
+      r.head = w;
+      r.count = 0;
+      r.assign = false;
+    } else if (!r.head.length || (!r.count && spelling(s, r.head, "local"))) {
       r.local = r.head.length != 0;
       const char *eq = memchr(s + w.start, '=', w.length);
       if (eq) {
@@ -1063,6 +1072,13 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       op.definition = d;
       break;
     }
+  if (r->override_path) {
+    if (op.kind != ACT_REQUEST || (!function && r->prefix.role != ACT_LITERAL &&
+                                   r->prefix.role != ACT_NAMED))
+      return SHELL_DEP_EUNMODELED;
+    op.override_path = true;
+    op.prefix = r->prefix;
+  }
   if (r->local && (!function || !r->assign))
     return SHELL_DEP_EUNMODELED;
   if (r->assign)
@@ -1411,7 +1427,7 @@ shell_dep_error_t act_compile(const char *s, size_t length,
     st = emit_request(&p, &header.child, ACT_ALWAYS, false);
     if (st != SHELL_DEP_OK)
       return st;
-    if (p.ops[0].kind != ACT_REQUEST)
+    if (p.ops[0].kind != ACT_REQUEST || p.ops[0].override_path)
       return SHELL_DEP_EUNMODELED;
     p.ops[0].kind = ACT_DRAIN;
     p.ops[0].site = header.site;
