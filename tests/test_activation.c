@@ -38817,7 +38817,93 @@ static void frame_entry_trace(void) {
   }
 }
 
+static void frame_exit_trace(void) {
+  {
+    char bank[4096] = "f(){ shift; }; f A B";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    st_policy_t *a = shape("hit *");
+    sg_act_form_t f = {.shape = a};
+    sg_act_rule_t rule = {.forms = &f, .count = 1};
+    sg_act_frame_t q = {.definition = FIELD(0, 1)};
+    rule.frame = &q;
+    f.frame_event = true;
+    f.key = 1;
+    sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
+    CHECK(got.status == SG_EFFECT_NO_MATCH);
+    sg_act_world_t left = {bank, n, &e, &rule};
+    sg_act_view_t view = {0};
+    {
+      char bank[4096] = "f(){ shift; }; f A C";
+      unsigned n = (unsigned)strlen(bank);
+      shell_source_span_t storage[1024];
+      shell_act_numbers_t numbers;
+      CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                      &numbers) == SHELL_DEP_OK);
+      shell_act_entry_t e = clean;
+      e.extended_loops = true;
+      e.numbers = &numbers;
+      e.bank_size = numbers.used;
+      sg_act_world_t right = {bank, n, &e, &rule};
+      view.frame_returns = true;
+      CHECK(sg_act_compare(&left, &right, &view).status == SG_EFFECT_NO_MATCH);
+      view.frame_remainders = true;
+      CHECK(sg_act_compare(&left, &right, &view).status == SG_EFFECT_MATCH);
+    }
+    st_policy_free(a);
+  }
+  {
+    char bank[4096] = "f(){ return 1; }; f; :";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    st_policy_t *a = shape("hit *");
+    sg_act_form_t f = {.shape = a};
+    sg_act_rule_t rule = {.forms = &f, .count = 1};
+    sg_act_frame_t q = {.definition = FIELD(0, 1)};
+    rule.frame = &q;
+    f.frame_event = true;
+    f.key = 1;
+    sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
+    CHECK(got.status == SG_EFFECT_NO_MATCH);
+    sg_act_world_t left = {bank, n, &e, &rule};
+    sg_act_view_t view = {0};
+    {
+      char bank[4096] = "f(){ false; }; f; :";
+      unsigned n = (unsigned)strlen(bank);
+      shell_source_span_t storage[1024];
+      shell_act_numbers_t numbers;
+      CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                      &numbers) == SHELL_DEP_OK);
+      shell_act_entry_t e = clean;
+      e.extended_loops = true;
+      e.numbers = &numbers;
+      e.bank_size = numbers.used;
+      sg_act_world_t right = {bank, n, &e, &rule};
+      view.frame_returns = true;
+      CHECK(sg_act_compare(&left, &right, &view).status == SG_EFFECT_MATCH);
+      rule.frame = NULL;
+      CHECK(sg_act_compare(&left, &right, &view).status == SG_EFFECT_UNKNOWN);
+    }
+    st_policy_free(a);
+  }
+}
+
 int main(void) {
+  frame_exit_trace();
   frame_entry_trace();
   cursor_recursive_handoff();
   atomic_retirement();

@@ -6755,6 +6755,23 @@ close_call(void *opaque, const char *source, const shell_act_call_t *call,
         a->frames[x->depth].delegated_ok = true;
     }
   }
+  if (selected_frame(frame, call)) {
+    unsigned d = call->depth;
+    (void)d;
+    if (a->trace &&
+        (a->trace->view->frame_returns || a->trace->view->frame_remainders)) {
+      unsigned stamp[] = {call->depth, (unsigned)completion.reason,
+                          completion.byte, remaining.count};
+      shell_dep_error_t st = sg_trace_put(a->trace, 79, stamp, sizeof stamp);
+      if (st)
+        return st;
+      if (a->trace->view->frame_remainders) {
+        st = trace_vector(a, 80, remaining);
+        if (st)
+          return st;
+      }
+    }
+  }
   if (selected_frame(frame, call) && frame->ordered_sweep &&
       a->frames[call->depth].events != call->entry.count)
     frame_note(a, call, SG_ACT_FRAME_ORDER, completion.byte);
@@ -7402,6 +7419,9 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       (!rule->counter || entry->fixed_jobs))
     return result;
   if (trace && (trace->view->frame_steps || trace->view->frame_values) &&
+      (!rule->frame || entry->fixed_jobs))
+    return result;
+  if (trace && (trace->view->frame_returns || trace->view->frame_remainders) &&
       (!rule->frame || entry->fixed_jobs))
     return result;
   if (trace && (trace->view->fill_shapes || trace->view->input_values) &&

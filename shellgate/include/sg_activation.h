@@ -2983,6 +2983,9 @@ typedef struct {
   /* Selected call boundaries: depth, tested context, incoming
    * status and arity. Values add exact field boundaries and bytes. */
   bool frame_steps, frame_values;
+  /* Compare unwind kind, return byte and remaining width.
+   * Optionally include the live suffix, even on abrupt unwind. */
+  bool frame_returns, frame_remainders;
 } sg_act_view_t;
 typedef struct {
   sg_effect_status_t status;
