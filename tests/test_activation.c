@@ -6023,7 +6023,26 @@ static void selected_key_must_match_the_entry_item(void) {
   st_policy_free(p);
 }
 
+static void nested_events_can_be_scoped_to_the_outer_item(void) {
+  const char *s = "for x in A B; do for y in C D; do op \"$x\"; done; done";
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  st_policy_t *p = shape("op *");
+  sg_act_form_t f = {.shape = p, .key = 1, .pass_event = true};
+  sg_act_pass_t scope = {
+      .site = FIELD(0, strlen(s)), .minimum = 2, .same_item = true};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .pass = &scope};
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_PASS_MISSING);
+  scope.descendants = true;
+  sg_act_result_t r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.peak_events == 2 &&
+        r.report.iterations == 6);
+  st_policy_free(p);
+}
+
 int main(void) {
+  nested_events_can_be_scoped_to_the_outer_item();
   selected_key_must_match_the_entry_item();
   empty_pass_cannot_borrow_a_sibling_event();
   per_pass_attempt_caps_reset_between_items();

@@ -275,6 +275,7 @@ typedef struct {
   unsigned maximum;
   unsigned minimum; /* Per entered body; no debt for a zero-trip loop. */
   bool same_item;   /* Require an actual key on a list iteration. */
+  bool descendants; /* Charge nested work to the nearest selected owner. */
 } sg_act_pass_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.

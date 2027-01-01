@@ -399,8 +399,12 @@ static shell_dep_error_t pass_event(audit_t *a, const shell_act_request_t *r,
                                     const sg_act_selection_t *form) {
   const sg_act_pass_t *rule = a->rule->pass;
   const shell_act_iteration_t *visit = r->iteration;
-  if (!rule || !form->pass_event || !visit || visit->guard ||
-      !same_owner(rule, visit))
+  if (!rule || !form->pass_event)
+    return SHELL_DEP_OK;
+  if (rule->descendants)
+    while (visit && !same_owner(rule, visit))
+      visit = visit->outer;
+  if (!visit || visit->guard || !same_owner(rule, visit))
     return SHELL_DEP_OK;
   if (rule->same_item) {
     if (!form->keyed || !visit->name.length)
