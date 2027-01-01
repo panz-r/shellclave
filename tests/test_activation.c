@@ -25402,7 +25402,28 @@ static void pwd_capture_freezes_the_directory_before_later_changes(void) {
         r.captures == 1 && r.trimmed == 1 && r.captured_bytes == 7);
 }
 
+static void
+directory_output_follows_the_live_description_and_preserves_a_newline(void) {
+  const char *s = "pwd; cd /safe; pwd 1>&2; pwd/work";
+  unsigned n = 28;
+  shell_act_navigation_t loc = {.cwd = FIELD(n, 5)};
+  shell_act_entry_t e = clean;
+  e.location = &loc;
+  e.bank_size = strlen(s);
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  io.print_stream = true;
+  loc.change = nav_answer;
+  sg_act_transcript_t stream = {.inherited = 2,
+                                .exact = {"/work\n/safe\n", 12}};
+  sg_act_rule_t rule = {.stream = &stream};
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.report.prints == 3 &&
+        got.report.printed_bytes == 18 && got.emissions == 2);
+}
+
 int main(void) {
+  directory_output_follows_the_live_description_and_preserves_a_newline();
   pwd_capture_freezes_the_directory_before_later_changes();
   pwd_assignment_is_not_a_directory_change_and_failure_keeps_oldpwd();
   pipefail_observes_failed_cd_but_not_its_peer_directory();

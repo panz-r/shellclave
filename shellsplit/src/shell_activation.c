@@ -909,6 +909,30 @@ static void undo_setup(const act_program_t *p, const act_op_t *op,
       current->slot[a->src] = prior->slot[a->src];
   }
 }
+static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
+    directory_line(act_machine_t *m, const act_op_t *op,
+                   const shell_act_fds_t *fds) {
+  const act_program_t *p = m->program;
+  shell_source_span_t path = m->jobs.cwd;
+  if (!path.length || !p->io || !p->io->print_stream ||
+      !fds->slot[1].writable || m->stage || m->worker)
+    return SHELL_DEP_EUNMODELED;
+  if (path.length >= SHELL_ACT_BYTES)
+    return SHELL_DEP_ETRUNC;
+  shell_act_bytes_t bytes = {.length = path.length + 1u};
+  memcpy(bytes.bytes, p->source + path.start, path.length);
+  bytes.bytes[path.length] = '\n';
+  if (p->on_print)
+    p->on_print(m->context, &(act_print_t){p->source,
+                                           op->site,
+                                           &fds->slot[1],
+                                           &bytes,
+                                           {0},
+                                           m->report.requests});
+  ++m->report.prints;
+  m->report.printed_bytes += bytes.length;
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                               bool tested, const shell_source_span_t *iterator,
                               act_completion_t *out) {
@@ -1024,7 +1048,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       raw = (unsigned char)!ok;
       goto complete_command;
     }
-    if (op->kind == ACT_PRINT_STREAM) {
+    if (op->kind == ACT_PRINT_STREAM || op->kind == ACT_PWD) {
       shell_act_fds_t local = m->fds;
       if (op->actions) {
         bool ok;
@@ -1038,7 +1062,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           goto complete_command;
         }
       }
-      shell_dep_error_t st = print_stream(m, op, args, &local, iterator, &raw);
+      shell_dep_error_t st =
+          op->kind == ACT_PWD
+              ? directory_line(m, op, &local)
+              : print_stream(m, op, args, &local, iterator, &raw);
       if (st)
         return st;
       goto complete_command;
@@ -3740,6 +3767,9 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       op.head = target;
       op.words += first + 1u;
       op.count -= first + 1u;
+    } else if (p->io && p->io->print_stream && spelling(s, r->head, "pwd") &&
+               !r->count) {
+      op.kind = ACT_PWD;
     } else if (spelling(s, r->head, "cd")) {
       if (!r->count || op.override_path || op.environment_name.length)
         return SHELL_DEP_EUNMODELED;
@@ -4675,9 +4705,9 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       if (action_start != p->redirects) {
         act_op_t *command = p->ops + p->count - 1;
         if ((command->kind != ACT_REQUEST && command->kind != ACT_CALL &&
-             command->kind != ACT_CD && command->kind != ACT_TRANSIENT &&
-             command->kind != ACT_PERSIST && command->kind != ACT_FIXED &&
-             command->kind != ACT_PRINT_STREAM) ||
+             command->kind != ACT_PWD && command->kind != ACT_CD &&
+             command->kind != ACT_TRANSIENT && command->kind != ACT_PERSIST &&
+             command->kind != ACT_FIXED && command->kind != ACT_PRINT_STREAM) ||
             command->override_path || command->environment_name.length)
           return SHELL_DEP_EUNMODELED;
         command->first_action = action_start;
@@ -4702,12 +4732,12 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       act_op_t *item = &p->ops[p->count - 1u];
       if (item->background ||
           (item->kind != ACT_CALL && item->kind != ACT_REQUEST &&
-           item->kind != ACT_CD && item->kind != ACT_TRANSIENT &&
-           item->kind != ACT_PERSIST && item->kind != ACT_WAIT &&
-           item->kind != ACT_FIXED && item->kind != ACT_SHADOW &&
-           item->kind != ACT_PRINT_STREAM && item->kind != ACT_PRINT_SET &&
-           item->kind != ACT_TEST && item->kind != ACT_GLOB_TEST &&
-           item->kind != ACT_PIPE_QUERY))
+           item->kind != ACT_PWD && item->kind != ACT_CD &&
+           item->kind != ACT_TRANSIENT && item->kind != ACT_PERSIST &&
+           item->kind != ACT_WAIT && item->kind != ACT_FIXED &&
+           item->kind != ACT_SHADOW && item->kind != ACT_PRINT_STREAM &&
+           item->kind != ACT_PRINT_SET && item->kind != ACT_TEST &&
+           item->kind != ACT_GLOB_TEST && item->kind != ACT_PIPE_QUERY))
         return SHELL_DEP_EUNMODELED;
       item->negated = true;
     }
