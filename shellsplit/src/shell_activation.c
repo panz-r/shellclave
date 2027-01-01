@@ -1631,9 +1631,11 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
                          (unsigned)span->body_end, function, name, depth + 1u);
         if (err != SHELL_DEP_OK)
           return err;
-        /* A nested call could rebind the global iterator. */
+        /* References use the live dynamic store. The immutable snapshot
+         * determines only the next iteration's assignment, not post-call reads.
+         */
         for (unsigned j = first; j < p->count; ++j)
-          if (p->ops[j].kind == ACT_CALL)
+          if (p->ops[j].kind == ACT_CALL && !p->defs[p->ops[j].definition].end)
             return SHELL_DEP_EUNMODELED;
       }
       owner->end = p->count;
