@@ -33711,12 +33711,17 @@ static void exit_scope_deadlines(void) {
   sg_act_rule_t rule = {
       .forms = f, .count = 3, .ledger = &ledger, .exit_rule = &policy};
   policy.pledge = 1;
-  policy.before_return = true;
+  policy.before_return = policy.before_pass = true;
   sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
   CHECK(got.status == SG_EFFECT_NO_MATCH);
   s = "f(){ make A; }; f; trap 'ack A' EXIT";
   got = sg_act_evaluate(s, strlen(s), &e, &rule);
   CHECK(got.finding == SG_ACT_EXIT_UNCOVERED);
+  s = "for x in A; do make A; break; done; trap 'ack A' EXIT";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_EXIT_UNCOVERED);
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).witness.finding ==
+        SG_ACT_EXIT_UNCOVERED);
   st_policy_free(a);
   st_policy_free(b);
   st_policy_free(z);

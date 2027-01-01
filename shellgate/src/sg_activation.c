@@ -935,12 +935,18 @@ static void settle(audit_t *a, unsigned ordinal) {
     note(a, SG_ACT_INPUT_PENDING, a->inputs->fields[j], ordinal);
   }
 }
+static void check_pledges(audit_t *, shell_source_span_t, unsigned);
 static void close_pass(void *opaque, const shell_act_iteration_t *visit,
                        unsigned worker, unsigned ordinal,
                        act_completion_t completion) {
   (void)completion;
   audit_t *a = opaque;
   const sg_act_pass_t *rule = a->rule->pass;
+  if (a->rule->exit_rule && a->rule->exit_rule->before_pass &&
+      (completion.reason == ACT_FALLTHROUGH ||
+       completion.reason == ACT_BREAKING ||
+       completion.reason == ACT_CONTINUING))
+    check_pledges(a, visit->site, ordinal);
   if (a->rule->ledger)
     sg_ledger_expire(a->ledger, 0, visit->id, visit->site, &a->result);
   if (!rule)
@@ -6235,7 +6241,8 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
-  if (rule->exit_rule && rule->exit_rule->before_return &&
+  if (rule->exit_rule &&
+      (rule->exit_rule->before_return || rule->exit_rule->before_pass) &&
       !rule->exit_rule->pledge)
     return true;
   if (rule->exit_rule && (rule->exit_rule->exact_pledge) &&
