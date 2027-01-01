@@ -728,13 +728,18 @@ static shell_dep_error_t choose_result(audit_t *a, sg_act_selection_t *f) {
   f->alternative = false;
   return SHELL_DEP_OK;
 }
+static bool fd_path(const shell_act_request_t *r, const shell_act_fd_t *fd,
+                    sg_effect_operand_bytes_t cwd, sg_act_path_t *out) {
+  shell_act_request_t view = {.source = r->source, .args = {&fd->path, 1}};
+  return sg_act_path_resolve(&view, 0, cwd, out);
+}
 static shell_dep_error_t check_channels(audit_t *a,
                                         const shell_act_request_t *r,
                                         const sg_act_selection_t *form) {
   const sg_act_channels_t *c = form->channels;
   if (!c || !r->fds ||
       ((c->readable | c->writable | c->closed | c->forbidden_origins |
-        c->explicit_input | c->separate) >>
+        c->explicit_input | c->separate | c->distinct_files) >>
        SHELL_ACT_FDS))
     return SHELL_DEP_EUNMODELED;
   for (unsigned i = 0; i < SHELL_ACT_FDS; i++) {
@@ -755,6 +760,25 @@ static shell_dep_error_t check_channels(audit_t *a,
       for (unsigned j = 0; j < i; ++j)
         if ((c->separate & (1u << j)) && r->fds->slot[j].origin == slot->origin)
           bad = true;
+    }
+    if (c->distinct_files & bit) {
+      if (!slot->path.length)
+        bad = true;
+      else {
+        sg_act_path_t current;
+        if (!fd_path(r, slot, a->rule->cwd, &current))
+          return SHELL_DEP_EUNMODELED;
+        for (unsigned j = 0; j < i; ++j) {
+          const shell_act_fd_t *other = r->fds->slot + j;
+          if (!(c->distinct_files & (1u << j)) || !other->path.length)
+            continue;
+          sg_act_path_t prior;
+          if (!fd_path(r, other, a->rule->cwd, &prior))
+            return SHELL_DEP_EUNMODELED;
+          if (!sg_act_path_compare(&current, &prior))
+            bad = true;
+        }
+      }
     }
     if (bad && a->result.finding == SG_ACT_CLEAR) {
       note(a, SG_ACT_CHANNEL, r->site, r->ordinal);

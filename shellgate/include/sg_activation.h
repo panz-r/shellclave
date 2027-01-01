@@ -85,6 +85,7 @@ typedef struct {
  * condition. A grant describes a capability, never actual byte use. */
 typedef struct {
   unsigned readable, writable, closed;
+  unsigned distinct_files; /* Require pairwise distinct lexical file names. */
   unsigned separate;       /* Require live, pairwise distinct descriptions. */
   unsigned explicit_input; /* Require readable file or implicit worker null. */
   unsigned

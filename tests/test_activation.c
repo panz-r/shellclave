@@ -8296,7 +8296,39 @@ static void independent_open_is_not_a_duplicated_stream(void) {
   st_policy_free(p);
 }
 
+static void different_descriptions_can_target_the_same_name(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  st_policy_t *p = shape("alpha");
+  sg_act_channels_t channels = {0};
+  sg_act_form_t form = {.shape = p, .channels = &channels};
+  sg_act_rule_t rule = {
+      .forms = &form, .count = 1, .check_channels = true, .cwd = {"/work", 5}};
+  const char *s;
+  sg_act_result_t r;
+  channels.distinct_files = 6;
+  s = "alpha >log 2>/work/log";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_CHANNEL);
+  s = "alpha >log 2>/work/errors";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = "alpha >log 2>&1";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_CHANNEL);
+  s = "alpha >log";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_CHANNEL);
+  rule.cwd = (sg_effect_operand_bytes_t){0};
+  s = "alpha >log 2>/work/log";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  different_descriptions_can_target_the_same_name();
   independent_open_is_not_a_duplicated_stream();
   worker_redirect_list_can_preserve_ambient_stdin();
   stdin_must_not_come_from_any_ambient_number();
