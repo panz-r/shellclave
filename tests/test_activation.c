@@ -13569,7 +13569,24 @@ static void quoted_hole_is_one_empty_argument_not_a_missing_word(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void sparse_dispatch_visits_only_defined_indices(void) {
+  const char *s = "jobs=([2]=a [5]=b); for i in \"${!jobs[@]}\"; do dispatch "
+                  "\"${jobs[i]}\"; jobs=([5]=c [7]=d); done; for v in "
+                  "\"${jobs[@]}\"; do alpha \"$v\"; done";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.indexed_arrays = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.iterations == 4 && seen.count == 4 && s[seen.arg[0]] == 'a' &&
+        s[seen.arg[1]] == 'c' && s[seen.arg[3]] == 'd' &&
+        s[seen.item[1]] == '5');
+}
+
 int main(void) {
+  sparse_dispatch_visits_only_defined_indices();
   quoted_hole_is_one_empty_argument_not_a_missing_word();
   indexed_vectors_are_opt_in_and_do_not_create_phantom_fields();
   indexed_initializer_requires_a_complete_bounded_plan();

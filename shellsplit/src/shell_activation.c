@@ -4010,13 +4010,15 @@ shell_dep_error_t act_list_words(act_program_t *p, unsigned at, unsigned end,
       return SHELL_DEP_ETRUNC;
     shell_source_span_t word = {at, (unsigned)after - at};
     act_word_t *w = p->words + p->used + count;
-    if (!act_operand(s, word, (shell_source_span_t){0}, w) &&
+    if (!(p->indexed_arrays && act_array_word(s, word, w)) &&
+        !act_operand(s, word, (shell_source_span_t){0}, w) &&
         !(p->choices && act_choice_decode(s, word, w))) {
       if (!act_pattern_word(s, word))
         return SHELL_DEP_EUNMODELED;
       *w = (act_word_t){.role = ACT_PATHNAME, .bytes = word};
     }
-    if (!positional && (w->role == ACT_INDEX || w->role == ACT_VECTOR))
+    if (!positional && (w->role == ACT_INDEX || w->role == ACT_VECTOR ||
+                        (w->role == ACT_ELEMENT && w->other == ACT_INDEX)))
       return SHELL_DEP_EUNMODELED;
     ++count;
     at = blanks(s, (unsigned)after, end);
