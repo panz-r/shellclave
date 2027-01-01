@@ -2331,7 +2331,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         return st;
       if (child.reason == ACT_BREAKING || child.reason == ACT_CONTINUING)
         return SHELL_DEP_EUNMODELED;
-      if (child.reason == ACT_ABORT || child.reason == ACT_TERMINATE) {
+      if (child.reason == ACT_HANDOFF || child.reason == ACT_ABORT ||
+          child.reason == ACT_TERMINATE) {
         current = child;
         break;
       }
@@ -3368,7 +3369,7 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       op.words += first;
       op.count -= first;
     } else if (spelling(s, r->head, "exec")) {
-      if (!p->handoffs || function || r->background || r->capture.length ||
+      if (!p->handoffs || r->background || r->capture.length ||
           p->foreground_pipes || p->subshells || p->io ||
           r->environment_name.length || r->override_path || !r->count ||
           r->words[0].role != ACT_LITERAL)

@@ -24146,6 +24146,22 @@ static void exec_forms_do_not_authorize_an_ordinary_call(void) {
   st_policy_free(p);
 }
 
+static void handoff_crosses_tested_call_and_discards_exit_registration(void) {
+  const char *s = "f(){ exec worker \"$@\"; late; }; g(){ f \"$1\"; later; }; "
+                  "id=A; trap \"receipt $id\" EXIT; g key || recover";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.handoffs = true;
+  e.exit_actions = true;
+  seen.status[0] = 6;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && seen.depth[0] == 2 && r.calls == 2 && r.replaced &&
+        !r.action_ran && r.status == 6 &&
+        seen.arg[0] == (unsigned)(strstr(s, "key") - s));
+}
+
 static void exec_cannot_hide_a_lost_positional_record(void) {
   const char *s = "shift; exec workerAB";
   unsigned n = (unsigned)strlen(s) - 2;
@@ -24166,6 +24182,7 @@ static void exec_cannot_hide_a_lost_positional_record(void) {
 
 int main(void) {
   exec_cannot_hide_a_lost_positional_record();
+  handoff_crosses_tested_call_and_discards_exit_registration();
   exec_forms_do_not_authorize_an_ordinary_call();
   exec_stops_the_list_and_requires_an_explicit_premise();
   replacement_ignores_errexit_and_negation();
