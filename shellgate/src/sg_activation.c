@@ -3464,6 +3464,13 @@ static void audit_record(void *opaque, const act_record_event_t *event) {
   const shell_act_record_t *r = event->record;
   if (q->feed != event->feed)
     return;
+  if (q->settle_before_read && a->result.finding == SG_ACT_CLEAR) {
+    uint64_t due = a->result.read_rows & ~a->result.delivered;
+    if (due) {
+      a->result.row = shell_ctz64(due) + 1u;
+      note(a, SG_ACT_QUEUE_UNSETTLED, event->site, event->ordinal);
+    }
+  }
   a->latest_read = event->identity;
   if (r->start == r->next)
     return;

@@ -475,7 +475,9 @@ typedef struct {
                      */
   bool retire_on_success; /* All rows retired at zero shell exit. */
   bool bound_window;
-  unsigned window; /* Distinct read but unretired rows. */
+  unsigned window;         /* Distinct read but unretired rows. */
+  bool settle_before_read; /* Prior whole rows credited before the next read,
+                              even EOF. */
 } sg_act_queue_t;
 typedef enum {
   SG_ACT_ROW_DELIVER,
@@ -1196,6 +1198,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_QUEUE_UNSETTLED,
   SG_ACT_QUEUE_SEAL,
   SG_ACT_QUEUE_WINDOW,
   SG_ACT_QUEUE_UNRETIRED,
