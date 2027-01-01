@@ -323,6 +323,12 @@ typedef struct {
    * remains unchanged. Unsupported transfers and exhausted budgets never imply
    * success. */
   bool extended_loops;
+  /* Opt-in foreground simple pipelines, up to SHELL_ACT_STAGES. Requires
+   * IO, no job control, lastpipe off, successful pipe creation and all
+   * members completing normally. Model outcomes for the actual plumbing
+   * including any peer effects. Enumeration is not execution order.
+   * No background groups, shell-changing stages or nested stage bodies. */
+  bool foreground_pipes, pipefail; /* Initial pipefail when enabled. */
   /* Opt-in case statements over one resolved scalar or status byte.
    * Require default case options (nounset off, case-sensitive, extglob
    * disabled). Unsupported or ambiguous reached matches refuse the proof. */

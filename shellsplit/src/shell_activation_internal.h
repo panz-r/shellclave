@@ -163,7 +163,7 @@ typedef struct {
   const char *source;
   /* Definition ranges precede the root entry point. */
   unsigned entry, definitions, root_end;
-  bool extended_loops, case_dispatch, pipefail;
+  bool extended_loops, case_dispatch, pipefail, foreground_pipes;
   void (*on_case_end)(void *, const shell_act_case_t *, unsigned);
   unsigned case_probe_limit;
   unsigned lexical_loops; /* Lowering only, reset at definition boundaries. */
@@ -224,6 +224,7 @@ typedef struct {
   shell_source_span_t environment_name;
   act_word_t prefix;
   act_link_t next;
+  bool pipe_next, merge;
   bool background;
 } act_request_t;
 shell_dep_error_t act_request(const char *source, unsigned start, unsigned end,

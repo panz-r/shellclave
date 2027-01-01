@@ -1585,6 +1585,12 @@ read_request(bool patterns, act_program_t *plan, const char *s, unsigned start,
   }
   if (!r.head.length)
     return SHELL_DEP_EUNMODELED;
+  if (plan && plan->foreground_pipes &&
+      act_pipe_link(s, at, end, &r.merge, &r.after)) {
+    r.pipe_next = true;
+    *out = r;
+    return SHELL_DEP_OK;
+  }
   shell_dep_error_t e = connector(s, at, end, &r);
   if (e == SHELL_DEP_OK)
     *out = r;
@@ -2209,25 +2215,42 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
                   (s[at + 1u] == ' ' || s[at + 1u] == '\t');
     if (negate)
       at = blanks(s, at + 1u, end);
-    unsigned action_start = p->redirects;
-    shell_dep_error_t st =
-        read_request(true, p->io ? p : NULL, s, at, end, iterator, &request);
-    if (st != SHELL_DEP_OK)
-      return st;
-    if (request.background && (depth || function || link != ACT_ALWAYS))
-      return SHELL_DEP_EUNMODELED;
-    st = emit_request(p, &request, link, function);
-    if (st != SHELL_DEP_OK)
-      return st;
-    if (action_start != p->redirects) {
-      act_op_t *command = p->ops + p->count - 1;
-      if ((command->kind != ACT_REQUEST && command->kind != ACT_CALL &&
-           command->kind != ACT_FIXED) ||
-          command->override_path || command->environment_name.length)
+    unsigned first_leaf = p->count;
+    for (;;) {
+      unsigned action_start = p->redirects;
+      shell_dep_error_t st =
+          read_request(true, p->io ? p : NULL, s, at, end, iterator, &request);
+      if (st != SHELL_DEP_OK)
+        return st;
+      if (request.background && (depth || function || link != ACT_ALWAYS))
         return SHELL_DEP_EUNMODELED;
-      command->first_action = action_start;
-      command->actions = p->redirects - action_start;
+      st = emit_request(p, &request, ACT_ALWAYS, function);
+      if (st != SHELL_DEP_OK)
+        return st;
+      if (action_start != p->redirects) {
+        act_op_t *command = p->ops + p->count - 1;
+        if ((command->kind != ACT_REQUEST && command->kind != ACT_CALL &&
+             command->kind != ACT_FIXED) ||
+            command->override_path || command->environment_name.length)
+          return SHELL_DEP_EUNMODELED;
+        command->first_action = action_start;
+        command->actions = p->redirects - action_start;
+      }
+
+      if (!request.pipe_next)
+        break;
+      p->ops[p->count - 1].pipe_both = request.merge;
+      if (p->count - first_leaf >= SHELL_ACT_STAGES)
+        return SHELL_DEP_ETRUNC;
+      at = request.after;
     }
+    if (p->count > first_leaf + 1u) {
+      shell_dep_error_t grouped = act_pipe_group(p, first_leaf, link, negate);
+      if (grouped != SHELL_DEP_OK)
+        return grouped;
+      negate = false;
+    } else
+      p->ops[first_leaf].incoming = link;
     if (negate) {
       act_op_t *item = &p->ops[p->count - 1u];
       if (item->background ||
@@ -2244,7 +2267,7 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
 }
 static bool drain_reserved(const char *s, shell_source_span_t n,
                            shell_source_span_t owner);
-static shell_dep_error_t compile_profile(bool extended, bool cases,
+static shell_dep_error_t compile_profile(bool extended, bool cases, bool pipes,
                                          const shell_act_io_t *io,
                                          const char *s, size_t length,
                                          act_program_t *out) {
@@ -2255,6 +2278,7 @@ static shell_dep_error_t compile_profile(bool extended, bool cases,
   act_program_t p = {.source = s,
                      .extended_loops = extended,
                      .case_dispatch = cases,
+                     .foreground_pipes = pipes,
                      .io = io,
                      .definitions = inv.definitions,
                      .errexit = inv.errexit};
@@ -2564,8 +2588,9 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
   if (!entry->clean_entry || !entry->ordinary_bindings ||
       entry->character_mode > SHELL_DEP_ENTRY_CHARACTERS_UTF8)
     return SHELL_DEP_EUNMODELED;
-  shell_dep_error_t st = compile_profile(
-      entry->extended_loops, entry->case_dispatch, entry->io, s, n, out);
+  shell_dep_error_t st =
+      compile_profile(entry->extended_loops, entry->case_dispatch,
+                      entry->foreground_pipes, entry->io, s, n, out);
   if (st != SHELL_DEP_OK)
     return st;
   if (entry->initial_count) {
@@ -2612,6 +2637,9 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
     return SHELL_DEP_EUNMODELED;
   if (out->uses_jobs && !entry->fixed_jobs)
     return SHELL_DEP_EUNMODELED;
+  if (entry->foreground_pipes && (!entry->io || out->uses_jobs))
+    return SHELL_DEP_EUNMODELED;
+  out->pipefail = entry->foreground_pipes && entry->pipefail;
   out->search = entry->search;
   out->case_probe_limit = entry->case_probe_limit;
   out->character_mode = entry->character_mode;
@@ -3198,7 +3226,7 @@ shell_dep_error_t act_list_words(act_program_t *p, unsigned at, unsigned end,
 
 shell_dep_error_t act_compile(const char *s, size_t length,
                               act_program_t *out) {
-  return compile_profile(false, false, NULL, s, length, out);
+  return compile_profile(false, false, false, NULL, s, length, out);
 }
 
 shell_dep_error_t act_predicate(const char *s, const shell_source_span_t *v,

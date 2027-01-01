@@ -8897,7 +8897,60 @@ static void stage_group_owns_the_outer_connector(void) {
   CHECK(act_pipe_group(&p, ACT_OPS - 2, ACT_AND, false) == SHELL_DEP_ETRUNC);
 }
 
+static void pipeline_syntax_is_opt_in_and_all_or_unknown(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  e.foreground_pipes = true;
+  const char *s;
+  s = "alpha | beta | gamma";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 3 && report.pipelines == 1 &&
+        report.last_pipeline.count == 3);
+  s = "false && alpha | beta || gamma";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && !report.pipelines);
+  s = "alpha >ok |& beta";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.err_fd[0] == 11 && seen.out_fd[0] == 11);
+  s = "! false | true && beta";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        !seen.count && report.status == 1);
+  s = "alpha | beta & wait";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) !=
+            SHELL_DEP_OK &&
+        !seen.count);
+  s = "a(){ true; }; alpha | a";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) !=
+            SHELL_DEP_OK &&
+        !seen.count);
+  s = "alpha |";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) !=
+            SHELL_DEP_OK &&
+        !seen.count);
+  e.foreground_pipes = false;
+  s = "alpha | beta";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) !=
+            SHELL_DEP_OK &&
+        !seen.count);
+}
+
 int main(void) {
+  pipeline_syntax_is_opt_in_and_all_or_unknown();
   stage_group_owns_the_outer_connector();
   single_pipe_and_logical_or_are_distinct();
   pipefail_is_read_at_each_reached_group();
