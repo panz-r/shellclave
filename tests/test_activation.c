@@ -87,7 +87,21 @@ static void tested_context_and_skipped_suffix_are_distinct(void) {
   }
 }
 
+static void canonical_call_fields_do_not_reparse_values(void) {
+  shell_source_span_t fields[] = {FIELD(4, 3), FIELD(8, 0), FIELD(4, 3)};
+  shell_act_request_t r = {
+      .source = "cmd A B ", .command = FIELD(0, 3), .args = {fields, 3}};
+  char buf[32] = {'x'};
+  size_t n;
+  CHECK(shell_act_netargv(&r, NULL, 0, &n) == SHELL_DEP_ETRUNC && n == 21);
+  CHECK(shell_act_netargv(&r, buf, n - 1u, &n) == SHELL_DEP_ETRUNC &&
+        buf[0] == 'x');
+  CHECK(shell_act_netargv(&r, buf, sizeof buf, &n) == SHELL_DEP_OK &&
+        !memcmp(buf, "3:cmd,3:A B,0:,3:A B,", n));
+}
+
 int main(void) {
+  canonical_call_fields_do_not_reparse_values();
   tested_context_and_skipped_suffix_are_distinct();
   same_definition_requires_actual_descent();
   mixed_expansion_keeps_empty_members();

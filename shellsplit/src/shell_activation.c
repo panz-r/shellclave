@@ -103,3 +103,29 @@ act_completion_t act_complete(unsigned char raw, bool errexit, bool tested,
                                                   : ACT_FALLTHROUGH;
   return (act_completion_t){raw, reason};
 }
+
+shell_dep_error_t shell_act_netargv(const shell_act_request_t *r, char *bytes,
+                                    size_t capacity, size_t *written) {
+  size_t need = 0;
+  for (unsigned i = 0; i <= r->args.count; ++i) {
+    shell_source_span_t span = i ? r->args.fields[i - 1u] : r->command;
+    size_t n;
+    if (shell_netstring_encoded_length(span.length, &n) != SHELL_NETSTRING_OK ||
+        n > SIZE_MAX - need)
+      return SHELL_DEP_ETRUNC;
+    need += n;
+  }
+  *written = need;
+  if (need > capacity)
+    return SHELL_DEP_ETRUNC;
+  size_t at = 0;
+  for (unsigned i = 0; i <= r->args.count; ++i) {
+    shell_source_span_t span = i ? r->args.fields[i - 1u] : r->command;
+    size_t n;
+    if (shell_netstring_write(bytes + at, capacity - at, r->source + span.start,
+                              span.length, &n) != SHELL_NETSTRING_OK)
+      return SHELL_DEP_EUNMODELED;
+    at += n;
+  }
+  return SHELL_DEP_OK;
+}

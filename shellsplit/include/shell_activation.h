@@ -20,6 +20,26 @@ typedef struct {
 shell_dep_error_t shell_act_slice(shell_act_args_t args, int offset,
                                   bool limited, unsigned length,
                                   shell_act_args_t *out) SHELL_NONNULL(5);
+
+/* The provider receives only a reached request. The source and argv
+ * borrow immutable storage for this callback. Supply a known raw byte
+ * under an explicit invocation contract, or return EUNMODELED. This
+ * interface never invokes the requested program. */
+typedef struct {
+  const char *source;
+  shell_source_span_t site, command;
+  shell_act_args_t args;
+  unsigned ordinal, depth;
+  bool tested;
+} shell_act_request_t;
+typedef shell_dep_error_t (*shell_act_model_fn)(
+    const shell_act_request_t *request, unsigned char *raw, void *context);
+/* Encode actual fields directly. A short capacity reports the required
+ * byte count without changing the destination (NULL at zero capacity).
+ * Source, field storage, output bytes and size result are disjoint. */
+shell_dep_error_t shell_act_netargv(const shell_act_request_t *request,
+                                    char *bytes, size_t capacity,
+                                    size_t *written) SHELL_NONNULL(1, 4);
 #ifdef __cplusplus
 }
 #endif
