@@ -24229,6 +24229,25 @@ static void pipeline_stage_exec_is_not_root_replacement(void) {
         r.last_pipeline.bytes[0] == 19 && !r.last_pipeline.bytes[1]);
 }
 
+static void normal_and_replaced_paths_can_share_a_byte(void) {
+  const char *s = "probe && exec worker";
+  shell_act_entry_t e = clean;
+  e.handoffs = true;
+  st_policy_t *p = shape("probe"), *q = shape("worker");
+  sg_act_form_t f[] = {{.shape = p, .alternative = true, .other = 1},
+                       {.shape = q,
+                        .handoff = true,
+                        .raw = 1,
+                        .alternative = true,
+                        .other = 255}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_paths_t v = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(v.complete && v.routes == 3 && v.normal[0] == 2 && !v.normal[3] &&
+        v.replaced[0] == 2 && v.replaced[3] == (UINT64_C(1) << 63));
+  st_policy_free(p);
+  st_policy_free(q);
+}
+
 static void exec_cannot_hide_a_lost_positional_record(void) {
   const char *s = "shift; exec workerAB";
   unsigned n = (unsigned)strlen(s) - 2;
@@ -24249,6 +24268,7 @@ static void exec_cannot_hide_a_lost_positional_record(void) {
 
 int main(void) {
   exec_cannot_hide_a_lost_positional_record();
+  normal_and_replaced_paths_can_share_a_byte();
   pipeline_stage_exec_is_not_root_replacement();
   exec_setup_failure_can_recover_but_successor_failure_cannot();
   exec_in_a_worker_returns_through_wait_only();

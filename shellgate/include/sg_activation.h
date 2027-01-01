@@ -1877,7 +1877,8 @@ typedef struct {
    * A truncated route tree or an early witness publishes no partial
    * sets as a complete result. Bounds count actual requests per route. */
   bool complete;
-  uint64_t normal[4], aborted[4];
+  uint64_t normal[4], aborted[4],
+      replaced[4]; /* Disjoint termination kinds, not disjoint byte values. */
   /* All completed groups, independent of the final shell byte. Sets
    * are projections, not a reconstruction of feasible status tuples. */
   sg_act_outcomes_t pipeline_raw, pipeline_exposed;
