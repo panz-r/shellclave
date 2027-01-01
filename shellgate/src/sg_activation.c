@@ -58,6 +58,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
           f->resource != selected->resource || f->expose != selected->expose ||
           f->data != selected->data || f->stream != selected->stream ||
           f->channels != selected->channels ||
+          f->result_fence != selected->result_fence ||
           f->result_family != selected->result_family ||
           f->handler != selected->handler ||
           f->flow_role != selected->flow_role ||
@@ -110,6 +111,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
                               .data = selected->data,
                               .stream = selected->stream,
                               .channels = selected->channels,
+                              .result_fence = selected->result_fence,
                               .result_family = selected->result_family,
                               .handler = selected->handler,
                               .flow_role = selected->flow_role,
@@ -4067,6 +4069,18 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
         break;
       }
   }
+  if (f.result_fence) {
+    if (!a->rule->required_family)
+      return SHELL_DEP_EUNMODELED;
+    if (a->result.pending_results && a->result.finding == SG_ACT_CLEAR) {
+      note(a, SG_ACT_RESULT_FENCE, r->site, r->ordinal);
+      for (unsigned j = 0; j < r->ordinal; ++j)
+        if (a->stage_keys[j].due) {
+          a->result.other_ordinal = j;
+          break;
+        }
+    }
+  }
   st = handler_event(a, r, &f, false);
   if (st != SHELL_DEP_OK)
     return st;
@@ -4197,6 +4211,8 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       if (clear && a->result.finding != SG_ACT_CLEAR)
         a->result.helper = child.executable;
     }
+    if (nested.result_fence || nested.result_family)
+      return SHELL_DEP_EUNMODELED;
     st = handler_event(a, &child, &nested, true);
     if (st != SHELL_DEP_OK)
       return st;

@@ -1186,6 +1186,9 @@ typedef struct {
   const sg_act_channels_t *channels; /* Borrow through evaluation. */
   const sg_act_data_form_t *data;
   const sg_act_handler_t *handler; /* NULL for non-handlers. */
+  bool result_fence;      /* Direct publication requires all prior demanded
+                           * results settled before this request can supply any
+                           * credit. */
   uint64_t result_family; /* Nonzero labels this direct request's result. */
 } sg_act_form_t;
 /* field is the one-based actual helper head. Borrow an independent
@@ -1279,6 +1282,9 @@ typedef struct {
   const sg_act_channels_t *channels; /* Borrow through evaluation. */
   const sg_act_data_form_t *data;
   const sg_act_handler_t *handler; /* NULL for non-handlers. */
+  bool result_fence;      /* Direct publication requires all prior demanded
+                           * results settled before this request can supply any
+                           * credit. */
   uint64_t result_family; /* Nonzero labels this direct request's result. */
 } sg_act_selection_t;
 /* On success the key span borrows the reached request's source. */
@@ -2072,6 +2078,7 @@ typedef enum {
   SG_ACT_HANDLER,
   SG_ACT_EXTRA_HANDLER,
   SG_ACT_RESULT_PEAK,
+  SG_ACT_RESULT_FENCE,
   SG_ACT_RESULT_ORDER,
   SG_ACT_MISSING_HANDLER,
   SG_ACT_RESOURCE_BARRIER,
