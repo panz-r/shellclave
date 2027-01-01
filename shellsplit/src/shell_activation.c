@@ -1200,7 +1200,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       goto complete_command;
     }
     if (op->kind == ACT_CD) {
-      if (m->stage || !p->location || !p->location->change)
+      if (!p->location || !p->location->change)
         return SHELL_DEP_EUNMODELED;
       const shell_act_navigation_t *nav = p->location;
       if (op->actions || op->pipe_both) {
@@ -1252,7 +1252,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
               spelling(p->source, name, "CDPATH"))
             return SHELL_DEP_EUNMODELED;
         }
-        m->jobs.cwd = next_dir;
+        if (!m->stage)
+          m->jobs.cwd = next_dir;
         ++m->report.directory_changes;
         raw = 0;
       } else if (domain == SHELL_ACT_CD_FAIL) {

@@ -25333,7 +25333,31 @@ cd_opens_in_the_old_directory_and_failed_setup_cancels_the_change(void) {
         got.report.directory_changes == 1 && got.report.cwd.start == 3);
 }
 
+static void pipefail_observes_failed_cd_but_not_its_peer_directory(void) {
+  const char *s = "cd /other | bin/x; cd /bad | bin/x/work";
+  unsigned n = 34;
+  shell_act_navigation_t loc = {.cwd = FIELD(n, 5)};
+  shell_act_entry_t e = clean;
+  e.location = &loc;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  loc.change = nav_answer;
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  e.foreground_pipes = true;
+  e.pipefail = true;
+  shell_act_candidate_t table[] = {{"/work/bin/x", 11, 2}};
+  shell_act_search_t search = {.candidates = table, .count = 1};
+  e.search = &search;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(r.status == 1 && r.cwd.start == n && r.directory_failures == 1 &&
+        r.directory_changes == 1 && seen.executables[0] == 2 &&
+        seen.executables[1] == 2 && r.last_pipeline.bytes[0] == 1);
+}
+
 int main(void) {
+  pipefail_observes_failed_cd_but_not_its_peer_directory();
   cd_opens_in_the_old_directory_and_failed_setup_cancels_the_change();
   worker_directory_does_not_redirect_a_sibling_or_the_waiting_shell();
   directory_choice_drives_path_grants_and_has_no_direct_default();
