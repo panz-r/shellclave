@@ -1507,3 +1507,37 @@ shell_dep_error_t act_writer_close(act_jobs_t *state, const char *s,
   state->pipe.writers &= ~(UINT32_C(1) << (token - 1u));
   return SHELL_DEP_OK;
 }
+
+shell_dep_error_t act_drain_start(act_jobs_t *state, shell_source_span_t name,
+                                  shell_source_span_t site,
+                                  unsigned char after_eof) {
+  if (state->pipe.child)
+    return SHELL_DEP_EUNMODELED;
+  unsigned token;
+  shell_dep_error_t st = act_launch(state, site, &token);
+  if (st != SHELL_DEP_OK)
+    return st;
+  state->pipe.child = token;
+  state->pipe.name = name;
+  state->pipe.writers = 1;
+  state->pipe.issued = 1;
+  state->pipe.completion = after_eof;
+  return SHELL_DEP_OK;
+}
+bool act_drain_pid(const act_jobs_t *state, const char *s,
+                   shell_source_span_t name) {
+  shell_source_span_t base = state->pipe.name;
+  return state->pipe.child && name.length == base.length + 4u &&
+         !memcmp(s + name.start, s + base.start, base.length) &&
+         !memcmp(s + name.start + base.length, "_PID", 4u);
+}
+shell_dep_error_t act_drain_capture(act_jobs_t *state, const char *s,
+                                    shell_source_span_t name,
+                                    shell_source_span_t pid) {
+  if (!act_drain_pid(state, s, pid) || !state->pipe.writers)
+    return SHELL_DEP_EUNMODELED;
+  return act_store(state, s,
+                   (act_binding_t){.name = name,
+                                   .kind = ACT_BIND_JOB,
+                                   .token = state->pipe.child});
+}

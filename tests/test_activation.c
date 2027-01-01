@@ -1681,7 +1681,29 @@ static void closing_the_original_leaves_duplicated_writers(void) {
         jobs.pipe.writers == 4);
 }
 
+static void named_drain_pid_is_not_the_latest_other_launch(void) {
+  act_jobs_t state = {0};
+  const char *s = "C_PIDpQ_PIDf";
+  unsigned t;
+  CHECK(act_drain_start(&state, FIELD(0, 1), FIELD(0, 5), 9) == SHELL_DEP_OK &&
+        state.pipe.child == 1 && state.live == 1 && !state.completed);
+  CHECK(act_launch(&state, FIELD(5, 1), &t) == SHELL_DEP_OK && t == 2);
+  CHECK(act_drain_capture(&state, s, FIELD(5, 1), FIELD(6, 5)) ==
+        SHELL_DEP_EUNMODELED);
+  CHECK(act_drain_capture(&state, s, FIELD(5, 1), FIELD(0, 5)) ==
+            SHELL_DEP_OK &&
+        act_select_job(&state, s, FIELD(5, 1), &t) == SHELL_DEP_OK && t == 1);
+  CHECK(act_writer_bind(&state, s, FIELD(11, 1), 1) == SHELL_DEP_OK &&
+        act_writer_close(&state, s, FIELD(11, 1)) == SHELL_DEP_OK);
+  CHECK(act_drain_capture(&state, s, FIELD(5, 1), FIELD(0, 5)) ==
+            SHELL_DEP_EUNMODELED &&
+        act_select_job(&state, s, FIELD(5, 1), &t) == SHELL_DEP_OK);
+  CHECK(act_drain_start(&state, FIELD(0, 1), FIELD(0, 5), 0) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  named_drain_pid_is_not_the_latest_other_launch();
   closing_the_original_leaves_duplicated_writers();
   descriptor_spellings_are_not_descriptor_duplicates();
   submitted_key_and_action_status_are_independent();

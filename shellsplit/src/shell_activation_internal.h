@@ -301,4 +301,16 @@ shell_dep_error_t act_writer_duplicate(act_jobs_t *state, const char *s,
 shell_dep_error_t act_writer_close(act_jobs_t *state, const char *s,
                                    shell_source_span_t name)
     SHELL_NONNULL(1, 2);
+
+/* The named PID is stable only while the original drain cannot have
+ * completed. Explicit saved handles remain valid after the final close. */
+shell_dep_error_t act_drain_start(act_jobs_t *state, shell_source_span_t name,
+                                  shell_source_span_t site,
+                                  unsigned char after_eof) SHELL_NONNULL(1);
+bool act_drain_pid(const act_jobs_t *state, const char *source,
+                   shell_source_span_t name) SHELL_NONNULL(1, 2);
+shell_dep_error_t act_drain_capture(act_jobs_t *state, const char *source,
+                                    shell_source_span_t name,
+                                    shell_source_span_t pid)
+    SHELL_NONNULL(1, 2);
 #endif
