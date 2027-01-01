@@ -35784,12 +35784,26 @@ static void counter_retry_window(void) {
     rule.counter = &q;
     f.pass_event = true;
     f.key = 1;
-    sg_act_outcomes_t ok = {{1}};
+    sg_act_outcomes_t ok = {{1}}, retry = {{128}};
     q.credit = &ok;
+    q.retry_after = &retry;
     q.stop_on_credit = true;
     f.raw = 7;
     sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
     CHECK(got.status == SG_EFFECT_NO_MATCH);
+    {
+      char other[4096] = "for ((i=0;i<2;i++)); do hit A || hit B; done";
+      unsigned length = (unsigned)strlen(other);
+      shell_act_numbers_t alt;
+      shell_source_span_t slots[41];
+      CHECK(shell_act_prepare_numbers(other, length, sizeof other, -8, 41,
+                                      slots, &alt) == SHELL_DEP_OK);
+      shell_act_entry_t view = e;
+      view.bank_size = alt.used;
+      view.numbers = &alt;
+      sg_act_result_t bad = sg_act_evaluate(other, length, &view, &rule);
+      CHECK(bad.finding == SG_ACT_COUNTER_RETRY);
+    }
     f.raw = 0;
     {
       char other[4096] = "for ((i=0;i<2;i++)); do hit A; hit A; done";
@@ -35804,6 +35818,8 @@ static void counter_retry_window(void) {
       sg_act_result_t bad = sg_act_evaluate(other, length, &view, &rule);
       CHECK(bad.finding == SG_ACT_COUNTER_RETRY);
     }
+    f.raw = 2;
+    CHECK(sg_act_evaluate(bank, n, &e, &rule).finding == SG_ACT_COUNTER_RETRY);
     st_policy_free(a);
   }
 }

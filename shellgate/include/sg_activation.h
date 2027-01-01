@@ -1522,7 +1522,10 @@ typedef struct {
    * within each selected body. NULL credit accepts any raw result. */
   unsigned attempts, minimum_credit;
   const sg_act_outcomes_t *credit;
-  /* Close this pass to further attempts after a credited outcome. */
+  /* Nonnull: subsequent attempts require an allowed last raw byte
+   * and the same nonempty declared key. stop_on_credit closes the pass
+   * to later attempts after any credited outcome. */
+  const sg_act_outcomes_t *retry_after;
   bool stop_on_credit;
 } sg_act_counter_t;
 /* One exact loop site in the same immutable source bank. A dynamic

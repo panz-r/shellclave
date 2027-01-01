@@ -281,6 +281,10 @@ typedef struct {
   evidence_t evidence[2 * SHELL_ACT_EVENTS];
   unsigned evidence_count;
   uint16_t counted_attempts[ACT_STEPS + 1], counted_credit[ACT_STEPS + 1];
+  struct {
+    shell_source_span_t key;
+    unsigned char byte;
+  } counter_retry[ACT_STEPS + 1];
   uint16_t events[ACT_STEPS + 1], successes[ACT_STEPS + 1];
   saved_t stack[SHELL_ACT_EVENTS];
   attempt_t inventory[2 * SHELL_ACT_EVENTS];
@@ -1133,7 +1137,16 @@ static shell_dep_error_t counter_request(audit_t *a,
     return SHELL_DEP_EUNMODELED;
   if (q->stop_on_credit && a->counted_credit[v->id])
     counter_note(a, v, r->ordinal, v->pass, SG_ACT_COUNTER_RETRY);
-
+  if (q->retry_after) {
+    if (!f->keyed || !f->key.length || f->alternative)
+      return SHELL_DEP_EUNMODELED;
+    if (a->counted_attempts[v->id] &&
+        (!permits_byte(q->retry_after, a->counter_retry[v->id].byte) ||
+         !key_equal(a->bank, a->counter_retry[v->id].key, f->key)))
+      counter_note(a, v, r->ordinal, v->pass, SG_ACT_COUNTER_RETRY);
+    a->counter_retry[v->id].key = f->key;
+    a->counter_retry[v->id].byte = f->raw;
+  }
   unsigned attempts = ++a->counted_attempts[v->id];
   if (q->attempts && attempts > q->attempts)
     counter_note(a, v, r->ordinal, v->pass, SG_ACT_COUNTER_LIMIT);
