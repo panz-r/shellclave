@@ -132,6 +132,13 @@ shell_dep_error_t act_glob_args(const char *s, const act_jobs_t *state,
   for (unsigned i = 0; i < count; ++i) {
     act_values_t part;
     const act_word_t *w = words + i;
+    act_word_t selected;
+    if (w->role == ACT_CHOICE) {
+      shell_dep_error_t status = act_choose(state, s, *w, args, &selected);
+      if (status != SHELL_DEP_OK)
+        return status;
+      w = &selected;
+    }
     if (w->role == ACT_PATHNAME) {
       if (!dir)
         return SHELL_DEP_EUNMODELED;

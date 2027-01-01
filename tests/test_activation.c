@@ -10178,6 +10178,34 @@ static void mixed_default_fields_preserve_vector_boundaries(void) {
         values.fields[2].length == 1);
 }
 
+static void fallback_selection_cannot_borrow_a_glob(void) {
+  act_jobs_t jobs = {0};
+  act_frame_t frame = {0};
+  frame.trace.count = 1;
+  frame.trace.events[0] =
+      (shell_act_glob_t){.count = 1, .matches = 1, .pattern = FIELD(0, 1)};
+  shell_source_span_t a = FIELD(1, 1);
+  shell_act_args_t args = {&a, 1};
+  act_globs_t g;
+  act_word_t w = {.role = ACT_CHOICE, .index = 1, .fallback = FIELD(2, 1)};
+  CHECK(act_glob_args("*xa", &jobs, &w, 1, args, NULL, NULL, 0, &frame, &g) ==
+            SHELL_DEP_OK &&
+        g.used == 1);
+  w.alternate = true;
+  CHECK(act_glob_args("*xa", &jobs, &w, 1, args, NULL, NULL, 0, &frame, &g) ==
+            SHELL_DEP_OK &&
+        !g.used && g.values.fields[0].start == 2);
+  w.other = ACT_NAMED;
+  CHECK(act_store(&jobs, "*xa",
+                  (act_binding_t){.name = FIELD(2, 1),
+                                  .value = a,
+                                  .origin = frame.trace.events[0]}) ==
+        SHELL_DEP_OK);
+  CHECK(act_glob_args("*xa", &jobs, &w, 1, args, NULL, NULL, 0, &frame, &g) ==
+            SHELL_DEP_OK &&
+        g.used == 1 && g.values.fields[0].start == 1);
+}
+
 static void redirect_choice_uses_the_caller_not_the_fallback_spelling(void) {
   act_jobs_t jobs = {0};
   shell_source_span_t value = FIELD(3, 2), result;
@@ -10200,6 +10228,7 @@ static void redirect_choice_uses_the_caller_not_the_fallback_spelling(void) {
 
 int main(void) {
   redirect_choice_uses_the_caller_not_the_fallback_spelling();
+  fallback_selection_cannot_borrow_a_glob();
   mixed_default_fields_preserve_vector_boundaries();
   inactive_unknown_fallback_is_not_an_obligation();
   unused_alternate_has_an_empty_not_missing_result();
