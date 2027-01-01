@@ -274,6 +274,8 @@ typedef struct {
   bool aborted;
   unsigned glob_options; /* Parent options at the last reached boundary. */
   uint32_t worker_glob_failures; /* Worker identity bits, not parent abort. */
+  unsigned child_glob_failures;
+  shell_source_span_t child_failed_glob; /* First child failure only. */
   bool glob_failed;
   shell_source_span_t failed_glob; /* Expansion, not a launch. */
   /* A modeled EOF dependency can stop analysis at a blocking wait.
@@ -364,7 +366,8 @@ typedef struct {
    * Fallback is a single literal or simple reference, never shell code. */
   bool parameter_choices;
   /* Opt-in foreground ( list ) with successful child creation and
-   * normal wait. No asynchronous jobs, traps or globs.
+   * normal wait. No asynchronous jobs or traps.
+   * Pathname expansion uses the same stable directory premise.
    * Source files may be read inside a child under the bank contract.
    * External effects remain in the same submission. Shell state does
    * not flow back. At most eight simultaneously live children. */

@@ -216,7 +216,12 @@ static shell_dep_error_t expansion_failure(act_machine_t *m,
                                            act_completion_t *out) {
   if (!m->program->single_input || m->reading || m->program->uses_exit)
     return SHELL_DEP_EUNMODELED;
-  if (m->worker)
+  if (m->child) {
+    if (!m->report.child_glob_failures)
+      m->report.child_failed_glob =
+          projection->events[projection->used - 1u].pattern;
+    ++m->report.child_glob_failures;
+  } else if (m->worker)
     m->report.worker_glob_failures |= UINT32_C(1) << (m->worker - 1u);
   else {
     m->report.glob_failed = true;
@@ -378,8 +383,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
        * observers and route budgets shared, not dynamic shell mutations. */
       if (m->child && m->child->depth >= ACT_CHILDREN)
         return SHELL_DEP_ETRUNC;
-      if (m->worker || m->stage || p->uses_jobs || p->uses_exit ||
-          p->uses_patterns)
+      if (m->worker || m->stage || p->uses_jobs || p->uses_exit)
         return SHELL_DEP_EUNMODELED;
       act_machine_t *sub = malloc(sizeof *sub);
       if (!sub)
@@ -2966,8 +2970,7 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
     out->initial = entry->initial;
     out->initial_count = entry->initial_count;
   }
-  if (out->has_children &&
-      (out->uses_jobs || out->uses_exit || out->uses_patterns))
+  if (out->has_children && (out->uses_jobs || out->uses_exit))
     return SHELL_DEP_EUNMODELED;
   if (out->uses_read) {
     if (!entry->file_count || n > entry->bank_size || out->coprocess.length)
@@ -2979,8 +2982,7 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
     if (st != SHELL_DEP_OK)
       return st;
   }
-  if (out->has_children &&
-      (out->uses_jobs || out->uses_exit || out->uses_patterns))
+  if (out->has_children && (out->uses_jobs || out->uses_exit))
     return SHELL_DEP_EUNMODELED;
   if (out->uses_patterns) {
     if (!entry->directory || entry->bank_size < n ||
