@@ -3331,6 +3331,11 @@ static void audit_record(void *opaque, const act_record_event_t *event) {
     if (a->domain->end[j] != r->next ||
         (j ? a->domain->end[j - 1u] : 0) != r->start)
       continue;
+    if (q->unique_reads && (a->result.read_rows & (UINT64_C(1) << j)) &&
+        a->result.finding == SG_ACT_CLEAR) {
+      a->result.row = j + 1u;
+      note(a, SG_ACT_QUEUE_REREAD, event->site, event->ordinal);
+    }
     a->result.read_rows |= UINT64_C(1) << j;
     return;
   }

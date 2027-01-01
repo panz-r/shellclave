@@ -17351,7 +17351,39 @@ static void partial_byte_reads_are_not_whole_queue_entries(void) {
   st_policy_free(b);
 }
 
+static void reopened_queue_is_not_another_input_domain(void) {
+  const char *s = "IFS= read -r a <data; IFS= read -r b <dataA\n";
+  unsigned n = 42;
+  shell_act_entry_t e = clean;
+  shell_act_feed_t feed = {.bytes = FIELD(n, 2)};
+  shell_act_inputs_t inputs = {.feeds = &feed, .count = 1};
+  shell_act_io_t io = {
+      .resolve = io_answer, .read_mask = 1, .write_mask = 6, .inputs = &inputs};
+  e.io = &io;
+  e.extended_loops = true;
+  e.brace_groups = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.bank_size = sizeof("IFS= read -r a <data; IFS= read -r b <dataA\n") - 1u;
+  st_policy_t *p = shape("scan"), *b = shape("emit *");
+  sg_act_consume_t take = {.count = 1}, none = {0};
+  sg_act_form_t f[] = {{.shape = p, .consume = &take},
+                       {.shape = b, .consume = &none}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_queue_t queue = {.delimiter = '\n'};
+  rule.queue = &queue;
+  feed.path = FIELD((unsigned)(strstr(s, "data") - s), 4);
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && (true));
+  queue.unique_reads = true;
+  got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_QUEUE_REREAD);
+  CHECK(got.row == 1 && got.report.opens == 2);
+  st_policy_free(p);
+  st_policy_free(b);
+}
+
 int main(void) {
+  reopened_queue_is_not_another_input_domain();
   partial_byte_reads_are_not_whole_queue_entries();
   queue_coverage_detects_rows_taken_by_a_worker();
   nonraw_reads_do_not_copy_ambiguous_decoded_origins();
