@@ -6270,6 +6270,23 @@ static shell_dep_error_t start_call(void *opaque, const char *source,
   if ((f->incoming && !permits_byte(f->incoming, call->incoming)) ||
       (f->require_source && !call->incoming_source))
     frame_note(a, call, SG_ACT_FRAME_INCOMING, call->incoming);
+  if (f->counter_field || f->loop_site.length) {
+    const shell_act_iteration_t *v = call->iteration;
+    while (v && !v->counted)
+      v = v->outer;
+    if (!v ||
+        (f->loop_site.length && (f->loop_site.start != v->site.start ||
+                                 f->loop_site.length != v->site.length))) {
+      frame_note(a, call, SG_ACT_FRAME_LOOP, 0);
+    } else if (f->counter_field) {
+      if (!v->measured)
+        return SHELL_DEP_EUNMODELED;
+      if (f->counter_field > call->entry.count ||
+          !key_equal(source, v->counter_value,
+                     call->entry.fields[f->counter_field - 1]))
+        frame_note(a, call, SG_ACT_FRAME_LOOP, 0);
+    }
+  }
   ++a->result.selected_calls;
   if (f->limit_calls && a->result.selected_calls > f->maximum_calls)
     frame_note(a, call, SG_ACT_FRAME_COUNT, 0);

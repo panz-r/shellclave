@@ -1761,6 +1761,10 @@ typedef struct {
    * requires an actual forwarded request (not a synthesized status). */
   const sg_act_outcomes_t *incoming;
   bool require_source;
+  /* Bind a one-based entry argument to the nearest arithmetic
+   * body index. Optional loop_site requires its exact source owner. */
+  unsigned counter_field;
+  shell_source_span_t loop_site;
 } sg_act_frame_t;
 /* A selected direct effect must reference one original argument by
  * its declared key, including empty arguments. Require the exact
@@ -2410,6 +2414,7 @@ typedef enum {
   SG_ACT_FRAME_VECTOR,
   SG_ACT_FRAME_SUFFIX,
   SG_ACT_FRAME_INCOMING,
+  SG_ACT_FRAME_LOOP,
   SG_ACT_FRAME_ESCAPE,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
