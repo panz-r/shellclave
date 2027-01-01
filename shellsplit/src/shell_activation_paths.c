@@ -181,6 +181,18 @@ shell_dep_error_t act_glob_args(const char *s, const act_jobs_t *state,
   return SHELL_DEP_OK;
 }
 bool act_pattern_word(const char *s, shell_source_span_t word) {
+  unsigned prefix = word.length;
+  while (prefix && s[word.start + prefix - 1] != '/')
+    --prefix;
+  for (unsigned i = 0; i < prefix; ++i) {
+    unsigned char c = (unsigned char)s[word.start + i];
+    if (!shell_ascii_alnum(c) && !shell_ascii_in("/_.:+-", c))
+      return false;
+    if (c == '/' && i && s[word.start + i - 1] == '/')
+      return false;
+  }
+  word.start += prefix;
+  word.length -= prefix;
   if (!word.length || word.length > SHELL_SCALAR_PATTERN_BYTES)
     return false;
   bool active = false;

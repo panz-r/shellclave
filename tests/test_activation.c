@@ -5391,7 +5391,38 @@ static void dot_filter_starts_after_the_directory(void) {
         event.action == SHELL_ACT_RETAINED && values.fields[0].length == 3);
 }
 
+static void rooted_globs_use_the_real_worker_arguments(void) {
+  const char *s = "op /a/*.x & wait"
+                  "/a/a.x/a/b.x";
+  unsigned n = 16;
+  shell_source_span_t names[] = {FIELD(n, 6), FIELD(n + 6, 6)};
+  shell_act_location_t loc = {
+      .prefix = FIELD(3, 3), .names = names, .count = 2};
+  shell_act_directory_t dir = {.locations = &loc, .location_count = 1};
+  shell_act_entry_t e = job_entry;
+  e.directory = &dir;
+  e.bank_size = strlen(s);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  st_policy_t *p = shape("op /a/a.x /a/b.x");
+  sg_act_form_t f = {
+      .shape = p, .destructive = true, .writes_known = true, .write_fields = 3};
+  sg_act_workspace_t owner = {.launch = FIELD(0, 9), .root = {"/a", 2}};
+  sg_act_rule_t rule = {.forms = &f,
+                        .count = 1,
+                        .check_globs = true,
+                        .workspace_outputs = true,
+                        .workspaces = &owner,
+                        .workspace_count = 1};
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  owner.root.data = "/b";
+  CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_WORKSPACE_ESCAPE);
+  dir.location_count = 0;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  rooted_globs_use_the_real_worker_arguments();
   dot_filter_starts_after_the_directory();
   missing_listing_is_not_an_empty_directory();
   prefixed_entries_need_the_same_parent();
