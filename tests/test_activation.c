@@ -1,4 +1,5 @@
 #include "../shellsplit/src/shell_activation_internal.h"
+#include "sg_activation.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -467,7 +468,43 @@ static void failed_exempt_prefix_is_not_a_second_failure(void) {
         seen.count == 3 && !report.aborted && !report.status);
 }
 
+static st_policy_t *shape(const char *text) {
+  st_policy_ctx_t *context = st_policy_ctx_new();
+  CHECK(context);
+  st_policy_t *policy = st_policy_new(context);
+  st_policy_ctx_release(context);
+  CHECK(policy);
+  st_netpattern_t pattern = {0};
+  CHECK(st_netpattern_from_cpl_owned(text, &pattern) == ST_OK);
+  CHECK(st_policy_add_netpattern_view(
+            policy, (st_netpattern_view_t){pattern.data, pattern.length}) ==
+        ST_OK);
+  st_netpattern_free(&pattern);
+  return policy;
+}
+static void contracts_require_the_actual_invocation(void) {
+  st_policy_t *a = shape("op *"), *b = shape("op A");
+  sg_act_form_t f[] = {{.shape = a, .role = SG_ACT_SAVE, .key = 1},
+                       {.shape = b, .role = SG_ACT_SAVE, .key = 1}};
+  shell_source_span_t key = FIELD(3, 1);
+  shell_act_request_t r = {
+      .source = "op A B", .command = FIELD(0, 2), .args = {&key, 1}};
+  sg_act_selection_t result;
+  CHECK(sg_act_select(&r, f, 2, &result) == SHELL_DEP_OK &&
+        result.key.start == 3 && result.keyed);
+  f[1].raw = 7;
+  CHECK(sg_act_select(&r, f, 2, &result) == SHELL_DEP_EUNMODELED);
+  key.start = 5;
+  CHECK(sg_act_select(&r, f, 2, &result) == SHELL_DEP_OK && !result.raw);
+  CHECK(sg_act_select(&r, f + 1, 1, &result) == SHELL_DEP_EUNMODELED);
+  f[0].key = 2;
+  CHECK(sg_act_select(&r, f, 1, &result) == SHELL_DEP_EUNMODELED);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  contracts_require_the_actual_invocation();
   failed_exempt_prefix_is_not_a_second_failure();
   public_admission_is_all_or_unknown();
   failure_prevents_only_the_linked_activation();

@@ -22,6 +22,7 @@ file(GLOB installed_headers RELATIVE "${prefix}/${SHELLCLAVE_INSTALL_INCLUDEDIR}
 set(expected_headers
   env_screener.h
   relative_permutation_entropy.h
+  sg_activation.h
   sg_anomaly.h
   sg_records.h
   shell_abstract.h

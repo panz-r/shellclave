@@ -70,6 +70,7 @@ set(SHELLCLAVE_PUBLIC_HEADERS
   shelltype/include/shelltype.h
   shellgate/include/sg_anomaly.h
   shellgate/include/sg_records.h
+  shellgate/include/sg_activation.h
   shellgate/include/shellgate.h)
 
 function(shellclave_fatal_ubsan target)
@@ -206,6 +207,7 @@ if(BUILD_TESTING)
 endif()
 
 set(SHELLGATE_SOURCES shellgate/src/shellgate.c shellgate/src/sg_anomaly.c
+                      shellgate/src/sg_activation.c
                       shellgate/src/sg_records.c shellgate/src/sg_effect.c)
 
 function(shellclave_configure_shellgate_target target shelltype_target
