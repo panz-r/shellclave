@@ -245,6 +245,7 @@ typedef struct {
 typedef struct {
   shell_source_span_t target, site;
   unsigned feed, ordinal, scope, depth, first, count, population;
+  bool split;
 } act_fill_t;
 typedef struct {
   bool discarded;   /* One skipped interval; carries no field provenance. */

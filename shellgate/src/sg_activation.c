@@ -5072,6 +5072,12 @@ static void audit_fill(void *opaque, const act_fill_t *v) {
   const sg_act_queue_t *q = a->rule->queue;
   if (v->feed != q->feed)
     return;
+  if (a->trace &&
+      (a->trace->view->fill_shapes || a->trace->view->input_values) &&
+      !a->trace->error) {
+    unsigned shape[] = {v->split, v->first, v->count, v->population};
+    a->trace->error = sg_trace_put(a->trace, 52, shape, sizeof shape);
+  }
   if (q->local_array && (!v->depth || v->depth != v->scope) &&
       a->result.finding == SG_ACT_CLEAR) {
     note(a, SG_ACT_QUEUE_SCOPE, v->site, v->ordinal);
@@ -5133,6 +5139,18 @@ static void audit_record(void *opaque, const act_record_event_t *event) {
     }
   }
   a->active_fill = event->bulk;
+  if (event->bulk && !event->discarded && a->trace &&
+      (a->trace->view->fill_shapes || a->trace->view->input_values) &&
+      !a->trace->error) {
+    unsigned state[] = {r->status, r->count, event->partial};
+    a->trace->error = sg_trace_put(a->trace, 53, state, sizeof state);
+    if (a->trace->view->input_values)
+      for (unsigned j = 0; j < r->count && !a->trace->error; j++) {
+        shell_source_span_t field = r->fields[j];
+        a->trace->error =
+            sg_trace_put(a->trace, 54, a->bank + field.start, field.length);
+      }
+  }
   if (event->discarded) {
     size_t cursor = r->start;
     for (unsigned j = 0; j < a->domain->count; ++j) {
@@ -5389,6 +5407,9 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
   sg_act_paths_t result = {.status = SG_EFFECT_UNKNOWN,
                            .analysis = SHELL_DEP_EUNMODELED};
   act_program_t p;
+  if (trace && (trace->view->fill_shapes || trace->view->input_values) &&
+      !rule->queue)
+    return result;
   if (trace && (trace->view->match_steps || trace->view->match_values) &&
       !rule->matches)
     return result;

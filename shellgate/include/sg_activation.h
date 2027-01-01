@@ -2342,6 +2342,10 @@ typedef struct {
   /* Compare selected attempts in order. Include exact ERE and hit
    * or miss independent of negation. match_values adds length-framed
    * subgroup bytes, not the entire subject. Both require rule.matches. */
+  /* Selected queue only. Observe load boundaries and actual field
+   * counts; input_values also compares distinct length-framed assigned
+   * fields. No raw bank coordinates in either observation. */
+  bool fill_shapes, input_values;
   bool match_steps, match_values;
   bool parser_steps, parser_values;
   bool open_context; /* Include certified cwd and mask on selected opens. */
