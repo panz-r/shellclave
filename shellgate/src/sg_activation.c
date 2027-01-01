@@ -3563,6 +3563,17 @@ static void product_claim(audit_t *a, const shell_act_request_t *r,
       return;
     }
   }
+  if (a->trace && !a->trace->error &&
+      (a->trace->view->product_steps || a->trace->view->product_values)) {
+    unsigned stamp[] = {ref.rank, contract->revise, contract->dependent,
+                        contract->acknowledge, raw};
+    a->trace->error = sg_trace_put(a->trace, 55, stamp, sizeof stamp);
+    if (!a->trace->error && a->trace->view->product_values) {
+      shell_source_span_t value = r->args.fields[field - 1u];
+      a->trace->error =
+          sg_trace_put(a->trace, 56, r->source + value.start, value.length);
+    }
+  }
   uint64_t bit = UINT64_C(1) << ref.rank;
   if (a->rule->product->immutable && !contract->dependent &&
       (a->result.retired_ranks & bit)) {
@@ -5818,6 +5829,9 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
   act_program_t p;
   if (trace && (trace->view->fill_shapes || trace->view->input_values) &&
       !rule->queue)
+    return result;
+  if (trace && (trace->view->product_steps || trace->view->product_values) &&
+      !rule->product)
     return result;
   if (trace && (trace->view->match_steps || trace->view->match_values) &&
       !rule->matches)

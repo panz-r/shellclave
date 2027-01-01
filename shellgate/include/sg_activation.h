@@ -2461,6 +2461,10 @@ typedef struct {
    * counts; input_values also compares distinct length-framed assigned
    * fields. No raw bank coordinates in either observation. */
   bool fill_shapes, input_values;
+  /* Ordered successful-origin product actions: compare role, rank
+   * and raw command result. product_values also includes actual bytes.
+   * Both require rule.product. */
+  bool product_steps, product_values;
   bool match_steps, match_values;
   bool parser_steps, parser_values;
   bool open_context; /* Include certified cwd and mask on selected opens. */
