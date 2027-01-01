@@ -909,6 +909,19 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         return st;
       if (call.failed)
         return expansion_failure(m, &call, out);
+      shell_act_fds_t caller;
+      if (op->actions) {
+        caller = m->fds;
+        bool ok;
+        st = act_setup(p, op, &m->jobs, args, &m->report, &m->fds, &ok);
+        if (st != SHELL_DEP_OK)
+          return st;
+        if (!ok) {
+          m->fds = caller;
+          raw = 1;
+          goto complete_command;
+        }
+      }
       unsigned d = op->definition;
       st = act_enter(&m->stack, d, &call.values, context.tested);
       if (st != SHELL_DEP_OK)
@@ -925,6 +938,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       act_completion_t child = current;
       st = walk(m, p->defs[d].begin, p->defs[d].end, context.tested, NULL,
                 &child);
+      if (op->actions)
+        m->fds = caller;
       /* Bash unwinds functions before an ordinary shell exit, but an
        * explicit exit runs EXIT with its active dynamic environment. */
       if (child.reason != ACT_TERMINATE)

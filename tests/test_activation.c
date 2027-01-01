@@ -7608,7 +7608,33 @@ static void failed_open_produces_status_without_a_request(void) {
         !seen.count && !report.status);
 }
 
+static void call_io_is_inherited_and_restored(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  act_program_t p = {.source = "okbad", .io = &io, .count = 2};
+  seen_t seen = {0};
+  shell_act_report_t report;
+  p.ops[0] = (act_op_t){.kind = ACT_REQUEST, .actions = 1};
+  p.ops[1].kind = ACT_REQUEST;
+  p.redirect[0] = (act_redir_t){
+      .dst = 1, .mode = SHELL_ACT_TRUNCATE, .target = {.bytes = FIELD(0, 2)}};
+  p.count = 3;
+  p.entry = 1;
+  p.definitions = 1;
+  p.defs[0].end = 1;
+  p.ops[0].actions = 0;
+  p.ops[1].kind = ACT_CALL;
+  p.ops[1].actions = 1;
+  p.ops[2].kind = ACT_REQUEST;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        report.calls == 1 && seen.out_fd[0] == 11 && seen.out_fd[1] == 2);
+  seen = (seen_t){0};
+  p.redirect[0].target.bytes = FIELD(2, 3);
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        !report.calls && seen.count == 1 && seen.out_fd[0] == 2);
+}
+
 int main(void) {
+  call_io_is_inherited_and_restored();
   failed_open_produces_status_without_a_request();
   external_setup_is_temporary();
   setup_budget_is_not_per_command();
