@@ -5027,6 +5027,16 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       if (contract->cursor && contract->cursor->whole_batches &&
           a->frames[d].acknowledged)
         a->frames[d].boundaries |= 1u << (a->frames[d].acknowledged - 1);
+      if (contract->cursor && contract->cursor->acknowledged) {
+        unsigned held = 0;
+        for (const shell_act_call_t *x = owner; x; x = x->caller)
+          if (selected_frame(contract, x) &&
+              a->frames[x->depth].acknowledged > a->frames[x->depth].retired)
+            held +=
+                a->frames[x->depth].acknowledged - a->frames[x->depth].retired;
+        if (held > a->result.peak_pending)
+          a->result.peak_pending = held;
+      }
       if (contract->forward_from) {
         unsigned base = contract->forward_from - 1u;
         bool ok =
@@ -6442,6 +6452,10 @@ static shell_dep_error_t audit_position(void *opaque, const act_position_t *v) {
         return st;
     }
   }
+  ++a->result.position_edits;
+  if (q->acknowledged && !v->raw && v->after.count < v->before.count &&
+      a->frames[d].retired <= a->frames[d].acknowledged)
+    a->result.retired_fields += v->before.count - v->after.count;
   if (q->immutable && (v->replace || (!v->raw && v->amount)))
     frame_note(a, v->call, SG_ACT_FRAME_MUTATED, v->raw);
   return SHELL_DEP_OK;
@@ -7540,6 +7554,9 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
   unsigned min_counted_bodies = UINT32_MAX, max_counted_bodies = 0;
   unsigned min_peak_trips = UINT32_MAX, max_peak_trips = 0;
   unsigned min_selected_calls = UINT32_MAX, max_selected_calls = 0;
+  unsigned min_peak_pending = UINT32_MAX, max_peak_pending = 0;
+  unsigned min_retired_fields = UINT32_MAX, max_retired_fields = 0;
+  unsigned min_position_edits = UINT32_MAX, max_position_edits = 0;
   unsigned min_handlers = UINT32_MAX, max_handlers = 0,
            min_selected_arms = UINT32_MAX, max_selected_arms = 0,
            min_peak_results = UINT32_MAX, max_peak_results = 0;
@@ -7754,6 +7771,18 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       min_selected_calls = a.result.selected_calls;
     if (a.result.selected_calls > max_selected_calls)
       max_selected_calls = a.result.selected_calls;
+    if (a.result.peak_pending < min_peak_pending)
+      min_peak_pending = a.result.peak_pending;
+    if (a.result.peak_pending > max_peak_pending)
+      max_peak_pending = a.result.peak_pending;
+    if (a.result.retired_fields < min_retired_fields)
+      min_retired_fields = a.result.retired_fields;
+    if (a.result.retired_fields > max_retired_fields)
+      max_retired_fields = a.result.retired_fields;
+    if (a.result.position_edits < min_position_edits)
+      min_position_edits = a.result.position_edits;
+    if (a.result.position_edits > max_position_edits)
+      max_position_edits = a.result.position_edits;
     if (a.result.handlers < min_handlers)
       min_handlers = a.result.handlers;
     if (a.result.handlers > max_handlers)
@@ -7940,6 +7969,12 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       result.max_peak_trips = max_peak_trips;
       result.min_selected_calls = min_selected_calls;
       result.max_selected_calls = max_selected_calls;
+      result.min_peak_pending = min_peak_pending;
+      result.max_peak_pending = max_peak_pending;
+      result.min_retired_fields = min_retired_fields;
+      result.max_retired_fields = max_retired_fields;
+      result.min_position_edits = min_position_edits;
+      result.max_position_edits = max_position_edits;
       result.min_handlers = min_handlers;
       result.max_handlers = max_handlers;
       result.min_selected_arms = min_selected_arms;

@@ -39028,7 +39028,47 @@ static void selected_call_domain(void) {
   }
 }
 
+static void cursor_pressure_domain(void) {
+  {
+    char bank[4096] = "f(){ hit \"$1\" || return 7; if (( $# > 1 )); then f "
+                      "\"$2\"; fi; shift; }; f A B";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    st_policy_t *a = shape("hit *");
+    sg_act_form_t f = {.shape = a};
+    sg_act_rule_t rule = {.forms = &f, .count = 1};
+    sg_act_frame_t q = {.definition = FIELD(0, 1)};
+    rule.frame = &q;
+    f.frame_event = true;
+    f.key = 1;
+    sg_act_cursor_t cr = {.acknowledged = true};
+    q.cursor = &cr;
+    sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
+    CHECK(got.status == SG_EFFECT_NO_MATCH);
+    f.alternative = true;
+    f.other = 7;
+    sg_act_paths_t paths = sg_act_paths(bank, n, &e, &rule);
+    CHECK(paths.complete && paths.routes == 3 && paths.min_peak_pending == 0 &&
+          paths.max_peak_pending == 2 && paths.min_retired_fields == 0 &&
+          paths.max_retired_fields == 2 && paths.min_position_edits == 0 &&
+          paths.max_position_edits == 2);
+    q.minimum_calls = 2;
+    paths = sg_act_paths(bank, n, &e, &rule);
+    CHECK(!paths.complete && !paths.max_peak_pending &&
+          !paths.max_retired_fields && !paths.max_position_edits);
+    st_policy_free(a);
+  }
+}
+
 int main(void) {
+  cursor_pressure_domain();
   selected_call_domain();
   cursor_transaction_trace();
   frame_exit_trace();

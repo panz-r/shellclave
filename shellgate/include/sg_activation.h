@@ -2699,6 +2699,8 @@ typedef struct {
   unsigned dispatch_id; /* Zero for a handler outside a selected dispatch. */
   unsigned char prior_status; /* SG_ACT_FLOW_STATUS, with other_ordinal. */
   unsigned attempts, distinct_attempts;
+  unsigned peak_pending, retired_fields,
+      position_edits; /* Selected cursor work. */
   unsigned selected_calls;
   uint32_t retired_mask; /* Low bits through the last successful frontier. */
   unsigned gap_field;    /* One plus first unprocessed input field, if any. */
@@ -2877,6 +2879,10 @@ typedef struct {
    * These are not paired with the final shell byte. */
   unsigned min_selected_calls, max_selected_calls;
   sg_act_outcomes_t frame_normal, frame_abrupt;
+  /* Complete routes only. Peak simultaneous unretired field
+   * credits, total credited retirements and transaction attempts. */
+  unsigned min_peak_pending, max_peak_pending, min_retired_fields,
+      max_retired_fields, min_position_edits, max_position_edits;
   unsigned min_handlers, max_handlers, min_selected_arms, max_selected_arms,
       min_peak_results, max_peak_results;
   unsigned min_peak_ranks, max_peak_ranks;
