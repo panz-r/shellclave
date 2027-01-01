@@ -399,7 +399,28 @@ static void two_source_loops_do_not_inherit_the_last_binding(void) {
     CHECK(act_compile(bad[i], strlen(bad[i]), &p) == SHELL_DEP_EUNMODELED);
 }
 
+static void failure_prevents_only_the_linked_activation(void) {
+  const char *good = "set -e; f(){ prepare && activate; }; if f; then log; fi";
+  const char *bad = "set -e; f(){ prepare; activate; }; if f; then log; fi";
+  seen_t s = {.status = {9}};
+  act_program_t p;
+  shell_act_report_t report;
+  CHECK(act_compile(good, strlen(good), &p) == SHELL_DEP_OK &&
+        act_analyze(&p, observe, &s, &report) == SHELL_DEP_OK && s.count == 1 &&
+        s.tested[0] && !report.status && !report.aborted);
+  s = (seen_t){.status = {9}};
+  CHECK(act_compile(bad, strlen(bad), &p) == SHELL_DEP_OK &&
+        act_analyze(&p, observe, &s, &report) == SHELL_DEP_OK && s.count == 3 &&
+        s.tested[1] && !s.tested[2]);
+  const char *other = "set -e; f(){ prepare; activate; }; f";
+  s = (seen_t){.status = {9}};
+  CHECK(act_compile(other, strlen(other), &p) == SHELL_DEP_OK &&
+        act_analyze(&p, observe, &s, &report) == SHELL_DEP_OK && s.count == 1 &&
+        report.aborted && report.status == 9);
+}
+
 int main(void) {
+  failure_prevents_only_the_linked_activation();
   two_source_loops_do_not_inherit_the_last_binding();
   recursive_source_retains_pop_arguments();
   builtins_never_acquire_external_outcomes();

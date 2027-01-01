@@ -591,7 +591,8 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
         break;
       }
     if (span) {
-      if (span->end > end)
+      if (span->end > end || span->has_elif ||
+          (span->kind != SHELL_LOOP_FOR_LIST && span->kind != SHELL_LOOP_IF))
         return SHELL_DEP_EUNMODELED;
       if (p->count == ACT_OPS)
         return SHELL_DEP_ETRUNC;
@@ -599,7 +600,28 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       *owner =
           (act_op_t){.incoming = link, .site = {at, (unsigned)span->end - at}};
       shell_dep_error_t err;
-      if (span->kind == SHELL_LOOP_FOR_LIST) {
+      if (span->kind == SHELL_LOOP_IF) {
+        owner->kind = ACT_IF;
+        err = compile_list(p, inv, (unsigned)span->guard_start,
+                           (unsigned)span->guard_end, function, iterator,
+                           depth + 1u);
+        if (err != SHELL_DEP_OK)
+          return err;
+        owner->then_start = p->count;
+        err = compile_list(p, inv, (unsigned)span->body_start,
+                           (unsigned)span->body_end, function, iterator,
+                           depth + 1u);
+        if (err != SHELL_DEP_OK)
+          return err;
+        owner->else_start = p->count;
+        if (span->else_start) {
+          err = compile_list(p, inv, (unsigned)span->else_start,
+                             (unsigned)span->else_end, function, iterator,
+                             depth + 1u);
+          if (err != SHELL_DEP_OK)
+            return err;
+        }
+      } else {
         if (span->words_start || !function || iterator.length)
           return SHELL_DEP_EUNMODELED;
         owner->kind = ACT_FOR;
@@ -619,8 +641,7 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
         for (unsigned j = first; j < p->count; ++j)
           if (p->ops[j].kind == ACT_CALL)
             return SHELL_DEP_EUNMODELED;
-      } else
-        return SHELL_DEP_EUNMODELED;
+      }
       owner->end = p->count;
       act_request_t tail;
       err = connector(s, (unsigned)span->end, end, &tail);
