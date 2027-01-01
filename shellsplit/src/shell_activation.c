@@ -3377,6 +3377,7 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t
         (pred != SHELL_CONDITIONAL_STRING_NONEMPTY &&
          pred != SHELL_CONDITIONAL_STRING_EMPTY &&
          pred != SHELL_CONDITIONAL_VARIABLE_SET &&
+         !shell_conditional_pattern(pred) &&
          pred != SHELL_CONDITIONAL_STRING_EQUAL &&
          pred != SHELL_CONDITIONAL_STRING_NOT_EQUAL))
       return SHELL_DEP_EUNMODELED;
