@@ -647,6 +647,9 @@ typedef struct {
   unsigned units; /* One-based canonical positive decimal multiplier, at most
                      UINT32_MAX. */
   bool counted;   /* Spend one attempt regardless of the raw result. */
+  unsigned token;
+  uint64_t family; /* Optional one-based nonempty token and nonzero namespace.
+                      Require a counted role. */
 } sg_act_resource_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1482,6 +1485,7 @@ typedef enum {
   SG_ACT_RESOURCE_COMPENSATE,
   SG_ACT_RESOURCE_EXPOSURE,
   SG_ACT_RESOURCE_RETRY,
+  SG_ACT_RESOURCE_TOKEN,
   SG_ACT_RESOURCE_PRECONDITION,
   SG_ACT_FLOW_MISSING,
   SG_ACT_FLOW_DISPATCH,

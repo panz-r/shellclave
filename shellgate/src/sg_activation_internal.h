@@ -155,10 +155,17 @@ typedef struct {
   unsigned attempts;
 } sg_resource_slot_t;
 typedef struct {
+  shell_source_span_t token;
+  uint64_t family;
+  unsigned owner;
+} sg_resource_token_t;
+typedef struct {
   sg_resource_slot_t rows[SHELL_ACT_EVENTS];
   unsigned char order[SHELL_ACT_EVENTS];
   unsigned count;
   bool sealed;
+  sg_resource_token_t tokens[SHELL_ACT_EVENTS];
+  unsigned token_count;
 } sg_ledger_t;
 shell_dep_error_t sg_ledger_apply(sg_ledger_t *, const sg_act_ledger_t *,
                                   const shell_act_request_t *,

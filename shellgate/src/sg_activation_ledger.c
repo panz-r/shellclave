@@ -133,6 +133,41 @@ static SHELL_NONNULL(1, 3) bool units(const shell_act_request_t *r,
   *value = n;
   return true;
 }
+static SHELL_NONNULL(1, 2, 3, 5) shell_dep_error_t
+    reserve_token(sg_ledger_t *l, const shell_act_request_t *r,
+                  const sg_act_resource_t *x, unsigned owner,
+                  sg_resource_token_t **out) {
+  if (!x->family || !x->counted || x->token > r->args.count)
+    return SHELL_DEP_EUNMODELED;
+  shell_source_span_t key = r->args.fields[x->token - 1];
+  if (!key.length)
+    return SHELL_DEP_EUNMODELED;
+  unsigned lo = 0, hi = l->token_count;
+  while (lo < hi) {
+    unsigned mid = lo + (hi - lo) / 2;
+    sg_resource_token_t *at = l->tokens + mid;
+    int cmp = at->family < x->family   ? -1
+              : at->family > x->family ? 1
+                                       : compare(r->source, at->token, key);
+    if (!cmp) {
+      *out = at;
+      return SHELL_DEP_OK;
+    }
+    if (cmp < 0)
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+  if (l->token_count == SHELL_ACT_EVENTS)
+    return SHELL_DEP_ETRUNC;
+  sg_resource_token_t *pos = l->tokens + lo;
+  memmove(pos + 1, pos, (l->token_count - lo) * sizeof *pos);
+  ++l->token_count;
+  *pos =
+      (sg_resource_token_t){.token = key, .family = x->family, .owner = owner};
+  *out = pos;
+  return SHELL_DEP_OK;
+}
 shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
                                   const shell_act_request_t *r,
                                   const sg_act_selection_t *form,
@@ -151,6 +186,8 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
   uint64_t add = (uint64_t)x->add * multiplier,
            reverse = (uint64_t)x->reverse * multiplier;
   if ((x->counted) && !form->keyed)
+    return SHELL_DEP_EUNMODELED;
+  if (!!x->token != !!x->family || (x->token && !form->keyed))
     return SHELL_DEP_EUNMODELED;
   if (!form->keyed) {
     if (x->set || x->clear || x->commits || x->failure_set || x->failure_clear)
@@ -188,6 +225,15 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
     ++result->targeted;
     if (q->limit_distinct && result->targeted > q->distinct)
       witness(result, r, row->key, SG_ACT_RESOURCE_DISTINCT, 0);
+  }
+  sg_resource_token_t *token = NULL;
+  if (x->token) {
+    unsigned owner = (unsigned)(row - l->rows);
+    st = reserve_token(l, r, x, owner, &token);
+    if (st)
+      return st;
+    if (token->owner != owner)
+      witness(result, r, row->key, SG_ACT_RESOURCE_TOKEN, 0);
   }
   if (x->counted) {
     if (++row->attempts > result->peak_attempts)
