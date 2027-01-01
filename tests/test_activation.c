@@ -22479,7 +22479,48 @@ static void paired_postings_distinguish_equal_totals_and_sets(void) {
   st_policy_free(z);
 }
 
+static void reused_ledger_does_not_inherit_alternative_receipts(void) {
+  const char *s = "issue a xx || issue a xx";
+  shell_act_entry_t e = clean;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  e.brace_groups = true;
+  st_policy_t *p = shape("issue * *"), *b = shape("use * *"),
+              *z = shape("drop *");
+  sg_act_resource_t issue = {.set = 1}, use = {.need = 1}, drop = {.clear = 1};
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .resource = &issue},
+                       {.shape = b, .key = 1, .resource = &use},
+                       {.shape = z, .key = 1, .resource = &drop}};
+  sg_act_ledger_t ledger = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .ledger = &ledger};
+  issue.counted = true;
+  issue.family = 5;
+  issue.token = 2;
+  ledger.stop_on_commit = true;
+  f[0].alternative = true;
+  f[0].other = 7;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_UNKNOWN);
+  sg_act_paths_t paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.routes == 3 && paths.max_pending_tokens == 1);
+  sg_act_view_t view = {.resource_facts = 1};
+  sg_act_world_t w = {s, strlen(s), &e, &rule};
+  sg_act_difference_t d = sg_act_compare(&w, &w, &view);
+  CHECK(d.status == SG_EFFECT_NO_MATCH && d.left_unique == 2);
+  rule.ledger = NULL;
+  f[0].resource = NULL;
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && !paths.max_targeted);
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  reused_ledger_does_not_inherit_alternative_receipts();
   paired_postings_distinguish_equal_totals_and_sets();
   paired_ledger_ignores_hidden_and_reordered_state();
   partial_walks_publish_no_resource_extrema();

@@ -51,6 +51,11 @@ shell_dep_error_t sg_ledger_begin(sg_ledger_t *l, const sg_act_ledger_t *q,
   if ((q->settle || q->no_excess || q->require_seal || q->compensate) &&
       !q->invoice)
     return SHELL_DEP_EUNMODELED;
+  /* Slots are initialized on insertion. No need to clear unused capacity
+  between alternatives, but all live prefixes must start empty. */
+  l->count = 0;
+  l->token_count = 0;
+  l->sealed = false;
   l->retained = q->retained;
   if (q->seed_count > SHELL_ACT_EVENTS)
     return SHELL_DEP_ETRUNC;

@@ -2,6 +2,7 @@
 #include "sg_lexical_internal.h"
 #include "shell_activation_internal.h"
 #include "shell_bits_internal.h"
+#include <stdlib.h>
 #include <string.h>
 
 shell_dep_error_t sg_act_select(const shell_act_request_t *request,
@@ -160,7 +161,7 @@ typedef struct {
   const sg_act_rule_t *rule;
   size_t bank_size;
   const shell_act_args_t *inputs;
-  sg_ledger_t ledger;
+  sg_ledger_t *ledger; /* NULL unless this rule tracks resources. */
   bool has_field;
   uint64_t separators;
   bool journal_diff;
@@ -390,7 +391,7 @@ static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
       q->mode != SHELL_ACT_INPUT) {
     if (q->worker || a->stage)
       return SHELL_DEP_EUNMODELED;
-    sg_ledger_rewrite(&a->ledger, q, &a->result);
+    sg_ledger_rewrite(a->ledger, q, &a->result);
   }
   if (a->trace && (a->trace->view->opens & (1u << q->dst))) {
     unsigned state[] = {q->dst, q->mode, ok};
@@ -757,7 +758,7 @@ static void close_pass(void *opaque, const shell_act_iteration_t *visit,
   audit_t *a = opaque;
   const sg_act_pass_t *rule = a->rule->pass;
   if (a->rule->ledger)
-    sg_ledger_expire(&a->ledger, 0, visit->id, visit->site, &a->result);
+    sg_ledger_expire(a->ledger, 0, visit->id, visit->site, &a->result);
   if (!rule)
     return;
   if (same_owner(rule, visit)) {
@@ -2719,7 +2720,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   if (st != SHELL_DEP_OK)
     return st;
   if (a->rule->ledger) {
-    st = sg_ledger_apply(&a->ledger, a->rule->ledger, r, &f, &a->result);
+    st = sg_ledger_apply(a->ledger, a->rule->ledger, r, &f, &a->result);
     if (st)
       return st;
   } else if (f.resource)
@@ -3215,7 +3216,7 @@ static void audit_remaining(void *opaque, const char *s, shell_act_args_t left,
 }
 static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
   if (a->rule->ledger && !a->result.report.blocked)
-    sg_ledger_finish(&a->ledger, a->rule->ledger, &a->result);
+    sg_ledger_finish(a->ledger, a->rule->ledger, &a->result);
   if (a->rule->stream && a->rule->stream->count_records &&
       a->result.records != a->rule->stream->records)
     note(a, SG_ACT_STREAM_ROWS, (shell_source_span_t){0},
@@ -3703,7 +3704,7 @@ static shell_dep_error_t close_call(void *opaque, const char *source,
     }
   }
   if (a->rule->ledger)
-    sg_ledger_expire(&a->ledger, call->identity, 0, call->site, &a->result);
+    sg_ledger_expire(a->ledger, call->identity, 0, call->site, &a->result);
   if (!flow || !flow->before_unwind)
     return SHELL_DEP_OK;
   for (unsigned i = 0; i < a->evidence_count; ++i) {
@@ -3844,11 +3845,12 @@ static bool missing_ledger(const sg_act_rule_t *rule) {
   return rule->pass && rule->pass->settle_prefix &&
          (!rule->input || !rule->input->success_only);
 }
-sg_act_result_t sg_act_evaluate(const char *source, size_t length,
-                                const shell_act_entry_t *entry,
-                                const sg_act_rule_t *rule) {
+static SHELL_NONNULL(1, 3, 4) sg_act_result_t
+    evaluate(const char *source, size_t length, const shell_act_entry_t *entry,
+             const sg_act_rule_t *rule, sg_ledger_t *ledger) {
   shell_record_domain_t domain;
   audit_t a = {.domain = &domain,
+               .ledger = ledger,
                .bank_size =
                    length > entry->bank_size ? length : entry->bank_size,
                .inputs = entry->positionals,
@@ -3870,8 +3872,8 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
   if (st == SHELL_DEP_OK && rule->queue)
     st = queue_prepare(&p, rule->queue, &domain);
   if (st == SHELL_DEP_OK && rule->ledger)
-    st = sg_ledger_begin(&a.ledger, rule->ledger, source, a.bank_size,
-                         &a.result);
+    st =
+        sg_ledger_begin(a.ledger, rule->ledger, source, a.bank_size, &a.result);
   if (st == SHELL_DEP_OK)
     st = service_start(&a);
   if (st == SHELL_DEP_OK && rule->data)
@@ -3928,9 +3930,9 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
   return a.result;
 }
 
-sg_act_paths_t sg_trace_walk(const char *source, size_t length,
-                             const shell_act_entry_t *entry,
-                             const sg_act_rule_t *rule, sg_trace_t *trace) {
+static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
+    explore(const char *source, size_t length, const shell_act_entry_t *entry,
+            const sg_act_rule_t *rule, sg_trace_t *trace, sg_ledger_t *ledger) {
   sg_act_paths_t result = {.status = SG_EFFECT_UNKNOWN,
                            .analysis = SHELL_DEP_EUNMODELED};
   act_program_t p;
@@ -3990,6 +3992,7 @@ sg_act_paths_t sg_trace_walk(const char *source, size_t length,
   for (;;) {
     audit_t a = {
         .domain = &domain,
+        .ledger = ledger,
         .bank_size = length > entry->bank_size ? length : entry->bank_size,
         .inputs = entry->positionals,
         .rule = rule,
@@ -4024,7 +4027,7 @@ sg_act_paths_t sg_trace_walk(const char *source, size_t length,
       p.on_remaining = audit_remaining;
     p.choose_open = choose_open;
     if (rule->ledger) {
-      result.analysis = sg_ledger_begin(&a.ledger, rule->ledger, source,
+      result.analysis = sg_ledger_begin(a.ledger, rule->ledger, source,
                                         a.bank_size, &a.result);
       if (result.analysis)
         return result;
@@ -4045,7 +4048,7 @@ sg_act_paths_t sg_trace_walk(const char *source, size_t length,
     }
     if (trace) {
       if (trace->view->resource_facts || trace->view->posted) {
-        result.analysis = sg_ledger_project(&a.ledger, source, trace);
+        result.analysis = sg_ledger_project(a.ledger, source, trace);
         if (result.analysis)
           return result;
       }
@@ -4463,4 +4466,28 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
                             const shell_act_entry_t *entry,
                             const sg_act_rule_t *rule) {
   return sg_trace_walk(source, length, entry, rule, NULL);
+}
+
+sg_act_result_t sg_act_evaluate(const char *source, size_t length,
+                                const shell_act_entry_t *entry,
+                                const sg_act_rule_t *rule) {
+  sg_ledger_t *ledger = rule->ledger ? malloc(sizeof *ledger) : NULL;
+  if (rule->ledger && !ledger)
+    return (sg_act_result_t){.id = rule->id,
+                             .status = SG_EFFECT_UNKNOWN,
+                             .analysis = SHELL_DEP_EWORKSPACE};
+  sg_act_result_t out = evaluate(source, length, entry, rule, ledger);
+  free(ledger);
+  return out;
+}
+sg_act_paths_t sg_trace_walk(const char *source, size_t length,
+                             const shell_act_entry_t *entry,
+                             const sg_act_rule_t *rule, sg_trace_t *trace) {
+  sg_ledger_t *ledger = rule->ledger ? malloc(sizeof *ledger) : NULL;
+  if (rule->ledger && !ledger)
+    return (sg_act_paths_t){.status = SG_EFFECT_UNKNOWN,
+                            .analysis = SHELL_DEP_EWORKSPACE};
+  sg_act_paths_t out = explore(source, length, entry, rule, trace, ledger);
+  free(ledger);
+  return out;
 }

@@ -1264,8 +1264,10 @@ typedef struct {
       *data; /* Non-NULL demands a data contract for each reached form. */
   bool check_handlers; /* Apply handler declarations to direct and delegated
                             forms. */
-  const sg_act_ledger_t *ledger; /* NULL disables resource tracking. */
-  const sg_act_flow_t *flow;     /* Optional borrowed relation. */
+  const sg_act_ledger_t
+      *ledger; /* NULL disables tracking and allocation. One scratch table per
+                  enabled walk, not per route. */
+  const sg_act_flow_t *flow; /* Optional borrowed relation. */
   /* Count attempts, not raw successes, across this one reached route.
    * Worker requests count in submission order, not scheduling order. */
   bool check_attempts;
