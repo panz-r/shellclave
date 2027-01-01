@@ -335,6 +335,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                             .count = op->end - body,
                             .negated = op->negated};
       unsigned group = ++m->report.pipelines;
+      run.identity = group;
+      run.site = op->site;
       shell_act_fds_t caller = m->fds;
       for (unsigned j = 0; j < run.count; j++) {
         m->fds = caller;
@@ -346,6 +348,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                    .count = run.count,
                                    .pipefail = run.pipefail,
                                    .negated = run.negated};
+        unsigned before = m->report.setup_failures;
         m->stage = &stage;
         st = walk(m, body + j, body + j + 1,
                   context.tested || j + 1 < run.count, iterator, &leaf);
@@ -355,10 +358,15 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           return st;
         if (leaf.reason != ACT_FALLTHROUGH)
           return SHELL_DEP_EUNMODELED;
+        if (m->report.setup_failures != before)
+          run.setup_failed |= 1u << j;
+        run.requests[j] = leaf.producer;
         run.bytes[j] = leaf.byte;
         ++m->report.stages;
       }
       act_pipe_finish(&run);
+      m->report.last_pipeline = run;
+      m->report.masked_pipelines += run.masked;
       raw = run.raw;
       goto complete_command;
     } else if (op->kind == ACT_LOCAL_FLAGS) {

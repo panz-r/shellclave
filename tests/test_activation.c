@@ -8802,7 +8802,32 @@ static void the_last_stage_inherits_the_list_context(void) {
         seen.tested[2] && !seen.group[3]);
 }
 
+static void setup_failure_is_a_stage_not_an_external_result(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  act_program_t p = {.source = "okbad", .io = &io, .count = 4};
+  seen_t seen = {.status = {7, 1, 0}};
+  shell_act_report_t report;
+  p.ops[0] = (act_op_t){.kind = ACT_PIPELINE, .end = 4};
+  for (unsigned i = 1; i < 4; i++)
+    p.ops[i].kind = ACT_REQUEST;
+  p.ops[2].actions = 1;
+  p.redirect[0] =
+      (act_redir_t){.mode = SHELL_ACT_INPUT, .target = {.bytes = FIELD(2, 3)}};
+  seen.status[1] = 0;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        report.masked_pipelines == 1 && seen.count == 2 &&
+        report.last_pipeline.setup_failed == 2 &&
+        report.last_pipeline.requests[1] == 0 &&
+        report.last_pipeline.requests[2] == 2 &&
+        report.last_pipeline.bytes[1] == 1);
+  p.pipefail = true;
+  seen = (seen_t){0};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        !report.masked_pipelines && report.status == 1);
+}
+
 int main(void) {
+  setup_failure_is_a_stage_not_an_external_result();
   the_last_stage_inherits_the_list_context();
   tested_lists_consume_the_aggregate_status();
   stage_setup_cannot_leak_to_siblings_or_parent();

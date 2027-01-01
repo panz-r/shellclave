@@ -201,10 +201,20 @@ enum {
   SHELL_ACT_FIXED_FALSE = 2,
   SHELL_ACT_FIXED_COLON = 4
 };
+/* Last completed group only. Bit j denotes stage j+1. requests
+ * holds one-based request ordinals, zero for failed setup or builtins. */
+typedef struct {
+  shell_source_span_t site;
+  unsigned identity, count, failures, setup_failed, requests[SHELL_ACT_STAGES];
+  unsigned char bytes[SHELL_ACT_STAGES], raw, exposed;
+  bool negated, pipefail, masked;
+} shell_act_pipeline_t;
 /* Summary of a fully proved finite route. aborted is a shell exit,
  * not simply a nonzero final byte. Unresolved reached requests never
  * manufacture successful completion. */
 typedef struct {
+  shell_act_pipeline_t last_pipeline; /* Only if pipelines is nonzero. */
+  unsigned masked_pipelines;
   unsigned requests, steps, calls, peak_depth;
   unsigned pipelines,
       stages; /* Reached foreground groups and attempted leaves. */

@@ -621,11 +621,7 @@ void act_pipe_bind(shell_act_fds_t *fds, unsigned run, unsigned at,
 unsigned act_pipe_mask(const shell_act_fds_t *fds, unsigned link, bool read)
     SHELL_NONNULL(1);
 
-typedef struct {
-  unsigned count, failures;
-  unsigned char bytes[SHELL_ACT_STAGES], raw, exposed;
-  bool negated, pipefail, masked;
-} act_pipe_run_t;
+typedef shell_act_pipeline_t act_pipe_run_t;
 void act_pipe_finish(act_pipe_run_t *run) SHELL_NONNULL(1);
 
 shell_dep_error_t act_pipe_shape(const act_program_t *p, unsigned begin,
