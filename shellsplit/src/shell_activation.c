@@ -606,7 +606,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         return SHELL_DEP_EUNMODELED;
       if (op->kind == ACT_RETURN_LAST)
         raw = current.byte;
+      unsigned origin = current.forwarded;
       current = act_complete(raw, p->errexit, context.tested, true);
+      if (op->kind == ACT_RETURN_LAST)
+        current.forwarded = origin;
       break;
     }
     if (op->kind == ACT_BREAK || op->kind == ACT_CONTINUE) {
@@ -1029,6 +1032,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         break;
       }
       raw = child.byte;
+      forwarded = child.forwarded;
     } else if (op->kind == ACT_CALL) {
       act_globs_t call;
       shell_dep_error_t st =
