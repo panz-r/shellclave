@@ -591,7 +591,13 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         if (!previous_end || previous_end != body - 1u ||
             op->stage_index > last->count)
           return SHELL_DEP_EUNMODELED;
-        act_status_subject(last->bytes[op->stage_index - 1u], &selector);
+        unsigned char value;
+        int index = op->stage_reverse ? -(int)op->stage_index
+                                      : (int)op->stage_index - 1;
+        st = act_pipe_scalar(last, index, op->stage_count, &value);
+        if (st != SHELL_DEP_OK)
+          return st;
+        act_status_subject(value, &selector);
       } else if (op->arity_subject)
         act_status_subject((unsigned char)args.count, &selector);
       else if (op->status_subject)
@@ -1462,6 +1468,19 @@ static bool pipeline_word(const char *s, shell_source_span_t selector,
     word.length -= 2;
   }
   const char *bytes = s + word.start;
+  if (spelling(s, word, "${#PIPESTATUS[@]}") ||
+      spelling(s, word, "${#PIPESTATUS[*]}")) {
+    op->stage_count = true;
+    op->stage_index = 1;
+    return true;
+  }
+  if (word.length == 17 && !memcmp(bytes, "${PIPESTATUS[-", 14) &&
+      !memcmp(bytes + 15, "]}", 2) && bytes[14] >= '1' &&
+      bytes[14] <= '0' + SHELL_ACT_STAGES) {
+    op->stage_reverse = true;
+    op->stage_index = (unsigned)(bytes[14] - '0');
+    return true;
+  }
   if (word.length == 16 && !memcmp(bytes, "${PIPESTATUS[", 13) &&
       !memcmp(bytes + 14, "]}", 2) && bytes[13] >= '0' &&
       bytes[13] < '0' + SHELL_ACT_STAGES) {

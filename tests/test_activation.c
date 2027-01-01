@@ -9098,6 +9098,32 @@ static void direct_stage_cases_refuse_stale_arrays(void) {
         !seen.count);
 }
 
+static void stage_count_and_tail_dispatch_follow_actual_width(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  e.foreground_pipes = true;
+  const char *s;
+  e.case_dispatch = true;
+  s = "false | false | true; case \"${PIPESTATUS[-2]}\" in 1) alpha ;; esac";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1);
+  s = "false | true; case \"${#PIPESTATUS[@]}\" in 2) alpha ;; esac";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1);
+  s = "false | true; case \"${PIPESTATUS[-3]}\" in 0) alpha ;; esac";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) !=
+            SHELL_DEP_OK &&
+        !seen.count);
+}
+
 static void function_local_options_do_not_change_caller_pipefail(void) {
   shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
   shell_act_entry_t e = clean;
@@ -9128,6 +9154,7 @@ static void function_local_options_do_not_change_caller_pipefail(void) {
 
 int main(void) {
   function_local_options_do_not_change_caller_pipefail();
+  stage_count_and_tail_dispatch_follow_actual_width();
   direct_stage_cases_refuse_stale_arrays();
   option_guards_observe_reached_pipefail_writes();
   pipefail_can_change_between_two_groups();
