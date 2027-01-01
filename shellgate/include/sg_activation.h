@@ -47,6 +47,9 @@ typedef struct {
   /* A failed preparation invalidates prior credit. No sibling or child
    * call may supply the parent activation's evidence. */
   bool prepared;
+  /* When enabled with prepared, require the most recent preparation to
+   * refer to this actual nonempty key. A use may consume the credit. */
+  bool same_prepared_key, consume_preparation;
   /* Off: count requests. On: only raw success mutates the selected
    * side of the stack. Unsuccessful restores leave their credit live. */
   bool successful_save, successful_restore;

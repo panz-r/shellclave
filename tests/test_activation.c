@@ -588,7 +588,28 @@ static void errexit_contract_checks_actual_activation(void) {
   st_policy_free(log);
 }
 
+static void keyed_preparation_cannot_be_borrowed_or_spent_twice(void) {
+  st_policy_t *prep = shape("check *"), *use = shape("use *");
+  sg_act_form_t f[] = {{.shape = prep, .role = SG_ACT_PREPARE, .key = 1},
+                       {.shape = use, .role = SG_ACT_USE, .key = 1}};
+  sg_act_rule_t rule = {.forms = f,
+                        .count = 2,
+                        .prepared = true,
+                        .same_prepared_key = true,
+                        .consume_preparation = true};
+  CHECK(evaluate("check A; use A", &rule).status == SG_EFFECT_NO_MATCH);
+  CHECK(evaluate("check A; check B; use A", &rule).finding ==
+        SG_ACT_UNPREPARED);
+  CHECK(evaluate("check A; use A; use A", &rule).ordinal == 2);
+  CHECK(evaluate("f(){ check B; }; check A; f; use A", &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  CHECK(evaluate("check ''; use ''", &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(prep);
+  st_policy_free(use);
+}
+
 int main(void) {
+  keyed_preparation_cannot_be_borrowed_or_spent_twice();
   errexit_contract_checks_actual_activation();
   failed_restore_can_be_retried_without_underflow();
   recursive_restore_uses_the_caller_key();

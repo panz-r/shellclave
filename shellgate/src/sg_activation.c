@@ -55,6 +55,7 @@ typedef struct {
   struct {
     unsigned activation;
     bool prepared;
+    shell_source_span_t key;
   } credit[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
 } audit_t;
 static void note(audit_t *a, sg_act_finding_t finding, shell_source_span_t site,
@@ -83,10 +84,22 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       a->credit[d].activation = r->activation;
       a->credit[d].prepared = false;
     }
-    if (f.role == SG_ACT_PREPARE)
+    if (a->rule->same_prepared_key &&
+        (f.role == SG_ACT_PREPARE || f.role == SG_ACT_USE) &&
+        (!f.keyed || !f.key.length))
+      return SHELL_DEP_EUNMODELED;
+    if (f.role == SG_ACT_PREPARE) {
       a->credit[d].prepared = !f.raw;
-    if (f.role == SG_ACT_USE && !a->credit[d].prepared)
-      note(a, SG_ACT_UNPREPARED, r->site, r->ordinal);
+      a->credit[d].key = f.key;
+    }
+    if (f.role == SG_ACT_USE) {
+      if (!a->credit[d].prepared ||
+          (a->rule->same_prepared_key &&
+           !key_equal(r->source, f.key, a->credit[d].key)))
+        note(a, SG_ACT_UNPREPARED, r->site, r->ordinal);
+      if (a->rule->consume_preparation)
+        a->credit[d].prepared = false;
+    }
   }
   if (a->rule->lifo && (f.role == SG_ACT_SAVE || f.role == SG_ACT_RESTORE)) {
     if (!f.keyed || !f.key.length)
