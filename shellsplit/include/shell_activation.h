@@ -87,6 +87,17 @@ typedef struct shell_act_case {
   unsigned char incoming;
   bool status_subject, forced;
 } shell_act_case_t;
+/* A callback snapshot, not evidence of actual reads or writes. Origin
+ * zero is closed, 1..10 are independent inherited handles. Greater
+ * values name distinct opens on one route, not filesystem objects. */
+enum { SHELL_ACT_FDS = 10 };
+typedef struct {
+  unsigned origin;
+  bool readable, writable;
+} shell_act_fd_t;
+typedef struct {
+  shell_act_fd_t slot[SHELL_ACT_FDS];
+} shell_act_fds_t;
 /* The provider receives only a reached request. The source and argv
  * borrow immutable storage for this callback. Supply a known raw byte
  * under an explicit invocation contract, or return EUNMODELED. This

@@ -7405,7 +7405,18 @@ static void only_the_absence_partition_needs_a_handler(void) {
   st_policy_free(b);
 }
 
+static void descriptor_seed_is_a_capability_not_a_read(void) {
+  shell_act_fds_t f;
+  CHECK(act_fd_seed(1, 6, &f) == SHELL_DEP_OK && f.slot[0].readable &&
+        !f.slot[0].writable && f.slot[1].writable && f.slot[2].origin == 3 &&
+        !f.slot[3].origin);
+  CHECK(act_fd_seed(9, 14, &f) == SHELL_DEP_OK && f.slot[3].readable &&
+        f.slot[3].writable);
+  CHECK(act_fd_seed(1025, 6, &f) == SHELL_DEP_EUNMODELED && f.slot[3].origin);
+}
+
 int main(void) {
+  descriptor_seed_is_a_capability_not_a_read();
   only_the_absence_partition_needs_a_handler();
   a_return_or_empty_arm_is_not_a_handler();
   fallthrough_spends_a_second_handler_slot();
