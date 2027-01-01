@@ -25875,7 +25875,38 @@ static void only_protected_relative_opens_require_the_stricter_mask(void) {
   st_policy_free(p);
 }
 
+static void
+helper_mask_requires_a_transfer_contract_not_just_wrapper_success(void) {
+  st_policy_t *p = shape("wrap * *"), *b = shape("tool *");
+  shell_act_candidate_t table[] = {{"/a/wrap", 7, 11}, {"/b/tool", 7, 22}};
+  shell_act_search_t outer = {table, 2, "/a", 2, NULL, 0},
+                     inner = {table, 2, "/b", 2, NULL, 0};
+  shell_act_entry_t e = clean;
+  e.search = &outer;
+  e.track_mask = true;
+  e.initial_mask = 022;
+  sg_act_mask_t secure = {.required = 077};
+  sg_act_form_t child = {.shape = b, .mask = &secure};
+  sg_act_helper_t spec = {
+      .field = 1, .forms = &child, .count = 1, .search = &inner};
+  sg_act_form_t f = {.shape = p, .helper = &spec};
+  sg_act_pair_t pair = {11, 22};
+  sg_act_rule_t rule = {.forms = &f,
+                        .count = 1,
+                        .check_helpers = true,
+                        .pairs = &pair,
+                        .pair_count = 1};
+  const char *s = "wrap tool key";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_UNKNOWN);
+  spec.inherit_mask = true;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_MASK && got.helper == 22);
+  st_policy_free(p);
+  st_policy_free(b);
+}
+
 int main(void) {
+  helper_mask_requires_a_transfer_contract_not_just_wrapper_success();
   only_protected_relative_opens_require_the_stricter_mask();
   an_earlier_open_counts_even_if_a_later_redirection_prevents_launch();
   mask_assurance_is_a_launch_fact_not_a_final_value();

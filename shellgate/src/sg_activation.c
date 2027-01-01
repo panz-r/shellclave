@@ -2951,6 +2951,13 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     sg_act_selection_t nested;
 
     st = sg_act_helper_select(r, f.helper, &child, &nested);
+    if (st == SHELL_DEP_OK && nested.mask) {
+      bool clear = a->result.finding == SG_ACT_CLEAR;
+      st = check_mask(a, nested.mask, child.mask_known, child.mask, r->site,
+                      r->ordinal);
+      if (clear && a->result.finding == SG_ACT_MASK)
+        a->result.helper = child.executable;
+    }
     if (st == SHELL_DEP_OK && a->rule->service && nested.change)
       return SHELL_DEP_EUNMODELED;
     if (st != SHELL_DEP_OK)
@@ -4955,8 +4962,12 @@ shell_dep_error_t sg_act_helper_select(const shell_act_request_t *parent,
   if (st != SHELL_DEP_OK)
     return st;
   sg_act_selection_t f;
+  if (spec->inherit_mask) {
+    child.mask_known = parent->mask_known;
+    child.mask = parent->mask;
+  }
   st = sg_act_select(&child, spec->forms, spec->count, &f);
-  if (st == SHELL_DEP_OK && (f.place || f.mask))
+  if (st == SHELL_DEP_OK && f.place)
     return SHELL_DEP_EUNMODELED;
   if (st != SHELL_DEP_OK)
     return st;

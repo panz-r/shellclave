@@ -917,6 +917,8 @@ struct sg_act_helper {
   /* True only when the wrapper preserves the entire tracked projection. */
   unsigned
       close_channels; /* With same_channels: exact closures after copying. */
+  /* Transfer the caller mask to the helper. */
+  bool inherit_mask;
   bool same_channels; /* Explicit preservation of the complete low fd table. */
   bool same_environment;
   unsigned field;
