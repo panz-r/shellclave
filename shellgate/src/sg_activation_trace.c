@@ -36,6 +36,7 @@ typedef struct {
   const unsigned char *data;
   size_t n;
   unsigned route;
+  unsigned copies;
 } line_t;
 static int order(const void *x, const void *y) {
   const line_t *a = x, *b = y;
@@ -48,7 +49,7 @@ static SHELL_NONNULL(1, 2) unsigned language(const sg_trace_t *t,
   size_t pos = 0;
   for (unsigned i = 0; i < t->count; ++i) {
     rows[i] =
-        (line_t){t->bytes ? t->bytes + pos : NULL, t->end[i] - pos, i + 1};
+        (line_t){t->bytes ? t->bytes + pos : NULL, t->end[i] - pos, i + 1, 1};
     pos = t->end[i];
   }
   qsort(rows, t->count, sizeof *rows, order);
@@ -56,8 +57,11 @@ static SHELL_NONNULL(1, 2) unsigned language(const sg_trace_t *t,
   for (unsigned i = 0; i < t->count; ++i)
     if (!kept || order(rows + i, rows + kept - 1))
       rows[kept++] = rows[i];
-    else if (rows[i].route < rows[kept - 1].route)
-      rows[kept - 1].route = rows[i].route;
+    else {
+      ++rows[kept - 1].copies;
+      if (rows[i].route < rows[kept - 1].route)
+        rows[kept - 1].route = rows[i].route;
+    }
   return kept;
 }
 sg_act_difference_t sg_act_compare(const sg_act_world_t *left,
@@ -98,7 +102,9 @@ sg_act_difference_t sg_act_compare(const sg_act_world_t *left,
       line_t *row = &sets[j][i];
       while (k < count[1 - j] && order(sets[1 - j] + k, row) < 0)
         ++k;
-      if (k == count[1 - j] || order(row, sets[1 - j] + k)) {
+      if (k == count[1 - j] || order(row, sets[1 - j] + k) ||
+          (view->multiplicity && !view->invariant &&
+           row->copies > sets[1 - j][k].copies)) {
         d.side = j + 1;
         d.route = row->route;
         d.status = SG_EFFECT_MATCH;

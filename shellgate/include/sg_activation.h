@@ -1601,10 +1601,11 @@ typedef struct {
   const sg_act_rule_t *rule;
 } sg_act_world_t;
 typedef struct {
-  size_t budget;   /* Bytes per world; zero selects 1 MiB maximum. */
-  bool refinement; /* Only require left projections to occur on right. */
-  bool invariant;  /* Require all routes in both worlds to agree. Overrides
-                      refinement. */
+  size_t budget;     /* Bytes per world; zero selects 1 MiB maximum. */
+  bool refinement;   /* Only require left projections to occur on right. */
+  bool invariant;    /* Require all routes in both worlds to agree. Overrides
+                        refinement. */
+  bool multiplicity; /* Count enumerated outcome paths per projection. */
 } sg_act_view_t;
 typedef struct {
   sg_effect_status_t status;
