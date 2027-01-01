@@ -8949,7 +8949,40 @@ static void pipeline_syntax_is_opt_in_and_all_or_unknown(void) {
         !seen.count);
 }
 
+static void pipefail_can_change_between_two_groups(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  e.foreground_pipes = true;
+  const char *s;
+  s = "set -o pipefail; false | true || alpha; set +o pipefail; false | true "
+      "&& beta";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 2 && report.pipelines == 2 &&
+        report.masked_pipelines == 1 && !report.status);
+  s = "false && set -o pipefail; false | true";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        !report.status && report.masked_pipelines == 1);
+  s = "set -e; set -o pipefail; false | true; beta";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        !seen.count && report.status == 1 && report.aborted);
+  e.foreground_pipes = false;
+  s = "set -o pipefail";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) !=
+        SHELL_DEP_OK);
+}
+
 int main(void) {
+  pipefail_can_change_between_two_groups();
   pipeline_syntax_is_opt_in_and_all_or_unknown();
   stage_group_owns_the_outer_connector();
   single_pipe_and_logical_or_are_distinct();

@@ -1850,6 +1850,15 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       p->ops[p->count++] = op;
       p->uses_exit = true;
       return SHELL_DEP_OK;
+    } else if (p->foreground_pipes && spelling(s, r->head, "set") &&
+               r->count == 2 && r->words[0].role == ACT_LITERAL &&
+               r->words[1].role == ACT_LITERAL &&
+               spelling(s, r->words[1].bytes, "pipefail")) {
+      if (spelling(s, r->words[0].bytes, "-o"))
+        op.value = 1;
+      else if (!spelling(s, r->words[0].bytes, "+o"))
+        return SHELL_DEP_EUNMODELED;
+      op.kind = ACT_PIPE_OPTION;
     } else if (r->count == 2 && r->words[0].role == ACT_LITERAL &&
                r->words[1].role == ACT_LITERAL &&
                spelling(s, r->words[1].bytes, "noglob") &&
