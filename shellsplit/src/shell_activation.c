@@ -542,6 +542,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                  .status_subject = op->status_subject};
       unsigned at;
       selector.bindings = &m->jobs;
+      selector.probes = &m->report.probes;
       selector.positional = args;
       selector.live_status = current.byte;
       selector.mode = m->mode;
@@ -2445,6 +2446,7 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
   if (out->uses_jobs && !entry->fixed_jobs)
     return SHELL_DEP_EUNMODELED;
   out->search = entry->search;
+  out->case_probe_limit = entry->case_probe_limit;
   out->character_mode = entry->character_mode;
   return SHELL_DEP_OK;
 }

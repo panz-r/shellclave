@@ -6790,7 +6790,26 @@ static void quoted_absence_is_a_real_empty_pattern(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void case_probe_budget_ignores_forced_entries(void) {
+  const char *s = "case A in B) alpha ;; A) beta ;& C) gamma ;; esac";
+  shell_act_entry_t e = clean;
+  e.case_dispatch = true;
+  seen_t seen = {.status = {0}};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        report.probes == 2 && report.arms == 2 && report.forced_arms == 1 &&
+        seen.count == 2);
+  e.case_probe_limit = 1;
+  seen = (seen_t){0};
+  report.status = 207;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_ETRUNC &&
+        !seen.count && report.status == 207);
+}
+
 int main(void) {
+  case_probe_budget_ignores_forced_entries();
   quoted_absence_is_a_real_empty_pattern();
   status_pattern_is_not_the_original_selector_status();
   retest_reads_shifted_positional_pattern();

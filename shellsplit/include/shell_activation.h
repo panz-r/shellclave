@@ -141,7 +141,7 @@ enum {
  * manufacture successful completion. */
 typedef struct {
   unsigned requests, steps, calls, peak_depth;
-  unsigned dispatches, arms, forced_arms;
+  unsigned dispatches, arms, forced_arms, probes;
   /* Dynamic loop executions include reached zero-pass owners. Iterations
    * count actual body entries, even those ending in immediate transfer. */
   unsigned loops, iterations, guard_visits;
@@ -236,6 +236,7 @@ typedef struct {
    * Require default case options (nounset off, case-sensitive, extglob
    * disabled). Unsupported or ambiguous reached matches refuse the proof. */
   bool case_dispatch;
+  unsigned case_probe_limit; /* Optional smaller per-route cap; default 512. */
   /* Optional complete fixed CWD inventory in the bank. LC_ALL=C,
    * ordinary byte ordering, globskipdots, no GLOBIGNORE, GLOBSORT
    * overrides, extglob, globstar or nocaseglob. Use SHELL_ACT_* bits

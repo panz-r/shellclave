@@ -151,6 +151,7 @@ typedef struct {
   /* Definition ranges precede the root entry point. */
   unsigned entry, definitions, root_end;
   bool extended_loops, case_dispatch;
+  unsigned case_probe_limit;
   unsigned lexical_loops; /* Lowering only, reset at definition boundaries. */
   const shell_act_directory_t *directory;
   unsigned options;
@@ -522,6 +523,7 @@ typedef struct {
   const act_jobs_t *bindings;
   shell_act_args_t positional;
   unsigned char live_status;
+  unsigned *probes; /* Optional cumulative budget counter. */
   unsigned mode;
 } act_subject_t;
 shell_dep_error_t act_subject(const char *s, const act_jobs_t *state,

@@ -40,6 +40,12 @@ shell_dep_error_t act_next_arm(const act_program_t *p, unsigned at,
                                unsigned end, const act_subject_t *subject,
                                unsigned *out) {
   while (at < end) {
+    if (subject->probes) {
+      if (*subject->probes >= ACT_STEPS ||
+          (p->case_probe_limit && *subject->probes >= p->case_probe_limit))
+        return SHELL_DEP_ETRUNC;
+      ++*subject->probes;
+    }
     const act_op_t *arm = p->ops + at;
     bool hit;
     shell_dep_error_t st = SHELL_DEP_OK;
