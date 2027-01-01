@@ -341,6 +341,7 @@ typedef struct {
   uint32_t live;
   unsigned activation; /* Zero at root, otherwise the dynamic call identity. */
   bool tested;
+  bool empty_environment; /* exec -c: no inherited or prefixed exports. */
   bool handoff; /* A successful exec; model supplies successor status. */
   bool drain;   /* Raw provider byte describes completion after EOF only. */
   /* Separate registration snapshot and actual execution argument. */
@@ -639,12 +640,12 @@ typedef struct {
   unjoined submitted jobs remain eligible until selected. Any eligible member
   may be next; no competing consumers, timeout, lost status or signal delivery.
   Do not enable on an executor that cannot ensure these premises. */
+  bool next_jobs;
   /* Opt into external exec with a guaranteed successful replacement
    * after successful shell setup. No lookup/loader failure, execfail,
    * traps in the successor or inference of the successor's behavior.
    * The model must refuse any unsupported handoff. */
   bool handoffs;
-  bool next_jobs;
   bool fixed_jobs;
   /* In addition to fixed_jobs, require successful named coprocess
    * creation and descriptor actions, fresh ordinary name/PID storage,

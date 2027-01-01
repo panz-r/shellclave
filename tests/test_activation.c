@@ -24336,7 +24336,28 @@ static void exec_prefix_and_argument_use_different_binding_times(void) {
         seen.arg[0] == n + 4);
 }
 
+static void
+cleared_image_keeps_prior_argument_bytes_but_no_launch_binding(void) {
+  const char *s = "MODE=new exec -c -- op \"$MODE\"MODEold";
+  unsigned n = (unsigned)strlen(s) - 7;
+  shell_act_entry_t e = clean;
+  e.handoffs = true;
+  e.bank_size = strlen(s);
+  shell_act_initial_t init = {
+      .name = FIELD(n, 4), .value = FIELD(n + 4, 3), .exported = true};
+  e.initial = &init;
+  e.initial_count = 1;
+  env_seen_t v = {0};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, n, &e, observe_env, &v, &report) == SHELL_DEP_OK &&
+        report.replaced && !v.present[0]);
+  seen_t seen = {0};
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.arg[0] == n + 4);
+}
+
 int main(void) {
+  cleared_image_keeps_prior_argument_bytes_but_no_launch_binding();
   exec_prefix_and_argument_use_different_binding_times();
   exec_path_override_resolves_actual_external_not_the_builtin();
   exec_in_substitution_returns_bytes_and_failure_to_assignment();

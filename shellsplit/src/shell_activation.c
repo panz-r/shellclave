@@ -2398,6 +2398,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           .masks_output_status =
               op->capture.length && (op->declare_capture || op->exporting),
           .output = op->capture.length ? &output : NULL,
+          .empty_environment = op->empty_environment,
           .handoff = op->handoff,
           .drain = op->kind == ACT_DRAIN,
           .character_mode = m->mode,
@@ -3378,16 +3379,27 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       op.words += first;
       op.count -= first;
     } else if (spelling(s, r->head, "exec")) {
-      if (!p->handoffs || r->capture.length || !r->count ||
-          r->words[0].role != ACT_LITERAL)
+      if (!p->handoffs || r->capture.length || !r->count)
         return SHELL_DEP_EUNMODELED;
-      shell_source_span_t target = r->words[0].bytes;
-      if (!atom(s, target) || s[target.start] == '-')
+      unsigned first = 0;
+      if (r->words[0].role == ACT_LITERAL &&
+          spelling(s, r->words[0].bytes, "-c")) {
+        op.empty_environment = true;
+        ++first;
+      }
+      bool marker = first < r->count && r->words[first].role == ACT_LITERAL &&
+                    spelling(s, r->words[first].bytes, "--");
+      if (marker)
+        ++first;
+      if (first == r->count || r->words[first].role != ACT_LITERAL)
+        return SHELL_DEP_EUNMODELED;
+      shell_source_span_t target = r->words[first].bytes;
+      if (!atom(s, target) || (!marker && s[target.start] == '-'))
         return SHELL_DEP_EUNMODELED;
       op.handoff = true;
       op.head = target;
-      ++op.words;
-      --op.count;
+      op.words += first + 1u;
+      op.count -= first + 1u;
     } else if (spelling(s, r->head, "command")) {
       unsigned first = 0;
       if (r->count && r->words[0].role == ACT_LITERAL &&
@@ -5324,6 +5336,10 @@ shell_dep_error_t shell_act_environment(const shell_act_request_t *r,
   if (!r->environment)
     return SHELL_DEP_EUNMODELED;
   const act_machine_t *m = r->environment->machine;
+  if (r->empty_environment) {
+    *present = false;
+    return SHELL_DEP_OK;
+  }
   if (length && m->prefix_name.length == length &&
       !memcmp(name, r->source + m->prefix_name.start, length)) {
     *present = true;
