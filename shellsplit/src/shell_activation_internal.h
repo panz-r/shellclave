@@ -242,7 +242,7 @@ typedef struct {
 /* One reached array installation, prior to notifying individual rows. */
 typedef struct {
   shell_source_span_t target, site;
-  unsigned feed, ordinal, scope, depth;
+  unsigned feed, ordinal, scope, depth, count, population;
 } act_fill_t;
 typedef struct {
   bool discarded;   /* One skipped interval; carries no field provenance. */
