@@ -6300,6 +6300,18 @@ static shell_dep_error_t audit_position(void *opaque, const act_position_t *v) {
     if (!ok)
       frame_note(a, v->call, SG_ACT_FRAME_SPLICE, 0);
   }
+  if (q->retired && !v->raw) {
+    if (v->replace && !q->suffix_only)
+      return SHELL_DEP_EUNMODELED;
+    if (v->after.count <= v->before.count) {
+      shell_act_args_t prefix = {v->before.fields,
+                                 v->before.count - v->after.count};
+      shell_dep_error_t st = frame_vector(a, a->bank, v->call, prefix,
+                                          q->retired, SG_ACT_FRAME_BATCH);
+      if (st)
+        return st;
+    }
+  }
   if (q->immutable && (v->replace || (!v->raw && v->amount)))
     frame_note(a, v->call, SG_ACT_FRAME_MUTATED, v->raw);
   return SHELL_DEP_OK;
