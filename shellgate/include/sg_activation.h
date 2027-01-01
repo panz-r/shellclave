@@ -248,6 +248,8 @@ typedef struct {
   /* Absolute completion deadline for each reached occurrence. */
   bool deadline;
   uint64_t due;
+  /* Earliest start under a fixed release schedule, in window units. */
+  uint32_t release;
 } sg_act_cost_t;
 typedef struct {
   /* Dedicated workers launch immediately; waits retire only selected

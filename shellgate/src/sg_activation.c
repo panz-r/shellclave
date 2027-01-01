@@ -2025,7 +2025,8 @@ static shell_dep_error_t measure(audit_t *a, const shell_act_request_t *r,
   if (a->rule->window->bound_work &&
       a->result.work > a->rule->window->work_limit)
     note(a, SG_ACT_WORK, r->site, r->ordinal);
-  uint64_t end = *at + ticks;
+  uint64_t start = *at < cost->release ? cost->release : *at;
+  uint64_t end = start + ticks;
   if (r->stage) {
     if (end > a->stage_end)
       a->stage_end = end;
