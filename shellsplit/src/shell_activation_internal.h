@@ -46,6 +46,7 @@ shell_dep_error_t act_expand(const act_word_t *words, unsigned count,
 typedef struct {
   shell_act_glob_t events[SHELL_ACT_ARGS];
   unsigned count;
+  unsigned char suppliers[SHELL_ACT_ARGS];
 } act_trace_t;
 typedef struct {
   unsigned definition;

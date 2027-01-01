@@ -183,6 +183,16 @@ shell_dep_error_t act_glob_args(const char *s, const act_jobs_t *state,
     }
     if (part.count > SHELL_ACT_ARGS - v.values.count)
       return SHELL_DEP_ETRUNC;
+    /* A temporary sourced frame can have equal text but no ownership of
+     * the caller's positional suppliers. Require the exact live slice. */
+    if (frame && part.count &&
+        args.fields == frame->values.fields + frame->offset &&
+        (w->role == ACT_INDEX || w->role == ACT_VECTOR)) {
+      unsigned first = w->index > 0 ? (unsigned)w->index - 1u
+                                    : (unsigned)((int)args.count + w->index);
+      memcpy(v.suppliers + v.values.count,
+             frame->trace.suppliers + frame->offset + first, part.count);
+    }
     memcpy(v.values.fields + v.values.count, part.fields,
            part.count * sizeof *part.fields);
     v.values.count += part.count;
