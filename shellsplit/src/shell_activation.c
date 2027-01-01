@@ -657,6 +657,16 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       }
       *cursor = row.next;
       ++m->report.record_reads;
+      if (p->on_record) {
+        act_record_event_t event = {.record = &row,
+                                    .site = op->site,
+                                    .feed = key,
+                                    .origin = handle->origin,
+                                    .identity = m->report.record_reads,
+                                    .ordinal = m->report.requests,
+                                    .fd = op->input_fd};
+        p->on_record(m->context, &event);
+      }
       m->report.record_bytes += row.next - row.start;
       m->report.record_failures += row.status;
       raw = row.status;

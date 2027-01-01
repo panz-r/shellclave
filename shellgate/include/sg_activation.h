@@ -455,6 +455,14 @@ typedef struct {
   bool rewind;            /* Require seekability and reset before consuming. */
   bool require_end;       /* No residual bytes after this request. */
 } sg_act_consume_t;
+/* Select one zero-based finite feed, including rows preceding any
+ * inherited offset. Count exact physical intervals, not equal text.
+ * Pure EOF does not count. Includes a nonempty unterminated tail. */
+typedef struct {
+  unsigned feed;
+  unsigned char delimiter;
+  bool require_reads;
+} sg_act_queue_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
   /* NULL declares no nested invocation; otherwise a single successful
@@ -1041,11 +1049,12 @@ typedef struct {
    * A call-site spelling, even with equal bytes, cannot grant a body. */
   bool check_functions;
   const sg_act_scalar_write_t *write; /* NULL disables output policy. */
-  const sg_act_window_t *window;      /* NULL disables timing. */
-  const sg_act_service_t *service;    /* NULL disables state analysis. */
-  const sg_act_branch_t *branch;      /* Optional borrowed branch rule. */
-  const sg_act_input_t *input;        /* Optional borrowed root obligation. */
-  const sg_act_frame_t *frame;        /* Optional borrowed function contract. */
+  const sg_act_queue_t *queue;     /* NULL without a physical record policy. */
+  const sg_act_window_t *window;   /* NULL disables timing. */
+  const sg_act_service_t *service; /* NULL disables state analysis. */
+  const sg_act_branch_t *branch;   /* Optional borrowed branch rule. */
+  const sg_act_input_t *input;     /* Optional borrowed root obligation. */
+  const sg_act_frame_t *frame;     /* Optional borrowed function contract. */
   /* Scope only true, false and colon. Use SHELL_ACT_FIXED_* bits. */
   bool check_fixed;
   unsigned fixed_allowed;
@@ -1149,6 +1158,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_QUEUE_SKIP,
   SG_ACT_CONSUME_TAIL,
   SG_ACT_CONSUME_SEEK,
   SG_ACT_CONSUME_START,
@@ -1311,8 +1321,10 @@ typedef struct {
   uint64_t elapsed;    /* Route makespan under declared upper bounds. */
   unsigned block;      /* One plus first block witness, zero if absent. */
   shell_source_span_t
-      write_name;       /* Resolved destination at first output violation. */
-  uint64_t consumed;    /* External bytes across direct declared demands. */
+      write_name;     /* Resolved destination at first output violation. */
+  uint64_t consumed;  /* External bytes across direct declared demands. */
+  uint64_t read_rows; /* Bit i is a matching physical record read. */
+  unsigned row;       /* One plus queue witness index, zero when unavailable. */
   uint64_t entry_state; /* Route-local volatile snapshot. */
   uint64_t durable;     /* Surviving service facts. */
   uint64_t retained;    /* Current roots, not all available data. */

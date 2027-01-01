@@ -153,6 +153,7 @@ typedef struct {
 typedef struct {
   const sg_act_rule_t *rule;
   const shell_act_args_t *inputs;
+  const shell_record_domain_t *domain;
   uint32_t reserved[ACT_JOBS];
   unsigned char disk[64];
   unsigned char blocks[64];
@@ -2933,6 +2934,17 @@ static void audit_remaining(void *opaque, const char *s, shell_act_args_t left,
          requests);
 }
 static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
+  if (a->rule->queue && a->rule->queue->require_reads &&
+      !a->result.report.blocked && a->result.finding == SG_ACT_CLEAR) {
+    for (unsigned j = 0; j < a->domain->count; ++j) {
+      if (!(a->result.read_rows & (UINT64_C(1) << j))) {
+        a->result.row = j + 1u;
+        note(a, SG_ACT_QUEUE_SKIP, (shell_source_span_t){0},
+             a->result.report.requests);
+        break;
+      }
+    }
+  }
   const sg_act_service_t *service = a->rule->service;
   if (service && !a->result.report.blocked &&
       ((a->result.state & service->required) != service->required ||
@@ -3309,6 +3321,36 @@ static shell_dep_error_t service_start(audit_t *a) {
     return service_check(a, &(shell_act_request_t){0});
   return SHELL_DEP_OK;
 }
+static void audit_record(void *opaque, const act_record_event_t *event) {
+  audit_t *a = opaque;
+  const sg_act_queue_t *q = a->rule->queue;
+  const shell_act_record_t *r = event->record;
+  if (q->feed != event->feed || r->start == r->next)
+    return;
+  for (unsigned j = 0; j < a->domain->count; ++j) {
+    if (a->domain->end[j] != r->next ||
+        (j ? a->domain->end[j - 1u] : 0) != r->start)
+      continue;
+    a->result.read_rows |= UINT64_C(1) << j;
+    return;
+  }
+}
+static shell_dep_error_t queue_prepare(act_program_t *p,
+                                       const sg_act_queue_t *q,
+                                       shell_record_domain_t *domain) {
+  if (!p->io || !p->io->inputs || q->feed >= p->io->inputs->count)
+    return SHELL_DEP_EUNMODELED;
+  shell_source_span_t span = p->io->inputs->feeds[q->feed].bytes;
+  if (span.start > p->bank_size || span.length > p->bank_size - span.start)
+    return SHELL_DEP_EUNMODELED;
+  shell_record_status_t status = shell_record_domain(
+      (shell_record_bytes_t){p->source + span.start, span.length}, q->delimiter,
+      domain);
+  if (status != SHELL_RECORD_OK)
+    return SHELL_DEP_ETRUNC;
+  p->on_record = audit_record;
+  return SHELL_DEP_OK;
+}
 static bool missing_ledger(const sg_act_rule_t *rule) {
   if (rule->write && (rule->write->deny_format || rule->write->deny_value) &&
       !rule->data)
@@ -3319,7 +3361,9 @@ static bool missing_ledger(const sg_act_rule_t *rule) {
 sg_act_result_t sg_act_evaluate(const char *source, size_t length,
                                 const shell_act_entry_t *entry,
                                 const sg_act_rule_t *rule) {
-  audit_t a = {.inputs = entry->positionals,
+  shell_record_domain_t domain;
+  audit_t a = {.domain = &domain,
+               .inputs = entry->positionals,
                .rule = rule,
                .result = {.id = rule->id,
                           .durable = rule->service ? rule->service->durable : 0,
@@ -3333,6 +3377,8 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
                 (rule->input->retire_prefix && !rule->input->success_only)))
           ? SHELL_DEP_EUNMODELED
           : act_prepare(source, length, entry, &p);
+  if (st == SHELL_DEP_OK && rule->queue)
+    st = queue_prepare(&p, rule->queue, &domain);
   if (st == SHELL_DEP_OK)
     st = service_start(&a);
   if (st == SHELL_DEP_OK && rule->data)
@@ -3397,7 +3443,10 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
       (rule->input && (!entry->positionals || (rule->input->retire_prefix &&
                                                !rule->input->success_only))))
     return result;
+  shell_record_domain_t domain;
   result.analysis = act_prepare(source, length, entry, &p);
+  if (result.analysis == SHELL_DEP_OK && rule->queue)
+    result.analysis = queue_prepare(&p, rule->queue, &domain);
   if (result.analysis == SHELL_DEP_OK && rule->data)
     result.analysis = sg_act_marks_check(
         rule->data, entry->bank_size > length ? entry->bank_size : length);
@@ -3435,6 +3484,7 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
   size_t remaining = 1u << 22;
   for (;;) {
     audit_t a = {
+        .domain = &domain,
         .inputs = entry->positionals,
         .rule = rule,
         .choices = choices,
