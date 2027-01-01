@@ -1011,8 +1011,11 @@ typedef struct {
   /* With claim, test earlier settlement instead of adding credit.
    * Checked on the attempt. Temporal claims are synchronous only. */
   bool dependent;
-  unsigned claim; /* One-based column within each tuple to charge against
-                     rule.product. */
+  bool acknowledge; /* Require all emitted ranks through this one
+                     * on attempt, retire that inclusive prefix only on raw
+                     * zero. */
+  unsigned claim;   /* One-based column within each tuple to charge against
+                       rule.product. */
 } sg_act_tuples_t;
 /* One static source site, one route-wide inventory, even when
  * reached repeatedly. Null ranks create no demand. Credit refers to
@@ -2131,6 +2134,7 @@ typedef enum {
   SG_ACT_PRODUCT_CELL,
   SG_ACT_PRODUCT_FRAME,
   SG_ACT_PRODUCT_DEPENDENCY,
+  SG_ACT_PRODUCT_GAP,
   SG_ACT_TUPLE_WIDTH,
   SG_ACT_TUPLE_DENIED,
   SG_ACT_TUPLE_AXES,
@@ -2267,6 +2271,8 @@ typedef struct {
       consumed_hits; /* Distinct selected successes with an accepted use. */
   unsigned rejected_uses;   /* Valid origin, non-settling status. */
   uint64_t attempted_ranks; /* Includes uncredited outcomes. */
+  uint64_t
+      retired_ranks; /* Inclusive acknowledged prefix, excluding null ranks. */
   uint64_t required_ranks, claimed_ranks; /* Bit j names raw rank j. */
   unsigned product_rank;                  /* First problematic rank plus one. */
   unsigned checked_tuples,

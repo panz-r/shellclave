@@ -3561,6 +3561,18 @@ static void product_claim(audit_t *a, const shell_act_request_t *r,
     }
   }
   uint64_t bit = UINT64_C(1) << ref.rank;
+  if (contract->acknowledge) {
+    uint64_t prefix = (bit | (bit - 1u)) & a->result.required_ranks;
+    uint64_t gap = prefix & ~a->result.claimed_ranks;
+    if (gap) {
+      if (a->result.finding == SG_ACT_CLEAR) {
+        tuple_note(a, r, SG_ACT_PRODUCT_GAP, field);
+        a->result.product_rank = shell_ctz64(gap) + 1u;
+      }
+    } else if (!raw)
+      a->result.retired_ranks |= prefix;
+    return;
+  }
   if (contract->dependent) {
     if (!(a->result.claimed_ranks & bit) && a->result.finding == SG_ACT_CLEAR) {
       tuple_note(a, r, SG_ACT_PRODUCT_DEPENDENCY, field);
@@ -3594,6 +3606,8 @@ static shell_dep_error_t tuple_event(audit_t *a, const shell_act_request_t *r,
                                      const sg_act_tuples_t *q,
                                      unsigned char raw) {
   if ((q->dependent && !q->claim) || (q->claim && (r->worker || r->stage)))
+    return SHELL_DEP_EUNMODELED;
+  if (q->acknowledge && (!q->claim || q->dependent))
     return SHELL_DEP_EUNMODELED;
   if (q->claim && (!a->product_site || q->claim > q->width))
     return SHELL_DEP_EUNMODELED;
@@ -3838,6 +3852,9 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
 
     st = sg_act_helper_select(r, f.helper, &child, &nested);
     if (st == SHELL_DEP_OK && nested.tuples && nested.tuples->claim && r->stage)
+      return SHELL_DEP_EUNMODELED;
+    if (st == SHELL_DEP_OK && nested.tuples && nested.tuples->acknowledge &&
+        nested.width != 1u)
       return SHELL_DEP_EUNMODELED;
     if (st == SHELL_DEP_OK && nested.tuples) {
       bool clear = a->result.finding == SG_ACT_CLEAR;
