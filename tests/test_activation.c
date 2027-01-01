@@ -503,7 +503,37 @@ static void contracts_require_the_actual_invocation(void) {
   st_policy_free(b);
 }
 
+static const char nested_source[] =
+    "run(){ (( $# )) || return 0; push_env \"$1\"; run \"${@:2}\"; pop_env "
+    "\"$1\"; }; run A B";
+static const char flat_source[] = "run(){ for x; do push_env \"$x\"; done; for "
+                                  "x; do pop_env \"$x\"; done; }; run A B";
+static sg_act_result_t evaluate(const char *s, const sg_act_rule_t *rule) {
+  return sg_act_evaluate(s, strlen(s), &clean, rule);
+}
+static void recursive_restore_uses_the_caller_key(void) {
+  st_policy_t *push = shape("push_env *"), *pop = shape("pop_env *");
+  sg_act_form_t f[] = {{.shape = push, .role = SG_ACT_SAVE, .key = 1},
+                       {.shape = pop, .role = SG_ACT_RESTORE, .key = 1}};
+  sg_act_rule_t rule = {.id = 46, .forms = f, .count = 2, .lifo = true};
+  sg_act_result_t r = evaluate(nested_source, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.report.calls == 3 &&
+        r.peak_saved == 2 && !r.report.status);
+  r = evaluate(flat_source, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.finding == SG_ACT_ORDER &&
+        r.ordinal == 2 && !memcmp(flat_source + r.site.start, "pop_env", 7));
+  CHECK(
+      evaluate("push_env A; push_env A; pop_env A; pop_env A", &rule).status ==
+      SG_EFFECT_NO_MATCH);
+  CHECK(evaluate("pop_env A", &rule).finding == SG_ACT_UNDERFLOW);
+  CHECK(evaluate("push_env A", &rule).finding == SG_ACT_UNBALANCED);
+  CHECK(evaluate("push_env A; unknown", &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(push);
+  st_policy_free(pop);
+}
+
 int main(void) {
+  recursive_restore_uses_the_caller_key();
   contracts_require_the_actual_invocation();
   failed_exempt_prefix_is_not_a_second_failure();
   public_admission_is_all_or_unknown();

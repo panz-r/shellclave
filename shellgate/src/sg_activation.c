@@ -42,3 +42,65 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   *out = found;
   return SHELL_DEP_OK;
 }
+
+typedef struct {
+  shell_source_span_t key, site;
+  unsigned ordinal;
+} saved_t;
+typedef struct {
+  const sg_act_rule_t *rule;
+  sg_act_result_t result;
+  saved_t stack[SHELL_ACT_EVENTS];
+  unsigned depth;
+} audit_t;
+static void note(audit_t *a, sg_act_finding_t finding, shell_source_span_t site,
+                 unsigned ordinal) {
+  if (a->result.finding != SG_ACT_CLEAR)
+    return;
+  a->result.finding = finding;
+  a->result.site = site;
+  a->result.ordinal = ordinal;
+}
+static bool key_equal(const char *s, shell_source_span_t a,
+                      shell_source_span_t b) {
+  return a.length == b.length && !memcmp(s + a.start, s + b.start, a.length);
+}
+static shell_dep_error_t apply_request(const shell_act_request_t *r,
+                                       unsigned char *raw, void *opaque) {
+  audit_t *a = opaque;
+  sg_act_selection_t f;
+  shell_dep_error_t st = sg_act_select(r, a->rule->forms, a->rule->count, &f);
+  if (st != SHELL_DEP_OK)
+    return st;
+  *raw = f.raw;
+  if (a->rule->lifo && (f.role == SG_ACT_SAVE || f.role == SG_ACT_RESTORE)) {
+    if (!f.keyed || !f.key.length)
+      return SHELL_DEP_EUNMODELED;
+    if (f.role == SG_ACT_SAVE) {
+      a->stack[a->depth++] = (saved_t){f.key, r->site, r->ordinal};
+      if (a->depth > a->result.peak_saved)
+        a->result.peak_saved = a->depth;
+    } else if (!a->depth)
+      note(a, SG_ACT_UNDERFLOW, r->site, r->ordinal);
+    else if (!key_equal(r->source, f.key, a->stack[--a->depth].key))
+      note(a, SG_ACT_ORDER, r->site, r->ordinal);
+  }
+  return SHELL_DEP_OK;
+}
+sg_act_result_t sg_act_evaluate(const char *source, size_t length,
+                                const shell_act_entry_t *entry,
+                                const sg_act_rule_t *rule) {
+  audit_t a = {.rule = rule, .result = {.id = rule->id}};
+  shell_dep_error_t st = shell_act_analyze(source, length, entry, apply_request,
+                                           &a, &a.result.report);
+  if (st != SHELL_DEP_OK)
+    return (sg_act_result_t){
+        .id = rule->id, .status = SG_EFFECT_UNKNOWN, .analysis = st};
+  if (a.depth) {
+    const saved_t *top = &a.stack[a.depth - 1u];
+    note(&a, SG_ACT_UNBALANCED, top->site, top->ordinal);
+  }
+  a.result.status =
+      a.result.finding == SG_ACT_CLEAR ? SG_EFFECT_NO_MATCH : SG_EFFECT_MATCH;
+  return a.result;
+}

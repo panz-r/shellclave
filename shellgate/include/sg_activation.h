@@ -33,6 +33,38 @@ typedef struct {
 shell_dep_error_t sg_act_select(const shell_act_request_t *request,
                                 const sg_act_form_t *forms, size_t count,
                                 sg_act_selection_t *out) SHELL_NONNULL(1, 2, 4);
+
+/* A bounded source proof, not a general command permission. Missing
+ * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
+ * Form array, tries, source and entry remain immutable during the call.
+ * The first violation retains a source location and a dynamic ordinal;
+ * end-of-route obligations point at the outstanding request. */
+typedef struct {
+  uint64_t id;
+  const sg_act_form_t *forms;
+  size_t count;
+  bool lifo;
+} sg_act_rule_t;
+typedef enum {
+  SG_ACT_CLEAR,
+  SG_ACT_UNDERFLOW,
+  SG_ACT_ORDER,
+  SG_ACT_UNBALANCED
+} sg_act_finding_t;
+typedef struct {
+  uint64_t id;
+  sg_effect_status_t status;
+  shell_dep_error_t analysis;
+  sg_act_finding_t finding;
+  unsigned ordinal;
+  shell_source_span_t site;
+  unsigned peak_saved;
+  shell_act_report_t report;
+} sg_act_result_t;
+sg_act_result_t sg_act_evaluate(const char *source, size_t length,
+                                const shell_act_entry_t *entry,
+                                const sg_act_rule_t *rule)
+    SHELL_NONNULL(1, 3, 4);
 #ifdef __cplusplus
 }
 #endif
