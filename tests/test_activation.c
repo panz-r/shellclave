@@ -33485,6 +33485,8 @@ static void exit_launch_consistency(void) {
   s = "umask 077; trap 'ack A' EXIT; umask 022";
   got = sg_act_evaluate(s, strlen(s), &e, &rule);
   CHECK(got.finding == SG_ACT_EXIT_VALUE);
+  policy.same_directory = true;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_UNKNOWN);
   st_policy_free(a);
 }
 
