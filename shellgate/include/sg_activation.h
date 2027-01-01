@@ -141,6 +141,8 @@ typedef struct {
 typedef struct {
   unsigned code_position; /* One-based required data operand per segment; zero
                              disables. */
+  uint64_t after_stop;    /* Selected ordinary operands need an unconsumed hard
+                             marker. */
   uint64_t deny_control;
 } sg_act_roles_t;
 /* Per-form data destinations. Empty contract explicitly selects
@@ -637,6 +639,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_DATA_BOUNDARY,
   SG_ACT_DATA_CONTROL,
   SG_ACT_DATA_CODE,
   SG_ACT_DATA_HEAD,

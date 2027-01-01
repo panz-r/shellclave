@@ -1304,6 +1304,12 @@ static shell_dep_error_t data_event(audit_t *a, const shell_act_request_t *r,
                     v->fields[j] & spec->deny_code);
       }
     }
+    for (unsigned bits = scan.operands & ~scan.guarded; bits;
+         bits &= bits - 1u) {
+      unsigned j = shell_ctz64(bits);
+      data_note(a, r, SG_ACT_DATA_BOUNDARY, j + 1, r->args.fields[j],
+                v->fields[j] & spec->roles->after_stop);
+    }
     /* Scanned role checks. */
   }
   /* Selected sinks. */

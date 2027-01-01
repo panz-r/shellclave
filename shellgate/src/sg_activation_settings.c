@@ -114,7 +114,7 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
                               sg_act_scan_t *positions) {
   sg_act_layers_t initial = *l;
   unsigned first = spec->skip, data = 0;
-  bool stopped = false, indexed = false;
+  bool stopped = false, indexed = false, hard = false;
   uint16_t slots[256] = {0};
   if (spec->option_count > SG_EFFECT_MAX_RULES)
     return SHELL_DEP_ETRUNC;
@@ -151,6 +151,7 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
         !memcmp(word, spec->stop.data, arg.length)) {
       if (positions)
         positions->controls |= 1u << i;
+      hard = true;
       stopped = true;
       continue;
     }
@@ -159,6 +160,8 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
         stopped = true;
       if (positions)
         positions->operands |= 1u << i;
+      if (positions && hard)
+        positions->guarded |= 1u << i;
       ++data;
       if (spec->data_profile && data == spec->data_index) {
         sg_act_delta_t d;
