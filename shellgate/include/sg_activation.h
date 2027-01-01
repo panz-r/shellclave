@@ -154,6 +154,7 @@ typedef struct {
 typedef struct {
   sg_effect_operand_bytes_t name;
   uint64_t deny;
+  unsigned outputs; /* Possible emission descriptors for this exported value. */
   bool forbid_present;
 } sg_act_data_env_t;
 /* A possible direct emission, not a byte count. One actual low

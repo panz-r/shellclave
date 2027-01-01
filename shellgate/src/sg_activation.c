@@ -1366,7 +1366,14 @@ static shell_dep_error_t data_event(audit_t *a, const shell_act_request_t *r,
       a->result.origin = value;
       a->result.data_name = (unsigned)j + 1;
     }
-    /* Export flow. */
+    for (unsigned bits = env->outputs; bits; bits &= bits - 1u) {
+      bool clear = a->result.finding == SG_ACT_CLEAR;
+      st = data_route(a, r, shell_ctz64(bits), classes, 0, value);
+      if (st != SHELL_DEP_OK)
+        return st;
+      if (clear && a->result.finding != SG_ACT_CLEAR)
+        a->result.data_name = (unsigned)j + 1;
+    }
   }
   if (spec->output_count > SHELL_ACT_EVENTS)
     return SHELL_DEP_ETRUNC;
