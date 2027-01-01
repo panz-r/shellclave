@@ -32967,7 +32967,31 @@ static void exit_live_vector(void) {
   st_policy_free(a);
 }
 
+static void exit_mixed_binding_times(void) {
+  const char *s = "x=A; trap \"ack $x \\\"\\$x\\\"\" EXIT; x=B";
+  shell_act_entry_t e = exit_entry;
+  st_policy_t *a = shape("ack A B");
+  sg_act_form_t f = {.shape = a, .role = SG_ACT_EXIT_FIELD, .key = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  rule.require_exit_capture = true;
+  rule.exit_name = "x";
+  rule.exit_name_length = 1;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  f.key = 2;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_EXIT_BINDING);
+  s = "x=A; trap \"ack $x \\\"\\$x\\\"\" EXIT";
+  st_policy_free(a);
+  a = shape("ack A A");
+  f.shape = a;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_EXIT_BINDING);
+  st_policy_free(a);
+}
+
 int main(void) {
+  exit_mixed_binding_times();
   exit_live_vector();
   exit_named_coordinates();
   exit_static_vector();

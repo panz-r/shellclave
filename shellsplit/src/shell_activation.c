@@ -4552,7 +4552,15 @@ static shell_dep_error_t exit_words(act_program_t *p, shell_source_span_t word,
     shell_source_span_t part = {start, at - start};
     act_word_t field = {.index = ACT_EXIT_LITERAL, .bytes = part};
     if (!atom(s, part)) {
-      if (s[word.start] == 39 && s[part.start] == '"') {
+      if (s[word.start] == '"' && part.length >= 7 && s[start] == 92 &&
+          s[start + 1] == '"' && s[start + 2] == 92 && s[start + 3] == '$' &&
+          s[at - 2] == 92 && s[at - 1] == '"') {
+        if (!job_ref(s, (shell_source_span_t){start + 3, part.length - 5}, true,
+                     &field.bytes) ||
+            !field.bytes.length)
+          return SHELL_DEP_EUNMODELED;
+        field.index = ACT_EXIT_LOOKUP;
+      } else if (s[word.start] == 39 && s[part.start] == '"') {
         if (!job_ref(s, part, false, &field.bytes) || !field.bytes.length)
           return SHELL_DEP_EUNMODELED;
         field.index = ACT_EXIT_LOOKUP;
