@@ -1793,6 +1793,10 @@ typedef struct {
    * Optional credited set constrains raw action outcomes independently. */
   const sg_act_outcomes_t *required, *credited;
   bool only_required;
+  /* Actual one-based argv data coordinates after vector splicing.
+   * stable requires a known registration snapshot and unchanged bytes.
+   * late_only additionally requires a deferred operand at each bit. */
+  uint16_t stable, late_only;
 } sg_act_exit_rule_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.

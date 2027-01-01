@@ -33448,7 +33448,30 @@ static void exit_required_partition(void) {
   st_policy_free(a);
 }
 
+static void exit_stable_lookup(void) {
+  const char *s = "x=A; trap 'ack \"$x\"' EXIT; x=A";
+  shell_act_entry_t e = exit_entry;
+  st_policy_t *a = shape("ack *");
+  sg_act_form_t f = {.shape = a, .role = SG_ACT_EXIT_FIELD, .key = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_exit_rule_t policy = {0};
+  rule.exit_rule = &policy;
+  policy.stable = policy.late_only = 1;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "x=A; trap 'ack \"$x\"' EXIT; x=B";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_EXIT_VALUE);
+  s = "x=A; trap \"ack $x\" EXIT";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_EXIT_BINDING);
+  s = "trap 'ack \"$x\"' EXIT; x=A";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(a);
+}
+
 int main(void) {
+  exit_stable_lookup();
   exit_required_partition();
   exit_registration_scope();
   exit_capture_classes();

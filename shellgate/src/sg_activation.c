@@ -4759,6 +4759,23 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     if (!permits_byte(q->credited, f.raw))
       note(a, SG_ACT_EXIT_FAILED, r->site, r->ordinal);
   }
+  if (a->rule->exit_rule && r->exit_action) {
+    const sg_act_exit_rule_t *q = a->rule->exit_rule;
+    unsigned selected = q->stable | q->late_only;
+    if (selected >> r->args.count)
+      note(a, SG_ACT_EXIT_BINDING, r->site, r->ordinal);
+    for (unsigned j = 0; j < r->args.count; ++j) {
+      const shell_act_exit_field_t *x = r->exit_fields + j;
+      if ((q->late_only & (1u << j)) && x->phase != SHELL_ACT_EXIT_LATE)
+        note(a, SG_ACT_EXIT_BINDING, r->site, r->ordinal);
+      if (q->stable & (1u << j)) {
+        if (!x->known)
+          return SHELL_DEP_EUNMODELED;
+        if (!key_equal(r->source, x->registered, r->args.fields[j]))
+          note(a, SG_ACT_EXIT_VALUE, r->site, r->ordinal);
+      }
+    }
+  }
   if (a->rule->require_exit_capture && r->exit_action) {
     if (f.role != SG_ACT_EXIT_FIELD || !f.keyed || !a->rule->exit_name_length)
       return SHELL_DEP_EUNMODELED;
