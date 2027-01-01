@@ -273,7 +273,8 @@ typedef struct shell_act_call {
   shell_source_span_t site, name;
   unsigned identity;
   bool tested;
-  unsigned depth;                 /* One-based live storage slot. */
+  unsigned worker; /* Submission token, zero for foreground calls. */
+  unsigned depth;  /* One-based live storage slot. */
   const shell_act_child_t *shell; /* At entry, before any nested fork. */
   bool errexit; /* Effective in this body, after inherited suppression. */
   /* After the call's own setup, before nested redirections. NULL

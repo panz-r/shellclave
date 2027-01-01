@@ -3781,7 +3781,20 @@ static void audit_remaining(void *opaque, const char *s, shell_act_args_t left,
                                   : (shell_source_span_t){0},
          requests);
 }
+static void parser_close(audit_t *a, const shell_act_call_t *call,
+                         unsigned ordinal) {
+  const sg_act_parser_rule_t *q = a->rule->parser;
+  if (!q || (call && (call->worker || call->shell)) || !parser_owner(q, call))
+    return;
+  unsigned id = call ? call->identity : 0;
+  bool seen = (a->parsed_calls[id / 64u] & (UINT64_C(1) << (id % 64u))) != 0;
+  if (q->require_visit && !seen && (!!call == !!q->definition.length))
+    note(a, SG_ACT_PARSER_SKIPPED, call ? call->site : (shell_source_span_t){0},
+         ordinal);
+}
 static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
+  if (!a->result.report.blocked)
+    parser_close(a, NULL, a->result.report.requests);
   if (a->rule->final_directory && !a->result.report.blocked) {
     shell_act_request_t terminal = {.ordinal = a->result.report.requests};
     shell_dep_error_t st = check_place(a, a->bank, a->result.report.cwd,
@@ -4254,6 +4267,7 @@ close_call(void *opaque, const char *source, const shell_act_call_t *call,
            unsigned setup_failures, bool restored) {
   audit_t *a = opaque;
   const sg_act_frame_t *frame = a->rule->frame;
+  parser_close(a, call, 0);
   if (selected_frame(frame, call) &&
       a->frames[call->depth].credit < frame->minimum_events)
     frame_note(a, call, SG_ACT_FRAME_EVENTS, completion.byte);
@@ -4565,7 +4579,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
       p.on_write = audit_write;
     if (rule->check_functions)
       p.on_call = audit_function;
-    if (rule->ledger || rule->frame ||
+    if (rule->parser || rule->ledger || rule->frame ||
         (rule->flow && rule->flow->before_unwind))
       p.on_unwind = close_call;
     if (rule->frame)
@@ -4628,7 +4642,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
     p.on_write = audit_write;
   if (rule->check_functions)
     p.on_call = audit_function;
-  if (rule->ledger || rule->frame || (rule->flow && rule->flow->before_unwind))
+  if (rule->parser || rule->ledger || rule->frame ||
+      (rule->flow && rule->flow->before_unwind))
     p.on_unwind = close_call;
   if (rule->frame)
     p.on_enter = start_call;

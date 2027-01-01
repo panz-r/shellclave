@@ -853,6 +853,8 @@ typedef struct {
   /* Require a consumed -- before a nonempty operand suffix.
    * End at exact exhaustion needs no marker. */
   bool delimited;
+  bool require_visit; /* With a definition, require a scan in every
+                       * matching parent call. Otherwise require a root scan. */
 } sg_act_parser_rule_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1870,6 +1872,7 @@ typedef enum {
   SG_ACT_PARSER_UNKNOWN,
   SG_ACT_PARSER_MISSING,
   SG_ACT_PARSER_BOUNDARY,
+  SG_ACT_PARSER_SKIPPED,
   SG_ACT_PARSER_FORM,
   SG_ACT_PARSER_STALE,
   SG_ACT_DIRECTORY,

@@ -2952,6 +2952,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           .name = p->defs[d].name,
           .depth = m->stack.depth,
           .shell = m->child,
+          .worker = m->worker,
           .identity = m->report.calls,
           .errexit = p->errexit && !context.tested,
           .tested = context.tested};
