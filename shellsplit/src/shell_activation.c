@@ -3488,6 +3488,25 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           previous_end && previous_end == body - 1u, &compared, &raw);
       if (st != SHELL_DEP_OK)
         return st;
+    } else if (op->kind == ACT_LET) {
+      for (unsigned k = 0; k < op->count; ++k) {
+        if (k && m->report.steps == ACT_STEPS)
+          return SHELL_DEP_ETRUNC;
+        if (k)
+          ++m->report.steps;
+        shell_arithmetic_for_result_t value;
+        shell_dep_error_t st = number_sequence(
+            m, p->words[op->words + k].bytes, SHELL_ARITH_FOR_INITIALIZE,
+            (act_number_frame_t){
+                .args = args, .byte = current.byte, .mode = m->mode},
+            &value);
+        if (st)
+          return st;
+        if (value.empty)
+          return SHELL_DEP_EUNMODELED;
+        raw = value.value ? 0u : 1u;
+      }
+
     } else if (op->kind == ACT_NUMBER) {
       shell_arithmetic_for_result_t value;
       shell_dep_error_t st = number_sequence(
@@ -5742,6 +5761,24 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
         op.kind = terminate ? ACT_TERMINATE_BYTE : ACT_RETURN_BYTE;
         op.value = (unsigned char)value;
       }
+    } else if (p->numbers && spelling(s, r->head, "let")) {
+      unsigned first = r->count && r->words[0].role == ACT_LITERAL &&
+                               spelling(s, r->words[0].bytes, "--")
+                           ? 1
+                           : 0;
+      if (first == r->count || r->background || r->environment_name.length ||
+          r->override_path)
+        return SHELL_DEP_EUNMODELED;
+      for (unsigned j = first; j < r->count; ++j) {
+        const act_word_t *w = r->words + j;
+        if (w->role != ACT_LITERAL || !w->bytes.length ||
+            memchr(s + w->bytes.start, '$', w->bytes.length) ||
+            (!first && !j && s[w->bytes.start] == '-'))
+          return SHELL_DEP_EUNMODELED;
+      }
+      op.kind = ACT_LET;
+      op.words += first;
+      op.count -= first;
     } else if (spelling(s, r->head, "true") || spelling(s, r->head, "false") ||
                spelling(s, r->head, ":")) {
       if (r->count)
@@ -6657,7 +6694,8 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
            item->kind != ACT_FIXED && item->kind != ACT_SHADOW &&
            item->kind != ACT_PRINT_STREAM && item->kind != ACT_PRINT_SET &&
            item->kind != ACT_TEST && item->kind != ACT_GLOB_TEST &&
-           item->kind != ACT_PIPE_QUERY && item->kind != ACT_TRAP))
+           item->kind != ACT_LET && item->kind != ACT_PIPE_QUERY &&
+           item->kind != ACT_TRAP))
         return SHELL_DEP_EUNMODELED;
       item->negated = true;
     }
