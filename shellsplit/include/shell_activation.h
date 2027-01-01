@@ -405,6 +405,7 @@ typedef struct {
    * Zero or no array is no evidence, not proof of unrelatedness. */
   const shell_act_match_ref_t
       *matches; /* Parallel to args or NULL; borrow only during callback. */
+  const shell_product_table_t *products; /* Borrowed, or NULL if disabled. */
   const shell_act_row_ref_t *rows; /* Borrowed parallel to args or NULL. */
   const unsigned char *suppliers;
   shell_act_cursor_t *cursor; /* Borrow only for this direct model call. */
@@ -749,6 +750,11 @@ typedef struct {
    * Includes literal default and alternate branches on individual cells.
    * Includes local -a with explicit initializer. At most eight live slots with
    * SHELL_ACT_ARGS populated cells each. */
+  /* Optional table made by shell_product_prepare for this same
+   * unchanged bank. Require braceexpand enabled, literal source sites
+   * in that bank and no other facts occupying the generated suffix.
+   * Set bank_size to table.used. Missing or unsupported sites refuse. */
+  const shell_product_table_t *products;
   bool indexed_arrays;
   /* Optional borrowed initial positional vector (excluding $0), not
    * source syntax. Each field must address the immutable source bank;

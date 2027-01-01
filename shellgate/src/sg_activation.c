@@ -5302,7 +5302,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
                           .state = rule->service ? rule->service->initial : 0}};
   act_program_t p;
   shell_dep_error_t st =
-      missing_ledger(rule) ||
+      missing_ledger(rule) || (entry->products && rule->data) ||
               (rule->frame && rule->frame->restore_parser && !entry->parser) ||
               (rule->matches && !entry->decimal_matches) ||
               (rule->parser && !entry->parser) ||
@@ -5416,7 +5416,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
   if (trace && (trace->view->parser_steps || trace->view->parser_values) &&
       !rule->parser)
     return result;
-  if (missing_ledger(rule) ||
+  if (missing_ledger(rule) || (entry->products && rule->data) ||
       (rule->frame && rule->frame->restore_parser && !entry->parser) ||
       (rule->matches && !entry->decimal_matches) ||
       (rule->parser && !entry->parser) ||
@@ -6055,6 +6055,7 @@ shell_dep_error_t sg_act_child(const shell_act_request_t *parent,
       .source = parent->source,
       .site = parent->site,
       .ordinal = parent->ordinal,
+      .products = parent->products,
       .matches = parent->matches ? parent->matches + field : NULL,
       .rows = parent->rows ? parent->rows + field : NULL,
       .args = {parent->args.fields + field, parent->args.count - field},

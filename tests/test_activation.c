@@ -30303,7 +30303,35 @@ static void projection_clips_both_edges_of_a_composed_argument(void) {
         !memcmp(bank + parts[2].bytes.start, "sm", 2));
 }
 
+static void actual_trie_sees_all_four_regions_not_a_zip(void) {
+  char bank[4096] = "provision {east,west}-{small,large}";
+  unsigned n = strlen(bank);
+  shell_source_span_t words[] = {FIELD(10, 25)};
+  shell_product_t records[1];
+  shell_product_table_t table = {0};
+  CHECK(shell_product_prepare(bank, n, sizeof bank, words, 1, records,
+                              &table) == SHELL_DEP_OK);
+  shell_act_entry_t e = clean;
+  e.products = &table;
+  e.bank_size = table.used;
+  st_policy_t *b = shape(
+                  "provision east-small east-large west-small west-large"),
+              *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = b}, {.shape = z}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.report.requests == 1);
+  e.products = NULL;
+  CHECK(sg_act_evaluate(bank, n, &e, &rule).status == SG_EFFECT_UNKNOWN);
+  e.products = &table;
+  e.bank_size = n;
+  CHECK(sg_act_evaluate(bank, n, &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  actual_trie_sees_all_four_regions_not_a_zip();
   projection_clips_both_edges_of_a_composed_argument();
   interior_product_lookups_never_cross_field_boundaries();
   prepared_products_reserve_distinct_offsets_even_for_duplicates();

@@ -9,6 +9,7 @@
  * a vector beyond the frame can instead have zero fields. */
 typedef enum {
   ACT_LITERAL,
+  ACT_PRODUCT,
   ACT_PATHNAME,
   ACT_INDEX,
   ACT_VECTOR,
@@ -295,6 +296,7 @@ typedef struct {
                                const shell_act_call_t *);
   void (*on_shift)(void *, const shell_act_call_t *, unsigned, unsigned, bool,
                    shell_source_span_t, unsigned);
+  const shell_product_table_t *products;
   bool uses_matches;
   bool uses_parser;
   bool uses_mask;
@@ -482,6 +484,7 @@ enum { ACT_ARRAYS = 8 };
 typedef struct {
   shell_source_span_t cwd;
   unsigned creation; /* Mask + 1; zero if untracked. */
+  const shell_product_table_t *products;
   act_match_state_t rematch;
   option_cursor_t scanner;
   const shell_act_parser_t *parser;

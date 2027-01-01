@@ -226,6 +226,7 @@ static void stage_masks(act_machine_t *m, const shell_act_fds_t *fds) {
 }
 static shell_dep_error_t dispatch(act_machine_t *m, shell_act_request_t *r,
                                   unsigned char *raw) {
+  r->products = m->program->products;
   r->mask_known = m->jobs.creation != 0;
   if (r->mask_known)
     r->mask = m->jobs.creation - 1u;
@@ -3708,6 +3709,7 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
     if (init != SHELL_DEP_OK)
       return init;
   }
+  m.jobs.products = p->products;
   if (p->positionals && p->positionals->count) {
     m.root.values.count = p->positionals->count;
     memcpy(m.root.values.fields, p->positionals->fields,
@@ -4319,9 +4321,14 @@ read_request(bool arrays, bool results, bool patterns, bool choices,
         /* Roles checked before lowering. */
       } else if (!act_operand(s, w, iterator, &r.words[r.count]) &&
                  !(choices && act_choice_decode(s, w, &r.words[r.count]))) {
-        if (!patterns || !act_pattern_word(s, w))
+        if (!patterns)
           return SHELL_DEP_EUNMODELED;
-        r.words[r.count] = (act_word_t){.role = ACT_PATHNAME, .bytes = w};
+        if (memchr(s + w.start, '{', w.length))
+          r.words[r.count] = (act_word_t){.role = ACT_PRODUCT, .bytes = w};
+        else if (act_pattern_word(s, w))
+          r.words[r.count] = (act_word_t){.role = ACT_PATHNAME, .bytes = w};
+        else
+          return SHELL_DEP_EUNMODELED;
       }
       /* The loop snapshot selects the next assignment, not the value
        * of every later reference after a body write. */
@@ -4993,6 +5000,17 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
           op.kind != ACT_CONTINUE && op.kind != ACT_RETURN_VALUE &&
           op.kind != ACT_TERMINATE_VALUE)
         return SHELL_DEP_EUNMODELED;
+    } else if (r->words[i].role == ACT_PRODUCT) {
+      if (!p->products || op.kind != ACT_REQUEST)
+        return SHELL_DEP_EUNMODELED;
+      const shell_product_t *site =
+          shell_product_site(p->products, r->words[i].bytes);
+      if (!site)
+        return SHELL_DEP_EUNMODELED;
+      act_word_t expansion = r->words[i];
+      expansion.index = (int)(site - p->products->items);
+      p->words[p->used++] = expansion;
+      continue;
     } else if (r->words[i].role == ACT_PATHNAME) {
       if (op.kind != ACT_OPTIONS && op.kind != ACT_REQUEST &&
           op.kind != ACT_REPLACE && op.kind != ACT_CALL)
@@ -5747,7 +5765,8 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
 static bool drain_reserved(const char *s, shell_source_span_t n,
                            shell_source_span_t owner);
 static shell_dep_error_t
-compile_profile(bool conditions, bool output, bool arrays, bool results,
+compile_profile(const shell_product_table_t *products, bool conditions,
+                bool output, bool arrays, bool results,
                 const shell_act_args_t *positionals, bool children, bool braces,
                 bool extended, bool cases, bool pipes, bool choices,
                 bool handoffs, const shell_act_io_t *io, const char *s,
@@ -5757,6 +5776,7 @@ compile_profile(bool conditions, bool output, bool arrays, bool results,
   if (st != SHELL_DEP_OK)
     return st;
   act_program_t p = {.source = s,
+                     .products = products,
                      .conditions = conditions,
                      .scalar_output = output,
                      .indexed_arrays = arrays,
@@ -6003,6 +6023,16 @@ shell_dep_error_t act_expand_bound(const act_jobs_t *state, const char *s,
   unsigned width = 0;
   for (unsigned k = 0; k < count; k++) {
     const act_word_t *w = words + k;
+    if (w->role == ACT_PRODUCT) {
+      const shell_product_t *site = state->products->items + w->index;
+      if (site->plan.count > SHELL_ACT_ARGS - width)
+        return SHELL_DEP_ETRUNC;
+      for (unsigned j = 0; j < site->plan.count; ++j)
+        plan[width++] =
+            (act_word_t){.bytes = {site->offsets[j],
+                                   site->offsets[j + 1u] - site->offsets[j]}};
+      continue;
+    }
     if (w->role == ACT_MATCH && w->limited) {
       if (!state->rematch.group[0].length)
         continue;
@@ -6175,12 +6205,15 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
         return SHELL_DEP_EUNMODELED;
     }
   }
+  if (entry->products &&
+      (entry->products->base < n || entry->products->used != entry->bank_size))
+    return SHELL_DEP_EUNMODELED;
   shell_dep_error_t st = compile_profile(
-      entry->conditions, entry->scalar_output, entry->indexed_arrays,
-      entry->saved_results, entry->positionals, entry->subshells,
-      entry->brace_groups, entry->extended_loops, entry->case_dispatch,
-      entry->foreground_pipes, entry->parameter_choices, entry->handoffs,
-      entry->io, s, n, out);
+      entry->products, entry->conditions, entry->scalar_output,
+      entry->indexed_arrays, entry->saved_results, entry->positionals,
+      entry->subshells, entry->brace_groups, entry->extended_loops,
+      entry->case_dispatch, entry->foreground_pipes, entry->parameter_choices,
+      entry->handoffs, entry->io, s, n, out);
   if (st != SHELL_DEP_OK)
     return st;
   out->bank_size = entry->bank_size > n ? entry->bank_size : n;
@@ -6926,8 +6959,9 @@ shell_dep_error_t act_list_words(act_program_t *p, unsigned at, unsigned end,
 
 shell_dep_error_t act_compile(const char *s, size_t length,
                               act_program_t *out) {
-  return compile_profile(false, false, false, false, NULL, false, false, false,
-                         false, false, false, false, NULL, s, length, out);
+  return compile_profile(NULL, false, false, false, false, NULL, false, false,
+                         false, false, false, false, false, NULL, s, length,
+                         out);
 }
 
 static bool test_is(act_field_t v, const char *q) {
