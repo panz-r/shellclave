@@ -250,6 +250,7 @@ typedef struct {
   /* Sorted by dynamic match identity, independent of interleaved misses. */
   act_match_event_t hits[SHELL_ACT_EVENTS];
   bool used_hit[SHELL_ACT_EVENTS];
+  unsigned rank_attempts[SHELL_PRODUCT_FIELDS];
   const shell_product_t *product_site;
   sg_act_result_t result;
   uint16_t handled[ACT_STEPS + 1];
@@ -3525,6 +3526,12 @@ static void product_claim(audit_t *a, const shell_act_request_t *r,
     return;
   }
   uint64_t bit = UINT64_C(1) << ref.rank;
+  if (a->rule->product->attempts &&
+      ++a->rank_attempts[ref.rank] > a->rule->product->attempts &&
+      a->result.finding == SG_ACT_CLEAR) {
+    tuple_note(a, r, SG_ACT_PRODUCT_RETRY, field);
+    a->result.product_rank = ref.rank + 1u;
+  }
   a->result.attempted_ranks |= bit;
   if (!permits_byte(a->rule->product->accepted, raw))
     return;

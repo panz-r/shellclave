@@ -30830,7 +30830,7 @@ static void failed_and_negated_claims_preserve_raw_outcome(void) {
   st_policy_free(z);
 }
 
-static void reject_repeated_successful_claims(void) {
+static void successful_replay_and_retry_limits_are_separate(void) {
   char bank[4096] = "f(){ send \"$1\"; send \"$1\"; send \"$2\"; }; f {a,a}";
   unsigned n = strlen(bank);
   shell_source_span_t words[] = {FIELD(43, 5)};
@@ -30854,13 +30854,20 @@ static void reject_repeated_successful_claims(void) {
   product.once = true;
   sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
   CHECK(got.finding == SG_ACT_PRODUCT_REPEAT && got.product_rank == 1);
+  f[0].raw = 5;
+  sg_act_outcomes_t zero = {{1}};
+  product.accepted = &zero;
+  product.attempts = 1;
+  CHECK(sg_act_evaluate(bank, n, &e, &rule).finding == SG_ACT_PRODUCT_RETRY);
+  product.attempts = 2;
+  CHECK(sg_act_evaluate(bank, n, &e, &rule).finding == SG_ACT_PRODUCT_MISSING);
   st_policy_free(allow);
   st_policy_free(b);
   st_policy_free(z);
 }
 
 int main(void) {
-  reject_repeated_successful_claims();
+  successful_replay_and_retry_limits_are_separate();
   failed_and_negated_claims_preserve_raw_outcome();
   equal_byte_replay_cannot_pay_for_a_missing_occurrence();
   empty_alternatives_disappear_only_after_composition();
