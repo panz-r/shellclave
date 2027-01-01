@@ -637,6 +637,8 @@ typedef struct {
   unsigned operations; /* Per-key ceiling on distinct family/token pairs plus
                           each untagged counted request. */
   bool stop_on_commit; /* Reject a further attempt with a committed token. */
+  bool finish_tokens;  /* At raw-zero shell completion require an accepted
+                          attempt for every token. */
 } sg_act_ledger_t;
 typedef struct {
   uint64_t need, forbid; /* Checked on attempt. */
@@ -1495,6 +1497,7 @@ typedef enum {
   SG_ACT_RESOURCE_PAYLOAD,
   SG_ACT_RESOURCE_OPERATIONS,
   SG_ACT_RESOURCE_REPLAY,
+  SG_ACT_RESOURCE_UNRESOLVED,
   SG_ACT_RESOURCE_PRECONDITION,
   SG_ACT_FLOW_MISSING,
   SG_ACT_FLOW_DISPATCH,
@@ -1636,6 +1639,7 @@ typedef struct {
       peak_outstanding;   /* Across credited invoice quantities. */
   unsigned peak_attempts; /* Largest counted retry history for a key. */
   unsigned peak_operations;
+  shell_source_span_t resource_token; /* First unsettled token. */
   unsigned peak_saved, peak_selected;
   size_t largest_payload;
   unsigned payloads;

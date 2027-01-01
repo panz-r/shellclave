@@ -87,6 +87,18 @@ shell_dep_error_t sg_ledger_begin(sg_ledger_t *l, const sg_act_ledger_t *q,
 void sg_ledger_finish(const sg_ledger_t *l, const sg_act_ledger_t *q,
                       sg_act_result_t *result) {
   const shell_act_request_t end = {.ordinal = result->report.requests};
+  if (q->finish_tokens && !result->report.status &&
+      result->finding == SG_ACT_CLEAR) {
+    for (unsigned j = 0; j < l->token_count; ++j) {
+      const sg_resource_token_t *ticket = l->tokens + j;
+      if (!ticket->committed) {
+        result->resource_token = ticket->token;
+        witness(result, &end, l->rows[ticket->owner].key,
+                SG_ACT_RESOURCE_UNRESOLVED, 0);
+        return;
+      }
+    }
+  }
   if (q->require_seal && !result->report.status && !l->sealed)
     witness(result, &end, (shell_source_span_t){0}, SG_ACT_RESOURCE_SEAL, 0);
   for (unsigned i = 0; i < l->count; ++i) {
