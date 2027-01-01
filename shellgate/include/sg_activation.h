@@ -1808,6 +1808,9 @@ typedef struct {
   /* Allow the same cleanup to discharge a second outstanding key
    * through its explicit peer field, never an arbitrary other operand. */
   bool cover_peer;
+  /* Each protected key must be supplied by an early capture,
+   * not a literal or a late lookup with coincidentally equal bytes. */
+  bool frozen_cleanup;
 } sg_act_exit_rule_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.

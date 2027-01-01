@@ -4020,11 +4020,16 @@ static void cleanup_due(audit_t *a, const shell_act_request_t *r,
     const sg_resource_slot_t *row = a->ledger->rows + j;
     if (!(row->facts & q->protect))
       continue;
-    if (r && f->keyed && key_equal(a->bank, f->key, row->key))
+    if (r && f->keyed &&
+        (!q->frozen_cleanup ||
+         r->exit_fields[f->key_field - 1].phase == SHELL_ACT_EXIT_EARLY) &&
+        key_equal(a->bank, f->key, row->key))
       continue;
     if (r && q->cover_peer && f->resource && f->resource->peer) {
       unsigned field = f->resource->peer->field;
       if (field && field <= r->args.count &&
+          (!q->frozen_cleanup ||
+           r->exit_fields[field - 1].phase == SHELL_ACT_EXIT_EARLY) &&
           key_equal(a->bank, r->args.fields[field - 1], row->key))
         continue;
     }
@@ -6160,6 +6165,9 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->exit_rule && (rule->exit_rule->frozen_cleanup) &&
+      !rule->exit_rule->protect)
+    return true;
   if (rule->exit_rule && (rule->exit_rule->cover_peer) &&
       !rule->exit_rule->protect)
     return true;
