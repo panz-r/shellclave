@@ -522,7 +522,14 @@ shell_dep_error_t act_next_arm(const act_program_t *p, unsigned at,
     const act_op_t *arm = p->ops + at;
     bool hit;
     shell_dep_error_t st = SHELL_DEP_OK;
-    if (arm->status_subject) {
+    if (arm->count) {
+      char key[ACT_CASE_BYTES];
+      size_t n;
+      st = act_case_render(p, arm->words, arm->count, subject, key, &n);
+      if (st)
+        return st;
+      hit = n == subject->length && !memcmp(key, subject->bytes, n);
+    } else if (arm->status_subject) {
       act_subject_t status;
       act_status_subject(subject->live_status, &status);
       hit = status.length == subject->length &&
@@ -582,8 +589,10 @@ shell_dep_error_t act_next_arm(const act_program_t *p, unsigned at,
   *out = at;
   return SHELL_DEP_OK;
 }
-shell_dep_error_t act_arm_header(const char *s, const shell_loop_span_t *span,
-                                 act_op_t *out) {
+static shell_dep_error_t lower_header(const char *s,
+                                      const shell_loop_span_t *span,
+                                      act_op_t *out, act_program_t *program,
+                                      bool positional) {
   /* The shared matcher also understands extended globs. This entry
    * profile does not enable them in Bash's parser. The optional initial
    * arm parenthesis is outside words_start. Reject interior opens. */
@@ -594,6 +603,7 @@ shell_dep_error_t act_arm_header(const char *s, const shell_loop_span_t *span,
   if (m == SHELL_CASE_MATCH_LIMIT)
     return SHELL_DEP_ETRUNC;
   act_word_t dynamic = {0};
+  act_op_t expr = {0};
   bool status = false;
   if (m == SHELL_CASE_UNSUPPORTED_PATTERN) {
     shell_source_span_t w = {(unsigned)span->words_start,
@@ -608,12 +618,20 @@ shell_dep_error_t act_arm_header(const char *s, const shell_loop_span_t *span,
       if (dynamic.role != ACT_ELEMENT)
         return SHELL_DEP_EUNMODELED;
     } else if (!act_operand(s, w, (shell_source_span_t){0}, &dynamic) ||
-               (dynamic.role != ACT_NAMED && dynamic.role != ACT_INDEX))
-      return SHELL_DEP_EUNMODELED;
+               (dynamic.role != ACT_NAMED && dynamic.role != ACT_INDEX)) {
+      if (!program)
+        return SHELL_DEP_EUNMODELED;
+      shell_dep_error_t st = act_case_parts(program, w, positional, &expr);
+      if (st)
+        return st;
+      dynamic = (act_word_t){0};
+    }
   }
   act_op_t arm = {
       .kind = ACT_ARM,
       .prefix = dynamic,
+      .words = expr.words,
+      .count = expr.count,
       .status_subject = status,
       .head = {(unsigned)span->words_start,
                (unsigned)(span->body_start - span->words_start)},
@@ -629,4 +647,11 @@ shell_dep_error_t act_arm_header(const char *s, const shell_loop_span_t *span,
   *out = arm;
   return SHELL_DEP_OK;
 }
-/* Case transfers. */
+shell_dep_error_t act_arm_header(const char *s, const shell_loop_span_t *span,
+                                 act_op_t *out) {
+  return lower_header(s, span, out, NULL, false);
+}
+shell_dep_error_t act_lower_arm(act_program_t *p, const shell_loop_span_t *span,
+                                bool positional, act_op_t *out) {
+  return lower_header(p->source, span, out, p, positional);
+}

@@ -5491,7 +5491,7 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
           if (p->count == ACT_OPS)
             return SHELL_DEP_ETRUNC;
           act_op_t *arm = p->ops + p->count++;
-          err = act_arm_header(s, part, arm);
+          err = act_lower_arm(p, part, function || p->positionals, arm);
           if (err == SHELL_DEP_OK && arm->prefix.role == ACT_ELEMENT &&
               (!p->indexed_arrays || (!function && !p->positionals &&
                                       arm->prefix.other == ACT_INDEX)))

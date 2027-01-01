@@ -32026,7 +32026,21 @@ static void case_arithmetic_fragments(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void case_late_composite_probe(void) {
+  const char *s = "key=A; case A:1 in A:*) key=B; false ;;& \"$key:$?\") miss "
+                  ";; \"A:$?\") hit ;& \"$unknown:$key\") next ;; esac";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.case_dispatch = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && s[seen.head[0]] == 'h' && seen.forced[1] &&
+        r.probes == 3);
+}
+
 int main(void) {
+  case_late_composite_probe();
   case_arithmetic_fragments();
   case_protected_escapes();
   case_adjacent_fragments();
