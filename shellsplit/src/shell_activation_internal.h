@@ -90,6 +90,7 @@ enum {
 typedef enum {
   ACT_REQUEST,
   ACT_PIPELINE,
+  ACT_PIPE_OPTION,
   ACT_INCLUDE,
   ACT_PATH,
   ACT_LOCAL_PATH,

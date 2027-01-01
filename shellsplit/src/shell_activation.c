@@ -158,6 +158,7 @@ typedef struct {
   shell_act_args_t read_args;
   act_values_t *read_storage;
   bool temporary, inherited_frame;
+  bool pipefail, local_pipefail[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
   unsigned mode, options;
   unsigned local_flags[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
   shell_source_span_t path;
@@ -325,13 +326,18 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       context.tested = true;
     bool setup_failed = false;
     unsigned char raw = op->value;
+    if (op->kind == ACT_PIPE_OPTION) {
+      m->pipefail = op->value != 0;
+      current = (act_completion_t){0};
+      continue;
+    }
     if (op->kind == ACT_PIPELINE) {
       shell_dep_error_t st = act_pipe_shape(p, body, op->end);
       if (st != SHELL_DEP_OK)
         return st;
       if (!p->io || m->worker)
         return SHELL_DEP_EUNMODELED;
-      act_pipe_run_t run = {.pipefail = p->pipefail,
+      act_pipe_run_t run = {.pipefail = m->pipefail,
                             .count = op->end - body,
                             .negated = op->negated};
       unsigned group = ++m->report.pipelines;
@@ -373,6 +379,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       unsigned d = m->stack.depth;
       if (!d || m->local_flags[d])
         return SHELL_DEP_EUNMODELED;
+      m->local_pipefail[d] = m->pipefail;
       m->local_flags[d] = 1u | (m->options & SHELL_ACT_OFF);
       current = (act_completion_t){0};
       continue;
@@ -1003,6 +1010,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         if (child.reason != ACT_TERMINATE || m->worker)
           m->options = (m->options & ~(unsigned)SHELL_ACT_OFF) |
                        (m->local_flags[level] & SHELL_ACT_OFF);
+        m->pipefail = m->local_pipefail[level];
         m->local_flags[level] = 0;
       }
       if (m->saved_path[level].declared) {
@@ -1166,6 +1174,7 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
                      .model = model,
                      .context = context,
                      .mode = p->character_mode,
+                     .pipefail = p->pipefail,
                      .options = p->options};
   if (p->io) {
     shell_dep_error_t init =

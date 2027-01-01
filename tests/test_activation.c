@@ -8850,7 +8850,31 @@ static void pipe_both_copies_the_final_stdout(void) {
         report.setup_failures == 1 && !report.fixed_used);
 }
 
+static void pipefail_is_read_at_each_reached_group(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  act_program_t p = {.source = "okbad", .io = &io, .count = 4};
+  seen_t seen = {.status = {7, 1, 0}};
+  shell_act_report_t report;
+  p.ops[0] = (act_op_t){.kind = ACT_PIPELINE, .end = 4};
+  for (unsigned i = 1; i < 4; i++)
+    p.ops[i].kind = ACT_REQUEST;
+  p.count = 5;
+  p.entry = 0;
+  p.ops[4] = p.ops[3];
+  p.ops[1] = p.ops[0];
+  p.ops[1].end = 5;
+  p.ops[0] = (act_op_t){.kind = ACT_PIPE_OPTION, .value = 1};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        report.status == 1 && report.last_pipeline.pipefail);
+  p.ops[0].value = 0;
+  p.pipefail = true;
+  seen = (seen_t){.status = {2, 0, 0}};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        !report.status && !report.last_pipeline.pipefail);
+}
+
 int main(void) {
+  pipefail_is_read_at_each_reached_group();
   pipe_both_copies_the_final_stdout();
   setup_failure_is_a_stage_not_an_external_result();
   the_last_stage_inherits_the_list_context();
