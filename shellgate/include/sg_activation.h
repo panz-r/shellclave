@@ -118,6 +118,21 @@ typedef struct {
   uint64_t require; /* All required classes must arrive on the selected link. */
   unsigned output_fd, input_fd;
 } sg_act_stream_t;
+/* A class is an application-defined bit, not an inference about
+ * content. Marks label supplying byte ranges in the immutable source
+ * bank, not variable names or all occurrences of equal text.
+ * Provide a complete projection for the protected classes. */
+typedef struct {
+  shell_source_span_t span;
+  uint64_t classes;
+} sg_act_mark_t;
+typedef struct {
+  /* Borrow up to SG_EFFECT_MAX_RULES nonoverlapping ranges with
+   * strictly increasing starts. Empty marks select only an exact
+   * empty anchor. NULL is allowed for an empty table. */
+  const sg_act_mark_t *marks;
+  size_t count;
+} sg_act_data_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
   /* NULL declares no nested invocation; otherwise a single successful

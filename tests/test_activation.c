@@ -10488,7 +10488,36 @@ static void explicit_unset_creates_a_real_absence_witness(void) {
         seen.arg[0] == 14);
 }
 
+static void mark_lookup_separates_equal_bytes_and_partial_ranges(void) {
+  sg_act_mark_t marks[] = {
+      {FIELD(1, 2), 1}, {FIELD(4, 1), 2}, {FIELD(8, 3), 4}};
+  sg_act_data_t data = {.marks = marks, .count = 3};
+  CHECK(sg_act_classes(&data, FIELD(0, 3)) == 1 &&
+        sg_act_classes(&data, FIELD(5, 3)) == 0);
+  CHECK(sg_act_classes(&data, FIELD(2, 7)) == 7 &&
+        sg_act_classes(&data, FIELD(4, 1)) == 2);
+  CHECK(sg_act_classes(&data, FIELD(12, 5)) == 0);
+}
+
+static void empty_origin_is_not_a_neighboring_nonempty_label(void) {
+  sg_act_mark_t marks[] = {
+      {FIELD(0, 2), 1}, {FIELD(2, 0), 2}, {FIELD(3, 2), 4}};
+  sg_act_data_t d = {.marks = marks, .count = 3};
+  CHECK(sg_act_marks_check(&d, 5) == SHELL_DEP_OK &&
+        sg_act_classes(&d, FIELD(2, 0)) == 2);
+  CHECK(!sg_act_classes(&d, FIELD(1, 0)) &&
+        sg_act_classes(&d, FIELD(0, 5)) == 5);
+  marks[1].span.start = 1;
+  CHECK(sg_act_marks_check(&d, 5) == SHELL_DEP_EUNMODELED);
+  marks[1].span.start = 2;
+  CHECK(sg_act_marks_check(&d, 4) == SHELL_DEP_EUNMODELED);
+  marks[1].span.start = 3;
+  CHECK(sg_act_marks_check(&d, 5) == SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  empty_origin_is_not_a_neighboring_nonempty_label();
+  mark_lookup_separates_equal_bytes_and_partial_ranges();
   explicit_unset_creates_a_real_absence_witness();
   conditional_transfer_reaches_the_intended_loop();
   shift_defaults_do_not_consume_on_failure();

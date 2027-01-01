@@ -101,4 +101,9 @@ unsigned sg_act_cardinality(const sg_act_outcomes_t *set) SHELL_NONNULL(1);
 /* Require rank strictly below the cardinality. */
 unsigned char sg_act_rank(const sg_act_outcomes_t *set, unsigned rank)
     SHELL_NONNULL(1);
+/* Sorted disjoint marks in the caller's source bank. */
+uint64_t sg_act_classes(const sg_act_data_t *data, shell_source_span_t value)
+    SHELL_NONNULL(1);
+shell_dep_error_t sg_act_marks_check(const sg_act_data_t *data, size_t size)
+    SHELL_NONNULL(1);
 #endif
