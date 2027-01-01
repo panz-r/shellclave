@@ -2851,6 +2851,7 @@ static shell_dep_error_t credit_handler(audit_t *a, const sg_act_selection_t *f,
             a->result.other_ordinal = j;
             break;
           }
+      --a->result.pending_results;
       a->stage_keys[id - 1].due = false;
     }
   }
@@ -4300,6 +4301,11 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     return st;
   if (a->rule->required_family && f.result_family == a->rule->required_family &&
       permits_byte(a->rule->demand_results, f.raw)) {
+    unsigned live = ++a->result.pending_results;
+    if (live > a->result.peak_results)
+      a->result.peak_results = live;
+    if (a->rule->result_limit && live > a->rule->result_limit)
+      note(a, SG_ACT_RESULT_PEAK, r->site, r->ordinal);
     a->stage_keys[r->ordinal].due = true;
     a->stage_keys[r->ordinal].raw = f.raw;
   }
@@ -5825,6 +5831,8 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->result_limit && !rule->required_family)
+    return true;
   if (rule->ordered_results && !rule->required_family)
     return true;
   if (rule->settle_before_return && !rule->required_family)

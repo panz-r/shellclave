@@ -1936,6 +1936,9 @@ typedef struct {
   /* No credited retirement past an earlier outstanding result.
    * Non-demanded bytes and uncredited attempts do not advance order. */
   bool ordered_results;
+  /* Optional positive ceiling at each completed producer, not
+   * just at submission exit. */
+  unsigned result_limit;
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
@@ -2068,6 +2071,7 @@ typedef enum {
   SG_ACT_CLOBBER,
   SG_ACT_HANDLER,
   SG_ACT_EXTRA_HANDLER,
+  SG_ACT_RESULT_PEAK,
   SG_ACT_RESULT_ORDER,
   SG_ACT_MISSING_HANDLER,
   SG_ACT_RESOURCE_BARRIER,
@@ -2305,6 +2309,7 @@ typedef struct {
   sg_act_finding_t finding;
   unsigned
       handlers; /* Number of eligible direct and delegated handler events. */
+  unsigned pending_results, peak_results; /* Demanded family only. */
   unsigned dispatch_id; /* Zero for a handler outside a selected dispatch. */
   unsigned char prior_status; /* SG_ACT_FLOW_STATUS, with other_ordinal. */
   unsigned attempts, distinct_attempts;
