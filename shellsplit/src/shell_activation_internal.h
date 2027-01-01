@@ -445,4 +445,7 @@ shell_dep_error_t act_glob_args(const char *source, const act_jobs_t *state,
                                 const shell_act_directory_t *dir,
                                 unsigned options, act_globs_t *out)
     SHELL_NONNULL(1, 2, 3, 9);
+
+bool act_pattern_word(const char *source, shell_source_span_t word)
+    SHELL_NONNULL(1);
 #endif

@@ -4591,7 +4591,17 @@ static void failed_glob_is_not_a_nonzero_tool(void) {
   CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_EUNMODELED);
 }
 
+static void pathname_admission_rejects_mixed_expansion(void) {
+  CHECK(act_pattern_word("a*.?", FIELD(0, 4)));
+  CHECK(act_pattern_word("[!ab]*", FIELD(0, 6)));
+  const char *bad[] = {"[a-z]", "*.x/abc", "*.x$y", "*~",
+                       "'a*'",  "name",    "a[",    "*{x,y}"};
+  for (unsigned i = 0; i < sizeof bad / sizeof *bad; ++i)
+    CHECK(!act_pattern_word(bad[i], FIELD(0, strlen(bad[i]))));
+}
+
 int main(void) {
+  pathname_admission_rejects_mixed_expansion();
   failed_glob_is_not_a_nonzero_tool();
   typed_globs_reach_the_existing_model();
   omissions_preserve_boundaries_inside_a_vector();

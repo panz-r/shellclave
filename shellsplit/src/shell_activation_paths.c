@@ -140,4 +140,17 @@ shell_dep_error_t act_glob_args(const char *s, const act_jobs_t *state,
   *out = v;
   return SHELL_DEP_OK;
 }
+bool act_pattern_word(const char *s, shell_source_span_t word) {
+  if (!word.length || word.length > SHELL_SCALAR_PATTERN_BYTES)
+    return false;
+  bool active = false;
+  for (unsigned j = 0; j < word.length; ++j) {
+    unsigned char c = (unsigned char)s[word.start + j];
+    if (shell_ascii_in("*?[", c))
+      active = true;
+    else if (!shell_ascii_alnum(c) && !shell_ascii_in("_.:+-]!^", c))
+      return false;
+  }
+  return active && shell_scalar_trim_pattern(s + word.start, word.length);
+}
 /* Path transfers. */
