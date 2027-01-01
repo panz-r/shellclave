@@ -50,10 +50,18 @@ shell_dep_error_t act_case_parts(act_program_t *p, shell_source_span_t span,
       bool braces = at < end && s[at] == '{';
       if (braces)
         ++at;
-      if (braces && (p->choices || p->indexed_arrays)) {
+      if (braces) {
         unsigned close = at;
         while (close < end && s[close] != '}' && s[close] != '{')
           ++close;
+        if (close < end && s[close] == '}' &&
+            act_match_word(s, (shell_source_span_t){at - 2, close - at + 3},
+                           false, &w)) {
+          p->uses_matches = true;
+          p->words[p->used++] = w;
+          at = close + 1;
+          continue;
+        }
         if (close < end && s[close] == '}' && p->indexed_arrays &&
             act_array_subject(s, (shell_source_span_t){at - 2, close - at + 3},
                               &w)) {
@@ -111,7 +119,7 @@ static shell_dep_error_t piece_value(const act_program_t *p, act_word_t w,
     act_status_subject((unsigned char)map->count, out);
     return SHELL_DEP_OK;
   }
-  if (w.role == ACT_ELEMENT)
+  if (w.role == ACT_ELEMENT || w.role == ACT_MATCH)
     return act_subject(p->source, frame->bindings, &w, frame->positional, out);
   if (w.role == ACT_CHOICE) {
     shell_dep_error_t choice =

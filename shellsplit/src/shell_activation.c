@@ -2691,8 +2691,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                  .status_subject = op->status_subject};
       if (captured && captured->kind == ACT_BIND_BYTES)
         active.matched = captured->match.identity;
-      if (!op->status_subject && !op->arity_subject && !op->stage_index &&
-          p->words[op->words].role == ACT_MATCH)
+      if (!op->count && !op->status_subject && !op->arity_subject &&
+          !op->stage_index && p->words[op->words].role == ACT_MATCH)
         active.matched =
             act_match_ref(&m->jobs, p->words + op->words, 0).identity;
       if (captured && captured->kind == ACT_BIND_BYTES) {

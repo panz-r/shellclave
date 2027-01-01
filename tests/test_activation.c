@@ -31903,7 +31903,23 @@ static void case_array_parts(void) {
   CHECK(seen.count == 1 && s[seen.head[0]] == 'h');
 }
 
+static void case_group_components(void) {
+  const char *s =
+      "[[ inv42 =~ inv([0-9]+) ]]; case "
+      "\"${BASH_REMATCH[1]}:${BASH_REMATCH[0]}\" in 42:inv42) hit ;; esac";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.case_dispatch = true;
+  e.decimal_matches = e.conditions = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && !seen.case_match[0]);
+}
+
 int main(void) {
+  case_group_components();
   case_array_parts();
   case_lazy_choice_parts();
   case_live_and_saved_results();
