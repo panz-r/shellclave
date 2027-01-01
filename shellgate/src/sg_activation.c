@@ -3585,6 +3585,7 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
   uint64_t may_live = 0, must_live = UINT64_MAX, may_durable = 0,
            must_durable = UINT64_MAX;
   uint64_t min_elapsed = UINT64_MAX, max_elapsed = 0;
+  uint64_t may_deliver = 0, must_deliver = UINT64_MAX;
   uint64_t may_read = 0, must_read = UINT64_MAX;
   uint32_t may_process = 0, must_process = UINT32_MAX, may_retire = 0,
            must_retire = UINT32_MAX;
@@ -3644,6 +3645,8 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
       min_elapsed = a.result.elapsed;
     if (a.result.elapsed > max_elapsed)
       max_elapsed = a.result.elapsed;
+    may_deliver |= a.result.delivered;
+    must_deliver &= a.result.delivered;
     may_read |= a.result.read_rows;
     must_read &= a.result.read_rows;
     may_process |= a.result.input_mask;
@@ -3701,6 +3704,8 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
       result.must_durable = must_durable;
       result.min_elapsed = min_elapsed;
       result.max_elapsed = max_elapsed;
+      result.may_deliver = may_deliver;
+      result.must_deliver = must_deliver;
       result.may_read = may_read;
       result.must_read = must_read;
       result.may_process = may_process;
