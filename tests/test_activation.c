@@ -35042,7 +35042,34 @@ static void counter_entry_snapshot(void) {
   }
 }
 
+static void counter_explicit_watch(void) {
+  {
+    char bank[4096] = "j=7; for ((i=0,j=2;i<3;i++,j+=2)); do hit; done; for "
+                      "((;j<9;j++)); do hit; done";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    e.counter_name = FIELD(0, 1);
+    seen_t seen = {0};
+    shell_act_report_t report = {0};
+    CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+          SHELL_DEP_OK);
+    CHECK(seen.count == 4 && seen.index[0] == 2 && seen.index[2] == 6 &&
+          seen.index[3] == 8);
+    e.counter_name = FIELD(1, 1);
+    CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+          SHELL_DEP_EUNMODELED);
+  }
+}
+
 int main(void) {
+  counter_explicit_watch();
   counter_entry_snapshot();
   counter_option_fields();
   counter_let_sequence();

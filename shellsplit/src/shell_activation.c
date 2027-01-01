@@ -3103,6 +3103,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                   (unsigned)(value.update.name - p->source),
                   (unsigned)value.update.name_length};
           }
+          if (p->counter_name.length)
+            visit.counter = p->counter_name;
           if (phase == SHELL_ARITH_FOR_CONDITION)
             act_counter_sample(&m->jobs, p->source, &visit);
           if (!shell_arithmetic_for_control_expression(&ctl, phase, &value))
@@ -7172,6 +7174,13 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
         return SHELL_DEP_EUNMODELED;
     }
   }
+  if (entry->counter_name.length) {
+    shell_source_span_t x = entry->counter_name;
+    if (!entry->numbers || x.start > entry->bank_size ||
+        x.length > entry->bank_size - x.start || !identifier(s, x) ||
+        !shell_builtin_plain_scalar_name(s + x.start, x.length))
+      return SHELL_DEP_EUNMODELED;
+  }
   if (entry->numbers &&
       (entry->numbers->base < n ||
        entry->numbers->used >
@@ -7188,6 +7197,7 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
       entry->parameter_choices, entry->handoffs, entry->io, s, n, out);
   if (st != SHELL_DEP_OK)
     return st;
+  out->counter_name = entry->counter_name;
   out->bank_size = entry->bank_size > n ? entry->bank_size : n;
   if (out->scalar_output && out->bank_size > 65536u)
     return SHELL_DEP_ETRUNC;

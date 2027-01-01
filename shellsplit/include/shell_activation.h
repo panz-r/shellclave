@@ -769,6 +769,9 @@ typedef struct {
    * on this bank. Nounset off; no integer attributes, namerefs or hooks.
    * Missing, opaque and recursively evaluated operands cannot certify
    * a command. Data-class analysis refuses this profile. */
+  /* Optional ordinary name in the bank. Override the inferred
+   * initializer for every counted loop, including empty initializers. */
+  shell_source_span_t counter_name;
   const shell_act_numbers_t *numbers;
   bool clean_entry, ordinary_bindings;
   const shell_act_parser_t *parser; /* NULL disables activation getopts. */
