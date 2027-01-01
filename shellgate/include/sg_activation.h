@@ -1934,7 +1934,8 @@ typedef struct {
                         refinement. */
   bool multiplicity; /* Count enumerated outcome paths per projection. */
   bool result;       /* Include the final shell byte. */
-  bool termination;  /* Abort, explicit exit and expansion failure flags. */
+  bool termination;  /* Abort, explicit exit, replacement and expansion failure
+                        flags. */
   bool elapsed;      /* Compare upper bounds under a declared window. */
   uint64_t
       initial; /* Keep these service entry bits correlated with each trace. */

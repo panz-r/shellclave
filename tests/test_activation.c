@@ -24248,6 +24248,21 @@ static void normal_and_replaced_paths_can_share_a_byte(void) {
   st_policy_free(q);
 }
 
+static void equivalent_status_is_not_equivalent_termination(void) {
+  shell_act_entry_t e = clean;
+  e.handoffs = true;
+  st_policy_t *p = shape("worker");
+  sg_act_form_t f[] = {{.shape = p}, {.shape = p, .handoff = true}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_world_t x = {"worker", 6, &e, &rule},
+                 y = {"exec worker", 11, &e, &rule};
+  sg_act_view_t view = {.termination = true};
+  CHECK(sg_act_compare(&x, &y, &view).status == SG_EFFECT_MATCH);
+  view.termination = false;
+  CHECK(sg_act_compare(&x, &y, &view).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+}
+
 static void exec_cannot_hide_a_lost_positional_record(void) {
   const char *s = "shift; exec workerAB";
   unsigned n = (unsigned)strlen(s) - 2;
@@ -24268,6 +24283,7 @@ static void exec_cannot_hide_a_lost_positional_record(void) {
 
 int main(void) {
   exec_cannot_hide_a_lost_positional_record();
+  equivalent_status_is_not_equivalent_termination();
   normal_and_replaced_paths_can_share_a_byte();
   pipeline_stage_exec_is_not_root_replacement();
   exec_setup_failure_can_recover_but_successor_failure_cannot();
