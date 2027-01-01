@@ -29153,7 +29153,58 @@ static void array_transfer_preserves_command_substitution_owner(void) {
         seen.input_supplier[2] == 1 && !seen.input_supplier[3]);
 }
 
+static void saved_array_match_outlives_the_register(void) {
+  {
+    const char *s = "for x in inv42 inv42; do [[ $x =~ inv([0-9]+) ]]; "
+                    "a[2]=${BASH_REMATCH[1]}; bill \"${a[2]}\"; done";
+    unsigned n = strlen(s);
+    shell_act_entry_t e = clean;
+    e.conditions = e.decimal_matches = e.extended_loops = e.case_dispatch =
+        true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    e.indexed_arrays = true;
+    st_policy_t *b = shape("bill *"), *z = shape("probe");
+    sg_act_form_t f[] = {{.shape = b, .key = 1}, {.shape = z}};
+    sg_act_match_use_t use = {.field = 1, .group = 1};
+    f[0].match_use = &use;
+    sg_act_rule_t rule = {.forms = f, .count = 2};
+    sg_act_matches_t spec = {.pattern = {"inv([0-9]+)", 11}};
+    rule.matches = &spec;
+    use.latest = true;
+    spec.require_all = true;
+    sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+    CHECK(got.status == SG_EFFECT_NO_MATCH && got.consumed_hits == 2);
+    use.first = true;
+    CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_CAPTURE_ORDER);
+    st_policy_free(b);
+    st_policy_free(z);
+  }
+  {
+    const char *s = "[[ inv42 =~ inv([0-9]+) ]]; a=([2]=${BASH_REMATCH[1]}); "
+                    "bill \"${a[@]}\"";
+    unsigned n = strlen(s);
+    shell_act_entry_t e = clean;
+    e.conditions = e.decimal_matches = e.extended_loops = e.case_dispatch =
+        true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    e.indexed_arrays = true;
+    st_policy_t *b = shape("bill *"), *z = shape("probe");
+    sg_act_form_t f[] = {{.shape = b, .key = 1}, {.shape = z}};
+    sg_act_match_use_t use = {.field = 1, .group = 1};
+    f[0].match_use = &use;
+    sg_act_rule_t rule = {.forms = f, .count = 2};
+    sg_act_matches_t spec = {.pattern = {"inv([0-9]+)", 11}};
+    rule.matches = &spec;
+    use.selected = true;
+    sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+    CHECK(got.capture_uses == 1 && got.consumed_hits == 1);
+    st_policy_free(b);
+    st_policy_free(z);
+  }
+}
+
 int main(void) {
+  saved_array_match_outlives_the_register();
   array_transfer_preserves_command_substitution_owner();
   copied_array_cell_not_equivalent_to_same_text_rewrite();
   loop_snapshot_keeps_original_row_after_array_change();

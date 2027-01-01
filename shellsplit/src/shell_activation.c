@@ -2320,6 +2320,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           return st;
         if (origin) {
           b.row = origin->row;
+          b.match = origin->match;
           b.supplier = origin->supplier;
         }
       } else if (rhs->role == ACT_NAMED) {
@@ -2812,6 +2813,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         for (unsigned k = 0; k < count; ++k) {
           if (!keys) {
             origins.rows[k] = view.cells[k].row;
+            origins.matches[k] = view.cells[k].match;
             origins.suppliers[k] = view.cells[k].supplier;
           }
           versions[k] = view.cells[k].version;

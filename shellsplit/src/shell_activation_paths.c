@@ -152,6 +152,7 @@ shell_dep_error_t act_glob_args(const char *s, const act_jobs_t *state,
         part.fields[j] = w->role == ACT_KEYS ? cell->key : cell->value;
         if (w->role == ACT_VALUES) {
           v.rows[v.values.count + j] = cell->row;
+          v.matches[v.values.count + j] = cell->match;
           v.suppliers[v.values.count + j] = cell->supplier;
         }
       }
@@ -166,6 +167,7 @@ shell_dep_error_t act_glob_args(const char *s, const act_jobs_t *state,
         return st;
       if (origin) {
         v.rows[v.values.count] = origin->row;
+        v.matches[v.values.count] = origin->match;
         v.suppliers[v.values.count] = origin->supplier;
       }
     } else if (w->role == ACT_PATHNAME) {

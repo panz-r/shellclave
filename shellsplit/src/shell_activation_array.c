@@ -173,6 +173,7 @@ shell_dep_error_t act_array_build(act_jobs_t *state, const act_program_t *p,
                      (act_cell_t){.key = target,
                                   .value = value.values.fields[0],
                                   .row = value.rows[0],
+                                  .match = value.matches[0],
                                   .supplier = value.suppliers[0]});
     if (err)
       return err;
@@ -275,9 +276,11 @@ shell_dep_error_t act_array_compile(act_program_t *p, unsigned start,
           stop > end)
         return SHELL_DEP_EUNMODELED;
       shell_source_span_t rhs = {at, (unsigned)stop - at};
-      if (!act_operand(s, rhs, (shell_source_span_t){0}, pair + 1) &&
-          !act_array_word(s, rhs, pair + 1) &&
-          !(p->choices && act_choice_decode(s, rhs, pair + 1)))
+      if (act_match_word(s, rhs, false, pair + 1))
+        p->uses_matches = true;
+      else if (!act_operand(s, rhs, (shell_source_span_t){0}, pair + 1) &&
+               !act_array_word(s, rhs, pair + 1) &&
+               !(p->choices && act_choice_decode(s, rhs, pair + 1)))
         return SHELL_DEP_EUNMODELED;
       if (pair[1].role == ACT_KEYS || pair[1].role == ACT_VALUES ||
           pair[1].role == ACT_VECTOR)
@@ -455,9 +458,11 @@ static shell_dep_error_t indexed_write(act_program_t *p, unsigned start,
         stop <= prefix || stop > end)
       return SHELL_DEP_EUNMODELED;
     shell_source_span_t rhs = {prefix, (unsigned)stop - prefix};
-    if (!act_operand(s, rhs, (shell_source_span_t){0}, pair + 1) &&
-        !act_array_word(s, rhs, pair + 1) &&
-        !(p->choices && act_choice_decode(s, rhs, pair + 1)))
+    if (act_match_word(s, rhs, false, pair + 1))
+      p->uses_matches = true;
+    else if (!act_operand(s, rhs, (shell_source_span_t){0}, pair + 1) &&
+             !act_array_word(s, rhs, pair + 1) &&
+             !(p->choices && act_choice_decode(s, rhs, pair + 1)))
       return SHELL_DEP_EUNMODELED;
     if (pair[1].role == ACT_VECTOR || pair[1].role == ACT_KEYS ||
         pair[1].role == ACT_VALUES)

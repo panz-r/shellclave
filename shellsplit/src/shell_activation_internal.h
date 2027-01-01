@@ -446,6 +446,7 @@ typedef struct {
   shell_act_row_ref_t row;
   unsigned char
       supplier; /* One plus producing request, zero without direct transfer. */
+  shell_act_match_ref_t match;
   unsigned version;
 } act_cell_t;
 typedef struct {
