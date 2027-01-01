@@ -622,6 +622,7 @@ typedef struct {
   const shell_act_args_t
       *invoice; /* Optional full multiset of nonempty source-bank keys.
                    Duplicates are independent expected units. */
+  bool settle;  /* Exact invoice at successful exit, even with no checkpoint. */
 } sg_act_ledger_t;
 typedef struct {
   uint64_t need, forbid; /* Checked on attempt. */
