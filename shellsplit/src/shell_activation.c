@@ -2171,8 +2171,25 @@ shell_dep_error_t act_resolve(const shell_act_search_t *search,
   if (n > sizeof key)
     return SHELL_DEP_ETRUNC;
   if (memchr(head, '/', n)) {
-    if (head[0] != '/')
-      return SHELL_DEP_EUNMODELED;
+    if (head[0] != '/') {
+      size_t d = search->directory_length;
+      if (!d || d >= sizeof key || n > sizeof key - d - 1)
+        return SHELL_DEP_EUNMODELED;
+      for (size_t i = 0, j = 0; i <= n; ++i) {
+        if (i != n && head[i] != '/')
+          continue;
+        if (i == j || (i == j + 1 && head[j] == '.') ||
+            (i == j + 2 && head[j] == '.' && head[j + 1] == '.'))
+          return SHELL_DEP_EUNMODELED;
+        j = i + 1;
+      }
+      memcpy(key, search->directory, d);
+      if (d != 1)
+        key[d++] = '/';
+      memcpy(key + d, head, n);
+      head = key;
+      n += d;
+    }
     const shell_act_candidate_t *f = act_candidate(search, head, n);
     if (!f || !f->identity)
       return SHELL_DEP_EUNMODELED;

@@ -2427,7 +2427,7 @@ static void source_trap_keeps_early_payload(void) {
 static void executable_miss_is_not_an_unknown_slot(void) {
   shell_act_candidate_t keys[] = {
       {"/a/op", 5, 0}, {"/a/opt", 6, 4}, {"/b/op", 5, 7}};
-  shell_act_search_t search = {keys, 3, "/a", 2};
+  shell_act_search_t search = {keys, 3, "/a", 2, NULL, 0};
   const shell_act_candidate_t *hit = act_candidate(&search, "/a/op", 5);
   CHECK(hit && !hit->identity &&
         act_candidate(&search, "/a/opt", 6)->identity == 4);
@@ -2437,7 +2437,7 @@ static void executable_miss_is_not_an_unknown_slot(void) {
 
 static void path_lookup_requires_the_entire_prefix(void) {
   shell_act_candidate_t t[] = {{"/a/op", 5, 0}, {"/b/op", 5, 22}};
-  shell_act_search_t search = {t, 2, "/a:/b", 5};
+  shell_act_search_t search = {t, 2, "/a:/b", 5, NULL, 0};
   uint64_t id = 0;
   CHECK(act_resolve(&search, "op", 2, &id) == SHELL_DEP_OK && id == 22);
   t[0].identity = 11;
@@ -2576,7 +2576,7 @@ static void typed_override_is_not_an_operand(void) {
   act_program_t p;
   CHECK(act_compile(s, strlen(s), &p) == SHELL_DEP_OK);
   shell_act_candidate_t table[] = {{"/a/op", 5, 11}, {"/op", 3, 22}};
-  shell_act_search_t search = {table, 2, "/a", 2};
+  shell_act_search_t search = {table, 2, "/a", 2, NULL, 0};
   p.search = &search;
   p.source = "op; op/";
   p.ops[0].override_path = true;
@@ -2713,7 +2713,31 @@ static void fixed_builtin_is_not_an_executable(void) {
   st_policy_free(shape_op);
 }
 
+static void relative_command_never_searches_path(void) {
+  shell_act_candidate_t table[] = {{"/a/op", 5, 11}, {"/b/x/op", 7, 22}};
+  shell_act_search_t search = {.candidates = table,
+                               .count = 2,
+                               .path = "/a",
+                               .length = 2,
+                               .directory = "/b",
+                               .directory_length = 2};
+  shell_act_entry_t e = clean;
+  e.search = &search;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze("x/op", 4, &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.executables[0] == 22);
+  CHECK(shell_act_analyze("../op", 5, &e, observe, &seen, &report) ==
+        SHELL_DEP_EUNMODELED);
+  search.directory = NULL;
+  search.directory_length = 0;
+  CHECK(shell_act_analyze("x/op", 4, &e, observe, &seen, &report) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  relative_command_never_searches_path();
   fixed_builtin_is_not_an_executable();
   function_grants_bind_definitions_not_launch_names();
   command_bypass_resolves_a_shadowed_tool();

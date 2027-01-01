@@ -116,6 +116,10 @@ typedef struct {
   size_t count;
   const char *path;
   size_t length;
+  /* Optional canonical, stable absolute CWD, no final slash except
+   * root. Zero length means unavailable. */
+  const char *directory;
+  size_t directory_length;
 } shell_act_search_t;
 /* Opt-in static evaluation of bounded activation sources, not execution
  * permission or general graph admission. Start in the documented clean
