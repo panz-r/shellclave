@@ -22561,7 +22561,28 @@ static void post_wait_view_is_borrowed_only_in_the_joining_shell(void) {
         !seen.joined[2] && seen.joined[3] == 1 && !seen.joined[4]);
 }
 
+static void saved_handle_equality_survives_retirement(void) {
+  const char *s = "alpha & a=$!; saved=$a; beta & b=$!; wait \"$a\"; [[ $saved "
+                  "== \"$a\" && $a != \"$b\" ]] && hit; wait";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.fixed_jobs = true;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(!r.status && seen.count == 3);
+  s = "alpha & a=$!; [[ $a == 123 ]]";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  saved_handle_equality_survives_retirement();
   post_wait_view_is_borrowed_only_in_the_joining_shell();
   ordered_wait_identifies_only_the_final_supplier();
   reused_ledger_does_not_inherit_alternative_receipts();

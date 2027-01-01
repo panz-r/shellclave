@@ -590,6 +590,27 @@ static SHELL_NONNULL(1, 2, 5, 6) shell_dep_error_t
                   unsigned *compared, bool *truth, bool fresh) {
   const act_program_t *p = m->program;
   const char *s = p->source;
+  if (p->uses_jobs && (q->predicate == SHELL_CONDITIONAL_STRING_EQUAL ||
+                       q->predicate == SHELL_CONDITIONAL_STRING_NOT_EQUAL)) {
+    unsigned token[2] = {0};
+    for (unsigned j = 0; j < 2; ++j) {
+      shell_source_span_t field = {(unsigned)q->operands[j],
+                                   (unsigned)q->operand_lengths[j]},
+                          name;
+      if (!job_ref(s, field, true, &name) || !name.length)
+        continue;
+      const act_binding_t *b = act_lookup(&m->jobs, s, name);
+      if (b && b->kind == ACT_BIND_JOB)
+        token[j] = b->token;
+    }
+    if (token[0] || token[1]) {
+      if (!token[0] || !token[1])
+        return SHELL_DEP_EUNMODELED;
+      *truth = (token[0] == token[1]) !=
+               (q->predicate == SHELL_CONDITIONAL_STRING_NOT_EQUAL);
+      return SHELL_DEP_OK;
+    }
+  }
   if (q->predicate == SHELL_CONDITIONAL_POSITIONAL_SET) {
     unsigned pos = 0, k, n = (unsigned)q->operand_lengths[0];
     if ((!m->stack.depth && !p->positionals) ||
