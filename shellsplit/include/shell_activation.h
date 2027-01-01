@@ -200,6 +200,8 @@ typedef struct {
    * "0123456789101112131415" in the bank for synthetic indices.
    * Ordinary writable named arrays, no callbacks or traps. Require
    * regular stable input, error-free positioning and no outside reads. */
+  shell_source_span_t
+      mapfile; /* Optional bank spelling MAPFILE for omitted targets. */
   shell_source_span_t array_indices;
   shell_source_span_t reply;
 } shell_act_inputs_t;

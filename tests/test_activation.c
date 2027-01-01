@@ -28897,7 +28897,31 @@ static void positional_batch_reparses_after_shift(void) {
   }
 }
 
+static void default_mapfile_requires_attested_spelling(void) {
+  const char *s =
+      "readarray -t; show \"${MAPFILE[@]}\"a\nb0123456789101112131415";
+  unsigned n = 34;
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = e.conditions = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.bank_size = n + 3 + 22;
+  shell_act_feed_t feed = {.bytes = FIELD(n, 3), .seekable = true};
+  shell_act_inputs_t input = {
+      .feeds = &feed, .count = 1, .array_indices = FIELD(n + 3, 22)};
+  shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+  e.io = &io;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  input.mapfile = FIELD((unsigned)(strstr(s, "MAPFILE") - s), 7);
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(seen.count == 1 && seen.fields[0] == 2 && seen.width[0] == 1);
+  input.mapfile.length = 0;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  default_mapfile_requires_attested_spelling();
   positional_batch_reparses_after_shift();
   mapfile_cluster_stops_at_its_payload();
   mapfile_setup_and_descriptor_selection_precede_mutation();

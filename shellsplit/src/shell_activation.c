@@ -1267,7 +1267,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           goto complete_command;
         }
       }
-      act_batch_spec_t batch = {0};
+      act_batch_spec_t batch = {.head = inputs->mapfile};
       unsigned input_fd = op->input_fd;
       if (op->kind == ACT_BATCH) {
         act_values_t values;
@@ -6069,6 +6069,11 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
     out->single_input = !memchr(s, '\n', n);
   }
   if (entry->io && entry->io->inputs) {
+    shell_source_span_t implicit = entry->io->inputs->mapfile;
+    if (implicit.length && (implicit.start > out->bank_size ||
+                            implicit.length > out->bank_size - implicit.start ||
+                            !spelling(s, implicit, "MAPFILE")))
+      return SHELL_DEP_EUNMODELED;
     shell_source_span_t index = entry->io->inputs->array_indices;
     if (index.length && (index.start > out->bank_size ||
                          index.length > out->bank_size - index.start ||

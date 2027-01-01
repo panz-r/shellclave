@@ -106,9 +106,13 @@ shell_dep_error_t act_batch_parse(const char *s,
       break;
     }
   }
-  if (pos + 1u != count || !act_array_name(s, words[pos]))
+  shell_source_span_t name = op->head;
+  if (pos < count) {
+    if (pos + 1u != count || !act_array_name(s, words[pos]))
+      return SHELL_DEP_EUNMODELED;
+    name = words[pos];
+  } else if (!name.length)
     return SHELL_DEP_EUNMODELED;
-  shell_source_span_t name = words[pos];
 
   op->batch = plan;
   op->head = name;
