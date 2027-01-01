@@ -99,4 +99,45 @@ shell_dep_error_t act_glob_word(const char *s, shell_source_span_t word,
   *out = fields;
   return SHELL_DEP_OK;
 }
+shell_dep_error_t act_glob_args(const char *s, const act_jobs_t *state,
+                                const act_word_t *words, unsigned count,
+                                shell_act_args_t args,
+                                const shell_source_span_t *iterator,
+                                const shell_act_directory_t *dir,
+                                unsigned options, act_globs_t *out) {
+  if (count > SHELL_ACT_ARGS)
+    return SHELL_DEP_ETRUNC;
+  act_globs_t v = {0};
+  for (unsigned i = 0; i < count; ++i) {
+    act_values_t part;
+    const act_word_t *w = words + i;
+    if (w->role == ACT_PATHNAME) {
+      if (!dir)
+        return SHELL_DEP_EUNMODELED;
+      shell_act_glob_t *e = v.events + v.used++;
+      shell_dep_error_t st = act_glob_word(s, w->bytes, dir, options, &part, e);
+      if (st != SHELL_DEP_OK)
+        return st;
+      e->word = i + 1;
+      e->first = v.values.count;
+      if (e->action == SHELL_ACT_FAILED) {
+        v.failed = true;
+        v.values.count = 0;
+        break;
+      }
+    } else {
+      shell_dep_error_t st =
+          act_expand_bound(state, s, w, 1, args, iterator, &part);
+      if (st != SHELL_DEP_OK)
+        return st;
+    }
+    if (part.count > SHELL_ACT_ARGS - v.values.count)
+      return SHELL_DEP_ETRUNC;
+    memcpy(v.values.fields + v.values.count, part.fields,
+           part.count * sizeof *part.fields);
+    v.values.count += part.count;
+  }
+  *out = v;
+  return SHELL_DEP_OK;
+}
 /* Path transfers. */

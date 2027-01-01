@@ -4521,7 +4521,30 @@ static void fallback_spelling_is_not_a_real_match(void) {
         !event.count && !event.matches);
 }
 
+static void omissions_preserve_boundaries_inside_a_vector(void) {
+  const char *s = "A*z*B"
+                  "xy";
+  unsigned n = 5;
+  shell_source_span_t names[] = {FIELD(5, 1), FIELD(6, 1)};
+  shell_act_directory_t dir = {.names = names, .count = 2};
+  act_word_t words[] = {{.bytes = FIELD(0, 1)},
+                        {.role = ACT_PATHNAME, .bytes = FIELD(1, 1)},
+                        {.role = ACT_PATHNAME, .bytes = FIELD(2, 2)},
+                        {.bytes = FIELD(4, 1)}};
+  act_globs_t output;
+  act_jobs_t jobs = {0};
+  CHECK(act_glob_args(s, &jobs, words, 4, (shell_act_args_t){0}, NULL, &dir,
+                      SHELL_ACT_NULL, &output) == SHELL_DEP_OK);
+  CHECK(output.used == 2 && output.values.count == 4 &&
+        output.values.fields[1].start == n && output.events[1].first == 3 &&
+        output.events[1].word == 3 && !output.events[1].count);
+  CHECK(act_glob_args(s, &jobs, words, 4, (shell_act_args_t){0}, NULL, &dir,
+                      SHELL_ACT_FAIL, &output) == SHELL_DEP_OK &&
+        output.failed && output.values.count == 0);
+}
+
 int main(void) {
+  omissions_preserve_boundaries_inside_a_vector();
   fallback_spelling_is_not_a_real_match();
   failglob_precedes_nullglob_without_a_launch();
   dot_prefix_is_not_a_bracket_member();

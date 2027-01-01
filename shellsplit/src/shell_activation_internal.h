@@ -8,6 +8,7 @@
  * a vector beyond the frame can instead have zero fields. */
 typedef enum {
   ACT_LITERAL,
+  ACT_PATHNAME,
   ACT_INDEX,
   ACT_VECTOR,
   ACT_ITERATOR,
@@ -427,4 +428,18 @@ shell_dep_error_t act_glob_word(const char *source, shell_source_span_t word,
                                 unsigned options, act_values_t *out,
                                 shell_act_glob_t *event)
     SHELL_NONNULL(1, 3, 5, 6);
+
+typedef struct {
+  act_values_t values;
+  shell_act_glob_t events[SHELL_ACT_ARGS];
+  unsigned used;
+  bool failed;
+} act_globs_t;
+shell_dep_error_t act_glob_args(const char *source, const act_jobs_t *state,
+                                const act_word_t *words, unsigned count,
+                                shell_act_args_t args,
+                                const shell_source_span_t *iterator,
+                                const shell_act_directory_t *dir,
+                                unsigned options, act_globs_t *out)
+    SHELL_NONNULL(1, 2, 3, 9);
 #endif
