@@ -583,6 +583,8 @@ typedef struct {
   bool executable;      /* Needs a proved search identity, not a basename. */
   unsigned descriptors; /* Bit i selects final access and path or inherited
                            channel. */
+  bool aliases; /* Include within-request alias classes of selected descriptors.
+                 */
 } sg_act_public_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {

@@ -91,6 +91,18 @@ shell_dep_error_t sg_trace_request(sg_trace_t *t, const shell_act_request_t *r,
         const shell_act_fd_t *fd = r->fds->slot + j;
         unsigned keys[] = {j, fd->mode, fd->readable, fd->writable,
                            fd->mode == SHELL_ACT_INHERITED ? fd->origin : 0};
+        if (q->aliases) {
+          unsigned group = j;
+          for (unsigned k = 0; k < j; ++k)
+            if ((q->descriptors & (1u << k)) && fd->origin &&
+                r->fds->slot[k].origin == fd->origin) {
+              group = k;
+              break;
+            }
+          st = sg_trace_put(t, 10, &group, sizeof group);
+          if (st)
+            return st;
+        }
         st = sg_trace_put(t, 8, keys, sizeof keys);
         if (st)
           return st;
@@ -101,6 +113,8 @@ shell_dep_error_t sg_trace_request(sg_trace_t *t, const shell_act_request_t *r,
         }
       }
   }
+  if (q->aliases && !q->descriptors)
+    return SHELL_DEP_EUNMODELED;
   return SHELL_DEP_OK;
 }
 void sg_trace_close(sg_trace_t *t) { t->end[t->count++] = t->used; }
