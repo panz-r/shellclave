@@ -171,6 +171,9 @@ struct sg_act_settings {
   unsigned skip, footer; /* Non-option fields before and after the grammar. */
   /* A single dash introduces one-byte members declared as -X;
    * double-dash words still use whole-option matching. */
+  /* Optional independent-transfer marker; each nonempty parse
+   * segment must satisfy the requirements. Values consume it as data. */
+  sg_effect_operand_bytes_t segment;
   bool cluster;
   bool stop_at_data;              /* Includes empty operands and a lone dash. */
   sg_effect_operand_bytes_t stop; /* Optional nonempty hard marker. */

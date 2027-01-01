@@ -56,8 +56,10 @@ shell_dep_error_t sg_act_decode(const sg_act_values_t *map, const char *key,
   return SHELL_DEP_OK;
 }
 static shell_dep_error_t scan(const shell_act_request_t *r,
-                              const sg_act_settings_t *spec,
-                              sg_act_layers_t *l) {
+                              const sg_act_settings_t *spec, sg_act_layers_t *l,
+                              uint32_t *bad) {
+  sg_act_layers_t initial = *l;
+  unsigned first = spec->skip;
   bool indexed = false;
   uint16_t slots[256] = {0};
   if (spec->option_count > SG_EFFECT_MAX_RULES)
@@ -68,6 +70,21 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
   for (unsigned i = spec->skip; i < end; ++i) {
     shell_source_span_t arg = r->args.fields[i];
     const char *word = r->source + arg.start;
+    if (spec->segment.length && arg.length == spec->segment.length &&
+        !memcmp(word, spec->segment.data, arg.length)) {
+      if (i == first || i + 1 == end)
+        return SHELL_DEP_EUNMODELED;
+      sg_act_state_t v = sg_act_effective(l, spec->env_above_config,
+                                          spec->config_above_options);
+      uint32_t failed;
+      if (sg_act_require(v, spec->require_on, spec->require_off, &failed) ==
+          SG_EFFECT_UNKNOWN)
+        return SHELL_DEP_EUNMODELED;
+      *bad |= failed;
+      *l = initial;
+      first = i + 1;
+      continue;
+    }
     if (spec->stop.length && spec->stop.length == arg.length &&
         !memcmp(word, spec->stop.data, arg.length))
       break;
@@ -199,17 +216,18 @@ shell_dep_error_t sg_act_settings_eval(const shell_act_request_t *r,
       return st;
     sg_act_overlay(&l.config, d);
   }
-  if (spec->option_count) {
-    shell_dep_error_t st = scan(r, spec, &l);
+  uint32_t prior = 0;
+  if (spec->option_count || spec->segment.length) {
+    shell_dep_error_t st = scan(r, spec, &l, &prior);
     if (st != SHELL_DEP_OK)
       return st;
   }
   sg_act_state_t v =
       sg_act_effective(&l, spec->env_above_config, spec->config_above_options);
-  return sg_act_require(v, spec->require_on, spec->require_off, bad) ==
-                 SG_EFFECT_UNKNOWN
-             ? SHELL_DEP_EUNMODELED
-             : SHELL_DEP_OK;
+  sg_effect_status_t result =
+      sg_act_require(v, spec->require_on, spec->require_off, bad);
+  *bad |= prior;
+  return result == SG_EFFECT_UNKNOWN ? SHELL_DEP_EUNMODELED : SHELL_DEP_OK;
 }
 sg_act_delta_t sg_act_consensus(const sg_act_delta_t *values, size_t count) {
   uint32_t mask = 0, on = UINT32_MAX, off = UINT32_MAX;
