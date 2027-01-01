@@ -2606,7 +2606,9 @@ shell_dep_error_t act_bank_compile(act_program_t *p,
           span->words_start += b.start;
           span->words_end += b.start;
         }
-      } else if (span->kind != SHELL_LOOP_IF)
+      } else if (span->kind != SHELL_LOOP_IF &&
+                 span->kind != SHELL_LOOP_WHILE &&
+                 span->kind != SHELL_LOOP_UNTIL)
         return SHELL_DEP_EUNMODELED;
       span->start += b.start;
       span->end += b.start;

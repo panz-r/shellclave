@@ -5716,7 +5716,37 @@ static void loops_guard_shift_and_recheck_current_arguments(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void source_loop_returns_last_guard_byte(void) {
+  const char *s = "f(){ . /i A B; op \"$1\"; }; f root"
+                  "/i"
+                  "while (( $# )); do op \"$1\"; shift; done; return 7";
+  unsigned n = 33;
+  shell_act_file_t file = {FIELD(n, 2), FIELD(n + 2, 49), 23, 42};
+  shell_act_entry_t entry = clean;
+  entry.files = &file;
+  entry.file_count = 1;
+  entry.bank_size = strlen(s);
+  entry.extended_loops = true;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, n, &entry, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 3 && s[seen.arg[0]] == 'A' && s[seen.arg[1]] == 'B' &&
+        s[seen.arg[2]] == 'r');
+  const char *r = ". /i"
+                  "/i"
+                  "until probe; do return; done";
+  file.path.start = 4;
+  file.body = FIELD(6, strlen(r) - 6);
+  entry.bank_size = strlen(r);
+  seen = (seen_t){.status = {19}};
+  CHECK(shell_act_analyze(r, 4, &entry, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        report.status == 19);
+}
+
 int main(void) {
+  source_loop_returns_last_guard_byte();
   loops_guard_shift_and_recheck_current_arguments();
   guarded_transfer_uses_one_back_edge();
   until_retains_non_boolean_guard_status();
