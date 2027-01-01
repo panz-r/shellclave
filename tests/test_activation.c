@@ -28525,7 +28525,41 @@ static void batch_tail_is_not_licensed_by_first_capture(void) {
   st_policy_free(z);
 }
 
+static void outstanding_range_is_correlated_per_route(void) {
+  const char *s = "if probe; then [[ inv42 =~ inv([0-9]+) ]]; bill "
+                  "\"${BASH_REMATCH[1]}\"; fi";
+  unsigned n = strlen(s);
+  shell_act_entry_t e = clean;
+  e.conditions = e.decimal_matches = e.extended_loops = e.case_dispatch = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  st_policy_t *b = shape("bill *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = b, .key = 1}, {.shape = z}};
+  sg_act_match_use_t use = {.field = 1, .group = 1};
+  f[0].match_use = &use;
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_matches_t spec = {.pattern = {"inv([0-9]+)", 11}};
+  rule.matches = &spec;
+  f[1].alternative = true;
+  f[1].other = 7;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_UNKNOWN);
+  sg_act_paths_t paths = sg_act_paths(s, n, &e, &rule);
+  CHECK(paths.complete && paths.routes == 2 && !paths.min_hits &&
+        paths.max_hits == 1 && !paths.min_settled && paths.max_settled == 1 &&
+        !paths.max_unsettled_hits);
+  f[0].match_use = NULL;
+  paths = sg_act_paths(s, n, &e, &rule);
+  CHECK(paths.complete && paths.max_unsettled_hits == 1 &&
+        !paths.min_unsettled_hits);
+  spec.require_all = true;
+  paths = sg_act_paths(s, n, &e, &rule);
+  CHECK(!paths.complete && !paths.max_hits && !paths.max_unsettled_hits);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  outstanding_range_is_correlated_per_route();
   batch_tail_is_not_licensed_by_first_capture();
   helper_capture_uses_child_coordinates_and_outcomes();
   capture_window_only_forwards_selected_groups();

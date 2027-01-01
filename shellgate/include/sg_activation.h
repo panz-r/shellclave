@@ -2213,6 +2213,10 @@ typedef struct {
   /* Valid on complete route sets. These are byte projections, not
    * an assurance about visit order or per-call multiplicity. */
   sg_act_outcomes_t may_options, must_options;
+  /* Complete routes only. Outstanding is computed on each route,
+   * never by subtracting extrema from different alternatives. */
+  unsigned min_hits, max_hits, min_settled, max_settled, min_unsettled_hits,
+      max_unsettled_hits;
   unsigned min_scans, max_scans, min_handled, max_handled;
   unsigned min_moves, max_moves, max_move_failures; /* All shells. */
   shell_source_span_t final_cwd; /* Canonical root spelling when all complete

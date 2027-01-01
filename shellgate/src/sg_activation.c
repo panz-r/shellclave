@@ -5194,6 +5194,9 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
   sg_act_outcomes_t may_options = {0},
                     must_options = {.bits = {UINT64_MAX, UINT64_MAX, UINT64_MAX,
                                              UINT64_MAX}};
+  unsigned min_hits = UINT32_MAX, max_hits = 0, min_settled = UINT32_MAX,
+           max_settled = 0, min_unsettled_hits = UINT32_MAX,
+           max_unsettled_hits = 0;
   unsigned min_scans = UINT32_MAX, max_scans = 0, min_handled = UINT32_MAX,
            max_handled = 0;
   bool first_dir = true;
@@ -5384,6 +5387,20 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       may_options.bits[j] |= a.result.option_bytes.bits[j];
       must_options.bits[j] &= a.result.option_bytes.bits[j];
     }
+    unsigned hits = a.result.selected_hits, settled = a.result.consumed_hits,
+             unsettled_hits = hits - settled;
+    if (hits < min_hits)
+      min_hits = hits;
+    if (hits > max_hits)
+      max_hits = hits;
+    if (settled < min_settled)
+      min_settled = settled;
+    if (settled > max_settled)
+      max_settled = settled;
+    if (unsettled_hits < min_unsettled_hits)
+      min_unsettled_hits = unsettled_hits;
+    if (unsettled_hits > max_unsettled_hits)
+      max_unsettled_hits = unsettled_hits;
     if (a.result.selected_scans < min_scans)
       min_scans = a.result.selected_scans;
     if (a.result.selected_scans > max_scans)
@@ -5493,6 +5510,12 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       memcpy(result.abort_masks, terminal_masks[2], sizeof result.abort_masks);
       result.may_options = may_options;
       result.must_options = must_options;
+      result.min_hits = min_hits;
+      result.max_hits = max_hits;
+      result.min_settled = min_settled;
+      result.max_settled = max_settled;
+      result.min_unsettled_hits = min_unsettled_hits;
+      result.max_unsettled_hits = max_unsettled_hits;
       result.min_scans = min_scans;
       result.max_scans = max_scans;
       result.min_handled = min_handled;
