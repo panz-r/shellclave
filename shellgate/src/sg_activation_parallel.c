@@ -38,7 +38,9 @@ shell_dep_error_t sg_parallel_apply(sg_parallel_t *p,
     return SHELL_DEP_OK;
   if (!f->keyed || !f->key.length)
     return SHELL_DEP_EUNMODELED;
-  if (f->raw)
+  if (x->commits
+          ? !(x->commits->bits[f->raw / 64u] & (UINT64_C(1) << (f->raw % 64u)))
+          : f->raw)
     return SHELL_DEP_OK;
   sg_parallel_event_t e = {.key = f->key,
                            .worker = r->worker,

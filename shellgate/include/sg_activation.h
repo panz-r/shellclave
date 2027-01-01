@@ -749,6 +749,8 @@ typedef struct {
   int32_t scale, offset;
   unsigned value; /* Nonzero replaces offset with this one-based canonical
                      signed decimal int32 field. */
+  const sg_act_outcomes_t
+      *commits; /* NULL selects zero. Noncommitting attempts are identities. */
 } sg_act_update_t;
 /* Check possible overlap until a proved join. The comparison covers
 final state under both serializations, not return values, intermediate
