@@ -127,7 +127,7 @@ typedef struct {
   unsigned entry, definitions, root_end;
   const shell_act_directory_t *directory;
   unsigned options;
-  bool single_input;
+  bool single_input, uses_patterns;
   const shell_act_initial_t *initial;
   unsigned initial_count;
   /* Optional synchronous observation in the same context as the

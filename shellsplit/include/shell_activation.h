@@ -186,6 +186,13 @@ typedef struct {
  * on refusal. Only the reserved public entry point checks source syntax. */
 typedef struct {
   bool clean_entry, ordinary_bindings;
+  /* Optional complete fixed CWD inventory in the bank. LC_ALL=C,
+   * ordinary byte ordering, globskipdots, no GLOBIGNORE, GLOBSORT
+   * overrides, extglob, globstar or nocaseglob. Use SHELL_ACT_* bits
+   * for nullglob, failglob, dotglob and noglob. A failglob abort is
+   * admitted only for a single noninteractive input unit. */
+  const shell_act_directory_t *directory;
+  unsigned glob_options;
   /* Optional trusted projection of ordinary entry scalars. Borrow the
    * unique names and their bank storage through the query. A zero count
    * needs no array. Unlisted names have no environment evidence.

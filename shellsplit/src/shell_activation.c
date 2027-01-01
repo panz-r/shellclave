@@ -980,9 +980,10 @@ static bool multibyte_rhs(const char *s, shell_source_span_t w) {
   }
   return high && shell_scalar_valid_literal_utf8(s + w.start, w.length);
 }
-shell_dep_error_t act_request(const char *s, unsigned start, unsigned end,
-                              shell_source_span_t iterator,
-                              act_request_t *out) {
+static shell_dep_error_t read_request(bool patterns, const char *s,
+                                      unsigned start, unsigned end,
+                                      shell_source_span_t iterator,
+                                      act_request_t *out) {
   act_request_t r = {0};
   bool wait_end = false, forced = false;
   unsigned at = blanks(s, start, end);
@@ -1072,8 +1073,11 @@ shell_dep_error_t act_request(const char *s, unsigned start, unsigned end,
         }
         if (!job_ref(s, w, false, &r.words[r.count].bytes))
           return SHELL_DEP_EUNMODELED;
-      } else if (!act_operand(s, w, iterator, &r.words[r.count]))
-        return SHELL_DEP_EUNMODELED;
+      } else if (!act_operand(s, w, iterator, &r.words[r.count])) {
+        if (!patterns || !act_pattern_word(s, w))
+          return SHELL_DEP_EUNMODELED;
+        r.words[r.count] = (act_word_t){.role = ACT_PATHNAME, .bytes = w};
+      }
       /* The loop snapshot selects the next assignment, not the value
        * of every later reference after a body write. */
       if (r.words[r.count].role == ACT_ITERATOR)
@@ -1091,6 +1095,11 @@ shell_dep_error_t act_request(const char *s, unsigned start, unsigned end,
   return e;
 }
 
+shell_dep_error_t act_request(const char *s, unsigned start, unsigned end,
+                              shell_source_span_t iterator,
+                              act_request_t *out) {
+  return read_request(false, s, start, end, iterator, out);
+}
 static bool identifier(const char *s, shell_source_span_t n) {
   if (!n.length || shell_ascii_digit((unsigned char)s[n.start]))
     return false;
@@ -1355,8 +1364,12 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       return SHELL_DEP_EUNMODELED;
   }
   for (unsigned i = 0; i < r->count; ++i) {
-    if (!function && r->words[i].role != ACT_LITERAL &&
-        r->words[i].role != ACT_NAMED)
+    if (r->words[i].role == ACT_PATHNAME) {
+      if (op.kind != ACT_REQUEST)
+        return SHELL_DEP_EUNMODELED;
+      p->uses_patterns = true;
+    } else if (!function && r->words[i].role != ACT_LITERAL &&
+               r->words[i].role != ACT_NAMED)
       return SHELL_DEP_EUNMODELED;
     p->words[p->used++] = r->words[i];
   }
@@ -1533,7 +1546,7 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
                   (s[at + 1u] == ' ' || s[at + 1u] == '\t');
     if (negate)
       at = blanks(s, at + 1u, end);
-    shell_dep_error_t st = act_request(s, at, end, iterator, &request);
+    shell_dep_error_t st = read_request(true, s, at, end, iterator, &request);
     if (st != SHELL_DEP_OK)
       return st;
     if (request.background && (depth || function || link != ACT_ALWAYS))
@@ -1892,6 +1905,18 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
     st = act_bank_compile(out, entry->files, entry->file_count);
     if (st != SHELL_DEP_OK)
       return st;
+  }
+  if (out->uses_patterns) {
+    if (!entry->directory || entry->bank_size < n ||
+        entry->character_mode != SHELL_DEP_ENTRY_CHARACTERS_C_POSIX ||
+        out->uses_locale || (entry->glob_options & ~15u))
+      return SHELL_DEP_EUNMODELED;
+    st = act_directory_check(s, entry->bank_size, entry->directory);
+    if (st != SHELL_DEP_OK)
+      return st;
+    out->directory = entry->directory;
+    out->options = entry->glob_options;
+    out->single_input = !memchr(s, '\n', n);
   }
   if (out->uses_exit && !entry->exit_actions)
     return SHELL_DEP_EUNMODELED;

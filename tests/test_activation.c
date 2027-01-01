@@ -4600,7 +4600,34 @@ static void pathname_admission_rejects_mixed_expansion(void) {
     CHECK(!act_pattern_word(bad[i], FIELD(0, strlen(bad[i]))));
 }
 
+static void public_globs_use_bank_values_not_host_files(void) {
+  const char *s = "op *.x"
+                  "a.xb.x";
+  unsigned n = 6;
+  shell_source_span_t names[] = {FIELD(6, 3), FIELD(9, 3)};
+  shell_act_directory_t dir = {.names = names, .count = 2};
+  shell_act_entry_t e = clean;
+  e.directory = &dir;
+  e.bank_size = strlen(s);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 1 && seen.arg[0] == n && seen.fields[0] == 2);
+  CHECK(shell_act_analyze(s, n, &clean, observe, &seen, &report) ==
+        SHELL_DEP_EUNMODELED);
+  dir.count = 0;
+  e.glob_options = SHELL_ACT_FAIL;
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &report) == SHELL_DEP_OK &&
+        !seen.count && report.glob_failed && report.status == 1);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &report) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  public_globs_use_bank_values_not_host_files();
   pathname_admission_rejects_mixed_expansion();
   failed_glob_is_not_a_nonzero_tool();
   typed_globs_reach_the_existing_model();
