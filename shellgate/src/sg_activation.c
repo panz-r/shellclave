@@ -273,6 +273,7 @@ typedef struct {
   uint16_t arm_failure[ACT_STEPS + 1], handler_request[2];
   shell_source_span_t arm_key[ACT_STEPS + 1];
   uint16_t visited[ACT_STEPS + 1];
+  unsigned char prior_arm[ACT_STEPS + 1];
   uint16_t handled[ACT_STEPS + 1];
   uint16_t branch_events[ACT_STEPS + 1], branch_attempts[ACT_STEPS + 1];
   uint16_t last_failure[ACT_STEPS + 1];
@@ -5236,8 +5237,16 @@ static void close_arm(void *opaque, const shell_act_case_t *v, unsigned ordinal,
   a->arm_credits[id] = 0;
   a->arm_key[id] = (shell_source_span_t){0};
   a->arm_count[id] = 0;
+  unsigned char prior = a->prior_arm[id];
+  a->prior_arm[id] = end.byte;
   if (!selected_case(q, v) || a->result.finding != SG_ACT_CLEAR)
     return;
+  if (v->entry > 1 && !permits_byte(q->after, prior)) {
+    note(a, SG_ACT_ARM_TRANSITION, v->arm, ordinal);
+    a->result.dispatch_id = id;
+    a->result.prior_status = prior;
+    return;
+  }
   ++a->visited[id];
   if (failed && end.forwarded != failed) {
     note(a, SG_ACT_ARM_MASKED, v->arm, ordinal);
