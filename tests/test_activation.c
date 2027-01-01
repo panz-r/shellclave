@@ -18540,7 +18540,50 @@ static void negative_stars_keep_unclipped_text(void) {
   CHECK(b.length == 7 && !memcmp(b.bytes, "text  !", 7) && (true));
 }
 
+static void stream_output_is_not_an_external_request(void) {
+  const char *s =
+      "f(){ printf '%s\\n' \"$@\"; }; false && printf '%q' bad; f a bb";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  shell_act_io_t io = {.print_stream = true,
+                       .read_mask = 1,
+                       .write_mask = 6,
+                       .resolve = io_answer};
+  e.io = &io;
+  e.extended_loops = true;
+  e.scalar_output = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.prints == 1 && r.printed_bytes == 5 && !r.requests && !r.status);
+  io.print_stream = false;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
+static void printf_option_end_is_a_real_argument(void) {
+  const char *s = "f(){ printf \"$@\"; }; f -- '-%s' ab; printf -";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  shell_act_io_t io = {.print_stream = true,
+                       .read_mask = 1,
+                       .write_mask = 6,
+                       .resolve = io_answer};
+  e.io = &io;
+  e.extended_loops = true;
+  e.scalar_output = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.printed_bytes == 4 && r.prints == 2);
+  s = "f(){ printf \"$@\"; }; f -v x aa";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  printf_option_end_is_a_real_argument();
+  stream_output_is_not_an_external_request();
   negative_stars_keep_unclipped_text();
   numeric_bases_are_not_decimal_text();
   signed_conversion_refuses_overflow();

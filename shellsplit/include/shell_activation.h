@@ -219,6 +219,10 @@ typedef struct {
    * targets only; options are decoded by the finite record planner.
    * A failed setup performs no read. No builtin read errors other than EOF. */
   const shell_act_inputs_t *inputs; /* NULL disables finite input tracking. */
+  /* Enable bounded builtin printf to writable stdout. Assumes complete
+   * successful delivery without write errors or observers mutating shell state.
+   * No override or tracing. */
+  bool print_stream;
   unsigned action_limit; /* Optional smaller route budget, default 512. */
   unsigned read_mask, write_mask; /* Independent inherited descriptors 0..9. */
   shell_dep_error_t (*resolve)(const shell_act_open_t *, bool *,
@@ -381,6 +385,8 @@ typedef struct {
 typedef struct {
   shell_act_pipeline_t last_pipeline; /* Only if pipelines is nonzero. */
   unsigned masked_pipelines;
+  unsigned prints; /* Successfully formatted stdout events. */
+  uint64_t printed_bytes;
   unsigned captures;       /* Completed simple scalar substitutions. */
   uint64_t captured_bytes; /* Before newline removal. */
   uint64_t trimmed;        /* Total terminal LFs removed, not characters. */

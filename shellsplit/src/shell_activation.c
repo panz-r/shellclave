@@ -540,6 +540,39 @@ control_count(const act_machine_t *m, const act_op_t *op, shell_act_args_t args,
     return SHELL_DEP_EUNMODELED;
   return SHELL_DEP_OK;
 }
+static SHELL_NONNULL(1, 2, 4, 6) shell_dep_error_t
+    print_stream(act_machine_t *m, const act_op_t *op, shell_act_args_t args,
+                 const shell_act_fds_t *fds,
+                 const shell_source_span_t *iterator, unsigned char *raw) {
+  const act_program_t *p = m->program;
+  if (!fds->slot[1].writable || m->worker || m->stage)
+    return SHELL_DEP_EUNMODELED;
+  act_values_t expanded;
+  shell_dep_error_t st =
+      act_expand_bound(&m->jobs, p->source, p->words + op->words, op->count,
+                       args, iterator, &expanded);
+  if (st)
+    return st;
+  if (!expanded.count)
+    return SHELL_DEP_EUNMODELED;
+  shell_act_args_t actual = {expanded.fields, expanded.count};
+  shell_source_span_t first = actual.fields[0];
+  if (first.length > 1 && p->source[first.start] == '-') {
+    if (first.length != 2 || p->source[first.start + 1] != '-' ||
+        actual.count == 1)
+      return SHELL_DEP_EUNMODELED;
+    ++actual.fields;
+    --actual.count;
+  }
+  shell_act_bytes_t bytes;
+  st = shell_act_format(p->source, p->bank_size, actual, &bytes);
+  if (st)
+    return st;
+  *raw = bytes.status;
+  ++m->report.prints;
+  m->report.printed_bytes += bytes.length;
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                               bool tested, const shell_source_span_t *iterator,
                               act_completion_t *out) {
@@ -619,6 +652,12 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     unsigned forwarded = 0, compared = 0;
     bool setup_failed = false;
     unsigned char raw = op->value;
+    if (op->kind == ACT_PRINT_STREAM) {
+      shell_dep_error_t st = print_stream(m, op, args, &m->fds, iterator, &raw);
+      if (st)
+        return st;
+      goto complete_command;
+    }
     if (op->kind == ACT_RECORD) {
       const shell_act_inputs_t *inputs = p->io->inputs;
       shell_act_fds_t local = m->fds;
@@ -2820,6 +2859,10 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
                r->count >= 3 && r->words->role == ACT_LITERAL &&
                spelling(s, r->words[0].bytes, "-v")) {
       op.kind = ACT_PRINT_SET;
+    } else if (p->io && p->io->print_stream && spelling(s, r->head, "printf")) {
+      if (op.override_path || op.environment_name.length)
+        return SHELL_DEP_EUNMODELED;
+      op.kind = ACT_PRINT_STREAM;
     } else if (p->scalar_output && function && spelling(s, r->head, "local") &&
                r->count &&
                (r->words->role != ACT_LITERAL ||
