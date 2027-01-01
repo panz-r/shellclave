@@ -1765,6 +1765,9 @@ typedef struct {
    * body index. Optional loop_site requires its exact source owner. */
   unsigned counter_field;
   shell_source_span_t loop_site;
+  /* One-based nonempty entry field that must differ from every
+   * still-live invocation of this definition, even across helpers. */
+  unsigned distinct_key;
 } sg_act_frame_t;
 /* A selected direct effect must reference one original argument by
  * its declared key, including empty arguments. Require the exact
@@ -2415,6 +2418,7 @@ typedef enum {
   SG_ACT_FRAME_SUFFIX,
   SG_ACT_FRAME_INCOMING,
   SG_ACT_FRAME_LOOP,
+  SG_ACT_FRAME_REENTRY,
   SG_ACT_FRAME_ESCAPE,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,

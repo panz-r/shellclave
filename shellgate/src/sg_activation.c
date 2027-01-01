@@ -6245,6 +6245,13 @@ static void audit_binding(void *opaque, const char *s,
       break;
     }
 }
+static const shell_act_call_t *enclosing_frame(const sg_act_frame_t *f,
+                                               const shell_act_call_t *call) {
+  const shell_act_call_t *p = call->caller;
+  while (p && !selected_frame(f, p))
+    p = p->caller;
+  return p;
+}
 static shell_dep_error_t start_call(void *opaque, const char *source,
                                     const shell_act_call_t *call) {
   audit_t *a = opaque;
@@ -6286,6 +6293,19 @@ static shell_dep_error_t start_call(void *opaque, const char *source,
                      call->entry.fields[f->counter_field - 1]))
         frame_note(a, call, SG_ACT_FRAME_LOOP, 0);
     }
+  }
+  if (f->distinct_key) {
+    unsigned k = f->distinct_key - 1;
+    if (k >= call->entry.count || !call->entry.fields[k].length) {
+      frame_note(a, call, SG_ACT_FRAME_REENTRY, 0);
+    } else
+      for (const shell_act_call_t *x = enclosing_frame(f, call); x;
+           x = enclosing_frame(f, x))
+        if (k < x->entry.count &&
+            key_equal(source, x->entry.fields[k], call->entry.fields[k])) {
+          frame_note(a, call, SG_ACT_FRAME_REENTRY, 0);
+          break;
+        }
   }
   ++a->result.selected_calls;
   if (f->limit_calls && a->result.selected_calls > f->maximum_calls)
