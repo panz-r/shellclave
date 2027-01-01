@@ -1645,6 +1645,7 @@ typedef struct {
                  length. */
   bool
       reads; /* Compare queue feed read positions, descriptor and raw status. */
+  uint64_t queue_rows; /* Selected final delivery and acknowledgement bits. */
 } sg_act_view_t;
 typedef struct {
   sg_effect_status_t status;
