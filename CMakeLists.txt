@@ -136,6 +136,7 @@ set(SHELLSPLIT_SOURCES
   shellsplit/src/shell_activation.c
   shellsplit/src/shell_activation_case.c
   shellsplit/src/shell_activation_io.c
+  shellsplit/src/shell_activation_pipeline.c
   shellsplit/src/shell_activation_paths.c
   shellsplit/src/shell_flow_dominators.c
   shellsplit/src/shell_expand.c

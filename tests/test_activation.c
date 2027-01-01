@@ -8658,7 +8658,19 @@ static void append_obligation_cannot_be_vacuous(void) {
   CHECK(r.status == SG_EFFECT_UNKNOWN);
 }
 
+static void rightmost_failure_is_not_the_largest_byte(void) {
+  unsigned char v[] = {255, 1, 7, 0};
+  CHECK(!act_pipe_result(v, 4, false) && act_pipe_result(v, 4, true) == 7);
+  for (unsigned i = 0; i < 256u; i++) {
+    v[3] = (unsigned char)i;
+    CHECK(act_pipe_result(v, 4, false) == i &&
+          act_pipe_result(v, 4, true) == (i ? i : 7));
+  }
+  CHECK(!act_pipe_result((unsigned char[]){0, 0}, 2, true));
+}
+
 int main(void) {
+  rightmost_failure_is_not_the_largest_byte();
   append_obligation_cannot_be_vacuous();
   declared_outputs_cannot_reuse_protected_input();
   helper_close_set_is_local_to_delegation();

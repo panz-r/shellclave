@@ -608,4 +608,8 @@ bool act_fd_parse(const char *s, unsigned start, unsigned end, act_redir_t *out,
 
 bool act_input_redirect(const act_program_t *p, const act_op_t *op)
     SHELL_NONNULL(1, 2);
+
+/* Nonempty complete vector in lexical order, before negation. */
+unsigned char act_pipe_result(const unsigned char *v, unsigned n, bool pipefail)
+    SHELL_NONNULL(1);
 #endif
