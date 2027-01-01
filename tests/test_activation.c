@@ -106,6 +106,7 @@ typedef struct {
   unsigned count;
   shell_act_match_ref_t match[128], last_match[128];
   unsigned width[128];
+  unsigned case_match[128];
   unsigned wait_guard[128];
   unsigned input_supplier[128], guard_scan[128];
   unsigned scan[128], scan_field[128], case_scan[128], case_arg[128];
@@ -178,6 +179,7 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
   }
   if (r->dispatch) {
     s->case_scan[n] = r->dispatch->parsed_option;
+    s->case_match[n] = r->dispatch->matched;
     s->case_arg[n] = r->dispatch->parsed_argument;
     s->saved_group[n] = r->dispatch->saved_pipeline;
     s->saved_member[n] = r->dispatch->saved_stage;
@@ -27738,7 +27740,23 @@ static void match_rhs_cannot_invent_a_second_attempt(void) {
   CHECK(seen.count == 2 && r.match_attempts == 1 && !r.status);
 }
 
+static void case_selects_original_capture_after_clobber(void) {
+  const char *s = "[[ inv42 =~ inv([0-9]+) ]]; n=${BASH_REMATCH[1]}; [[ zone7 "
+                  "=~ zone([0-9]+) ]]; case \"$n\" in 42) bill;; esac; case "
+                  "\"${BASH_REMATCH[1]}\" in 7) ok;; esac";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = e.decimal_matches = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.case_dispatch = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && seen.case_match[0] == 1 && seen.case_match[1] == 2);
+}
+
 int main(void) {
+  case_selects_original_capture_after_clobber();
   match_rhs_cannot_invent_a_second_attempt();
   array_match_chooses_present_or_fallback();
   secondary_validation_reads_prior_match();

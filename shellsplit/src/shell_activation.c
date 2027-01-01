@@ -2484,6 +2484,13 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                  .producer = current.producer,
                                  .forwarded = current.forwarded,
                                  .status_subject = op->status_subject};
+      if (captured && captured->kind == ACT_BIND_BYTES)
+        active.matched = captured->match.identity;
+      if (!op->status_subject && !op->arity_subject && !op->stage_index &&
+          p->words[op->words].role == ACT_MATCH)
+        active.matched =
+            act_match_origin(&m->jobs, (unsigned)p->words[op->words].index)
+                .identity;
       if (captured && captured->kind == ACT_BIND_BYTES) {
         if (captured->argument)
           active.parsed_argument = captured->parsed;
@@ -6752,7 +6759,9 @@ shell_dep_error_t act_selector(act_program_t *p, shell_source_span_t selector,
     return SHELL_DEP_OK;
   }
   act_word_t word = {0};
-  if (p->indexed_arrays && act_array_word(s, selector, &word)) {
+  if (act_match_word(s, selector, false, &word))
+    p->uses_matches = true;
+  else if (p->indexed_arrays && act_array_word(s, selector, &word)) {
     if ((word.role != ACT_SIZE && word.role != ACT_ELEMENT) ||
         (!positional && word.other == ACT_INDEX))
       return SHELL_DEP_EUNMODELED;

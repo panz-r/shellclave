@@ -136,6 +136,7 @@ typedef struct shell_act_case {
   unsigned parsed_option,
       parsed_argument; /* Supplying getopts event,
                         * for an exact option or OPTARG subject respectively. */
+  unsigned matched;    /* Exact match identity for a saved or direct subject. */
   bool status_subject, forced;
 } shell_act_case_t;
 typedef enum {
