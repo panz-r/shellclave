@@ -40,7 +40,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
         ((uint32_t)f->write_fields >> request->args.count) ||
         f->key > request->args.count ||
         (selected &&
-         (f->destructive != selected->destructive ||
+         (f->empty_safe != selected->empty_safe ||
+          f->destructive != selected->destructive ||
           f->settings != selected->settings || f->helper != selected->helper ||
           f->access != selected->access ||
           f->writes_known != selected->writes_known ||
@@ -53,7 +54,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   }
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
-  sg_act_selection_t found = {.destructive = selected->destructive,
+  sg_act_selection_t found = {.empty_safe = selected->empty_safe,
+                              .destructive = selected->destructive,
                               .settings = selected->settings,
                               .helper = selected->helper,
                               .access = selected->access,
@@ -308,6 +310,8 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   if (a->rule->check_globs && f.destructive) {
     for (unsigned j = 0; j < r->glob_count; ++j) {
       const shell_act_glob_t *g = r->globs + j;
+      if (g->action == SHELL_ACT_OMITTED && f.empty_safe)
+        continue;
       if (g->action != SHELL_ACT_MATCHED && a->result.finding == SG_ACT_CLEAR) {
         note(a, SG_ACT_UNMATCHED, r->site, r->ordinal);
         a->result.pattern = g->pattern;

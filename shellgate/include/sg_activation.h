@@ -60,7 +60,7 @@ typedef struct {
   const sg_act_settings_t *settings;
   /* True for forms whose own directly expanded operands are destructive.
    * Unmarked forms are explicitly outside this scope. */
-  bool destructive;
+  bool destructive, empty_safe;
   const st_policy_t *shape;
   /* Optional identity restriction; zero means this contract applies
    * to every resolution of these precise arguments. */
@@ -102,7 +102,7 @@ typedef struct {
   const sg_act_access_t *access;
   const sg_act_helper_t *helper;
   const sg_act_settings_t *settings;
-  bool destructive;
+  bool destructive, empty_safe;
 } sg_act_selection_t;
 /* On success the key span borrows the reached request's source. */
 shell_dep_error_t sg_act_select(const shell_act_request_t *request,
@@ -262,7 +262,8 @@ typedef struct {
    * evidence is unknown. A matched command trie alone never suffices. */
   bool check_tools;
   /* Require every destructive pathname word to have real matches.
-   * A proved expansion failure does not launch a tool. */
+   * Only a matched empty_safe form may
+   * accept omissions. A proved expansion failure does not launch a tool. */
   bool check_globs;
   bool check_settings; /* Demand explicit models on every reached form. */
   /* Closed set of allowed identity pairs for all declared helper forms.

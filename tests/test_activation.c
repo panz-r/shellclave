@@ -4653,7 +4653,36 @@ static void a_quoted_star_is_not_a_fallback(void) {
   st_policy_free(p);
 }
 
+static void nullglob_needs_empty_safe_actual_form(void) {
+  const char *s = "op *.z"
+                  "a.xb.x";
+  unsigned n = 6;
+  shell_source_span_t names[] = {FIELD(6, 3), FIELD(9, 3)};
+  shell_act_directory_t dir = {.names = names, .count = 2};
+  shell_act_entry_t e = clean;
+  e.directory = &dir;
+  e.bank_size = strlen(s);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  st_policy_t *empty = shape("op"), *one = shape("op *");
+  sg_act_form_t f[] = {{.shape = empty, .destructive = true, .raw = 18},
+                       {.shape = one, .destructive = true, .empty_safe = true}};
+  sg_act_rule_t rule = {.check_globs = true, .forms = f, .count = 2};
+  e.glob_options = SHELL_ACT_NULL;
+  sg_act_result_t r = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.report.status == 18);
+  f[0].empty_safe = true;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  e.glob_options = 0;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_MATCH);
+  e.glob_options = SHELL_ACT_FAIL | SHELL_ACT_NULL;
+  sg_act_paths_t paths = sg_act_paths(s, n, &e, &rule);
+  CHECK(paths.complete && paths.aborted[0] == 2 && !paths.max_requests);
+  st_policy_free(empty);
+  st_policy_free(one);
+}
+
 int main(void) {
+  nullglob_needs_empty_safe_actual_form();
   a_quoted_star_is_not_a_fallback();
   public_globs_use_bank_values_not_host_files();
   pathname_admission_rejects_mixed_expansion();
