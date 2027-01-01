@@ -31,6 +31,23 @@ shell_dep_error_t sg_trace_put(sg_trace_t *t, unsigned char kind,
   t->used = end;
   return SHELL_DEP_OK;
 }
+shell_dep_error_t sg_trace_request(sg_trace_t *t, const shell_act_request_t *r,
+                                   const sg_act_selection_t *form) {
+  const sg_act_public_t *q = form->expose;
+  if (!q->label || (q->fields >> r->args.count))
+    return SHELL_DEP_EUNMODELED;
+  shell_dep_error_t st = sg_trace_put(t, 1, &q->label, sizeof q->label);
+  if (st)
+    return st;
+  for (unsigned j = 0; j < r->args.count; ++j)
+    if (q->fields & (1u << j)) {
+      shell_source_span_t field = r->args.fields[j];
+      st = sg_trace_put(t, 2, r->source + field.start, field.length);
+      if (st)
+        return st;
+    }
+  return SHELL_DEP_OK;
+}
 void sg_trace_close(sg_trace_t *t) { t->end[t->count++] = t->used; }
 typedef struct {
   const unsigned char *data;

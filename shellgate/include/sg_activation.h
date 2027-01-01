@@ -570,6 +570,8 @@ typedef struct {
 forms must borrow the same immutable projection. */
 typedef struct {
   uint64_t label;
+  uint16_t fields; /* Bit j selects actual argument j+1. Missing required
+                      positions refuse comparison. */
 } sg_act_public_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {

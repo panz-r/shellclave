@@ -2987,9 +2987,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     if (r->stage || r->worker || f.helper)
       return SHELL_DEP_EUNMODELED;
     if (f.expose) {
-      if (!f.expose->label)
-        return SHELL_DEP_EUNMODELED;
-      st = sg_trace_put(a->trace, 1, &f.expose->label, sizeof f.expose->label);
+      st = sg_trace_request(a->trace, r, &f);
       if (st)
         return st;
     }
