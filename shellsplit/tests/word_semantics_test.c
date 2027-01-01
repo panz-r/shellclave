@@ -8841,6 +8841,39 @@ unset_binding_selects_default_and_alternate_without_empty_guess(void) {
   }
 }
 
+static bool known_scalar(const char *name, size_t width, const char **value,
+                         size_t *length, void *context) {
+  return known_binding(name, width, value, length, context) ==
+         SHELL_WORD_SCALAR_SET;
+}
+
+static void bound_word_origins(void) {
+  char bytes[16];
+  size_t width;
+  shell_word_reference_set_t refs;
+  const char quoted[] = "\"a${s}\"", assignment[] = "a${s}";
+  const shell_dep_entry_character_mode_t mode =
+      SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  CHECK(shell_word_write_bound_binding_value(quoted, strlen(quoted),
+                                             known_binding, NULL, mode, false,
+                                             bytes, sizeof bytes, &width));
+  CHECK(width == 4 && !memcmp(bytes, "ayes", width));
+  CHECK(shell_word_collect_bound_quoted_references(
+            quoted, strlen(quoted), known_scalar, NULL, mode, bytes,
+            sizeof bytes, &width, &refs) == SHELL_WORD_REFERENCES_COMPLETE);
+  CHECK(refs.count == 1 && refs.spans[0].offset == 4 &&
+        refs.spans[0].length == 1);
+  CHECK(shell_word_collect_bound_assignment_references(
+            assignment, strlen(assignment), known_scalar, NULL, mode, bytes,
+            sizeof bytes, &width, &refs) == SHELL_WORD_REFERENCES_COMPLETE);
+  CHECK(refs.count == 1 && refs.spans[0].offset == 3 &&
+        refs.spans[0].length == 1);
+  CHECK(shell_word_assignment_uses_scalar(assignment, strlen(assignment), "s",
+                                          1));
+  CHECK(!shell_word_assignment_uses_scalar(assignment, strlen(assignment), "a",
+                                           1));
+}
+
 static void positional_word_boundaries(void) {
   static const struct {
     const char *source;
@@ -8868,6 +8901,7 @@ static void positional_word_boundaries(void) {
 
 int main(int argc, char **argv) {
   unset_binding_selects_default_and_alternate_without_empty_guess();
+  bound_word_origins();
   positional_word_boundaries();
   invert_one_quoted_scalar_affix();
   int status = 0;
