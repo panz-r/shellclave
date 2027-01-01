@@ -26168,7 +26168,9 @@ wrapper_and_helper_do_not_share_an_implicit_working_directory(void) {
                      inner = {table, 3, "/b", 2, "/child", 6};
   shell_act_entry_t e = clean;
   e.search = &outer;
-  sg_act_form_t child = {.shape = b, .key = 1, .flow_role = SG_ACT_PRODUCE};
+  sg_act_place_t allowed = {.root = {"/child", 6}};
+  sg_act_form_t child = {
+      .shape = b, .key = 1, .flow_role = SG_ACT_PRODUCE, .place = &allowed};
   sg_act_helper_t spec = {
       .field = 1, .forms = &child, .count = 1, .search = &inner};
   sg_act_form_t f[] = {{.shape = p, .helper = &spec},
@@ -26187,6 +26189,8 @@ wrapper_and_helper_do_not_share_an_implicit_working_directory(void) {
         SG_ACT_FLOW_MISSING);
   s = "wrap tool file; use /child/file";
   CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  allowed.root = (sg_effect_operand_bytes_t){"/parent", 7};
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding == SG_ACT_DIRECTORY);
   st_policy_free(p);
   st_policy_free(b);
   st_policy_free(u);

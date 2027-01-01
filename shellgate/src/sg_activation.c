@@ -3057,6 +3057,19 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     sg_act_selection_t nested;
 
     st = sg_act_helper_select(r, f.helper, &child, &nested);
+    if (st == SHELL_DEP_OK && nested.place) {
+      sg_effect_operand_bytes_t dir = {f.helper->search->directory,
+                                       f.helper->search->directory_length};
+      if (!dir.data || !valid_path_components(dir.data, dir.length, true))
+        return SHELL_DEP_EUNMODELED;
+      sg_act_path_t path = {.field = dir, .length = dir.length};
+      bool match;
+      st = place_match(nested.place, &path, &match);
+      if (!st && !match && a->result.finding == SG_ACT_CLEAR) {
+        note(a, SG_ACT_DIRECTORY, r->site, r->ordinal);
+        a->result.helper = child.executable;
+      }
+    }
     if (st == SHELL_DEP_OK && nested.create) {
       bool clear = a->result.finding == SG_ACT_CLEAR;
       st = check_create(
@@ -5132,8 +5145,7 @@ shell_dep_error_t sg_act_helper_select(const shell_act_request_t *parent,
     child.mask = parent->mask;
   }
   st = sg_act_select(&child, spec->forms, spec->count, &f);
-  if (st == SHELL_DEP_OK && f.place)
-    return SHELL_DEP_EUNMODELED;
+
   if (st != SHELL_DEP_OK)
     return st;
   if (f.helper || f.receipt || f.delivery || f.role != SG_ACT_OTHER)
