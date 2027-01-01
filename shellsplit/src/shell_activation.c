@@ -629,7 +629,8 @@ static SHELL_NONNULL(1, 2, 5, 6) shell_dep_error_t
     if (known_unset(m, name))
       *truth = false;
     else if (b && !b->latent &&
-             (b->kind == ACT_BIND_BYTES || b->kind == ACT_BIND_RESULT))
+             (b->kind == ACT_BIND_BYTES || b->kind == ACT_BIND_RESULT ||
+              b->kind == ACT_BIND_JOB))
       *truth = true;
     else
       return SHELL_DEP_EUNMODELED;
@@ -783,6 +784,12 @@ static SHELL_NONNULL(1, 2, 5, 6) shell_dep_error_t
                                                 numbers[j].length, true};
         sources[j] = b->result.source;
         continue;
+      }
+      if (b && b->kind == ACT_BIND_JOB &&
+          (q->predicate == SHELL_CONDITIONAL_STRING_EMPTY ||
+           q->predicate == SHELL_CONDITIONAL_STRING_NONEMPTY)) {
+        *truth = q->predicate == SHELL_CONDITIONAL_STRING_NONEMPTY;
+        return SHELL_DEP_OK;
       }
       if (known_unset(m, name)) {
         values[j] = (shell_conditional_value_t){s, 0, true};

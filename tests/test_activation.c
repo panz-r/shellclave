@@ -22581,7 +22581,28 @@ static void saved_handle_equality_survives_retirement(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void saved_handle_has_presence_not_numeric_bytes(void) {
+  const char *s =
+      "alpha & a=$!; wait; [[ -v a && -n \"$a\" && ! -z $a ]] && hit";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.fixed_jobs = true;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && !r.status);
+  s = "alpha & a=$!; emit \"$a\"";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  saved_handle_has_presence_not_numeric_bytes();
   saved_handle_equality_survives_retirement();
   post_wait_view_is_borrowed_only_in_the_joining_shell();
   ordered_wait_identifies_only_the_final_supplier();
