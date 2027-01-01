@@ -8507,7 +8507,40 @@ static void setup_choices_do_not_mint_unreached_raw_results(void) {
   st_policy_free(p);
 }
 
+static void open_budget_is_route_local_and_counts_attempts(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  sg_act_rule_t rule = {
+      .bound_outputs = true, .output_limit = 1, .cwd = {"/work", 5}};
+  const char *s;
+  sg_act_result_t r;
+  s = ": >a 2>>/work/a <b";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.output_keys == 1);
+  s = ": >a; : >bad";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_OPEN_LIMIT && r.output_keys == 2 &&
+        r.open_serial == 2);
+  s = ": >bad 2>b";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.output_keys == 1);
+  st_policy_t *p = shape("alpha");
+  sg_act_form_t f = {.shape = p, .alternative = true, .other = 1};
+  rule.forms = &f;
+  rule.count = 1;
+  s = "if alpha; then : >a; else : >b; fi";
+  sg_act_paths_t paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.routes == 2);
+  s = "alpha && : >a; : >b";
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_MATCH &&
+        paths.witness.finding == SG_ACT_OPEN_LIMIT);
+  st_policy_free(p);
+}
+
 int main(void) {
+  open_budget_is_route_local_and_counts_attempts();
   setup_choices_do_not_mint_unreached_raw_results();
   descriptor_input_tracks_overwritten_truncations();
   input_history_sees_displaced_and_prelaunch_truncation();

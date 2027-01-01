@@ -155,7 +155,8 @@ typedef struct {
   struct {
     sg_act_path_t path;
     unsigned serial;
-  } truncated[SHELL_ACT_EVENTS];
+  } truncated[SHELL_ACT_EVENTS]; /* Sorted output keys, serial zero until
+                                    truncated. */
   unsigned truncations;
   bool unknown_truncation;
   struct {
@@ -274,16 +275,17 @@ static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
     if (st != SHELL_DEP_OK)
       return st;
   }
-  if (!rule->check_access && !workspace && !track && !truncates)
+  bool budget = rule->bound_outputs && q->mode != SHELL_ACT_INPUT;
+  if (!rule->check_access && !workspace && !track && !truncates && !budget)
     return SHELL_DEP_OK;
   sg_act_path_t path;
   if (!sg_act_path_resolve(&view, 0, rule->cwd, &path)) {
-    if (rule->check_access || workspace || track)
+    if (rule->check_access || workspace || track || budget)
       return SHELL_DEP_EUNMODELED;
     a->unknown_truncation = true;
     return SHELL_DEP_OK;
   }
-  if (truncates) {
+  if (truncates || budget) {
     unsigned at = 0, limit = a->truncations;
     while (at < limit) {
       unsigned mid = at + (limit - at) / 2;
@@ -300,8 +302,15 @@ static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
               (a->truncations - at) * sizeof *a->truncated);
       ++a->truncations;
       a->truncated[at].path = path;
+      a->truncated[at].serial = 0;
+      if (budget && ++a->result.output_keys > rule->output_limit &&
+          a->result.finding == SG_ACT_CLEAR) {
+        note(a, SG_ACT_OPEN_LIMIT, q->site, q->next_request);
+        a->result.open_serial = q->serial;
+      }
     }
-    a->truncated[at].serial = q->serial;
+    if (truncates)
+      a->truncated[at].serial = q->serial;
   }
   if (workspace) {
     bool inside;

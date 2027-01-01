@@ -459,6 +459,9 @@ typedef struct {
   /* Under the IO profile this includes requested file opens, even
    * when setup fails or the descriptor is replaced before launch. */
   bool check_access;
+  bool
+      bound_outputs; /* Count distinct lexical write-open attempts per route. */
+  unsigned output_limit; /* Includes failed opens, not descriptor copies. */
   bool require_setup; /* Demand IO evidence and reject failed redirections. */
   const sg_act_grant_t *grants;
   size_t grant_count;
@@ -520,6 +523,7 @@ typedef struct {
 typedef enum {
   SG_ACT_CLEAR,
   SG_ACT_SETUP,
+  SG_ACT_OPEN_LIMIT,
   SG_ACT_CHANNEL,
   SG_ACT_CLOBBER,
   SG_ACT_HANDLER,
@@ -593,6 +597,7 @@ typedef struct {
   unsigned payloads;
   unsigned target;      /* One-based closure witness; zero for direct fields. */
   unsigned fd;          /* Final descriptor at a channel witness. */
+  unsigned output_keys; /* Only with bound_outputs. */
   unsigned open_serial; /* One-based setup witness; on clobber, identifies the
                            prior open. */
   unsigned denied; /* Missing operation bits at the first access witness. */
