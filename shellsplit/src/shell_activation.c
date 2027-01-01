@@ -275,6 +275,8 @@ static shell_dep_error_t dispatch(act_machine_t *m, shell_act_request_t *r,
 }
 static bool spelling(const char *, shell_source_span_t, const char *)
     SHELL_NONNULL(1, 3);
+static bool number_word(const char *, shell_source_span_t, bool, act_word_t *)
+    SHELL_NONNULL(1, 4);
 static bool pipeline_word(const char *, shell_source_span_t, act_op_t *)
     SHELL_NONNULL(1, 3);
 static bool identifier(const char *s, shell_source_span_t n);
@@ -725,6 +727,17 @@ static SHELL_NONNULL(1, 2, 5, 6) shell_dep_error_t
     shell_source_span_t x = {(unsigned)q->operands[j],
                              (unsigned)q->operand_lengths[j]},
                         name;
+    act_word_t arithmetic;
+    if (p->numbers && number_word(s, x, true, &arithmetic)) {
+      shell_source_span_t value;
+      shell_dep_error_t st =
+          act_number_field(&m->jobs, args, arithmetic.bytes, &value);
+      if (st)
+        return st;
+      values[j] =
+          (shell_conditional_value_t){s + value.start, value.length, true};
+      continue;
+    }
     act_op_t stage = {0};
     if (p->foreground_pipes && p->results && pipeline_word(s, x, &stage)) {
       act_member_t v;

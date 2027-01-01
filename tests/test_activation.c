@@ -34915,6 +34915,24 @@ static void counter_dispatch_conditions(void) {
           SHELL_DEP_OK);
     CHECK(seen.count == 1 && bank[seen.arg[0]] == '5');
   }
+  {
+    char bank[4096] = "i=2; [[ \"$((i+1))\" == 3 ]] && hit";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    e.conditions = true;
+    seen_t seen = {0};
+    shell_act_report_t report = {0};
+    CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+          SHELL_DEP_OK);
+    CHECK(seen.count == 1);
+  }
 }
 
 int main(void) {
