@@ -56,4 +56,13 @@ shell_dep_error_t act_fd_target(const act_jobs_t *jobs, const char *s,
   *out = values.fields[0];
   return SHELL_DEP_OK;
 }
+shell_dep_error_t act_try_open(shell_act_fds_t *f, const shell_act_io_t *io,
+                               const shell_act_open_t *q, bool *ok) {
+  if (!io->resolve)
+    return SHELL_DEP_EUNMODELED;
+  shell_dep_error_t st = io->resolve(q, ok, io->context);
+  if (st == SHELL_DEP_OK && *ok)
+    act_fd_open(f, q->dst, q->mode, q->path, q->serial);
+  return st;
+}
 /* IO lowering. */

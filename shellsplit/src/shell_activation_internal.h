@@ -573,4 +573,8 @@ shell_dep_error_t act_fd_target(const act_jobs_t *jobs, const char *s,
                                 act_word_t word, shell_act_args_t args,
                                 shell_source_span_t *out)
     SHELL_NONNULL(1, 2, 5);
+
+shell_dep_error_t act_try_open(shell_act_fds_t *f, const shell_act_io_t *io,
+                               const shell_act_open_t *q, bool *ok)
+    SHELL_NONNULL(1, 2, 3, 4);
 #endif

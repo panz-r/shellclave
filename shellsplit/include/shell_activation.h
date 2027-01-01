@@ -108,6 +108,23 @@ typedef struct {
 typedef struct {
   shell_act_fd_t slot[SHELL_ACT_FDS];
 } shell_act_fds_t;
+/* Synchronous regular-file premise. Resolve each reached open in
+ * order. Return OK with success set only for a guaranteed outcome,
+ * or EUNMODELED. No filesystem calls or implicit successful opens.
+ * The source and spans are borrowed for this call. Serial is the
+ * one-based attempt number across the route, including failed opens. */
+typedef struct {
+  const char *source;
+  shell_source_span_t site, path;
+  shell_act_access_t mode;
+  unsigned dst, serial;
+} shell_act_open_t;
+typedef struct {
+  unsigned read_mask, write_mask; /* Independent inherited descriptors 0..9. */
+  shell_dep_error_t (*resolve)(const shell_act_open_t *, bool *,
+                               void *); /* NULL: unknown. */
+  void *context;                        /* Optional resolver storage. */
+} shell_act_io_t;
 /* The provider receives only a reached request. The source and argv
  * borrow immutable storage for this callback. Supply a known raw byte
  * under an explicit invocation contract, or return EUNMODELED. This

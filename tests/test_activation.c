@@ -7467,7 +7467,34 @@ static void targets_require_one_exact_scalar(void) {
   CHECK(act_fd_target(&jobs, "log", w, args, &out) == SHELL_DEP_EUNMODELED);
 }
 
+static shell_dep_error_t io_answer(const shell_act_open_t *q, bool *ok,
+                                   void *opaque) {
+  (void)opaque;
+  *ok = q->path.length &&
+        !(q->path.length == 3 && !memcmp(q->source + q->path.start, "bad", 3));
+  return SHELL_DEP_OK;
+}
+static void unknown_open_is_not_a_failed_command(void) {
+  shell_act_fds_t f = {0};
+  shell_act_io_t io = {0};
+  shell_act_open_t q = {.source = "okbad",
+                        .path = FIELD(0, 2),
+                        .mode = SHELL_ACT_APPEND,
+                        .dst = 1,
+                        .serial = 1};
+  bool ok = false;
+  CHECK(act_try_open(&f, &io, &q, &ok) == SHELL_DEP_EUNMODELED);
+  io.resolve = io_answer;
+  CHECK(act_try_open(&f, &io, &q, &ok) == SHELL_DEP_OK && ok &&
+        f.slot[1].origin == 11);
+  q.path = FIELD(2, 3);
+  q.serial = 2;
+  CHECK(act_try_open(&f, &io, &q, &ok) == SHELL_DEP_OK && !ok &&
+        f.slot[1].origin == 11);
+}
+
 int main(void) {
+  unknown_open_is_not_a_failed_command();
   targets_require_one_exact_scalar();
   reopening_the_same_path_is_not_a_copy();
   moves_revoke_one_number_not_the_description();
