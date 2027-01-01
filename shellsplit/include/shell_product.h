@@ -37,6 +37,29 @@ shell_dep_error_t
 shell_product_render(const shell_product_plan_t *plan, const char *word,
                      unsigned rank, char *out, size_t capacity, size_t *length)
     SHELL_NONNULL(1, 2, 4, 6);
+/* Allocate one record per proposed raw word. Retain the immutable
+ * bank and records through every analysis using the table. Each
+ * occurrence has separate bytes even when another rank is identical.
+ * offsets[count] is one past the last materialized field. */
+typedef struct {
+  shell_product_plan_t plan;
+  shell_source_span_t word;
+  unsigned offsets[SHELL_PRODUCT_FIELDS + 1];
+} shell_product_t;
+typedef struct {
+  const shell_product_t *items;
+  unsigned count, base, used;
+} shell_product_table_t;
+/* Check count positive, the ordered, non-overlapping candidate word
+ * ranges inside the original used bytes, recipe limits and capacity.
+ * Supply count scratch records disjoint from bank, words and out.
+ * Failure leaves bank and out unchanged; scratch is unspecified.
+ * On success use out->used as the new immutable bank size. */
+shell_dep_error_t
+shell_product_prepare(char *bank, size_t used, size_t capacity,
+                      const shell_source_span_t *words, unsigned count,
+                      shell_product_t *scratch, shell_product_table_t *out)
+    SHELL_NONNULL(1, 4, 6, 7);
 #ifdef __cplusplus
 }
 #endif

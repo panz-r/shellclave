@@ -30246,7 +30246,28 @@ static void ranked_brace_fields_vary_the_last_list_first(void) {
         p.count == 4);
 }
 
+static void
+prepared_products_reserve_distinct_offsets_even_for_duplicates(void) {
+  char bank[4096] = "emit {a,a} b{1,2}";
+  unsigned n = strlen(bank);
+  shell_source_span_t words[] = {FIELD(5, 5), FIELD(11, 6)};
+  shell_product_t records[2];
+  shell_product_table_t table = {0};
+  CHECK(shell_product_prepare(bank, n, sizeof bank, words, 2, records,
+                              &table) == SHELL_DEP_OK);
+  CHECK(table.base == n && table.used == n + 6 &&
+        !memcmp(bank + n, "aab1b2", 6) && records[1].offsets[1] == n + 4);
+  bank[n] = '!';
+  CHECK(shell_product_prepare(bank, n, n + 5, words, 2, records, &table) ==
+            SHELL_DEP_ETRUNC &&
+        bank[n] == '!' && table.used == n + 6);
+  words[1] = words[0];
+  CHECK(shell_product_prepare(bank, n, sizeof bank, words, 2, records,
+                              &table) == SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  prepared_products_reserve_distinct_offsets_even_for_duplicates();
   ranked_brace_fields_vary_the_last_list_first();
   uncertain_batch_size_keeps_rendered_and_skipped_sets_separate();
   array_shape_disclosure_is_not_field_byte_disclosure();

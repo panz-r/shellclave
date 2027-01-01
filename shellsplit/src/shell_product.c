@@ -73,6 +73,49 @@ static SHELL_NONNULL(1) shell_product_atom_t
   shell_product_piece_t d = p->pieces[index];
   return p->atoms[d.first + (rank / d.stride) % d.count];
 }
+shell_dep_error_t
+shell_product_prepare(char *bank, size_t used, size_t capacity,
+                      const shell_source_span_t *words, unsigned count,
+                      shell_product_t *scratch, shell_product_table_t *out) {
+  if (!count || used > capacity)
+    return SHELL_DEP_EUNMODELED;
+  if (used > 65536u || count > SHELL_PRODUCT_FIELDS)
+    return SHELL_DEP_ETRUNC;
+  unsigned cursor = (unsigned)used, prior = 0;
+  for (unsigned i = 0; i < count; ++i) {
+    shell_source_span_t w = words[i];
+    if (w.start < prior || w.start > used || w.length > used - w.start)
+      return SHELL_DEP_EUNMODELED;
+    shell_product_t *r = scratch + i;
+    shell_dep_error_t st =
+        shell_product_plan(bank + w.start, w.length, &r->plan);
+    if (st)
+      return st;
+    r->word = w;
+    prior = w.start + w.length;
+    r->offsets[0] = cursor;
+    for (unsigned j = 0; j < r->plan.count; ++j) {
+      for (unsigned k = 0; k < r->plan.width; k++)
+        cursor += selected(&r->plan, j, k).length;
+      if (cursor > capacity || cursor > 65536u)
+        return SHELL_DEP_ETRUNC;
+      r->offsets[j + 1u] = cursor;
+    }
+  }
+  for (unsigned i = 0; i < count; ++i) {
+    const shell_product_t *r = scratch + i;
+    for (unsigned j = 0; j < r->plan.count; j++) {
+      char *dest = bank + r->offsets[j];
+      for (unsigned k = 0; k < r->plan.width; k++) {
+        shell_product_atom_t atom = selected(&r->plan, j, k);
+        memcpy(dest, bank + r->word.start + atom.start, atom.length);
+        dest += atom.length;
+      }
+    }
+  }
+  *out = (shell_product_table_t){scratch, count, (unsigned)used, cursor};
+  return SHELL_DEP_OK;
+}
 shell_dep_error_t shell_product_render(const shell_product_plan_t *p,
                                        const char *word, unsigned rank,
                                        char *out, size_t capacity,
