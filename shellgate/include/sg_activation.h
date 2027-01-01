@@ -550,6 +550,7 @@ typedef struct {
                               * the current function, not in a caller or the root. */
   unsigned max_fill, max_population; /* Nonzero caps on newly assigned cells and
                                         all resident cells respectively. */
+  bool fresh_array; /* Require all resident members to come from this fill. */
   unsigned first_index; /* Nonzero: require this one-based origin for nonempty
                            writes. */
   bool require_reads;

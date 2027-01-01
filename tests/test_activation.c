@@ -29795,6 +29795,9 @@ static void overlay_that_covers_every_old_cell_is_a_fresh_population(void) {
   queue.first_index = 3;
   sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
   CHECK(got.status == SG_EFFECT_NO_MATCH && got.fills == 2);
+  queue.fresh_array = true;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_QUEUE_RETAINED);
+  queue.fresh_array = false;
   queue.first_index = 1;
   CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_QUEUE_RETAINED);
   st_policy_free(b);
