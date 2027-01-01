@@ -47,6 +47,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
         f->key > request->args.count ||
         (selected &&
          (f->revoke_account != selected->revoke_account ||
+          f->companion != selected->companion ||
           f->create != selected->create || f->mask != selected->mask ||
           f->place != selected->place || f->account != selected->account ||
           f->update != selected->update || f->collect != selected->collect ||
@@ -86,7 +87,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   }
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
-  sg_act_selection_t found = {.create = selected->create,
+  sg_act_selection_t found = {.companion = selected->companion,
+                              .create = selected->create,
                               .mask = selected->mask,
                               .revoke_account = selected->revoke_account,
                               .place = selected->place,
@@ -280,6 +282,10 @@ typedef struct {
   unsigned account_call, account_pass;
   uint64_t parsed_calls[ACT_STEPS / 64 + 1]; /* Root is zero. */
   uint64_t partial_scans[ACT_STEPS / 64 + 1];
+  struct {
+    unsigned id, ordinal;
+    shell_source_span_t site;
+  } due_option[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
 } audit_t;
 static void note(audit_t *a, sg_act_finding_t finding, shell_source_span_t site,
                  unsigned ordinal) {
@@ -2942,12 +2948,39 @@ static shell_dep_error_t parser_visit(void *opaque, const char *s,
     a->partial_scans[k] &= ~bit;
   else
     a->partial_scans[k] |= bit;
+  unsigned depth = call ? call->depth : 0u;
+  if (a->due_option[depth].id)
+    note(a, SG_ACT_OPTION_OMITTED, a->due_option[depth].site,
+         a->due_option[depth].ordinal);
+  if (!v->step.raw && q->demand && permits_byte(q->demand, v->step.option)) {
+    a->due_option[depth].id = v->identity;
+    a->due_option[depth].site = v->site;
+    a->due_option[depth].ordinal = v->ordinal;
+  }
   ++a->result.selected_scans;
   if (!(a->parsed_calls[k] & bit)) {
     a->parsed_calls[k] |= bit;
     ++a->result.parser_batches;
     if (q->fresh && (v->incoming.index != 1u || v->incoming.offset != 1u))
       note(a, SG_ACT_PARSER_STALE, v->site, v->ordinal);
+  }
+  return SHELL_DEP_OK;
+}
+static shell_dep_error_t companion_event(audit_t *a,
+                                         const shell_act_request_t *r,
+                                         const sg_act_selection_t *f) {
+  const sg_act_parser_rule_t *q = a->rule->parser;
+  if (!q)
+    return SHELL_DEP_EUNMODELED;
+  const shell_act_parse_event_t *v = r->parsed;
+  if (!v || r->worker || r->child || !parser_owner(q, r->call) || v->step.raw ||
+      v->step.option != f->companion->option) {
+    note(a, SG_ACT_OPTION_HANDLER, r->site, r->ordinal);
+    return SHELL_DEP_OK;
+  }
+  if (a->due_option[r->depth].id == v->identity) {
+    a->due_option[r->depth].id = 0;
+    ++a->result.handled_options;
   }
   return SHELL_DEP_OK;
 }
@@ -3269,6 +3302,11 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     return st;
   if (a->rule->transfer) {
     st = transfer_event(a, r, &f);
+    if (st)
+      return st;
+  }
+  if (f.companion) {
+    st = companion_event(a, r, &f);
     if (st)
       return st;
   }
@@ -3791,6 +3829,12 @@ static void parser_close(audit_t *a, const shell_act_call_t *call,
   const sg_act_parser_rule_t *q = a->rule->parser;
   if (!q || (call && (call->worker || call->shell)) || !parser_owner(q, call))
     return;
+  unsigned d = call ? call->depth : 0;
+  if (a->due_option[d].id) {
+    note(a, SG_ACT_OPTION_OMITTED, a->due_option[d].site,
+         a->due_option[d].ordinal);
+    a->due_option[d].id = 0;
+  }
   unsigned id = call ? call->identity : 0;
   if (q->exhaust && (a->partial_scans[id / 64u] & (UINT64_C(1) << (id % 64u))))
     note(a, SG_ACT_PARSER_INCOMPLETE,
@@ -5220,7 +5264,8 @@ shell_dep_error_t sg_act_helper_select(const shell_act_request_t *parent,
 
   if (st != SHELL_DEP_OK)
     return st;
-  if (f.helper || f.receipt || f.delivery || f.role != SG_ACT_OTHER)
+  if (f.companion || f.helper || f.receipt || f.delivery ||
+      f.role != SG_ACT_OTHER)
     return SHELL_DEP_EUNMODELED;
   if (spec->same_channels)
     child.fds = parent->fds;

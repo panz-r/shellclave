@@ -858,7 +858,15 @@ typedef struct {
   bool exhaust;       /* Each visited activation must end its scan sequence
                        * with a raw end probe. A break or early return is not that
                        * probe. */
+  /* Require a matching direct event for every selected successful
+   * option, before another scan in this activation or its return.
+   * Positions are unsigned option bytes; NULL demands none. */
+  const sg_act_outcomes_t *demand;
 } sg_act_parser_rule_t;
+struct sg_act_companion {
+  unsigned char option;
+};
+typedef struct sg_act_companion sg_act_companion_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
   /* NULL declares no nested invocation; otherwise a single successful
@@ -893,10 +901,11 @@ typedef struct {
    * describe the new image, never an exec builtin return. An exec -a
    * contract must select both the actual argv and a nonzero executable. */
   bool handoff;
-  const sg_act_create_t *create; /* Borrowed direct creation guarantee. */
-  const sg_act_mask_t *mask;     /* Optional borrowed launch condition. */
-  const sg_act_place_t *place;   /* Borrowed direct launch constraint. */
-  bool account;                  /* Direct accounting event, not an exec. */
+  const sg_act_companion_t *companion; /* Optional borrowed option handler. */
+  const sg_act_create_t *create;       /* Borrowed direct creation guarantee. */
+  const sg_act_mask_t *mask;           /* Optional borrowed launch condition. */
+  const sg_act_place_t *place;         /* Borrowed direct launch constraint. */
+  bool account;        /* Direct accounting event, not an exec. */
   bool revoke_account; /* Invalidate on attempt. Match by bytes under a keyed
                           transfer contract. */
   bool collect; /* Foreground keyed completion handler. Requires rule.reap. */
@@ -992,10 +1001,11 @@ typedef struct {
    * describe the new image, never an exec builtin return. An exec -a
    * contract must select both the actual argv and a nonzero executable. */
   bool handoff;
-  const sg_act_create_t *create; /* Borrowed direct creation guarantee. */
-  const sg_act_mask_t *mask;     /* Optional borrowed launch condition. */
-  const sg_act_place_t *place;   /* Borrowed direct launch constraint. */
-  bool account;                  /* Direct accounting event, not an exec. */
+  const sg_act_companion_t *companion; /* Optional borrowed option handler. */
+  const sg_act_create_t *create;       /* Borrowed direct creation guarantee. */
+  const sg_act_mask_t *mask;           /* Optional borrowed launch condition. */
+  const sg_act_place_t *place;         /* Borrowed direct launch constraint. */
+  bool account;        /* Direct accounting event, not an exec. */
   bool revoke_account; /* Invalidate on attempt. Match by bytes under a keyed
                           transfer contract. */
   bool collect; /* Foreground keyed completion handler. Requires rule.reap. */
@@ -1875,6 +1885,8 @@ typedef enum {
   SG_ACT_PARSER_UNKNOWN,
   SG_ACT_PARSER_MISSING,
   SG_ACT_PARSER_BOUNDARY,
+  SG_ACT_OPTION_HANDLER,
+  SG_ACT_OPTION_OMITTED,
   SG_ACT_PARSER_INCOMPLETE,
   SG_ACT_PARSER_SKIPPED,
   SG_ACT_PARSER_FORM,
@@ -1987,7 +1999,8 @@ typedef struct {
   unsigned projected_mode; /* Requested permissions less masked bits. */
   unsigned observed_mask;  /* At a mask violation. */
   shell_source_span_t
-      offending_option; /* Actual byte, not the diagnostic marker. */
+      offending_option;     /* Actual byte, not the diagnostic marker. */
+  unsigned handled_options; /* Distinct demanded scans handled. */
   unsigned selected_scans,
       parser_batches;     /* Actual probes and distinct activations. */
   unsigned matched_opens; /* Successful required-open matches. */
