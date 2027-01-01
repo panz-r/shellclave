@@ -172,6 +172,7 @@ typedef struct {
  * descriptor. Fields are a bitmap of actual argument dependencies. */
 typedef struct {
   uint16_t fields;
+  uint16_t file_fields; /* Subset of declared direct file reads. */
   unsigned inputs; /* Declared input fd mask contributing to this emission. */
   unsigned fd;
   uint64_t emits;

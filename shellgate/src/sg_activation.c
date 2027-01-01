@@ -1447,6 +1447,22 @@ static shell_dep_error_t data_event(audit_t *a, const shell_act_request_t *r,
       if (st != SHELL_DEP_OK)
         return st;
     }
+    if (flow->file_fields &&
+        (!form->access || (flow->file_fields & ~form->access->reads)))
+      return SHELL_DEP_EUNMODELED;
+    for (unsigned mask = flow->file_fields; mask; mask &= mask - 1u) {
+      unsigned j = shell_ctz64(mask);
+      sg_act_path_t path;
+      uint64_t unused, classes;
+      if (!sg_act_path_resolve(r, j, a->rule->cwd, &path))
+        return SHELL_DEP_EUNMODELED;
+      st = data_file(a, &path, &unused, &classes);
+      if (st != SHELL_DEP_OK)
+        return st;
+      st = data_route(a, r, flow->fd, classes, j + 1, r->args.fields[j]);
+      if (st != SHELL_DEP_OK)
+        return st;
+    }
     /* Output sources. */
   }
   /* Selected sinks. */
