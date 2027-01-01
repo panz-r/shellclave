@@ -4935,6 +4935,26 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
         }
     }
   }
+  if (r->exit_action && a->trace &&
+      (a->trace->view->exit_steps || a->trace->view->exit_values)) {
+    unsigned char header[2 + SHELL_ACT_ARGS] = {r->incoming_exit, f.raw};
+    for (unsigned j = 0; j < r->args.count; ++j)
+      header[2 + j] = (unsigned char)r->exit_fields[j].phase;
+    st = sg_trace_put(a->trace, 65, header, 2u + r->args.count);
+    if (st)
+      return st;
+    st = sg_trace_put(a->trace, 66, r->source + r->command.start,
+                      r->command.length);
+    if (st)
+      return st;
+    if (a->trace->view->exit_values)
+      for (unsigned j = 0; j < r->args.count; ++j) {
+        shell_source_span_t field = r->args.fields[j];
+        st = sg_trace_put(a->trace, 67, r->source + field.start, field.length);
+        if (st)
+          return st;
+      }
+  }
   if (a->rule->require_exit_capture && r->exit_action) {
     if (f.role != SG_ACT_EXIT_FIELD || !f.keyed || !a->rule->exit_name_length)
       return SHELL_DEP_EUNMODELED;
@@ -6559,6 +6579,9 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       (!rule->required_family || entry->fixed_jobs))
     return result;
   if (trace && (trace->view->install_steps || trace->view->install_values) &&
+      (!rule->exit_rule || !entry->exit_actions))
+    return result;
+  if (trace && (trace->view->exit_steps || trace->view->exit_values) &&
       (!rule->exit_rule || !entry->exit_actions))
     return result;
   if (trace && (trace->view->fill_shapes || trace->view->input_values) &&

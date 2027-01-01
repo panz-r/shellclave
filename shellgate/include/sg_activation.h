@@ -2706,6 +2706,10 @@ typedef struct {
    * or ignore. Compare head and word layout, not source offsets.
    * install_values also observes each literal or frozen value. */
   bool install_steps, install_values;
+  /* Project actual terminal request, entry status, action result
+   * and expanded phase vector. exit_values includes exact data fields.
+   * Requires exit_rule; unlike install_steps ignores replaced plans. */
+  bool exit_steps, exit_values;
 } sg_act_view_t;
 typedef struct {
   sg_effect_status_t status;

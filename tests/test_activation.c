@@ -33971,7 +33971,41 @@ static void exit_write_views(void) {
   st_policy_free(a);
 }
 
+static void exit_dispatch_views(void) {
+  const char *s = "x=A; trap \"ack $x\" EXIT";
+  shell_act_entry_t e = exit_entry;
+  st_policy_t *a = shape("ack *");
+  sg_act_form_t f = {.shape = a, .role = SG_ACT_EXIT_FIELD, .key = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_exit_rule_t policy = {0};
+  rule.exit_rule = &policy;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  const char *other_world = "x=B; trap \"ack $x\" EXIT";
+  sg_act_world_t left = {s, strlen(s), &e, &rule},
+                 right = {other_world, strlen(other_world), &e, &rule};
+  sg_act_view_t view = {.exit_steps = true};
+  CHECK(sg_act_compare(&left, &right, &view).status == SG_EFFECT_NO_MATCH);
+  view.exit_values = true;
+  CHECK(sg_act_compare(&left, &right, &view).status == SG_EFFECT_MATCH);
+  view.exit_values = false;
+  right.source = "x=A; trap 'ack \"$x\"' EXIT";
+  right.length = strlen(right.source);
+  CHECK(sg_act_compare(&left, &right, &view).status == SG_EFFECT_MATCH);
+  right = left;
+  sg_act_form_t different = f;
+  different.raw = 7;
+  sg_act_rule_t alt = rule;
+  alt.forms = &different;
+  right.rule = &alt;
+  CHECK(sg_act_compare(&left, &right, &view).status == SG_EFFECT_MATCH);
+  view = (sg_act_view_t){.result = true};
+  CHECK(sg_act_compare(&left, &right, &view).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(a);
+}
+
 int main(void) {
+  exit_dispatch_views();
   exit_write_views();
   exit_result_freshness();
   exit_result_family();
