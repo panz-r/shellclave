@@ -755,6 +755,7 @@ shell_dep_error_t act_request(const char *s, unsigned start, unsigned end,
                               shell_source_span_t iterator,
                               act_request_t *out) {
   act_request_t r = {0};
+  bool wait_end = false, forced = false;
   unsigned at = blanks(s, start, end);
   r.site.start = at;
   while (at < end && !shell_ascii_in(";&|\n", s[at])) {
@@ -806,6 +807,19 @@ shell_dep_error_t act_request(const char *s, unsigned start, unsigned end,
          * classified. It is not a normal one-pass operand expansion. */
         r.words[r.count].bytes = w;
       } else if (spelling(s, r.head, "wait")) {
+        if (!r.count && !wait_end &&
+            (spelling(s, w, "--") || spelling(s, w, "-f"))) {
+          if (spelling(s, w, "--"))
+            wait_end = true;
+          else {
+            if (forced)
+              return SHELL_DEP_EUNMODELED;
+            forced = true;
+          }
+          r.site.length = (unsigned)after - r.site.start;
+          at = blanks(s, (unsigned)after, end);
+          continue;
+        }
         if (!job_ref(s, w, false, &r.words[r.count].bytes))
           return SHELL_DEP_EUNMODELED;
       } else if (!act_operand(s, w, iterator, &r.words[r.count]))
