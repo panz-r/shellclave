@@ -220,7 +220,34 @@ static void recursive_base_stops_before_missing_argument(void) {
         !r.status);
 }
 
+static void implicit_for_takes_snapshot_and_last_completed_status(void) {
+  act_program_t p = {.source = "A B w",
+                     .definitions = 1,
+                     .defs = {{.end = 2}},
+                     .count = 3,
+                     .entry = 2,
+                     .ops = {{.kind = ACT_FOR, .end = 2},
+                             {.head = FIELD(4, 1), .count = 1},
+                             {.kind = ACT_CALL, .words = 1, .count = 2}},
+                     .words = {{.role = ACT_ITERATOR},
+                               {.bytes = FIELD(0, 1)},
+                               {.bytes = FIELD(2, 1)}}};
+  seen_t s = {.status = {3, 8}};
+  shell_act_report_t r;
+  CHECK(act_analyze(&p, observe, &s, &r) == SHELL_DEP_OK && s.count == 2 &&
+        s.arg[0] == 0 && s.arg[1] == 2 && r.status == 8);
+  s = (seen_t){0};
+  p.ops[2].count = 0;
+  CHECK(act_analyze(&p, observe, &s, &r) == SHELL_DEP_OK && !s.count &&
+        !r.status);
+  p.ops[2].count = 2;
+  p.ops[1] = (act_op_t){.kind = ACT_RETURN_BYTE, .value = 13};
+  CHECK(act_analyze(&p, observe, &s, &r) == SHELL_DEP_OK && r.status == 13 &&
+        r.steps == 3);
+}
+
 int main(void) {
+  implicit_for_takes_snapshot_and_last_completed_status();
   recursive_base_stops_before_missing_argument();
   return_unwinds_one_frame_not_the_parent();
   nested_calls_get_their_own_frames();

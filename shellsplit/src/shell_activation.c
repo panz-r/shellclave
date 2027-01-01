@@ -152,6 +152,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       return SHELL_DEP_ETRUNC;
     ++m->report.steps;
     const act_op_t *op = p->ops + i;
+    unsigned body = i + 1u;
+    if (op->end)
+      i = op->end -
+          1u; /* Skip children even when the owner is short-circuited. */
     act_link_t next = i + 1u < end ? p->ops[i + 1u].incoming : ACT_ALWAYS;
     act_context_t context =
         act_context(op->incoming, next, tested, current.byte);
@@ -166,7 +170,22 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       current = act_complete(raw, p->errexit, context.tested, true);
       break;
     }
-    if (op->kind == ACT_ARITY) {
+    if (op->kind == ACT_FOR) {
+      if (!m->stack.depth)
+        return SHELL_DEP_EUNMODELED;
+      act_completion_t last = current;
+      for (unsigned j = 0; j < args.count; ++j) {
+        shell_dep_error_t st =
+            walk(m, body, op->end, context.tested, args.fields + j, &last);
+        if (st != SHELL_DEP_OK)
+          return st;
+        if (last.reason != ACT_FALLTHROUGH) {
+          *out = last;
+          return SHELL_DEP_OK;
+        }
+      }
+      raw = args.count ? last.byte : 0;
+    } else if (op->kind == ACT_ARITY) {
       if (!m->stack.depth)
         return SHELL_DEP_EUNMODELED;
       raw = args.count ? 0u : 1u;
@@ -215,7 +234,12 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       ++m->report.requests;
     } else if (op->kind != ACT_FIXED)
       return SHELL_DEP_EUNMODELED;
-    current = act_complete(raw, p->errexit, context.tested, false);
+    /* An iteration already applied errexit at its
+     * reached commands. A skipped AND/OR suffix can leave a nonzero
+     * status without an exit. Do not retest it at a compound boundary.
+     * A function invocation, in contrast, is a new simple command. */
+    bool compound = op->kind == ACT_FOR;
+    current = act_complete(raw, p->errexit, context.tested || compound, false);
     if (current.reason != ACT_FALLTHROUGH)
       break;
   }
