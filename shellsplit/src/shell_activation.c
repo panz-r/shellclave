@@ -3498,6 +3498,15 @@ read_request(bool arrays, bool results, bool patterns, bool choices,
                   spelling(s, w, "==") || spelling(s, w, "]") ||
                   spelling(s, w, "!"))) {
         r.words[r.count].bytes = w;
+      } else if (spelling(s, r.head, "umask") &&
+                 memchr(s + w.start, '=', w.length) && s[w.start] != '\'' &&
+                 s[w.start] != '"') {
+        /* Only raw permission alphabet: no word splitting or nested expansions.
+         */
+        for (unsigned j = 0; j < w.length; j++)
+          if (!shell_ascii_in("augo=rwxXst,-+", s[w.start + j]))
+            return SHELL_DEP_EUNMODELED;
+        r.words[r.count].bytes = w;
       } else if (arrays && act_array_word(s, w, &r.words[r.count])) {
         /* Roles checked before lowering. */
       } else if (!act_operand(s, w, iterator, &r.words[r.count]) &&

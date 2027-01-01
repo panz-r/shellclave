@@ -25666,7 +25666,24 @@ mask_mutation_is_scoped_to_the_current_shell_and_requires_a_seed(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void
+permission_copies_use_the_original_mask_across_symbolic_actions(void) {
+  const char *s = "umask u=rwx,g=u,o=g; umask o-rwx; umask g-w";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.track_mask = true;
+  e.initial_mask = 0022;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.mask == 027 && r.mask_changes == 3 && !r.status);
+  s = "umask u=$x";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  permission_copies_use_the_original_mask_across_symbolic_actions();
   mask_mutation_is_scoped_to_the_current_shell_and_requires_a_seed();
   exact_mask_step_respects_copy_sources_and_inert_failures();
   root_convergence_is_by_value_not_by_cd_site();
