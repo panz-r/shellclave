@@ -1714,6 +1714,9 @@ typedef struct {
   /* With acknowledged: require the whole original vector
    * retired on normal zero return. A nonzero may retain a suffix. */
   bool finish_success;
+  /* With acknowledged, cap attempts per field. Equal fields count separately.
+   */
+  unsigned attempts;
 } sg_act_cursor_t;
 /* Per actual activation of the exact definition name span in this
  * immutable source. Setup failures do not enter a function. */
@@ -2519,6 +2522,7 @@ typedef enum {
   SG_ACT_FRAME_SKIP,
   SG_ACT_FRAME_BACKLOG,
   SG_ACT_FRAME_PARTIAL,
+  SG_ACT_FRAME_RETRY,
   SG_ACT_FRAME_ESCAPE,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
