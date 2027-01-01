@@ -11286,7 +11286,68 @@ static void possible_diagnostics_cannot_establish_a_required_supplier(void) {
   st_policy_free(c);
 }
 
+static void forwarding_depends_on_both_final_endpoints(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  e.foreground_pipes = true;
+  st_policy_t *a = shape("alpha *"), *b = shape("beta"), *c = shape("gamma");
+  sg_act_form_t f[] = {{.shape = a, .raw = 7}, {.shape = b}, {.shape = c}};
+  sg_act_pipeline_rule_t pipes = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .pipeline = &pipes};
+  const char *s;
+  sg_act_result_t r;
+  sg_act_stream_t out = {.emits = 1}, in = {.reject = 1}, empty = {0};
+  f[0].stream = &out;
+  f[1].stream = &in;
+  f[2].stream = &empty;
+  pipes.check_streams = true;
+  sg_act_mark_t mark = {FIELD(6, 3), 1};
+  sg_act_data_t data = {.marks = &mark, .count = 1};
+  sg_act_data_output_t flow = {.fields = 1, .fd = 2};
+  sg_act_data_form_t producer = {.outputs = &flow, .output_count = 1},
+                     consumer = {0}, relay = {0};
+  f[0].data = &producer;
+  f[1].data = &consumer;
+  f[2].data = &relay;
+  rule.data = &data;
+  out.emits = 0;
+  data.deny_inherited[2] = 1;
+  in.reject = 0;
+  sg_act_data_output_t copy = {.inputs = 1, .fd = 2};
+  consumer.outputs = &copy;
+  consumer.output_count = 1;
+  s = "alpha key |& beta";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DATA_OUTPUT && r.fd == 2);
+  s = "alpha key |& beta 2>log";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = "alpha key |& beta <ok";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  empty.forward = 1;
+  s = "alpha key |& gamma | beta";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DATA_OUTPUT);
+  s = "alpha key |& gamma >log | beta";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  empty.forward = 0;
+  s = "alpha key |& gamma | beta";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  out.emits = 1;
+  s = "alpha key | beta";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DATA_OUTPUT);
+  st_policy_free(a);
+  st_policy_free(b);
+  st_policy_free(c);
+}
+
 int main(void) {
+  forwarding_depends_on_both_final_endpoints();
   possible_diagnostics_cannot_establish_a_required_supplier();
   file_content_can_be_sensitive_when_the_filename_is_not();
   only_declared_reads_supply_diagnostic_content();

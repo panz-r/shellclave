@@ -1439,9 +1439,11 @@ static shell_dep_error_t data_event(audit_t *a, const shell_act_request_t *r,
       uint64_t classes = 0;
       if (src->mode == SHELL_ACT_INHERITED)
         classes = a->rule->data->supplies[src->origin - 1u];
-      else if (src->mode == SHELL_ACT_PIPE)
-        return SHELL_DEP_EUNMODELED;
-      else if (src->path.length && a->rule->data->file_count) {
+      else if (src->mode == SHELL_ACT_PIPE) {
+        if (!r->stage || r->stage->number < 2)
+          return SHELL_DEP_EUNMODELED;
+        classes = a->emitted[r->stage->number - 2];
+      } else if (src->path.length && a->rule->data->file_count) {
         sg_act_path_t path;
         uint64_t unused;
         if (!fd_path(r, src, a->rule->cwd, &path))
@@ -1523,6 +1525,17 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
         return SHELL_DEP_EUNMODELED;
       a->streams[r->stage->number - 1] = f.stream;
       unsigned pos = r->stage->number - 1;
+      if (a->rule->data) {
+        unsigned input = f.stream->input_fd ? f.stream->input_fd - 1u : 0;
+        unsigned output = f.stream->output_fd ? f.stream->output_fd - 1u : 1;
+        const shell_act_fd_t *src = r->fds->slot + input,
+                             *dest = r->fds->slot + output;
+        if (dest->mode == SHELL_ACT_PIPE && dest->writable) {
+          a->emitted[pos] |= f.stream->emits;
+          if (pos && src->mode == SHELL_ACT_PIPE && src->readable)
+            a->emitted[pos] |= a->emitted[pos - 1] & f.stream->forward;
+        }
+      }
       a->stream_keys[pos].bytes = f.keyed ? r->source + f.key.start : NULL;
       a->stream_keys[pos].length = f.key.length;
       sg_effect_operand_bytes_t name = f.stream->environment_key;
