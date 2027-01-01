@@ -270,6 +270,10 @@ sg_act_difference_t sg_act_compare(const sg_act_world_t *left,
       d.analysis = SHELL_DEP_EUNMODELED;
       goto done;
     }
+    if (view->reads && !w->rule->queue) {
+      d.analysis = SHELL_DEP_EUNMODELED;
+      goto done;
+    }
     sg_act_paths_t paths =
         sg_trace_walk(w->source, w->length, w->entry, w->rule, traces + j);
     if (!paths.complete || paths.status != SG_EFFECT_NO_MATCH) {

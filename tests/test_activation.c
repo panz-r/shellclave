@@ -20543,7 +20543,61 @@ static void summary_projection_reveals_only_shape(void) {
   st_policy_free(b);
 }
 
+static void equal_byte_counts_do_not_hide_extra_probes(void) {
+  const char *x = "while IFS= read -r x; do true; donea\nb\n",
+             *y = "IFS= read -r x; IFS= read -r xc\nd\n";
+  shell_act_entry_t e = clean;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  st_policy_t *p = shape("tick"), *b = shape("private");
+  sg_act_public_t pub = {.label = 1}, second = {.label = 2};
+  (void)second;
+  sg_act_form_t f[] = {{.shape = p, .expose = &pub}, {.shape = b}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_world_t left = {x, strlen(x), &e, &rule},
+                 right = {y, strlen(y), &e, &rule};
+  sg_act_view_t view = {0};
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  shell_act_feed_t feed = {.bytes = FIELD(0, 4)};
+  shell_act_inputs_t input = {.feeds = &feed, .count = 1};
+  io.inputs = &input;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  sg_act_queue_t queue = {.delimiter = '\n'};
+  rule.queue = &queue;
+  shell_act_entry_t e2 = e;
+  right.entry = &e2;
+  shell_act_feed_t feed2 = feed;
+  shell_act_inputs_t input2 = input;
+  input2.feeds = &feed2;
+  shell_act_io_t io2 = io;
+  io2.inputs = &input2;
+  e2.io = &io2;
+  e.bank_size = left.length;
+  e2.bank_size = right.length;
+  left.length -= 4;
+  right.length -= 4;
+  feed.bytes.start = left.length;
+  feed2.bytes.start = right.length;
+  view.reads = true;
+  sg_act_difference_t d = sg_act_compare(&left, &right, &view);
+  CHECK(d.status == SG_EFFECT_MATCH);
+  view.reads = false;
+  d = sg_act_compare(&left, &right, &view);
+  CHECK(d.status == SG_EFFECT_NO_MATCH);
+  view.reads = true;
+  view.budget = 1;
+  d = sg_act_compare(&left, &right, &view);
+  CHECK(d.status == SG_EFFECT_UNKNOWN && d.analysis == SHELL_DEP_ETRUNC);
+  st_policy_free(p);
+  st_policy_free(b);
+}
+
 int main(void) {
+  equal_byte_counts_do_not_hide_extra_probes();
   summary_projection_reveals_only_shape();
   private_steps_do_not_fragment_the_public_stream();
   trace_sees_trimmed_bytes_and_failed_collection();

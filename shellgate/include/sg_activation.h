@@ -1643,6 +1643,8 @@ typedef struct {
                      chunks within one route. */
   bool shape; /* Terminal selected byte count, record count and partial suffix
                  length. */
+  bool
+      reads; /* Compare queue feed read positions, descriptor and raw status. */
 } sg_act_view_t;
 typedef struct {
   sg_effect_status_t status;

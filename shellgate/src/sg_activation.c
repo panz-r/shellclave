@@ -3733,6 +3733,10 @@ static void audit_record(void *opaque, const act_record_event_t *event) {
   const shell_act_record_t *r = event->record;
   if (q->feed != event->feed)
     return;
+  if (a->trace && a->trace->view->reads && !a->trace->error) {
+    unsigned row[] = {event->fd, r->start, r->next, r->status};
+    a->trace->error = sg_trace_put(a->trace, 29, row, sizeof row);
+  }
   if (q->settle_before_read && a->result.finding == SG_ACT_CLEAR) {
     uint64_t due = a->result.read_rows & ~a->result.delivered;
     if (due) {
