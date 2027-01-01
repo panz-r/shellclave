@@ -2462,6 +2462,10 @@ static void audit_retire(void *opaque, const shell_act_join_t *join,
                          unsigned ordinal) {
   audit_t *a = opaque;
   const sg_act_reap_t *q = a->rule->reap;
+  if (q->before_next && a->result.due && a->result.finding == SG_ACT_CLEAR) {
+    a->result.joined_worker = shell_ctz64(a->result.due) + 1;
+    note(a, SG_ACT_REAP_OVERWRITTEN, join->site, ordinal);
+  }
   uint32_t selected = join->retired & a->jobs;
   uint32_t owner = join->owner ? UINT32_C(1) << (join->owner - 1u) : 0;
   if ((selected & owner) && permits_byte(q->accepted, join->raw) &&

@@ -23144,7 +23144,45 @@ static void outcome_specific_debt_survives_early_abort(void) {
   st_policy_free(z);
 }
 
+static void empty_next_wait_still_ends_the_handling_window(void) {
+  const char *s =
+      "render A & a=$!; render B & b=$!; wait -n -p p \"$a\" \"$b\"; if [[ $p "
+      "== \"$a\" ]]; then inspect A; else inspect B; fi; wait";
+  shell_act_entry_t e = job_entry;
+  e.next_jobs = true;
+  e.saved_results = true;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  st_policy_t *p = shape("render *"), *b = shape("inspect *"),
+              *z = shape("failjob *");
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .role = SG_ACT_JOB},
+                       {.shape = b, .key = 1},
+                       {.shape = z, .key = 1, .role = SG_ACT_JOB, .raw = 7}};
+  sg_act_rule_t rule = {.forms = f, .count = 3};
+  sg_act_reap_t reap = {0};
+  rule.reap = &reap;
+  f[1].collect = true;
+  reap.before_next = true;
+  sg_act_paths_t paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.status == SG_EFFECT_NO_MATCH);
+  s = "render A & wait -n; wait -n";
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_MATCH &&
+        paths.witness.finding == SG_ACT_REAP_OVERWRITTEN &&
+        (paths.witness.report.status == 127));
+  s = "render A & a=$!; render B & b=$!; wait -n; wait -n";
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_MATCH &&
+        paths.witness.finding == SG_ACT_REAP_OVERWRITTEN && (true));
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  empty_next_wait_still_ends_the_handling_window();
   outcome_specific_debt_survives_early_abort();
   bulk_join_loses_every_status_except_the_last();
   failed_inspection_can_retry_but_not_use_wrong_key();
