@@ -24190,6 +24190,28 @@ static void exec_in_a_worker_returns_through_wait_only(void) {
         r.worker_handoffs == 1 && !r.replaced && r.status == 37 && !r.pending);
 }
 
+static void exec_setup_failure_can_recover_but_successor_failure_cannot(void) {
+  const char *s = "exec worker >out 2>&1 || recover";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.handoffs = true;
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  seen.status[0] = 42;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.replaced && r.status == 42 && seen.count == 1 &&
+        seen.out_fd[0] == 11 && seen.err_fd[0] == 11);
+  s = "exec worker >ok <bad || recover";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_OK &&
+        !r.replaced && r.setup_failures == 1 && r.opens == 2 &&
+        seen.count == 1 && seen.out_fd[0] == 2 &&
+        seen.head[0] == (unsigned)(strstr(s, "recover") - s));
+}
+
 static void exec_cannot_hide_a_lost_positional_record(void) {
   const char *s = "shift; exec workerAB";
   unsigned n = (unsigned)strlen(s) - 2;
@@ -24210,6 +24232,7 @@ static void exec_cannot_hide_a_lost_positional_record(void) {
 
 int main(void) {
   exec_cannot_hide_a_lost_positional_record();
+  exec_setup_failure_can_recover_but_successor_failure_cannot();
   exec_in_a_worker_returns_through_wait_only();
   subshell_consumes_only_its_own_handoff();
   handoff_crosses_tested_call_and_discards_exit_registration();

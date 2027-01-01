@@ -3373,7 +3373,7 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       op.words += first;
       op.count -= first;
     } else if (spelling(s, r->head, "exec")) {
-      if (!p->handoffs || r->capture.length || p->foreground_pipes || p->io ||
+      if (!p->handoffs || r->capture.length || p->foreground_pipes ||
           r->environment_name.length || r->override_path || !r->count ||
           r->words[0].role != ACT_LITERAL)
         return SHELL_DEP_EUNMODELED;
