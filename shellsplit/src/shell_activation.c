@@ -2870,6 +2870,16 @@ shell_dep_error_t act_predicate(const char *s, const shell_source_span_t *v,
   } else if (count == 3 && (spelling(s, v[1], "=") || spelling(s, v[1], "==") ||
                             spelling(s, v[1], "!="))) {
     truth = same(s, v[0], v[2]) != spelling(s, v[1], "!=");
+  } else if ((count == 4 || (count == 3 && shell_numeric_comparison(
+                                               s + v[1].start, v[1].length) ==
+                                               SHELL_NUMERIC_NONE)) &&
+             spelling(s, v[0], "!")) {
+    unsigned char inner;
+    shell_dep_error_t st = act_predicate(s, v + 1, count - 1, &inner);
+    if (st != SHELL_DEP_OK)
+      return st;
+    *raw = inner == 2 ? 2u : !inner;
+    return SHELL_DEP_OK;
   } else if (count == 3) {
     shell_numeric_comparison_t comparison =
         shell_numeric_comparison(s + v[1].start, v[1].length);

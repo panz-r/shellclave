@@ -5844,7 +5844,27 @@ static void bracket_filter_excludes_its_closing_word(void) {
         report.status == 1);
 }
 
+static void test_negation_keeps_argument_error(void) {
+  const char *s = "test ! bad -eq 1";
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  seen_t seen = {.status = {0}};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        !seen.count && report.status == 2);
+  s = "[ ! -n '' ]";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        !report.status);
+  s = "test ! = '!'";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        !report.status);
+}
+
 int main(void) {
+  test_negation_keeps_argument_error();
   bracket_filter_excludes_its_closing_word();
   predicate_filter_selects_a_specific_transfer();
   guard_values_are_decoded_at_each_iteration();
