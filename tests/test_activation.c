@@ -28038,7 +28038,32 @@ static void two_equal_captures_cannot_be_cross_paired(void) {
   }
 }
 
+static void duplicate_use_is_not_a_second_invoice(void) {
+  const char *s = "[[ inv42 =~ inv([0-9]+) ]]; n=${BASH_REMATCH[1]}; bill "
+                  "\"$n\"; bill \"${BASH_REMATCH[1]}\"";
+  unsigned n = strlen(s);
+  shell_act_entry_t e = clean;
+  e.conditions = e.decimal_matches = e.extended_loops = e.case_dispatch = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  st_policy_t *b = shape("bill *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = b, .key = 1}, {.shape = z}};
+  sg_act_match_use_t use = {.field = 1, .group = 1};
+  f[0].match_use = &use;
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_matches_t spec = {.pattern = {"inv([0-9]+)", 11}};
+  rule.matches = &spec;
+  spec.single = true;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_CAPTURE_REUSED && got.consumed_hits == 1 &&
+        got.capture_uses == 2);
+  spec.single = false;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  duplicate_use_is_not_a_second_invoice();
   two_equal_captures_cannot_be_cross_paired();
   unrelated_guard_cannot_authorize_saved_invoice();
   prior_iteration_cannot_supply_current_pass();

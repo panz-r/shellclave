@@ -243,6 +243,7 @@ typedef struct {
   size_t *remaining;
   /* Sorted by dynamic match identity, independent of interleaved misses. */
   act_match_event_t hits[SHELL_ACT_EVENTS];
+  bool used_hit[SHELL_ACT_EVENTS];
   sg_act_result_t result;
   uint16_t handled[ACT_STEPS + 1];
   uint16_t branch_events[ACT_STEPS + 1], branch_attempts[ACT_STEPS + 1];
@@ -3186,6 +3187,16 @@ static shell_dep_error_t require_capture(audit_t *a,
     if (!mate || mate->identity != ref->identity || mate->group == ref->group) {
       note(a, SG_ACT_CAPTURE_PAIR, r->site, r->ordinal);
       return SHELL_DEP_OK;
+    }
+  }
+  if (a->rule->matches) {
+    unsigned index = capture_index(a, ref->identity);
+    if (index < SHELL_ACT_EVENTS) {
+      if (!a->used_hit[index]) {
+        a->used_hit[index] = true;
+        ++a->result.consumed_hits;
+      } else if (a->rule->matches->single)
+        note(a, SG_ACT_CAPTURE_REUSED, r->site, r->ordinal);
     }
   }
   ++a->result.capture_uses;

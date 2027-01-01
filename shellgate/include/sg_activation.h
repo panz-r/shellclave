@@ -888,6 +888,7 @@ typedef struct {
   sg_effect_operand_bytes_t pattern;
   /* Retain at most SHELL_ACT_EVENTS successes per route. Overflow is unknown.
    */
+  bool single; /* At most one qualifying consumption per selected success. */
   unsigned minimum, maximum;
 } sg_act_matches_t;
 /* A borrowed direct-form constraint. Field is one-based after
@@ -1972,6 +1973,7 @@ typedef enum {
   SG_ACT_CAPTURE_PASS,
   SG_ACT_CAPTURE_CONTROL,
   SG_ACT_CAPTURE_PAIR,
+  SG_ACT_CAPTURE_REUSED,
   SG_ACT_CAPTURE_PRODUCER,
   SG_ACT_CAPTURE_REQUIRED,
   SG_ACT_PARSER_CLASS,
@@ -2090,7 +2092,9 @@ typedef struct {
   shell_source_span_t
       offending_option; /* Actual byte, not the diagnostic marker. */
   unsigned selected_hits, selected_misses; /* Dynamic occurrences, not sites. */
-  unsigned capture_uses;    /* Reached fields with a proven capture. */
+  unsigned
+      consumed_hits;     /* Distinct selected successes with an accepted use. */
+  unsigned capture_uses; /* Reached fields with a proven capture. */
   unsigned handled_options; /* Distinct demanded scans handled. */
   sg_act_outcomes_t
       option_bytes; /* Selected option results, excluding end probes. */
