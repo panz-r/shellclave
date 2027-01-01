@@ -161,6 +161,32 @@ bool shell_product_find(const shell_product_table_t *t,
                                                               value.start};
   return true;
 }
+unsigned shell_product_project(const shell_product_table_t *t,
+                               shell_source_span_t field,
+                               shell_product_source_t *out) {
+  shell_product_ref_t ref;
+  if (!shell_product_find(t, field, &ref))
+    return 0;
+  const shell_product_plan_t *p = &ref.site->plan;
+  unsigned first = ref.offset, last = first + field.length, axis = 0, used = 0,
+           at = 0;
+  for (unsigned j = 0; j < p->width && at < last; j++) {
+    shell_product_piece_t d = p->pieces[j];
+    shell_product_atom_t atom = selected(p, ref.rank, j);
+    if (d.count > 1)
+      ++axis;
+    unsigned end = at + atom.length;
+    if (end > first) {
+      unsigned lo = first > at ? first : at, hi = end < last ? end : last;
+      out[used++] = (shell_product_source_t){
+          .bytes = {ref.site->word.start + atom.start + (lo - at), hi - lo},
+          .axis = d.count > 1 ? axis : 0,
+          .choice = d.count > 1 ? (ref.rank / d.stride) % d.count + 1u : 0};
+    }
+    at = end;
+  }
+  return used;
+}
 shell_dep_error_t shell_product_render(const shell_product_plan_t *p,
                                        const char *word, unsigned rank,
                                        char *out, size_t capacity,

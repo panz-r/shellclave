@@ -72,6 +72,17 @@ typedef struct {
 } shell_product_ref_t;
 bool shell_product_find(const shell_product_table_t *, shell_source_span_t,
                         shell_product_ref_t *) SHELL_NONNULL(1, 3);
+/* Source slices in output order. axis is one-based among lists,
+ * zero for fixed text. choice is one-based inside that list.
+ * Return zero for an absent or cross-field interval. Provide room
+ * for SHELL_PRODUCT_PIECES results. No storage is retained. */
+typedef struct {
+  shell_source_span_t bytes;
+  unsigned axis, choice;
+} shell_product_source_t;
+unsigned shell_product_project(const shell_product_table_t *,
+                               shell_source_span_t, shell_product_source_t *)
+    SHELL_NONNULL(1, 3);
 #ifdef __cplusplus
 }
 #endif

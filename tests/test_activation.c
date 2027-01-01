@@ -30285,7 +30285,26 @@ static void interior_product_lookups_never_cross_field_boundaries(void) {
         !shell_product_find(&table, FIELD(n, 0), &ref));
 }
 
+static void projection_clips_both_edges_of_a_composed_argument(void) {
+  char bank[4096] = "op {east,west}-{small,large}";
+  unsigned n = strlen(bank);
+  shell_source_span_t words[] = {FIELD(3, 25)};
+  shell_product_t records[1];
+  shell_product_table_t table = {0};
+  CHECK(shell_product_prepare(bank, n, sizeof bank, words, 1, records,
+                              &table) == SHELL_DEP_OK);
+  shell_product_source_t parts[SHELL_PRODUCT_PIECES];
+  unsigned k =
+      shell_product_project(&table, FIELD(records[0].offsets[2] + 2, 5), parts);
+  CHECK(k == 3 && parts[0].axis == 1 && parts[0].choice == 2 &&
+        parts[0].bytes.length == 2 &&
+        !memcmp(bank + parts[0].bytes.start, "st", 2) && !parts[1].axis &&
+        parts[2].axis == 2 && parts[2].choice == 1 &&
+        !memcmp(bank + parts[2].bytes.start, "sm", 2));
+}
+
 int main(void) {
+  projection_clips_both_edges_of_a_composed_argument();
   interior_product_lookups_never_cross_field_boundaries();
   prepared_products_reserve_distinct_offsets_even_for_duplicates();
   ranked_brace_fields_vary_the_last_list_first();
