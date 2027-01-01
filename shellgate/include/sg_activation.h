@@ -1726,6 +1726,9 @@ typedef struct {
    * starting at this one-based argument instead of one key. An
    * accepted raw outcome credits the entire batch atomically. */
   unsigned batch_from;
+  /* With batch_from: a retry must repeat the same width.
+   * Original-coordinate and optional supplier checks still apply. */
+  bool fixed_retry;
 } sg_act_cursor_t;
 /* Per actual activation of the exact definition name span in this
  * immutable source. Setup failures do not enter a function. */
@@ -2534,6 +2537,7 @@ typedef enum {
   SG_ACT_FRAME_RETRY,
   SG_ACT_FRAME_RETIRE_FACTS,
   SG_ACT_FRAME_VECTOR_BATCH,
+  SG_ACT_FRAME_RETRY_WIDTH,
   SG_ACT_FRAME_ESCAPE,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
