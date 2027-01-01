@@ -331,6 +331,11 @@ typedef struct {
    * remains unchanged. Unsupported transfers and exhausted budgets never imply
    * success. */
   bool extended_loops;
+  /* Opt-in whole quoted default and alternate expansions over ordinary
+   * scalars or positive positional indices. Root positional list empty,
+   * nounset off. Only an explicit unset or absence premise proves missing.
+   * Fallback is a single literal or simple reference, never shell code. */
+  bool parameter_choices;
   /* Opt-in foreground simple pipelines, up to SHELL_ACT_STAGES. Requires
    * IO, no job control, lastpipe off, successful pipe creation and all
    * members completing normally. Model outcomes for the actual plumbing

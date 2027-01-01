@@ -10255,7 +10255,42 @@ static void nested_reference_syntax_keeps_parameter_boundaries(void) {
   CHECK(!act_choice_decode(s, FIELD(0, strlen(s)), &w));
 }
 
+static void quoted_choices_supply_only_the_reached_argument(void) {
+  shell_act_entry_t e = clean;
+  e.parameter_choices = true;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  const char *s;
+  s = "X=good; alpha \"${X:-$Y}\"";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && seen.arg[0] == 2);
+  s = "f(){ alpha \"${1:-safe}\"; }; f; f val";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 2 && seen.arg[0] != seen.arg[1]);
+  s = "X=; alpha \"${X:-$Y}\"";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) !=
+            SHELL_DEP_OK &&
+        !seen.count);
+  s = "alpha \"${1:-two words}\"";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.fields[0] == 1);
+  e.parameter_choices = false;
+  s = "alpha \"${1:-fallback}\"";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) !=
+            SHELL_DEP_OK &&
+        !seen.count);
+}
+
 int main(void) {
+  quoted_choices_supply_only_the_reached_argument();
   nested_reference_syntax_keeps_parameter_boundaries();
   choice_decoder_excludes_effectful_or_composite_words();
   redirect_choice_uses_the_caller_not_the_fallback_spelling();
