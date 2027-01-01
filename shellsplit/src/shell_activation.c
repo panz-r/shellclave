@@ -269,6 +269,18 @@ shell_dep_error_t shell_act_take_records(const shell_act_request_t *r,
   *out = start;
   return SHELL_DEP_OK;
 }
+shell_dep_error_t shell_act_rewind(const shell_act_request_t *r, unsigned fd,
+                                   bool *changed) {
+  shell_act_take_t current;
+  shell_dep_error_t st = shell_act_take(r, fd, 0, &current);
+  if (st != SHELL_DEP_OK)
+    return st;
+  *changed = r->environment->machine->program->io->inputs->feeds[current.feed]
+                 .seekable;
+  if (*changed)
+    r->cursor->offset[current.origin] = 0;
+  return SHELL_DEP_OK;
+}
 static bool same(const char *src, shell_source_span_t a, shell_source_span_t b);
 static shell_dep_error_t expansion_failure(act_machine_t *m,
                                            const act_globs_t *projection,

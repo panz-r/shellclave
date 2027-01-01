@@ -452,6 +452,7 @@ typedef struct {
   unsigned start; /* Required pre-consumption byte position. */
   bool separate_failure;
   unsigned failure_count; /* Nonzero result demand. */
+  bool rewind;            /* Require seekability and reset before consuming. */
 } sg_act_consume_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1147,6 +1148,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_CONSUME_SEEK,
   SG_ACT_CONSUME_START,
   SG_ACT_CONSUME_SHORT,
   SG_ACT_RECEIPT_CALL,

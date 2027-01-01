@@ -159,6 +159,7 @@ typedef struct {
   shell_source_span_t path, bytes;
   unsigned fd;
   unsigned offset; /* Initial inherited byte offset. Zero for path opens. */
+  bool seekable;   /* Reliable rewind to offset zero when declared. */
 } shell_act_feed_t;
 /* Select one unambiguous immutable input fact. Only a readable
  * inherited handle or regular input open qualifies. count zero may
@@ -318,6 +319,11 @@ shell_dep_error_t shell_act_take_records(const shell_act_request_t *request,
                                          unsigned char delimiter,
                                          shell_act_take_t *out)
     SHELL_NONNULL(1, 5);
+/* Model a rewind request. On OK, changed says whether the feed
+ * supports it; a refused seek leaves its offset untouched. */
+shell_dep_error_t shell_act_rewind(const shell_act_request_t *request,
+                                   unsigned fd, bool *changed)
+    SHELL_NONNULL(1, 3);
 /* Query an exact ordinary name at this request. On OK, present
  * distinguishes absence from empty. Value is meaningful only if
  * present. No ambient process environment is consulted. */
