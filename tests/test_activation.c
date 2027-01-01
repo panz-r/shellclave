@@ -24162,6 +24162,20 @@ static void handoff_crosses_tested_call_and_discards_exit_registration(void) {
         seen.arg[0] == (unsigned)(strstr(s, "key") - s));
 }
 
+static void subshell_consumes_only_its_own_handoff(void) {
+  const char *s = "( exec worker; late ) || recover; done_now";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.handoffs = true;
+  e.subshells = true;
+  seen.status[0] = 8;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.child_handoffs == 1 && !r.replaced && !r.child_exits &&
+        seen.child[0] && !seen.child[1] && seen.count == 3 && !r.status);
+}
+
 static void exec_cannot_hide_a_lost_positional_record(void) {
   const char *s = "shift; exec workerAB";
   unsigned n = (unsigned)strlen(s) - 2;
@@ -24182,6 +24196,7 @@ static void exec_cannot_hide_a_lost_positional_record(void) {
 
 int main(void) {
   exec_cannot_hide_a_lost_positional_record();
+  subshell_consumes_only_its_own_handoff();
   handoff_crosses_tested_call_and_discards_exit_registration();
   exec_forms_do_not_authorize_an_ordinary_call();
   exec_stops_the_list_and_requires_an_explicit_premise();

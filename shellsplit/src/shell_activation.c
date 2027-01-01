@@ -1101,8 +1101,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (st != SHELL_DEP_OK)
         return st;
       if (edge.reason != ACT_FALLTHROUGH && edge.reason != ACT_ABORT &&
-          edge.reason != ACT_TERMINATE && edge.reason != ACT_RETURN)
+          edge.reason != ACT_HANDOFF && edge.reason != ACT_TERMINATE &&
+          edge.reason != ACT_RETURN)
         return SHELL_DEP_EUNMODELED;
+      m->report.child_handoffs += edge.reason == ACT_HANDOFF;
       m->report.child_exits += edge.reason == ACT_TERMINATE;
       m->report.child_aborts += edge.reason == ACT_ABORT;
       m->report.child_returns += edge.reason == ACT_RETURN;
@@ -3370,9 +3372,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       op.count -= first;
     } else if (spelling(s, r->head, "exec")) {
       if (!p->handoffs || r->background || r->capture.length ||
-          p->foreground_pipes || p->subshells || p->io ||
-          r->environment_name.length || r->override_path || !r->count ||
-          r->words[0].role != ACT_LITERAL)
+          p->foreground_pipes || p->io || r->environment_name.length ||
+          r->override_path || !r->count || r->words[0].role != ACT_LITERAL)
         return SHELL_DEP_EUNMODELED;
       shell_source_span_t target = r->words[0].bytes;
       if (!atom(s, target) || s[target.start] == '-')
