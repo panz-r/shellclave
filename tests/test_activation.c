@@ -17770,7 +17770,47 @@ static void row_coordinates_survive_nested_argument_slices(void) {
   st_policy_free(b);
 }
 
+static void loop_rows_follow_the_frozen_list_not_a_rebound_slot(void) {
+  const char *s = "IFS= read -r a; IFS= read -r b; for i in \"$a\" \"$b\"; do "
+                  "b=B; emit \"$i\"; doneA\nB\n";
+  unsigned n = 75;
+  shell_act_entry_t e = clean;
+  shell_act_feed_t feed = {.bytes = FIELD(n, 4)};
+  shell_act_inputs_t inputs = {.feeds = &feed, .count = 1};
+  shell_act_io_t io = {
+      .resolve = io_answer, .read_mask = 1, .write_mask = 6, .inputs = &inputs};
+  e.io = &io;
+  e.extended_loops = true;
+  e.brace_groups = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.bank_size = sizeof("IFS= read -r a; IFS= read -r b; for i in \"$a\" "
+                       "\"$b\"; do b=B; emit \"$i\"; doneA\nB\n") -
+                1u;
+  st_policy_t *p = shape("scan"), *b = shape("emit *");
+  sg_act_consume_t take = {.count = 1}, none = {0};
+  sg_act_form_t f[] = {{.shape = p, .consume = &take},
+                       {.shape = b, .consume = &none}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_queue_t queue = {.delimiter = '\n'};
+  rule.queue = &queue;
+  sg_act_delivery_t delivery = {.field = 1};
+  f[1].delivery = &delivery;
+  queue.complete = true;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && (true));
+  s = "IFS= read -r a; IFS= read -r b; for i in \"$a\" B; do emit \"$i\"; "
+      "doneA\nB\n";
+  n = 67;
+  e.bank_size = strlen(s);
+  feed.bytes.start = n;
+  got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_QUEUE_SOURCE);
+  st_policy_free(p);
+  st_policy_free(b);
+}
+
 int main(void) {
+  loop_rows_follow_the_frozen_list_not_a_rebound_slot();
   row_coordinates_survive_nested_argument_slices();
   delivery_cannot_splice_fields_from_different_reads();
   queue_prefix_order_is_checked_at_each_credit();

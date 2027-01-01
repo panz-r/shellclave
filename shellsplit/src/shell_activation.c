@@ -1530,14 +1530,17 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           return expansion_failure(m, &list, out);
         count = list.values.count;
         memcpy(snapshot, list.values.fields, count * sizeof *snapshot);
+        memcpy(origins.rows, list.rows, sizeof origins.rows);
         memcpy(origins.suppliers, list.suppliers, sizeof origins.suppliers);
         origins.count = list.used;
         memcpy(origins.events, list.events, list.used * sizeof *list.events);
       } else {
         if (frame) {
           origins = frame->trace;
-          if (args.fields != frame->values.fields + frame->offset)
+          if (args.fields != frame->values.fields + frame->offset) {
+            memset(origins.rows, 0, sizeof origins.rows);
             memset(origins.suppliers, 0, sizeof origins.suppliers);
+          }
           offset = frame->offset;
         }
         if (count)
@@ -1573,8 +1576,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         }
         if (op->head.length) {
           act_binding_t b = {.name = op->head, .value = snapshot[j]};
-          if (offset + j < SHELL_ACT_ARGS)
+          if (offset + j < SHELL_ACT_ARGS) {
             b.supplier = origins.suppliers[offset + j];
+            b.row = origins.rows[offset + j];
+          }
           if (origins.count) {
             act_globs_t item = {0};
             shell_dep_error_t st =
