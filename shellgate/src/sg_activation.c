@@ -474,6 +474,14 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     st = sg_act_helper_select(r, f.helper, &child, &nested);
     if (st != SHELL_DEP_OK)
       return st;
+    if (a->rule->pass && nested.pass_event) {
+      if (nested.alternative && a->rule->pass->success_minimum &&
+          (!nested.raw != !nested.other))
+        return SHELL_DEP_EUNMODELED;
+      st = pass_event(a, &child, &nested);
+      if (st != SHELL_DEP_OK)
+        return st;
+    }
     st = check_patterns(a, r, &nested, f.helper->field, r->args.count + 1u,
                         child.executable);
     if (st != SHELL_DEP_OK)
@@ -1068,6 +1076,7 @@ shell_dep_error_t sg_act_child(const shell_act_request_t *parent,
     return SHELL_DEP_EUNMODELED;
   *out = (shell_act_request_t){
       .command = head,
+      .iteration = parent->iteration,
       .source = parent->source,
       .site = parent->site,
       .ordinal = parent->ordinal,

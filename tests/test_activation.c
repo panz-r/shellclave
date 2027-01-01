@@ -6068,7 +6068,57 @@ static void pass_success_and_attempts_are_independent(void) {
   st_policy_free(p);
 }
 
+static void wrapped_events_use_their_own_key_and_raw_result(void) {
+  st_policy_t *parent = shape("wrap * *"), *inner = shape("tool *");
+  shell_act_candidate_t table[] = {{"/a/wrap", 7, 11}, {"/b/tool", 7, 22}};
+  shell_act_search_t outer = {
+      .candidates = table, .count = 2, .path = "/a", .length = 2};
+  shell_act_search_t nested = outer;
+  nested.path = "/b";
+  shell_act_entry_t e = clean;
+  e.search = &outer;
+  sg_act_access_t empty = {0};
+  sg_act_form_t child = {.shape = inner,
+                         .executable = 22,
+                         .access = &empty,
+                         .writes_known = true,
+                         .write_fields = 1};
+  sg_act_helper_t spec = {
+      .field = 1, .forms = &child, .count = 1, .search = &nested};
+  sg_act_form_t f = {.shape = parent,
+                     .helper = &spec,
+                     .raw = 6,
+                     .access = &empty,
+                     .writes_known = true};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_pair_t pair = {11, 22};
+  rule.check_helpers = true;
+  rule.pairs = &pair;
+  rule.pair_count = 1;
+  const char *s = "for x in A B; do wrap tool \"$x\"; done";
+  e.extended_loops = true;
+  sg_act_pass_t scope = {.site = FIELD(0, strlen(s)),
+                         .same_item = true,
+                         .minimum = 1,
+                         .success_minimum = true};
+  rule.pass = &scope;
+  child.key = 1;
+  child.pass_event = true;
+  sg_act_result_t r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.peak_events == 1 &&
+        r.report.status == 6);
+  child.raw = 7;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_PASS_MISSING);
+  child.alternative = true;
+  child.other = 0;
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(parent);
+  st_policy_free(inner);
+}
+
 int main(void) {
+  wrapped_events_use_their_own_key_and_raw_result();
   pass_success_and_attempts_are_independent();
   nested_events_can_be_scoped_to_the_outer_item();
   selected_key_must_match_the_entry_item();
