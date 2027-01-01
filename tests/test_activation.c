@@ -14800,7 +14800,38 @@ static void service_updates_bind_dynamic_loop_values(void) {
   st_policy_free(p2);
 }
 
+static void service_vectors_have_no_intermediate_commit(void) {
+  shell_act_entry_t e = clean;
+  st_policy_t *p0 = shape("put * *");
+  st_policy_t *p1 = shape("drop");
+  st_policy_t *p2 = shape("check");
+  sg_act_change_t x[3] = {{.set = 1}, {.clear = 1}, {.need = 1}};
+  sg_act_form_t f[] = {{.shape = p0, .change = &x[0]},
+                       {.shape = p1, .change = &x[1]},
+                       {.shape = p2, .change = &x[2]}};
+  sg_act_service_t q = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .service = &q};
+  sg_act_item_t items[] = {{.name = {"A", 1}, .set = 1},
+                           {.name = {"B", 1}, .set = 2}};
+  x[0] = (sg_act_change_t){.items = items, .item_count = 2, .field = 1};
+  q.required = 3;
+  x[0].suffix = true;
+  uint32_t weights[64] = {80, 20};
+  q.weights = weights;
+  q.total = 100;
+  const char *s = "put A B";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "put B A";
+  items[1].clear = 1;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p0);
+  st_policy_free(p1);
+  st_policy_free(p2);
+}
+
 int main(void) {
+  service_vectors_have_no_intermediate_commit();
   service_updates_bind_dynamic_loop_values();
   service_projections_refuse_partial_sets();
   restore_operation_keeps_independent_changes();

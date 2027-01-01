@@ -254,6 +254,8 @@ typedef struct {
   const sg_act_item_t *items;
   size_t item_count;
   unsigned field;
+  /* Extend mapping through the last actual field. */
+  bool suffix;
 } sg_act_change_t;
 /* Each active trigger requires every dependency and excludes each
  * conflict. Checked on the committed map with no intermediate state. */

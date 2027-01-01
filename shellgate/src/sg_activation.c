@@ -1920,13 +1920,15 @@ static shell_dep_error_t service_event(audit_t *a, const shell_act_request_t *r,
       return SHELL_DEP_ETRUNC;
     if (!x->field || x->field > r->args.count)
       return SHELL_DEP_EUNMODELED;
-    const sg_act_item_t *it =
-        service_item(x, r->source, r->args.fields[x->field - 1u]);
-    if (!it)
-      return SHELL_DEP_EUNMODELED;
     bound = *x;
-    bound.set |= it->set;
-    bound.clear |= it->clear;
+    unsigned end = x->suffix ? r->args.count : x->field;
+    for (unsigned j = x->field - 1u; j < end; ++j) {
+      const sg_act_item_t *it = service_item(x, r->source, r->args.fields[j]);
+      if (!it)
+        return SHELL_DEP_EUNMODELED;
+      bound.set |= it->set;
+      bound.clear |= it->clear;
+    }
     x = &bound;
   }
   if (r->worker || r->stage || form->helper || (x->set & x->clear) ||
