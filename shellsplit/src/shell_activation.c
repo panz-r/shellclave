@@ -2181,6 +2181,15 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         a.protected_value = w->limited;
         a.name = w->bytes;
         act_registration_t *slot = m->registration.slots + j;
+        if (w->role == ACT_RESULT && w->limited) {
+          a.kind = ACT_EXIT_CAPTURE;
+          *slot =
+              (act_registration_t){.action = a, .known = true, .status = true};
+          st = exit_number(p, current.byte, &slot->registered);
+          if (st)
+            return st;
+          continue;
+        }
         if (w->role == ACT_RESULT || w->role == ACT_CHOICE ||
             w->role == ACT_MATCH || w->role == ACT_VECTOR ||
             w->role == ACT_VALUES || w->role == ACT_KEYS ||
@@ -2209,6 +2218,16 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         if (a.kind == ACT_EXIT_LITERAL) {
           *slot = (act_registration_t){
               .action = a, .registered = w->bytes, .known = true};
+          continue;
+        }
+        const act_binding_t *b = act_lookup(&m->jobs, p->source, a.name);
+        if (a.kind == ACT_EXIT_CAPTURE && b && b->kind == ACT_BIND_RESULT &&
+            !b->result.width) {
+          *slot =
+              (act_registration_t){.action = a, .known = true, .status = true};
+          st = exit_number(p, b->result.byte, &slot->registered);
+          if (st)
+            return st;
           continue;
         }
         st = act_register(&m->jobs, p->source, &a, slot);
@@ -4112,6 +4131,20 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
         live.action.kind = ACT_EXIT_CAPTURE;
         slot = &live;
       }
+      if (slot->status) {
+        evidence[j].synthetic = evidence[j].status = true;
+      }
+      if (slot->action.kind == ACT_EXIT_LOOKUP) {
+        const act_binding_t *b =
+            act_lookup(&m.jobs, p->source, slot->action.name);
+        if (b && b->kind == ACT_BIND_RESULT && !b->result.width) {
+          evidence[j].synthetic = evidence[j].status = true;
+          st = exit_number(p, b->result.byte, fields + j);
+          if (st)
+            return st;
+          continue;
+        }
+      }
       st = act_exit_field(&m.jobs, p->source, slot, fields + j);
       if (st)
         return st;
@@ -4895,6 +4928,12 @@ static shell_dep_error_t exit_words(act_program_t *p, shell_source_span_t word,
     if (s[word.start] == 39 &&
         (spelling(s, part, "\"$?\"") || spelling(s, part, "\"${?}\""))) {
       p->words[p->used++] = (act_word_t){.role = ACT_RESULT};
+      ++op->count;
+      continue;
+    }
+    if (s[word.start] == '"' &&
+        (spelling(s, ref, "$?") || spelling(s, ref, "${?}"))) {
+      p->words[p->used++] = (act_word_t){.role = ACT_RESULT, .limited = true};
       ++op->count;
       continue;
     }

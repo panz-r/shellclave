@@ -33194,7 +33194,41 @@ static void exit_status_vocabulary(void) {
   st_policy_free(a);
 }
 
+static void exit_status_time(void) {
+  const char *s = "false; x=$?; true; trap \"ack $x $?\" EXIT; exit 1701";
+  unsigned n = 49;
+  shell_act_entry_t e = exit_entry;
+  shell_source_span_t pool[] = {FIELD(49, 1), FIELD(50, 1)};
+  e.bank_size = 51;
+  e.exit_pool = pool;
+  e.exit_pool_count = 2;
+  st_policy_t *a = shape("ack 1 0");
+  sg_act_form_t f = {.shape = a};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  e.saved_results = true;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.report.status == 17);
+  st_policy_free(a);
+  {
+    const char *s = "false; x=$?; trap 'ack \"$x\" \"$?\"' EXIT; exit 17117";
+    unsigned n = 47;
+    shell_act_entry_t e = exit_entry;
+    shell_source_span_t pool[] = {FIELD(47, 1), FIELD(48, 2)};
+    e.bank_size = 50;
+    e.exit_pool = pool;
+    e.exit_pool_count = 2;
+    st_policy_t *a = shape("ack 1 17");
+    sg_act_form_t f = {.shape = a};
+    sg_act_rule_t rule = {.forms = &f, .count = 1};
+    e.saved_results = true;
+    sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+    CHECK(got.status == SG_EFFECT_NO_MATCH);
+    st_policy_free(a);
+  }
+}
+
 int main(void) {
+  exit_status_time();
   exit_status_vocabulary();
   exit_protected_literals();
   exit_lazy_branch();

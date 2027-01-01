@@ -618,6 +618,7 @@ typedef struct {
   unsigned char supplier;
   unsigned position;
   const act_word_t *window; /* Borrow a late vector plan through termination. */
+  bool status;
 } act_registration_t;
 /* A deferred action may be registered before its name has an ordinary
  * value. It still needs exact field evidence at the reached exit. */
