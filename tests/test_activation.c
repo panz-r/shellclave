@@ -16231,7 +16231,26 @@ static void local_capture_can_read_the_outer_destination(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void capture_reads_only_selected_cells_and_defaults(void) {
+  const char *s = "A=([2]=two [8]=eight); for i in \"${!A[@]}\"; do x=$(printf "
+                  "'%s\\n' \"${A[i]}\"); emit \"$x\"; done; unset -v y; "
+                  "x=$(printf '%s' \"${y:-missing}\"); emit \"$x\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.scalar_output = true;
+  e.extended_loops = true;
+  e.parameter_choices = true;
+  e.indexed_arrays = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.captures == 3 && r.trimmed == 2 && seen.count == 3 &&
+        !memcmp(s + seen.arg[1], "eight", 5) &&
+        !memcmp(s + seen.arg[2], "missing", 7));
+}
+
 int main(void) {
+  capture_reads_only_selected_cells_and_defaults();
   local_capture_can_read_the_outer_destination();
   quoted_capture_preserves_spaces_and_interior_lines();
   significant_newlines_are_checked_before_later_writes();
