@@ -734,7 +734,7 @@ static shell_dep_error_t check_channels(audit_t *a,
   const sg_act_channels_t *c = form->channels;
   if (!c || !r->fds ||
       ((c->readable | c->writable | c->closed | c->forbidden_origins |
-        c->explicit_input) >>
+        c->explicit_input | c->separate) >>
        SHELL_ACT_FDS))
     return SHELL_DEP_EUNMODELED;
   for (unsigned i = 0; i < SHELL_ACT_FDS; i++) {
@@ -749,6 +749,13 @@ static shell_dep_error_t check_channels(audit_t *a,
     if (slot->origin && slot->origin <= SHELL_ACT_FDS &&
         (c->forbidden_origins & (1u << (slot->origin - 1u))))
       bad = true;
+    if (c->separate & bit) {
+      if (!slot->origin)
+        bad = true;
+      for (unsigned j = 0; j < i; ++j)
+        if ((c->separate & (1u << j)) && r->fds->slot[j].origin == slot->origin)
+          bad = true;
+    }
     if (bad && a->result.finding == SG_ACT_CLEAR) {
       note(a, SG_ACT_CHANNEL, r->site, r->ordinal);
       a->result.fd = i;
