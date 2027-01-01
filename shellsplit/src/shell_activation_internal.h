@@ -614,6 +614,7 @@ typedef struct {
   shell_act_match_ref_t match;
   shell_act_row_ref_t row;
   unsigned char supplier;
+  unsigned position;
 } act_registration_t;
 /* A deferred action may be registered before its name has an ordinary
  * value. It still needs exact field evidence at the reached exit. */

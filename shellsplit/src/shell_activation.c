@@ -1156,6 +1156,35 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   m->report.printed_bytes += bytes.length;
   return SHELL_DEP_OK;
 }
+/* Freeze only the selected evidence, not the caller's full frame. */
+static shell_dep_error_t exit_positional(const act_frame_t *frame, unsigned pos,
+                                         act_registration_t *slot) {
+  slot->position = pos;
+  if (!frame || pos > frame->values.count - frame->offset) {
+    slot->registered = (shell_source_span_t){0};
+    return SHELL_DEP_OK;
+  }
+  unsigned j = frame->offset + pos - 1;
+  slot->known = true;
+  slot->registered = frame->values.fields[j];
+  slot->match = frame->trace.matches[j];
+  slot->supplier = frame->trace.suppliers[j];
+  slot->row = frame->trace.rows[j];
+  if (frame->trace.count) {
+    act_globs_t projected = {0};
+    shell_act_args_t args = {frame->values.fields + frame->offset,
+                             frame->values.count - frame->offset};
+    shell_dep_error_t st =
+        act_forward(&frame->trace, frame->offset,
+                    (act_word_t){.role = ACT_INDEX, .index = (int)pos}, args, 1,
+                    1, &projected);
+    if (st)
+      return st;
+    if (projected.used)
+      slot->origin = projected.events[0];
+  }
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                               bool tested, const shell_source_span_t *iterator,
                               act_completion_t *out) {
@@ -2121,6 +2150,20 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         a.protected_value = w->limited;
         a.name = w->bytes;
         act_registration_t *slot = m->registration.slots + j;
+        if (w->other_index) {
+          if (m->reading || !frame)
+            return SHELL_DEP_EUNMODELED;
+          *slot = (act_registration_t){.action = a};
+          st = exit_positional(frame, (unsigned)w->other_index, slot);
+          if (st)
+            return st;
+          if (!slot->known ||
+              (w->limited ? memchr(p->source + slot->registered.start, 39,
+                                   slot->registered.length) != NULL
+                          : !atom(p->source, slot->registered)))
+            return SHELL_DEP_EUNMODELED;
+          continue;
+        }
         if (a.kind == ACT_EXIT_LITERAL) {
           *slot = (act_registration_t){
               .action = a, .registered = w->bytes, .known = true};
@@ -3847,6 +3890,7 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
                       : slot->action.name,
           .registered = slot->registered,
           .known = slot->known};
+      evidence[j].position = slot->position;
       if (slot->action.kind == ACT_EXIT_LITERAL) {
         fields[j] = slot->registered;
         continue;
@@ -4546,6 +4590,17 @@ static bool action_head(const char *s, shell_source_span_t head) {
       return false;
   return true;
 }
+static unsigned exit_position(const char *s, shell_source_span_t ref) {
+  if (ref.length < 2 || s[ref.start] != '$')
+    return 0;
+  unsigned at = 1, end = ref.length, n;
+  if (s[ref.start + 1] == '{' && s[ref.start + end - 1] == '}') {
+    ++at;
+    --end;
+  } else if (end != 2)
+    return 0;
+  return slice_decimal(s + ref.start, end, &at, &n) && at == end ? n : 0;
+}
 static shell_dep_error_t exit_words(act_program_t *p, shell_source_span_t word,
                                     act_op_t *op, act_action_t *a) {
   const char *s = p->source;
@@ -4568,8 +4623,19 @@ static shell_dep_error_t exit_words(act_program_t *p, shell_source_span_t word,
       ++at;
     shell_source_span_t part = {start, at - start};
     act_word_t field = {.index = ACT_EXIT_LITERAL, .bytes = part};
-    if (s[word.start] == '"' && part.length >= 4 && s[start] == 39 &&
-        s[start + 1] == '$' && s[at - 1] == 39) {
+    bool protected_arg = s[word.start] == '"' && part.length >= 4 &&
+                         s[start] == 39 && s[at - 1] == 39;
+    shell_source_span_t ref =
+        protected_arg ? (shell_source_span_t){start + 1, part.length - 2}
+                      : part;
+    unsigned pos = exit_position(s, ref);
+    if (pos && s[word.start] == '"') {
+      field.index = ACT_EXIT_CAPTURE;
+      field.other_index = (int)pos;
+      field.limited = protected_arg;
+      field.bytes = (shell_source_span_t){0};
+    } else if (s[word.start] == '"' && part.length >= 4 && s[start] == 39 &&
+               s[start + 1] == '$' && s[at - 1] == 39) {
       if (!job_ref(s, (shell_source_span_t){start + 1, part.length - 2}, true,
                    &field.bytes) ||
           !field.bytes.length)

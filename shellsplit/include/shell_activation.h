@@ -165,6 +165,7 @@ typedef struct {
   shell_act_exit_phase_t phase;
   shell_source_span_t name, registered;
   bool known;
+  unsigned position; /* One-based positional coordinate, zero otherwise. */
 } shell_act_exit_field_t;
 typedef enum {
   SHELL_ACT_INHERITED,

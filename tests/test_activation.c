@@ -33027,7 +33027,31 @@ static void exit_named_provenance(void) {
         seen.last_match[0].identity == 2 && seen.match[0].group == 1);
 }
 
+static void exit_capture_position(void) {
+  const char *s =
+      "f(){ shift; trap \"ack '$1' ${2}\" EXIT; set -- z; }; f q 'ab cd' tail";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.exit_actions = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && seen.fields[0] == 2 && seen.width[0] == 5 &&
+        s[seen.arg[0]] == 'a');
+  s = "f(){ trap \"ack $1\" EXIT; }; f 'a b'";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_EUNMODELED &&
+        (!seen.count));
+  s = "f(){ trap \"ack $1\" EXIT; }; f";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_EUNMODELED &&
+        (!seen.count));
+}
+
 int main(void) {
+  exit_capture_position();
   exit_named_provenance();
   exit_quoted_capture();
   exit_mixed_binding_times();
