@@ -1805,6 +1805,9 @@ typedef struct {
    * the selected bits cleared by its actual declared outcome. Explicit
    * ordinary cleanup before exit can remove demand. No disk claim. */
   uint64_t protect;
+  /* Allow the same cleanup to discharge a second outstanding key
+   * through its explicit peer field, never an arbitrary other operand. */
+  bool cover_peer;
 } sg_act_exit_rule_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.

@@ -33522,7 +33522,41 @@ static void exit_ledger_discharge(void) {
   st_policy_free(z);
 }
 
+static void exit_peer_coverage(void) {
+  const char *s = "make A; make B; trap 'ack A B' EXIT";
+  shell_act_entry_t e = exit_entry;
+  st_policy_t *a = shape("make *"), *b = shape("ack * *"), *z = shape("use *");
+  sg_act_resource_t create = {.set = 4}, cleaner = {.clear = 4}, other = {0};
+  sg_act_form_t f[] = {{.shape = a, .key = 1, .resource = &create},
+                       {.shape = b, .key = 1, .resource = &cleaner},
+                       {.shape = z, .key = 1, .resource = &other}};
+  sg_act_ledger_t ledger = {0};
+  sg_act_exit_rule_t policy = {.protect = 4};
+  sg_act_rule_t rule = {
+      .forms = f, .count = 3, .ledger = &ledger, .exit_rule = &policy};
+  sg_act_peer_t peer = {.field = 2, .clear = 4};
+  cleaner.peer = &peer;
+  policy.cover_peer = true;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  policy.cover_peer = false;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_EXIT_UNCOVERED);
+  policy.cover_peer = true;
+  s = "make A; make B; trap 'ack A C' EXIT";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_EXIT_UNCOVERED);
+  peer.clear = 0;
+  s = "make A; make B; trap 'ack A B' EXIT";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_EXIT_UNCOVERED);
+  st_policy_free(a);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  exit_peer_coverage();
   exit_ledger_discharge();
   exit_launch_consistency();
   exit_stable_lookup();

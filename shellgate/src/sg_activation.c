@@ -4022,6 +4022,12 @@ static void cleanup_due(audit_t *a, const shell_act_request_t *r,
       continue;
     if (r && f->keyed && key_equal(a->bank, f->key, row->key))
       continue;
+    if (r && q->cover_peer && f->resource && f->resource->peer) {
+      unsigned field = f->resource->peer->field;
+      if (field && field <= r->args.count &&
+          key_equal(a->bank, r->args.fields[field - 1], row->key))
+        continue;
+    }
     cleanup_gap(a, row, r ? r->site : row->key,
                 r ? r->ordinal : a->result.report.requests);
     break;
@@ -6154,6 +6160,9 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->exit_rule && (rule->exit_rule->cover_peer) &&
+      !rule->exit_rule->protect)
+    return true;
   if (rule->exit_rule && rule->exit_rule->protect && !rule->ledger)
     return true;
   if (rule->exit_rule && rule->exit_rule->only_required &&
