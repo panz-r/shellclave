@@ -1,4 +1,5 @@
 #include "sg_activation_internal.h"
+#include "sg_lexical_internal.h"
 #include "shell_activation_internal.h"
 #include "shell_bits_internal.h"
 #include <string.h>
@@ -417,4 +418,16 @@ bool sg_act_closes_cycle(const sg_act_order_t *o, uint32_t live,
     if (reached == previous && cross == old_cross)
       return false;
   }
+}
+
+bool sg_act_output_path(const shell_act_request_t *r, unsigned index,
+                        shell_source_span_t *out) {
+  if (index >= r->args.count)
+    return false;
+  shell_source_span_t v = r->args.fields[index];
+  if (v.length <= 1u ||
+      !valid_path_components(r->source + v.start, v.length, true))
+    return false;
+  *out = v;
+  return true;
 }

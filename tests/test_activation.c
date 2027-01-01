@@ -1954,7 +1954,21 @@ static void actual_write_slots_must_exist_and_agree(void) {
   st_policy_free(p);
 }
 
+static void only_canonical_file_spelling_supplies_identity(void) {
+  const char *cases[] = {"/out/a",  "/out/b", "/",      "/out/../a",
+                         "/out//a", "./a",    "/out/.", "/out/"};
+  for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    shell_source_span_t arg = FIELD(0, strlen(cases[i])), out;
+    shell_act_request_t r = {.source = cases[i], .args = {&arg, 1}};
+    CHECK(sg_act_output_path(&r, 0, &out) == (i < 2));
+    CHECK(!sg_act_output_path(&r, 1, &out));
+    if (i < 2)
+      CHECK(out.length == arg.length);
+  }
+}
+
 int main(void) {
+  only_canonical_file_spelling_supplies_identity();
   actual_write_slots_must_exist_and_agree();
   unjoined_is_distinct_from_blocked();
   forced_wait_uses_the_same_ownership_boundary();
