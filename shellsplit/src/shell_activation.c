@@ -1335,7 +1335,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       continue;
     }
     if (op->kind == ACT_OPTIONS) {
-      if (!p->parser || m->stage)
+      if (!p->parser)
         return SHELL_DEP_EUNMODELED;
       shell_act_args_t data = args;
       act_globs_t actual = {0};
@@ -1383,7 +1383,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           raw = 1;
           goto complete_command;
         }
-      }
+        if (m->stage)
+          stage_masks(m, &fds);
+      } else if (m->stage)
+        stage_masks(m, &m->fds);
       shell_act_scan_pos_t pos = m->jobs.scanner.pos;
       unsigned owner = m->activations[m->stack.depth];
       if (pos.offset != 1u) {
@@ -1442,33 +1445,42 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           arg.row = frame->trace.rows[frame->offset + index];
         }
       }
-      uint16_t identity = (uint16_t)(m->report.scans + 1u);
-      if (scan.present) {
-        arg.parsed = identity;
-        arg.argument = true;
+      if (m->stage) {
+        const act_binding_t *target = act_lookup(&m->jobs, p->source, name),
+                            *implicit =
+                                act_lookup(&m->jobs, p->source, arg.name);
+        if ((target && target->kind == ACT_BIND_ARRAY) ||
+            (implicit && implicit->kind == ACT_BIND_ARRAY))
+          return SHELL_DEP_EUNMODELED;
+      } else {
+        uint16_t identity = (uint16_t)(m->report.scans + 1u);
+        if (scan.present) {
+          arg.parsed = identity;
+          arg.argument = true;
+        }
+        st = act_store(
+            &m->jobs, p->source,
+            (act_binding_t){.name = name, .value = value, .parsed = identity});
+        if (!st)
+          st = act_store(&m->jobs, p->source, arg);
+        if (st)
+          return st;
+        binding_event(m, name);
+        binding_event(m, arg.name);
+        m->jobs.scanner.event = (shell_act_parse_event_t){
+            .incoming = m->jobs.scanner.pos,
+            .site = op->site,
+            .identity = m->report.scans + 1u,
+            .activation = owner,
+            .worker = m->worker,
+            .child = m->child ? m->child->identity : 0,
+            .extent = data.count,
+            .step = scan};
+        m->jobs.scanner.pos = scan.after;
+        m->jobs.scanner.owner = owner;
+        if (scan.after.offset != 1u)
+          m->jobs.scanner.cluster = data.fields[scan.after.index - 1u];
       }
-      st = act_store(
-          &m->jobs, p->source,
-          (act_binding_t){.name = name, .value = value, .parsed = identity});
-      if (!st)
-        st = act_store(&m->jobs, p->source, arg);
-      if (st)
-        return st;
-      binding_event(m, name);
-      binding_event(m, arg.name);
-      m->jobs.scanner.event =
-          (shell_act_parse_event_t){.incoming = m->jobs.scanner.pos,
-                                    .site = op->site,
-                                    .identity = m->report.scans + 1u,
-                                    .activation = owner,
-                                    .worker = m->worker,
-                                    .child = m->child ? m->child->identity : 0,
-                                    .extent = data.count,
-                                    .step = scan};
-      m->jobs.scanner.pos = scan.after;
-      m->jobs.scanner.owner = owner;
-      if (scan.after.offset != 1u)
-        m->jobs.scanner.cluster = data.fields[scan.after.index - 1u];
       m->report.unknown_options += scan.kind == SHELL_ACT_UNKNOWN_OPTION;
       m->report.missing_values += scan.kind == SHELL_ACT_MISSING_VALUE;
       m->report.end_markers += scan.marker;

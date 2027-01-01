@@ -26674,7 +26674,31 @@ static void a_later_true_guard_cannot_borrow_the_previous_parse(void) {
         seen.guard_scan[2] == 2);
 }
 
+static void pipeline_probes_do_not_store_into_the_waiting_shell(void) {
+  const char *s =
+      "x=outer; getopts q x -q | getopts q x tail; show \"$x\"OPTARG?";
+  unsigned n = 53;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  e.foreground_pipes = true;
+  e.pipefail = true;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(seen.count == 1 && seen.arg[0] == 2 && r.cursor.index == 1 &&
+        r.scans == 2 && r.last_pipeline.bytes[0] == 0 &&
+        r.last_pipeline.bytes[1] == 1 && r.last_pipeline.raw == 1 &&
+        !seen.scan[0]);
+}
+
 int main(void) {
+  pipeline_probes_do_not_store_into_the_waiting_shell();
   a_later_true_guard_cannot_borrow_the_previous_parse();
   case_distinguishes_the_saved_option_from_later_equal_text();
   expanded_option_operands_retain_their_pattern_witness();

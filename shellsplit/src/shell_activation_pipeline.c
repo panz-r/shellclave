@@ -56,8 +56,8 @@ shell_dep_error_t act_pipe_shape(const act_program_t *p, unsigned begin,
   for (unsigned i = begin; i < end; i++) {
     const act_op_t *op = p->ops + i;
     if ((op->kind != ACT_REQUEST && op->kind != ACT_FIXED &&
-         op->kind != ACT_MASK && op->kind != ACT_CD &&
-         op->kind != ACT_PERSIST) ||
+         op->kind != ACT_OPTIONS && op->kind != ACT_MASK &&
+         op->kind != ACT_CD && op->kind != ACT_PERSIST) ||
         op->negated || op->background || op->end || op->incoming != ACT_ALWAYS)
       return SHELL_DEP_EUNMODELED;
   }
