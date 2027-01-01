@@ -121,5 +121,18 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
     row->facts = (row->facts & ~x->clear) | x->set;
   else
     row->facts = (row->facts & ~x->failure_clear) | x->failure_set;
+  if (q->relation_count > 64)
+    return SHELL_DEP_ETRUNC;
+  for (size_t j = 0; j < q->relation_count; ++j) {
+    const sg_act_relation_t *rel = q->relations + j;
+    if ((row->facts & rel->trigger) != rel->trigger)
+      continue;
+    uint64_t gap =
+        (rel->requires_all & ~row->facts) | (rel->conflicts & row->facts);
+    if (gap) {
+      witness(result, r, row->key, SG_ACT_RESOURCE_INVARIANT, gap);
+      break;
+    }
+  }
   return SHELL_DEP_OK;
 }

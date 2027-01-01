@@ -614,6 +614,9 @@ typedef struct {
                                  rollback bits on nonzero. */
   uint64_t
       restore; /* Match these bits to each key's own entry state on failure. */
+  const sg_act_relation_t *relations; /* Per-key post-step implications;
+                                         borrowed, NULL when empty. */
+  size_t relation_count;
 } sg_act_ledger_t;
 typedef struct {
   uint64_t need, forbid; /* Checked on attempt. */
@@ -1446,6 +1449,7 @@ typedef enum {
   SG_ACT_RESOURCE_BARRIER,
   SG_ACT_RESOURCE_EXIT,
   SG_ACT_RESOURCE_DOMAIN,
+  SG_ACT_RESOURCE_INVARIANT,
   SG_ACT_RESOURCE_PRECONDITION,
   SG_ACT_FLOW_MISSING,
   SG_ACT_FLOW_DISPATCH,

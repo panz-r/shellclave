@@ -20966,7 +20966,42 @@ static void rollback_must_restore_prior_set_bits(void) {
   st_policy_free(z);
 }
 
+static void cleanup_cannot_erase_an_invalid_transition(void) {
+  const char *s = "issue a; use a; drop a";
+  shell_act_entry_t e = clean;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  e.brace_groups = true;
+  st_policy_t *p = shape("issue *"), *b = shape("use *"), *z = shape("drop *");
+  sg_act_resource_t issue = {.set = 1}, use = {.need = 1}, drop = {.clear = 1};
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .resource = &issue},
+                       {.shape = b, .key = 1, .resource = &use},
+                       {.shape = z, .key = 1, .resource = &drop}};
+  sg_act_ledger_t ledger = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .ledger = &ledger};
+  sg_act_relation_t rel = {.trigger = 2, .requires_all = 1};
+  ledger.relations = &rel;
+  ledger.relation_count = 1;
+  use.need = 0;
+  use.set = 2;
+  drop.clear = 3;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "use a; issue a; drop a";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH &&
+        got.finding == SG_ACT_RESOURCE_INVARIANT &&
+        (got.ordinal == 0 && got.resource_bits == 1));
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  cleanup_cannot_erase_an_invalid_transition();
   rollback_must_restore_prior_set_bits();
   failed_publication_takes_the_rollback_contract();
   closed_manifest_rejects_spurious_work();
