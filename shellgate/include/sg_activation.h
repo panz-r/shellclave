@@ -73,7 +73,9 @@ typedef struct {
 } sg_act_form_t;
 /* field is the one-based actual helper head. Borrow an independent
  * stable catalog and nonempty set of SG_ACT_OTHER contracts. Helper
- * outcome does not establish wrapper outcome. No nested wrappers. */
+ * outcome does not establish wrapper outcome. No nested wrappers.
+ * The search directory is also the helper's certified CWD; a missing
+ * value cannot establish a relative target from the parent's CWD. */
 struct sg_act_helper {
   unsigned field;
   const shell_act_search_t *search;
@@ -140,6 +142,12 @@ typedef struct {
   /* Closed set of allowed identity pairs for all declared helper forms.
    * Borrow through evaluation. No field or grant is inferred from names. */
   bool check_helpers;
+  /* Independent helper grants. A parent-wide check_access on a
+   * wrapper requires checking its child too. Witness fields for
+   * helper effects are one-based relative to the helper's argv. */
+  bool check_helper_access;
+  const sg_act_grant_t *helper_grants;
+  size_t helper_grant_count;
   const sg_act_pair_t *pairs;
   size_t pair_count;
   /* Borrow exact definition name spans in this same immutable source.

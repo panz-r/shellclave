@@ -303,7 +303,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     return st;
   if (f.helper) {
     if (!a->rule->check_helpers || !r->executable || r->worker ||
-        a->rule->check_access)
+        (a->rule->check_access && !a->rule->check_helper_access))
       return SHELL_DEP_EUNMODELED;
     if (a->rule->pair_count > SG_EFFECT_MAX_RULES)
       return SHELL_DEP_ETRUNC;
@@ -328,6 +328,20 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       note(a, SG_ACT_HELPER, r->site, r->ordinal);
       a->result.executable = r->executable;
       a->result.helper = child.executable;
+    }
+    if (a->rule->check_helper_access) {
+      sg_act_rule_t scope = *a->rule;
+      scope.check_access = true;
+      scope.cwd = (sg_effect_operand_bytes_t){
+          f.helper->search->directory, f.helper->search->directory_length};
+      scope.grants = scope.helper_grants;
+      scope.grant_count = scope.helper_grant_count;
+      bool clear = a->result.finding == SG_ACT_CLEAR;
+      st = footprint(a, &child, nested, &scope);
+      if (st != SHELL_DEP_OK)
+        return st;
+      if (clear && a->result.finding != SG_ACT_CLEAR)
+        a->result.helper = child.executable;
     }
   }
   if (f.alternative) {
