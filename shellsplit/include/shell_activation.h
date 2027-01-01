@@ -120,6 +120,7 @@ typedef struct {
   unsigned dst, serial;
 } shell_act_open_t;
 typedef struct {
+  unsigned action_limit; /* Optional smaller route budget, default 512. */
   unsigned read_mask, write_mask; /* Independent inherited descriptors 0..9. */
   shell_dep_error_t (*resolve)(const shell_act_open_t *, bool *,
                                void *); /* NULL: unknown. */
@@ -182,6 +183,7 @@ enum {
  * manufacture successful completion. */
 typedef struct {
   unsigned requests, steps, calls, peak_depth;
+  unsigned actions;
   shell_source_span_t failed_action; /* First failed setup, if any. */
   unsigned opens, setup_failures;    /* Attempted opens and failed setups. */
   unsigned dispatches, arms, forced_arms, probes;

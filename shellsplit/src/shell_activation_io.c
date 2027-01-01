@@ -71,6 +71,10 @@ shell_dep_error_t act_setup(const act_program_t *p, const act_op_t *op,
                             bool *ok) {
   *ok = true;
   for (unsigned j = 0; j < op->actions; j++) {
+    if (report->actions == ACT_STEPS ||
+        (p->io->action_limit && report->actions == p->io->action_limit))
+      return SHELL_DEP_ETRUNC;
+    ++report->actions;
     const act_redir_t *a = p->redirect + op->first_action + j;
     if (a->kind == ACT_DUP)
       *ok = act_fd_dup(f, a->dst, a->src);

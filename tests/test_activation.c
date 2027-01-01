@@ -7539,9 +7539,9 @@ static void combined_output_is_a_single_open(void) {
         !ok && f.slot[2].origin == 11);
 }
 
-static void first_failed_action_has_a_site(void) {
+static void setup_budget_is_not_per_command(void) {
   act_jobs_t jobs = {0};
-  shell_act_io_t io = {0};
+  shell_act_io_t io = {.action_limit = 2};
   act_program_t p = {.source = "2>&7", .io = &io};
   act_op_t op = {.actions = 1};
   p.redirect[0] =
@@ -7552,10 +7552,17 @@ static void first_failed_action_has_a_site(void) {
   CHECK(act_setup(&p, &op, &jobs, (shell_act_args_t){0}, &r, &f, &ok) ==
             SHELL_DEP_OK &&
         !ok && r.failed_action.length == 4);
+  p.redirect[0].kind = ACT_CLOSE;
+  CHECK(act_setup(&p, &op, &jobs, (shell_act_args_t){0}, &r, &f, &ok) ==
+            SHELL_DEP_OK &&
+        ok);
+  CHECK(act_setup(&p, &op, &jobs, (shell_act_args_t){0}, &r, &f, &ok) ==
+            SHELL_DEP_ETRUNC &&
+        r.actions == 2);
 }
 
 int main(void) {
-  first_failed_action_has_a_site();
+  setup_budget_is_not_per_command();
   combined_output_is_a_single_open();
   first_setup_failure_suppresses_the_suffix();
   unknown_open_is_not_a_failed_command();
