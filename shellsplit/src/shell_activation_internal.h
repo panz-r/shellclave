@@ -910,7 +910,8 @@ shell_dep_error_t act_array_window(const act_jobs_t *, const char *, act_word_t,
 shell_dep_error_t act_match_decimal(act_jobs_t *, shell_act_report_t *,
                                     const char *,
                                     const shell_conditional_primary_t *, bool,
-                                    bool *) SHELL_NONNULL(1, 2, 3, 4, 6);
+                                    bool *, const shell_source_span_t *)
+    SHELL_NONNULL(1, 2, 3, 4, 6);
 
 bool act_match_word(const char *, shell_source_span_t, bool, act_word_t *)
     SHELL_NONNULL(1, 4);

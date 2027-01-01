@@ -626,8 +626,9 @@ static SHELL_NONNULL(1, 5) shell_conditional_primary_t
         r.operand_lengths[1] = end - p;
         size_t first, after;
         if (portable_capture && (effects || !inside_group) &&
-            conditional_decimal_subject_span(
-                s + r.operands[0], r.operand_lengths[0], &first, &after)) {
+            (effects || conditional_decimal_subject_span(s + r.operands[0],
+                                                         r.operand_lengths[0],
+                                                         &first, &after))) {
           r.predicate = SHELL_CONDITIONAL_DECIMAL_CAPTURE;
           r.unsupported = false;
         }

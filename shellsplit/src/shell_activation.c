@@ -870,9 +870,25 @@ static SHELL_NONNULL(1, 5, 6) shell_dep_error_t
       node->primary.predicate == SHELL_CONDITIONAL_DECIMAL_CAPTURE) {
     if (m->stage)
       return SHELL_DEP_EUNMODELED;
-    return act_match_decimal(
-        &m->jobs, &m->report, m->program->source, &node->primary,
-        m->mode == SHELL_DEP_ENTRY_CHARACTERS_C_POSIX, truth);
+    const shell_conditional_primary_t *q = &node->primary;
+    const char *s = m->program->source;
+    shell_source_span_t x = {(unsigned)q->operands[0],
+                             (unsigned)q->operand_lengths[0]},
+                        name, value;
+    bool resolved = false;
+    if (job_ref(s, x, true, &name) && name.length) {
+      const act_binding_t *b = act_lookup(&m->jobs, s, name);
+      if (!b || b->latent ||
+          (b->kind != ACT_BIND_BYTES && b->kind != ACT_BIND_UNSET))
+        return SHELL_DEP_EUNMODELED;
+      value = b->kind == ACT_BIND_BYTES ? b->value
+                                        : (shell_source_span_t){x.start, 0};
+      resolved = true;
+    }
+    return act_match_decimal(&m->jobs, &m->report, m->program->source,
+                             &node->primary,
+                             m->mode == SHELL_DEP_ENTRY_CHARACTERS_C_POSIX,
+                             truth, resolved ? &value : NULL);
   }
   if (node->operation == SHELL_CONDITION_PRIMARY)
     return primary_truth(m, &node->primary, prior, args, compared, truth,

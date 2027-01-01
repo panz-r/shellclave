@@ -27656,7 +27656,22 @@ static void boolean_capture_writes_follow_reached_primaries(void) {
         r.match_attempts == 1 && seen.width[0] == 2);
 }
 
+static void decimal_subject_uses_live_scalar_bytes(void) {
+  const char *s =
+      "x=inv123; [[ \"$x\" =~ ^inv([0-9]+)$ ]] && bill \"${BASH_REMATCH[1]}\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = e.decimal_matches = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && seen.arg[0] == 5 && seen.width[0] == 3 &&
+        seen.match[0].identity == 1);
+}
+
 int main(void) {
+  decimal_subject_uses_live_scalar_bytes();
   boolean_capture_writes_follow_reached_primaries();
   worker_match_cannot_replace_parent();
   loop_matches_belong_to_list_not_current_register();

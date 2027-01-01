@@ -26,13 +26,18 @@ bool act_match_word(const char *s, shell_source_span_t w, bool quoted,
 shell_dep_error_t act_match_decimal(act_jobs_t *state,
                                     shell_act_report_t *report, const char *s,
                                     const shell_conditional_primary_t *q,
-                                    bool c_locale, bool *truth) {
+                                    bool c_locale, bool *truth,
+                                    const shell_source_span_t *resolved) {
   shell_decimal_capture_t hit;
-  unsigned base = (unsigned)q->operands[0];
+  unsigned base = resolved ? resolved->start : (unsigned)q->operands[0];
   shell_decimal_capture_result_t result =
-      shell_conditional_source_decimal_capture(
-          s + q->operands[1], q->operand_lengths[1], s + base,
-          q->operand_lengths[0], c_locale, &hit);
+      resolved
+          ? shell_conditional_decimal_capture(s + q->operands[1],
+                                              q->operand_lengths[1], s + base,
+                                              resolved->length, c_locale, &hit)
+          : shell_conditional_source_decimal_capture(
+                s + q->operands[1], q->operand_lengths[1], s + base,
+                q->operand_lengths[0], c_locale, &hit);
   if (result == SHELL_DECIMAL_CAPTURE_UNCOVERED)
     return SHELL_DEP_EUNMODELED;
   bool found = result == SHELL_DECIMAL_CAPTURE_MATCH;
