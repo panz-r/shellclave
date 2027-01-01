@@ -31890,7 +31890,21 @@ static void case_lazy_choice_parts(void) {
   CHECK(seen.count == 1 && s[seen.head[0]] == 'h');
 }
 
+static void case_array_parts(void) {
+  const char *s = "a[8]=eu; a[31]=prod; case \"${#a[@]}:${a[8]}:${a[31]}\" in "
+                  "2:eu:prod) hit ;; *) miss ;; esac";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.case_dispatch = true;
+  e.indexed_arrays = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && s[seen.head[0]] == 'h');
+}
+
 int main(void) {
+  case_array_parts();
   case_lazy_choice_parts();
   case_live_and_saved_results();
   case_frame_coordinates();

@@ -50,11 +50,21 @@ shell_dep_error_t act_case_parts(act_program_t *p, shell_source_span_t span,
       bool braces = at < end && s[at] == '{';
       if (braces)
         ++at;
-      if (braces && p->choices) {
+      if (braces && (p->choices || p->indexed_arrays)) {
         unsigned close = at;
         while (close < end && s[close] != '}' && s[close] != '{')
           ++close;
-        if (close < end && s[close] == '}' &&
+        if (close < end && s[close] == '}' && p->indexed_arrays &&
+            act_array_subject(s, (shell_source_span_t){at - 2, close - at + 3},
+                              &w)) {
+          if ((w.role != ACT_SIZE && w.role != ACT_ELEMENT) ||
+              (!positional && w.other == ACT_INDEX))
+            return SHELL_DEP_EUNMODELED;
+          p->words[p->used++] = w;
+          at = close + 1;
+          continue;
+        }
+        if (p->choices && close < end && s[close] == '}' &&
             act_choice_part(s, (shell_source_span_t){at - 2, close - at + 3},
                             &w)) {
           if (!positional && (w.index || w.other_index))
@@ -94,6 +104,15 @@ shell_dep_error_t act_case_parts(act_program_t *p, shell_source_span_t span,
 static shell_dep_error_t piece_value(const act_program_t *p, act_word_t w,
                                      const act_subject_t *frame,
                                      act_subject_t *out) {
+  if (w.role == ACT_SIZE) {
+    const act_array_t *map = act_array_get(frame->bindings, p->source, w.bytes);
+    if (!map)
+      return SHELL_DEP_EUNMODELED;
+    act_status_subject((unsigned char)map->count, out);
+    return SHELL_DEP_OK;
+  }
+  if (w.role == ACT_ELEMENT)
+    return act_subject(p->source, frame->bindings, &w, frame->positional, out);
   if (w.role == ACT_CHOICE) {
     shell_dep_error_t choice =
         act_choose(frame->bindings, p->source, w, frame->positional, &w);
