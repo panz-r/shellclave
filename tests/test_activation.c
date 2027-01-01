@@ -1723,7 +1723,27 @@ static void writer_blocks_only_waits_selecting_its_reader(void) {
         result.reason == ACT_FALLTHROUGH && result.byte == 17 && !t.live);
 }
 
+static void no_request_after_a_blocked_barrier(void) {
+  act_program_t p = {
+      .source = "C drain wait later",
+      .coprocess = FIELD(0, 1),
+      .count = 3,
+      .ops = {{.kind = ACT_DRAIN, .head = FIELD(2, 5), .site = FIELD(0, 7)},
+              {.kind = ACT_WAIT, .site = FIELD(8, 4)},
+              {.head = FIELD(13, 5)}}};
+  seen_t seen = {.status = {9}};
+  shell_act_report_t r;
+  CHECK(act_analyze(&p, observe, &seen, &r) == SHELL_DEP_OK && r.blocked &&
+        r.wait_site.start == 8 && r.pending == 1 && r.writers == 1 &&
+        seen.count == 1 && seen.workers[0] == 1);
+  p.count = 1;
+  seen = (seen_t){.status = {9}};
+  CHECK(act_analyze(&p, observe, &seen, &r) == SHELL_DEP_OK && !r.blocked &&
+        !r.status && r.pending == 1);
+}
+
 int main(void) {
+  no_request_after_a_blocked_barrier();
   writer_blocks_only_waits_selecting_its_reader();
   named_drain_pid_is_not_the_latest_other_launch();
   closing_the_original_leaves_duplicated_writers();

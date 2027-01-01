@@ -38,6 +38,7 @@ typedef struct {
   uint32_t live;
   unsigned activation; /* Zero at root, otherwise the dynamic call identity. */
   bool tested;
+  bool drain; /* Raw provider byte describes completion after EOF only. */
   /* Separate registration snapshot and actual execution argument. */
   bool exit_action, captured, registered_known;
   shell_source_span_t action_name, registered;
@@ -61,6 +62,12 @@ typedef struct {
   uint32_t pending;
   unsigned char status;
   bool aborted;
+  /* A modeled EOF dependency can stop analysis at a blocking wait.
+   * When blocked, status is unavailable, the later list and EXIT
+   * action were not reached, and pending describes the join boundary. */
+  bool blocked;
+  shell_source_span_t wait_site;
+  unsigned writers;
   bool explicit_exit; /* A reached exit, independent of failure inside EXIT. */
   /* Distinguish an explicit ignored EXIT disposition from default.
    * Count reached writes, not merely lexical trap statements. */

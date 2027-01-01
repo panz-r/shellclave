@@ -80,6 +80,7 @@ typedef enum {
   ACT_TRAP,
   ACT_ASSIGN,
   ACT_LOCAL,
+  ACT_DRAIN,
   ACT_SAVE_JOB,
   ACT_WAIT,
   ACT_TERMINATE_LAST,
@@ -115,6 +116,7 @@ typedef struct {
   act_word_t words[ACT_WORDS];
   unsigned used;
   bool errexit, uses_jobs, uses_locale, uses_exit;
+  shell_source_span_t coprocess;
   unsigned character_mode;
 } act_program_t;
 shell_dep_error_t act_analyze(const act_program_t *program,

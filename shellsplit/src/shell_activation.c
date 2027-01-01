@@ -134,6 +134,7 @@ shell_dep_error_t shell_act_netargv(const shell_act_request_t *r, char *bytes,
   return SHELL_DEP_OK;
 }
 
+static unsigned active_count(uint32_t bits);
 typedef struct {
   const act_program_t *program;
   shell_act_model_fn model;
@@ -265,7 +266,17 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         shell_source_span_t selected[SHELL_ACT_ARGS];
         for (unsigned j = 0; j < op->count; ++j)
           selected[j] = p->words[op->words + j].bytes;
-        st = act_join(&m->jobs, p->source, selected, op->count, &raw);
+        act_completion_t joined;
+        st = act_wait_boundary(&m->jobs, p->source, selected, op->count,
+                               &joined);
+        if (st != SHELL_DEP_OK)
+          return st;
+        if (joined.reason == ACT_BLOCKED) {
+          m->report.wait_site = op->site;
+          *out = joined;
+          return SHELL_DEP_OK;
+        }
+        raw = joined.byte;
       }
       if (st != SHELL_DEP_OK)
         return st;
@@ -404,7 +415,16 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         break;
       }
       raw = child.byte;
-    } else if (op->kind == ACT_REQUEST) {
+    } else if (op->kind == ACT_REQUEST || op->kind == ACT_DRAIN) {
+      if (op->kind == ACT_DRAIN) {
+        if (m->worker || m->stack.depth)
+          return SHELL_DEP_EUNMODELED;
+        shell_dep_error_t init =
+            act_drain_start(&m->jobs, p->coprocess, op->site, 0);
+        if (init != SHELL_DEP_OK)
+          return init;
+        m->worker = m->jobs.pipe.child;
+      }
       if (m->report.requests == SHELL_ACT_EVENTS)
         return SHELL_DEP_ETRUNC;
       act_values_t expanded;
@@ -418,6 +438,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                .command = op->head,
                                .args = {expanded.fields, expanded.count},
                                .ordinal = m->report.requests,
+                               .drain = op->kind == ACT_DRAIN,
                                .character_mode = m->mode,
                                .worker = m->worker,
                                .launch = m->worker
@@ -431,6 +452,11 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (st != SHELL_DEP_OK)
         return st;
       ++m->report.requests;
+      if (op->kind == ACT_DRAIN) {
+        m->jobs.pipe.completion = raw;
+        m->worker = 0;
+        raw = 0;
+      }
     } else if (op->kind != ACT_FIXED)
       return SHELL_DEP_EUNMODELED;
     /* A selected arm or iteration already applied errexit at its
@@ -461,6 +487,12 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
   m.report.launches = m.jobs.issued;
   m.report.pending = m.jobs.live;
   m.report.peak_pending = m.jobs.peak;
+  m.report.writers = active_count(m.jobs.pipe.writers);
+  if (result.reason == ACT_BLOCKED) {
+    m.report.blocked = true;
+    *out = m.report;
+    return SHELL_DEP_OK;
+  }
   const act_registration_t *reg = &m.registration;
   m.report.action_ignored = reg->action.kind == ACT_EXIT_IGNORE;
   if (reg->action.kind == ACT_EXIT_CAPTURE ||
