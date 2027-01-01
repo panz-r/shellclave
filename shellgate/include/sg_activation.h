@@ -78,6 +78,9 @@ typedef struct {
   const sg_effect_operand_bytes_t *subjects;
   size_t count;
   shell_source_span_t owner; /* Optional nonempty exact case span. */
+  unsigned member;           /* Nonzero requires a direct external PIPESTATUS
+                              * selector of this one-based stage. Setup failure is not a
+                              * request. */
   bool matched_only; /* Disallow entry by ;& even for an admissible subject. */
   bool same_key; /* Exact declared field, not the current selector binding. */
 } sg_act_handler_t;

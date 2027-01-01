@@ -964,6 +964,9 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
         break;
       }
     }
+  if (allowed && h->member &&
+      (!visit->stage_producer || visit->stage != h->member))
+    allowed = false;
   if (allowed && h->same_key) {
     if (!form->keyed)
       return SHELL_DEP_EUNMODELED;
