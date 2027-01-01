@@ -4978,7 +4978,34 @@ static void dash_path_is_not_ordinary_data_by_default(void) {
   st_policy_free(p);
 }
 
+static void glob_cannot_mint_its_own_delimiter(void) {
+  const char *s = "op -- -*"
+                  "-a";
+  unsigned n = 8;
+  shell_source_span_t names[] = {FIELD(8, 2)};
+  shell_act_directory_t dir = {.names = names, .count = 1};
+  shell_act_entry_t e = clean;
+  e.directory = &dir;
+  e.bank_size = strlen(s);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  st_policy_t *p = shape("op * *");
+  sg_act_form_t f = {.shape = p, .destructive = true};
+  sg_act_rule_t rule = {.check_globs = true, .forms = &f, .count = 1};
+  f.dash_sensitive = true;
+  f.marker = 1;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  const char *made = "op -*---a";
+  names[0] = FIELD(5, 2);
+  shell_source_span_t entries[] = {names[0], FIELD(7, 2)};
+  dir.names = entries;
+  dir.count = 2;
+  e.bank_size = strlen(made);
+  CHECK(sg_act_evaluate(made, 5, &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  glob_cannot_mint_its_own_delimiter();
   dash_path_is_not_ordinary_data_by_default();
   repeated_pattern_spends_the_field_budget_twice();
   pattern_limit_is_per_occurrence();

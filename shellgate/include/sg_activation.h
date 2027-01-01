@@ -63,7 +63,10 @@ typedef struct {
    * owns later operands, including omissions immediately after its head.
    * Unmarked forms are explicitly outside this scope. */
   bool destructive, empty_safe,
-      dash_sensitive;     /* Also exclude leading-dash matches. */
+      dash_sensitive; /* Also exclude leading-dash matches. */
+  /* A one-based actual -- field known by the matched grammar to
+   * end option processing. Never accept a pattern-produced delimiter. */
+  unsigned marker;
   unsigned pattern_limit; /* Optional nonzero cap per word. */
   bool require_pattern;   /* A direct expansion occurrence, even if omitted. */
   const st_policy_t *shape;
@@ -108,7 +111,10 @@ typedef struct {
   const sg_act_helper_t *helper;
   const sg_act_settings_t *settings;
   bool destructive, empty_safe,
-      dash_sensitive;     /* Also exclude leading-dash matches. */
+      dash_sensitive; /* Also exclude leading-dash matches. */
+  /* A one-based actual -- field known by the matched grammar to
+   * end option processing. Never accept a pattern-produced delimiter. */
+  unsigned marker;
   unsigned pattern_limit; /* Optional nonzero cap per word. */
   bool require_pattern;   /* A direct expansion occurrence, even if omitted. */
 } sg_act_selection_t;

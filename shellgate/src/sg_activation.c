@@ -40,7 +40,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
         ((uint32_t)f->write_fields >> request->args.count) ||
         f->key > request->args.count ||
         (selected &&
-         (f->dash_sensitive != selected->dash_sensitive ||
+         (f->marker != selected->marker ||
+          f->dash_sensitive != selected->dash_sensitive ||
           f->pattern_limit != selected->pattern_limit ||
           f->require_pattern != selected->require_pattern ||
           f->empty_safe != selected->empty_safe ||
@@ -57,7 +58,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   }
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
-  sg_act_selection_t found = {.dash_sensitive = selected->dash_sensitive,
+  sg_act_selection_t found = {.marker = selected->marker,
+                              .dash_sensitive = selected->dash_sensitive,
                               .pattern_limit = selected->pattern_limit,
                               .require_pattern = selected->require_pattern,
                               .empty_safe = selected->empty_safe,
@@ -310,6 +312,13 @@ static shell_dep_error_t check_patterns(audit_t *a,
     return SHELL_DEP_OK;
   bool seen = false;
   unsigned total = 0;
+  if (form->marker) {
+    if (form->marker >= end - begin || begin + form->marker > r->args.count)
+      return SHELL_DEP_EUNMODELED;
+    shell_source_span_t marker = r->args.fields[begin + form->marker - 1u];
+    if (marker.length != 2 || memcmp(r->source + marker.start, "--", 2))
+      return SHELL_DEP_EUNMODELED;
+  }
   for (unsigned j = 0; j < r->glob_count; ++j) {
     const shell_act_glob_t *g = r->globs + j;
     if (g->count && g->first < begin && g->first + g->count > begin)
@@ -317,7 +326,11 @@ static shell_dep_error_t check_patterns(audit_t *a,
     if (g->first < begin || g->first >= end || !form->destructive)
       continue;
     seen = true;
-    if (form->dash_sensitive)
+    if (form->marker && g->first < begin + form->marker &&
+        g->first + g->count >= begin + form->marker)
+      return SHELL_DEP_EUNMODELED;
+    if (form->dash_sensitive &&
+        (!form->marker || g->first < begin + form->marker))
       for (unsigned k = 0; k < g->matches; ++k) {
         shell_source_span_t field = r->args.fields[g->first + k];
         if (field.length && r->source[field.start] == '-' &&
