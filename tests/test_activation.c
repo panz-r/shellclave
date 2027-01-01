@@ -12106,7 +12106,27 @@ static void testing_an_outer_function_changes_nested_failure_discipline(void) {
   CHECK(sg_act_paths(s, strlen(s), &e, &rule).complete && result.frame_id == 2);
 }
 
+static void entry_budget_counts_body_not_syntax(void) {
+  const char *s = "f(){ :; }; false && f; f";
+  shell_act_entry_t e = clean;
+  sg_act_frame_t frame = {.definition = FIELD(0, 1)};
+  sg_act_rule_t rule = {.frame = &frame};
+  e.extended_loops = true;
+  frame.minimum_calls = frame.maximum_calls = 1;
+  frame.limit_calls = true;
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "f(){ :; }; for x in a b; do f; done";
+  sg_act_result_t result = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(result.finding == SG_ACT_FRAME_COUNT);
+  CHECK(result.selected_calls == 2 && result.frame_id == 2);
+  s = "f(){ :; }; f >bad";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding == SG_ACT_FRAME_COUNT);
+}
+
 int main(void) {
+  entry_budget_counts_body_not_syntax();
   testing_an_outer_function_changes_nested_failure_discipline();
   remaining_fields_checked_before_pop();
   caller_constraint_does_not_skip_intermediate_frames();

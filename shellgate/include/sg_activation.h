@@ -569,6 +569,10 @@ typedef struct {
   const st_policy_t *remaining;
   /* Require the actual entry context, not merely a set -e prefix. */
   bool require_errexit, require_tested;
+  /* Route-wide demand and optional hard ceiling on actual activations.
+   * A blocked route cannot establish a missing future entry. */
+  unsigned minimum_calls, maximum_calls;
+  bool limit_calls;
 } sg_act_frame_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -787,6 +791,7 @@ typedef enum {
   SG_ACT_FRAME_REMAINDER,
   SG_ACT_FRAME_CALLER,
   SG_ACT_FRAME_CONTEXT,
+  SG_ACT_FRAME_COUNT,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
   SG_ACT_EXIT_FAILED,
@@ -817,6 +822,7 @@ typedef struct {
   unsigned dispatch_id; /* Zero for a handler outside a selected dispatch. */
   unsigned char prior_status; /* SG_ACT_FLOW_STATUS, with other_ordinal. */
   unsigned attempts, distinct_attempts;
+  unsigned selected_calls;
   unsigned
       frame_id; /* One-based failing activation; ordinal is id minus one. */
   unsigned char frame_status;    /* Raw completion for result findings. */

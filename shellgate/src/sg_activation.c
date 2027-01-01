@@ -2010,6 +2010,10 @@ bool sg_act_sources(const shell_act_entry_t *entry, const sg_act_rule_t *rule,
   return true;
 }
 static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
+  if (a->rule->frame && !a->result.report.blocked &&
+      a->result.selected_calls < a->rule->frame->minimum_calls)
+    note(a, SG_ACT_FRAME_COUNT, a->rule->frame->definition,
+         a->result.report.calls);
   shell_source_span_t site;
   if (a->rule->pipeline && a->rule->pipeline->handle_member) {
     for (unsigned j = 0; j < a->result.report.requests; j++) {
@@ -2146,6 +2150,9 @@ static shell_dep_error_t start_call(void *opaque, const char *source,
   if ((f->require_errexit && !call->errexit) ||
       (f->require_tested && !call->tested))
     frame_note(a, call, SG_ACT_FRAME_CONTEXT, 0);
+  ++a->result.selected_calls;
+  if (f->limit_calls && a->result.selected_calls > f->maximum_calls)
+    frame_note(a, call, SG_ACT_FRAME_COUNT, 0);
   if (f->check_caller) {
     const shell_act_call_t *parent = call->caller;
     bool ok = parent ? (parent->name.length == f->caller.length &&
