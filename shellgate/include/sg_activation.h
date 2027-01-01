@@ -81,6 +81,8 @@ typedef struct {
  * The search directory is also the helper's certified CWD; a missing
  * value cannot establish a relative target from the parent's CWD. */
 struct sg_act_helper {
+  /* True only when the wrapper preserves the entire tracked projection. */
+  bool same_environment;
   unsigned field;
   const shell_act_search_t *search;
   const sg_act_form_t *forms;

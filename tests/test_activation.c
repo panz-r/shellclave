@@ -4021,6 +4021,58 @@ static void environment_selector_is_not_a_direct_setting(void) {
   st_policy_free(p);
 }
 
+static void helper_environment_is_not_implicit(void) {
+  st_policy_t *parent = shape("wrap * *"), *inner = shape("tool *");
+  shell_act_candidate_t table[] = {{"/a/wrap", 7, 11}, {"/b/tool", 7, 22}};
+  shell_act_search_t outer = {
+      .candidates = table, .count = 2, .path = "/a", .length = 2};
+  shell_act_search_t nested = outer;
+  nested.path = "/b";
+  shell_act_entry_t e = clean;
+  e.search = &outer;
+  sg_act_access_t empty = {0};
+  sg_act_form_t child = {.shape = inner,
+                         .executable = 22,
+                         .access = &empty,
+                         .writes_known = true,
+                         .write_fields = 1};
+  sg_act_helper_t spec = {
+      .field = 1, .forms = &child, .count = 1, .search = &nested};
+  sg_act_form_t f = {.shape = parent,
+                     .helper = &spec,
+                     .raw = 6,
+                     .access = &empty,
+                     .writes_known = true};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_pair_t pair = {11, 22};
+  rule.check_helpers = true;
+  rule.pairs = &pair;
+  rule.pair_count = 1;
+  sg_act_choice_t choices[] = {{{"yes", 3}, {.mask = 3, .on = 3}},
+                               {{"no", 2}, {.mask = 3}}};
+  sg_act_values_t map = {.choices = choices, .count = 2, .footprint = 3};
+  sg_act_env_setting_t binding = {.name = {"MODE", 4}, .values = &map};
+  sg_act_settings_t neutral = {0}, cfg = {.environment = &binding,
+                                          .environment_count = 1,
+                                          .require_on = 3};
+  f.settings = &neutral;
+  child.settings = &cfg;
+  rule.check_settings = true;
+  const char *s = "wrap tool /a/xMODEyes";
+  shell_act_initial_t init = {
+      .name = FIELD(14, 4), .value = FIELD(18, 3), .exported = true};
+  e.initial = &init;
+  e.initial_count = 1;
+  e.bank_size = strlen(s);
+  CHECK(sg_act_evaluate(s, 14, &e, &rule).status == SG_EFFECT_UNKNOWN);
+  spec.same_environment = true;
+  CHECK(sg_act_evaluate(s, 14, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  choices[0].delta.on = 0;
+  CHECK(sg_act_evaluate(s, 14, &e, &rule).helper == 22);
+  st_policy_free(parent);
+  st_policy_free(inner);
+}
+
 static void short_index_is_scoped_and_demand_driven(void) {
   st_policy_t *p = shape("fetch *");
   sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
@@ -4050,6 +4102,7 @@ static void short_index_is_scoped_and_demand_driven(void) {
 
 int main(void) {
   short_index_is_scoped_and_demand_driven();
+  helper_environment_is_not_implicit();
   environment_selector_is_not_a_direct_setting();
   empty_mode_need_not_be_absent();
   effective_settings_read_the_live_export();

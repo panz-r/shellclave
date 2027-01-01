@@ -922,6 +922,8 @@ shell_dep_error_t sg_act_helper_select(const shell_act_request_t *parent,
     return st;
   if (f.helper || f.role != SG_ACT_OTHER)
     return SHELL_DEP_EUNMODELED;
+  if (spec->same_environment)
+    child.environment = parent->environment;
   *view = child;
   *selection = f;
   return SHELL_DEP_OK;
