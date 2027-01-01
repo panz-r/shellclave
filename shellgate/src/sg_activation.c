@@ -4981,19 +4981,31 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
           ++a->frames[d].cursor_attempts;
       }
       if (contract->cursor && contract->cursor->acknowledged) {
-        if (!f.keyed || f.alternative)
+        const sg_act_cursor_t *q = contract->cursor;
+        if ((!q->batch_from && !f.keyed) || f.alternative)
           return SHELL_DEP_EUNMODELED;
         unsigned j = a->frames[d].acknowledged;
-        if (r->stage || r->child != owner->shell ||
-            r->worker != owner->worker || j >= owner->entry.count ||
-            !key_equal(r->source, f.key, owner->entry.fields[j]) ||
-            (contract->same_origin &&
-             owner->entry.fields[j].start != f.key.start))
-          frame_note(a, owner, SG_ACT_FRAME_SKIP, f.raw);
-        else if (contract->cursor->credit
-                     ? permits_byte(contract->cursor->credit, f.raw)
-                     : !f.raw)
-          ++a->frames[d].acknowledged;
+        unsigned first = q->batch_from ? q->batch_from - 1 : 0;
+        unsigned width =
+            q->batch_from ? (first < r->args.count ? r->args.count - first : 0)
+                          : 1;
+        bool ok = !r->stage && r->child == owner->shell &&
+                  r->worker == owner->worker && width &&
+                  j <= owner->entry.count && width <= owner->entry.count - j;
+        for (unsigned k = 0; ok && k < width; ++k) {
+          shell_source_span_t got =
+              q->batch_from ? r->args.fields[first + k] : f.key;
+          shell_source_span_t expected = owner->entry.fields[j + k];
+          ok = key_equal(r->source, got, expected) &&
+               (!contract->same_origin || got.start == expected.start);
+        }
+        if (!ok)
+          frame_note(a, owner,
+                     q->batch_from ? SG_ACT_FRAME_VECTOR_BATCH
+                                   : SG_ACT_FRAME_SKIP,
+                     f.raw);
+        else if (q->credit ? permits_byte(q->credit, f.raw) : !f.raw)
+          a->frames[d].acknowledged += width;
       }
       if (contract->cursor && contract->cursor->pending_limit &&
           a->frames[d].acknowledged >
@@ -6989,6 +7001,9 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->frame && rule->frame->cursor &&
+      (rule->frame->cursor->batch_from && !rule->frame->cursor->acknowledged))
+    return true;
   if (rule->frame && rule->frame->cursor &&
       (rule->frame->cursor->retired_facts && !rule->ledger))
     return true;
