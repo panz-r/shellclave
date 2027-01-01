@@ -1481,6 +1481,10 @@ typedef struct {
   sg_effect_operand_bytes_t name;
   bool bounded;
   int64_t low, high; /* Inclusive body-entry range. */
+  /* First value per dynamic owner and exact signed progression.
+   * Progress compares body-entry values across continue and fallthrough. */
+  bool start_at, stride;
+  int64_t start, step;
 } sg_act_counter_t;
 /* One exact loop site in the same immutable source bank. A dynamic
  * body entry starts fresh evidence. Guard probes are not body entries.
@@ -2269,6 +2273,7 @@ typedef enum {
   SG_ACT_PASS_STALE,
   SG_ACT_COUNTER_RANGE,
   SG_ACT_COUNTER_NAME,
+  SG_ACT_COUNTER_PROGRESS,
   SG_ACT_PASS_DOMAIN,
   SG_ACT_PASS_ELEMENT,
   SG_ACT_SOURCE_VERSION,

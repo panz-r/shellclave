@@ -942,6 +942,16 @@ counter_event(void *opaque, const shell_act_iteration_t *v,
     counter_note(a, v, ordinal, v->pass + 1, SG_ACT_COUNTER_NAME);
   if (q->bounded && (v->index < q->low || v->index > q->high))
     counter_note(a, v, ordinal, v->pass + 1, SG_ACT_COUNTER_RANGE);
+  if (!v->pass && q->start_at && v->index != q->start)
+    counter_note(a, v, ordinal, 1, SG_ACT_COUNTER_PROGRESS);
+  if (v->pass && q->stride) {
+    if (!v->previous_measured)
+      return SHELL_DEP_EUNMODELED;
+    if ((q->step > 0 && v->previous_index > INT64_MAX - q->step) ||
+        (q->step < 0 && v->previous_index < INT64_MIN - q->step) ||
+        v->index != v->previous_index + q->step)
+      counter_note(a, v, ordinal, v->pass + 1, SG_ACT_COUNTER_PROGRESS);
+  }
   ++a->result.counted_bodies;
   return SHELL_DEP_OK;
 }

@@ -129,6 +129,9 @@ typedef struct shell_act_iteration {
   shell_source_span_t counter;
   int64_t index;
   unsigned counter_scope;
+  /* Previous arithmetic body entry, not the value after the body. */
+  int64_t previous_index;
+  bool previous_measured;
 } shell_act_iteration_t;
 /* Callback-lifetime dynamic case context. The same frozen subject
  * backs all arm visits for a dispatch. An unconditional fall-through

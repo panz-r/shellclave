@@ -3117,6 +3117,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
             return SHELL_DEP_EUNMODELED;
           continue;
         }
+        visit.previous_measured = visit.measured;
+        visit.previous_index = visit.index;
         ++visit.pass;
         visit.id = ++m->report.iterations;
         m->iteration = &visit;
