@@ -2349,18 +2349,22 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         undo_setup(p, op, &caller, &m->fds);
       /* Bash unwinds functions before an ordinary shell exit, but an
        * explicit exit runs EXIT with its active dynamic environment. */
-      if (child.reason != ACT_TERMINATE)
+      if (child.reason != ACT_TERMINATE && child.reason != ACT_IMAGE_ERROR)
         act_unbind(&m->jobs, m->stack.depth);
       unsigned level = m->stack.depth;
       if (m->local_flags[level]) {
-        if (child.reason != ACT_TERMINATE || m->worker)
+        if ((child.reason != ACT_TERMINATE &&
+             child.reason != ACT_IMAGE_ERROR) ||
+            m->worker)
           m->options = (m->options & ~(unsigned)SHELL_ACT_OFF) |
                        (m->local_flags[level] & SHELL_ACT_OFF);
         m->pipefail = m->local_pipefail[level];
         m->local_flags[level] = 0;
       }
       if (m->saved_path[level].declared) {
-        if (child.reason != ACT_TERMINATE || m->worker) {
+        if ((child.reason != ACT_TERMINATE &&
+             child.reason != ACT_IMAGE_ERROR) ||
+            m->worker) {
           m->path = m->saved_path[level].value;
           m->path_set = m->saved_path[level].known;
         }
@@ -2382,8 +2386,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         return st;
       if (child.reason == ACT_BREAKING || child.reason == ACT_CONTINUING)
         return SHELL_DEP_EUNMODELED;
-      if (child.reason == ACT_HANDOFF || child.reason == ACT_ABORT ||
-          child.reason == ACT_TERMINATE) {
+      if (child.reason == ACT_IMAGE_ERROR || child.reason == ACT_HANDOFF ||
+          child.reason == ACT_ABORT || child.reason == ACT_TERMINATE) {
         current = child;
         break;
       }
@@ -2478,10 +2482,12 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
             return SHELL_DEP_EUNMODELED;
           if ((mode != SHELL_ACT_NOT_FOUND && mode != SHELL_ACT_UNUSABLE) ||
               op->override_path || op->environment_name.length || m->stage ||
-              m->child || m->worker || op->capture.length || m->stack.depth)
+              m->child || m->worker || op->capture.length)
             return SHELL_DEP_EUNMODELED;
           ++m->report.image_failures;
           raw = mode == SHELL_ACT_UNUSABLE ? 126u : 127u;
+          m->exit_depth = m->stack.depth;
+          m->exit_activation = m->activations[m->exit_depth];
           *out = (act_completion_t){.byte = raw, .reason = ACT_IMAGE_ERROR};
           return SHELL_DEP_OK;
         }

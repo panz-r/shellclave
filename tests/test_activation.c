@@ -24916,7 +24916,27 @@ static void failed_image_has_a_fatal_status_but_no_external_request(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void
+fatal_exec_reaches_exit_with_the_inner_activation_still_visible(void) {
+  const char *s = "f(){ local id=B; exec missing; late; }; id=A; trap 'receipt "
+                  "\"$id\"' EXIT; f || recover";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.handoffs = true;
+  unsigned image_mode = SHELL_ACT_NOT_FOUND;
+  e.image_outcomes = image_result;
+  e.image_context = &image_mode;
+  e.exit_actions = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.action_ran && r.before_action == 127 && r.fatal_image &&
+        r.status == 127 && seen.count == 1 && seen.depth[0] == 1 &&
+        seen.arg[0] == (unsigned)(strchr(s, 'B') - s));
+}
+
 int main(void) {
+  fatal_exec_reaches_exit_with_the_inner_activation_still_visible();
   failed_image_has_a_fatal_status_but_no_external_request();
   handoff_barrier_precedes_implicit_teardown_and_successor_restores();
   successor_side_effects_do_not_establish_their_own_preconditions();
