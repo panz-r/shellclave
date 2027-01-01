@@ -35471,7 +35471,7 @@ static void counter_request_keys(void) {
     rule.counter = &q;
     f.pass_event = true;
     f.key = 1;
-    q.key_is_counter = q.exclusive = q.descendants = true;
+    q.key_is_counter = q.current = q.exclusive = q.descendants = true;
     sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
     CHECK(got.status == SG_EFFECT_NO_MATCH);
     {
@@ -35499,6 +35499,19 @@ static void counter_request_keys(void) {
       view.numbers = &alt;
       sg_act_result_t bad = sg_act_evaluate(other, length, &view, &rule);
       CHECK(bad.finding == SG_ACT_COUNTER_KEY);
+    }
+    {
+      char other[4096] = "for ((i=1;i<2;i++)); do i=2; hit 1; done";
+      unsigned length = (unsigned)strlen(other);
+      shell_act_numbers_t alt;
+      shell_source_span_t slots[41];
+      CHECK(shell_act_prepare_numbers(other, length, sizeof other, -8, 41,
+                                      slots, &alt) == SHELL_DEP_OK);
+      shell_act_entry_t view = e;
+      view.bank_size = alt.used;
+      view.numbers = &alt;
+      sg_act_result_t bad = sg_act_evaluate(other, length, &view, &rule);
+      CHECK(bad.finding == SG_ACT_COUNTER_STALE);
     }
     st_policy_free(a);
   }

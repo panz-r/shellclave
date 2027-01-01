@@ -1101,6 +1101,8 @@ static shell_dep_error_t counter_request(audit_t *a,
     return SHELL_DEP_EUNMODELED;
   if (q->key_is_counter && !key_equal(a->bank, v->counter_value, f->key))
     counter_note(a, v, r->ordinal, v->pass, SG_ACT_COUNTER_KEY);
+  if (q->current && !shell_act_counter_current(r, v))
+    counter_note(a, v, r->ordinal, v->pass, SG_ACT_COUNTER_STALE);
   return SHELL_DEP_OK;
 }
 static shell_dep_error_t pass_event(audit_t *a,
