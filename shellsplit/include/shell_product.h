@@ -60,6 +60,18 @@ shell_product_prepare(char *bank, size_t used, size_t capacity,
                       const shell_source_span_t *words, unsigned count,
                       shell_product_t *scratch, shell_product_table_t *out)
     SHELL_NONNULL(1, 4, 6, 7);
+/* Resolve exactly one source word or a nonempty interval in a
+ * single generated occurrence. All references borrow a successful
+ * unchanged table. A boundary-crossing interval returns false. */
+const shell_product_t *shell_product_site(const shell_product_table_t *,
+                                          shell_source_span_t) SHELL_NONNULL(1);
+typedef struct {
+  const shell_product_t *site;
+  unsigned rank, offset;
+  bool whole;
+} shell_product_ref_t;
+bool shell_product_find(const shell_product_table_t *, shell_source_span_t,
+                        shell_product_ref_t *) SHELL_NONNULL(1, 3);
 #ifdef __cplusplus
 }
 #endif

@@ -30266,7 +30266,27 @@ prepared_products_reserve_distinct_offsets_even_for_duplicates(void) {
                               &table) == SHELL_DEP_EUNMODELED);
 }
 
+static void interior_product_lookups_never_cross_field_boundaries(void) {
+  char bank[4096] = "op {a,a} --to-{xx,yy}";
+  unsigned n = strlen(bank);
+  shell_source_span_t words[] = {FIELD(3, 5), FIELD(9, 12)};
+  shell_product_t records[2];
+  shell_product_table_t table = {0};
+  CHECK(shell_product_prepare(bank, n, sizeof bank, words, 2, records,
+                              &table) == SHELL_DEP_OK);
+  shell_product_ref_t ref;
+  CHECK(shell_product_site(&table, words[1]) == records + 1 &&
+        !shell_product_site(&table, FIELD(words[1].start, 1)));
+  CHECK(shell_product_find(&table, FIELD(n + 1, 1), &ref) && ref.rank == 1 &&
+        ref.whole);
+  CHECK(shell_product_find(&table, FIELD(table.used - 2, 2), &ref) &&
+        ref.site == records + 1 && ref.offset == 5 && !ref.whole);
+  CHECK(!shell_product_find(&table, FIELD(n + 1, 2), &ref) &&
+        !shell_product_find(&table, FIELD(n, 0), &ref));
+}
+
 int main(void) {
+  interior_product_lookups_never_cross_field_boundaries();
   prepared_products_reserve_distinct_offsets_even_for_duplicates();
   ranked_brace_fields_vary_the_last_list_first();
   uncertain_batch_size_keeps_rendered_and_skipped_sets_separate();

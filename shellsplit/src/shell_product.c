@@ -116,6 +116,51 @@ shell_product_prepare(char *bank, size_t used, size_t capacity,
   *out = (shell_product_table_t){scratch, count, (unsigned)used, cursor};
   return SHELL_DEP_OK;
 }
+const shell_product_t *shell_product_site(const shell_product_table_t *t,
+                                          shell_source_span_t w) {
+  unsigned lo = 0, hi = t->count;
+  while (lo < hi) {
+    unsigned mid = lo + (hi - lo) / 2u;
+    if (t->items[mid].word.start < w.start)
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+  if (lo == t->count)
+    return NULL;
+  const shell_product_t *r = t->items + lo;
+  return r->word.start == w.start && r->word.length == w.length ? r : NULL;
+}
+bool shell_product_find(const shell_product_table_t *t,
+                        shell_source_span_t value, shell_product_ref_t *out) {
+  if (!value.length || value.start < t->base || value.start >= t->used)
+    return false;
+  unsigned lo = 0, hi = t->count;
+  while (lo + 1 < hi) {
+    unsigned mid = lo + (hi - lo) / 2u;
+    if (t->items[mid].offsets[0] <= value.start)
+      lo = mid;
+    else
+      hi = mid;
+  }
+  const shell_product_t *r = t->items + lo;
+  lo = 0;
+  hi = r->plan.count;
+  while (lo + 1 < hi) {
+    unsigned mid = lo + (hi - lo) / 2u;
+    if (r->offsets[mid] <= value.start)
+      lo = mid;
+    else
+      hi = mid;
+  }
+  if (value.length > r->offsets[lo + 1u] - value.start)
+    return false;
+  unsigned offset = value.start - r->offsets[lo];
+  *out = (shell_product_ref_t){r, lo, offset,
+                               !offset && value.length == r->offsets[lo + 1u] -
+                                                              value.start};
+  return true;
+}
 shell_dep_error_t shell_product_render(const shell_product_plan_t *p,
                                        const char *word, unsigned rank,
                                        char *out, size_t capacity,
