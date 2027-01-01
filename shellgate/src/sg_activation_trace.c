@@ -48,6 +48,11 @@ shell_dep_error_t sg_trace_request(sg_trace_t *t, const shell_act_request_t *r,
     }
   if (q->suffix > r->args.count + 1u)
     return SHELL_DEP_EUNMODELED;
+  if (q->raw) {
+    st = sg_trace_put(t, 3, &form->raw, 1);
+    if (st)
+      return st;
+  }
   return SHELL_DEP_OK;
 }
 void sg_trace_close(sg_trace_t *t) { t->end[t->count++] = t->used; }

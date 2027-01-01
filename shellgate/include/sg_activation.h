@@ -574,6 +574,7 @@ typedef struct {
                       positions refuse comparison. */
   unsigned suffix; /* Also include this one-based argument through the end. A
                       boundary just past the end is valid. */
+  bool raw;        /* Include the chosen raw result on every visible request. */
 } sg_act_public_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
