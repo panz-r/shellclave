@@ -16731,7 +16731,27 @@ capture_use_checks_dynamic_activation_not_definition_identity(void) {
   st_policy_free(b);
 }
 
+static void
+raw_read_uses_decoder_offsets_including_empty_and_partial_fields(void) {
+  const char bank[] = "xxA::B\nC:D";
+  shell_record_reader_t q = {
+      .delimiter = '\n', .raw = true, .target_count = 3, .ifs = {":", 1}};
+  shell_act_record_t row;
+  CHECK(shell_act_scan(bank, 10, FIELD(2, 8), 0, &q, &row) == SHELL_DEP_OK &&
+        !row.status && row.next == 5 && row.count == 3 &&
+        row.fields[0].start == 2 && !row.fields[1].length &&
+        row.fields[2].start == 5);
+  CHECK(shell_act_scan(bank, 10, FIELD(2, 8), row.next, &q, &row) ==
+            SHELL_DEP_OK &&
+        row.status == 1 && row.start == 5 && row.next == 8 &&
+        row.fields[1].start == 9 && !row.fields[2].length);
+  CHECK(shell_act_scan(bank, 10, FIELD(2, 9), 0, &q, &row) ==
+            SHELL_DEP_EUNMODELED &&
+        row.next == 8);
+}
+
 int main(void) {
+  raw_read_uses_decoder_offsets_including_empty_and_partial_fields();
   capture_use_checks_dynamic_activation_not_definition_identity();
   receipt_from_prior_iteration_cannot_authorize_next_pass();
   loop_receipt_follows_snapshot_not_rebound_source();

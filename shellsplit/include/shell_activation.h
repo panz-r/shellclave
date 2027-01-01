@@ -1,5 +1,6 @@
 #ifndef SHELL_ACTIVATION_H
 #define SHELL_ACTIVATION_H
+#include "shell_records.h"
 #include "shell_source.h"
 #ifdef __cplusplus
 extern "C" {
@@ -14,6 +15,21 @@ typedef struct {
   const shell_source_span_t *fields;
   unsigned count;
 } shell_act_args_t;
+/* One raw Bash read from a declared immutable bank span. start and
+ * next are relative cursor offsets; assigned fields are absolute bank
+ * spans in destination order. Failure at EOF still supplies values.
+ * The bank and reader are borrowed, out is disjoint and unchanged on
+ * refusal. Only contiguous source-backed projections are certified. */
+typedef struct {
+  unsigned start, next, count;
+  unsigned char status;
+  shell_source_span_t fields[SHELL_ACT_ARGS];
+} shell_act_record_t;
+shell_dep_error_t shell_act_scan(const char *bank, size_t size,
+                                 shell_source_span_t input, unsigned offset,
+                                 const shell_record_reader_t *reader,
+                                 shell_act_record_t *out)
+    SHELL_NONNULL(1, 5, 6);
 /* Bash positional slices omit $0 here. Positive offsets are one-based,
  * negative offsets count from one beyond the last argument. Unsupported
  * parameters leave out unchanged. An omitted extent selects the tail. */

@@ -1,0 +1,45 @@
+#include "shell_activation_internal.h"
+#include <string.h>
+
+shell_dep_error_t shell_act_scan(const char *bank, size_t size,
+                                 shell_source_span_t input, unsigned offset,
+                                 const shell_record_reader_t *reader,
+                                 shell_act_record_t *out) {
+  if (size > SHELL_RECORD_INPUT_LIMIT || reader->target_count > SHELL_ACT_ARGS)
+    return SHELL_DEP_ETRUNC;
+  if (input.start > size || input.length > size - input.start ||
+      offset > input.length || !reader->raw)
+    return SHELL_DEP_EUNMODELED;
+  const char *base = bank + input.start;
+  shell_record_table_t table = {
+      .count = 1,
+      .fd = {1},
+      .opens = {{.input = {base, input.length}, .offset = offset}}};
+  shell_record_read_t decoded;
+  shell_record_status_t status =
+      shell_record_assign(&table, 0, reader, &decoded);
+  if (status != SHELL_RECORD_OK)
+    return status == SHELL_RECORD_LIMITED ? SHELL_DEP_ETRUNC
+                                          : SHELL_DEP_EUNMODELED;
+  shell_act_record_t row = {.start = offset,
+                            .next = (unsigned)decoded.end,
+                            .count = decoded.assigned.count,
+                            .status = decoded.status};
+  size_t taken = decoded.end - offset;
+  if (taken && !reader->exact &&
+      base[decoded.end - 1u] == (char)reader->delimiter)
+    --taken;
+  if (memchr(base + offset, 0, taken))
+    return SHELL_DEP_EUNMODELED;
+  for (unsigned j = 0; j < row.count; ++j) {
+    shell_dep_read_literal_field_t field = decoded.assigned.fields[j];
+    if (field.offset > taken || field.length > taken - field.offset ||
+        memcmp(base + offset + field.offset,
+               decoded.assigned.bytes + field.offset, field.length))
+      return SHELL_DEP_EUNMODELED;
+    row.fields[j] = (shell_source_span_t){input.start + offset + field.offset,
+                                          field.length};
+  }
+  *out = row;
+  return SHELL_DEP_OK;
+}
