@@ -272,6 +272,7 @@ typedef struct {
   unsigned credit_owner[2];
   uint16_t arm_failure[ACT_STEPS + 1], handler_request[2];
   shell_source_span_t arm_key[ACT_STEPS + 1];
+  uint16_t visited[ACT_STEPS + 1];
   uint16_t handled[ACT_STEPS + 1];
   uint16_t branch_events[ACT_STEPS + 1], branch_attempts[ACT_STEPS + 1];
   uint16_t last_failure[ACT_STEPS + 1];
@@ -5237,6 +5238,7 @@ static void close_arm(void *opaque, const shell_act_case_t *v, unsigned ordinal,
   a->arm_count[id] = 0;
   if (!selected_case(q, v) || a->result.finding != SG_ACT_CLEAR)
     return;
+  ++a->visited[id];
   if (failed && end.forwarded != failed) {
     note(a, SG_ACT_ARM_MASKED, v->arm, ordinal);
     a->result.other_ordinal = failed - 1;
@@ -5261,6 +5263,18 @@ static void close_arm(void *opaque, const shell_act_case_t *v, unsigned ordinal,
 static void close_case(void *opaque, const shell_act_case_t *visit,
                        unsigned ordinal) {
   audit_t *a = opaque;
+  const sg_act_arm_rule_t *q = a->rule->arms;
+  if (q && (!q->owner.length || (q->owner.start == visit->site.start &&
+                                 q->owner.length == visit->site.length))) {
+    unsigned n = a->visited[visit->identity];
+    if ((n < q->least_visits || (q->most_visits && n > q->most_visits)) &&
+        a->result.finding == SG_ACT_CLEAR) {
+      note(a, SG_ACT_ARM_COVERAGE, visit->site, ordinal);
+      a->result.dispatch_id = visit->identity;
+    }
+  }
+  if (!a->rule->required_case.length)
+    return;
   shell_source_span_t site = a->rule->required_case;
   if (site.start != visit->site.start || site.length != visit->site.length)
     return;
@@ -5944,6 +5958,9 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->arms && rule->arms->most_visits &&
+      rule->arms->least_visits > rule->arms->most_visits)
+    return true;
   if (rule->arms && rule->arms->steps > 2u * SHELL_ACT_EVENTS)
     return true;
   if (rule->arms && (rule->arms->kinds & ~7u))
@@ -6088,7 +6105,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
       p.on_list = audit_list;
     if (rule->arms)
       p.on_arm_end = close_arm;
-    if (rule->check_handlers && rule->required_case.length)
+    if (rule->check_handlers && (rule->required_case.length || rule->arms))
       p.on_case_end = close_case;
     if (rule->write)
       p.on_write = audit_write;
@@ -6173,7 +6190,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
     p.on_list = audit_list;
   if (rule->arms)
     p.on_arm_end = close_arm;
-  if (rule->check_handlers && rule->required_case.length)
+  if (rule->check_handlers && (rule->required_case.length || rule->arms))
     p.on_case_end = close_case;
   if (rule->write)
     p.on_write = audit_write;
