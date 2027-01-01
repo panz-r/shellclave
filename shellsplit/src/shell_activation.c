@@ -1467,7 +1467,7 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   }
   for (unsigned i = 0; i < r->count; ++i) {
     if (r->words[i].role == ACT_PATHNAME) {
-      if (op.kind != ACT_REQUEST)
+      if (op.kind != ACT_REQUEST && op.kind != ACT_REPLACE)
         return SHELL_DEP_EUNMODELED;
       p->uses_patterns = true;
     } else if (!function && r->words[i].role != ACT_LITERAL &&

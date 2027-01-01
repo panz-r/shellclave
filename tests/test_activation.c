@@ -5107,7 +5107,37 @@ static void typed_replacement_retires_stale_pattern_evidence(void) {
         seen.globs[1] == 1 && !seen.globs[2]);
 }
 
+static void set_glob_guard_binds_the_replaced_frame(void) {
+  const char *s = "f(){ set -- *.x; (( $# )) && op \"$@\"; }; f ignored"
+                  "a.xb.x";
+  unsigned n = 50;
+  shell_source_span_t names[] = {FIELD(50, 3), FIELD(53, 3)};
+  shell_act_directory_t dir = {.names = names, .count = 2};
+  shell_act_entry_t e = clean;
+  e.directory = &dir;
+  e.bank_size = strlen(s);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  st_policy_t *p = shape("op * *");
+  sg_act_form_t f = {.shape = p, .destructive = true};
+  sg_act_rule_t rule = {.check_globs = true, .forms = &f, .count = 1};
+  f.require_pattern = true;
+  sg_act_result_t r = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.report.requests == 1);
+  dir.count = 0;
+  e.glob_options = SHELL_ACT_NULL;
+  r = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && !r.report.requests &&
+        r.report.status == 1);
+  e.glob_options = 0;
+  st_policy_free(p);
+  p = shape("op *");
+  f.shape = p;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_UNMATCHED);
+  st_policy_free(p);
+}
+
 int main(void) {
+  set_glob_guard_binds_the_replaced_frame();
   typed_replacement_retires_stale_pattern_evidence();
   copied_vector_does_not_change_filename_roles();
   an_empty_vector_can_have_multiple_omissions();
