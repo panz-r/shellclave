@@ -12090,7 +12090,24 @@ static void remaining_fields_checked_before_pop(void) {
   st_policy_free(allow);
 }
 
+static void testing_an_outer_function_changes_nested_failure_discipline(void) {
+  const char *s = "set -e; f(){ true; }; g(){ f; }; g";
+  shell_act_entry_t e = clean;
+  sg_act_frame_t frame = {.definition = FIELD(0, 1)};
+  sg_act_rule_t rule = {.frame = &frame};
+  frame.definition = FIELD(8, 1);
+  frame.require_errexit = true;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "set -e; f(){ true; }; g(){ f; }; g || :";
+  sg_act_result_t result = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(result.finding == SG_ACT_FRAME_CONTEXT);
+  frame.require_errexit = false;
+  frame.require_tested = true;
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).complete && result.frame_id == 2);
+}
+
 int main(void) {
+  testing_an_outer_function_changes_nested_failure_discipline();
   remaining_fields_checked_before_pop();
   caller_constraint_does_not_skip_intermediate_frames();
   function_input_shape_uses_expanded_call_not_body();

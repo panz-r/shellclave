@@ -567,6 +567,8 @@ typedef struct {
   /* Optional trie over name and actual remaining fields just before
    * normal function completion. An abrupt exit cannot qualify. */
   const st_policy_t *remaining;
+  /* Require the actual entry context, not merely a set -e prefix. */
+  bool require_errexit, require_tested;
 } sg_act_frame_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -784,6 +786,7 @@ typedef enum {
   SG_ACT_FRAME_INPUT,
   SG_ACT_FRAME_REMAINDER,
   SG_ACT_FRAME_CALLER,
+  SG_ACT_FRAME_CONTEXT,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
   SG_ACT_EXIT_FAILED,

@@ -2143,6 +2143,9 @@ static shell_dep_error_t start_call(void *opaque, const char *source,
   const sg_act_frame_t *f = a->rule->frame;
   if (!selected_frame(f, call))
     return SHELL_DEP_OK;
+  if ((f->require_errexit && !call->errexit) ||
+      (f->require_tested && !call->tested))
+    frame_note(a, call, SG_ACT_FRAME_CONTEXT, 0);
   if (f->check_caller) {
     const shell_act_call_t *parent = call->caller;
     bool ok = parent ? (parent->name.length == f->caller.length &&

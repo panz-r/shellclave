@@ -1171,6 +1171,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           .site = op->site,
           .name = p->defs[d].name,
           .identity = m->report.calls,
+          .errexit = p->errexit && !context.tested,
           .tested = context.tested};
       if (p->on_enter) {
         st = p->on_enter(m->context, p->source, &active);

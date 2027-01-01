@@ -170,6 +170,7 @@ typedef struct shell_act_call {
   shell_source_span_t site, name;
   unsigned identity;
   bool tested;
+  bool errexit; /* Effective in this body, after inherited suppression. */
 } shell_act_call_t;
 /* The provider receives only a reached request. The source and argv
  * borrow immutable storage for this callback. Supply a known raw byte
