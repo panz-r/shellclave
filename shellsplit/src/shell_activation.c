@@ -152,6 +152,10 @@ typedef struct {
   unsigned mode;
   shell_source_span_t path;
   bool path_set;
+  struct {
+    bool declared, known;
+    shell_source_span_t value;
+  } saved_path[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
   /* One reusable save area. Nested asynchronous submissions are not
    * admitted; synchronous nested frames see the same worker state. */
   act_binding_t parent[ACT_OPS];
@@ -450,7 +454,17 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         } else
           frame->offset += op->value;
       }
-    } else if (op->kind == ACT_PATH) {
+    } else if (op->kind == ACT_PATH || op->kind == ACT_LOCAL_PATH) {
+      if (op->kind == ACT_LOCAL_PATH) {
+        unsigned d = m->stack.depth;
+        if (!d)
+          return SHELL_DEP_EUNMODELED;
+        if (!m->saved_path[d].declared) {
+          m->saved_path[d].declared = true;
+          m->saved_path[d].value = m->path;
+          m->saved_path[d].known = m->path_set;
+        }
+      }
       if (!p->search)
         return SHELL_DEP_EUNMODELED;
       act_values_t values;
@@ -552,6 +566,14 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
        * explicit exit runs EXIT with its active dynamic environment. */
       if (child.reason != ACT_TERMINATE)
         act_unbind(&m->jobs, m->stack.depth);
+      unsigned level = m->stack.depth;
+      if (m->saved_path[level].declared) {
+        if (child.reason != ACT_TERMINATE || m->worker) {
+          m->path = m->saved_path[level].value;
+          m->path_set = m->saved_path[level].known;
+        }
+        m->saved_path[level].declared = false;
+      }
       act_leave(&m->stack);
       if (st != SHELL_DEP_OK)
         return st;
@@ -1084,9 +1106,9 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   if (r->assign)
     op.kind = r->local ? ACT_LOCAL : ACT_ASSIGN;
   if ((r->assign || r->save) && spelling(p->source, r->head, "PATH")) {
-    if (r->local || r->save)
+    if (r->save)
       return SHELL_DEP_EUNMODELED;
-    op.kind = ACT_PATH;
+    op.kind = r->local ? ACT_LOCAL_PATH : ACT_PATH;
   }
   if ((r->assign || r->save) && spelling(p->source, r->head, "LC_ALL")) {
     if (r->local || r->save || r->words[0].role != ACT_LITERAL)

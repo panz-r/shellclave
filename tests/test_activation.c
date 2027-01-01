@@ -2614,7 +2614,30 @@ static void temporary_path_wins_for_one_external(void) {
   st_policy_free(shape_op);
 }
 
+static void local_path_scopes_nested_calls(void) {
+  st_policy_t *shape_op = shape("op");
+  shell_act_candidate_t table[] = {{"/a/op", 5, 11}, {"/b/op", 5, 22}};
+  shell_act_search_t search = {
+      .candidates = table, .count = 2, .path = "/a:/b", .length = 5};
+  shell_act_entry_t e = clean;
+  e.search = &search;
+  sg_act_form_t f = {.shape = shape_op, .raw = 7};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  uint64_t ids[] = {11};
+  rule.check_tools = true;
+  rule.tools = ids;
+  rule.tool_count = 1;
+  const char *s = "g(){ op; }; f(){ local PATH=/b; g; }; f; g";
+  sg_act_result_t r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.ordinal == 0 && r.executable == 22);
+  ids[0] = 22;
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.ordinal == 1 && r.executable == 11);
+  st_policy_free(shape_op);
+}
+
 int main(void) {
+  local_path_scopes_nested_calls();
   temporary_path_wins_for_one_external();
   typed_override_is_not_an_operand();
   path_writes_follow_branches_and_sources();
