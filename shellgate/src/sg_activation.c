@@ -3561,6 +3561,11 @@ static void product_claim(audit_t *a, const shell_act_request_t *r,
     }
   }
   uint64_t bit = UINT64_C(1) << ref.rank;
+  if (a->rule->product->immutable && !contract->dependent &&
+      (a->result.retired_ranks & bit)) {
+    tuple_note(a, r, SG_ACT_PRODUCT_RETIRED, field);
+    return;
+  }
   if (contract->acknowledge) {
     uint64_t prefix = (bit | (bit - 1u)) & a->result.required_ranks;
     uint64_t gap = prefix & ~a->result.claimed_ranks;

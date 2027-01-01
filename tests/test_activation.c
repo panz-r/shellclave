@@ -31398,6 +31398,8 @@ static void successful_exit_requires_an_acknowledged_frontier(void) {
   sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
   CHECK(got.finding == SG_ACT_PRODUCT_OPEN && got.product_rank == 2 &&
         got.retired_ranks == 1);
+  product.immutable = true;
+  CHECK(sg_act_evaluate(bank, n, &e, &rule).finding == SG_ACT_PRODUCT_RETIRED);
   st_policy_free(ack);
   st_policy_free(allow);
   st_policy_free(b);
