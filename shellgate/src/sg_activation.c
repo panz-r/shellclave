@@ -799,7 +799,7 @@ static shell_dep_error_t check_channels(audit_t *a,
   if (!c || !r->fds ||
       ((c->readable | c->writable | c->closed | c->forbidden_origins |
         c->explicit_input | c->separate | c->distinct_files | c->same_key |
-        c->protect_inputs) >>
+        c->protect_inputs | c->exclude_writes) >>
        SHELL_ACT_FDS))
     return SHELL_DEP_EUNMODELED;
   if (c->protect_reads) {
@@ -883,6 +883,29 @@ static shell_dep_error_t check_channels(audit_t *a,
           note(a, SG_ACT_CLOBBER, r->site, r->ordinal);
           a->result.fd = i;
           a->result.open_serial = serial;
+        }
+      }
+    }
+    if (c->exclude_writes & bit) {
+      if (!form->writes_known)
+        return SHELL_DEP_EUNMODELED;
+      if (!slot->readable || !slot->path.length)
+        bad = true;
+      else {
+        sg_act_path_t input;
+        if (!fd_path(r, slot, a->rule->cwd, &input))
+          return SHELL_DEP_EUNMODELED;
+        for (unsigned mask = form->write_fields; mask; mask &= mask - 1u) {
+          unsigned j = shell_ctz64(mask);
+          sg_act_path_t write;
+          if (!sg_act_path_resolve(r, j, a->rule->cwd, &write))
+            return SHELL_DEP_EUNMODELED;
+          if (!sg_act_path_compare(&input, &write) &&
+              a->result.finding == SG_ACT_CLEAR) {
+            note(a, SG_ACT_CHANNEL, r->site, r->ordinal);
+            a->result.fd = i;
+            a->result.output_field = j + 1;
+          }
         }
       }
     }

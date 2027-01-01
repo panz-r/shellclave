@@ -85,6 +85,8 @@ typedef struct {
  * condition. A grant describes a capability, never actual byte use. */
 typedef struct {
   unsigned readable, writable, closed;
+  unsigned exclude_writes; /* Require readable file distinct from all direct
+                              write fields. */
   unsigned protect_inputs; /* Require readable file names with no prior
                               truncation in submission order. */
   bool protect_reads;      /* No earlier successful truncating open of a direct

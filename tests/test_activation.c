@@ -8590,7 +8590,39 @@ static void helper_close_set_is_local_to_delegation(void) {
   st_policy_free(inner);
 }
 
+static void declared_outputs_cannot_reuse_protected_input(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  st_policy_t *p = shape("alpha *");
+  sg_act_channels_t channels = {0};
+  sg_act_form_t form = {.shape = p, .channels = &channels};
+  sg_act_rule_t rule = {
+      .forms = &form, .count = 1, .check_channels = true, .cwd = {"/work", 5}};
+  const char *s;
+  sg_act_result_t r;
+  channels.exclude_writes = 1;
+  form.writes_known = true;
+  form.write_fields = 1;
+  s = "alpha /work/x 3<x 0<&3";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_CHANNEL && r.fd == 0 && r.output_field == 1);
+  s = "alpha x <y";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = "alpha x";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_CHANNEL);
+  form.writes_known = false;
+  form.write_fields = 0;
+  s = "alpha x <y";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  declared_outputs_cannot_reuse_protected_input();
   helper_close_set_is_local_to_delegation();
   open_budget_is_route_local_and_counts_attempts();
   setup_choices_do_not_mint_unreached_raw_results();
