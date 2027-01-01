@@ -44,8 +44,21 @@ shell_dep_error_t act_choose(const act_jobs_t *jobs, const char *s,
     *out = (act_word_t){.bytes = {choice.fallback.start, 0}};
     return SHELL_DEP_OK;
   }
-  *out = present && !choice.alternate ? primary
-                                      : (act_word_t){.bytes = choice.fallback};
+  if (present && !choice.alternate) {
+    *out = primary;
+    return SHELL_DEP_OK;
+  }
+  act_word_t selected = {.role = choice.other,
+                         .index = choice.other_index,
+                         .bytes = choice.fallback};
+  if (selected.role != ACT_LITERAL) {
+    st = act_presence(jobs, s, selected, args, false, &present);
+    if (st != SHELL_DEP_OK)
+      return st;
+    if (!present)
+      selected = (act_word_t){.bytes = {choice.fallback.start, 0}};
+  }
+  *out = selected;
   return SHELL_DEP_OK;
 }
 /* Choice lowering. */

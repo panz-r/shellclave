@@ -19,6 +19,8 @@ typedef struct {
   act_role_t role;
   shell_source_span_t fallback;
   bool nonempty, alternate;
+  act_role_t other;
+  int other_index;
   shell_source_span_t bytes;
   int index;
   bool limited;

@@ -10130,7 +10130,32 @@ static void unused_alternate_has_an_empty_not_missing_result(void) {
         !result.bytes.length);
 }
 
+static void inactive_unknown_fallback_is_not_an_obligation(void) {
+  act_jobs_t jobs = {0};
+  shell_source_span_t field = FIELD(1, 1);
+  shell_act_args_t args = {&field, 1};
+  act_word_t w = {.role = ACT_CHOICE,
+                  .index = 1,
+                  .fallback = FIELD(0, 1),
+                  .other = ACT_NAMED},
+             out;
+  CHECK(act_choose(&jobs, "Xv", w, args, &out) == SHELL_DEP_OK &&
+        out.role == ACT_INDEX);
+  w.alternate = true;
+  CHECK(act_choose(&jobs, "Xv", w, args, &out) == SHELL_DEP_EUNMODELED);
+  CHECK(act_store(&jobs, "Xv",
+                  (act_binding_t){.name = FIELD(0, 1), .value = field}) ==
+        SHELL_DEP_OK);
+  CHECK(act_choose(&jobs, "Xv", w, args, &out) == SHELL_DEP_OK &&
+        out.role == ACT_NAMED);
+  w.other = ACT_INDEX;
+  w.other_index = 2;
+  CHECK(act_choose(&jobs, "Xv", w, args, &out) == SHELL_DEP_OK &&
+        out.role == ACT_LITERAL && !out.bytes.length);
+}
+
 int main(void) {
+  inactive_unknown_fallback_is_not_an_obligation();
   unused_alternate_has_an_empty_not_missing_result();
   empty_value_and_literal_default_have_distinct_owners();
   positional_presence_respects_empty_and_missing();
