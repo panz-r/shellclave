@@ -11797,7 +11797,26 @@ static void child_scopes_follow_nesting_and_reentry(void) {
         !seen.child[3]);
 }
 
+static void subshell_inventory_ignores_case_closers_and_quotes(void) {
+  const char *s = "( case x in x) ( leaf ')' );; esac )";
+  shell_loop_span_t a[8];
+  bool doc;
+  size_t n;
+  CHECK(shell_tokenizer_activation_spans(s, strlen(s), a, 8, &n, &doc) ==
+        SHELL_OK);
+  CHECK(!doc && n == 4 && a[0].kind == SHELL_LOOP_CHILD &&
+        a[0].end == strlen(s) && a[3].kind == SHELL_LOOP_CHILD &&
+        s[a[3].body_end] == ')' && a[3].end < a[0].end);
+  CHECK(shell_tokenizer_activation_spans(s, strlen(s), a, 3, &n, &doc) ==
+            SHELL_ETRUNC &&
+        !n);
+  CHECK(shell_tokenizer_analysis_spans(s, strlen(s), a, 8, &n, &doc, true) ==
+            SHELL_OK &&
+        n == 2);
+}
+
 int main(void) {
+  subshell_inventory_ignores_case_closers_and_quotes();
   child_scopes_follow_nesting_and_reentry();
   child_snapshot_preserves_parent_bindings();
   handler_credit_expires_before_the_caller_resumes();

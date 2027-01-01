@@ -263,6 +263,7 @@ typedef enum {
   SHELL_LOOP_CASE,
   SHELL_LOOP_CASE_ARM,
   SHELL_LOOP_BRACE,
+  SHELL_LOOP_CHILD,    /* Activation-only synchronous subshell. */
   SHELL_LOOP_FUNCTION, /* declaration in the private SAIR source inventory */
   SHELL_LOOP_FOR_ARITHMETIC, /* private header/body inventory, not admission */
 } shell_loop_kind_t;
@@ -329,6 +330,13 @@ shell_tokenizer_analysis_spans(const char *input, size_t input_length,
                                size_t *count, bool *has_heredoc,
                                bool collect_cases) SHELL_NONNULL(1, 5, 6);
 
+/* Same storage and failure contract as analysis_spans, with cases and
+ * synchronous parenthesized groups. Never reports substitution bodies. */
+shell_error_t shell_tokenizer_activation_spans(const char *input, size_t length,
+                                               shell_loop_span_t *spans,
+                                               size_t capacity, size_t *count,
+                                               bool *doc)
+    SHELL_NONNULL(1, 5, 6);
 /* Find the next word in a qualified explicit for-list span. cursor starts
  * at words_start or the preceding word's end. At the end of the list,
  * including a trailing comment, start and end both equal words_end. Framing

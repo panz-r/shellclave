@@ -3630,7 +3630,8 @@ typedef struct {
   size_t open_indices[SHELL_MAX_SUBCOMMANDS];
   size_t if_indices[SHELL_MAX_GROUPS], brace_indices[SHELL_MAX_GROUPS];
   size_t case_indices[SHELL_MAX_GROUPS], arm_indices[SHELL_MAX_GROUPS];
-  bool analysis, collect_cases, has_heredoc;
+  size_t child_indices[SHELL_MAX_GROUPS];
+  bool analysis, collect_cases, collect_children, has_heredoc;
 } shell_loop_spans_t;
 
 typedef enum {
@@ -5093,6 +5094,15 @@ static shell_error_t shell_list_validate_substitutions(
           return SHELL_EPARSE;
         if (group_depth == SHELL_MAX_GROUPS)
           return SHELL_ETRUNC;
+        if (loops && loops->collect_children && token.start[0] == '(') {
+          if (loops->count == loops->capacity)
+            return SHELL_ETRUNC;
+          loops->child_indices[group_depth] = loops->count;
+          loops->spans[loops->count++] =
+              (shell_loop_span_t){.kind = SHELL_LOOP_CHILD,
+                                  .start = token.position,
+                                  .body_start = token.position + token.length};
+        }
         group_closers[group_depth++] = token.start[0] == '(' ? ')' : '}';
         group_needs_content = true;
       } else if (group_close && !declarator && !cases.closed_case &&
@@ -5100,6 +5110,12 @@ static shell_error_t shell_list_validate_substitutions(
         if (!group_depth || group_closers[group_depth - 1] != token.start[0])
           return SHELL_EPARSE;
         --group_depth;
+        if (loops && loops->collect_children && token.start[0] == ')') {
+          shell_loop_span_t *child =
+              &loops->spans[loops->child_indices[group_depth]];
+          child->body_end = token.position;
+          child->end = token.position + token.length;
+        }
       }
       if (if_marker && !for_header && !declarator) {
         if (!if_count || !if_list_content[if_count - 1])
@@ -6840,6 +6856,21 @@ shell_error_t shell_tokenizer_analysis_spans(
   return error;
 }
 
+shell_error_t shell_tokenizer_activation_spans(const char *input, size_t length,
+                                               shell_loop_span_t *spans,
+                                               size_t capacity, size_t *count,
+                                               bool *doc) {
+  shell_loop_spans_t lists = {.spans = spans,
+                              .capacity = capacity,
+                              .analysis = true,
+                              .collect_cases = true,
+                              .collect_children = true};
+  shell_error_t err =
+      tokenizer_syntax_status(input, length, true, NULL, &lists);
+  *count = err == SHELL_OK ? lists.count : 0;
+  *doc = err == SHELL_OK && lists.has_heredoc;
+  return err;
+}
 bool shell_tokenizer_list_syntax_valid(const char *input, size_t input_length) {
   return shell_tokenizer_syntax_status(input, input_length, false) == SHELL_OK;
 }
