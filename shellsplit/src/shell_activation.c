@@ -204,6 +204,17 @@ static shell_dep_error_t expansion_failure(act_machine_t *m,
   *out = (act_completion_t){.byte = 1, .reason = ACT_ABORT};
   return SHELL_DEP_OK;
 }
+/* A multi-level transfer is consumed once per enclosing loop. */
+static bool loop_done(act_completion_t *edge) {
+  if (edge->reason == ACT_BREAKING || edge->reason == ACT_CONTINUING) {
+    bool stop = edge->reason == ACT_BREAKING;
+    if (!--edge->levels) {
+      edge->reason = ACT_FALLTHROUGH;
+      return stop;
+    }
+  }
+  return false;
+}
 static shell_dep_error_t
 control_count(const act_machine_t *m, const act_op_t *op, shell_act_args_t args,
               const shell_source_span_t *iterator, unsigned *amount) {
@@ -514,6 +525,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         st = walk(m, op->then_start, op->end, context.tested, iterator, &edge);
         if (st != SHELL_DEP_OK)
           return st;
+        if (loop_done(&edge)) {
+          raw = edge.byte;
+          break;
+        }
         if (edge.reason != ACT_FALLTHROUGH) {
           *out = edge;
           return SHELL_DEP_OK;
@@ -571,16 +586,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
             walk(m, body, op->end, context.tested, snapshot + j, &last);
         if (st != SHELL_DEP_OK)
           return st;
-        if (last.reason == ACT_CONTINUING && !--last.levels) {
-          last.reason = ACT_FALLTHROUGH;
-          continue;
-        }
-        if (last.reason == ACT_BREAKING) {
-          if (--last.levels == 0) {
-            last.reason = ACT_FALLTHROUGH;
-            break;
-          }
-        }
+        if (loop_done(&last))
+          break;
         if (last.reason != ACT_FALLTHROUGH) {
           *out = last;
           return SHELL_DEP_OK;

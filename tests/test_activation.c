@@ -5674,7 +5674,27 @@ static void until_retains_non_boolean_guard_status(void) {
         report.status == 93 && report.explicit_exit);
 }
 
+static void guarded_transfer_uses_one_back_edge(void) {
+  act_program_t p = {.source = "a",
+                     .count = 3,
+                     .ops = {{.kind = ACT_WHILE, .then_start = 2, .end = 3},
+                             {.head = FIELD(0, 1)},
+                             {.kind = ACT_CONTINUE, .value = 1}}};
+  seen_t seen = {.status = {0, 0, 9}};
+  shell_act_report_t report;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 3 && !report.status);
+  p.ops[2].kind = ACT_BREAK;
+  seen = (seen_t){0};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 1 && !report.status);
+  p.ops[2].value = 2;
+  seen = (seen_t){0};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  guarded_transfer_uses_one_back_edge();
   until_retains_non_boolean_guard_status();
   while_false_does_not_replace_body_status();
   transfer_depth_comes_from_live_binding();
