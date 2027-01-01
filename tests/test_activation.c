@@ -14100,7 +14100,39 @@ static void acknowledging_the_maximum_is_not_prefix_coverage(void) {
   st_policy_free(end);
 }
 
+static void late_duplicate_post_cannot_repair_premature_reconciliation(void) {
+  const char *s = "handle A; handle B; handle A; reconcileAAB";
+  unsigned n = 39;
+  shell_source_span_t rows[] = {FIELD(n + 0, 1), FIELD(n + 1, 1),
+                                FIELD(n + 2, 1)};
+  shell_act_args_t initial = {rows, 3};
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = true;
+  e.positionals = &initial;
+  e.bank_size = strlen(s);
+  st_policy_t *work = shape("handle *"), *end = shape("reconcile");
+  sg_act_form_t f[] = {
+      {.shape = work, .key = 1, .input_event = true},
+      {.shape = end, .key = 0, .checkpoint = SG_ACT_CHECK_SEAL}};
+  sg_act_input_t input = {.success_only = true};
+  sg_act_rule_t rule = {.forms = f, .count = 2, .input = &input};
+  input.unique = input.complete = true;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "handle A; handle B; reconcile; handle AAAB";
+  n = 39;
+  e.bank_size = strlen(s);
+  for (unsigned j = 0; j < initial.count; ++j)
+    rows[j].start = n + j;
+
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_INPUT_GAP);
+  CHECK(got.gap_field == 2 && got.input_mask == 7 && got.ordinal == 2);
+  st_policy_free(work);
+  st_policy_free(end);
+}
+
 int main(void) {
+  late_duplicate_post_cannot_repair_premature_reconciliation();
   acknowledging_the_maximum_is_not_prefix_coverage();
   indexed_append_preserves_untouched_cell_versions();
   indexed_search_distinguishes_temporary_and_restored_paths();

@@ -1713,6 +1713,19 @@ static shell_dep_error_t checkpoint(audit_t *a, const shell_act_request_t *r,
   unsigned width = q->record_width ? q->record_width : 1u;
   if (width > SHELL_ACT_ARGS || a->inputs->count % width)
     return SHELL_DEP_EUNMODELED;
+  if (form->checkpoint == SG_ACT_CHECK_SEAL) {
+    if (!q->unique && !q->complete && !q->ordered)
+      return SHELL_DEP_EUNMODELED;
+    uint32_t full = (UINT32_C(1) << a->inputs->count) - 1u;
+    uint32_t gaps = full & ~a->result.input_mask;
+    if (gaps) {
+      if (a->result.finding == SG_ACT_CLEAR)
+        a->result.gap_field = shell_ctz64(gaps) + 1u;
+      note(a, SG_ACT_INPUT_GAP, r->site, r->ordinal);
+    } else if (!form->raw)
+      a->result.retired_mask = full;
+    return SHELL_DEP_OK;
+  }
   if (form->checkpoint != SG_ACT_CHECK_ACK || !form->keyed || !form->key.length)
     return SHELL_DEP_EUNMODELED;
   unsigned end = 0;

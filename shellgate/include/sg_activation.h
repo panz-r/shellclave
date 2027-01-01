@@ -212,8 +212,13 @@ typedef struct {
 /* Direct checkpoint roles use the submitted record order, not
  * numerical sorting. ACK names a unique first-column key, checks all
  * rows through it at the attempt and retires only on raw success.
- * Requires success_only and a sequential history. */
-typedef enum { SG_ACT_CHECK_NONE, SG_ACT_CHECK_ACK } sg_act_checkpoint_t;
+ * SEAL checks the entire manifest without a key and requires unique
+ * occurrence accounting. Both require success_only and a sequential history. */
+typedef enum {
+  SG_ACT_CHECK_NONE,
+  SG_ACT_CHECK_ACK,
+  SG_ACT_CHECK_SEAL
+} sg_act_checkpoint_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
   /* NULL declares no nested invocation; otherwise a single successful
