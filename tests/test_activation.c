@@ -26271,7 +26271,35 @@ local_cursor_restores_the_parent_cluster_while_global_reset_discards_it(void) {
         r.scans == 4 && r.cursor.offset == 2);
 }
 
+static void each_function_batch_owns_its_local_cursor_and_companion(void) {
+  const char *s = "f(){ local OPTIND=1 o; while getopts q o; do quiet; done; "
+                  "}; o=outside; f -q; f -q; show \"$o\"OPTARG?";
+  unsigned n = 93;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(seen.count == 3 && r.scans == 4 && r.scan_ends == 2 &&
+        r.cursor.index == 1 &&
+        seen.arg[2] == (unsigned)(strstr(s, "outside") - s));
+  s = "f(){ local o; while getopts q o; do quiet; done; }; f -q; f -qOPTARG?";
+  n = (unsigned)strlen(s) - 7;
+  e.scalar_output = true;
+  e.bank_size = strlen(s);
+  parser.optarg.start = n;
+  parser.question.start = n + 6;
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK &&
+        seen.count == 1 && r.scans == 3 && r.cursor.index == 2);
+}
+
 int main(void) {
+  each_function_batch_owns_its_local_cursor_and_companion();
   local_cursor_restores_the_parent_cluster_while_global_reset_discards_it();
   reached_getopts_assigns_actual_values_and_returns_one_only_at_end();
   option_steps_preserve_cluster_offset_and_argument_occurrence();

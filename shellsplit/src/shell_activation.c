@@ -1295,6 +1295,20 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       unsigned depth = m->stack.depth;
       if (op->value && !m->saved_parser[depth].pos.index)
         m->saved_parser[depth] = m->scanner;
+      for (unsigned j = 1; j < op->count; j++) {
+        shell_source_span_t name = p->words[op->words + j].bytes;
+        const act_binding_t *b = act_lookup(&m->jobs, p->source, name);
+        if (b && b->kind == ACT_BIND_ARRAY)
+          return SHELL_DEP_EUNMODELED;
+        if (!b || b->scope != depth) {
+          shell_dep_error_t st = act_declare(
+              &m->jobs, p->source,
+              (act_binding_t){.name = name, .kind = ACT_BIND_UNSET}, depth);
+          if (st)
+            return st;
+          binding_event(m, name);
+        }
+      }
       m->scanner = (option_cursor_t){.pos = {1, 1}};
       current = (act_completion_t){0};
       continue;
@@ -3573,8 +3587,15 @@ read_request(bool arrays, bool results, bool patterns, bool choices,
           stop == after)
         return SHELL_DEP_EUNMODELED;
     }
-    if (!r.count && !r.assign && !r.exporting && spelling(s, r.head, "local") &&
-        spelling(s, w, "-")) {
+    if (r.local && r.assign && spelling(s, r.head, "OPTIND")) {
+      if (r.count >= SHELL_ACT_ARGS)
+        return SHELL_DEP_ETRUNC;
+      if (!identifier(s, w) ||
+          !shell_builtin_plain_scalar_name(s + w.start, w.length))
+        return SHELL_DEP_EUNMODELED;
+      r.words[r.count++] = (act_word_t){.bytes = w};
+    } else if (!r.count && !r.assign && !r.exporting &&
+               spelling(s, r.head, "local") && spelling(s, w, "-")) {
       r.words[r.count++].bytes = w;
     } else if (r.head.length && !r.assign && !r.count &&
                spelling(s, r.head, "local") && spelling(s, w, "-x")) {
@@ -3906,7 +3927,7 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   if (r->assign)
     op.kind = r->local ? ACT_LOCAL : ACT_ASSIGN;
   if ((r->assign || r->save) && spelling(p->source, r->head, "OPTIND")) {
-    if (r->save || r->exporting || r->count != 1 ||
+    if (r->save || r->exporting || (!r->local && r->count != 1) ||
         r->words[0].role != ACT_LITERAL ||
         !spelling(p->source, r->words[0].bytes, "1"))
       return SHELL_DEP_EUNMODELED;
