@@ -8728,7 +8728,29 @@ static void pipeline_shape_must_have_only_independent_leaves(void) {
   CHECK(act_pipe_shape(&p, 1, 10) == SHELL_DEP_ETRUNC);
 }
 
+static void stage_setup_cannot_leak_to_siblings_or_parent(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  act_program_t p = {.source = "okbad", .io = &io, .count = 4};
+  seen_t seen = {.status = {7, 1, 0}};
+  shell_act_report_t report;
+  p.ops[0] = (act_op_t){.kind = ACT_PIPELINE, .end = 4};
+  for (unsigned i = 1; i < 4; i++)
+    p.ops[i].kind = ACT_REQUEST;
+  p.count = 5;
+  p.ops[4].kind = ACT_REQUEST;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        !report.status && report.pipelines == 1 && report.stages == 3 &&
+        seen.count == 4);
+  CHECK(seen.in_fd[0] == 1 && seen.out_fd[0] > 10 && seen.in_fd[1] > 10 &&
+        seen.out_fd[2] == 2 && seen.in_fd[3] == 1 && seen.out_fd[3] == 2);
+  seen = (seen_t){0};
+  p.ops[3].kind = ACT_ASSIGN;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_EUNMODELED &&
+        !seen.count);
+}
+
 int main(void) {
+  stage_setup_cannot_leak_to_siblings_or_parent();
   pipeline_shape_must_have_only_independent_leaves();
   pipe_outcome_keeps_raw_and_exposed_status();
   pipe_alias_masks_follow_live_copies();

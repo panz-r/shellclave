@@ -323,7 +323,32 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       context.tested = true;
     bool setup_failed = false;
     unsigned char raw = op->value;
-    if (op->kind == ACT_LOCAL_FLAGS) {
+    if (op->kind == ACT_PIPELINE) {
+      shell_dep_error_t st = act_pipe_shape(p, body, op->end);
+      if (st != SHELL_DEP_OK)
+        return st;
+      if (!p->io || m->worker)
+        return SHELL_DEP_EUNMODELED;
+      act_pipe_run_t run = {.count = op->end - body, .negated = op->negated};
+      unsigned group = ++m->report.pipelines;
+      shell_act_fds_t caller = m->fds;
+      for (unsigned j = 0; j < run.count; j++) {
+        m->fds = caller;
+        act_pipe_bind(&m->fds, group, j, run.count);
+        act_completion_t leaf = current;
+        st = walk(m, body + j, body + j + 1, true, iterator, &leaf);
+        m->fds = caller;
+        if (st != SHELL_DEP_OK)
+          return st;
+        if (leaf.reason != ACT_FALLTHROUGH)
+          return SHELL_DEP_EUNMODELED;
+        run.bytes[j] = leaf.byte;
+        ++m->report.stages;
+      }
+      act_pipe_finish(&run);
+      raw = run.raw;
+      goto complete_command;
+    } else if (op->kind == ACT_LOCAL_FLAGS) {
       unsigned d = m->stack.depth;
       if (!d || m->local_flags[d])
         return SHELL_DEP_EUNMODELED;

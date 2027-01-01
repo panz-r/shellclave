@@ -198,6 +198,8 @@ enum {
  * manufacture successful completion. */
 typedef struct {
   unsigned requests, steps, calls, peak_depth;
+  unsigned pipelines,
+      stages; /* Reached foreground groups and attempted leaves. */
   unsigned actions;
   shell_source_span_t failed_action; /* First failed setup, if any. */
   unsigned opens, setup_failures;    /* Attempted opens and failed setups. */
