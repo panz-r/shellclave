@@ -397,6 +397,9 @@ typedef struct {
  * results unless explicitly partitioned. Source-bank span is borrowed. */
 typedef struct {
   shell_source_span_t bytes;
+  /* Optional independent stdout on every nonzero result. */
+  bool separate_failure;
+  shell_source_span_t failure;
 } sg_act_output_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
