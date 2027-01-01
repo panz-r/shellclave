@@ -100,6 +100,33 @@ static bool key_equal(const char *s, shell_source_span_t a,
 }
 static unsigned lock_index(const sg_act_order_t *o, const char *s,
                            shell_source_span_t key);
+static unsigned char path_byte(const sg_act_path_t *path, size_t i);
+static shell_dep_error_t workspace_output(const sg_act_rule_t *rule,
+                                          const shell_act_request_t *r,
+                                          const sg_act_path_t *path,
+                                          bool *inside) {
+  if (rule->workspace_count > ACT_JOBS)
+    return SHELL_DEP_ETRUNC;
+  const sg_act_workspace_t *grant = NULL;
+  for (size_t j = 0; j < rule->workspace_count; ++j) {
+    const sg_act_workspace_t *g = rule->workspaces + j;
+    if (g->launch.start != r->launch.start ||
+        g->launch.length != r->launch.length)
+      continue;
+    if (grant)
+      return SHELL_DEP_EUNMODELED;
+    grant = g;
+  }
+  if (!grant || !grant->root.data ||
+      !valid_path_components(grant->root.data, grant->root.length, true))
+    return SHELL_DEP_EUNMODELED;
+  size_t n = grant->root.length;
+  *inside = path->length > n && (n == 1 || path_byte(path, n) == '/');
+  for (size_t i = 0; *inside && i < n; ++i)
+    if (path_byte(path, i) != (unsigned char)grant->root.data[i])
+      *inside = false;
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
@@ -119,7 +146,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       f.raw = f.other;
   }
   *raw = f.raw;
-  if (r->worker && a->rule->disjoint_outputs) {
+  if (r->worker && (a->rule->disjoint_outputs || a->rule->workspace_outputs)) {
     if (!f.writes_known)
       return SHELL_DEP_EUNMODELED;
     for (uint32_t bits = f.write_fields; bits; bits &= bits - 1u) {
@@ -132,6 +159,18 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
           return SHELL_DEP_ETRUNC;
         *a->remaining -= path.length;
       }
+      if (a->rule->workspace_outputs) {
+        bool inside;
+        st = workspace_output(a->rule, r, &path, &inside);
+        if (st != SHELL_DEP_OK)
+          return st;
+        if (!inside && a->result.finding == SG_ACT_CLEAR) {
+          note(a, SG_ACT_WORKSPACE_ESCAPE, r->site, r->ordinal);
+          a->result.output_field = index + 1u;
+        }
+      }
+      if (!a->rule->disjoint_outputs)
+        continue;
       bool conflict;
       unsigned prior;
       st = sg_act_write(&a->writes, &path, r, &conflict, &prior);

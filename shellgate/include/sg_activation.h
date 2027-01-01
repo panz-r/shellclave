@@ -52,6 +52,14 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
                                 const sg_act_form_t *forms, size_t count,
                                 sg_act_selection_t *out) SHELL_NONNULL(1, 2, 4);
 
+/* A lexical workspace grant belongs to the exact parent launch site in
+ * the submitted source, not a callee spelling, nested operation or
+ * scheduler PID. Keep the same immutable source and grant set together. */
+typedef struct {
+  shell_source_span_t launch;
+  sg_effect_operand_bytes_t root;
+} sg_act_workspace_t;
+
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
  * Form array, tries, source and entry remain immutable during the call.
@@ -69,6 +77,13 @@ typedef struct {
    * effects even on raw failure. No physical alias or symlink proof. */
   bool disjoint_outputs;
   sg_effect_operand_bytes_t cwd;
+  /* Demand a unique matching grant for each worker write. Targets must
+   * be strict lexical descendants; this does not prove runtime containment
+   * or govern unmodeled reads. Borrow workspaces through the query.
+   * A zero-length set cannot grant a write. */
+  bool workspace_outputs;
+  const sg_act_workspace_t *workspaces;
+  size_t workspace_count;
   /* A DRAIN form requires the dedicated coprocess owner and supplies
    * the result only after EOF. Require the parent to release every
    * writer before joining that worker. A blocked witness has no exit
@@ -124,6 +139,7 @@ typedef enum {
   SG_ACT_PAYLOAD_LIMIT,
   SG_ACT_UNJOINED_DRAIN,
   SG_ACT_RETAINED_WRITER,
+  SG_ACT_WORKSPACE_ESCAPE,
   SG_ACT_OUTPUT_CONFLICT,
   SG_ACT_UNDERFLOW,
   SG_ACT_ORDER,

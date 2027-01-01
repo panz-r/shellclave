@@ -2043,7 +2043,40 @@ static void overlapping_workers_need_disjoint_complete_writes(void) {
   st_policy_free(build);
 }
 
+static void workspace_belongs_to_the_launch_not_the_callee(void) {
+  st_policy_t *p = shape("compile *");
+  sg_act_form_t f = {.shape = p, .writes_known = true, .write_fields = 1};
+  const char *s = "inner(){ compile \"$1\"; }; outer(){ inner \"$1\"; }; outer "
+                  "/aa/a & outer /bb/b & wait";
+  const char *a = strstr(s, "outer /aa/a"), *b = strstr(s, "outer /bb/b");
+  CHECK(a && b);
+  sg_act_workspace_t grants[] = {
+      {.launch = FIELD(a - s, 11), .root = {"/aa", 3}},
+      {.launch = FIELD(b - s, 11), .root = {"/bb", 3}}};
+  sg_act_rule_t rule = {.id = 34,
+                        .forms = &f,
+                        .count = 1,
+                        .workspace_outputs = true,
+                        .workspaces = grants,
+                        .workspace_count = 2};
+  sg_act_result_t r = job_proof(s, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.report.requests == 2);
+  grants[1].root.data = "/aa";
+  r = job_proof(s, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.finding == SG_ACT_WORKSPACE_ESCAPE &&
+        r.ordinal == 1);
+  grants[1].root = (sg_effect_operand_bytes_t){"/b", 2};
+  CHECK(job_proof(s, &rule).finding == SG_ACT_WORKSPACE_ESCAPE);
+  rule.workspace_count = 1;
+  CHECK(job_proof(s, &rule).status == SG_EFFECT_UNKNOWN);
+  grants[1] = grants[0];
+  rule.workspace_count = 2;
+  CHECK(job_proof(s, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  workspace_belongs_to_the_launch_not_the_callee();
   overlapping_workers_need_disjoint_complete_writes();
   write_index_reuses_joined_keys_not_live_ones();
   relative_and_absolute_write_keys_share_identity();
