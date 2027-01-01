@@ -766,4 +766,12 @@ shell_dep_error_t act_array_erase(act_jobs_t *, const char *, act_word_t,
 
 /* Drop the specified slot immediately before its binding is discarded. */
 void act_array_release(act_jobs_t *, unsigned) SHELL_NONNULL(1);
+
+/* Borrowed until a write to the array store. */
+typedef struct {
+  const act_cell_t *cells;
+  unsigned count, population;
+} act_window_t;
+shell_dep_error_t act_array_window(const act_jobs_t *, const char *, act_word_t,
+                                   act_window_t *) SHELL_NONNULL(1, 2, 4);
 #endif

@@ -13724,7 +13724,23 @@ static void sparse_cardinality_tracks_holes_and_empty_cells(void) {
   CHECK(seen.count == 2 && !r.status && !seen.captured[1]);
 }
 
+static void
+array_slice_uses_subscripts_for_offset_and_members_for_length(void) {
+  const char *s = "A=([2]=a [5]=b [8]=c); alpha \"${A[@]:3:2}\"; beta "
+                  "\"${A[@]:5:0}\"; gamma \"${A[@]:9}\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.indexed_arrays = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 3 && seen.fields[0] == 2 && s[seen.arg[0]] == 'b' &&
+        !seen.fields[1] && !seen.fields[2]);
+}
+
 int main(void) {
+  array_slice_uses_subscripts_for_offset_and_members_for_length();
   sparse_cardinality_tracks_holes_and_empty_cells();
   array_presence_does_not_use_element_truthiness();
   case_element_is_frozen_across_arm_updates();

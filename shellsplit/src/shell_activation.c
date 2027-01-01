@@ -3311,15 +3311,16 @@ shell_dep_error_t act_expand_bound(const act_jobs_t *state, const char *s,
   for (unsigned k = 0; k < count; k++) {
     const act_word_t *w = words + k;
     if (w->role == ACT_KEYS || w->role == ACT_VALUES) {
-      const act_array_t *map = act_array_get(state, s, w->bytes);
-      if (!map)
-        return SHELL_DEP_EUNMODELED;
-      if (map->count > SHELL_ACT_ARGS - width)
+      act_window_t view;
+      shell_dep_error_t st = act_array_window(state, s, *w, &view);
+      if (st != SHELL_DEP_OK)
+        return st;
+      if (view.count > SHELL_ACT_ARGS - width)
         return SHELL_DEP_ETRUNC;
-      for (unsigned j = 0; j < map->count; ++j)
+      for (unsigned j = 0; j < view.count; ++j)
         plan[width++] =
-            (act_word_t){.bytes = w->role == ACT_KEYS ? map->cells[j].key
-                                                      : map->cells[j].value};
+            (act_word_t){.bytes = w->role == ACT_KEYS ? view.cells[j].key
+                                                      : view.cells[j].value};
       continue;
     }
     if (width == SHELL_ACT_ARGS)

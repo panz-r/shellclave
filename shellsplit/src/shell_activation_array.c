@@ -305,6 +305,27 @@ bool act_array_word(const char *s, shell_source_span_t w, act_word_t *out) {
   while (at < end && s[at] != '[')
     ++at;
   shell_source_span_t name = {begin, at - begin};
+  if (ordinary(s, name) && !keys && !count && end - at > 4u &&
+      !memcmp(s + at, "[@]:", 4)) {
+    at += 4u;
+    unsigned begin_offset = at, offset;
+    while (at < end && shell_ascii_digit((unsigned char)s[at]))
+      ++at;
+    if (!number(s, (shell_source_span_t){begin_offset, at - begin_offset},
+                &offset) ||
+        offset > INT32_MAX)
+      return false;
+    act_word_t slice = {
+        .role = ACT_VALUES, .bytes = name, .index = (int)offset};
+    if (at < end) {
+      if (s[at++] != ':' ||
+          !number(s, (shell_source_span_t){at, end - at}, &slice.length))
+        return false;
+      slice.limited = true;
+    }
+    *out = slice;
+    return true;
+  }
   if (!ordinary(s, name) || end - at < 3u || s[end - 1] != ']')
     return false;
   if (count) {
@@ -404,4 +425,17 @@ void act_array_release(act_jobs_t *state, unsigned slot) {
       break;
     }
   }
+}
+
+shell_dep_error_t act_array_window(const act_jobs_t *state, const char *s,
+                                   act_word_t word, act_window_t *out) {
+  const act_array_t *map = act_array_get(state, s, word.bytes);
+  if (!map)
+    return SHELL_DEP_EUNMODELED;
+  unsigned first = lower(map, (unsigned)word.index);
+  unsigned count = map->count - first;
+  if (word.limited && word.length < count)
+    count = word.length;
+  *out = (act_window_t){map->cells + first, count, map->count};
+  return SHELL_DEP_OK;
 }
