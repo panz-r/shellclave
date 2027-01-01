@@ -259,6 +259,7 @@ typedef struct shell_act_child {
  * this callback. No synthetic root; unwound EXIT contexts have no chain. */
 typedef struct shell_act_call {
   const struct shell_act_call *caller;
+  shell_source_span_t cwd; /* Directory on this activation's entry. */
   shell_act_args_t
       entry; /* Original expanded arguments, never the shifted view. */
   shell_source_span_t site, name;

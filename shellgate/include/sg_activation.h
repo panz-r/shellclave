@@ -1324,6 +1324,7 @@ typedef struct {
    * character mode after local restoration. This does not forbid
    * temporary changes and does not compare unmodeled shell state. */
   bool restore_options;
+  bool restore_directory; /* Compare canonical names on normal returns. */
 } sg_act_frame_t;
 /* A selected direct effect must reference one original argument by
  * its declared key, including empty arguments. Require the exact
@@ -1780,6 +1781,7 @@ typedef enum {
   SG_ACT_INPUT_SHAPE,
   SG_ACT_INPUT_REPEAT,
   SG_ACT_INPUT_MISSING,
+  SG_ACT_FRAME_DIRECTORY,
   SG_ACT_FRAME_OPTIONS,
   SG_ACT_FRAME_STORE,
   SG_ACT_FRAME_SETUP,

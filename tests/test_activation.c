@@ -25495,7 +25495,27 @@ cleanup_requires_a_real_entry_location_not_a_lexical_fallback(void) {
   st_policy_free(p);
 }
 
+static void directory_restore_is_per_activation_not_per_definition(void) {
+  const char *s = "f(){ cd /work; return 4; }; f; cd /else; f/work";
+  unsigned n = 42;
+  shell_act_navigation_t loc = {.cwd = FIELD(n, 5)};
+  shell_act_entry_t e = clean;
+  e.location = &loc;
+  e.bank_size = strlen(s);
+  loc.change = nav_answer;
+  st_policy_t *p = shape("clean *");
+  sg_act_form_t f = {.shape = p, .key = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_frame_t frame = {.definition = FIELD(0, 1), .restore_directory = true};
+  rule.frame = &frame;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_FRAME_DIRECTORY && got.report.calls == 2 &&
+        got.report.status == 4);
+  st_policy_free(p);
+}
+
 int main(void) {
+  directory_restore_is_per_activation_not_per_definition();
   cleanup_requires_a_real_entry_location_not_a_lexical_fallback();
   same_named_output_in_another_directory_cannot_extend_a_receipt();
   cd_dash_swaps_and_emits_only_the_reached_directory();
