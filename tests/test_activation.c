@@ -17004,7 +17004,39 @@ static void complete_scan_requires_exhaustion_even_on_success(void) {
   st_policy_free(b);
 }
 
+static void
+activation_read_preserves_partial_assignment_and_consumed_status(void) {
+  const char *s = "IFS= read -r a; IFS= read -r b || emit \"$b\"first\nlast";
+  unsigned n = 43;
+  shell_act_entry_t e = clean;
+  shell_act_feed_t feed = {.bytes = FIELD(n, 10)};
+  shell_act_inputs_t inputs = {.feeds = &feed, .count = 1};
+  shell_act_io_t io = {
+      .resolve = io_answer, .read_mask = 1, .write_mask = 6, .inputs = &inputs};
+  e.io = &io;
+  e.extended_loops = true;
+  e.brace_groups = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.bank_size =
+      sizeof("IFS= read -r a; IFS= read -r b || emit \"$b\"first\nlast") - 1u;
+  st_policy_t *p = shape("scan"), *b = shape("emit last");
+  sg_act_consume_t take = {.count = 1}, none = {0};
+  sg_act_form_t f[] = {{.shape = p, .consume = &take},
+                       {.shape = b, .consume = &none}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH &&
+        (got.report.record_reads == 2 && got.report.record_failures == 1 &&
+         got.report.record_bytes == 10 && got.report.requests == 1 &&
+         !got.report.status));
+  io.inputs = NULL;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+  st_policy_free(b);
+}
+
 int main(void) {
+  activation_read_preserves_partial_assignment_and_consumed_status();
   complete_scan_requires_exhaustion_even_on_success();
   rewind_needs_a_capability_not_just_finite_bytes();
   failed_consumer_can_advance_a_partial_prefix();

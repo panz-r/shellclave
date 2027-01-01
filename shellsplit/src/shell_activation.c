@@ -618,6 +618,37 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     unsigned forwarded = 0, compared = 0;
     bool setup_failed = false;
     unsigned char raw = op->value;
+    if (op->kind == ACT_RECORD) {
+      const shell_act_inputs_t *inputs = p->io->inputs;
+      const shell_act_fd_t *handle = m->fds.slot + op->input_fd;
+      unsigned key;
+      shell_dep_error_t st = shell_act_feed(
+          p->source, p->bank_size, inputs->feeds, inputs->count, handle, &key);
+      if (st != SHELL_DEP_OK)
+        return st;
+      shell_record_reader_t reader = op->reader;
+      reader.character_mode = (unsigned char)m->mode;
+      unsigned *cursor = m->cursor->offset + handle->origin;
+      shell_act_record_t row;
+      st = shell_act_scan(p->source, p->bank_size, inputs->feeds[key].bytes,
+                          *cursor, &reader, &row);
+      if (st != SHELL_DEP_OK)
+        return st;
+      for (unsigned j = 0; j < row.count; ++j) {
+        shell_source_span_t name = p->words[op->words + j].bytes;
+        st = act_store(&m->jobs, p->source,
+                       (act_binding_t){.name = name, .value = row.fields[j]});
+        if (st != SHELL_DEP_OK)
+          return st;
+        binding_event(m, name);
+      }
+      *cursor = row.next;
+      ++m->report.record_reads;
+      m->report.record_bytes += row.next - row.start;
+      m->report.record_failures += row.status;
+      raw = row.status;
+      goto complete_command;
+    }
     if (op->kind == ACT_GROUP) {
       shell_act_fds_t save;
       if (op->actions) {
@@ -3177,6 +3208,48 @@ static shell_dep_error_t compound_setup(act_program_t *p, act_op_t *op,
   }
   return SHELL_DEP_OK;
 }
+static shell_dep_error_t compile_record(act_program_t *p, unsigned at,
+                                        unsigned end, act_link_t link,
+                                        bool negate, act_request_t *tail) {
+  const char *s = p->source;
+  unsigned stop = at;
+  while (stop < end && !shell_ascii_in(";&|<>\n", s[stop]))
+    ++stop;
+  shell_record_entry_t entry = {.ordinary_targets = true,
+                                .character_mode =
+                                    SHELL_DEP_ENTRY_CHARACTERS_C_POSIX};
+  shell_record_guard_plan_t plan;
+  shell_record_status_t decoded = shell_record_guard_plan(
+      (shell_record_bytes_t){s + at, stop - at}, &entry, &plan);
+  if (decoded != SHELL_RECORD_OK)
+    return decoded == SHELL_RECORD_LIMITED ? SHELL_DEP_ETRUNC
+                                           : SHELL_DEP_EUNMODELED;
+  shell_record_reader_t reader = plan.loop.reader;
+  if (!reader.raw || !reader.target_count || reader.counted ||
+      reader.delimiter != '\n')
+    return SHELL_DEP_EUNMODELED;
+  if (p->count == ACT_OPS || reader.target_count > SHELL_ACT_ARGS ||
+      reader.target_count > ACT_WORDS - p->used)
+    return SHELL_DEP_ETRUNC;
+  act_op_t op = {.kind = ACT_RECORD,
+                 .site = {at, stop - at},
+                 .incoming = link,
+                 .negated = negate,
+                 .reader = reader,
+                 .input_fd = plan.loop.fd,
+                 .words = p->used,
+                 .count = reader.target_count};
+  for (unsigned j = 0; j < op.count; ++j) {
+    shell_record_bytes_t target = plan.targets[j];
+    p->words[p->used++] = (act_word_t){
+        .bytes = {(unsigned)(target.data - s), (unsigned)target.length}};
+  }
+  shell_dep_error_t st = connector(s, stop, end, tail);
+  if (st != SHELL_DEP_OK || tail->background)
+    return SHELL_DEP_EUNMODELED;
+  p->ops[p->count++] = op;
+  return SHELL_DEP_OK;
+}
 /* A capture is an entire assignment, not a component of a command
  * prefix. Scan one complete word, then lower exactly one inner request. */
 static shell_dep_error_t capture_word(act_program_t *p, unsigned at,
@@ -3558,6 +3631,17 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
                   (s[at + 1u] == ' ' || s[at + 1u] == '\t');
     if (negate)
       at = blanks(s, at + 1u, end);
+    if (p->io && p->io->inputs && end - at >= 4u &&
+        (!memcmp(s + at, "IFS=", 4) ||
+         (!memcmp(s + at, "read", 4) &&
+          (at + 4 == end || shell_ascii_in(" \t;&|<>\n", s[at + 4]))))) {
+      shell_dep_error_t st = compile_record(p, at, end, link, negate, &request);
+      if (st != SHELL_DEP_OK)
+        return st;
+      link = request.next;
+      at = newlines(s, request.after, end);
+      continue;
+    }
     unsigned first_leaf = p->count;
     for (;;) {
       unsigned action_start = p->redirects;

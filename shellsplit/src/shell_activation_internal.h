@@ -125,6 +125,7 @@ typedef enum {
   ACT_ARRAY_WRITE,
   ACT_ARRAY_ERASE,
   ACT_ASSIGN,
+  ACT_RECORD,
   ACT_CAPTURE_PRINT,
   ACT_PRINT_SET,
   ACT_SHADOW,
@@ -179,6 +180,8 @@ typedef struct {
   bool declare_capture;
   shell_source_span_t capture;
   bool stage_count, stage_reverse;
+  shell_record_reader_t reader; /* ACT_RECORD only. */
+  unsigned input_fd;
   unsigned stage_index; /* One plus direct PIPESTATUS subscript. */
   unsigned first_action, actions;
   unsigned words, count, definition, end, then_start, else_start;

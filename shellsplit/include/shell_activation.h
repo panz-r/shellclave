@@ -203,6 +203,9 @@ typedef struct {
    * Only exhaustive policy exploration may choose between them;
    * false uses resolve. Neither callback may depend on replay order. */
   bool (*either)(const shell_act_open_t *, void *);
+  /* Also enables raw read in this profile. Ordinary writable explicit
+   * targets only; options are decoded by the finite record planner.
+   * A failed setup performs no read. No builtin read errors other than EOF. */
   const shell_act_inputs_t *inputs; /* NULL disables finite input tracking. */
   unsigned action_limit; /* Optional smaller route budget, default 512. */
   unsigned read_mask, write_mask; /* Independent inherited descriptors 0..9. */
@@ -368,6 +371,10 @@ typedef struct {
   unsigned captures;       /* Completed simple scalar substitutions. */
   uint64_t captured_bytes; /* Before newline removal. */
   uint64_t trimmed;        /* Total terminal LFs removed, not characters. */
+  /* Actual builtin read completions including empty EOF, with
+   * physical input consumed and raw failure count. */
+  unsigned record_reads, record_failures;
+  uint64_t record_bytes;
   unsigned requests, steps, calls, peak_depth;
   /* Synchronous child shells only. Counts exclude skipped groups. */
   unsigned children, peak_children;
