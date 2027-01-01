@@ -262,6 +262,8 @@ typedef struct shell_act_child {
  * this callback. No synthetic root; unwound EXIT contexts have no chain. */
 typedef struct shell_act_call {
   const struct shell_act_call *caller;
+  bool mask_known;
+  unsigned mask;           /* Active mask at invocation, if tracked. */
   shell_source_span_t cwd; /* Directory on this activation's entry. */
   shell_act_args_t
       entry; /* Original expanded arguments, never the shifted view. */

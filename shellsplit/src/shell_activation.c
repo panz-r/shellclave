@@ -2691,6 +2691,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (p->io)
         entry_fds = m->fds;
       shell_act_call_t active = {
+          .mask_known = m->jobs.creation != 0,
+          .mask = m->jobs.creation ? m->jobs.creation - 1u : 0,
           .cwd = m->jobs.cwd,
           .fds = p->io ? &entry_fds : NULL,
           .entry = {call.values.fields, call.values.count},
@@ -2749,7 +2751,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                       done->values.count - done->offset};
         st = p->on_unwind(
             m->context, p->source, &active, child, remaining, m->jobs.cwd,
-            m->report.setup_failures - setup_base,
+            m->jobs.creation, m->report.setup_failures - setup_base,
             entry_options == m->options && entry_mode == m->mode &&
                 entry_pipefail == m->pipefail && entry_execfail == m->execfail);
       }

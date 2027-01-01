@@ -4135,12 +4135,11 @@ static shell_dep_error_t start_call(void *opaque, const char *source,
   return frame_vector(a, source, call, call->entry, f->arguments,
                       SG_ACT_FRAME_INPUT);
 }
-static shell_dep_error_t close_call(void *opaque, const char *source,
-                                    const shell_act_call_t *call,
-                                    act_completion_t completion,
-                                    shell_act_args_t remaining,
-                                    shell_source_span_t final_cwd,
-                                    unsigned setup_failures, bool restored) {
+static shell_dep_error_t
+close_call(void *opaque, const char *source, const shell_act_call_t *call,
+           act_completion_t completion, shell_act_args_t remaining,
+           shell_source_span_t final_cwd, unsigned creation,
+           unsigned setup_failures, bool restored) {
   audit_t *a = opaque;
   const sg_act_frame_t *frame = a->rule->frame;
   if (selected_frame(frame, call) &&
@@ -4175,6 +4174,14 @@ static shell_dep_error_t close_call(void *opaque, const char *source,
       !completion.byte &&
       (completion.reason == ACT_RETURN || completion.reason == ACT_FALLTHROUGH))
     frame_note(a, call, SG_ACT_FRAME_SETUP, 0);
+  if (selected_frame(frame, call) && frame->restore_mask &&
+      (completion.reason == ACT_RETURN ||
+       completion.reason == ACT_FALLTHROUGH)) {
+    if (!call->mask_known || !creation)
+      return SHELL_DEP_EUNMODELED;
+    if (call->mask != creation - 1u)
+      frame_note(a, call, SG_ACT_FRAME_MASK, completion.byte);
+  }
   if (selected_frame(frame, call) && frame->restore_directory &&
       (completion.reason == ACT_RETURN ||
        completion.reason == ACT_FALLTHROUGH)) {

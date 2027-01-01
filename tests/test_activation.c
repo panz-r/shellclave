@@ -25960,7 +25960,28 @@ static void late_mask_tightening_does_not_change_an_earlier_open(void) {
   st_policy_free(p);
 }
 
+static void mask_restore_compares_each_call_to_its_dynamic_entry(void) {
+  const char *s = "f(){ umask 022; return 7; }; f; umask 077; f";
+  shell_act_entry_t e = clean;
+  e.track_mask = true;
+  e.initial_mask = 022;
+  st_policy_t *p = shape("emit *");
+  sg_act_form_t f = {.shape = p, .key = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_mask_t limit = {.required = 077};
+  (void)limit;
+  sg_act_frame_t frame = {.definition = FIELD(0, 1), .restore_mask = true};
+  rule.frame = &frame;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_FRAME_MASK && got.report.calls == 2 &&
+        got.report.status == 7);
+  s = "f(){ umask 077; umask 022; }; f";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+}
+
 int main(void) {
+  mask_restore_compares_each_call_to_its_dynamic_entry();
   late_mask_tightening_does_not_change_an_earlier_open();
   mask_checks_follow_only_the_protected_creation_operand();
   helper_mask_requires_a_transfer_contract_not_just_wrapper_success();
