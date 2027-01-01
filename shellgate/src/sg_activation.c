@@ -1861,7 +1861,8 @@ static shell_dep_error_t service_check(audit_t *a,
     *a->remaining -= q->relation_count + q->recovery_count;
   }
   if (q->dependencies && a->result.finding == SG_ACT_CLEAR) {
-    uint64_t missing = backing(q->dependencies, q->roots) & ~a->result.state;
+    uint64_t missing =
+        backing(q->dependencies, a->result.retained) & ~a->result.state;
     if (missing) {
       a->result.missing = missing;
       note(a, SG_ACT_SERVICE_MISSING, r->site, r->ordinal);
@@ -1966,6 +1967,9 @@ static shell_dep_error_t service_event(audit_t *a, const shell_act_request_t *r,
     a->result.state = (old & ~x->clear) | x->set;
     a->result.state =
         (a->result.state & ~x->reset) | (a->result.entry_state & x->reset);
+    if (x->retain & x->release)
+      return SHELL_DEP_EUNMODELED;
+    a->result.retained = (a->result.retained & ~x->release) | x->retain;
     a->result.durable =
         (a->result.durable & ~x->flush) | (a->result.state & x->flush);
   } else
@@ -2870,6 +2874,7 @@ static shell_dep_error_t service_start(audit_t *a) {
     }
     a->result.state = q->worlds[a->choices ? a->choices[0] : 0];
   }
+  a->result.retained = q->roots;
   a->result.entry_state = a->result.state;
   return SHELL_DEP_OK;
 }

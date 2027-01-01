@@ -261,6 +261,8 @@ typedef struct {
   unsigned field;
   /* Extend mapping through the last actual field. */
   bool suffix;
+  /* Disjoint updates to retention on commit. */
+  uint64_t retain, release;
 } sg_act_change_t;
 /* Each active trigger requires every dependency and excludes each
  * conflict. Checked on the committed map with no intermediate state. */
@@ -1109,6 +1111,7 @@ typedef struct {
   shell_dep_error_t analysis;
   uint64_t entry_state; /* Route-local volatile snapshot. */
   uint64_t durable;     /* Surviving service facts. */
+  uint64_t retained;    /* Current roots, not all available data. */
   uint64_t missing;     /* Unavailable closure at first retention violation. */
   uint64_t state;       /* Last committed service bits on this route. */
   sg_act_finding_t finding;
