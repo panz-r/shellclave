@@ -22193,7 +22193,54 @@ static void peer_requirement_binds_the_actual_second_operand(void) {
   st_policy_free(z);
 }
 
+static void handoff_releases_only_the_selected_source_on_commit(void) {
+  const char *s = "issue a; use b a; use c b";
+  shell_act_entry_t e = clean;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  e.brace_groups = true;
+  st_policy_t *p = shape("issue *"), *b = shape("use * *"),
+              *z = shape("drop *");
+  sg_act_resource_t issue = {.set = 1}, use = {.need = 1}, drop = {.clear = 1};
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .resource = &issue},
+                       {.shape = b, .key = 1, .resource = &use},
+                       {.shape = z, .key = 1, .resource = &drop}};
+  sg_act_ledger_t ledger = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .ledger = &ledger};
+  sg_act_peer_t partner = {.field = 2, .need = 1};
+  use.need = 0;
+  use.peer = &partner;
+  use.set = 2;
+  partner.clear = 1;
+  use.set = 1;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "issue a; use b a; use c a";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH && got.finding == SG_ACT_RESOURCE_PEER &&
+        (true));
+  f[1].raw = 7;
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && (true));
+  s = "issue a; use b a";
+  f[1].raw = 0;
+  partner.set = 2;
+  sg_act_relation_t rel = {.trigger = 2, .requires_all = 1};
+  ledger.relations = &rel;
+  ledger.relation_count = 1;
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH &&
+        got.finding == SG_ACT_RESOURCE_INVARIANT && (true));
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  handoff_releases_only_the_selected_source_on_commit();
   peer_requirement_binds_the_actual_second_operand();
   earlier_open_revokes_even_if_the_next_open_fails();
   wrong_guard_cannot_authorize_a_matching_revision();

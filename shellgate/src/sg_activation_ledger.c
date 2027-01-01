@@ -302,6 +302,8 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
   target(l, q, r, row, result);
   sg_resource_slot_t *peer = NULL;
   if (x->peer) {
+    if (x->peer->set & x->peer->clear)
+      return SHELL_DEP_EUNMODELED;
     shell_source_span_t key = r->args.fields[x->peer->field - 1];
     st = locate(l, r->source, key, q->initial, &peer);
     if (st)
@@ -467,10 +469,18 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
     row->facts = (row->facts & ~x->clear) | x->set;
   else
     row->facts = (row->facts & ~x->failure_clear) | x->failure_set;
+  if (commits && peer)
+    peer->facts = (peer->facts & ~x->peer->clear) | x->peer->set;
   if (q->relation_count > 64)
     return SHELL_DEP_ETRUNC;
   for (size_t j = 0; j < q->relation_count; ++j) {
     const sg_act_relation_t *rel = q->relations + j;
+    if (peer && (peer->facts & rel->trigger) == rel->trigger) {
+      uint64_t delta =
+          (rel->requires_all & ~peer->facts) | (rel->conflicts & peer->facts);
+      if (delta)
+        witness(result, r, peer->key, SG_ACT_RESOURCE_INVARIANT, delta);
+    }
     if ((row->facts & rel->trigger) != rel->trigger)
       continue;
     uint64_t gap =

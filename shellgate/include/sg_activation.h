@@ -650,6 +650,8 @@ resolves to a distinct nonempty key. Both keys count as targeted. */
 typedef struct {
   unsigned field;
   uint64_t need, forbid;
+  uint64_t set,
+      clear; /* Atomic with the primary commit. No peer update on noncommit. */
 } sg_act_peer_t;
 /* A producer replaces the previous proof even on failure. Only a
 committing producer establishes a revision. Consumers compare a nonempty
