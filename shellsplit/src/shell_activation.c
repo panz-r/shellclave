@@ -2,6 +2,7 @@
 #include "shell_ascii.h"
 #include "shell_builtin_internal.h"
 #include "shell_netstring.h"
+#include "shell_test_internal.h"
 #include "shell_tokenizer_full_internal.h"
 #include <string.h>
 
@@ -2843,6 +2844,20 @@ shell_dep_error_t act_predicate(const char *s, const shell_source_span_t *v,
   } else if (count == 3 && (spelling(s, v[1], "=") || spelling(s, v[1], "==") ||
                             spelling(s, v[1], "!="))) {
     truth = same(s, v[0], v[2]) != spelling(s, v[1], "!=");
+  } else if (count == 3) {
+    shell_numeric_comparison_t comparison =
+        shell_numeric_comparison(s + v[1].start, v[1].length);
+    if (comparison == SHELL_NUMERIC_NONE)
+      return SHELL_DEP_EUNMODELED;
+    shell_test_value_t a = {0}, b = {0};
+    if (!shell_test_set_value(&a, s + v[0].start, v[0].length) ||
+        !shell_test_set_value(&b, s + v[2].start, v[2].length))
+      return SHELL_DEP_ETRUNC;
+    if (!a.number || !b.number) {
+      *raw = 2;
+      return SHELL_DEP_OK;
+    }
+    truth = shell_numeric_compare(comparison, a.integer, b.integer);
   } else
     return SHELL_DEP_EUNMODELED;
   *raw = truth ? 0u : 1u;

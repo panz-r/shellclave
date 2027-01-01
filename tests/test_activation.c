@@ -5772,7 +5772,19 @@ static void binary_test_is_not_pattern_matching(void) {
   CHECK(act_predicate(s, v, 3, &raw) == SHELL_DEP_OK && !raw);
 }
 
+static void numeric_test_error_is_neither_false_nor_true(void) {
+  const char *s = "-2-gt-10bad";
+  shell_source_span_t v[] = {FIELD(0, 2), FIELD(2, 3), FIELD(5, 3)};
+  unsigned char raw;
+  CHECK(act_predicate(s, v, 3, &raw) == SHELL_DEP_OK && !raw);
+  v[2] = FIELD(8, 3);
+  CHECK(act_predicate(s, v, 3, &raw) == SHELL_DEP_OK && raw == 2);
+  v[1] = FIELD(0, 2);
+  CHECK(act_predicate(s, v, 3, &raw) == SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  numeric_test_error_is_neither_false_nor_true();
   binary_test_is_not_pattern_matching();
   predicate_arity_matters_after_expansion();
   source_loop_returns_last_guard_byte();
