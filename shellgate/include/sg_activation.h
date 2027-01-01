@@ -1190,7 +1190,9 @@ typedef struct {
  * status. Negation or a successful enclosing list cannot mint evidence. */
 typedef struct {
   sg_act_outcomes_t accepted;
-  bool keyed; /* Group by nonempty actual key bytes in addition to worker. */
+  bool keyed;   /* Group by nonempty actual key bytes in addition to worker. */
+  bool lexical; /* With keyed: canonical absolute file keys or relative
+                 * suffixes anchored at the event's directory. No aliases. */
   bool single_use; /* A reached consumer exhausts its predecessor. */
   bool on_success; /* Consume only on raw zero, but check every attempt. */
   /* Every accepted producer needs a qualifying handler before another

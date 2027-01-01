@@ -26096,7 +26096,43 @@ static void mask_sets_do_not_mix_aborted_and_successful_exits(void) {
   st_policy_free(p);
 }
 
+static void
+relative_artifacts_neither_cross_directories_nor_survive_absolute_rewrites(
+    void) {
+  const char *s = "make file; cd /out; use file/work";
+  unsigned n = 28;
+  shell_act_navigation_t loc = {.cwd = FIELD(n, 5)};
+  shell_act_entry_t e = clean;
+  e.location = &loc;
+  e.bank_size = strlen(s);
+  loc.change = nav_answer;
+  st_policy_t *p = shape("make *"), *b = shape("use *");
+  sg_act_form_t f[] = {{.shape = p, .flow_role = SG_ACT_PRODUCE, .key = 1},
+                       {.shape = b, .flow_role = SG_ACT_CONSUME, .key = 1}};
+  sg_act_flow_t flow = {.accepted = {{1}}, .keyed = true, .lexical = true};
+  sg_act_rule_t rule = {.forms = f, .count = 2, .flow = &flow};
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  io.persist = true;
+  flow.invalidate_outputs = true;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_FLOW_MISSING);
+  s = "make file; cd /out; use /work/file/work";
+  n = (unsigned)strlen(s) - 5;
+  e.bank_size = strlen(s);
+  loc.cwd.start = n;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "make file; >/work/file; use file/work";
+  n = (unsigned)strlen(s) - 5;
+  e.bank_size = strlen(s);
+  loc.cwd.start = n;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_FLOW_MISSING);
+  st_policy_free(p);
+  st_policy_free(b);
+}
+
 int main(void) {
+  relative_artifacts_neither_cross_directories_nor_survive_absolute_rewrites();
   mask_sets_do_not_mix_aborted_and_successful_exits();
   initial_mask_and_service_choices_do_not_share_a_decision_slot();
   hidden_context_is_not_an_observation_but_projected_creation_state_is();

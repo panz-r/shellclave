@@ -166,6 +166,8 @@ typedef struct {
   bool known;
   unsigned worker;
   shell_source_span_t key;
+  sg_effect_operand_bytes_t
+      base; /* Borrowed, only for relative lexical keys. */
   bool pending;
   shell_source_span_t site;
   unsigned activation, owner, shell;
@@ -1078,21 +1080,41 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
   if (rule->keyed && (!f->keyed || !f->key.length))
     return SHELL_DEP_EUNMODELED;
   shell_source_span_t key = rule->keyed ? f->key : (shell_source_span_t){0};
+  sg_act_path_t wanted = {.field = {r->source + key.start, key.length},
+                          .length = key.length};
+  if (rule->lexical) {
+    if (!rule->keyed || delegated || rule->owner_field)
+      return SHELL_DEP_EUNMODELED;
+    shell_act_request_t view = {
+        .source = r->source, .cwd = r->cwd, .args = {&key, 1}};
+    if (!sg_act_path_resolve(&view, 0, a->rule->cwd, &wanted))
+      return SHELL_DEP_EUNMODELED;
+  }
   unsigned lo = 0, hi = a->evidence_count;
+  bool equal = false;
   while (lo < hi) {
     unsigned mid = lo + (hi - lo) / 2u;
     const evidence_t *record = a->evidence + mid;
-    int cmp = attempt_order(
-        r->source, (attempt_t){.family = r->worker, .key = key},
-        (attempt_t){.family = record->worker, .key = record->key});
+    sg_act_path_t known = {
+        .base = record->base,
+        .field = {r->source + record->key.start, record->key.length},
+        .length = record->key.length + record->base.length +
+                  (record->base.length > 1u)};
+    int cmp = r->worker != record->worker
+                  ? (r->worker < record->worker ? -1 : 1)
+                  : sg_act_path_compare(&wanted, &known);
+    if (!cmp) {
+      lo = mid;
+      equal = true;
+      break;
+    }
     if (cmp <= 0)
       hi = mid;
     else
       lo = mid + 1;
   }
   evidence_t *previous = a->evidence + lo;
-  if (lo == a->evidence_count || previous->worker != r->worker ||
-      !key_equal(r->source, key, previous->key)) {
+  if (!equal) {
     if (f->flow_role == SG_ACT_INVALIDATE)
       return SHELL_DEP_OK;
     if (f->flow_role != SG_ACT_PRODUCE) {
@@ -1140,6 +1162,7 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
                              .key = key,
                              .ordinal = r->ordinal,
                              .raw = f->raw};
+    previous->base = wanted.base;
     previous->delegated = delegated;
     previous->shell = r->child ? r->child->identity : 0;
     previous->owner = owner;
