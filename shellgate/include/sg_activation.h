@@ -1806,6 +1806,11 @@ typedef struct {
    * execution lane and aggregate declared work during this activation.
    * Requires a window. Neither proves external completion. */
   uint64_t elapsed_limit, work_limit;
+  /* Classify the last selected raw byte with accepted (NULL
+   * means all). Optional return sets distinguish accepted, rejected and
+   * absent work. A checked class requires a normal return. */
+  const sg_act_outcomes_t *accepted, *after_accept, *after_reject,
+      *without_event;
 } sg_act_frame_t;
 /* A selected direct effect must reference one original argument by
  * its declared key, including empty arguments. Require the exact
@@ -2467,6 +2472,7 @@ typedef enum {
   SG_ACT_FRAME_ROLLBACK,
   SG_ACT_FRAME_PUBLISH,
   SG_ACT_FRAME_TIME,
+  SG_ACT_FRAME_PARTITION,
   SG_ACT_FRAME_ESCAPE,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,

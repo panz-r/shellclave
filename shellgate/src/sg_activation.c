@@ -330,6 +330,7 @@ typedef struct {
     unsigned char child_error;
     uint64_t initial_live, initial_disk;
     uint64_t began, work_base;
+    unsigned char last_raw;
     unsigned events, credit, last, failed, progress;
     unsigned char first_error;
   } frames[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
@@ -4960,6 +4961,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
               owner->fds->slot[j].origin != r->fds->slot[j].origin)
             frame_note(a, owner, SG_ACT_FRAME_HANDLE, f.raw);
       }
+      a->frames[d].last_raw = f.raw;
       if (contract->forward_from) {
         unsigned base = contract->forward_from - 1u;
         bool ok =
@@ -6523,6 +6525,19 @@ close_call(void *opaque, const char *source, const shell_act_call_t *call,
         (frame->work_limit &&
          a->result.work - a->frames[d].work_base > frame->work_limit))
       frame_note(a, call, SG_ACT_FRAME_TIME, completion.byte);
+  }
+  if (selected_frame(frame, call)) {
+    unsigned d = call->depth;
+    (void)d;
+    const sg_act_outcomes_t *allowed =
+        !a->frames[d].events ? frame->without_event
+        : permits_byte(frame->accepted, a->frames[d].last_raw)
+            ? frame->after_accept
+            : frame->after_reject;
+    if (allowed && ((completion.reason != ACT_RETURN &&
+                     completion.reason != ACT_FALLTHROUGH) ||
+                    !permits_byte(allowed, completion.byte)))
+      frame_note(a, call, SG_ACT_FRAME_PARTITION, completion.byte);
   }
   if (selected_frame(frame, call) && frame->ordered_sweep &&
       a->frames[call->depth].events != call->entry.count)
