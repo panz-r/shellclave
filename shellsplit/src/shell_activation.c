@@ -4153,7 +4153,10 @@ shell_dep_error_t act_selector(act_program_t *p, shell_source_span_t selector,
     return SHELL_DEP_OK;
   }
   act_word_t word = {0};
-  if (act_pattern_word(s, selector))
+  if (p->indexed_arrays && act_array_word(s, selector, &word)) {
+    if (word.role != ACT_ELEMENT || (!positional && word.other == ACT_INDEX))
+      return SHELL_DEP_EUNMODELED;
+  } else if (act_pattern_word(s, selector))
     word = (act_word_t){.bytes = selector};
   else if (!act_operand(s, selector, (shell_source_span_t){0}, &word) &&
            !(p->choices && act_choice_decode(s, selector, &word))) {

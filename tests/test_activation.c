@@ -13683,7 +13683,22 @@ static void whole_array_unset_preserves_unrelated_slot_handles(void) {
         s[seen.arg[2]] == 'c');
 }
 
+static void case_element_is_frozen_across_arm_updates(void) {
+  const char *s = "A[2]=yes; case \"${A[2]}\" in yes) A[2]=no;;& yes) alpha "
+                  "\"${A[2]}\";; esac; case \"${A[5]}\" in \"\") beta;; esac";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.indexed_arrays = true;
+  e.extended_loops = true;
+  e.case_dispatch = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && !memcmp(s + seen.arg[0], "no", 2) && r.arms == 3);
+}
+
 int main(void) {
+  case_element_is_frozen_across_arm_updates();
   whole_array_unset_preserves_unrelated_slot_handles();
   unset_changes_the_live_maximum_not_existing_snapshots();
   indexed_update_preserves_other_cells_and_negative_aliases();
