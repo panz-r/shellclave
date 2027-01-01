@@ -855,6 +855,12 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
             return st;
           binding_event(m, name);
         }
+        if (op->exporting) {
+          shell_dep_error_t export_status =
+              act_export(&m->jobs, p->source, name, true);
+          if (export_status != SHELL_DEP_OK)
+            return export_status;
+        }
       }
       current = (act_completion_t){0};
       continue;
@@ -2288,8 +2294,7 @@ read_request(bool arrays, bool results, bool patterns, bool choices,
         r.count = 1;
       } else {
         if (r.local) {
-          if (r.exporting ||
-              !act_operand(s, w, (shell_source_span_t){0}, r.words))
+          if (!act_operand(s, w, (shell_source_span_t){0}, r.words))
             return SHELL_DEP_EUNMODELED;
           r.local = false;
           r.count = 1;
@@ -2497,7 +2502,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
     op.environment_name = r->environment_name;
     op.prefix = r->prefix;
   }
-  if (r->exporting) {
+  if (r->exporting && (r->assign || !p->scalar_output ||
+                       !spelling(p->source, r->head, "local"))) {
     if (!r->assign || r->save || spelling(p->source, r->head, "PATH") ||
         spelling(p->source, r->head, "LC_ALL"))
       return SHELL_DEP_EUNMODELED;
@@ -2540,6 +2546,7 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
                r->count &&
                (r->words->role != ACT_LITERAL ||
                 !spelling(s, r->words->bytes, "-"))) {
+      op.exporting = r->exporting;
       op.kind = ACT_SHADOW;
       if (r->words->role == ACT_LITERAL && spelling(s, r->words->bytes, "-I"))
         op.value = 1;

@@ -15999,7 +15999,24 @@ static void local_inherit_copies_before_callee_mutation(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void local_export_exposes_printf_output_only_inside_the_frame(void) {
+  const char *s = "f(){ local -x MODE; op; printf -v MODE red; op; }; f; op";
+  shell_act_entry_t e = clean;
+  e.scalar_output = true;
+  shell_act_initial_t var = {.name = FIELD(14, 4), .absent = true};
+  e.initial = &var;
+  e.initial_count = 1;
+  e.bank_size = strlen(s);
+  env_seen_t env = {0};
+  shell_act_report_t r;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe_env, &env, &r) ==
+            SHELL_DEP_OK &&
+        env.count == 3 && !env.present[0] && env.present[1] &&
+        env.length[1] == 3 && !env.present[2]);
+}
+
 int main(void) {
+  local_export_exposes_printf_output_only_inside_the_frame();
   local_inherit_copies_before_callee_mutation();
   indirect_local_names_are_checked_after_expansion();
   local_list_freezes_names_before_installing_shadows();
