@@ -894,6 +894,33 @@ shell_act_option_step(const char *bank, shell_source_span_t spec,
                       shell_source_span_t name, shell_act_args_t data,
                       shell_act_scan_pos_t pos, shell_act_option_t *out)
     SHELL_NONNULL(1, 6);
+
+/* Semantic input to a finite mapfile/readarray operation. A zero
+ * limit reads to EOF. A NUL separator cannot be stored in a shell
+ * variable and is removed even without trim. */
+typedef struct {
+  unsigned limit;
+  unsigned char delimiter;
+  bool trim;
+} shell_act_batch_plan_t;
+/* Each field borrows the immutable bank, in assignment order.
+ * next is relative to input; terminated bit i identifies a consumed
+ * delimiter, whether or not included in values[i]. Exact EOF means
+ * no bytes left, not that an additional read has occurred. */
+typedef struct {
+  shell_source_span_t values[SHELL_ACT_ARGS];
+  unsigned count, next;
+  uint32_t terminated;
+  bool exhausted;
+} shell_act_batch_t;
+/* Validate a proposed bank range and cursor, leaving disjoint out
+ * unchanged on refusal. Require stable, blocking, error-free input.
+ * A non-delimiter embedded NUL is outside this projection. */
+shell_dep_error_t shell_act_batch(const char *bank, size_t size,
+                                  shell_source_span_t input, unsigned offset,
+                                  const shell_act_batch_plan_t *plan,
+                                  shell_act_batch_t *out)
+    SHELL_NONNULL(1, 5, 6);
 #ifdef __cplusplus
 }
 #endif

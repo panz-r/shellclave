@@ -28588,7 +28588,38 @@ static void equal_match_control_can_disclose_different_digits(void) {
   st_policy_free(z);
 }
 
+static void batch_framing_distinguishes_limit_empty_and_eof(void) {
+  const char data[] = "__\nA\n\nend";
+  shell_act_batch_plan_t plan = {.delimiter = '\n', .trim = true, .limit = 2};
+  shell_act_batch_t got = {0};
+  CHECK(shell_act_batch(data, 9, FIELD(2, 7), 0, &plan, &got) == SHELL_DEP_OK);
+  CHECK(got.count == 2 && got.next == 3 && got.terminated == 3 &&
+        !got.values[0].length && got.values[1].start == 3 &&
+        got.values[1].length == 1 && !got.exhausted);
+  plan.limit = 0;
+  plan.trim = false;
+  CHECK(shell_act_batch(data, 9, FIELD(2, 7), got.next, &plan, &got) ==
+            SHELL_DEP_OK &&
+        got.count == 2 && got.terminated == 1 && got.values[0].length == 1 &&
+        got.values[1].length == 3 && got.exhausted);
+  CHECK(shell_act_batch(data, 9, FIELD(2, 7), 7, &plan, &got) == SHELL_DEP_OK &&
+        got.count == 0 && got.exhausted);
+  const char many[] = "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n";
+  CHECK(shell_act_batch(many, 17, FIELD(0, 17), 0, &plan, &got) ==
+            SHELL_DEP_ETRUNC &&
+        got.next == 7);
+  plan.delimiter = 0;
+  CHECK(shell_act_batch("a\0\0b", 4, FIELD(0, 4), 0, &plan, &got) ==
+            SHELL_DEP_OK &&
+        got.count == 3 && !got.values[1].length && got.values[2].length == 1);
+  plan.delimiter = '\n';
+  CHECK(shell_act_batch("a\0b", 3, FIELD(0, 3), 0, &plan, &got) ==
+            SHELL_DEP_EUNMODELED &&
+        got.count == 3);
+}
+
 int main(void) {
+  batch_framing_distinguishes_limit_empty_and_eof();
   equal_match_control_can_disclose_different_digits();
   outstanding_range_is_correlated_per_route();
   batch_tail_is_not_licensed_by_first_capture();
