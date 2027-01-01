@@ -278,7 +278,10 @@ typedef struct {
     shell_source_span_t name;
     unsigned begin, end;
   } defs[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS];
-  const shell_act_io_t *io;    /* NULL without descriptor analysis. */
+  const shell_act_io_t *io; /* NULL without descriptor analysis. */
+  unsigned (*choose_job)(
+      void *,
+      unsigned); /* Optional zero-based rank within a nonempty eligible set. */
   bool (*choose_open)(void *); /* Optional finite exploration callback. */
   shell_dep_error_t (*on_open)(void *, const shell_act_open_t *, bool);
   /* Successful submissions and completed wait boundaries. Tokens are

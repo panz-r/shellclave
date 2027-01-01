@@ -844,14 +844,23 @@ static SHELL_NONNULL(1, 5, 6) shell_dep_error_t
   return condition_truth(m, node->right, prior, args, &discarded, truth, fresh);
 }
 static SHELL_NONNULL(1, 3) shell_dep_error_t
-    next_completion(act_jobs_t *jobs, uint32_t eligible,
+    next_completion(act_machine_t *m, uint32_t eligible,
                     act_completion_t *out) {
+  act_jobs_t *jobs = &m->jobs;
   if (!eligible) {
     *out = (act_completion_t){.byte = 127};
     return SHELL_DEP_OK;
   }
-  if ((eligible & ~jobs->completed) || (eligible & (eligible - 1)))
+  if (eligible & ~jobs->completed)
     return SHELL_DEP_EUNMODELED;
+  if (eligible & (eligible - 1)) {
+    if (!m->program->choose_job)
+      return SHELL_DEP_EUNMODELED;
+    unsigned rank = m->program->choose_job(m->context, active_count(eligible));
+    while (rank--)
+      eligible &= eligible - 1;
+    eligible &= 0u - eligible;
+  }
   unsigned slot = 0;
   while (!(eligible & (UINT32_C(1) << slot)))
     ++slot;
@@ -1516,7 +1525,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
               return st;
             eligible |= UINT32_C(1) << (token - 1);
           }
-          st = next_completion(&m->jobs, eligible, &joined);
+          st = next_completion(m, eligible, &joined);
         } else
           st = act_wait_boundary(&m->jobs, p->source, selected, op->count,
                                  &joined);

@@ -1074,6 +1074,12 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
     previous->known = false;
   return SHELL_DEP_OK;
 }
+static unsigned choose_job(void *opaque, unsigned count) {
+  audit_t *a = opaque;
+  unsigned slot = a->decisions++;
+  a->widths[slot] = (unsigned short)count;
+  return a->choices[slot];
+}
 static bool choose_open(void *opaque) {
   audit_t *a = opaque;
   unsigned slot = a->decisions++;
@@ -4025,6 +4031,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       p.on_branch = close_branch;
     if (rule->input && rule->input->resume_suffix)
       p.on_remaining = audit_remaining;
+    p.choose_job = choose_job;
     p.choose_open = choose_open;
     if (rule->ledger) {
       result.analysis = sg_ledger_begin(a.ledger, rule->ledger, source,
