@@ -18832,6 +18832,27 @@ static void repeated_formats_count_records_not_calls(void) {
   CHECK(got.finding == SG_ACT_STREAM_ROWS);
 }
 
+static void record_width_includes_a_partial_tail(void) {
+  const char *s = "printf 'ab'; printf 'cd\\n123'";
+  shell_act_entry_t e = clean;
+  shell_act_io_t io = {.print_stream = true,
+                       .read_mask = 1,
+                       .write_mask = 6,
+                       .resolve = io_answer};
+  e.io = &io;
+  e.scalar_output = true;
+  e.extended_loops = true;
+  e.brace_groups = true;
+  sg_act_transcript_t stream = {
+      .delimiter = '\n', .bound_record = true, .max_record = 4};
+  sg_act_rule_t rule = {.stream = &stream};
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.longest_record == 4);
+  s = "printf 'aa\\n12345'";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_STREAM_WIDTH && got.longest_record == 5);
+}
+
 static void empty_number_writes_zero_but_fails(void) {
   const char *s = "printf '%d' '' || printf failed";
   shell_act_entry_t e = clean;
@@ -18856,6 +18877,7 @@ static void empty_number_writes_zero_but_fails(void) {
 
 int main(void) {
   empty_number_writes_zero_but_fails();
+  record_width_includes_a_partial_tail();
   repeated_formats_count_records_not_calls();
   transcript_framing_can_cross_calls();
   raw_line_breaks_split_a_single_audit_event();

@@ -311,6 +311,8 @@ typedef struct {
   bool whole_records; /* No unterminated partial record at exit. */
   bool count_records;
   uint64_t records; /* Exact delimiter count, excluding any tail. */
+  bool bound_record;
+  uint64_t max_record; /* Payload bytes, delimiter excluded. */
 } sg_act_transcript_t;
 /* Policy over successfully materialized scalar outputs, not arbitrary
  * shell assignments. Names and values borrow the source bank. */
@@ -1259,6 +1261,7 @@ typedef enum {
   SG_ACT_STREAM_FRAME,
   SG_ACT_STREAM_TAIL,
   SG_ACT_STREAM_ROWS,
+  SG_ACT_STREAM_WIDTH,
   SG_ACT_TRANSCRIPT,
   SG_ACT_WRITE_ARGUMENT,
   SG_ACT_WRITE_BUDGET,
@@ -1417,12 +1420,14 @@ typedef struct {
   unsigned emissions;     /* Selected calls, including zero bytes. */
   bool partial_record;    /* Nonempty unterminated suffix. */
   uint64_t records;       /* Selected terminators, not calls. */
-  uint64_t emitted;       /* Selected byte count. */
-  uint64_t consumed;      /* External bytes across direct declared demands. */
-  unsigned peak_rows;     /* Maximum outstanding rows with bound_window. */
-  uint64_t acknowledged;  /* Cumulative retired physical rows. */
-  uint64_t delivered;     /* Physical queue rows sent to selected tools. */
-  uint64_t read_rows;     /* Bit i is a matching physical record read. */
+  uint64_t longest_record,
+      tail_bytes;        /* Payload lengths, including partial suffix. */
+  uint64_t emitted;      /* Selected byte count. */
+  uint64_t consumed;     /* External bytes across direct declared demands. */
+  unsigned peak_rows;    /* Maximum outstanding rows with bound_window. */
+  uint64_t acknowledged; /* Cumulative retired physical rows. */
+  uint64_t delivered;    /* Physical queue rows sent to selected tools. */
+  uint64_t read_rows;    /* Bit i is a matching physical record read. */
   unsigned row; /* One plus queue witness index, zero when unavailable. */
   uint64_t entry_state; /* Route-local volatile snapshot. */
   uint64_t durable;     /* Surviving service facts. */

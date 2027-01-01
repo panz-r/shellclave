@@ -3309,8 +3309,13 @@ static void audit_print(void *opaque, const act_print_t *event) {
     a->result.partial_record =
         (unsigned char)bytes->bytes[bytes->length - 1] != q->delimiter;
   for (unsigned j = 0; j < bytes->length; ++j)
-    if ((unsigned char)bytes->bytes[j] == q->delimiter)
+    if ((unsigned char)bytes->bytes[j] == q->delimiter) {
       ++a->result.records;
+      a->result.tail_bytes = 0;
+    } else if (++a->result.tail_bytes > a->result.longest_record)
+      a->result.longest_record = a->result.tail_bytes;
+  if (q->bound_record && a->result.longest_record > q->max_record)
+    note(a, SG_ACT_STREAM_WIDTH, event->site, event->ordinal);
   uint64_t offset = a->result.emitted;
   a->result.emitted += bytes->length;
   if (q->limit_bytes && a->result.emitted > q->max_bytes)
