@@ -1613,7 +1613,7 @@ static void explicit_exit_sees_the_exiting_function(void) {
         !report.explicit_exit && report.status == 19);
 }
 
-static void receipt_matches_the_submitted_key(void) {
+static void submitted_key_and_action_status_are_independent(void) {
   st_policy_t *p = shape("receipt *");
   sg_act_form_t f = {.shape = p, .role = SG_ACT_EXIT_FIELD, .key = 1, .raw = 7};
   sg_act_rule_t rule = {.forms = &f,
@@ -1622,7 +1622,19 @@ static void receipt_matches_the_submitted_key(void) {
                         .exit_name = "id",
                         .exit_name_length = 2,
                         .expected_exit = "A",
-                        .expected_length = 1};
+                        .expected_length = 1,
+                        .require_exit_success = true};
+  sg_act_result_t r =
+      sg_act_evaluate(early_action, strlen(early_action), &exit_entry, &rule);
+  CHECK(r.finding == SG_ACT_EXIT_FAILED && r.report.status == 0 &&
+        r.report.action_raw == 7);
+  f.raw = 0;
+  f.alternative = true;
+  f.other = 4;
+  sg_act_paths_t paths =
+      sg_act_paths(early_action, strlen(early_action), &exit_entry, &rule);
+  CHECK(paths.status == SG_EFFECT_MATCH && paths.routes == 2 &&
+        paths.witness.finding == SG_ACT_EXIT_FAILED);
   const char *s = "id=A; id=B; trap \"receipt $id\" EXIT";
   f.alternative = false;
   CHECK(sg_act_evaluate(s, strlen(s), &exit_entry, &rule).finding ==
@@ -1631,7 +1643,7 @@ static void receipt_matches_the_submitted_key(void) {
 }
 
 int main(void) {
-  receipt_matches_the_submitted_key();
+  submitted_key_and_action_status_are_independent();
   explicit_exit_sees_the_exiting_function();
   deferred_action_uses_ordinary_post_unwind_scope();
   action_raw_failure_does_not_replace_a_normal_exit_unconditionally();

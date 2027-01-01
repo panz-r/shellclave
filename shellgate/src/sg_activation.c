@@ -125,6 +125,8 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
               memcmp(r->source + f.key.start, a->rule->expected_exit,
                      f.key.length)))
       note(a, SG_ACT_EXIT_VALUE, r->site, r->ordinal);
+    else if (a->rule->require_exit_success && f.raw)
+      note(a, SG_ACT_EXIT_FAILED, r->site, r->ordinal);
   }
   if (f.role == SG_ACT_PAYLOAD) {
     if (!f.keyed)

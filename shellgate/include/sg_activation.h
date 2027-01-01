@@ -65,6 +65,7 @@ typedef struct {
    * bytes even when another batch was active at registration. */
   const char *expected_exit;
   size_t expected_length;
+  bool require_exit_success;
   const char *exit_name;
   size_t exit_name_length;
   /* SG_ACT_PAYLOAD selects a one-based field. Count bytes delivered,
@@ -95,6 +96,7 @@ typedef struct {
 typedef enum {
   SG_ACT_CLEAR,
   SG_ACT_EXIT_VALUE,
+  SG_ACT_EXIT_FAILED,
   SG_ACT_EXIT_MISSING,
   SG_ACT_EXIT_BINDING,
   SG_ACT_PAYLOAD_LIMIT,
