@@ -3281,6 +3281,12 @@ static void audit_print(void *opaque, const act_print_t *event) {
   const shell_act_bytes_t *bytes = event->bytes;
   if (q->append_only && event->output->mode != SHELL_ACT_APPEND)
     note(a, SG_ACT_STREAM_MODE, event->site, event->ordinal);
+  if (q->shared_open) {
+    if (!a->result.stream_origin)
+      a->result.stream_origin = event->output->origin;
+    else if (a->result.stream_origin != event->output->origin)
+      note(a, SG_ACT_STREAM_REOPEN, event->site, event->ordinal);
+  }
   uint64_t offset = a->result.emitted;
   a->result.emitted += bytes->length;
   if (q->exact.data &&

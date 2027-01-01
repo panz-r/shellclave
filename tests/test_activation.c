@@ -18706,6 +18706,26 @@ static void append_requires_the_selected_handle(void) {
   CHECK(got.finding == SG_ACT_STREAM_MODE);
 }
 
+static void one_open_persists_across_function_calls(void) {
+  const char *s = "f(){ printf a; printf b; }; f >>log";
+  shell_act_entry_t e = clean;
+  shell_act_io_t io = {.print_stream = true,
+                       .read_mask = 1,
+                       .write_mask = 6,
+                       .resolve = io_answer};
+  e.io = &io;
+  e.scalar_output = true;
+  e.extended_loops = true;
+  e.brace_groups = true;
+  sg_act_transcript_t stream = {.shared_open = true, .exact = {"ab", 2}};
+  sg_act_rule_t rule = {.stream = &stream};
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.stream_origin > 10);
+  s = "printf a >>log; printf b >>log";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_STREAM_REOPEN);
+}
+
 static void empty_number_writes_zero_but_fails(void) {
   const char *s = "printf '%d' '' || printf failed";
   shell_act_entry_t e = clean;
@@ -18730,6 +18750,7 @@ static void empty_number_writes_zero_but_fails(void) {
 
 int main(void) {
   empty_number_writes_zero_but_fails();
+  one_open_persists_across_function_calls();
   append_requires_the_selected_handle();
   stream_filters_inherited_channels();
   transcript_follows_open_handles();

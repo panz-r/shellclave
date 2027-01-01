@@ -300,6 +300,7 @@ typedef struct {
   unsigned
       inherited; /* Optional union with path. Bit i selects inherited fd i. */
   bool append_only; /* Demand append mode on every selected event. */
+  bool shared_open; /* Compare open identities, never backing objects. */
 } sg_act_transcript_t;
 /* Policy over successfully materialized scalar outputs, not arbitrary
  * shell assignments. Names and values borrow the source bank. */
@@ -1242,6 +1243,7 @@ typedef enum {
   SG_ACT_RECEIPT_STATUS,
   SG_ACT_RECEIPT_ORIGIN,
   SG_ACT_STREAM_MODE,
+  SG_ACT_STREAM_REOPEN,
   SG_ACT_TRANSCRIPT,
   SG_ACT_WRITE_ARGUMENT,
   SG_ACT_WRITE_BUDGET,
@@ -1395,13 +1397,14 @@ typedef struct {
   uint64_t elapsed;    /* Route makespan under declared upper bounds. */
   unsigned block;      /* One plus first block witness, zero if absent. */
   shell_source_span_t
-      write_name;        /* Resolved destination at first output violation. */
-  uint64_t emitted;      /* Selected byte count. */
-  uint64_t consumed;     /* External bytes across direct declared demands. */
-  unsigned peak_rows;    /* Maximum outstanding rows with bound_window. */
-  uint64_t acknowledged; /* Cumulative retired physical rows. */
-  uint64_t delivered;    /* Physical queue rows sent to selected tools. */
-  uint64_t read_rows;    /* Bit i is a matching physical record read. */
+      write_name;         /* Resolved destination at first output violation. */
+  unsigned stream_origin; /* First selected open when shared_open. */
+  uint64_t emitted;       /* Selected byte count. */
+  uint64_t consumed;      /* External bytes across direct declared demands. */
+  unsigned peak_rows;     /* Maximum outstanding rows with bound_window. */
+  uint64_t acknowledged;  /* Cumulative retired physical rows. */
+  uint64_t delivered;     /* Physical queue rows sent to selected tools. */
+  uint64_t read_rows;     /* Bit i is a matching physical record read. */
   unsigned row; /* One plus queue witness index, zero when unavailable. */
   uint64_t entry_state; /* Route-local volatile snapshot. */
   uint64_t durable;     /* Surviving service facts. */
