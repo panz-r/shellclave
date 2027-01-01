@@ -2037,8 +2037,23 @@ static shell_dep_error_t service_event(audit_t *a, const shell_act_request_t *r,
     a->result.retained = (a->result.retained & ~x->release) | x->retain;
     a->result.durable =
         (a->result.durable & ~x->flush) | (a->result.state & x->flush);
-  } else
+  } else {
+    if (x->copy && x->copy->failed_count) {
+      sg_act_copy_t part = *x->copy;
+      if (part.failed_count > part.length || part.length > 64 ||
+          part.from > 64u - part.length || part.to > 64u - part.length)
+        return SHELL_DEP_EUNMODELED;
+      if (part.backward) {
+        part.from += part.length - part.failed_count;
+        part.to += part.length - part.failed_count;
+      }
+      part.length = part.failed_count;
+      shell_dep_error_t st = copy_blocks(a, r, &part);
+      if (st != SHELL_DEP_OK)
+        return st;
+    }
     a->result.state = (old & ~x->failure_clear) | x->failure_set;
+  }
   return service_check(a, r);
 }
 static void fork_clock(void *opaque, unsigned token, shell_source_span_t site,
