@@ -31014,7 +31014,31 @@ static void sparse_append_starts_after_max_and_explicit_rewinds(void) {
         seen.fields[2] == 5);
 }
 
+static void array_product_splice_keeps_empty_argument_and_duplicates(void) {
+  char bank[4096] = "f(){ shift; a=(\"$@\" {x,x} \"$1\"); show \"${a[@]}\"; "
+                    "show \"${a[2]}\"; }; f drop \"\" b";
+  unsigned n = strlen(bank);
+  shell_source_span_t words[] = {FIELD(20, 5)};
+  shell_product_t records[1];
+  shell_product_table_t table = {0};
+  memcpy(bank + n, "0123456789101112131415", 22);
+  CHECK(shell_product_prepare(bank, n + 22, sizeof bank, words, 1, records,
+                              &table) == SHELL_DEP_OK);
+  shell_act_entry_t e = clean;
+  e.products = &table;
+  e.bank_size = table.used;
+  seen_t seen = {0};
+  shell_act_report_t report = {0};
+  e.indexed_arrays = true;
+  e.array_indices = FIELD(n, 22);
+  CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+        SHELL_DEP_OK);
+  CHECK(seen.fields[0] == 5 && !seen.width[0] &&
+        seen.arg[1] == records[0].offsets[0]);
+}
+
 int main(void) {
+  array_product_splice_keeps_empty_argument_and_duplicates();
   sparse_append_starts_after_max_and_explicit_rewinds();
   explicit_index_resets_the_running_product_position();
   product_array_initialization_uses_effective_population();

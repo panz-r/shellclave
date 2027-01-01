@@ -150,6 +150,9 @@ shell_dep_error_t act_array_build(act_jobs_t *state, const act_program_t *p,
       next.count ? (uint64_t)next.cells[next.count - 1u].number + 1u : 0;
   for (unsigned j = 0; j < op->count; ++j) {
     const act_word_t *key = p->words + op->words + 2u * j;
+    if (key->role == ACT_AUTO_KEY && !frame &&
+        (key[1].role == ACT_INDEX || key[1].role == ACT_VECTOR))
+      return SHELL_DEP_EUNMODELED;
     act_globs_t value;
     shell_dep_error_t err = act_glob_args(p->source, state, key + 1, 1, args,
                                           NULL, p->directory, 0, frame, &value);
@@ -292,8 +295,7 @@ shell_dep_error_t act_array_compile(act_program_t *p, unsigned start,
         pair[1] = (act_word_t){.role = ACT_PRODUCT,
                                .bytes = rhs,
                                .index = (int)(product - p->products->items)};
-      else if (!act_operand(s, rhs, (shell_source_span_t){0}, pair + 1) ||
-               pair[1].role != ACT_LITERAL)
+      else if (!act_operand(s, rhs, (shell_source_span_t){0}, pair + 1))
         return SHELL_DEP_EUNMODELED;
       p->needs_keys = true;
       at = (unsigned)stop;
