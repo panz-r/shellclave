@@ -829,7 +829,8 @@ typedef struct {
   const sg_act_resource_t
       *resource; /* Borrow through evaluation; NULL without a ledger. */
   /* Match only successful process replacement requests. raw/outcomes
-   * describe the new image, never an exec builtin return. */
+   * describe the new image, never an exec builtin return. An exec -a
+   * contract must select both the actual argv and a nonzero executable. */
   bool handoff;
   bool collect; /* Foreground keyed completion handler. Requires rule.reap. */
   const sg_act_update_t
@@ -917,7 +918,8 @@ typedef struct {
   const sg_act_resource_t
       *resource; /* Borrow through evaluation; NULL without a ledger. */
   /* Match only successful process replacement requests. raw/outcomes
-   * describe the new image, never an exec builtin return. */
+   * describe the new image, never an exec builtin return. An exec -a
+   * contract must select both the actual argv and a nonzero executable. */
   bool handoff;
   bool collect; /* Foreground keyed completion handler. Requires rule.reap. */
   const sg_act_update_t

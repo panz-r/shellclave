@@ -207,8 +207,9 @@ static shell_dep_error_t dispatch(act_machine_t *m, shell_act_request_t *r,
       current.path = r->source + m->path.start;
       current.length = m->path.length;
     }
-    shell_dep_error_t st = act_resolve(&current, r->source + r->command.start,
-                                       r->command.length, &r->executable);
+    shell_source_span_t head = r->image.length ? r->image : r->command;
+    shell_dep_error_t st = act_resolve(&current, r->source + head.start,
+                                       head.length, &r->executable);
     if (st != SHELL_DEP_OK)
       return st;
   }
@@ -2436,7 +2437,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           .globs = projected.events,
           .glob_count = projected.used,
           .site = op->site,
-          .command = image,
+          .image = op->argv_zero.length ? image : (shell_source_span_t){0},
+          .command = op->argv_zero.length ? op->argv_zero : image,
           .rows = projected.rows,
           .suppliers = projected.suppliers,
           .args = {projected.values.fields, projected.values.count},
@@ -3432,6 +3434,13 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
           spelling(s, r->words[0].bytes, "-c")) {
         op.empty_environment = true;
         ++first;
+      }
+      if (first < r->count && r->words[first].role == ACT_LITERAL &&
+          spelling(s, r->words[first].bytes, "-a")) {
+        if (++first == r->count || r->words[first].role != ACT_LITERAL ||
+            !atom(s, r->words[first].bytes))
+          return SHELL_DEP_EUNMODELED;
+        op.argv_zero = r->words[first++].bytes;
       }
       bool marker = first < r->count && r->words[first].role == ACT_LITERAL &&
                     spelling(s, r->words[first].bytes, "--");

@@ -24387,7 +24387,27 @@ static void vector_image_rebases_empty_and_forwarded_arguments(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void renamed_exec_cannot_borrow_a_name_only_contract(void) {
+  shell_act_candidate_t table[] = {{"/a/op", 5, 11}, {"/a/view", 7, 22}};
+  shell_act_search_t search = {
+      .candidates = table, .count = 2, .path = "/a", .length = 2};
+  shell_act_entry_t e = clean;
+  e.search = &search;
+  e.handoffs = true;
+  const char *s = "exec -a view op arg";
+  st_policy_t *p = shape("view arg");
+  sg_act_form_t f = {.shape = p, .handoff = true, .executable = 11};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  f.executable = 22;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_UNKNOWN);
+  f.executable = 0;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  renamed_exec_cannot_borrow_a_name_only_contract();
   vector_image_rebases_empty_and_forwarded_arguments();
   dynamic_image_comes_from_the_current_call_and_skips_function_lookup();
   cleared_image_keeps_prior_argument_bytes_but_no_launch_binding();

@@ -314,7 +314,8 @@ typedef struct {
   const unsigned char *suppliers;
   shell_act_cursor_t *cursor; /* Borrow only for this direct model call. */
   shell_act_output_t *output; /* NULL outside command substitution. */
-  shell_source_span_t site, command;
+  shell_source_span_t site, command; /* command is actual argv[0]. */
+  shell_source_span_t image; /* For exec -a only: actual lookup spelling. */
   const shell_act_fds_t
       *fds; /* Borrowed during callback, NULL outside IO profile. */
   shell_act_args_t args;

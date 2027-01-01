@@ -19,6 +19,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   const sg_act_form_t *selected = NULL;
   for (size_t i = 0; i < count; ++i) {
     const sg_act_form_t *f = forms + i;
+    if (request->image.length && !f->executable)
+      continue;
     if (request->handoff != f->handoff)
       continue;
     if (f->executable && f->executable != request->executable)
