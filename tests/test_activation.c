@@ -12811,7 +12811,29 @@ static void same_byte_new_producer_revokes_saved_dispatch(void) {
   st_policy_free(b);
 }
 
+static void literal_and_negated_zero_cannot_forge_saved_external_handler(void) {
+  shell_act_entry_t e = clean;
+  e.case_dispatch = e.saved_results = true;
+  st_policy_t *a = shape("alpha"), *b = shape("beta");
+  sg_effect_operand_bytes_t normal = {"0", 1};
+  sg_act_handler_t h = {
+      .subjects = &normal, .count = 1, .saved_external = true};
+  sg_act_form_t forms[] = {{.shape = a}, {.shape = b, .handler = &h}};
+  sg_act_rule_t rule = {.forms = forms, .count = 2, .check_handlers = true};
+  const char *s = "f(){ alpha; }; f; X=$?; case $X in 0) beta;; esac";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "true; X=$?; case $X in 0) beta;; esac";
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).witness.finding ==
+        SG_ACT_HANDLER);
+  forms[0].raw = 7;
+  s = "! alpha; X=$?; case $X in 0) beta;; esac";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding == SG_ACT_HANDLER);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  literal_and_negated_zero_cannot_forge_saved_external_handler();
   same_byte_new_producer_revokes_saved_dispatch();
   saved_pattern_retest_sees_new_binding_only();
   status_zero_is_present_and_nonempty_in_choices();
