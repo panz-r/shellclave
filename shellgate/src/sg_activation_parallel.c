@@ -52,8 +52,14 @@ shell_dep_error_t sg_parallel_apply(sg_parallel_t *p,
     return SHELL_DEP_EUNMODELED;
   if (x->commits
           ? !(x->commits->bits[f->raw / 64u] & (UINT64_C(1) << (f->raw % 64u)))
-          : f->raw)
-    return SHELL_DEP_OK;
+          : f->raw) {
+    if (!x->otherwise)
+      return SHELL_DEP_OK;
+    const sg_act_update_t *alt = x->otherwise;
+    if (alt->family != x->family || alt->otherwise || alt->commits)
+      return SHELL_DEP_EUNMODELED;
+    x = alt;
+  }
   sg_parallel_event_t e = {.key = f->key,
                            .worker = r->worker,
                            .ordinal = r->ordinal,

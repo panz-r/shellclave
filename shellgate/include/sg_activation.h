@@ -756,7 +756,7 @@ exact nonempty form.key. A nonzero family selects an independent
 resource namespace. On raw zero the mathematical integer update is
 x -> scale*x + offset, otherwise identity. Zero family declares no
 operation. No tool behavior is inferred. Borrow through evaluation. */
-typedef struct {
+typedef struct sg_act_update {
   uint64_t family;
   int32_t scale, offset;
   unsigned value; /* Nonzero replaces offset with this one-based canonical
@@ -765,6 +765,9 @@ typedef struct {
       *commits; /* NULL selects zero. Noncommitting attempts are identities. */
   const sg_act_map_t
       *map; /* Replaces affine parameters; require them all zero. */
+  const struct sg_act_update
+      *otherwise; /* Optional noncommit transformation in the same family.
+                     Cannot nest or select statuses. */
 } sg_act_update_t;
 /* Check possible overlap until a proved join. The comparison covers
 final state under both serializations, not return values, intermediate
