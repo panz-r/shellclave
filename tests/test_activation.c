@@ -3323,7 +3323,27 @@ static void settings_need_a_declared_effective_state(void) {
   st_policy_free(p);
 }
 
+static void configuration_precedence_is_not_whole_record_replacement(void) {
+  st_policy_t *p = shape("fetch *");
+  sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
+  sg_act_form_t f = {.shape = p, .settings = &cfg, .raw = 18};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .check_settings = true};
+  const char *s = "fetch dst";
+  cfg.inherited = (sg_act_delta_t){.mask = 3, .on = 1};
+  cfg.config = (sg_act_delta_t){.mask = 3, .on = 2};
+  cfg.env_above_config = 1;
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  cfg.env_above_config = 2;
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).setting_bits == 3);
+  cfg.env_above_config = 1;
+  cfg.config_above_options = 1;
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).setting_bits == 1);
+  st_policy_free(p);
+}
+
 int main(void) {
+  configuration_precedence_is_not_whole_record_replacement();
   settings_need_a_declared_effective_state();
   unresolved_settings_are_not_authorization();
   layer_order_is_per_axis();

@@ -33,7 +33,10 @@ shell_dep_error_t sg_act_settings_eval(const sg_act_settings_t *spec,
                                        uint32_t *bad) {
   sg_act_layers_t l = {0};
   sg_act_overlay(&l.base, spec->defaults);
-  sg_act_state_t v = sg_act_effective(&l, 0, 0);
+  sg_act_overlay(&l.inherited, spec->inherited);
+  sg_act_overlay(&l.config, spec->config);
+  sg_act_state_t v =
+      sg_act_effective(&l, spec->env_above_config, spec->config_above_options);
   return sg_act_require(v, spec->require_on, spec->require_off, bad) ==
                  SG_EFFECT_UNKNOWN
              ? SHELL_DEP_EUNMODELED

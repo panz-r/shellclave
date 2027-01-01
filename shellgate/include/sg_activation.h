@@ -114,6 +114,11 @@ typedef struct {
  * is not a known disabled setting. No live service guarantee. */
 struct sg_act_settings {
   sg_act_delta_t defaults;
+  /* Trusted projections at this invocation. Default order, low to
+   * high: defaults, inherited, config, options. First mask swaps the
+   * middle two; second puts config above everything on selected axes. */
+  sg_act_delta_t inherited, config;
+  uint32_t env_above_config, config_above_options;
   uint32_t require_on, require_off;
 };
 /* A lexical workspace grant belongs to the exact parent launch site in
