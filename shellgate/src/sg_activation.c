@@ -41,7 +41,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
         ((uint32_t)f->write_fields >> request->args.count) ||
         f->key > request->args.count ||
         (selected &&
-         (f->channels != selected->channels ||
+         (f->stream != selected->stream || f->channels != selected->channels ||
           f->handler != selected->handler ||
           f->flow_role != selected->flow_role ||
           f->attempt != selected->attempt ||
@@ -68,7 +68,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   }
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
-  sg_act_selection_t found = {.channels = selected->channels,
+  sg_act_selection_t found = {.stream = selected->stream,
+                              .channels = selected->channels,
                               .handler = selected->handler,
                               .flow_role = selected->flow_role,
                               .attempt = selected->attempt,
@@ -135,6 +136,7 @@ typedef struct {
   const sg_act_rule_t *rule;
   const unsigned char *choices;
   unsigned short widths[2 * SHELL_ACT_EVENTS + ACT_STEPS];
+  const sg_act_stream_t *streams[SHELL_ACT_STAGES];
   unsigned decisions;
   size_t *remaining;
   sg_act_result_t result;
@@ -1024,6 +1026,16 @@ static shell_dep_error_t close_pipeline(void *opaque,
       pipe_note(a, run, SG_ACT_PIPE_ALIAS, j + (writer ? 1u : 2u));
       a->result.fd = shell_ctz64(writer ? writes & ~2u : reads & ~1u);
     }
+    const sg_act_stream_t *src = a->streams[j], *sink = a->streams[j + 1];
+    bool sends =
+        src && (writes & (src->output_fd ? 1u << (src->output_fd - 1u) : 2u));
+    bool receives =
+        sink && (reads & (sink->input_fd ? 1u << (sink->input_fd - 1u) : 1u));
+    if (sends && receives && (src->emits & sink->reject) &&
+        a->result.finding == SG_ACT_CLEAR) {
+      pipe_note(a, run, SG_ACT_PIPE_FLOW, j + 2);
+      a->result.stream_classes = src->emits & sink->reject;
+    }
     /* Stream obligations. */
   }
   /* Stage outcome rules. */
@@ -1032,7 +1044,7 @@ static shell_dep_error_t close_pipeline(void *opaque,
 static shell_dep_error_t begin_pipeline(void *opaque,
                                         const shell_act_pipeline_t *run) {
   audit_t *a = opaque;
-  (void)run;
+  memset(a->streams, 0, sizeof a->streams);
   if (!a->rule->pipeline)
     return SHELL_DEP_EUNMODELED;
   if (a->rule->pipeline->require_pipefail && !run->pipefail)
@@ -1052,6 +1064,12 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   if (st != SHELL_DEP_OK)
     return st;
   if (r->stage) {
+    if (a->rule->pipeline->check_streams) {
+      if (!f.stream || f.stream->output_fd > SHELL_ACT_FDS ||
+          f.stream->input_fd > SHELL_ACT_FDS)
+        return SHELL_DEP_EUNMODELED;
+      a->streams[r->stage->number - 1] = f.stream;
+    }
     if (f.role != SG_ACT_OTHER || f.helper || f.flow_role != SG_ACT_NO_FLOW ||
         f.pass_event || f.attempt ||
         (f.alternative && !a->rule->pipeline->independent) ||

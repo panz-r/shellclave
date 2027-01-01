@@ -9411,7 +9411,46 @@ static void stderr_merges_and_extra_endpoints_have_distinct_witnesses(void) {
   st_policy_free(c);
 }
 
+static void fetched_output_requires_a_real_reader_route(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  e.foreground_pipes = true;
+  st_policy_t *a = shape("alpha"), *b = shape("beta"), *c = shape("gamma");
+  sg_act_form_t f[] = {{.shape = a, .raw = 7}, {.shape = b}, {.shape = c}};
+  sg_act_pipeline_rule_t pipes = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .pipeline = &pipes};
+  const char *s;
+  sg_act_result_t r;
+  sg_act_stream_t out = {.emits = 1}, in = {.reject = 1}, empty = {0};
+  f[0].stream = &out;
+  f[1].stream = &in;
+  f[2].stream = &empty;
+  pipes.check_streams = true;
+  s = "alpha | beta";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_PIPE_FLOW && r.member == 2 &&
+        r.stream_classes == 1);
+  s = "alpha >log | beta";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = "alpha | beta <ok";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = "alpha | gamma | beta";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  f[2].stream = NULL;
+  s = "alpha | gamma";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_UNKNOWN);
+  st_policy_free(a);
+  st_policy_free(b);
+  st_policy_free(c);
+}
+
 int main(void) {
+  fetched_output_requires_a_real_reader_route();
   stderr_merges_and_extra_endpoints_have_distinct_witnesses();
   wire_proofs_require_both_standard_ends();
   rightmost_error_does_not_preserve_a_different_byte();

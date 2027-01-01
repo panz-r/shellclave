@@ -99,6 +99,13 @@ typedef struct {
   unsigned
       forbidden_origins; /* Inherited numbers forbidden in ANY final slot. */
 } sg_act_channels_t;
+/* Declared emitted classes on output_fd and excluded input classes
+ * on input_fd. One-based fields, zero defaults to stdout and stdin.
+ * The classes are author-defined facts, not inferred from tool names. */
+typedef struct {
+  uint64_t emits, reject;
+  unsigned output_fd, input_fd;
+} sg_act_stream_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
   /* NULL declares no nested invocation; otherwise a single successful
@@ -143,6 +150,7 @@ typedef struct {
    * with alternative. Overlapping forms must agree on every member. */
   const sg_act_outcomes_t *outcomes;
   sg_act_flow_role_t flow_role;
+  const sg_act_stream_t *stream;     /* Borrow through evaluation. */
   const sg_act_channels_t *channels; /* Borrow through evaluation. */
   const sg_act_handler_t *handler;   /* NULL for non-handlers. */
 } sg_act_form_t;
@@ -191,6 +199,7 @@ typedef struct {
   const sg_act_outcomes_t *outcomes;
   unsigned width;
   sg_act_flow_role_t flow_role;
+  const sg_act_stream_t *stream;     /* Borrow through evaluation. */
   const sg_act_channels_t *channels; /* Borrow through evaluation. */
   const sg_act_handler_t *handler;   /* NULL for non-handlers. */
 } sg_act_selection_t;
@@ -394,6 +403,8 @@ typedef struct {
                */
   bool no_diagnostics; /* No retained stderr to an open reader. */
   bool unique_ends;    /* Only standard input and output may hold link ends. */
+  bool check_streams;  /* Demand explicit flow declarations for every external
+                          stage. */
   bool independent;
   unsigned preserve; /* Nonzero: one-based member whose failures must emerge
                         unchanged. */
@@ -555,6 +566,7 @@ typedef enum {
   SG_ACT_PIPE_OPTION,
   SG_ACT_PIPE_MASK,
   SG_ACT_PIPE_BYTE,
+  SG_ACT_PIPE_FLOW,
   SG_ACT_PIPE_ALIAS,
   SG_ACT_PIPE_DIAGNOSTIC,
   SG_ACT_PIPE_WIRING,
@@ -636,7 +648,8 @@ typedef struct {
   unsigned fd;     /* Final descriptor at a channel witness. */
   unsigned matched_opens; /* Successful required-open matches. */
   unsigned pipeline_id,
-      member;           /* One-based group and member at a pipeline witness. */
+      member; /* One-based group and member at a pipeline witness. */
+  uint64_t stream_classes;
   unsigned output_keys; /* Only with bound_outputs. */
   unsigned open_serial; /* One-based setup witness; on clobber, identifies the
                            prior open. */
