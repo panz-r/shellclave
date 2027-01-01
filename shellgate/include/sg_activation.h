@@ -418,6 +418,10 @@ typedef struct {
    * commit, otherwise emit alternate. Sequential service scope only. */
   uint64_t when;
   shell_source_span_t alternate;
+  /* Optional exact launch environment projection. On proven absence
+   * require absent_known and emit alternate. No implicit default. */
+  sg_effect_operand_bytes_t environment;
+  bool absent_known;
 } sg_act_output_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {

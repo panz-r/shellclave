@@ -2587,7 +2587,22 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     }
     if (!f.output || f.helper)
       return SHELL_DEP_EUNMODELED;
-    if (f.output->when) {
+    if (f.output->environment.length) {
+      if (f.output->when || f.output->field || f.output->cases ||
+          f.output->separate_failure)
+        return SHELL_DEP_EUNMODELED;
+      bool present;
+      shell_source_span_t value;
+      st =
+          shell_act_environment(r, f.output->environment.data,
+                                f.output->environment.length, &present, &value);
+      if (st != SHELL_DEP_OK)
+        return st;
+      if (!present && !f.output->absent_known)
+        return SHELL_DEP_EUNMODELED;
+      *r->output = (shell_act_output_t){
+          .known = true, .bytes = present ? value : f.output->alternate};
+    } else if (f.output->when) {
       if (!a->rule->service || r->stage || r->worker || f.output->field ||
           f.output->cases || f.output->separate_failure)
         return SHELL_DEP_EUNMODELED;

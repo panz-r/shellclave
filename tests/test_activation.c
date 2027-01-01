@@ -16437,7 +16437,34 @@ static void entry_getter_can_restore_each_distinct_snapshot(void) {
   st_policy_free(b);
 }
 
+static void captured_environment_observes_export_visibility(void) {
+  const char *s = "x=$(fetch); emit \"$x\"MODEblue";
+  unsigned n = 21;
+  shell_act_entry_t e = clean;
+  e.scalar_output = true;
+  e.bank_size = strlen(s);
+  st_policy_t *p = shape("fetch"), *b = shape("emit blue");
+  sg_act_output_t output = {.bytes = FIELD(n, 8)};
+  sg_act_form_t f[] = {{.shape = p, .output = &output}, {.shape = b}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  shell_act_initial_t init = {
+      .name = FIELD(n, 4), .value = FIELD(n + 4, 4), .exported = true};
+  e.initial = &init;
+  e.initial_count = 1;
+  output.environment = (sg_effect_operand_bytes_t){"MODE", 4};
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && (got.report.requests == 2));
+  init.exported = false;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_UNKNOWN);
+  output.absent_known = true;
+  output.alternate = FIELD(n + 4, 4);
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+  st_policy_free(b);
+}
+
 int main(void) {
+  captured_environment_observes_export_visibility();
   entry_getter_can_restore_each_distinct_snapshot();
   three_way_query_distinguishes_empty_from_failure();
   masked_capture_policy_keeps_original_raw_byte();
