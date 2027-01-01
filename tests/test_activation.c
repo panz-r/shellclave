@@ -16043,7 +16043,22 @@ static void output_policy_compares_actual_writer_and_target_owner(void) {
   CHECK(got.write_name.length == 1 && s[got.write_name.start] == 'x');
 }
 
+static void output_policy_requires_the_resolved_name(void) {
+  const char *s = "x=temp; printf -v \"$x\" ok";
+  shell_act_entry_t e = clean;
+  e.scalar_output = true;
+  sg_act_scalar_write_t policy = {0};
+  sg_act_rule_t rule = {.write = &policy};
+  policy.destination = (sg_effect_operand_bytes_t){"temp", 4};
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "x=other; printf -v \"$x\" ok";
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_WRITE_NAME);
+  CHECK(got.write_name.start == 2);
+}
+
 int main(void) {
+  output_policy_requires_the_resolved_name();
   output_policy_compares_actual_writer_and_target_owner();
   negated_output_assignment_is_not_rolled_back();
   local_export_exposes_printf_output_only_inside_the_frame();

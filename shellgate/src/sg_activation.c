@@ -2940,9 +2940,16 @@ static shell_dep_error_t frame_vector(audit_t *a, const char *source,
 static void audit_write(void *opaque, const char *s, const act_write_t *event) {
   audit_t *a = opaque;
   const sg_act_scalar_write_t *q = a->rule->write;
-  (void)s;
   if (a->result.finding != SG_ACT_CLEAR)
     return;
+  if (q->destination.length &&
+      (event->name.length != q->destination.length ||
+       memcmp(s + event->name.start, q->destination.data,
+              event->name.length))) {
+    a->result.write_name = event->name;
+    note(a, SG_ACT_WRITE_NAME, event->site, event->ordinal);
+    return;
+  }
   if (q->local_only && (!event->depth || event->owner != event->depth)) {
     a->result.write_name = event->name;
     note(a, SG_ACT_WRITE_ESCAPE, event->site, event->ordinal);
