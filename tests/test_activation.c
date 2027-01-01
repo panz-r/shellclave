@@ -32137,6 +32137,9 @@ static void case_dynamic_frame_check(void) {
   h.same_shell = true;
   sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
   CHECK(got.status == SG_EFFECT_NO_MATCH);
+  h.same_activation = true;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding == SG_ACT_HANDLER);
+  h.same_activation = false;
   e.subshells = true;
   s = "case A in A) ( hit ) ;; esac";
   got = sg_act_evaluate(s, strlen(s), &e, &rule);

@@ -99,8 +99,9 @@ typedef struct {
   /* Optional exact headers, excluding any opening parenthesis.
    * A forced body does not replace the header that actually matched. */
   shell_source_span_t selected_header, current_header;
-  /* Nested calls retain the shell. Workers and stages do not. */
-  bool same_shell;
+  /* Constrain dynamic execution: nested calls retain the shell but
+   * not the activation. A worker or pipeline stage is not its parent. */
+  bool same_activation, same_shell;
 } sg_act_handler_t;
 /* Bit i addresses final descriptor i (0..9). Unset bits impose no
  * condition. A grant describes a capability, never actual byte use. */

@@ -2701,6 +2701,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         else
           active.parsed_option = captured->parsed;
       }
+      active.activation = m->activations[m->stack.depth];
       active.child = m->child ? m->child->identity : 0;
       active.worker = m->worker;
       if (op->status_subject)
