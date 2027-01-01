@@ -14067,7 +14067,41 @@ static void indexed_append_preserves_untouched_cell_versions(void) {
         s[seen.arg[0]] == 'a' && s[seen.arg[1]] == 'z' && seen.fields[2] == 3);
 }
 
+static void acknowledging_the_maximum_is_not_prefix_coverage(void) {
+  const char *s = "handle 3 && handle 1 && ack 1123";
+  unsigned n = 29;
+  shell_source_span_t rows[] = {FIELD(n + 0, 1), FIELD(n + 1, 1),
+                                FIELD(n + 2, 1)};
+  shell_act_args_t initial = {rows, 3};
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = true;
+  e.positionals = &initial;
+  e.bank_size = strlen(s);
+  st_policy_t *work = shape("handle *"), *end = shape("ack *");
+  sg_act_form_t f[] = {
+      {.shape = work, .key = 1, .input_event = true},
+      {.shape = end, .key = 1, .checkpoint = SG_ACT_CHECK_ACK}};
+  sg_act_input_t input = {.success_only = true};
+  sg_act_rule_t rule = {.forms = f, .count = 2, .input = &input};
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "handle 3 && handle 1 && ack 3123";
+  n = 29;
+  e.bank_size = strlen(s);
+  for (unsigned j = 0; j < initial.count; ++j)
+    rows[j].start = n + j;
+
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_INPUT_GAP);
+  CHECK(got.input_mask == 5 && got.gap_field == 2 && !got.retired_mask &&
+        got.ordinal == 2);
+  f[1].raw = 7;
+  CHECK(sg_act_paths(s, n, &e, &rule).witness.finding == SG_ACT_INPUT_GAP);
+  st_policy_free(work);
+  st_policy_free(end);
+}
+
 int main(void) {
+  acknowledging_the_maximum_is_not_prefix_coverage();
   indexed_append_preserves_untouched_cell_versions();
   indexed_search_distinguishes_temporary_and_restored_paths();
   array_source_selection_keeps_version_and_temporary_argument();

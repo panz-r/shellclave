@@ -47,6 +47,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
           f->flow_role != selected->flow_role ||
           f->attempt != selected->attempt ||
           f->decision_event != selected->decision_event ||
+          f->checkpoint != selected->checkpoint ||
           f->input_event != selected->input_event ||
           f->frame_event != selected->frame_event ||
           f->pass_event != selected->pass_event ||
@@ -79,6 +80,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
                               .flow_role = selected->flow_role,
                               .attempt = selected->attempt,
                               .decision_event = selected->decision_event,
+                              .checkpoint = selected->checkpoint,
                               .input_event = selected->input_event,
                               .frame_event = selected->frame_event,
                               .pass_event = selected->pass_event,
@@ -144,6 +146,7 @@ typedef struct {
 typedef struct {
   const sg_act_rule_t *rule;
   const shell_act_args_t *inputs;
+  bool concurrent_inputs;
   const unsigned char *choices;
   unsigned short widths[2 * SHELL_ACT_EVENTS + 2 * ACT_STEPS];
   uint64_t emitted[SHELL_ACT_STAGES];
@@ -1701,6 +1704,40 @@ static void close_branch(void *opaque, const shell_act_decision_t *d,
     note(a, SG_ACT_BRANCH_MISSING, d->site, n);
   }
 }
+static shell_dep_error_t checkpoint(audit_t *a, const shell_act_request_t *r,
+                                    const sg_act_selection_t *form) {
+  const sg_act_input_t *q = a->rule->input;
+  if (!q->success_only || !a->inputs || r->stage || r->worker ||
+      a->concurrent_inputs || form->input_event)
+    return SHELL_DEP_EUNMODELED;
+  unsigned width = q->record_width ? q->record_width : 1u;
+  if (width > SHELL_ACT_ARGS || a->inputs->count % width)
+    return SHELL_DEP_EUNMODELED;
+  if (form->checkpoint != SG_ACT_CHECK_ACK || !form->keyed || !form->key.length)
+    return SHELL_DEP_EUNMODELED;
+  unsigned end = 0;
+  for (unsigned j = 0; j < a->inputs->count; j += width) {
+    shell_source_span_t key = a->inputs->fields[j];
+    if (!key_equal(r->source, key, form->key))
+      continue;
+    if (end)
+      return SHELL_DEP_EUNMODELED;
+    end = j + width;
+  }
+  if (!end) {
+    note(a, SG_ACT_INPUT_KEY, r->site, r->ordinal);
+    return SHELL_DEP_OK;
+  }
+  uint32_t mask = (UINT32_C(1) << end) - 1u;
+  uint32_t missing = mask & ~a->result.input_mask;
+  if (missing) {
+    if (a->result.finding == SG_ACT_CLEAR)
+      a->result.gap_field = shell_ctz64(missing) + 1u;
+    note(a, SG_ACT_INPUT_GAP, r->site, r->ordinal);
+  } else if (!form->raw)
+    a->result.retired_mask |= mask;
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t input_event(audit_t *a, const shell_act_request_t *r,
                                      const sg_act_selection_t *form) {
   const sg_act_input_t *q = a->rule->input;
@@ -2054,7 +2091,14 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
         ++a->branch_events[d->identity];
     }
   }
+  if (f.checkpoint && a->rule->input) {
+    st = checkpoint(a, r, &f);
+    if (st != SHELL_DEP_OK)
+      return st;
+  }
   if (f.input_event && a->rule->input) {
+    if (r->stage || r->worker)
+      a->concurrent_inputs = true;
     st = input_event(a, r, &f);
     if (st != SHELL_DEP_OK)
       return st;

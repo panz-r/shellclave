@@ -209,6 +209,11 @@ typedef struct {
                                         * alone never grants trust. */
   uint64_t deny_argv;
 } sg_act_data_form_t;
+/* Direct checkpoint roles use the submitted record order, not
+ * numerical sorting. ACK names a unique first-column key, checks all
+ * rows through it at the attempt and retires only on raw success.
+ * Requires success_only and a sequential history. */
+typedef enum { SG_ACT_CHECK_NONE, SG_ACT_CHECK_ACK } sg_act_checkpoint_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
   /* NULL declares no nested invocation; otherwise a single successful
@@ -233,9 +238,10 @@ typedef struct {
   bool require_pattern;   /* A direct expansion occurrence, even if omitted. */
   const sg_act_attempt_t *attempt; /* NULL declares no selected effect. */
   bool decision_event; /* Direct request selected for branch checking. */
-  bool input_event;    /* Direct request references submitted input. */
-  bool frame_event;    /* Select the direct command for call-local checks. */
-  bool pass_event;     /* Select an actual occurrence for pass-local policy. */
+  sg_act_checkpoint_t checkpoint; /* Mutually exclusive with input_event. */
+  bool input_event; /* Direct request references submitted input. */
+  bool frame_event; /* Select the direct command for call-local checks. */
+  bool pass_event;  /* Select an actual occurrence for pass-local policy. */
   const st_policy_t *shape;
   /* Optional identity restriction; zero means this contract applies
    * to every resolution of these precise arguments. */
@@ -302,8 +308,9 @@ typedef struct {
   bool require_pattern;   /* A direct expansion occurrence, even if omitted. */
   const sg_act_attempt_t *attempt; /* NULL declares no selected effect. */
   bool decision_event; /* Direct request selected for branch checking. */
-  bool input_event;    /* Direct request references submitted input. */
-  bool frame_event;    /* Select the direct command for call-local checks. */
+  sg_act_checkpoint_t checkpoint; /* Mutually exclusive with input_event. */
+  bool input_event; /* Direct request references submitted input. */
+  bool frame_event; /* Select the direct command for call-local checks. */
   bool pass_event;
   /* With a domain, raw and other are just the first two members.
    * width is the number of possible results, never a status byte. */
@@ -931,6 +938,7 @@ typedef enum {
   SG_ACT_FUNCTION,
   SG_ACT_FRAME_RESULT,
   SG_ACT_INPUT_KEY,
+  SG_ACT_INPUT_GAP,
   SG_ACT_BRANCH_SCOPE,
   SG_ACT_BRANCH_LIMIT,
   SG_ACT_BRANCH_KEY,
@@ -987,7 +995,9 @@ typedef struct {
   unsigned char prior_status; /* SG_ACT_FLOW_STATUS, with other_ordinal. */
   unsigned attempts, distinct_attempts;
   unsigned selected_calls;
-  uint32_t input_mask; /* Claimed entry positions, low bit first. */
+  uint32_t retired_mask; /* Low bits through the last successful frontier. */
+  unsigned gap_field;    /* One plus first unprocessed input field, if any. */
+  uint32_t input_mask;   /* Claimed entry positions, low bit first. */
   unsigned
       frame_id; /* One-based failing activation; ordinal is id minus one. */
   unsigned char frame_status;    /* Raw completion for result findings. */
