@@ -12027,7 +12027,25 @@ static void child_failglob_is_not_parent_expansion_failure(void) {
         !r.glob_options && seen.fields[1] == 1);
 }
 
+static void function_contract_observes_unmodified_completion(void) {
+  const char *s = "f(){ return 7; }; ! f";
+  shell_act_entry_t e = clean;
+  sg_act_frame_t frame = {.definition = FIELD(0, 1)};
+  sg_act_rule_t rule = {.frame = &frame};
+  sg_act_outcomes_t allowed = {{128}};
+  frame.returns = &allowed;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "f(){ exit 7; }; f";
+  sg_act_result_t result = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(result.finding == SG_ACT_FRAME_RESULT);
+  CHECK(result.frame_id == 1 && result.frame_status == 7);
+  s = "f(){ return 1; }; ! f";
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).witness.finding ==
+        SG_ACT_FRAME_RESULT);
+}
+
 int main(void) {
+  function_contract_observes_unmodified_completion();
   child_failglob_is_not_parent_expansion_failure();
   child_set_does_not_mutate_source_argument_storage();
   source_effect_survives_child_but_assignment_does_not();

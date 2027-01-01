@@ -551,6 +551,14 @@ typedef struct {
   bool no_mask;      /* Forbid a zero group result when any member failed. */
   bool require_pipefail; /* Check before any stage, even for an all-zero run. */
 } sg_act_pipeline_rule_t;
+/* Per actual activation of the exact definition name span in this
+ * immutable source. Setup failures do not enter a function. */
+typedef struct {
+  shell_source_span_t definition;
+  /* When supplied, require a normal return in the given byte set.
+   * Shell exit and errexit abort cannot discharge this contract. */
+  const sg_act_outcomes_t *returns;
+} sg_act_frame_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
  * Form array, tries, source and entry remain immutable during the call.
@@ -606,6 +614,7 @@ typedef struct {
   /* Borrow exact definition name spans in this same immutable source.
    * A call-site spelling, even with equal bytes, cannot grant a body. */
   bool check_functions;
+  const sg_act_frame_t *frame; /* Optional borrowed function contract. */
   /* Scope only true, false and colon. Use SHELL_ACT_FIXED_* bits. */
   bool check_fixed;
   unsigned fixed_allowed;
@@ -762,6 +771,7 @@ typedef enum {
   SG_ACT_GLOB_MODE,
   SG_ACT_HELPER,
   SG_ACT_FUNCTION,
+  SG_ACT_FRAME_RESULT,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
   SG_ACT_EXIT_FAILED,
@@ -792,6 +802,9 @@ typedef struct {
   unsigned dispatch_id; /* Zero for a handler outside a selected dispatch. */
   unsigned char prior_status; /* SG_ACT_FLOW_STATUS, with other_ordinal. */
   unsigned attempts, distinct_attempts;
+  unsigned
+      frame_id; /* One-based failing activation; ordinal is id minus one. */
+  unsigned char frame_status;    /* Raw completion for result findings. */
   unsigned completed_passes;     /* Only at the selected site. */
   unsigned pass_id, peak_events; /* One-based violation id and observed peak. */
   shell_source_span_t pattern;   /* Offending pathname word. */

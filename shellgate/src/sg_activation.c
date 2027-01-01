@@ -2101,10 +2101,30 @@ static void close_case(void *opaque, const shell_act_case_t *visit,
     a->result.dispatch_id = visit->identity;
   }
 }
+static bool selected_frame(const sg_act_frame_t *rule,
+                           const shell_act_call_t *call) {
+  return rule && call->name.start == rule->definition.start &&
+         call->name.length == rule->definition.length;
+}
+static void frame_note(audit_t *a, const shell_act_call_t *call,
+                       sg_act_finding_t why, unsigned char status) {
+  if (a->result.finding != SG_ACT_CLEAR)
+    return;
+  note(a, why, call->site, call->identity - 1u);
+  a->result.frame_id = call->identity;
+  a->result.frame_status = status;
+}
 static void close_call(void *opaque, const shell_act_call_t *call,
                        act_completion_t completion) {
   audit_t *a = opaque;
-  (void)completion;
+  const sg_act_frame_t *frame = a->rule->frame;
+  if (selected_frame(frame, call) && frame->returns) {
+    unsigned char b = completion.byte;
+    if ((completion.reason != ACT_RETURN &&
+         completion.reason != ACT_FALLTHROUGH) ||
+        !(frame->returns->bits[b / 64u] & (UINT64_C(1) << (b % 64u))))
+      frame_note(a, call, SG_ACT_FRAME_RESULT, b);
+  }
   const sg_act_flow_t *flow = a->rule->flow;
   if (!flow || !flow->before_unwind)
     return;
@@ -2149,7 +2169,7 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
       p.on_case_end = close_case;
     if (rule->check_functions)
       p.on_call = audit_function;
-    if (rule->flow && rule->flow->before_unwind)
+    if (rule->frame || (rule->flow && rule->flow->before_unwind))
       p.on_unwind = close_call;
     if (rule->forbidden_glob_options) {
       if (!entry->directory)
@@ -2189,7 +2209,7 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
     p.on_case_end = close_case;
   if (rule->check_functions)
     p.on_call = audit_function;
-  if (rule->flow && rule->flow->before_unwind)
+  if (rule->frame || (rule->flow && rule->flow->before_unwind))
     p.on_unwind = close_call;
   uint64_t normal[4] = {0}, aborted[4] = {0};
   unsigned minimum = SHELL_ACT_EVENTS, maximum = 0, peak = 0;
