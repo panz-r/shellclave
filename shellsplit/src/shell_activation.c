@@ -876,6 +876,11 @@ static SHELL_NONNULL(1, 5, 6) shell_dep_error_t
                              (unsigned)q->operand_lengths[0]},
                         name, value;
     bool resolved = false;
+    act_word_t reg;
+    if (act_match_word(s, x, false, &reg)) {
+      value = m->jobs.rematch.group[reg.index];
+      resolved = true;
+    }
     if (m->stack.depth || m->program->positionals) {
       shell_source_span_t z = x;
       if (z.length >= 2 && s[z.start] == '"' &&

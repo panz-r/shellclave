@@ -27684,7 +27684,21 @@ static void function_match_sees_shift_and_missing_operand(void) {
         r.match_hits == 1 && r.status == 1);
 }
 
+static void secondary_validation_reads_prior_match(void) {
+  const char *s = "[[ inv42 =~ inv([0-9]+) ]]; [[ ${BASH_REMATCH[1]} =~ "
+                  "^([024]+)$ ]] && bill \"${BASH_REMATCH[1]}\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = e.decimal_matches = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && seen.match[0].identity == 2 && seen.width[0] == 2);
+}
+
 int main(void) {
+  secondary_validation_reads_prior_match();
   function_match_sees_shift_and_missing_operand();
   decimal_subject_uses_live_scalar_bytes();
   boolean_capture_writes_follow_reached_primaries();
