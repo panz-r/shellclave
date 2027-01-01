@@ -1239,6 +1239,22 @@ static shell_dep_error_t counter_request(audit_t *a,
     if (f->raw && !a->counter_failure[v->id])
       a->counter_failure[v->id] = r->ordinal + 1;
   }
+  if (a->trace &&
+      (a->trace->view->counter_outcomes || a->trace->view->counter_keys)) {
+    if (f->alternative)
+      return SHELL_DEP_EUNMODELED;
+    unsigned stamp[] = {v->pass, attempts, f->raw, owner != r};
+    shell_dep_error_t err = sg_trace_put(a->trace, 75, stamp, sizeof stamp);
+    if (err)
+      return err;
+    if (a->trace->view->counter_keys) {
+      if (!f->keyed)
+        return SHELL_DEP_EUNMODELED;
+      err = sg_trace_put(a->trace, 76, a->bank + f->key.start, f->key.length);
+      if (err)
+        return err;
+    }
+  }
   if (q->key_is_counter && !f->keyed)
     return SHELL_DEP_EUNMODELED;
   if (q->key_is_counter && !key_equal(a->bank, v->counter_value, f->key))
@@ -6891,6 +6907,9 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       (!rule->counter || entry->fixed_jobs))
     return result;
   if (trace && (trace->view->counter_exits || trace->view->counter_work) &&
+      (!rule->counter || entry->fixed_jobs))
+    return result;
+  if (trace && (trace->view->counter_outcomes || trace->view->counter_keys) &&
       (!rule->counter || entry->fixed_jobs))
     return result;
   if (trace && (trace->view->fill_shapes || trace->view->input_values) &&

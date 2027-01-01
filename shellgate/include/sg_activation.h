@@ -2826,6 +2826,9 @@ typedef struct {
   /* Compare body transfers, depth and result byte at actual close.
    * Work additionally reveals the per-body attempts and credited count. */
   bool counter_exits, counter_work;
+  /* Ordered pass-event outcomes (including delegated work) and
+   * optional actual declared key bytes. Missing keys cannot compare equal. */
+  bool counter_outcomes, counter_keys;
 } sg_act_view_t;
 typedef struct {
   sg_effect_status_t status;
