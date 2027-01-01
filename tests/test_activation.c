@@ -861,7 +861,34 @@ static void order_cycles_cannot_borrow_a_joined_worker(void) {
         sg_act_closes_cycle(&o, 4, &other));
 }
 
+static sg_act_result_t job_proof(const char *s, const sg_act_rule_t *rule) {
+  return sg_act_evaluate(s, strlen(s), &job_entry, rule);
+}
+static void concurrent_function_lock_order_uses_actual_arguments(void) {
+  st_policy_t *acquire = shape("acquire *"), *work = shape("work");
+  sg_act_form_t f[] = {{.shape = acquire, .role = SG_ACT_ACQUIRE, .key = 1},
+                       {.shape = work}};
+  sg_act_rule_t rule = {.forms = f, .count = 2, .lock_order = true, .id = 72};
+  const char *good = "pair(){ acquire \"$1\" && acquire \"$2\" && work; }; "
+                     "pair a b & pair a b & wait";
+  const char *bad = "pair(){ acquire \"$1\" && acquire \"$2\" && work; }; pair "
+                    "a b & pair b a & wait";
+  const char *joined = "pair(){ acquire \"$1\" && acquire \"$2\" && work; }; "
+                       "pair a b & wait; pair b a & wait";
+  CHECK(job_proof(good, &rule).status == SG_EFFECT_NO_MATCH);
+  sg_act_result_t r = job_proof(bad, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.finding == SG_ACT_LOCK_CYCLE &&
+        r.ordinal == 4 && r.other_ordinal == 1 && r.report.launches == 2);
+  CHECK(job_proof(joined, &rule).status == SG_EFFECT_NO_MATCH);
+  f[0].raw = 7;
+  r = job_proof(bad, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.report.requests == 2);
+  st_policy_free(acquire);
+  st_policy_free(work);
+}
+
 int main(void) {
+  concurrent_function_lock_order_uses_actual_arguments();
   order_cycles_cannot_borrow_a_joined_worker();
   only_success_creates_a_held_lock();
   unjoined_worker_witness_is_the_parent_site();

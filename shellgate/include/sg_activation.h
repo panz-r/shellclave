@@ -16,7 +16,8 @@ typedef enum {
   SG_ACT_RESTORE,
   SG_ACT_PREPARE,
   SG_ACT_USE,
-  SG_ACT_JOB
+  SG_ACT_JOB,
+  SG_ACT_ACQUIRE
 } sg_act_role_t;
 typedef struct {
   const st_policy_t *shape;
@@ -50,6 +51,11 @@ typedef struct {
   const sg_act_form_t *forms;
   size_t count;
   bool lifo;
+  /* Blocking exclusive lock requests in background workers. Successful
+   * acquisitions remain held until worker completion; jobs without a
+   * proved intervening join may overlap. Cycles indicate potential
+   * conflicting order, not proof of deadlock or scheduler behavior. */
+  bool lock_order;
   /* A matched job counts its enclosing asynchronous submission once,
    * not each request and not each lexical source site. */
   bool bound_pending;
@@ -70,6 +76,7 @@ typedef enum {
   SG_ACT_UNDERFLOW,
   SG_ACT_ORDER,
   SG_ACT_UNPREPARED,
+  SG_ACT_LOCK_CYCLE,
   SG_ACT_JOB_LIMIT,
   SG_ACT_MISSING_JOIN,
   SG_ACT_UNBALANCED
@@ -82,6 +89,7 @@ typedef struct {
   unsigned ordinal;
   shell_source_span_t site;
   unsigned peak_saved, peak_selected;
+  unsigned other_ordinal; /* Earlier lock edge, only for LOCK_CYCLE. */
   uint32_t pending_selected;
   shell_act_report_t report;
 } sg_act_result_t;

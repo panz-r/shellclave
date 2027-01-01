@@ -63,6 +63,7 @@ typedef struct {
   saved_t stack[SHELL_ACT_EVENTS];
   unsigned depth;
   uint32_t jobs;
+  sg_act_order_t order;
   struct {
     shell_source_span_t site;
     unsigned ordinal;
@@ -106,6 +107,20 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       f.raw = f.other;
   }
   *raw = f.raw;
+  if (a->rule->lock_order && f.role == SG_ACT_ACQUIRE) {
+    unsigned before = a->order.used;
+    if (!f.keyed)
+      return SHELL_DEP_EUNMODELED;
+    st = sg_act_acquire(&a->order, r, f.key, f.raw);
+    if (st != SHELL_DEP_OK)
+      return st;
+    unsigned other;
+    if (a->result.finding == SG_ACT_CLEAR && before != a->order.used &&
+        sg_act_closes_cycle(&a->order, r->live, &other)) {
+      note(a, SG_ACT_LOCK_CYCLE, r->site, r->ordinal);
+      a->result.other_ordinal = other;
+    }
+  }
   if (r->worker && f.role == SG_ACT_JOB) {
     if (!(a->jobs & (UINT32_C(1) << (r->worker - 1u)))) {
       a->launches[r->worker - 1u].site = r->launch;
