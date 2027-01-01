@@ -1350,6 +1350,18 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (names.count != 1)
         return SHELL_DEP_EUNMODELED;
       shell_source_span_t name = names.fields[0];
+      if (op->actions || op->pipe_both) {
+        shell_act_fds_t fds = m->fds;
+        bool ok;
+        shell_dep_error_t setup =
+            act_setup(p, op, &m->jobs, args, &m->report, &fds, m->worker, &ok);
+        if (setup)
+          return setup;
+        if (!ok) {
+          raw = 1;
+          goto complete_command;
+        }
+      }
       shell_act_scan_pos_t pos = m->scanner.pos;
       unsigned owner = m->activations[m->stack.depth];
       if (pos.offset != 1u) {
@@ -5101,10 +5113,10 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       if (action_start != p->redirects) {
         act_op_t *command = p->ops + p->count - 1;
         if ((command->kind != ACT_REQUEST && command->kind != ACT_CALL &&
-             command->kind != ACT_MASK && command->kind != ACT_PWD &&
-             command->kind != ACT_CD && command->kind != ACT_TRANSIENT &&
-             command->kind != ACT_PERSIST && command->kind != ACT_FIXED &&
-             command->kind != ACT_PRINT_STREAM) ||
+             command->kind != ACT_OPTIONS && command->kind != ACT_MASK &&
+             command->kind != ACT_PWD && command->kind != ACT_CD &&
+             command->kind != ACT_TRANSIENT && command->kind != ACT_PERSIST &&
+             command->kind != ACT_FIXED && command->kind != ACT_PRINT_STREAM) ||
             command->override_path || command->environment_name.length)
           return SHELL_DEP_EUNMODELED;
         command->first_action = action_start;
@@ -5129,13 +5141,13 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       act_op_t *item = &p->ops[p->count - 1u];
       if (item->background ||
           (item->kind != ACT_CALL && item->kind != ACT_REQUEST &&
-           item->kind != ACT_MASK && item->kind != ACT_PWD &&
-           item->kind != ACT_CD && item->kind != ACT_TRANSIENT &&
-           item->kind != ACT_PERSIST && item->kind != ACT_WAIT &&
-           item->kind != ACT_FIXED && item->kind != ACT_SHADOW &&
-           item->kind != ACT_PRINT_STREAM && item->kind != ACT_PRINT_SET &&
-           item->kind != ACT_TEST && item->kind != ACT_GLOB_TEST &&
-           item->kind != ACT_PIPE_QUERY))
+           item->kind != ACT_OPTIONS && item->kind != ACT_MASK &&
+           item->kind != ACT_PWD && item->kind != ACT_CD &&
+           item->kind != ACT_TRANSIENT && item->kind != ACT_PERSIST &&
+           item->kind != ACT_WAIT && item->kind != ACT_FIXED &&
+           item->kind != ACT_SHADOW && item->kind != ACT_PRINT_STREAM &&
+           item->kind != ACT_PRINT_SET && item->kind != ACT_TEST &&
+           item->kind != ACT_GLOB_TEST && item->kind != ACT_PIPE_QUERY))
         return SHELL_DEP_EUNMODELED;
       item->negated = true;
     }

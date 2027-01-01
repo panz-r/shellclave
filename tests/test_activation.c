@@ -26402,7 +26402,29 @@ static void source_operands_do_not_replace_the_root_positional_frame(void) {
         seen.arg[0] == (unsigned)(strstr(s, "-q") - s) + 1u);
 }
 
+static void
+failed_option_setup_does_not_assign_the_target_or_consume_a_field(void) {
+  const char *s = "x=before; getopts a x -a <bad || show \"$x\"; ! getopts a x "
+                  "-a >out || show \"$x\"OPTARG?";
+  unsigned n = 78;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(seen.count == 2 && r.scans == 1 && r.setup_failures == 1 &&
+        seen.arg[0] == 2 &&
+        seen.arg[1] == (unsigned)(strstr(s, "-a >") - s) + 1u);
+}
+
 int main(void) {
+  failed_option_setup_does_not_assign_the_target_or_consume_a_field();
   source_operands_do_not_replace_the_root_positional_frame();
   worker_scans_do_not_consume_the_parents_unread_options();
   getopts_writes_to_the_selected_dynamic_scope_and_rejects_special_names();
