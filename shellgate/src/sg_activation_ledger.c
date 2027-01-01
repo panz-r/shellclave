@@ -106,6 +106,24 @@ void sg_ledger_finish(const sg_ledger_t *l, const sg_act_ledger_t *q,
     }
   }
 }
+static SHELL_NONNULL(1, 3) bool units(const shell_act_request_t *r,
+                                      unsigned field, uint32_t *value) {
+  if (field > r->args.count)
+    return false;
+  shell_source_span_t x = r->args.fields[field - 1];
+  const char *v = r->source + x.start;
+  if (!x.length || v[0] == '0')
+    return false;
+  uint32_t n = 0;
+  for (unsigned i = 0; i < x.length; ++i) {
+    unsigned d = (unsigned)(v[i] - '0');
+    if (d > 9 || n > (UINT32_MAX - d) / 10u)
+      return false;
+    n = n * 10u + d;
+  }
+  *value = n;
+  return true;
+}
 shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
                                   const shell_act_request_t *r,
                                   const sg_act_selection_t *form,
@@ -118,6 +136,11 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
     return SHELL_DEP_EUNMODELED;
   if (x->reverse && (x->add || !form->keyed || !q->invoice))
     return SHELL_DEP_EUNMODELED;
+  uint32_t multiplier = 1;
+  if (x->units && (!(x->add || x->reverse) || !units(r, x->units, &multiplier)))
+    return SHELL_DEP_EUNMODELED;
+  uint64_t add = (uint64_t)x->add * multiplier,
+           reverse = (uint64_t)x->reverse * multiplier;
   if (!form->keyed) {
     if (x->set || x->clear || x->commits || x->failure_set || x->failure_clear)
       return SHELL_DEP_EUNMODELED;
@@ -160,13 +183,16 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
                                (UINT64_C(1) << (form->raw % 64u))) != 0
                             : !form->raw;
   if (commits && x->reverse) {
-    if (row->posted < x->reverse)
+    if (row->posted < reverse)
       witness(result, r, row->key, SG_ACT_RESOURCE_UNDERFLOW, 0);
     else
-      row->posted -= x->reverse;
+      row->posted -= reverse;
   }
-  if (commits)
-    row->posted += x->add;
+  if (commits) {
+    if (add > UINT64_MAX - row->posted)
+      return SHELL_DEP_ETRUNC;
+    row->posted += add;
+  }
   if (commits)
     row->facts = (row->facts & ~x->clear) | x->set;
   else

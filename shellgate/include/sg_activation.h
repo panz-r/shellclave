@@ -633,7 +633,9 @@ typedef struct {
   unsigned add;   /* Credited units on commit, requires invoice and key. */
   bool reconcile; /* Unkeyed barrier checks exact multiplicity on attempt. */
   unsigned
-      reverse; /* On commit subtract existing units; cannot mix with add. */
+      reverse;    /* On commit subtract existing units; cannot mix with add. */
+  unsigned units; /* One-based canonical positive decimal multiplier, at most
+                     UINT32_MAX. */
 } sg_act_resource_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
