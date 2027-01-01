@@ -222,6 +222,8 @@ static shell_dep_error_t dispatch(act_machine_t *m, shell_act_request_t *r,
   r->stage = m->stage;
   return m->model(r, raw, m->context);
 }
+static bool spelling(const char *, shell_source_span_t, const char *)
+    SHELL_NONNULL(1, 3);
 static bool identifier(const char *s, shell_source_span_t n);
 shell_dep_error_t shell_act_take(const shell_act_request_t *r, unsigned fd,
                                  unsigned count, shell_act_take_t *out) {
@@ -578,9 +580,9 @@ static SHELL_NONNULL(1, 2, 4, 6) shell_dep_error_t
 }
 static bool job_ref(const char *, shell_source_span_t, bool,
                     shell_source_span_t *) SHELL_NONNULL(1, 4);
-static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
+static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
     primary_truth(const act_machine_t *m, const shell_conditional_primary_t *q,
-                  bool *truth) {
+                  act_completion_t prior, unsigned *compared, bool *truth) {
   const act_program_t *p = m->program;
   const char *s = p->source;
   if (q->predicate == SHELL_CONDITIONAL_VARIABLE_SET) {
@@ -599,11 +601,20 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
       return SHELL_DEP_EUNMODELED;
     return SHELL_DEP_OK;
   }
+  act_subject_t numbers[2];
+  unsigned sources[2] = {0};
   shell_conditional_value_t values[2] = {{0}};
   for (unsigned j = 0; j < q->operand_count; ++j) {
     shell_source_span_t x = {(unsigned)q->operands[j],
                              (unsigned)q->operand_lengths[j]},
                         name;
+    if (p->results && (spelling(s, x, "$?") || spelling(s, x, "\"$?\""))) {
+      act_status_subject(prior.byte, numbers + j);
+      values[j] = (shell_conditional_value_t){numbers[j].bytes,
+                                              numbers[j].length, true};
+      sources[j] = prior.forwarded;
+      continue;
+    }
     if (job_ref(s, x, true, &name) && name.length) {
       const act_binding_t *b = act_lookup(&m->jobs, s, name);
       if (known_unset(m, name)) {
@@ -617,6 +628,8 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     } else if (shell_conditional_word_dynamic(s + x.start, x.length))
       return SHELL_DEP_EUNMODELED;
   }
+  if (q->operand_count == 2 && !!sources[0] != !!sources[1])
+    *compared = sources[0] ? sources[0] : sources[1];
   return shell_conditional_evaluate(s, q, values, truth,
                                     SHELL_BASH_OPTION_CLEAN_DEPENDENCY)
              ? SHELL_DEP_OK
@@ -1837,7 +1850,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     } else if (op->kind == ACT_CONDITION) {
       bool truth;
       shell_dep_error_t st =
-          primary_truth(m, &p->predicates[op->definition].primary, &truth);
+          primary_truth(m, &p->predicates[op->definition].primary, current,
+                        &compared, &truth);
       if (st)
         return st;
       raw = truth ? 0 : 1;

@@ -19493,7 +19493,22 @@ static void patterns_compare_values_not_source_spellings(void) {
   CHECK(!r.status);
 }
 
+static void conditional_status_reads_the_prior_command(void) {
+  const char *s =
+      "false; [[ $? == 1 ]] && yes; true; [[ \"$?\" != 0 ]] && wrong";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.status == 1 && seen.count == 1);
+}
+
 int main(void) {
+  conditional_status_reads_the_prior_command();
   patterns_compare_values_not_source_spellings();
   presence_observes_shadow_and_restoration();
   unset_expands_empty_not_unknown();
