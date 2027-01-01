@@ -1819,6 +1819,9 @@ typedef struct {
   /* Also check immediately after each ordinary ledger transition,
    * including noncommitting failure updates. Requires pledge. */
   bool prearmed;
+  /* On execution every selected cleanup operand must be due.
+   * Requires pledge. An unneeded request is not an allowed no-op. */
+  bool due_only;
 } sg_act_exit_rule_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -2348,6 +2351,7 @@ typedef enum {
   SG_ACT_TRANSFER_ACCOUNT,
   SG_ACT_EXIT_WRITE,
   SG_ACT_EXIT_UNCOVERED,
+  SG_ACT_EXIT_EXCESS,
   SG_ACT_EXIT_MISSING,
   SG_ACT_EXIT_BINDING,
   SG_ACT_PAYLOAD_LIMIT,

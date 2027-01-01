@@ -4492,6 +4492,19 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   } else if (f.update)
     return SHELL_DEP_EUNMODELED;
   if (a->rule->ledger) {
+    if (r->exit_action && a->rule->exit_rule && a->rule->exit_rule->due_only) {
+      for (unsigned k = 0; k < a->pledges; ++k) {
+        unsigned j = 0;
+        while (j < a->ledger->count &&
+               (!(a->ledger->rows[j].facts & a->rule->exit_rule->protect) ||
+                !key_equal(a->bank, a->pledged[k], a->ledger->rows[j].key)))
+          ++j;
+        if (j == a->ledger->count && a->result.finding == SG_ACT_CLEAR) {
+          note(a, SG_ACT_EXIT_EXCESS, r->site, r->ordinal);
+          a->result.resource_key = a->pledged[k];
+        }
+      }
+    }
     if (r->exit_action)
       cleanup_due(a, r, &f);
     st = sg_ledger_apply(a->ledger, a->rule->ledger, r, &f, &a->result);
@@ -6201,6 +6214,8 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->exit_rule && rule->exit_rule->due_only && !rule->exit_rule->pledge)
+    return true;
   if (rule->exit_rule && rule->exit_rule->prearmed && !rule->exit_rule->pledge)
     return true;
   if (rule->exit_rule && shell_popcount64(rule->exit_rule->pledge) > 2)
