@@ -3124,6 +3124,53 @@ static void helper_grants_do_not_leak_between_actors(void) {
   st_policy_free(inner);
 }
 
+static void worker_helper_uses_parent_workspace_and_lifetime(void) {
+  st_policy_t *parent = shape("wrap * *"), *inner = shape("tool *");
+  shell_act_candidate_t table[] = {{"/a/wrap", 7, 11}, {"/b/tool", 7, 22}};
+  shell_act_search_t outer = {
+      .candidates = table, .count = 2, .path = "/a", .length = 2};
+  shell_act_search_t nested = outer;
+  nested.path = "/b";
+  shell_act_entry_t e = clean;
+  e.search = &outer;
+  sg_act_access_t empty = {0};
+  sg_act_form_t child = {.shape = inner,
+                         .executable = 22,
+                         .access = &empty,
+                         .writes_known = true,
+                         .write_fields = 1};
+  sg_act_helper_t spec = {
+      .field = 1, .forms = &child, .count = 1, .search = &nested};
+  sg_act_form_t f = {.shape = parent,
+                     .helper = &spec,
+                     .raw = 6,
+                     .access = &empty,
+                     .writes_known = true};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_pair_t pair = {11, 22};
+  rule.check_helpers = true;
+  rule.pairs = &pair;
+  rule.pair_count = 1;
+  e.fixed_jobs = true;
+  rule.disjoint_outputs = true;
+  rule.workspace_access = true;
+  sg_act_workspace_t grants[] = {{FIELD(0, 14), {"/a", 2}},
+                                 {FIELD(17, 14), {"/a", 2}}};
+  rule.workspaces = grants;
+  rule.workspace_count = 2;
+  const char *s = "wrap tool /a/x & wrap tool /a/x & wait";
+  sg_act_result_t r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.finding == SG_ACT_OUTPUT_CONFLICT &&
+        r.helper == 22 && r.ordinal == 1);
+  s = "wrap tool /a/x & wrap tool /a/y & wait";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  grants[1].root.data = "/b";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_WORKSPACE_ESCAPE && r.helper == 22);
+  st_policy_free(parent);
+  st_policy_free(inner);
+}
+
 static void relative_helper_targets_require_child_context(void) {
   st_policy_t *parent = shape("wrap * *"), *inner = shape("tool *");
   shell_act_candidate_t table[] = {{"/a/wrap", 7, 11}, {"/b/tool", 7, 22}};
@@ -3169,6 +3216,7 @@ static void relative_helper_targets_require_child_context(void) {
 
 int main(void) {
   relative_helper_targets_require_child_context();
+  worker_helper_uses_parent_workspace_and_lifetime();
   helper_grants_do_not_leak_between_actors();
   helper_pairs_cannot_cross_grant();
   wrappers_cannot_supply_helper_identity();

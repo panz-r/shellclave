@@ -302,7 +302,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   if (st != SHELL_DEP_OK)
     return st;
   if (f.helper) {
-    if (!a->rule->check_helpers || !r->executable || r->worker ||
+    if (!a->rule->check_helpers || !r->executable ||
         (a->rule->check_access && !a->rule->check_helper_access))
       return SHELL_DEP_EUNMODELED;
     if (a->rule->pair_count > SG_EFFECT_MAX_RULES)
@@ -329,9 +329,9 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       a->result.executable = r->executable;
       a->result.helper = child.executable;
     }
-    if (a->rule->check_helper_access) {
+    if (a->rule->check_helper_access || r->worker) {
       sg_act_rule_t scope = *a->rule;
-      scope.check_access = true;
+      scope.check_access = scope.check_helper_access;
       scope.cwd = (sg_effect_operand_bytes_t){
           f.helper->search->directory, f.helper->search->directory_length};
       scope.grants = scope.helper_grants;
