@@ -33011,7 +33011,24 @@ static void exit_quoted_capture(void) {
         (seen.count == 1 && !seen.width[0] && seen.fields[0] == 1));
 }
 
+static void exit_named_provenance(void) {
+  const char *s =
+      "[[ inv42 =~ inv([0-9]+) ]]; x=${BASH_REMATCH[1]}; trap \"ack $x "
+      "\\\"\\$x\\\"\" EXIT; [[ inv77 =~ inv([0-9]+) ]]; x=${BASH_REMATCH[1]}";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.exit_actions = true;
+  e.conditions = e.decimal_matches = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && seen.match[0].identity == 1 &&
+        seen.last_match[0].identity == 2 && seen.match[0].group == 1);
+}
+
 int main(void) {
+  exit_named_provenance();
   exit_quoted_capture();
   exit_mixed_binding_times();
   exit_live_vector();

@@ -3829,6 +3829,9 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
     if (m.report.requests == SHELL_ACT_EVENTS || m.report.steps == ACT_STEPS)
       return SHELL_DEP_ETRUNC;
     shell_source_span_t fields[SHELL_ACT_ARGS];
+    unsigned char suppliers[SHELL_ACT_ARGS] = {0};
+    shell_act_row_ref_t rows[SHELL_ACT_ARGS] = {0};
+    shell_act_match_ref_t matches[SHELL_ACT_ARGS] = {0};
     shell_act_exit_field_t evidence[SHELL_ACT_ARGS] = {0};
     shell_act_glob_t origins[SHELL_ACT_ARGS];
     unsigned used = 0;
@@ -3852,8 +3855,18 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
       if (st)
         return st;
       shell_act_glob_t origin = slot->origin;
-      if (slot->action.kind == ACT_EXIT_LOOKUP)
-        origin = act_lookup(&m.jobs, p->source, slot->action.name)->origin;
+      if (slot->action.kind == ACT_EXIT_LOOKUP) {
+        const act_binding_t *b =
+            act_lookup(&m.jobs, p->source, slot->action.name);
+        origin = b->origin;
+        matches[j] = b->match;
+        rows[j] = b->row;
+        suppliers[j] = b->supplier;
+      } else {
+        matches[j] = slot->match;
+        rows[j] = slot->row;
+        suppliers[j] = slot->supplier;
+      }
       if (origin.pattern.length) {
         origin.first = j;
         origin.word = j + 1;
@@ -3874,6 +3887,9 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
                                    .incoming_exit = result.byte,
                                    .globs = used ? origins : NULL,
                                    .glob_count = used};
+    request.matches = matches;
+    request.rows = rows;
+    request.suppliers = suppliers;
     request.exit_fields = evidence;
     if (m.registration.count && reg->action.kind != ACT_EXIT_LITERAL) {
       request.captured = reg->action.kind == ACT_EXIT_CAPTURE;
@@ -6578,6 +6594,9 @@ shell_dep_error_t act_register(const act_jobs_t *state, const char *s,
     if (b && b->kind == ACT_BIND_BYTES) {
       next.known = true;
       next.registered = b->value;
+      next.match = b->match;
+      next.row = b->row;
+      next.supplier = b->supplier;
       next.origin = b->origin;
     }
     /* An early expansion becomes source on the second parse. Require
