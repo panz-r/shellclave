@@ -982,8 +982,13 @@ shell_dep_error_t act_request(const char *s, unsigned start, unsigned end,
         after > end)
       return SHELL_DEP_EUNMODELED;
     shell_source_span_t w = {at, (unsigned)after - at};
-    if (r.assign && !r.local && !r.exporting &&
-        !spelling(s, r.head, "LC_ALL")) {
+    if (r.head.length && !r.assign && !r.count &&
+        spelling(s, r.head, "local") && spelling(s, w, "-x")) {
+      if (r.exporting)
+        return SHELL_DEP_EUNMODELED;
+      r.exporting = true;
+    } else if (r.assign && !r.local && !r.exporting &&
+               !spelling(s, r.head, "LC_ALL")) {
       if (!atom(s, w) || shell_source_word_is_builtin(s + w.start, w.length) ||
           spelling(s, w, "local"))
         return SHELL_DEP_EUNMODELED;
@@ -997,8 +1002,9 @@ shell_dep_error_t act_request(const char *s, unsigned start, unsigned end,
     } else if (!r.head.length || (!r.count && spelling(s, r.head, "local")) ||
                (!r.count && !r.assign && spelling(s, r.head, "export") &&
                 memchr(s + w.start, '=', w.length))) {
-      r.exporting = r.head.length && spelling(s, r.head, "export");
-      r.local = r.head.length && !r.exporting;
+      r.local = r.head.length && spelling(s, r.head, "local");
+      r.exporting =
+          r.exporting || (r.head.length && spelling(s, r.head, "export"));
       const char *eq = memchr(s + w.start, '=', w.length);
       if (eq) {
         unsigned width = (unsigned)(eq - (s + w.start));
