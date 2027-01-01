@@ -5564,7 +5564,31 @@ static void nested_for_reads_outer_before_rebinding(void) {
         s[seen.arg[2]] == 'C' && seen.arg[1] == seen.arg[5]);
 }
 
+static void for_globs_transfer_individual_origins(void) {
+  const char *s = "for x in *.x fixed *.z; do op \"$x\"; done"
+                  "a.xb.x";
+  unsigned n = 40;
+  shell_source_span_t names[] = {FIELD(40, 3), FIELD(43, 3)};
+  shell_act_directory_t dir = {.names = names, .count = 2};
+  shell_act_entry_t e = clean;
+  e.directory = &dir;
+  e.bank_size = strlen(s);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  e.extended_loops = true;
+  e.glob_options = SHELL_ACT_NULL;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 3 && seen.globs[0] == 1 && seen.globs[1] == 1 &&
+        !seen.globs[2] && seen.arg[0] == n);
+  e.glob_options = SHELL_ACT_FAIL;
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &report) == SHELL_DEP_OK &&
+        report.glob_failed && !seen.count);
+}
+
 int main(void) {
+  for_globs_transfer_individual_origins();
   nested_for_reads_outer_before_rebinding();
   sourced_list_snapshots_actual_arguments();
   for_list_admission_requires_the_profile();
