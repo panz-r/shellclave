@@ -91,6 +91,8 @@ shell_dep_error_t act_setup(const act_program_t *p, const act_op_t *op,
       st = act_try_open(f, p->io, &q, ok);
       if (st != SHELL_DEP_OK)
         return st;
+      if (*ok && a->both)
+        f->slot[2] = f->slot[1];
     }
     if (!*ok) {
       if (!report->setup_failures)

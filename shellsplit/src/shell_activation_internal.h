@@ -136,6 +136,7 @@ typedef enum {
 typedef enum { ACT_OPEN, ACT_DUP, ACT_MOVE, ACT_CLOSE } act_redir_kind_t;
 typedef struct {
   act_redir_kind_t kind;
+  bool both;
   unsigned dst, src;
   shell_act_access_t mode;
   act_word_t target;

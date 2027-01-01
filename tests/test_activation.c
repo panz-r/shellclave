@@ -7517,6 +7517,28 @@ static void first_setup_failure_suppresses_the_suffix(void) {
         !ok && report.opens == 3 && report.setup_failures == 2);
 }
 
+static void combined_output_is_a_single_open(void) {
+  act_jobs_t jobs = {0};
+  shell_act_io_t io = {.resolve = io_answer};
+  act_program_t p = {.source = "okbad", .io = &io};
+  act_op_t op = {.actions = 1};
+  p.redirect[0] = (act_redir_t){.both = true,
+                                .dst = 1,
+                                .mode = SHELL_ACT_APPEND,
+                                .target = {.bytes = FIELD(0, 2)}};
+  shell_act_report_t report = {0};
+  shell_act_fds_t f = {0};
+  bool ok;
+  CHECK(act_setup(&p, &op, &jobs, (shell_act_args_t){0}, &report, &f, &ok) ==
+            SHELL_DEP_OK &&
+        ok && report.opens == 1 && f.slot[2].origin == 11 &&
+        f.slot[1].origin == 11);
+  p.redirect[0].target.bytes = FIELD(2, 3);
+  CHECK(act_setup(&p, &op, &jobs, (shell_act_args_t){0}, &report, &f, &ok) ==
+            SHELL_DEP_OK &&
+        !ok && f.slot[2].origin == 11);
+}
+
 static void first_failed_action_has_a_site(void) {
   act_jobs_t jobs = {0};
   shell_act_io_t io = {0};
@@ -7534,6 +7556,7 @@ static void first_failed_action_has_a_site(void) {
 
 int main(void) {
   first_failed_action_has_a_site();
+  combined_output_is_a_single_open();
   first_setup_failure_suppresses_the_suffix();
   unknown_open_is_not_a_failed_command();
   targets_require_one_exact_scalar();
