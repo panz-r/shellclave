@@ -143,6 +143,10 @@ typedef struct {
   } stream_keys[SHELL_ACT_STAGES];
   const sg_act_joint_t *joint;
   unsigned row;
+  struct {
+    shell_source_span_t key;
+    bool known;
+  } stage_keys[SHELL_ACT_EVENTS];
   unsigned decisions;
   size_t *remaining;
   sg_act_result_t result;
@@ -967,6 +971,16 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
   if (allowed && h->member &&
       (!visit->stage_producer || visit->stage != h->member))
     allowed = false;
+  if (allowed && h->producer_key) {
+    if (!visit->stage_producer)
+      allowed = false;
+    else {
+      unsigned ordinal = visit->stage_producer - 1;
+      if (!form->keyed || !a->stage_keys[ordinal].known)
+        return SHELL_DEP_EUNMODELED;
+      allowed = key_equal(r->source, form->key, a->stage_keys[ordinal].key);
+    }
+  }
   if (allowed && h->same_key) {
     if (!form->keyed)
       return SHELL_DEP_EUNMODELED;
@@ -1141,6 +1155,8 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   if (st != SHELL_DEP_OK)
     return st;
   if (r->stage) {
+    a->stage_keys[r->ordinal].known = f.keyed;
+    a->stage_keys[r->ordinal].key = f.key;
     if (a->rule->pipeline->check_streams) {
       if (!f.stream || f.stream->output_fd > SHELL_ACT_FDS ||
           f.stream->input_fd > SHELL_ACT_FDS)
