@@ -13585,7 +13585,22 @@ static void sparse_dispatch_visits_only_defined_indices(void) {
         s[seen.item[1]] == '5');
 }
 
+static void index_parameters_keep_their_own_invocation(void) {
+  const char *s = "f(){ alpha \"${A[$1]}\"; shift; beta \"${A[${1}]}\"; }; "
+                  "A=([3]=x [9]=y); i=3; f 9 3; gamma \"${A[$i]}\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.indexed_arrays = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 3 && seen.arg[1] == seen.arg[2] &&
+        s[seen.arg[0]] == 'y' && s[seen.arg[2]] == 'x');
+}
+
 int main(void) {
+  index_parameters_keep_their_own_invocation();
   sparse_dispatch_visits_only_defined_indices();
   quoted_hole_is_one_empty_argument_not_a_missing_word();
   indexed_vectors_are_opt_in_and_do_not_create_phantom_fields();

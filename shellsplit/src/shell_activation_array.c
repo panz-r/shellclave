@@ -234,6 +234,24 @@ shell_dep_error_t act_array_compile(act_program_t *p, unsigned start,
 static bool subscript(const char *s, shell_source_span_t key, act_word_t *out) {
   if (!key.length)
     return false;
+  if (s[key.start] == '$') {
+    ++key.start;
+    --key.length;
+    bool brace = key.length > 2 && s[key.start] == '{' &&
+                 s[key.start + key.length - 1] == '}';
+    if (brace) {
+      ++key.start;
+      key.length -= 2;
+    }
+    unsigned n;
+    if (key.length <= (brace ? 2u : 1u) && number(s, key, &n) && n > 0) {
+      out->other = ACT_INDEX;
+      out->index = (int)n;
+      return true;
+    }
+    if (!ordinary(s, key))
+      return false;
+  }
   out->fallback = key;
   if (ordinary(s, key)) {
     out->other = ACT_NAMED;

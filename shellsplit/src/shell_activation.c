@@ -2521,6 +2521,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   }
   for (unsigned i = 0; i < r->count; ++i) {
     if (r->words[i].role == ACT_ELEMENT) {
+      if (!function && !p->positionals && r->words[i].other == ACT_INDEX)
+        return SHELL_DEP_EUNMODELED;
       if (!p->indexed_arrays ||
           (op.kind != ACT_REQUEST && op.kind != ACT_CALL &&
            op.kind != ACT_TEST && op.kind != ACT_REPLACE))
