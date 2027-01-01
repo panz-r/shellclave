@@ -3064,6 +3064,7 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
   unsigned char choices[2 * SHELL_ACT_EVENTS + 2 * ACT_STEPS + 1] = {0};
   uint64_t may_live = 0, must_live = UINT64_MAX, may_durable = 0,
            must_durable = UINT64_MAX;
+  uint64_t min_elapsed = UINT64_MAX, max_elapsed = 0;
   uint32_t may_process = 0, must_process = UINT32_MAX, may_retire = 0,
            must_retire = UINT32_MAX;
   size_t remaining = 1u << 22;
@@ -3117,6 +3118,10 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
     must_live &= a.result.state;
     may_durable |= a.result.durable;
     must_durable &= a.result.durable;
+    if (a.result.elapsed < min_elapsed)
+      min_elapsed = a.result.elapsed;
+    if (a.result.elapsed > max_elapsed)
+      max_elapsed = a.result.elapsed;
     may_process |= a.result.input_mask;
     must_process &= a.result.input_mask;
     may_retire |= a.result.retired_mask;
@@ -3170,6 +3175,8 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
       result.must_live = must_live;
       result.may_durable = may_durable;
       result.must_durable = must_durable;
+      result.min_elapsed = min_elapsed;
+      result.max_elapsed = max_elapsed;
       result.may_process = may_process;
       result.must_process = must_process;
       result.may_retire = may_retire;

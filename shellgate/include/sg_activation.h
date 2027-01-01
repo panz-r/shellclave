@@ -1227,6 +1227,8 @@ typedef struct {
    * only when complete; correlations still require a single route. */
   /* Independent service projections, valid only when complete. */
   uint64_t may_live, must_live, may_durable, must_durable;
+  uint64_t min_elapsed,
+      max_elapsed; /* Extrema of route bounds, not actual times. */
   uint32_t may_process, must_process, may_retire, must_retire;
   sg_act_result_t witness;
 } sg_act_paths_t;
