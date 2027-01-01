@@ -15149,7 +15149,41 @@ static void maintenance_cost_follows_actual_activation(void) {
   st_policy_free(p2);
 }
 
+static void selective_wait_does_not_serialize_other_workers(void) {
+  shell_act_entry_t e = clean;
+  st_policy_t *p0 = shape("alpha");
+  st_policy_t *p1 = shape("beta");
+  st_policy_t *p2 = shape("gamma");
+  sg_act_change_t x[3] = {{.set = 1}, {.clear = 1}, {.need = 1}};
+  sg_act_form_t f[] = {{.shape = p0, .change = &x[0]},
+                       {.shape = p1, .change = &x[1]},
+                       {.shape = p2, .change = &x[2]}};
+  sg_act_service_t q = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .service = &q};
+  sg_act_cost_t costs[] = {{.duration = 4}, {.duration = 5}, {.duration = 2}};
+  sg_act_window_t window = {.limit = 6};
+  rule.service = NULL;
+  rule.window = &window;
+  for (unsigned i = 0; i < 3; i++) {
+    f[i].change = NULL;
+    f[i].cost = costs + i;
+  }
+  e = job_entry;
+  const char *s = "alpha & p=$!; beta & wait \"$p\"; gamma; wait";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "alpha & beta & wait; gamma";
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_WINDOW);
+  CHECK(got.elapsed == 7);
+  s = "alpha & beta & wait";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).elapsed == 5);
+  st_policy_free(p0);
+  st_policy_free(p1);
+  st_policy_free(p2);
+}
+
 int main(void) {
+  selective_wait_does_not_serialize_other_workers();
   maintenance_cost_follows_actual_activation();
   service_preconditions_check_unflushed_reads();
   service_terminal_contract_uses_exposed_script_status();

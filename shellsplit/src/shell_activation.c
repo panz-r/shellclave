@@ -433,6 +433,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       shell_dep_error_t st = act_launch(&m->jobs, op->site, &token);
       if (st != SHELL_DEP_OK)
         return st;
+      if (p->on_fork)
+        p->on_fork(m->context, token);
       act_completion_t child = current;
       unsigned parent_mode = m->mode, parent_options = m->options;
       shell_source_span_t parent_path = m->path;
@@ -818,6 +820,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         for (unsigned j = 0; j < op->count; ++j)
           selected[j] = p->words[op->words + j].bytes;
         act_completion_t joined;
+        uint32_t prior = m->jobs.live;
         st = act_wait_boundary(&m->jobs, p->source, selected, op->count,
                                &joined);
         if (st != SHELL_DEP_OK)
@@ -827,6 +830,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           *out = joined;
           return SHELL_DEP_OK;
         }
+        if (p->on_join)
+          p->on_join(m->context, prior & ~m->jobs.live);
         raw = joined.byte;
       }
       if (st != SHELL_DEP_OK)

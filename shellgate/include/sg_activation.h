@@ -244,6 +244,8 @@ typedef struct {
   uint32_t duration;
 } sg_act_cost_t;
 typedef struct {
+  /* Dedicated workers launch immediately; waits retire only selected
+   * workers. The bound includes pending work even without a wait. */
   uint64_t limit;
 } sg_act_window_t;
 /* Borrow immutable service declarations throughout analysis. Each bit

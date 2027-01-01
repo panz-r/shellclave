@@ -148,6 +148,7 @@ typedef struct {
 typedef struct {
   const sg_act_rule_t *rule;
   const shell_act_args_t *inputs;
+  uint64_t clock, finish[ACT_JOBS];
   bool concurrent_inputs;
   unsigned char input_attempts[SHELL_ACT_ARGS];
   const unsigned char *choices;
@@ -1991,12 +1992,28 @@ static shell_dep_error_t service_event(audit_t *a, const shell_act_request_t *r,
     a->result.state = (old & ~x->failure_clear) | x->failure_set;
   return service_check(a, r);
 }
+static void fork_clock(void *opaque, unsigned token) {
+  audit_t *a = opaque;
+  a->finish[token - 1u] = a->clock;
+}
+static void join_clock(void *opaque, uint32_t retired) {
+  audit_t *a = opaque;
+  while (retired) {
+    uint64_t t = a->finish[shell_ctz64(retired)];
+    if (t > a->clock)
+      a->clock = t;
+    retired &= retired - 1u;
+  }
+}
 static shell_dep_error_t measure(audit_t *a, const shell_act_request_t *r,
                                  const sg_act_selection_t *form) {
   const sg_act_cost_t *cost = form->cost;
-  if (!cost || r->stage || r->worker || r->drain)
+  if (!cost || r->stage || r->drain)
     return SHELL_DEP_EUNMODELED;
-  a->result.elapsed += cost->duration;
+  uint64_t *at = r->worker ? &a->finish[r->worker - 1u] : &a->clock;
+  *at += cost->duration;
+  if (*at > a->result.elapsed)
+    a->result.elapsed = *at;
   if (a->result.elapsed > a->rule->window->limit)
     note(a, SG_ACT_WINDOW, r->site, r->ordinal);
   return SHELL_DEP_OK;
@@ -2946,6 +2963,10 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
     st = sg_act_marks_check(
         rule->data, entry->bank_size > length ? entry->bank_size : length);
   if (st == SHELL_DEP_OK) {
+    if (rule->window) {
+      p.on_fork = fork_clock;
+      p.on_join = join_clock;
+    }
     p.stage_scope = stage_scope;
     p.before_pipeline = begin_pipeline;
     p.on_pipeline = close_pipeline;
@@ -3047,6 +3068,10 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
       }
       p.on_options = audit_options;
       audit_options(&a, (shell_source_span_t){0}, entry->glob_options, 0);
+    }
+    if (rule->window) {
+      p.on_fork = fork_clock;
+      p.on_join = join_clock;
     }
     p.stage_scope = stage_scope;
     p.before_pipeline = begin_pipeline;
