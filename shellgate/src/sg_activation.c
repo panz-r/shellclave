@@ -3442,6 +3442,8 @@ static void audit_print(void *opaque, const act_print_t *event) {
       return;
   }
   const shell_act_bytes_t *bytes = event->bytes;
+  if (a->trace && a->trace->view->output && !a->trace->error)
+    a->trace->error = sg_trace_put(a->trace, 27, bytes->bytes, bytes->length);
   if (q->append_only && event->output->mode != SHELL_ACT_APPEND)
     note(a, SG_ACT_STREAM_MODE, event->site, event->ordinal);
   if (q->shared_open) {

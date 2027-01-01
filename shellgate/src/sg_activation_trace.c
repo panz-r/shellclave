@@ -154,6 +154,8 @@ shell_dep_error_t sg_trace_request(sg_trace_t *t, const shell_act_request_t *r,
   return SHELL_DEP_OK;
 }
 shell_dep_error_t sg_trace_close(sg_trace_t *t, const sg_act_result_t *r) {
+  if (t->error)
+    return t->error;
   if (t->view->result) {
     shell_dep_error_t st = sg_trace_put(t, 19, &r->report.status, 1);
     if (st)
@@ -246,6 +248,10 @@ sg_act_difference_t sg_act_compare(const sg_act_world_t *left,
       goto done;
     }
     if (view->opens && (!w->entry->io || view->opens >> SHELL_ACT_FDS)) {
+      d.analysis = SHELL_DEP_EUNMODELED;
+      goto done;
+    }
+    if (view->output && !w->rule->stream) {
       d.analysis = SHELL_DEP_EUNMODELED;
       goto done;
     }

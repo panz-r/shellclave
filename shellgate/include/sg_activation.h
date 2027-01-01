@@ -1637,6 +1637,8 @@ typedef struct {
                              before and after each operation. */
   unsigned opens; /* Destination descriptor mask for ordered open attempts,
                      modes, paths and success. */
+  bool output;    /* Include each emission selected by rule.stream, binary and
+                     length framed. */
 } sg_act_view_t;
 typedef struct {
   sg_effect_status_t status;
