@@ -47,6 +47,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
         f->key > request->args.count ||
         (selected &&
          (f->revoke_account != selected->revoke_account ||
+          f->product_seal != selected->product_seal ||
           f->tuples != selected->tuples ||
           f->match_use != selected->match_use ||
           f->parser_tail != selected->parser_tail ||
@@ -91,6 +92,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
   sg_act_selection_t found = {.parser_tail = selected->parser_tail,
+                              .product_seal = selected->product_seal,
                               .tuples = selected->tuples,
                               .match_use = selected->match_use,
                               .companion = selected->companion,
@@ -3779,6 +3781,21 @@ static shell_dep_error_t tuple_event(audit_t *a, const shell_act_request_t *r,
   }
   return SHELL_DEP_OK;
 }
+static shell_dep_error_t seal_product(audit_t *a,
+                                      const shell_act_request_t *r) {
+  if (!a->product_site || r->worker || r->stage)
+    return SHELL_DEP_EUNMODELED;
+  uint64_t missing = a->result.required_ranks & ~a->result.claimed_ranks;
+  if (missing && a->result.finding == SG_ACT_CLEAR) {
+    unsigned rank = shell_ctz64(missing);
+    note(a, SG_ACT_PRODUCT_SEAL, r->site, r->ordinal);
+    a->result.product_rank = rank + 1u;
+    const unsigned *offsets = a->product_site->offsets;
+    a->result.origin =
+        (shell_source_span_t){offsets[rank], offsets[rank + 1] - offsets[rank]};
+  }
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
@@ -3791,6 +3808,11 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   shell_dep_error_t st = sg_act_select(r, a->rule->forms, a->rule->count, &f);
   if (st != SHELL_DEP_OK)
     return st;
+  if (f.product_seal) {
+    st = seal_product(a, r);
+    if (st)
+      return st;
+  }
   if (f.create) {
     st = check_create(a, r, &f, a->rule->cwd);
     if (st)
@@ -3933,6 +3955,8 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     sg_act_selection_t nested;
 
     st = sg_act_helper_select(r, f.helper, &child, &nested);
+    if (st == SHELL_DEP_OK && nested.product_seal)
+      st = seal_product(a, r);
     if (st == SHELL_DEP_OK && nested.tuples && nested.tuples->claim && r->stage)
       return SHELL_DEP_EUNMODELED;
     if (st == SHELL_DEP_OK && nested.tuples && nested.tuples->acknowledge &&

@@ -1102,6 +1102,7 @@ typedef struct {
   /* Nonzero: require all arguments starting at this one-based data
    * field to preserve the original suffix of a terminal option scan.
    * The suffix may be empty; source occurrences, not only bytes, count. */
+  bool product_seal; /* Require all emitted ranks before this attempt. */
   const sg_act_tuples_t *tuples;       /* Optional borrowed record policy. */
   const sg_act_match_use_t *match_use; /* NULL without a capture requirement. */
   unsigned parser_tail;
@@ -1208,6 +1209,7 @@ typedef struct {
   /* Nonzero: require all arguments starting at this one-based data
    * field to preserve the original suffix of a terminal option scan.
    * The suffix may be empty; source occurrences, not only bytes, count. */
+  bool product_seal; /* Require all emitted ranks before this attempt. */
   const sg_act_tuples_t *tuples;       /* Optional borrowed record policy. */
   const sg_act_match_use_t *match_use; /* NULL without a capture requirement. */
   unsigned parser_tail;
@@ -2154,6 +2156,7 @@ typedef enum {
   SG_ACT_PRODUCT_OPEN,
   SG_ACT_PRODUCT_FANOUT,
   SG_ACT_PRODUCT_REVISION,
+  SG_ACT_PRODUCT_SEAL,
   SG_ACT_TUPLE_WIDTH,
   SG_ACT_TUPLE_DENIED,
   SG_ACT_TUPLE_AXES,
