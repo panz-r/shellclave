@@ -104,6 +104,9 @@ typedef struct {
   /* Exact ordinary open modes, not generic read/write capability.
    * Unclassified inherited origins do not satisfy either requirement. */
   unsigned append_file, input_file;
+  /* Each selected writable open must have excluded these permission
+   * bits at open time. Inherited handles lack this proof. */
+  unsigned protected_files, masked_at_open;
   /* Require the exact same live description as on entry to the
    * innermost active function. No entry snapshot gives UNKNOWN. */
   unsigned call_entry;

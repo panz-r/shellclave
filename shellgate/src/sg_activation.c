@@ -1234,7 +1234,8 @@ static shell_dep_error_t check_channels(audit_t *a,
                                         const shell_act_request_t *r,
                                         const sg_act_selection_t *form) {
   const sg_act_channels_t *c = form->channels;
-  if (!c || !r->fds || (c->exact_share && !c->share) ||
+  if (!c || !r->fds || (c->protected_files >> SHELL_ACT_FDS) ||
+      (c->masked_at_open & ~0777u) || (c->exact_share && !c->share) ||
       ((c->readable | c->writable | c->closed | c->forbidden_origins |
         c->explicit_input | c->separate | c->distinct_files | c->same_key |
         c->protect_inputs | c->exclude_writes | c->share) >>
@@ -1280,6 +1281,14 @@ static shell_dep_error_t check_channels(audit_t *a,
       if (!r->call || !r->call->fds)
         return SHELL_DEP_EUNMODELED;
       if (!slot->origin || r->call->fds->slot[i].origin != slot->origin)
+        bad = true;
+    }
+    if (c->protected_files & bit) {
+      if (!slot->origin || !slot->writable)
+        bad = true;
+      else if (!slot->creation)
+        return SHELL_DEP_EUNMODELED;
+      else if (c->masked_at_open & ~(slot->creation - 1u))
         bad = true;
     }
     if (c->share) {

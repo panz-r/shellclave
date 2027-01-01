@@ -117,8 +117,10 @@ shell_dep_error_t act_setup(const act_program_t *p, const act_op_t *op,
         if (st != SHELL_DEP_OK)
           return st;
       }
-      if (*ok)
+      if (*ok) {
         f->slot[q.dst].cwd = q.cwd;
+        f->slot[q.dst].creation = jobs->creation;
+      }
       if (*ok && a->both)
         f->slot[2] = f->slot[1];
     }

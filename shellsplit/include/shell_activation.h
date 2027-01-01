@@ -151,6 +151,7 @@ enum { SHELL_ACT_FDS = 10, SHELL_ACT_STAGES = 8 };
  * one route, not filesystem objects. */
 typedef struct {
   unsigned origin;
+  unsigned creation; /* Open-time mask plus one, zero if unavailable. */
   unsigned link; /* Nonzero for pipe ends only. Equal link does not mean equal
                     handle. */
   shell_source_span_t
