@@ -2962,6 +2962,20 @@ static shell_dep_error_t parser_visit(void *opaque, const char *s,
       a->result.classes = bad;
     }
   }
+  if (a->trace &&
+      (a->trace->view->parser_steps || a->trace->view->parser_values)) {
+    unsigned observation[] = {v->step.kind,         v->step.option,
+                              v->step.raw,          v->step.present,
+                              v->step.before.index, v->step.before.offset,
+                              v->step.after.index,  v->step.after.offset};
+    shell_dep_error_t st =
+        sg_trace_put(a->trace, 46, observation, sizeof observation);
+    if (!st && a->trace->view->parser_values && v->step.present)
+      st = sg_trace_put(a->trace, 47, s + v->step.argument.start,
+                        v->step.argument.length);
+    if (st)
+      return st;
+  }
   unsigned k = v->activation / 64u;
   uint64_t bit = UINT64_C(1) << (v->activation % 64u);
   if ((q->grammar.length &&
@@ -4816,6 +4830,9 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
   sg_act_paths_t result = {.status = SG_EFFECT_UNKNOWN,
                            .analysis = SHELL_DEP_EUNMODELED};
   act_program_t p;
+  if (trace && (trace->view->parser_steps || trace->view->parser_values) &&
+      !rule->parser)
+    return result;
   if (missing_ledger(rule) ||
       (rule->frame && rule->frame->restore_parser && !entry->parser) ||
       (rule->parser && !entry->parser) ||

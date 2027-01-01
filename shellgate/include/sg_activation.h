@@ -2180,6 +2180,10 @@ typedef struct {
   uint64_t live, durable; /* Selected final service fact masks. */
   uint64_t transitions;   /* Record only changes to these visible volatile bits,
                              before and after each operation. */
+  /* Observe selected parser steps in occurrence order, including raw
+   * end results, option roles and cursor coordinates. Arguments add
+   * length-framed bytes, separate from presence. Requires rule.parser. */
+  bool parser_steps, parser_values;
   bool open_context; /* Include certified cwd and mask on selected opens. */
   unsigned opens;    /* Destination descriptor mask for ordered open attempts,
                         modes, paths and success. */

@@ -27457,7 +27457,44 @@ static void conditional_scans_keep_may_and_must_bytes_separate(void) {
   st_policy_free(z);
 }
 
+static void
+paired_parser_views_keep_same_counts_but_distinguish_order_and_payload(void) {
+  const char *s = "f(){ while getopts ab: o; do probe; done; }; f -abAOPTARG?";
+  unsigned n = 51;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.scalar_output = true;
+  e.case_dispatch = true;
+  e.bank_size = strlen(s);
+  st_policy_t *p = shape("quiet"), *b = shape("emit *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = p}, {.shape = b, .key = 1}, {.shape = z}};
+  sg_act_parser_rule_t policy = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .parser = &policy};
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  const char *other =
+      "f(){ while getopts ab: o; do probe; done; }; f -abBOPTARG?";
+  sg_act_world_t a = {s, n, &e, &rule}, right = {other, n, &e, &rule};
+  sg_act_view_t view = {.parser_steps = true};
+  CHECK(sg_act_compare(&a, &right, &view).status == SG_EFFECT_NO_MATCH);
+  view.parser_values = true;
+  CHECK(sg_act_compare(&a, &right, &view).status == SG_EFFECT_MATCH);
+  view.parser_values = false;
+  a.source = "f(){ while getopts abc o; do probe; done; }; f -abaOPTARG?";
+  right.source = "f(){ while getopts abc o; do probe; done; }; f -baaOPTARG?";
+  CHECK(sg_act_compare(&a, &right, &view).status == SG_EFFECT_MATCH);
+  rule.parser = NULL;
+  CHECK(sg_act_compare(&a, &right, &view).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  paired_parser_views_keep_same_counts_but_distinguish_order_and_payload();
   conditional_scans_keep_may_and_must_bytes_separate();
   return_with_a_different_cluster_is_not_a_restored_cursor();
   required_options_cannot_be_assembled_from_two_invocations();
