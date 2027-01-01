@@ -497,7 +497,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         raw = branch.byte;
       } else
         raw = 0;
-    } else if (op->kind == ACT_WHILE) {
+    } else if (op->kind == ACT_WHILE || op->kind == ACT_UNTIL) {
       act_completion_t edge = current;
       raw = 0;
       for (;;) {
@@ -509,7 +509,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           *out = edge;
           return SHELL_DEP_OK;
         }
-        if (edge.byte)
+        if ((edge.byte != 0) == (op->kind == ACT_WHILE))
           break;
         st = walk(m, op->then_start, op->end, context.tested, iterator, &edge);
         if (st != SHELL_DEP_OK)
@@ -892,7 +892,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     if (op->negated)
       raw = raw ? 0u : 1u;
     bool compound = op->kind == ACT_IF || op->kind == ACT_FOR ||
-                    op->kind == ACT_LIST || op->kind == ACT_WHILE;
+                    op->kind == ACT_LIST || op->kind == ACT_WHILE ||
+                    op->kind == ACT_UNTIL;
     current = act_complete(raw, p->errexit, context.tested || compound, false);
     if (current.reason != ACT_FALLTHROUGH)
       break;

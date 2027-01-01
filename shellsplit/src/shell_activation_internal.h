@@ -116,6 +116,7 @@ typedef enum {
   ACT_IF,
   ACT_FOR,
   ACT_WHILE,
+  ACT_UNTIL,
   ACT_LIST,
   ACT_BREAK,
   ACT_CONTINUE,

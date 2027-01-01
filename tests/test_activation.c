@@ -5658,7 +5658,24 @@ static void while_false_does_not_replace_body_status(void) {
         report.aborted && report.status == 9);
 }
 
+static void until_retains_non_boolean_guard_status(void) {
+  act_program_t p = {.source = "abc",
+                     .count = 3,
+                     .ops = {{.kind = ACT_UNTIL, .then_start = 2, .end = 3},
+                             {.head = FIELD(0, 1)},
+                             {.head = FIELD(1, 1)}}};
+  seen_t seen = {.status = {127, 31, 9, 83, 0}};
+  shell_act_report_t report;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        report.status == 83 && seen.count == 5 && seen.tested[2]);
+  p.ops[2].kind = ACT_TERMINATE_LAST;
+  seen = (seen_t){.status = {93}};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        report.status == 93 && report.explicit_exit);
+}
+
 int main(void) {
+  until_retains_non_boolean_guard_status();
   while_false_does_not_replace_body_status();
   transfer_depth_comes_from_live_binding();
   counted_break_and_continue_clamp_without_wrap();
