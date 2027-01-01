@@ -1453,6 +1453,23 @@ static bool multibyte_rhs(const char *s, shell_source_span_t w) {
   }
   return high && shell_scalar_valid_literal_utf8(s + w.start, w.length);
 }
+static bool pipeline_word(const char *s, shell_source_span_t selector,
+                          act_op_t *op) {
+  shell_source_span_t word = selector;
+  if (word.length >= 2 && s[word.start] == '"' &&
+      s[word.start + word.length - 1] == '"') {
+    ++word.start;
+    word.length -= 2;
+  }
+  const char *bytes = s + word.start;
+  if (word.length == 16 && !memcmp(bytes, "${PIPESTATUS[", 13) &&
+      !memcmp(bytes + 14, "]}", 2) && bytes[13] >= '0' &&
+      bytes[13] < '0' + SHELL_ACT_STAGES) {
+    op->stage_index = 1u + (unsigned)(bytes[13] - '0');
+    return true;
+  }
+  return false;
+}
 static shell_dep_error_t
 read_request(bool patterns, act_program_t *plan, const char *s, unsigned start,
              unsigned end, shell_source_span_t iterator, act_request_t *out) {
@@ -3317,6 +3334,8 @@ shell_dep_error_t act_selector(act_program_t *p, shell_source_span_t selector,
                                bool positional, act_op_t *op) {
   const char *s = p->source;
   op->arity_subject = false;
+  if (p->foreground_pipes && pipeline_word(s, selector, op))
+    return SHELL_DEP_OK;
   if (positional &&
       (spelling(s, selector, "$#") || spelling(s, selector, "\"$#\"") ||
        spelling(s, selector, "${#}") || spelling(s, selector, "\"${#}\""))) {
