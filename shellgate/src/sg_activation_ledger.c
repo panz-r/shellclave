@@ -186,6 +186,8 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
   bool commits = x->commits ? (x->commits->bits[form->raw / 64u] &
                                (UINT64_C(1) << (form->raw % 64u))) != 0
                             : !form->raw;
+  if (q->freeze && l->sealed && (add || reverse))
+    witness(result, r, row->key, SG_ACT_RESOURCE_FROZEN, 0);
   if (commits && (add || reverse))
     l->sealed = false;
   if (commits && x->reverse) {
