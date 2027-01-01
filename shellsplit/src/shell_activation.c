@@ -1682,9 +1682,21 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
             return err;
         }
       } else {
-        if (span->words_start || !function || iterator.length)
+        if (iterator.length && !p->extended_loops)
           return SHELL_DEP_EUNMODELED;
-        owner->kind = ACT_FOR;
+        if (span->words_start) {
+          if (!p->extended_loops)
+            return SHELL_DEP_EUNMODELED;
+          err = act_list_words(p, (unsigned)span->words_start,
+                               (unsigned)span->words_end, function, owner);
+          if (err != SHELL_DEP_OK)
+            return err;
+          owner->kind = ACT_LIST;
+        } else {
+          if (!function)
+            return SHELL_DEP_EUNMODELED;
+          owner->kind = ACT_FOR;
+        }
         shell_source_span_t name = {
             (unsigned)span->name_start,
             (unsigned)(span->name_end - span->name_start)};
@@ -1769,14 +1781,16 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
 }
 static bool drain_reserved(const char *s, shell_source_span_t n,
                            shell_source_span_t owner);
-shell_dep_error_t act_compile(const char *s, size_t length,
-                              act_program_t *out) {
+static shell_dep_error_t compile_profile(bool extended, const char *s,
+                                         size_t length, act_program_t *out) {
   act_inventory_t inv;
   shell_dep_error_t st = act_inventory(s, length, &inv);
   if (st != SHELL_DEP_OK)
     return st;
-  act_program_t p = {
-      .source = s, .definitions = inv.definitions, .errexit = inv.errexit};
+  act_program_t p = {.source = s,
+                     .extended_loops = extended,
+                     .definitions = inv.definitions,
+                     .errexit = inv.errexit};
   for (unsigned j = 0; j < p.definitions; ++j) {
     const shell_loop_span_t *span = inv.spans + inv.functions[j];
     p.defs[j].name =
@@ -2083,7 +2097,7 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
   if (!entry->clean_entry || !entry->ordinary_bindings ||
       entry->character_mode > SHELL_DEP_ENTRY_CHARACTERS_UTF8)
     return SHELL_DEP_EUNMODELED;
-  shell_dep_error_t st = act_compile(s, n, out);
+  shell_dep_error_t st = compile_profile(entry->extended_loops, s, n, out);
   if (st != SHELL_DEP_OK)
     return st;
   if (entry->initial_count) {
@@ -2483,6 +2497,10 @@ shell_dep_error_t act_bank_compile(act_program_t *p,
       if (span->kind == SHELL_LOOP_FOR_LIST) {
         span->name_start += b.start;
         span->name_end += b.start;
+        if (span->words_start) {
+          span->words_start += b.start;
+          span->words_end += b.start;
+        }
       } else if (span->kind != SHELL_LOOP_IF)
         return SHELL_DEP_EUNMODELED;
       span->start += b.start;
@@ -2690,4 +2708,9 @@ shell_dep_error_t act_list_words(act_program_t *p, unsigned at, unsigned end,
   owner->count = count;
   p->used += count;
   return SHELL_DEP_OK;
+}
+
+shell_dep_error_t act_compile(const char *s, size_t length,
+                              act_program_t *out) {
+  return compile_profile(false, s, length, out);
 }

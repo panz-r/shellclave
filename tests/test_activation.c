@@ -5513,7 +5513,61 @@ static void explicit_list_bounds_are_independent(void) {
         p.used == ACT_WORDS - 1);
 }
 
+static void for_list_admission_requires_the_profile(void) {
+  const char *s = "for x in A \"B C\" \"\"; do op \"$x\"; done";
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  seen_t seen = {.status = {0, 1, 17}};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 3 && report.status == 17 && s[seen.arg[0]] == 'A' &&
+        !memcmp(s + seen.arg[1], "B C", 3));
+  CHECK(shell_act_analyze(s, strlen(s), &clean, observe, &seen, &report) ==
+        SHELL_DEP_EUNMODELED);
+  s = "false; for x in; do op unreachable; done";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        !seen.count && !report.status);
+}
+
+static void sourced_list_snapshots_actual_arguments(void) {
+  const char *s = "v=A; . /i B C; op \"$v\""
+                  "/i"
+                  "for v in \"$v\" \"$@\"; do op \"$v\"; done";
+  unsigned n = 22;
+  shell_act_file_t file = {FIELD(n, 2), FIELD(n + 2, 36), 23, 42};
+  shell_act_entry_t entry = clean;
+  entry.files = &file;
+  entry.file_count = 1;
+  entry.bank_size = strlen(s);
+  entry.extended_loops = true;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, n, &entry, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 4 && s[seen.arg[0]] == 'A' && s[seen.arg[1]] == 'B' &&
+        s[seen.arg[2]] == 'C' && seen.arg[3] == seen.arg[2]);
+}
+
+static void nested_for_reads_outer_before_rebinding(void) {
+  const char *s =
+      "for x in A B; do for x in \"$x\" C; do op \"$x\"; done; op \"$x\"; done";
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  seen_t seen = {.status = {0}};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 6 && s[seen.arg[0]] == 'A' && s[seen.arg[3]] == 'B' &&
+        s[seen.arg[2]] == 'C' && seen.arg[1] == seen.arg[5]);
+}
+
 int main(void) {
+  nested_for_reads_outer_before_rebinding();
+  sourced_list_snapshots_actual_arguments();
+  for_list_admission_requires_the_profile();
   explicit_list_bounds_are_independent();
   outer_continue_skips_the_inner_and_outer_suffix();
   break_levels_leave_the_correct_successor();
