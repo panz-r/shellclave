@@ -83,7 +83,7 @@ sg_act_difference_t sg_act_compare(const sg_act_world_t *left,
   d.left_unique = count[0];
   d.right_unique = count[1];
   d.status = SG_EFFECT_NO_MATCH;
-  for (unsigned j = 0; j < 2 && !d.side; ++j) {
+  for (unsigned j = 0; j < (view->refinement ? 1u : 2u) && !d.side; ++j) {
     unsigned k = 0;
     for (unsigned i = 0; i < count[j]; ++i) {
       line_t *row = &sets[j][i];

@@ -1592,7 +1592,8 @@ Caller pairs public inputs. Compares sets of ordered projections, not
 probabilities, scheduling, or a full noninterference guarantee. Both
 ordinary policy walks must complete and be clear. A violated ordinary
 rule, missing model, concurrent request or budget exhaustion gives UNKNOWN.
-NO_MATCH certifies equality. MATCH witnesses a difference. */
+NO_MATCH certifies the selected relation (default equality). MATCH refutes it.
+*/
 typedef struct {
   const char *source;
   size_t length;
@@ -1600,7 +1601,8 @@ typedef struct {
   const sg_act_rule_t *rule;
 } sg_act_world_t;
 typedef struct {
-  size_t budget; /* Bytes per world; zero selects 1 MiB maximum. */
+  size_t budget;   /* Bytes per world; zero selects 1 MiB maximum. */
+  bool refinement; /* Only require left projections to occur on right. */
 } sg_act_view_t;
 typedef struct {
   sg_effect_status_t status;
