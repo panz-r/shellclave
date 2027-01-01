@@ -41,7 +41,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
         ((uint32_t)f->write_fields >> request->args.count) ||
         f->key > request->args.count ||
         (selected &&
-         (f->stream != selected->stream || f->channels != selected->channels ||
+         (f->data != selected->data || f->stream != selected->stream ||
+          f->channels != selected->channels ||
           f->handler != selected->handler ||
           f->flow_role != selected->flow_role ||
           f->attempt != selected->attempt ||
@@ -68,7 +69,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   }
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
-  sg_act_selection_t found = {.stream = selected->stream,
+  sg_act_selection_t found = {.data = selected->data,
+                              .stream = selected->stream,
                               .channels = selected->channels,
                               .handler = selected->handler,
                               .flow_role = selected->flow_role,
@@ -1230,6 +1232,28 @@ static shell_dep_error_t begin_pipeline(void *opaque,
     pipe_note(a, run, SG_ACT_PIPE_OPTION, 0);
   return SHELL_DEP_OK;
 }
+static void data_note(audit_t *a, const shell_act_request_t *r,
+                      sg_act_finding_t why, unsigned field,
+                      shell_source_span_t value, uint64_t classes) {
+  if (!classes || a->result.finding != SG_ACT_CLEAR)
+    return;
+  note(a, why, r->site, r->ordinal);
+  a->result.classes = classes;
+  a->result.origin = value;
+  a->result.data_field = field;
+}
+static shell_dep_error_t data_event(audit_t *a, const shell_act_request_t *r,
+                                    const sg_act_selection_t *form,
+                                    const sg_act_projection_t *v) {
+  const sg_act_data_form_t *spec = form->data;
+  if (!spec)
+    return SHELL_DEP_EUNMODELED;
+  for (unsigned j = 0; j < r->args.count; j++)
+    data_note(a, r, SG_ACT_DATA_ARGV, j + 1, r->args.fields[j],
+              v->fields[j] & spec->deny_argv);
+  /* Selected sinks. */
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
@@ -1242,6 +1266,15 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   shell_dep_error_t st = sg_act_select(r, a->rule->forms, a->rule->count, &f);
   if (st != SHELL_DEP_OK)
     return st;
+  sg_act_projection_t projected;
+  if (a->rule->data) {
+    if (f.helper)
+      return SHELL_DEP_EUNMODELED;
+    sg_act_project(a->rule->data, r, &projected);
+    st = data_event(a, r, &f, &projected);
+    if (st != SHELL_DEP_OK)
+      return st;
+  }
   if (r->stage) {
     a->stage_keys[r->ordinal].site = r->site;
     a->stage_keys[r->ordinal].known = f.keyed;
@@ -1745,6 +1778,9 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
       (rule->require_setup || rule->required_open) && !entry->io
           ? SHELL_DEP_EUNMODELED
           : act_prepare(source, length, entry, &p);
+  if (st == SHELL_DEP_OK && rule->data)
+    st = sg_act_marks_check(
+        rule->data, entry->bank_size > length ? entry->bank_size : length);
   if (st == SHELL_DEP_OK) {
     p.stage_scope = stage_scope;
     p.before_pipeline = begin_pipeline;
@@ -1784,6 +1820,9 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
   if ((rule->require_setup || rule->required_open) && !entry->io)
     return result;
   result.analysis = act_prepare(source, length, entry, &p);
+  if (result.analysis == SHELL_DEP_OK && rule->data)
+    result.analysis = sg_act_marks_check(
+        rule->data, entry->bank_size > length ? entry->bank_size : length);
   if (result.analysis != SHELL_DEP_OK)
     return result;
   if (rule->pass)

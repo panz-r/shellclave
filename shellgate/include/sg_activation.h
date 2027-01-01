@@ -136,6 +136,11 @@ typedef struct {
   const sg_act_mark_t *marks;
   size_t count;
 } sg_act_data_t;
+/* Per-form data destinations. Empty contract explicitly selects
+ * no data. Borrow all declarations and marks throughout analysis. */
+typedef struct {
+  uint64_t deny_argv;
+} sg_act_data_form_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
   /* NULL declares no nested invocation; otherwise a single successful
@@ -182,7 +187,8 @@ typedef struct {
   sg_act_flow_role_t flow_role;
   const sg_act_stream_t *stream;     /* Borrow through evaluation. */
   const sg_act_channels_t *channels; /* Borrow through evaluation. */
-  const sg_act_handler_t *handler;   /* NULL for non-handlers. */
+  const sg_act_data_form_t *data;
+  const sg_act_handler_t *handler; /* NULL for non-handlers. */
 } sg_act_form_t;
 /* field is the one-based actual helper head. Borrow an independent
  * stable catalog and nonempty set of SG_ACT_OTHER contracts. Helper
@@ -231,7 +237,8 @@ typedef struct {
   sg_act_flow_role_t flow_role;
   const sg_act_stream_t *stream;     /* Borrow through evaluation. */
   const sg_act_channels_t *channels; /* Borrow through evaluation. */
-  const sg_act_handler_t *handler;   /* NULL for non-handlers. */
+  const sg_act_data_form_t *data;
+  const sg_act_handler_t *handler; /* NULL for non-handlers. */
 } sg_act_selection_t;
 /* On success the key span borrows the reached request's source. */
 shell_dep_error_t sg_act_select(const shell_act_request_t *request,
@@ -480,6 +487,8 @@ typedef struct {
   bool check_tools;
   const sg_act_pipeline_rule_t *pipeline; /* NULL refuses reached groups. */
   bool check_channels; /* Demand explicit channels on every reached form. */
+  const sg_act_data_t
+      *data; /* Non-NULL demands a data contract for each reached form. */
   bool check_handlers; /* Apply handler declarations to direct and delegated
                             forms. */
   const sg_act_flow_t *flow; /* Optional borrowed relation. */
@@ -617,6 +626,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_DATA_ARGV,
   SG_ACT_PIPE_OPTION,
   SG_ACT_PIPE_MASK,
   SG_ACT_PIPE_BYTE,
@@ -709,10 +719,14 @@ typedef struct {
   unsigned pipeline_id,
       member; /* One-based group and member at a pipeline witness. */
   uint64_t stream_classes;
-  unsigned other_member; /* Peer member at a pipeline conflict. */
-  unsigned output_keys;  /* Only with bound_outputs. */
-  unsigned open_serial;  /* One-based setup witness; on clobber, identifies the
-                            prior open. */
+  unsigned other_member;      /* Peer member at a pipeline conflict. */
+  uint64_t classes;           /* Violating class bits. */
+  unsigned data_field;        /* One-based actual field or zero for non-argument
+                                 evidence. */
+  shell_source_span_t origin; /* Reached value, not its expansion spelling. */
+  unsigned output_keys;       /* Only with bound_outputs. */
+  unsigned open_serial; /* One-based setup witness; on clobber, identifies the
+                           prior open. */
   unsigned denied; /* Missing operation bits at the first access witness. */
   unsigned other_ordinal; /* Earlier lock edge or conflicting write. */
   unsigned output_count,

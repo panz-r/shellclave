@@ -10533,7 +10533,40 @@ static void omitted_globs_do_not_mark_the_next_field(void) {
   CHECK(v.fields[0] == 2 && !v.fields[1] && v.fields[2] == 4);
 }
 
+static void equal_literal_cannot_inherit_a_secret_label(void) {
+  shell_act_entry_t e = clean;
+  e.parameter_choices = true;
+  e.extended_loops = true;
+  st_policy_t *p = shape("send *");
+  sg_act_mark_t mark = {FIELD(2, 3), 1};
+  sg_act_data_t data = {.marks = &mark, .count = 1};
+  sg_act_data_form_t spec = {.deny_argv = 1};
+  sg_act_form_t f = {.shape = p, .data = &spec};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .data = &data};
+  const char *s;
+  sg_act_result_t r;
+  s = "X=key; Y=\"$X\"; send \"$Y\"";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DATA_ARGV && r.data_field == 1 && r.classes == 1 &&
+        r.origin.start == 2);
+  s = "X=key; X=key; send \"$X\"";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = "X=key; Y=; send \"${Y:-$X}\"";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DATA_ARGV);
+  s = "X=key; Y=ok; send \"${Y:-$X}\"";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  mark.span = FIELD(50, 5);
+  s = "send x";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  equal_literal_cannot_inherit_a_secret_label();
   omitted_globs_do_not_mark_the_next_field();
   empty_origin_is_not_a_neighboring_nonempty_label();
   mark_lookup_separates_equal_bytes_and_partial_ranges();
