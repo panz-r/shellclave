@@ -67,3 +67,25 @@ shell_dep_error_t act_expand(const act_word_t *words, unsigned count,
   *out = v;
   return SHELL_DEP_OK;
 }
+
+shell_dep_error_t act_enter(act_stack_t *s, unsigned definition,
+                            const act_values_t *values, bool tested) {
+  if (s->depth == SHELL_SAIR_MAX_ACTIVE_FUNCTIONS)
+    return SHELL_DEP_ETRUNC;
+  for (unsigned k = s->depth; k; --k) {
+    const act_frame_t *prior = &s->frames[k - 1u];
+    if (prior->definition != definition)
+      continue;
+    if (values->count >= prior->values.count)
+      return SHELL_DEP_EUNMODELED;
+    break;
+  }
+  act_frame_t *f = &s->frames[s->depth++];
+  f->definition = definition;
+  f->tested = tested;
+  f->values.count = values->count;
+  memcpy(f->values.fields, values->fields,
+         values->count * sizeof *values->fields);
+  return SHELL_DEP_OK;
+}
+void act_leave(act_stack_t *s) { --s->depth; }

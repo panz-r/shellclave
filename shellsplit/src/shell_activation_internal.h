@@ -21,4 +21,21 @@ shell_dep_error_t act_expand(const act_word_t *words, unsigned count,
                              shell_act_args_t args,
                              const shell_source_span_t *iterator,
                              act_values_t *out) SHELL_NONNULL(1, 5);
+
+typedef struct {
+  unsigned definition;
+  act_values_t values;
+  bool tested;
+} act_frame_t;
+typedef struct {
+  unsigned depth;
+  act_frame_t frames[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS];
+} act_stack_t;
+/* Calls are bounded both structurally and by descent against the nearest
+ * matching live definition (including mutual recursion). Sibling calls
+ * after unwind do not share a descent obligation. */
+shell_dep_error_t act_enter(act_stack_t *stack, unsigned definition,
+                            const act_values_t *values, bool tested)
+    SHELL_NONNULL(1, 3);
+void act_leave(act_stack_t *stack) SHELL_NONNULL(1);
 #endif

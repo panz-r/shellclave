@@ -48,7 +48,28 @@ static void mixed_expansion_keeps_empty_members(void) {
                    &v) == SHELL_DEP_ETRUNC);
 }
 
+static void same_definition_requires_actual_descent(void) {
+  act_stack_t s = {0};
+  act_values_t v = {.count = 2, .fields = {FIELD(4, 1), FIELD(6, 1)}};
+  CHECK(act_enter(&s, 1, &v, true) == SHELL_DEP_OK);
+  CHECK(act_enter(&s, 2, &v, false) == SHELL_DEP_OK &&
+        act_enter(&s, 1, &v, false) == SHELL_DEP_EUNMODELED && s.depth == 2);
+  v.count = 1;
+  v.fields[0] = FIELD(6, 1);
+  CHECK(act_enter(&s, 1, &v, false) == SHELL_DEP_OK);
+  CHECK(act_enter(&s, 1, &v, false) == SHELL_DEP_EUNMODELED);
+  act_leave(&s);
+  act_leave(&s);
+  CHECK(s.frames[0].tested && s.frames[0].values.fields[0].start == 4);
+  act_leave(&s);
+  CHECK(act_enter(&s, 1, &v, false) == SHELL_DEP_OK);
+  for (unsigned i = 1; i < SHELL_SAIR_MAX_ACTIVE_FUNCTIONS; ++i)
+    CHECK(act_enter(&s, 10 + i, &v, false) == SHELL_DEP_OK);
+  CHECK(act_enter(&s, 20, &v, false) == SHELL_DEP_ETRUNC);
+}
+
 int main(void) {
+  same_definition_requires_actual_descent();
   mixed_expansion_keeps_empty_members();
   positional_windows_preserve_field_identity();
   return 0;
