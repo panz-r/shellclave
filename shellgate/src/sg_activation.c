@@ -2935,6 +2935,8 @@ static shell_dep_error_t parser_visit(void *opaque, const char *s,
     note(a, unknown ? SG_ACT_PARSER_UNKNOWN : SG_ACT_PARSER_MISSING, v->site,
          v->ordinal);
   }
+  if (q->delimited && v->step.remaining && !v->step.marker)
+    note(a, SG_ACT_PARSER_BOUNDARY, v->site, v->ordinal);
   ++a->result.selected_scans;
   if (!(a->parsed_calls[k] & bit)) {
     a->parsed_calls[k] |= bit;

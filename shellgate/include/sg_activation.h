@@ -850,6 +850,9 @@ typedef struct {
   sg_effect_operand_bytes_t grammar, destination;
   bool positional; /* Require actual positional fallback. */
   bool reject_unknown, reject_missing;
+  /* Require a consumed -- before a nonempty operand suffix.
+   * End at exact exhaustion needs no marker. */
+  bool delimited;
 } sg_act_parser_rule_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1866,6 +1869,7 @@ typedef enum {
   SG_ACT_MASK,
   SG_ACT_PARSER_UNKNOWN,
   SG_ACT_PARSER_MISSING,
+  SG_ACT_PARSER_BOUNDARY,
   SG_ACT_PARSER_FORM,
   SG_ACT_PARSER_STALE,
   SG_ACT_DIRECTORY,
