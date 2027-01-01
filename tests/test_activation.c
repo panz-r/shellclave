@@ -1810,7 +1810,28 @@ static void drain_owner_rejects_trailing_or_nested_requests(void) {
   }
 }
 
+static void writer_role_is_exact_and_name_bound(void) {
+  const char *cases[] = {"C fd=${C[1]}; wait", "C exec {fd}>&-; wait",
+                         "C fd=${C[0]}",       "C fd=${X[1]}",
+                         "C fd=${C[1]}x",      "C exec {fd}>&- >out",
+                         "C C_PID=${C[1]}",    "C exec {fd}>&- &"};
+  for (unsigned j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    const char *s = cases[j];
+    act_op_t op;
+    unsigned after;
+    shell_dep_error_t st =
+        act_writer_statement(s, 2, strlen(s), FIELD(0, 1), &op, &after);
+    if (j < 2)
+      CHECK(st == SHELL_DEP_OK &&
+            op.kind == (j ? ACT_CLOSE_WRITER : ACT_WRITER) &&
+            !strcmp(s + after, "wait"));
+    else
+      CHECK(st != SHELL_DEP_OK);
+  }
+}
+
 int main(void) {
+  writer_role_is_exact_and_name_bound();
   drain_owner_rejects_trailing_or_nested_requests();
   drain_contract_cannot_be_borrowed_by_regular_requests();
   only_released_drain_supplies_raw_wait_byte();

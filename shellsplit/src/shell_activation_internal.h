@@ -338,4 +338,11 @@ shell_dep_error_t act_drain_header(const char *source, unsigned start,
                                    unsigned end, const shell_loop_span_t *brace,
                                    act_drain_header_t *out)
     SHELL_NONNULL(1, 4, 5);
+
+/* Source roles only. Bind the exact named writer subscript or one
+ * persistent exec close. Other descriptor operations remain unknown. */
+shell_dep_error_t act_writer_statement(const char *source, unsigned start,
+                                       unsigned end, shell_source_span_t owner,
+                                       act_op_t *op, unsigned *after)
+    SHELL_NONNULL(1, 5, 6);
 #endif

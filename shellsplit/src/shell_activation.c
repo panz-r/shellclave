@@ -1676,3 +1676,51 @@ shell_dep_error_t act_drain_header(const char *s, unsigned start, unsigned end,
   *out = h;
   return SHELL_DEP_OK;
 }
+
+static bool drain_reserved(const char *s, shell_source_span_t n,
+                           shell_source_span_t owner) {
+  return same(s, n, owner) ||
+         (n.length == owner.length + 4u &&
+          !memcmp(s + n.start, s + owner.start, owner.length) &&
+          !memcmp(s + n.start + owner.length, "_PID", 4u));
+}
+shell_dep_error_t act_writer_statement(const char *s, unsigned start,
+                                       unsigned end, shell_source_span_t owner,
+                                       act_op_t *out, unsigned *after) {
+  if (start >= end)
+    return SHELL_DEP_EUNMODELED;
+  bool close = end - start >= 5 && !memcmp(s + start, "exec", 4) &&
+               (s[start + 4] == ' ' || s[start + 4] == '\t');
+  unsigned begin = start;
+  if (close) {
+    begin = blanks(s, start + 4u, end);
+    if (begin == end || s[begin++] != '{')
+      return SHELL_DEP_EUNMODELED;
+  }
+  unsigned i = begin;
+  while (i < end && (shell_ascii_alnum((unsigned char)s[i]) || s[i] == '_'))
+    ++i;
+  shell_source_span_t name = {begin, i - begin};
+  if (!scalar_name(s, name) || drain_reserved(s, name, owner))
+    return SHELL_DEP_EUNMODELED;
+  if (close) {
+    if (end - i < 4u || memcmp(s + i, "}>&-", 4u))
+      return SHELL_DEP_EUNMODELED;
+    i += 4u;
+  } else {
+    if (end - i < 7u + owner.length || memcmp(s + i, "=${", 3u) ||
+        memcmp(s + i + 3u, s + owner.start, owner.length) ||
+        memcmp(s + i + 3u + owner.length, "[1]}", 4u))
+      return SHELL_DEP_EUNMODELED;
+    i += 7u + owner.length;
+  }
+  act_request_t tail;
+  shell_dep_error_t st = connector(s, i, end, &tail);
+  if (st != SHELL_DEP_OK || tail.background || tail.next != ACT_ALWAYS)
+    return SHELL_DEP_EUNMODELED;
+  *out = (act_op_t){.kind = close ? ACT_CLOSE_WRITER : ACT_WRITER,
+                    .site = {start, i - start},
+                    .head = name};
+  *after = tail.after;
+  return SHELL_DEP_OK;
+}
