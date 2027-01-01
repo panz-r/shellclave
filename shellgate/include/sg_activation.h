@@ -554,6 +554,9 @@ typedef struct {
   /* SEAL selects a reconciliation request (no row field). Requires
    * unique delivery accounting and checks coverage before this request. */
   sg_act_row_action_t action;
+  bool logged; /* Require direct output.field to select this delivery field and
+                  emit exactly one selected, independently framed record on
+                  attempt. */
 } sg_act_delivery_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1269,6 +1272,7 @@ typedef enum {
   SG_ACT_QUEUE_DUPLICATE,
   SG_ACT_QUEUE_MISSING,
   SG_ACT_QUEUE_COLUMN,
+  SG_ACT_QUEUE_LOG,
   SG_ACT_QUEUE_SOURCE,
   SG_ACT_QUEUE_REOPEN,
   SG_ACT_QUEUE_DRAIN,

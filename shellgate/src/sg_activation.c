@@ -2822,6 +2822,10 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
         ++a->frames[d].credit;
     }
   }
+  bool logged = f.delivery && f.delivery->logged;
+  if (logged && (!a->rule->stream || !a->rule->stream->external ||
+                 f.delivery->action != SG_ACT_ROW_DELIVER))
+    return SHELL_DEP_EUNMODELED;
   if (f.delivery) {
     st = delivery_event(a, r, &f);
     if (st != SHELL_DEP_OK)
@@ -2904,9 +2908,16 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                                        : f.output->bytes};
   }
   if (direct.known) {
+    uint64_t prior = a->result.records;
+    unsigned calls = a->result.emissions;
+    bool partial = a->result.partial_record;
     st = direct_print(a, r, direct.bytes, f.output);
     if (st)
       return st;
+    if (logged &&
+        (f.output->field != f.delivery->field || calls == a->result.emissions ||
+         partial || a->result.partial_record || a->result.records != prior + 1))
+      note(a, SG_ACT_QUEUE_LOG, r->site, r->ordinal);
   }
   if (r->cursor) {
     if (!f.consume || f.helper)
