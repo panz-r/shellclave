@@ -31,6 +31,29 @@ static unsigned lower(const act_array_t *map, unsigned n) {
   }
   return lo;
 }
+shell_dep_error_t act_array_find(const act_array_t *map, const char *s,
+                                 shell_source_span_t key,
+                                 const act_cell_t **out) {
+  bool neg = key.length && s[key.start] == '-';
+  if (neg) {
+    ++key.start;
+    --key.length;
+  }
+  unsigned n;
+  if (!number(s, key, &n))
+    return SHELL_DEP_EUNMODELED;
+  if (neg) {
+    if (!n || !map->count)
+      return SHELL_DEP_EUNMODELED;
+    unsigned last = map->cells[map->count - 1u].number;
+    if (n - 1u > last)
+      return SHELL_DEP_EUNMODELED;
+    n = last - (n - 1u);
+  }
+  unsigned at = lower(map, n);
+  *out = at < map->count && map->cells[at].number == n ? map->cells + at : NULL;
+  return SHELL_DEP_OK;
+}
 shell_dep_error_t act_array_put(act_array_t *map, const char *s,
                                 shell_source_span_t key,
                                 shell_source_span_t value) {

@@ -716,4 +716,9 @@ shell_dep_error_t act_member(const shell_act_pipeline_t *, bool, unsigned, bool,
 shell_dep_error_t act_array_put(act_array_t *, const char *,
                                 shell_source_span_t, shell_source_span_t)
     SHELL_NONNULL(1, 2);
+
+/* A NULL hit on success proves a hole, not an empty stored element. */
+shell_dep_error_t act_array_find(const act_array_t *, const char *,
+                                 shell_source_span_t, const act_cell_t **)
+    SHELL_NONNULL(1, 2, 4);
 #endif

@@ -13415,7 +13415,21 @@ static void sparse_cells_preserve_order_and_replacement(void) {
         map.cells[0].number == 0 && map.count == 3);
 }
 
+static void sparse_negative_offsets_count_holes(void) {
+  const char *s = "2 5 -1 -2 -7 0 A B";
+  act_array_t a = {0};
+  CHECK(act_array_put(&a, s, FIELD(0, 1), FIELD(15, 1)) == SHELL_DEP_OK);
+  CHECK(act_array_put(&a, s, FIELD(2, 1), FIELD(17, 1)) == SHELL_DEP_OK);
+  const act_cell_t *v = NULL;
+  CHECK(act_array_find(&a, s, FIELD(4, 2), &v) == SHELL_DEP_OK && v &&
+        v->number == 5);
+  CHECK(act_array_find(&a, s, FIELD(7, 2), &v) == SHELL_DEP_OK && !v);
+  CHECK(act_array_find(&a, s, FIELD(10, 2), &v) == SHELL_DEP_EUNMODELED);
+  CHECK(act_array_find(&a, s, FIELD(13, 1), &v) == SHELL_DEP_OK && !v);
+}
+
 int main(void) {
+  sparse_negative_offsets_count_holes();
   sparse_cells_preserve_order_and_replacement();
   branch_failure_transfer_rejects_literal_and_masked_exits();
   failed_handler_can_retry_but_not_double_credit();
