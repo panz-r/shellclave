@@ -436,6 +436,7 @@ typedef struct {
   /* Under the IO profile this includes requested file opens, even
    * when setup fails or the descriptor is replaced before launch. */
   bool check_access;
+  bool require_setup; /* Demand IO evidence and reject failed redirections. */
   const sg_act_grant_t *grants;
   size_t grant_count;
   const sg_act_workspace_t *workspaces;
@@ -495,6 +496,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_SETUP,
   SG_ACT_HANDLER,
   SG_ACT_EXTRA_HANDLER,
   SG_ACT_MISSING_HANDLER,

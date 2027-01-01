@@ -8080,7 +8080,31 @@ static void append_authority_is_not_general_write_access(void) {
   CHECK(r.denied == SG_ACT_APPEND);
 }
 
+static void recovery_cannot_hide_a_failed_setup(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  sg_act_rule_t rule = {.require_setup = true};
+  const char *s;
+  sg_act_result_t r;
+  s = ": <bad || true";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.finding == SG_ACT_SETUP &&
+        r.site.start == 2 && !r.report.status);
+  s = "true || : <bad";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = ": 2>&9; true";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_SETUP);
+  e.io = NULL;
+  s = "true";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_UNKNOWN);
+}
+
 int main(void) {
+  recovery_cannot_hide_a_failed_setup();
   append_authority_is_not_general_write_access();
   disjointness_includes_caller_redirections();
   workspace_reaches_function_and_failed_setup_opens();

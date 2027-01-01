@@ -1092,6 +1092,9 @@ bool sg_act_sources(const shell_act_entry_t *entry, const sg_act_rule_t *rule,
 }
 static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
   shell_source_span_t site;
+  if (a->rule->require_setup && a->result.report.setup_failures)
+    note(a, SG_ACT_SETUP, a->result.report.failed_action,
+         a->result.report.requests);
   unsigned forbidden = a->result.report.fixed_used & ~a->rule->fixed_allowed;
   if (a->rule->check_fixed && forbidden) {
     note(a, SG_ACT_FIXED_BUILTIN,
@@ -1182,7 +1185,9 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
                                 const sg_act_rule_t *rule) {
   audit_t a = {.rule = rule, .result = {.id = rule->id}};
   act_program_t p;
-  shell_dep_error_t st = act_prepare(source, length, entry, &p);
+  shell_dep_error_t st = rule->require_setup && !entry->io
+                             ? SHELL_DEP_EUNMODELED
+                             : act_prepare(source, length, entry, &p);
   if (st == SHELL_DEP_OK) {
     p.on_open = audit_open;
     p.observer = &a;
@@ -1216,6 +1221,8 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
   sg_act_paths_t result = {.status = SG_EFFECT_UNKNOWN,
                            .analysis = SHELL_DEP_EUNMODELED};
   act_program_t p;
+  if (rule->require_setup && !entry->io)
+    return result;
   result.analysis = act_prepare(source, length, entry, &p);
   if (result.analysis != SHELL_DEP_OK)
     return result;
