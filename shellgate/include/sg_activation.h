@@ -104,8 +104,11 @@ typedef struct {
  * The classes are author-defined facts, not inferred from tool names. */
 typedef struct {
   uint64_t emits, reject;
-  bool match_key;   /* Compare exact selected values on connected inputs. */
-  uint64_t forward; /* Input classes relayed on the declared output. */
+  sg_effect_operand_bytes_t
+      environment_key; /* Nonempty name replaces the field selector. No implicit
+                          default. */
+  bool match_key;      /* Compare exact selected values on connected inputs. */
+  uint64_t forward;    /* Input classes relayed on the declared output. */
   bool early_close, cancellable; /* A pipe reader may stop before EOF. */
   uint64_t require; /* All required classes must arrive on the selected link. */
   unsigned output_fd, input_fd;

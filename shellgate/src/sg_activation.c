@@ -1094,6 +1094,16 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       unsigned pos = r->stage->number - 1;
       a->stream_keys[pos].bytes = f.keyed ? r->source + f.key.start : NULL;
       a->stream_keys[pos].length = f.key.length;
+      sg_effect_operand_bytes_t name = f.stream->environment_key;
+      if (name.length) {
+        shell_source_span_t value;
+        bool present;
+        st = shell_act_environment(r, name.data, name.length, &present, &value);
+        if (st != SHELL_DEP_OK)
+          return st;
+        a->stream_keys[pos].bytes = present ? r->source + value.start : NULL;
+        a->stream_keys[pos].length = present ? value.length : 0;
+      }
     }
     if (f.role != SG_ACT_OTHER || f.helper || f.flow_role != SG_ACT_NO_FLOW ||
         f.pass_event || f.attempt ||
