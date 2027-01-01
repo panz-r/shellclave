@@ -19642,7 +19642,32 @@ static void arithmetic_guard_refuses_mutating_names(void) {
         SHELL_DEP_OK);
 }
 
+static void conditional_pipeline_members_share_one_fresh_group(void) {
+  const char *s =
+      "alpha | beta; [[ \"${PIPESTATUS[0]}\" -gt \"${PIPESTATUS[-1]}\" && "
+      "\"${#PIPESTATUS[@]}\" == 2 ]] && gamma";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  e.foreground_pipes = true;
+  seen.status[0] = 7;
+  seen.status[1] = 1;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(!r.status && seen.count == 3);
+  s = "alpha | beta; true; [[ \"${PIPESTATUS[0]}\" == 7 ]]";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  conditional_pipeline_members_share_one_fresh_group();
   arithmetic_guard_refuses_mutating_names();
   conditional_length_units_follow_locale();
   logical_guards_skip_unreached_unknowns();

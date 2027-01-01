@@ -224,6 +224,8 @@ static shell_dep_error_t dispatch(act_machine_t *m, shell_act_request_t *r,
 }
 static bool spelling(const char *, shell_source_span_t, const char *)
     SHELL_NONNULL(1, 3);
+static bool pipeline_word(const char *, shell_source_span_t, act_op_t *)
+    SHELL_NONNULL(1, 3);
 static bool identifier(const char *s, shell_source_span_t n);
 shell_dep_error_t shell_act_take(const shell_act_request_t *r, unsigned fd,
                                  unsigned count, shell_act_take_t *out) {
@@ -583,7 +585,7 @@ static bool job_ref(const char *, shell_source_span_t, bool,
 static SHELL_NONNULL(1, 2, 5, 6) shell_dep_error_t
     primary_truth(const act_machine_t *m, const shell_conditional_primary_t *q,
                   act_completion_t prior, shell_act_args_t args,
-                  unsigned *compared, bool *truth) {
+                  unsigned *compared, bool *truth, bool fresh) {
   const act_program_t *p = m->program;
   const char *s = p->source;
   if (q->predicate == SHELL_CONDITIONAL_POSITIONAL_SET) {
@@ -624,6 +626,20 @@ static SHELL_NONNULL(1, 2, 5, 6) shell_dep_error_t
     shell_source_span_t x = {(unsigned)q->operands[j],
                              (unsigned)q->operand_lengths[j]},
                         name;
+    act_op_t stage = {0};
+    if (p->foreground_pipes && p->results && pipeline_word(s, x, &stage)) {
+      act_member_t v;
+      shell_dep_error_t st =
+          act_member(&m->report.last_pipeline, fresh, stage.stage_index,
+                     stage.stage_reverse, stage.stage_count, &v);
+      if (st)
+        return st;
+      sources[j] = v.source;
+      act_status_subject(v.byte, numbers + j);
+      values[j] = (shell_conditional_value_t){numbers[j].bytes,
+                                              numbers[j].length, true};
+      continue;
+    }
     if (p->results && (spelling(s, x, "$?") || spelling(s, x, "\"$?\""))) {
       act_status_subject(prior.byte, numbers + j);
       values[j] = (shell_conditional_value_t){numbers[j].bytes,
@@ -779,13 +795,14 @@ across all reached primaries, including grouped tests. */
 static SHELL_NONNULL(1, 5, 6) shell_dep_error_t
     condition_truth(const act_machine_t *m, unsigned index,
                     act_completion_t prior, shell_act_args_t args,
-                    unsigned *compared, bool *truth) {
+                    unsigned *compared, bool *truth, bool fresh) {
   const shell_condition_node_t *node = m->program->predicates + index;
   if (node->operation == SHELL_CONDITION_PRIMARY)
-    return primary_truth(m, &node->primary, prior, args, compared, truth);
+    return primary_truth(m, &node->primary, prior, args, compared, truth,
+                         fresh);
   unsigned discarded = 0;
   shell_dep_error_t st =
-      condition_truth(m, node->left, prior, args, &discarded, truth);
+      condition_truth(m, node->left, prior, args, &discarded, truth, fresh);
   if (st)
     return st;
   if (node->operation == SHELL_CONDITION_NOT) {
@@ -794,7 +811,7 @@ static SHELL_NONNULL(1, 5, 6) shell_dep_error_t
   }
   if (*truth != (node->operation == SHELL_CONDITION_AND))
     return SHELL_DEP_OK;
-  return condition_truth(m, node->right, prior, args, &discarded, truth);
+  return condition_truth(m, node->right, prior, args, &discarded, truth, fresh);
 }
 static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                               bool tested, const shell_source_span_t *iterator,
@@ -2011,7 +2028,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     } else if (op->kind == ACT_CONDITION) {
       bool truth;
       shell_dep_error_t st =
-          condition_truth(m, op->definition, current, args, &compared, &truth);
+          condition_truth(m, op->definition, current, args, &compared, &truth,
+                          previous_end && previous_end == body - 1u);
       if (st)
         return st;
       raw = truth ? 0 : 1;
