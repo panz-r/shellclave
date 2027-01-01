@@ -3431,6 +3431,17 @@ static void audit_print(void *opaque, const act_print_t *event) {
         note(a, SG_ACT_STREAM_OPERAND, event->site, event->ordinal);
         break;
       }
+  if (event->actual.count && q->frame_cycles) {
+    unsigned begin = 0;
+    for (unsigned j = 0; j < bytes->cycles; ++j) {
+      unsigned end = bytes->end[j];
+      if (end == begin ||
+          (unsigned char)bytes->bytes[end - 1] != q->delimiter ||
+          memchr(bytes->bytes + begin, q->delimiter, end - begin - 1))
+        note(a, SG_ACT_STREAM_CYCLE, event->site, event->ordinal);
+      begin = end;
+    }
+  }
   uint64_t offset = a->result.emitted;
   a->result.emitted += bytes->length;
   if (q->limit_bytes && a->result.emitted > q->max_bytes)

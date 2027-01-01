@@ -326,6 +326,8 @@ typedef struct {
                               terminated final row and a distinct separator. */
   uint64_t required_columns; /* Bit j demands payload in column j+1. Requires
                                 columns 1..64. */
+  bool frame_cycles; /* Builtins: require exactly one terminated record per
+                        actual format pass. */
 } sg_act_transcript_t;
 /* Policy over successfully materialized scalar outputs, not arbitrary
  * shell assignments. Names and values borrow the source bank. */
@@ -1297,6 +1299,7 @@ typedef enum {
   SG_ACT_STREAM_OPERAND,
   SG_ACT_STREAM_COLUMNS,
   SG_ACT_STREAM_BLANK,
+  SG_ACT_STREAM_CYCLE,
   SG_ACT_TRANSCRIPT,
   SG_ACT_WRITE_ARGUMENT,
   SG_ACT_WRITE_BUDGET,

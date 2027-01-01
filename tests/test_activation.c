@@ -19196,7 +19196,31 @@ static void empty_required_column_survives_exact_arity(void) {
   CHECK(got.status == SG_EFFECT_UNKNOWN);
 }
 
+static void balanced_global_counts_cannot_hide_a_split_cycle(void) {
+  const char *s = "printf '%s' 'a\n' 'b\n'";
+  shell_act_entry_t e = clean;
+  shell_act_io_t io = {.print_stream = true,
+                       .read_mask = 1,
+                       .write_mask = 6,
+                       .resolve = io_answer};
+  e.io = &io;
+  e.scalar_output = true;
+  e.extended_loops = true;
+  e.brace_groups = true;
+  sg_act_transcript_t stream = {.delimiter = '\n',
+                                .count_records = true,
+                                .records = 2,
+                                .frame_cycles = true};
+  sg_act_rule_t rule = {.stream = &stream};
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "printf '%s' 'a\n\n' b";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_STREAM_CYCLE && got.records == 2);
+}
+
 int main(void) {
+  balanced_global_counts_cannot_hide_a_split_cycle();
   empty_required_column_survives_exact_arity();
   separator_in_an_operand_creates_an_extra_column();
   encoder_groups_need_complete_tuples();

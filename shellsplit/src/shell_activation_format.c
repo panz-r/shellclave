@@ -256,10 +256,12 @@ shell_dep_error_t shell_act_format(const char *bank, size_t size,
         b.length += pad + n;
       }
     }
+    b.end[b.cycles - 1] = b.length;
     if (next == begin)
       break;
   } while (next < args.count);
 finish:
+  b.end[b.cycles - 1] = b.length;
   b.consumed = next - 1;
   *out = b;
   return SHELL_DEP_OK;
