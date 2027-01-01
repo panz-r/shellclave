@@ -28388,7 +28388,25 @@ static void optarg_requires_a_complete_captured_field(void) {
         !seen.match[1].identity && r.scans == 2);
 }
 
+static void unindexed_match_denotes_whole_not_subgroup(void) {
+  const char *s = "[[ inv42 =~ inv([0-9]+) ]]; x=$BASH_REMATCH; [[ zone7 =~ "
+                  "zone([0-9]+) ]]; case \"$BASH_REMATCH\" in zone7) bill "
+                  "\"$x\" \"${BASH_REMATCH}\";; esac";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = e.decimal_matches = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.case_dispatch = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && seen.match[0].identity == 1 &&
+        !seen.match[0].group && seen.last_match[0].identity == 2 &&
+        seen.width[0] == 5);
+}
+
 int main(void) {
+  unindexed_match_denotes_whole_not_subgroup();
   optarg_requires_a_complete_captured_field();
   validation_through_rebuilt_shifted_vector();
   caller_cannot_retroactively_settle_returning_frame();
