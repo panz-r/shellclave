@@ -30569,7 +30569,36 @@ static void duplicate_tuples_use_fieldwise_identity(void) {
   st_policy_free(z);
 }
 
+static void same_bytes_cannot_fill_a_missing_product_rank(void) {
+  char bank[4096] = "f(){ run \"$@\"; run \"$2\" \"$1\"; }; f {same,same}";
+  unsigned n = strlen(bank);
+  shell_source_span_t words[] = {FIELD(35, 11)};
+  shell_product_t records[1];
+  shell_product_table_t table = {0};
+  CHECK(shell_product_prepare(bank, n, sizeof bank, words, 1, records,
+                              &table) == SHELL_DEP_OK);
+  shell_act_entry_t e = clean;
+  e.products = &table;
+  e.bank_size = table.used;
+  st_policy_t *b = shape("run * *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = b}, {.shape = z}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  st_policy_t *allow = shape("same");
+  sg_act_tuples_t tuples = {.first = 1, .width = 1, .allowed = allow};
+  f[0].tuples = &tuples;
+  tuples.full_products = true;
+  sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_TUPLE_WINDOW && got.ordinal == 1 &&
+        got.tuple_field == 1);
+  tuples.full_products = false;
+  CHECK(sg_act_evaluate(bank, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(allow);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  same_bytes_cannot_fill_a_missing_product_rank();
   duplicate_tuples_use_fieldwise_identity();
   product_axes_use_declared_boundaries_not_dashes();
   region_policy_catches_unapproved_cross_product_members();

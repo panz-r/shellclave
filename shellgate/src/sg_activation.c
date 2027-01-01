@@ -3513,6 +3513,26 @@ static shell_dep_error_t tuple_event(audit_t *a, const shell_act_request_t *r,
     tuple_note(a, r, SG_ACT_TUPLE_WIDTH, q->first);
     return SHELL_DEP_OK;
   }
+  if (q->full_products) {
+    const shell_product_t *active = NULL;
+    unsigned next = 0;
+    for (unsigned j = q->first - 1u; j < end; ++j) {
+      shell_product_ref_t ref;
+      if (!r->products ||
+          !shell_product_find(r->products, r->args.fields[j], &ref) ||
+          !ref.whole || ref.rank != next || (active && active != ref.site)) {
+        tuple_note(a, r, SG_ACT_TUPLE_WINDOW, j + 1u);
+        break;
+      }
+      active = ref.site;
+      if (++next == active->plan.count) {
+        next = 0;
+        active = NULL;
+      }
+    }
+    if (active)
+      tuple_note(a, r, SG_ACT_TUPLE_WINDOW, end);
+  }
   for (unsigned at = q->first - 1u; at < end; at += q->width) {
     if (a->remaining) {
       if (!*a->remaining)
