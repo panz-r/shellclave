@@ -33397,7 +33397,31 @@ static void exit_capture_classes(void) {
   }
 }
 
+static void exit_registration_scope(void) {
+  const char *s = "f(){ for x in A; do case $x in A) trap \"ack $x\" EXIT ;; "
+                  "esac; done; }; f";
+  shell_act_entry_t e = exit_entry;
+  e.extended_loops = e.case_dispatch = true;
+  st_policy_t *a = shape("ack *");
+  sg_act_form_t f = {.shape = a, .role = SG_ACT_EXIT_FIELD, .key = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_exit_rule_t policy = {0};
+  rule.exit_rule = &policy;
+  policy.in_call = policy.in_case = policy.in_pass = true;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  policy.site = FIELD(1, 1);
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding == SG_ACT_EXIT_WRITE);
+  policy = (sg_act_exit_rule_t){.root_only = true};
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding == SG_ACT_EXIT_WRITE);
+  s = "f(){ trap 'ack A' EXIT; }; f; trap 'ack B' EXIT";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_EXIT_WRITE);
+  st_policy_free(a);
+}
+
 int main(void) {
+  exit_registration_scope();
   exit_capture_classes();
   exit_action_word_layout();
   exit_registration_trie();

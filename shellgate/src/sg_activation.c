@@ -5297,6 +5297,12 @@ static shell_dep_error_t audit_install(void *opaque,
           a->result.classes = mask & q->deny_capture;
         }
       }
+  if (t->kind == SHELL_ACT_TRAP_INSTALL &&
+      ((q->site.length &&
+        (q->site.start != t->site.start || q->site.length != t->site.length)) ||
+       (q->root_only && t->activation) || (q->in_call && !t->activation) ||
+       (q->in_pass && !t->pass) || (q->in_case && !t->dispatch)))
+    note(a, SG_ACT_EXIT_WRITE, t->site, t->requests);
   a->armed = t->kind == SHELL_ACT_TRAP_INSTALL;
   return SHELL_DEP_OK;
 }
