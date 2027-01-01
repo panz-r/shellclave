@@ -13615,7 +13615,35 @@ static void element_assignment_freezes_supplier_across_replacement(void) {
         !memcmp(s + seen.arg[0], "old", 3));
 }
 
+static void parallel_assignment_reads_original_sparse_domain(void) {
+  const char *s =
+      "f(){ A=([2]=\"${A[5]}\" [5]=\"${A[2]}\" [8]=\"$1\"); }; A=([2]=a "
+      "[5]=b); f c; for x in \"${A[@]}\"; do alpha \"$x\"; done";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.indexed_arrays = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 3 && s[seen.arg[0]] == 'b' && s[seen.arg[1]] == 'a' &&
+        s[seen.arg[2]] == 'c');
+  {
+    const char *s = "X=; A=([1]=\"${X:-ok}\"); alpha \"${A[1]}\"";
+    shell_act_entry_t e = clean;
+    seen_t seen = {0};
+    shell_act_report_t r = {0};
+    e.indexed_arrays = true;
+    e.extended_loops = true;
+    e.parameter_choices = true;
+    CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+          SHELL_DEP_OK);
+    CHECK(seen.count == 1 && !memcmp(s + seen.arg[0], "ok", 2));
+  }
+}
+
 int main(void) {
+  parallel_assignment_reads_original_sparse_domain();
   element_assignment_freezes_supplier_across_replacement();
   index_parameters_keep_their_own_invocation();
   sparse_dispatch_visits_only_defined_indices();

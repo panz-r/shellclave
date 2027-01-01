@@ -216,8 +216,12 @@ shell_dep_error_t act_array_compile(act_program_t *p, unsigned start,
           stop > end)
         return SHELL_DEP_EUNMODELED;
       shell_source_span_t rhs = {at, (unsigned)stop - at};
-      if (!act_operand(s, rhs, (shell_source_span_t){0}, pair + 1) ||
-          pair[1].role != ACT_LITERAL)
+      if (!act_operand(s, rhs, (shell_source_span_t){0}, pair + 1) &&
+          !act_array_word(s, rhs, pair + 1) &&
+          !(p->choices && act_choice_decode(s, rhs, pair + 1)))
+        return SHELL_DEP_EUNMODELED;
+      if (pair[1].role == ACT_KEYS || pair[1].role == ACT_VALUES ||
+          pair[1].role == ACT_VECTOR)
         return SHELL_DEP_EUNMODELED;
       at = (unsigned)stop;
     }
