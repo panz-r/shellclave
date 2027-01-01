@@ -609,6 +609,7 @@ typedef struct {
       *seeds; /* Borrowed, distinct nonempty source-bank keys with exact initial
                  facts. NULL for zero count. */
   unsigned seed_count;
+  bool closed; /* Every keyed request must reference a seeded key. */
 } sg_act_ledger_t;
 typedef struct {
   uint64_t need, forbid; /* Checked on attempt. */
@@ -1440,6 +1441,7 @@ typedef enum {
   SG_ACT_MISSING_HANDLER,
   SG_ACT_RESOURCE_BARRIER,
   SG_ACT_RESOURCE_EXIT,
+  SG_ACT_RESOURCE_DOMAIN,
   SG_ACT_RESOURCE_PRECONDITION,
   SG_ACT_FLOW_MISSING,
   SG_ACT_FLOW_DISPATCH,

@@ -20860,7 +20860,44 @@ static void untouched_manifest_keys_still_need_cleanup(void) {
   st_policy_free(z);
 }
 
+static void closed_manifest_rejects_spurious_work(void) {
+  const char *s = "issue a; use a";
+  shell_act_entry_t e = clean;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  e.brace_groups = true;
+  st_policy_t *p = shape("issue *"), *b = shape("use *"), *z = shape("drop *");
+  sg_act_resource_t issue = {.set = 1}, use = {.need = 1}, drop = {.clear = 1};
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .resource = &issue},
+                       {.shape = b, .key = 1, .resource = &use},
+                       {.shape = z, .key = 1, .resource = &drop}};
+  sg_act_ledger_t ledger = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .ledger = &ledger};
+  sg_act_seed_t seed = {.key = FIELD(6, 1)};
+  ledger.seeds = &seed;
+  ledger.seed_count = 1;
+  ledger.closed = true;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "issue a; issue b";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH &&
+        got.finding == SG_ACT_RESOURCE_DOMAIN && (true));
+  s = "issue b";
+  ledger.seed_count = 0;
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH &&
+        got.finding == SG_ACT_RESOURCE_DOMAIN && (true));
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  closed_manifest_rejects_spurious_work();
   untouched_manifest_keys_still_need_cleanup();
   pending_cleanup_survives_errexit();
   failed_revision_revokes_prior_approval();
