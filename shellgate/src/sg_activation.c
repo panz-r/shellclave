@@ -6255,6 +6255,18 @@ static shell_dep_error_t start_call(void *opaque, const char *source,
       (f->require_tested && !call->tested))
     frame_note(a, call, SG_ACT_FRAME_CONTEXT, 0);
   memset(&a->frames[call->depth], 0, sizeof a->frames[call->depth]);
+  if (f->caller_suffix) {
+    unsigned base = f->caller_suffix - 1;
+    bool ok = call->caller && base <= call->calling_args.count &&
+              call->entry.count == call->calling_args.count - base;
+    for (unsigned j = 0; ok && j < call->entry.count; ++j) {
+      shell_source_span_t x = call->entry.fields[j],
+                          y = call->calling_args.fields[base + j];
+      ok = key_equal(source, x, y) && (!f->same_origin || x.start == y.start);
+    }
+    if (!ok)
+      frame_note(a, call, SG_ACT_FRAME_SUFFIX, 0);
+  }
   ++a->result.selected_calls;
   if (f->limit_calls && a->result.selected_calls > f->maximum_calls)
     frame_note(a, call, SG_ACT_FRAME_COUNT, 0);

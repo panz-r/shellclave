@@ -1754,6 +1754,9 @@ typedef struct {
                            * including offset and owner in a partial cluster. */
   bool restore_mask;      /* Require known, equal masks on normal return. */
   bool restore_directory; /* Compare canonical names on normal returns. */
+  /* One-based first live caller argument to forward, in order
+   * through the end. same_origin applies. Requires a dynamic caller. */
+  unsigned caller_suffix;
 } sg_act_frame_t;
 /* A selected direct effect must reference one original argument by
  * its declared key, including empty arguments. Require the exact
@@ -2401,6 +2404,7 @@ typedef enum {
   SG_ACT_FRAME_KEY,
   SG_ACT_FRAME_ORDER,
   SG_ACT_FRAME_VECTOR,
+  SG_ACT_FRAME_SUFFIX,
   SG_ACT_FRAME_ESCAPE,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,

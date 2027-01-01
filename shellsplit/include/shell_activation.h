@@ -401,6 +401,9 @@ typedef struct shell_act_call {
   bool ranked;
   unsigned rank;       /* Valid with ranked, fixed at entry. */
   unsigned minor_rank; /* Zero without a secondary coordinate. */
+  /* View at the call edge, before the callee can shift or replace
+   * its own arguments. Borrowed only within this dynamic chain. */
+  shell_act_args_t calling_args;
 } shell_act_call_t;
 /* Reached condition bodies. The decision keeps the actual guard's
  * completion, not the current $? inside the body. Probe commands
