@@ -6376,6 +6376,16 @@ static void case_subject_is_stable_across_reassignment(void) {
         *value.bytes == 'B');
 }
 
+static void all_status_selectors_keep_their_full_byte(void) {
+  for (unsigned j = 0; j < 256; ++j) {
+    char digits[4];
+    int n = snprintf(digits, sizeof digits, "%u", j);
+    act_subject_t v;
+    act_status_subject((unsigned char)j, &v);
+    CHECK(n > 0 && v.length == (size_t)n && !memcmp(v.bytes, digits, v.length));
+  }
+}
+
 static void case_alternatives_preserve_quoted_literals(void) {
   act_subject_t v = {.bytes = "urgent", .length = 6};
   bool hit;
@@ -6431,6 +6441,7 @@ int main(void) {
   typed_case_has_one_selected_body();
   case_first_match_skips_nested_headers();
   case_alternatives_preserve_quoted_literals();
+  all_status_selectors_keep_their_full_byte();
   case_subject_is_stable_across_reassignment();
   distinct_effect_budget_is_path_local();
   helper_retry_joins_the_direct_key_history();

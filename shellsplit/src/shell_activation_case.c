@@ -15,6 +15,15 @@ shell_dep_error_t act_subject(const char *s, const act_jobs_t *state,
   *out = (act_subject_t){.bytes = s + field.start, .length = field.length};
   return SHELL_DEP_OK;
 }
+void act_status_subject(unsigned char status, act_subject_t *out) {
+  unsigned n = sizeof out->decimal;
+  do {
+    out->decimal[--n] = (char)('0' + status % 10u);
+    status = (unsigned char)(status / 10u);
+  } while (status);
+  out->bytes = out->decimal + n;
+  out->length = sizeof out->decimal - n;
+}
 shell_dep_error_t act_clause(const char *s, shell_source_span_t patterns,
                              const act_subject_t *subject, bool *hit) {
   shell_case_match_t verdict = shell_case_clause_match(

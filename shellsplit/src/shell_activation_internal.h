@@ -515,10 +515,15 @@ shell_dep_error_t act_status_operand(const char *source,
 typedef struct {
   const char *bytes;
   size_t length;
+  char decimal[3];
 } act_subject_t;
 shell_dep_error_t act_subject(const char *s, const act_jobs_t *state,
                               const act_word_t *word, shell_act_args_t args,
                               act_subject_t *out) SHELL_NONNULL(1, 2, 3, 5);
+
+/* out must remain at its address for the duration of dispatch. */
+void act_status_subject(unsigned char status, act_subject_t *out)
+    SHELL_NONNULL(2);
 
 /* The tokenizer has framed one arm from first pattern through ')'. */
 shell_dep_error_t act_clause(const char *s, shell_source_span_t patterns,
