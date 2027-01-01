@@ -1990,6 +1990,9 @@ read_request(bool arrays, bool results, bool patterns, bool choices,
           return SHELL_DEP_ETRUNC;
         if (!act_fd_parse(s, at, end, &plan->redirect[plan->redirects], &at))
           return SHELL_DEP_EUNMODELED;
+        if (plan->redirect[plan->redirects].target.role == ACT_ELEMENT &&
+            !arrays)
+          return SHELL_DEP_EUNMODELED;
         if (plan->redirect[plan->redirects].target.role == ACT_CHOICE &&
             !choices)
           return SHELL_DEP_EUNMODELED;
@@ -2713,7 +2716,8 @@ static shell_dep_error_t compound_setup(act_program_t *p, act_op_t *op,
       return SHELL_DEP_ETRUNC;
     act_redir_t *a = p->redirect + p->redirects;
     if (!act_fd_parse(s, at, end, a, after) ||
-        (a->target.role == ACT_CHOICE && !p->choices))
+        (a->target.role == ACT_CHOICE && !p->choices) ||
+        (a->target.role == ACT_ELEMENT && !p->indexed_arrays))
       return SHELL_DEP_EUNMODELED;
     ++p->redirects;
     ++op->actions;

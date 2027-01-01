@@ -45,7 +45,8 @@ shell_dep_error_t act_fd_target(const act_jobs_t *jobs, const char *s,
                                 act_word_t word, shell_act_args_t args,
                                 shell_source_span_t *out) {
   if (word.role != ACT_LITERAL && word.role != ACT_NAMED &&
-      word.role != ACT_INDEX && word.role != ACT_CHOICE)
+      word.role != ACT_INDEX && word.role != ACT_CHOICE &&
+      word.role != ACT_ELEMENT)
     return SHELL_DEP_EUNMODELED;
   act_values_t values;
   shell_dep_error_t st =
@@ -195,7 +196,9 @@ bool act_fd_parse(const char *s, unsigned start, unsigned end, act_redir_t *out,
         return false;
     }
   } else if ((!act_operand(s, word, (shell_source_span_t){0}, &r.target) &&
-              !act_choice_decode(s, word, &r.target)) ||
+              !act_choice_decode(s, word, &r.target) &&
+              !(act_array_word(s, word, &r.target) &&
+                r.target.role == ACT_ELEMENT)) ||
              r.target.role == ACT_VECTOR)
     return false;
   r.site = (shell_source_span_t){start, (unsigned)stop - start};

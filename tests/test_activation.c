@@ -13784,7 +13784,25 @@ static void quoted_array_pattern_is_literal_and_reloaded_on_retest(void) {
   CHECK(seen.count == 1 && r.arms == 2 && s[seen.head[0]] == 'a');
 }
 
+static void indexed_setup_fails_before_invocation_and_restores_handles(void) {
+  const char *s = "A=([2]=out [5]=bad); { alpha; } >\"${A[2]}\"; wrong "
+                  ">\"${A[5]}\" || beta";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.indexed_arrays = true;
+  e.extended_loops = true;
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  e.brace_groups = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.opens == 2 && r.setup_failures == 1 && seen.count == 2 &&
+        seen.out_fd[0] == 11 && seen.out_fd[1] == 2);
+}
+
 int main(void) {
+  indexed_setup_fails_before_invocation_and_restores_handles();
   quoted_array_pattern_is_literal_and_reloaded_on_retest();
   indexed_transfer_counts_do_not_reparse_shell_code();
   negative_sparse_slices_recompute_after_deletion();
