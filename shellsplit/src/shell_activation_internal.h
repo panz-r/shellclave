@@ -471,4 +471,9 @@ shell_dep_error_t act_forward(const act_trace_t *trace, unsigned offset,
                               act_word_t word, shell_act_args_t args,
                               unsigned width, unsigned position,
                               act_globs_t *out) SHELL_NONNULL(1, 7);
+
+shell_dep_error_t act_locate(const char *s, shell_source_span_t word,
+                             const shell_act_directory_t *dir,
+                             shell_act_directory_t *out, unsigned *skip)
+    SHELL_NONNULL(1, 3, 4, 5);
 #endif

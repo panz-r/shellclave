@@ -5356,7 +5356,22 @@ static void prefixed_entries_need_the_same_parent(void) {
   CHECK(act_directory_check(s, 12, &dir) == SHELL_DEP_EUNMODELED);
 }
 
+static void missing_listing_is_not_an_empty_directory(void) {
+  const char *s = "a/*b/*";
+  shell_act_location_t places[] = {{.prefix = FIELD(0, 2)},
+                                   {.prefix = FIELD(3, 2)}};
+  shell_act_directory_t dir = {.locations = places, .location_count = 1}, out;
+  unsigned skip;
+  CHECK(act_locate(s, FIELD(0, 3), &dir, &out, &skip) == SHELL_DEP_OK &&
+        skip == 2 && !out.count);
+  CHECK(act_locate(s, FIELD(3, 3), &dir, &out, &skip) == SHELL_DEP_EUNMODELED);
+  places[1].prefix = places[0].prefix;
+  dir.location_count++;
+  CHECK(act_locate(s, FIELD(0, 3), &dir, &out, &skip) == SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  missing_listing_is_not_an_empty_directory();
   prefixed_entries_need_the_same_parent();
   source_inherits_the_exact_caller_trace();
   deferred_action_checks_the_exiting_filename();

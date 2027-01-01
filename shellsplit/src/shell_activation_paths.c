@@ -261,4 +261,31 @@ shell_dep_error_t act_directory_check(const char *s, size_t size,
   }
   return SHELL_DEP_OK;
 }
+shell_dep_error_t act_locate(const char *s, shell_source_span_t word,
+                             const shell_act_directory_t *dir,
+                             shell_act_directory_t *out, unsigned *skip) {
+  unsigned n = word.length;
+  while (n && s[word.start + n - 1] != '/')
+    --n;
+  if (!n) {
+    *out = *dir;
+    *skip = 0;
+    return SHELL_DEP_OK;
+  }
+  const shell_act_location_t *found = NULL;
+  for (unsigned j = 0; j < dir->location_count; ++j) {
+    const shell_act_location_t *item = dir->locations + j;
+    if (item->prefix.length != n ||
+        memcmp(s + word.start, s + item->prefix.start, n))
+      continue;
+    if (found)
+      return SHELL_DEP_EUNMODELED;
+    found = item;
+  }
+  if (!found)
+    return SHELL_DEP_EUNMODELED;
+  *out = (shell_act_directory_t){.names = found->names, .count = found->count};
+  *skip = n;
+  return SHELL_DEP_OK;
+}
 /* Path transfers. */
