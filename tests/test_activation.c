@@ -31972,7 +31972,24 @@ static void case_replacement_components(void) {
   CHECK(seen.count == 1 && s[seen.head[0]] == 'h');
 }
 
+static void case_modification_domain(void) {
+  const char *s = "x=aBc; case \"${x^}:${x^^}:${x,}:${x,,}\" in "
+                  "ABc:ABC:aBc:abc) hit ;; esac";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.case_dispatch = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && s[seen.head[0]] == 'h');
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_EITHER;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  case_modification_domain();
   case_replacement_components();
   case_trim_components();
   case_slice_parts();

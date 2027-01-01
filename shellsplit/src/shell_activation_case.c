@@ -46,6 +46,16 @@ static bool projection(const char *s, unsigned at, unsigned end,
   if (split == end ||
       !piece_ref(s, (shell_source_span_t){at, split - at}, positional, &w))
     return false;
+  if (s[split] == '^' || s[split] == ',') {
+    if (end - split > 2 || (end - split == 2 && s[split + 1] != s[split]))
+      return false;
+    w.other = w.role;
+    w.role = ACT_CASE_FOLD;
+    w.limited = end - split == 1;
+    w.alternate = s[split] == '^';
+    *out = w;
+    return true;
+  }
   if (s[split] == '/') {
     unsigned i = split + 1;
     shell_scalar_replace_mode_t mode = SHELL_SCALAR_REPLACE_FIRST;
@@ -281,7 +291,7 @@ shell_dep_error_t act_case_parts(act_program_t *p, shell_source_span_t span,
 static shell_dep_error_t piece_value(const act_program_t *p, act_word_t w,
                                      const act_subject_t *frame,
                                      act_subject_t *out) {
-  if (w.role >= ACT_CASE_LENGTH && w.role <= ACT_CASE_REPLACE)
+  if (w.role >= ACT_CASE_LENGTH && w.role <= ACT_CASE_FOLD)
     w.role = w.other;
   if (w.role == ACT_SIZE) {
     const act_array_t *map = act_array_get(frame->bindings, p->source, w.bytes);
@@ -345,6 +355,23 @@ shell_dep_error_t act_case_render(const act_program_t *p, unsigned start,
         return st;
     }
     act_word_t op = p->words[start + i];
+    if (op.role == ACT_CASE_FOLD) {
+      if (frame->mode != SHELL_DEP_ENTRY_CHARACTERS_C_POSIX)
+        return SHELL_DEP_EUNMODELED;
+      if (part.length > ACT_CASE_BYTES - used)
+        return SHELL_DEP_ETRUNC;
+      for (size_t k = 0; k < part.length; ++k) {
+        char ch = part.bytes[k];
+        if (!op.limited || !k) {
+          if (op.alternate && ch >= 'a' && ch <= 'z')
+            ch = (char)(ch - 'a' + 'A');
+          if (!op.alternate && ch >= 'A' && ch <= 'Z')
+            ch = (char)(ch - 'A' + 'a');
+        }
+        buf[used++] = ch;
+      }
+      continue;
+    }
     if (op.role == ACT_CASE_REPLACE) {
       st = substitute_part(p->source, op, &part, buf, &used);
       if (st)
