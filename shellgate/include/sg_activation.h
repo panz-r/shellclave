@@ -592,6 +592,10 @@ typedef struct {
   bool call_context; /* Name, caller test context and effective errexit of the
                         active call. */
 } sg_act_public_t;
+typedef struct {
+  shell_source_span_t key;
+  uint64_t facts;
+} sg_act_seed_t;
 /* A bounded, route-local resource protocol. Keys are nonempty actual
 field bytes, not filesystem identities. Direct synchronous forms only.
 All reached forms need explicit declarations. An unkeyed form checks need and
@@ -601,6 +605,10 @@ typedef struct {
   uint64_t initial; /* Initial facts for each encountered key. */
   uint64_t required,
       forbidden; /* Per-key obligations at every completed exit. */
+  const sg_act_seed_t
+      *seeds; /* Borrowed, distinct nonempty source-bank keys with exact initial
+                 facts. NULL for zero count. */
+  unsigned seed_count;
 } sg_act_ledger_t;
 typedef struct {
   uint64_t need, forbid; /* Checked on attempt. */

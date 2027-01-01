@@ -3856,6 +3856,9 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
           : act_prepare(source, length, entry, &p);
   if (st == SHELL_DEP_OK && rule->queue)
     st = queue_prepare(&p, rule->queue, &domain);
+  if (st == SHELL_DEP_OK && rule->ledger)
+    st = sg_ledger_begin(&a.ledger, rule->ledger, source, a.bank_size,
+                         &a.result);
   if (st == SHELL_DEP_OK)
     st = service_start(&a);
   if (st == SHELL_DEP_OK && rule->data)
@@ -4003,6 +4006,12 @@ sg_act_paths_t sg_trace_walk(const char *source, size_t length,
     if (rule->input && rule->input->resume_suffix)
       p.on_remaining = audit_remaining;
     p.choose_open = choose_open;
+    if (rule->ledger) {
+      result.analysis = sg_ledger_begin(&a.ledger, rule->ledger, source,
+                                        a.bank_size, &a.result);
+      if (result.analysis)
+        return result;
+    }
     result.analysis = service_start(&a);
     if (result.analysis != SHELL_DEP_OK)
       return result;

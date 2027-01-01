@@ -20816,7 +20816,52 @@ static void pending_cleanup_survives_errexit(void) {
   st_policy_free(z);
 }
 
+static void untouched_manifest_keys_still_need_cleanup(void) {
+  const char *s = "drop a; drop b";
+  shell_act_entry_t e = clean;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  e.brace_groups = true;
+  st_policy_t *p = shape("issue *"), *b = shape("use *"), *z = shape("drop *");
+  sg_act_resource_t issue = {.set = 1}, use = {.need = 1}, drop = {.clear = 1};
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .resource = &issue},
+                       {.shape = b, .key = 1, .resource = &use},
+                       {.shape = z, .key = 1, .resource = &drop}};
+  sg_act_ledger_t ledger = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .ledger = &ledger};
+  sg_act_seed_t seeds[] = {{FIELD(5, 1), 1}, {FIELD(13, 1), 1}};
+  ledger.seeds = seeds;
+  ledger.seed_count = 2;
+  ledger.forbidden = 1;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.resources == 2);
+  s = "drop a; true b";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_UNKNOWN && (true));
+  s = "drop a; drop c";
+  const char *with_bank = "drop a; drop cb";
+  e.bank_size = 15;
+  seeds[1].key = FIELD(14, 1);
+  got = sg_act_evaluate(with_bank, 14, &e, &rule);
+  CHECK(got.finding == SG_ACT_RESOURCE_EXIT);
+  e.bank_size = 0;
+  seeds[1].key = FIELD(0, 1);
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH && got.finding == SG_ACT_RESOURCE_EXIT &&
+        (true));
+  seeds[1].key = seeds[0].key;
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_UNKNOWN && (true));
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  untouched_manifest_keys_still_need_cleanup();
   pending_cleanup_survives_errexit();
   failed_revision_revokes_prior_approval();
   commit_partition_uses_raw_byte();

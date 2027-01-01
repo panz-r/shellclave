@@ -45,6 +45,27 @@ static SHELL_NONNULL(1, 2) void witness(sg_act_result_t *result,
   result->resource_key = key;
   result->resource_bits = bits;
 }
+shell_dep_error_t sg_ledger_begin(sg_ledger_t *l, const sg_act_ledger_t *q,
+                                  const char *s, size_t size,
+                                  sg_act_result_t *result) {
+  if (q->seed_count > SHELL_ACT_EVENTS)
+    return SHELL_DEP_ETRUNC;
+  for (unsigned j = 0; j < q->seed_count; ++j) {
+    const sg_act_seed_t *seed = q->seeds + j;
+    shell_source_span_t k = seed->key;
+    if (k.start > size || k.length > size - k.start ||
+        memchr(s + k.start, 0, k.length))
+      return SHELL_DEP_EUNMODELED;
+    sg_resource_slot_t *row;
+    shell_dep_error_t st = locate(l, s, k, seed->facts, &row);
+    if (st)
+      return st;
+    if (l->count != j + 1)
+      return SHELL_DEP_EUNMODELED;
+  }
+  result->resources = l->count;
+  return SHELL_DEP_OK;
+}
 void sg_ledger_finish(const sg_ledger_t *l, const sg_act_ledger_t *q,
                       sg_act_result_t *result) {
   const shell_act_request_t end = {.ordinal = result->report.requests};

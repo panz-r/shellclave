@@ -161,4 +161,7 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *, const sg_act_ledger_t *,
     SHELL_NONNULL(1, 2, 3, 4, 5);
 void sg_ledger_finish(const sg_ledger_t *, const sg_act_ledger_t *,
                       sg_act_result_t *) SHELL_NONNULL(1, 2, 3);
+shell_dep_error_t sg_ledger_begin(sg_ledger_t *, const sg_act_ledger_t *,
+                                  const char *, size_t, sg_act_result_t *)
+    SHELL_NONNULL(1, 2, 3, 5);
 #endif
