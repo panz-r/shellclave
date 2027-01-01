@@ -599,6 +599,8 @@ forbid on every encountered resource. Zero is inert. Other action fields require
 a key. No external semantics are inferred. */
 typedef struct {
   uint64_t initial; /* Initial facts for each encountered key. */
+  uint64_t required,
+      forbidden; /* Per-key obligations at every completed exit. */
 } sg_act_ledger_t;
 typedef struct {
   uint64_t need, forbid; /* Checked on attempt. */
@@ -1429,6 +1431,7 @@ typedef enum {
   SG_ACT_EXTRA_HANDLER,
   SG_ACT_MISSING_HANDLER,
   SG_ACT_RESOURCE_BARRIER,
+  SG_ACT_RESOURCE_EXIT,
   SG_ACT_RESOURCE_PRECONDITION,
   SG_ACT_FLOW_MISSING,
   SG_ACT_FLOW_DISPATCH,

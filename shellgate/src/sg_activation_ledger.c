@@ -45,6 +45,18 @@ static SHELL_NONNULL(1, 2) void witness(sg_act_result_t *result,
   result->resource_key = key;
   result->resource_bits = bits;
 }
+void sg_ledger_finish(const sg_ledger_t *l, const sg_act_ledger_t *q,
+                      sg_act_result_t *result) {
+  const shell_act_request_t end = {.ordinal = result->report.requests};
+  for (unsigned i = 0; i < l->count; ++i) {
+    const sg_resource_slot_t *row = l->rows + i;
+    uint64_t gap = (q->required & ~row->facts) | (q->forbidden & row->facts);
+    if (gap) {
+      witness(result, &end, row->key, SG_ACT_RESOURCE_EXIT, gap);
+      return;
+    }
+  }
+}
 shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
                                   const shell_act_request_t *r,
                                   const sg_act_selection_t *form,

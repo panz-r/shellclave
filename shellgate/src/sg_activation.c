@@ -3204,6 +3204,8 @@ static void audit_remaining(void *opaque, const char *s, shell_act_args_t left,
          requests);
 }
 static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
+  if (a->rule->ledger && !a->result.report.blocked)
+    sg_ledger_finish(&a->ledger, a->rule->ledger, &a->result);
   if (a->rule->stream && a->rule->stream->count_records &&
       a->result.records != a->rule->stream->records)
     note(a, SG_ACT_STREAM_ROWS, (shell_source_span_t){0},
