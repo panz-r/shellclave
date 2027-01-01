@@ -3193,6 +3193,12 @@ static shell_dep_error_t require_capture(audit_t *a,
     unsigned index = capture_index(a, ref->identity);
     if (index < SHELL_ACT_EVENTS) {
       if (!a->used_hit[index]) {
+        if (a->rule->matches->fifo && index != a->result.consumed_hits) {
+          if (a->result.finding == SG_ACT_CLEAR) {
+            note(a, SG_ACT_CAPTURE_FIFO, r->site, r->ordinal);
+            a->result.origin = a->hits[a->result.consumed_hits].group;
+          }
+        }
         a->used_hit[index] = true;
         ++a->result.consumed_hits;
       } else if (a->rule->matches->single)
