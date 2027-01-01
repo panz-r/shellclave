@@ -13710,7 +13710,22 @@ static void array_presence_does_not_use_element_truthiness(void) {
   CHECK(seen.count == 3 && !r.status && s[seen.head[1]] == 'b');
 }
 
+static void sparse_cardinality_tracks_holes_and_empty_cells(void) {
+  const char *s = "A=([2]= [9999]=b); if [ \"${#A[@]}\" -eq 2 ]; then alpha; "
+                  "fi; A=(); case \"${#A[*]}\" in 0) beta;; esac";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.indexed_arrays = true;
+  e.extended_loops = true;
+  e.case_dispatch = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && !r.status && !seen.captured[1]);
+}
+
 int main(void) {
+  sparse_cardinality_tracks_holes_and_empty_cells();
   array_presence_does_not_use_element_truthiness();
   case_element_is_frozen_across_arm_updates();
   whole_array_unset_preserves_unrelated_slot_handles();

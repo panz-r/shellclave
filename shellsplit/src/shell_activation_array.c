@@ -298,8 +298,8 @@ bool act_array_word(const char *s, shell_source_span_t w, act_word_t *out) {
     return false;
   at += 3u;
   end -= 2u;
-  bool keys = s[at] == '!';
-  if (keys)
+  bool keys = s[at] == '!', count = s[at] == '#';
+  if (keys || count)
     ++at;
   unsigned begin = at;
   while (at < end && s[at] != '[')
@@ -307,6 +307,12 @@ bool act_array_word(const char *s, shell_source_span_t w, act_word_t *out) {
   shell_source_span_t name = {begin, at - begin};
   if (!ordinary(s, name) || end - at < 3u || s[end - 1] != ']')
     return false;
+  if (count) {
+    if (end - at != 3u || (s[at + 1] != '@' && s[at + 1] != '*'))
+      return false;
+    *out = (act_word_t){.role = ACT_SIZE, .bytes = name};
+    return true;
+  }
   if (end - at != 3u || s[at + 1] != '@') {
     act_word_t result = {.role = ACT_ELEMENT, .bytes = name};
     if (keys ||

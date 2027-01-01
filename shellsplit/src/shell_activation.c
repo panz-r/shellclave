@@ -297,6 +297,17 @@ static shell_dep_error_t test_words(const act_machine_t *m, const act_op_t *op,
     const act_binding_t *b = word.role == ACT_NAMED
                                  ? act_lookup(&m->jobs, p->source, word.bytes)
                                  : NULL;
+    if (word.role == ACT_SIZE) {
+      const act_array_t *map = act_array_get(&m->jobs, p->source, word.bytes);
+      if (!map)
+        return SHELL_DEP_EUNMODELED;
+      if (n == SHELL_ACT_ARGS)
+        return SHELL_DEP_ETRUNC;
+      act_status_subject((unsigned char)map->count, numbers + n);
+      fields[n] = (act_field_t){numbers[n].bytes, numbers[n].length};
+      ++n;
+      continue;
+    }
     if (word.role == ACT_MEMBER) {
       if (n == SHELL_ACT_ARGS)
         return SHELL_DEP_ETRUNC;
@@ -935,7 +946,14 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         }
         if (input->role == ACT_NAMED)
           captured = act_lookup(&m->jobs, p->source, input->bytes);
-        if (captured && captured->kind == ACT_BIND_RESULT) {
+        if (input->role == ACT_SIZE) {
+          const act_array_t *map =
+              act_array_get(&m->jobs, p->source, input->bytes);
+          if (!map)
+            return SHELL_DEP_EUNMODELED;
+          act_status_subject((unsigned char)map->count, &selector);
+          st = SHELL_DEP_OK;
+        } else if (captured && captured->kind == ACT_BIND_RESULT) {
           act_status_subject(captured->result.byte, &selector);
           st = SHELL_DEP_OK;
         } else if ((input->role == ACT_INDEX &&
@@ -2560,7 +2578,10 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
           !act_array_target(p->source, target, &op.prefix))
         return SHELL_DEP_EUNMODELED;
     }
-    if (r->words[i].role == ACT_ELEMENT) {
+    if (r->words[i].role == ACT_SIZE) {
+      if (!p->indexed_arrays || op.kind != ACT_TEST)
+        return SHELL_DEP_EUNMODELED;
+    } else if (r->words[i].role == ACT_ELEMENT) {
       if (!function && !p->positionals && r->words[i].other == ACT_INDEX)
         return SHELL_DEP_EUNMODELED;
       if (!p->indexed_arrays ||
@@ -4172,7 +4193,8 @@ shell_dep_error_t act_selector(act_program_t *p, shell_source_span_t selector,
   }
   act_word_t word = {0};
   if (p->indexed_arrays && act_array_word(s, selector, &word)) {
-    if (word.role != ACT_ELEMENT || (!positional && word.other == ACT_INDEX))
+    if ((word.role != ACT_SIZE && word.role != ACT_ELEMENT) ||
+        (!positional && word.other == ACT_INDEX))
       return SHELL_DEP_EUNMODELED;
   } else if (act_pattern_word(s, selector))
     word = (act_word_t){.bytes = selector};

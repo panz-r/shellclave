@@ -19,7 +19,8 @@ typedef enum {
   ACT_MEMBER,
   ACT_KEYS,
   ACT_VALUES,
-  ACT_ELEMENT
+  ACT_ELEMENT,
+  ACT_SIZE
 } act_role_t;
 typedef struct {
   act_role_t role;
