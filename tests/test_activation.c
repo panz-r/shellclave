@@ -9312,7 +9312,39 @@ static void masked_failure_is_checked_at_group_completion(void) {
   st_policy_free(c);
 }
 
+static void rightmost_error_does_not_preserve_a_different_byte(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  e.foreground_pipes = true;
+  st_policy_t *a = shape("alpha"), *b = shape("beta"), *c = shape("gamma");
+  sg_act_form_t f[] = {{.shape = a, .raw = 7}, {.shape = b}, {.shape = c}};
+  sg_act_pipeline_rule_t pipes = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .pipeline = &pipes};
+  const char *s;
+  sg_act_result_t r;
+  pipes.preserve = 1;
+  e.pipefail = true;
+  f[1].raw = 9;
+  s = "alpha | beta";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_PIPE_BYTE && r.member == 1 && r.prior_status == 7 &&
+        r.report.status == 9);
+  f[1].raw = 0;
+  s = "alpha | beta";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  pipes.preserve = 3;
+  s = "alpha | beta";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_UNKNOWN);
+  st_policy_free(a);
+  st_policy_free(b);
+  st_policy_free(c);
+}
+
 int main(void) {
+  rightmost_error_does_not_preserve_a_different_byte();
   masked_failure_is_checked_at_group_completion();
   a_late_option_change_cannot_authorize_an_earlier_pipe();
   stage_callbacks_are_not_a_sequential_proof();

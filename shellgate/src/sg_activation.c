@@ -1000,6 +1000,15 @@ static shell_dep_error_t close_pipeline(void *opaque,
     pipe_note(a, run, SG_ACT_PIPE_MASK, j + 1);
     a->result.prior_status = run->bytes[j];
   }
+  if (rule->preserve > run->count)
+    return SHELL_DEP_EUNMODELED;
+  if (rule->preserve && a->result.finding == SG_ACT_CLEAR) {
+    unsigned char status = run->bytes[rule->preserve - 1];
+    if (status && status != run->exposed) {
+      pipe_note(a, run, SG_ACT_PIPE_BYTE, rule->preserve);
+      a->result.prior_status = status;
+    }
+  }
   /* Stage outcome rules. */
   return SHELL_DEP_OK;
 }
