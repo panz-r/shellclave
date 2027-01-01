@@ -1792,6 +1792,10 @@ typedef struct {
   /* The first nonzero nested return must be forwarded through
    * each selected ancestor by actual request identity, not byte alone. */
   bool propagate_child;
+  /* Require these ledger facts on the ancestor's original
+   * entry_field key at the start and end of nested delegation.
+   * Only boundary evidence, not continuous protection. */
+  uint64_t protect_descent;
 } sg_act_frame_t;
 /* A selected direct effect must reference one original argument by
  * its declared key, including empty arguments. Require the exact
@@ -2449,6 +2453,7 @@ typedef enum {
   SG_ACT_FRAME_UNCREDITED,
   SG_ACT_FRAME_RESTORE,
   SG_ACT_FRAME_CHILD_RESULT,
+  SG_ACT_FRAME_PROTECTION,
   SG_ACT_FRAME_ESCAPE,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,

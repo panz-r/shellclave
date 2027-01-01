@@ -6258,6 +6258,24 @@ static const shell_act_call_t *enclosing_frame(const sg_act_frame_t *f,
     p = p->caller;
   return p;
 }
+static void check_delegation(audit_t *a, const shell_act_call_t *call) {
+  const sg_act_frame_t *f = a->rule->frame;
+  if (!f->protect_descent)
+    return;
+  const shell_act_call_t *x = enclosing_frame(f, call);
+  if (!x)
+    return;
+  if (f->entry_field <= x->entry.count) {
+    shell_source_span_t key = x->entry.fields[f->entry_field - 1];
+    for (unsigned j = 0; key.length && j < a->ledger->count; ++j) {
+      const sg_resource_slot_t *r = a->ledger->rows + j;
+      if (key_equal(a->bank, key, r->key) &&
+          (r->facts & f->protect_descent) == f->protect_descent)
+        return;
+    }
+  }
+  frame_note(a, x, SG_ACT_FRAME_PROTECTION, 0);
+}
 static shell_dep_error_t start_call(void *opaque, const char *source,
                                     const shell_act_call_t *call) {
   audit_t *a = opaque;
@@ -6368,6 +6386,7 @@ static shell_dep_error_t start_call(void *opaque, const char *source,
         a->frames[x->depth].credit == a->frames[x->depth].restore_base)
       frame_note(a, x, SG_ACT_FRAME_RESTORE, 0);
   }
+  check_delegation(a, call);
   ++a->result.selected_calls;
   if (f->limit_calls && a->result.selected_calls > f->maximum_calls)
     frame_note(a, call, SG_ACT_FRAME_COUNT, 0);
@@ -6461,6 +6480,11 @@ close_call(void *opaque, const char *source, const shell_act_call_t *call,
         a->frames[x->depth].child_source = completion.forwarded;
       }
     }
+  }
+  if (selected_frame(frame, call)) {
+    unsigned d = call->depth;
+    (void)d;
+    check_delegation(a, call);
   }
   if (selected_frame(frame, call) && frame->ordered_sweep &&
       a->frames[call->depth].events != call->entry.count)
@@ -6782,6 +6806,9 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->frame && rule->frame->protect_descent &&
+      (!rule->ledger || !rule->frame->entry_field))
+    return true;
   if (rule->counter &&
       ((rule->counter->ready || rule->counter->forbidden ||
         rule->counter->restore_state) &&
