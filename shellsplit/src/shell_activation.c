@@ -2737,6 +2737,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       while (at < op->end) {
         const act_op_t *arm = p->ops + at;
         active.previous_arm = active.arm;
+        active.retested = active.entry != 0 && !active.forced;
         active.current_header = arm->head;
         if (!active.forced)
           active.selected_header = arm->head;

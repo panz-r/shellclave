@@ -5166,6 +5166,11 @@ static void audit_options(void *opaque, shell_source_span_t site,
 }
 static bool selected_case(const sg_act_arm_rule_t *q,
                           const shell_act_case_t *v) {
+  unsigned kind = v->forced     ? SG_ACT_FORCED_ENTRY
+                  : v->retested ? SG_ACT_RETEST_HIT
+                                : SG_ACT_FIRST_HIT;
+  if (q->kinds && !(q->kinds & kind))
+    return false;
   return !q->owner.length ||
          (q->owner.start == v->site.start && q->owner.length == v->site.length);
 }
@@ -5870,6 +5875,8 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->arms && (rule->arms->kinds & ~7u))
+    return true;
   if (rule->arms &&
       (!rule->check_handlers ||
        (rule->arms->maximum && rule->arms->minimum > rule->arms->maximum)))

@@ -139,6 +139,9 @@ typedef struct shell_act_case {
                         * for an exact option or OPTARG subject respectively. */
   unsigned matched;    /* Exact match identity for a saved or direct subject. */
   bool status_subject, forced;
+  /* True only on a fresh match following ;;&. Forced entry does
+   * not test its arm, including after a prior retest. */
+  bool retested;
   shell_source_span_t previous_arm; /* Empty on first entry. */
   /* Exact header through ')' of the last tested hit and of
    * the running arm. They can differ throughout a ;& chain. */

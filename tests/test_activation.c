@@ -32549,7 +32549,29 @@ static void case_arm_obligations(void) {
   st_policy_free(b);
 }
 
+static void case_arm_entry_partition(void) {
+  const char *s = "case A in A) probe ;& B) hit ;;& A) : ;; esac";
+  shell_act_entry_t e = clean;
+  e.case_dispatch = e.extended_loops = true;
+  st_policy_t *a = shape("probe"), *b = shape("hit");
+  sg_effect_operand_bytes_t subject = {"A", 1};
+  sg_act_handler_t h = {.subjects = &subject, .count = 1};
+  sg_act_form_t f[] = {{.shape = a}, {.shape = b, .handler = &h}};
+  sg_act_rule_t rule = {.forms = f, .count = 2, .check_handlers = true};
+  sg_act_arm_rule_t arms = {.minimum = 1};
+  rule.arms = &arms;
+  arms.kinds = SG_ACT_FORCED_ENTRY;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  arms.kinds = SG_ACT_RETEST_HIT;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_MISSING_HANDLER);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  case_arm_entry_partition();
   case_arm_obligations();
   case_publication_boundary();
   case_outstanding_limit();

@@ -72,11 +72,14 @@ typedef struct {
 } sg_act_attempt_t;
 typedef struct sg_act_settings sg_act_settings_t;
 
+enum { SG_ACT_FIRST_HIT = 1, SG_ACT_RETEST_HIT = 2, SG_ACT_FORCED_ENTRY = 4 };
 typedef struct {
   /* Optional exact owner, otherwise every visited case. Minimum counts
    * accepted handler attempts in this arm only. Zero maximum is unbounded. */
   shell_source_span_t owner;
   unsigned minimum, maximum;
+  /* Zero selects every entry kind. */
+  unsigned kinds;
 } sg_act_arm_rule_t;
 /* A selected handler requires an active case and an exact subject
  * in this borrowed set. Empty set permits no subject. Byte storage
