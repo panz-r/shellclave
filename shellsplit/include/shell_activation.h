@@ -153,6 +153,8 @@ typedef struct {
   unsigned origin;
   unsigned link; /* Nonzero for pipe ends only. Equal link does not mean equal
                     handle. */
+  shell_source_span_t
+      cwd; /* Open-time base retained across moves and duplicates. */
   shell_source_span_t path; /* Actual filename bytes, only for opens. */
   shell_act_access_t mode;
   bool readable, writable;
@@ -203,6 +205,7 @@ typedef struct {
  * one-based attempt number across the route, including failed opens. */
 typedef struct {
   const char *source;
+  shell_source_span_t cwd; /* Effective directory before the open. */
   shell_source_span_t site, path;
   shell_act_access_t mode;
   unsigned dst, serial;

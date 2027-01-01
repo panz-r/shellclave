@@ -25137,7 +25137,33 @@ static void relative_operands_do_not_inherit_the_wrong_static_grant(void) {
   st_policy_free(p);
 }
 
+static void file_key_and_required_open_use_the_certified_base(void) {
+  const char *s = "exec 3>out; plan out >&3-/work";
+  unsigned n = 25;
+  shell_act_navigation_t loc = {.cwd = FIELD(n, 5)};
+  shell_act_entry_t e = clean;
+  e.location = &loc;
+  e.bank_size = strlen(s);
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  io.persist = true;
+  st_policy_t *p = shape("plan *");
+  sg_act_channels_t channel = {.same_key = 2};
+  sg_act_form_t f = {.shape = p, .channels = &channel, .key = 1};
+  sg_act_required_open_t need = {.path = {"/work/out", 9},
+                                 .mode = SHELL_ACT_TRUNCATE};
+  sg_act_rule_t rule = {.forms = &f,
+                        .count = 1,
+                        .check_channels = true,
+                        .cwd = {"/old", 4},
+                        .required_open = &need};
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.matched_opens == 1);
+  st_policy_free(p);
+}
+
 int main(void) {
+  file_key_and_required_open_use_the_certified_base();
   relative_operands_do_not_inherit_the_wrong_static_grant();
   entry_directory_overrides_static_search_base_only_for_this_analysis();
   fallback_success_cannot_erase_a_failed_image_attempt();

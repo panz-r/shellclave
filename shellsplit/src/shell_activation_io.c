@@ -85,7 +85,8 @@ shell_dep_error_t act_setup(const act_program_t *p, const act_op_t *op,
     else if (a->kind == ACT_CLOSE)
       act_fd_close(f, a->dst);
     else {
-      shell_act_open_t q = {.source = p->source,
+      shell_act_open_t q = {.cwd = jobs->cwd,
+                            .source = p->source,
                             .site = a->site,
                             .dst = a->dst,
                             .mode = a->mode,
@@ -114,6 +115,8 @@ shell_dep_error_t act_setup(const act_program_t *p, const act_op_t *op,
         if (st != SHELL_DEP_OK)
           return st;
       }
+      if (*ok)
+        f->slot[q.dst].cwd = q.cwd;
       if (*ok && a->both)
         f->slot[2] = f->slot[1];
     }

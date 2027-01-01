@@ -445,7 +445,8 @@ static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
       q->worker && rule->disjoint_outputs && q->mode != SHELL_ACT_INPUT;
   /* Reuse the lexical operand resolver, without dispatching a request
    * or treating the redirection target as part of the command argv. */
-  shell_act_request_t view = {.source = q->source,
+  shell_act_request_t view = {.cwd = q->cwd,
+                              .source = q->source,
                               .site = q->site,
                               .worker = q->worker,
                               .live = q->live,
@@ -1122,7 +1123,8 @@ static shell_dep_error_t choose_result(audit_t *a, sg_act_selection_t *f) {
 }
 static bool fd_path(const shell_act_request_t *r, const shell_act_fd_t *fd,
                     sg_effect_operand_bytes_t cwd, sg_act_path_t *out) {
-  shell_act_request_t view = {.source = r->source, .args = {&fd->path, 1}};
+  shell_act_request_t view = {
+      .cwd = fd->cwd, .source = r->source, .args = {&fd->path, 1}};
   return sg_act_path_resolve(&view, 0, cwd, out);
 }
 static unsigned truncation(const audit_t *a, const sg_act_path_t *key) {
@@ -1242,7 +1244,7 @@ static shell_dep_error_t check_channels(audit_t *a,
         bad = true;
       else {
         sg_act_path_t file, key;
-        shell_act_fd_t selected = {.path = form->key};
+        shell_act_fd_t selected = {.cwd = r->cwd, .path = form->key};
         if (!fd_path(r, slot, a->rule->cwd, &file) ||
             !fd_path(r, &selected, a->rule->cwd, &key))
           return SHELL_DEP_EUNMODELED;
