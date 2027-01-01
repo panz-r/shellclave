@@ -12519,7 +12519,31 @@ static void positional_prefix_does_not_replace_inherited_value(void) {
         seen.count == 2 && seen.start[0] == n && seen.start[1] == n + 3);
 }
 
+static void indexed_length_respects_active_character_mode(void) {
+  const char *s = "(( ${#1} == 1 )) && alpha; shift; (( ${#1} == 0 )) && beta"
+                  "å";
+  unsigned n = (unsigned)strlen(s) - 2;
+  shell_source_span_t x = FIELD(n, 2);
+  shell_act_args_t initial = {&x, 1};
+  shell_act_entry_t e = clean;
+  e.positionals = &initial;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK &&
+        seen.count == 2);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK &&
+        seen.count == 1);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_EITHER;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  indexed_length_respects_active_character_mode();
   positional_prefix_does_not_replace_inherited_value();
   root_case_retest_reads_updated_frame();
   root_arity_tracks_shift_and_exhaustion();

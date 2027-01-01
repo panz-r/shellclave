@@ -141,6 +141,9 @@ static unsigned active_count(uint32_t bits);
 static bool slice_decimal(const char *s, unsigned n, unsigned *cursor,
                           unsigned *out);
 static bool length_compare(size_t n, act_compare_t op, unsigned limit);
+static shell_dep_error_t measured(const char *, shell_source_span_t,
+                                  const act_length_t *, unsigned,
+                                  unsigned char *);
 typedef struct {
   const act_program_t *program;
   const shell_act_child_t *child;
@@ -1054,11 +1057,17 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     } else if (op->kind == ACT_LOCALE) {
       m->mode = op->value;
       raw = 0;
-    } else if (op->kind == ACT_LENGTH) {
+    } else if (op->kind == ACT_LENGTH || op->kind == ACT_ARG_LENGTH) {
       act_length_t q = {
           .name = op->head, .op = (act_compare_t)op->value, .limit = op->count};
       shell_dep_error_t st =
-          act_length_test(&m->jobs, p->source, &q, m->mode, &raw);
+          op->kind == ACT_LENGTH
+              ? act_length_test(&m->jobs, p->source, &q, m->mode, &raw)
+              : measured(p->source,
+                         op->definition - 1u < args.count
+                             ? args.fields[op->definition - 1u]
+                             : (shell_source_span_t){0},
+                         &q, m->mode, &raw);
       if (st != SHELL_DEP_OK)
         return st;
     } else if (op->kind == ACT_GLOB_SET || op->kind == ACT_GLOB_CLEAR) {
@@ -2305,8 +2314,15 @@ static bool length_predicate(const char *s, unsigned pos, unsigned end,
     while (pos < end && s[pos] != '}')
       ++pos;
     name = (shell_source_span_t){begin, pos - begin};
-    if (pos == end || !identifier(s, name) ||
-        !shell_builtin_plain_scalar_name(s + begin, name.length))
+    if (pos == end)
+      return false;
+    if (function && name.length && s[begin] >= '1' && s[begin] <= '9') {
+      unsigned at = begin;
+      if (name.length > 2 || !slice_decimal(s, pos, &at, &op->definition) ||
+          at != pos)
+        return false;
+    } else if (!identifier(s, name) ||
+               !shell_builtin_plain_scalar_name(s + begin, name.length))
       return false;
     pos = blanks(s, pos + 1u, end);
   }
@@ -2329,7 +2345,9 @@ static bool length_predicate(const char *s, unsigned pos, unsigned end,
   unsigned limit;
   if (!slice_decimal(s, end, &pos, &limit) || blanks(s, pos, end) != end)
     return false;
-  op->kind = arity ? ACT_ARITY_COMPARE : ACT_LENGTH;
+  op->kind = arity            ? ACT_ARITY_COMPARE
+             : op->definition ? ACT_ARG_LENGTH
+                              : ACT_LENGTH;
   op->value = (unsigned char)compare;
   op->head = name;
   op->count = limit;
@@ -2983,14 +3001,18 @@ shell_dep_error_t act_length_test(const act_jobs_t *state, const char *s,
   const act_binding_t *b = act_lookup(state, s, test->name);
   if (!b || b->kind != ACT_BIND_BYTES || mode > SHELL_DEP_ENTRY_CHARACTERS_UTF8)
     return SHELL_DEP_EUNMODELED;
-  bool bytes = length_compare(b->value.length, test->op, test->limit);
+  return measured(s, b->value, test, mode, raw);
+}
+static shell_dep_error_t measured(const char *s, shell_source_span_t value,
+                                  const act_length_t *test, unsigned mode,
+                                  unsigned char *raw) {
+  bool bytes = length_compare(value.length, test->op, test->limit);
   if (mode == SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) {
     *raw = bytes ? 0 : 1;
     return SHELL_DEP_OK;
   }
   shell_scalar_character_bounds_t bounds;
-  if (!shell_scalar_character_bounds(s + b->value.start, b->value.length,
-                                     &bounds) ||
+  if (!shell_scalar_character_bounds(s + value.start, value.length, &bounds) ||
       !bounds.utf8_valid)
     return SHELL_DEP_EUNMODELED;
   bool chars = length_compare(bounds.lower, test->op, test->limit);
