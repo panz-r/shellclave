@@ -13739,7 +13739,22 @@ array_slice_uses_subscripts_for_offset_and_members_for_length(void) {
         !seen.fields[1] && !seen.fields[2]);
 }
 
+static void negative_sparse_slices_recompute_after_deletion(void) {
+  const char *s = "A=([2]=a [9]=b); alpha \"${A[@]: -4}\"; unset -v 'A[9]'; "
+                  "beta \"${A[@]: -4}\"; gamma \"${A[@]: -1:2}\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.indexed_arrays = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 3 && seen.fields[0] == 1 && !seen.fields[1] &&
+        seen.fields[2] == 1 && s[seen.arg[2]] == 'a');
+}
+
 int main(void) {
+  negative_sparse_slices_recompute_after_deletion();
   array_slice_uses_subscripts_for_offset_and_members_for_length();
   sparse_cardinality_tracks_holes_and_empty_cells();
   array_presence_does_not_use_element_truthiness();
