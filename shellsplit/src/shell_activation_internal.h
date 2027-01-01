@@ -83,6 +83,7 @@ typedef enum {
   ACT_ABORT,
   ACT_TERMINATE,
   ACT_HANDOFF,
+  ACT_IMAGE_ERROR,
   ACT_BLOCKED,
   ACT_BREAKING,
   ACT_CONTINUING
@@ -237,6 +238,8 @@ typedef struct {
   void (*on_write)(void *, const char *, const act_write_t *);
   size_t bank_size;
   bool handoffs;
+  shell_act_image_fn image_outcomes;
+  void *image_context;
   bool uses_next;
   bool conditions;
   bool scalar_output;

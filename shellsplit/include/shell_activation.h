@@ -470,6 +470,8 @@ typedef struct {
   unsigned writers;
   /* Successful root process replacement. status then describes the
    * replacement's eventual byte, never a resumed shell status. */
+  unsigned image_failures; /* Attempts, not external requests. */
+  bool fatal_image; /* Root terminated at exec, not errexit or explicit exit. */
   bool replaced;
   unsigned
       replacement;    /* One plus request ordinal, zero without replacement. */
@@ -519,6 +521,21 @@ typedef struct {
   shell_source_span_t name, value;
   bool exported, absent;
 } shell_act_initial_t;
+/* Stable, caller-certified image outcomes after successful setup.
+ * The callback borrows the source, complete invocation site and actual
+ * lookup spelling (not argv[0]). No disk probes. Return zero if no
+ * contract covers this context. NOT_FOUND means a bare name missed during PATH
+ * search (127), not a missing path or loader. UNUSABLE means a resolved
+ * directory rejected by Bash (126), not arbitrary permission or format errors.
+ * Other failure modes are unsupported. No program or fallback interpreter ran.
+ * Excludes signals and models no diagnostic bytes. */
+enum {
+  SHELL_ACT_REPLACED = 1,
+  SHELL_ACT_UNUSABLE = 2,
+  SHELL_ACT_NOT_FOUND = 4
+};
+typedef unsigned (*shell_act_image_fn)(const char *, shell_source_span_t,
+                                       shell_source_span_t, void *);
 /* Opt-in static evaluation of bounded activation sources, not execution
  * permission or general graph admission. Start in the documented clean
  * noninteractive Bash profile, errexit off unless the source prefix sets
@@ -647,11 +664,12 @@ typedef struct {
   may be next; no competing consumers, timeout, lost status or signal delivery.
   Do not enable on an executor that cannot ensure these premises. */
   bool next_jobs;
-  /* Opt into external exec with a guaranteed successful replacement
-   * after successful shell setup. No lookup/loader failure, execfail,
-   * traps in the successor or inference of the successor's behavior.
-   * The model must refuse any unsupported handoff. */
+  /* Opt into noninteractive external exec, initially with execfail off.
+   * NULL image_outcomes asserts success after successful setup. Otherwise
+   * supply one image outcome. The model describes successful images only. */
   bool handoffs;
+  shell_act_image_fn image_outcomes;
+  void *image_context; /* Optional borrowed callback data. */
   bool fixed_jobs;
   /* In addition to fixed_jobs, require successful named coprocess
    * creation and descriptor actions, fresh ordinary name/PID storage,

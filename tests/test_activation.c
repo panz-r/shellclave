@@ -24096,6 +24096,12 @@ static void equal_join_key_and_status_sets_can_have_different_pairings(void) {
   st_policy_free(z);
 }
 
+static unsigned image_result(const char *s, shell_source_span_t site,
+                             shell_source_span_t image, void *context) {
+  (void)s;
+  CHECK(site.length && image.length);
+  return *(const unsigned *)context;
+}
 static void replacement_ignores_errexit_and_negation(void) {
   act_program_t p = {
       .source = "a b",
@@ -24878,7 +24884,40 @@ handoff_barrier_precedes_implicit_teardown_and_successor_restores(void) {
   st_policy_free(z);
 }
 
+static void failed_image_has_a_fatal_status_but_no_external_request(void) {
+  const char *s = "exec absent || late";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.handoffs = true;
+  unsigned image_mode = SHELL_ACT_NOT_FOUND;
+  e.image_outcomes = image_result;
+  e.image_context = &image_mode;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(!seen.count && r.fatal_image && r.status == 127 && !r.replaced &&
+        !r.aborted && !r.explicit_exit && r.image_failures == 1);
+  image_mode = SHELL_ACT_UNUSABLE;
+  s = "! exec broken; late";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_OK &&
+        !seen.count && r.fatal_image && r.status == 126);
+  image_mode = 0;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+  e.exit_actions = true;
+  image_mode = SHELL_ACT_UNUSABLE;
+  s = "id=A; trap \"receipt $id\" EXIT; exec /";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_OK &&
+        !r.action_ran && r.status == 126 && r.fatal_image);
+  image_mode = SHELL_ACT_NOT_FOUND;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  failed_image_has_a_fatal_status_but_no_external_request();
   handoff_barrier_precedes_implicit_teardown_and_successor_restores();
   successor_side_effects_do_not_establish_their_own_preconditions();
   successful_fallthrough_is_not_an_obligatory_transfer();

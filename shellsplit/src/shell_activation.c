@@ -2469,6 +2469,23 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           goto complete_command;
         }
       }
+      if (op->handoff && p->image_outcomes) {
+        unsigned mode =
+            p->image_outcomes(p->source, op->site, image, p->image_context);
+        if (mode != SHELL_ACT_REPLACED) {
+          if (mode == SHELL_ACT_NOT_FOUND &&
+              memchr(p->source + image.start, '/', image.length))
+            return SHELL_DEP_EUNMODELED;
+          if ((mode != SHELL_ACT_NOT_FOUND && mode != SHELL_ACT_UNUSABLE) ||
+              op->override_path || op->environment_name.length || m->stage ||
+              m->child || m->worker || op->capture.length || m->stack.depth)
+            return SHELL_DEP_EUNMODELED;
+          ++m->report.image_failures;
+          raw = mode == SHELL_ACT_UNUSABLE ? 126u : 127u;
+          *out = (act_completion_t){.byte = raw, .reason = ACT_IMAGE_ERROR};
+          return SHELL_DEP_OK;
+        }
+      }
       shell_act_output_t output = {0};
       const shell_act_fds_t *effective =
           op->actions || op->pipe_both ? &local_fds : &m->fds;
@@ -2685,6 +2702,11 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
   if (result.reason == ACT_BREAKING || result.reason == ACT_CONTINUING)
     return SHELL_DEP_EUNMODELED;
   m.report.glob_options = m.options;
+  m.report.fatal_image = result.reason == ACT_IMAGE_ERROR;
+  /* A failed PATH search precedes trap reset. A fatal directory
+   * rejection happens after that reset. Returning failures restore traps. */
+  if (m.report.fatal_image && result.byte == 126u)
+    m.registration = (act_registration_t){0};
   m.report.explicit_exit = result.reason == ACT_TERMINATE;
   m.report.launches = m.jobs.issued;
   m.report.pending = m.jobs.live;
@@ -4968,6 +4990,8 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
   if (entry->foreground_pipes && (!entry->io || out->uses_jobs))
     return SHELL_DEP_EUNMODELED;
   out->pipefail = entry->foreground_pipes && entry->pipefail;
+  out->image_outcomes = entry->image_outcomes;
+  out->image_context = entry->image_context;
   out->search = entry->search;
   out->case_probe_limit = entry->case_probe_limit;
   out->character_mode = entry->character_mode;
