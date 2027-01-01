@@ -8327,7 +8327,40 @@ static void different_descriptions_can_target_the_same_name(void) {
   st_policy_free(p);
 }
 
+static void mapped_file_channel_tracks_actual_key_after_shift(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  st_policy_t *p = shape("alpha *");
+  sg_act_channels_t channels = {0};
+  sg_act_form_t form = {.shape = p, .channels = &channels};
+  sg_act_rule_t rule = {
+      .forms = &form, .count = 1, .check_channels = true, .cwd = {"/work", 5}};
+  const char *s;
+  sg_act_result_t r;
+  channels.same_key = 2;
+  form.key = 1;
+  s = "alpha log >/work/log";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = "alpha log >log >elsewhere";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_CHANNEL);
+  s = "f(){ shift; alpha \"$1\" >\"$1\"; }; f pre log";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = "alpha log";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_CHANNEL);
+  form.key = 0;
+  s = "alpha log >log";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  mapped_file_channel_tracks_actual_key_after_shift();
   different_descriptions_can_target_the_same_name();
   independent_open_is_not_a_duplicated_stream();
   worker_redirect_list_can_preserve_ambient_stdin();

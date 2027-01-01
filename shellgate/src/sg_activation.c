@@ -739,7 +739,7 @@ static shell_dep_error_t check_channels(audit_t *a,
   const sg_act_channels_t *c = form->channels;
   if (!c || !r->fds ||
       ((c->readable | c->writable | c->closed | c->forbidden_origins |
-        c->explicit_input | c->separate | c->distinct_files) >>
+        c->explicit_input | c->separate | c->distinct_files | c->same_key) >>
        SHELL_ACT_FDS))
     return SHELL_DEP_EUNMODELED;
   for (unsigned i = 0; i < SHELL_ACT_FDS; i++) {
@@ -778,6 +778,21 @@ static shell_dep_error_t check_channels(audit_t *a,
           if (!sg_act_path_compare(&current, &prior))
             bad = true;
         }
+      }
+    }
+    if (c->same_key & bit) {
+      if (!form->keyed)
+        return SHELL_DEP_EUNMODELED;
+      if (!slot->path.length)
+        bad = true;
+      else {
+        sg_act_path_t file, key;
+        shell_act_fd_t selected = {.path = form->key};
+        if (!fd_path(r, slot, a->rule->cwd, &file) ||
+            !fd_path(r, &selected, a->rule->cwd, &key))
+          return SHELL_DEP_EUNMODELED;
+        if (sg_act_path_compare(&file, &key))
+          bad = true;
       }
     }
     if (bad && a->result.finding == SG_ACT_CLEAR) {
