@@ -173,6 +173,9 @@ typedef struct shell_act_call {
   unsigned depth;                 /* One-based live storage slot. */
   const shell_act_child_t *shell; /* At entry, before any nested fork. */
   bool errexit; /* Effective in this body, after inherited suppression. */
+  /* After the call's own setup, before nested redirections. NULL
+   * without IO. Borrow for the same lifetime as this call record. */
+  const shell_act_fds_t *fds;
 } shell_act_call_t;
 /* The provider receives only a reached request. The source and argv
  * borrow immutable storage for this callback. Supply a known raw byte

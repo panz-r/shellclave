@@ -1165,7 +1165,11 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (p->on_call)
         p->on_call(m->context, op->site, p->defs[d].name, m->report.calls);
       ++m->report.calls;
+      shell_act_fds_t entry_fds;
+      if (p->io)
+        entry_fds = m->fds;
       shell_act_call_t active = {
+          .fds = p->io ? &entry_fds : NULL,
           .entry = {call.values.fields, call.values.count},
           .caller = m->call,
           .site = op->site,

@@ -12328,7 +12328,32 @@ static void prefix_can_stop_on_failure_but_cannot_skip_the_failed_item(void) {
   st_policy_free(p);
 }
 
+static void reopening_the_same_path_does_not_preserve_a_function_handle(void) {
+  const char *s = "f(){ g; }; g(){ emit A 2>&1; }; f >out";
+  shell_act_entry_t e = clean;
+  sg_act_frame_t frame = {.definition = FIELD(0, 1)};
+  sg_act_rule_t rule = {.frame = &frame};
+  st_policy_t *p = shape("emit *");
+  sg_act_form_t form = {.shape = p, .frame_event = true, .key = 1};
+  rule.forms = &form;
+  rule.count = 1;
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  frame.preserve_fds = 2;
+  frame.descendants = true;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "f(){ g; }; g(){ emit A >out; }; f >out";
+  sg_act_result_t result = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(result.finding == SG_ACT_FRAME_HANDLE);
+  CHECK(result.report.opens == 2);
+  e.io = NULL;
+  s = "f(){ emit A; }; f";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  reopening_the_same_path_does_not_preserve_a_function_handle();
   prefix_can_stop_on_failure_but_cannot_skip_the_failed_item();
   ordered_sweep_rejects_repeated_equal_supplier_and_missing_tail();
   forwarding_does_not_normalize_repeated_or_empty_arguments();

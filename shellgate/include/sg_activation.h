@@ -608,6 +608,9 @@ typedef struct {
    * raw success only, allow retry of the same item. A nonzero normal
    * return can leave a suffix. Zero requires the whole vector. */
   bool successful_prefix;
+  /* Low descriptor mask. Selected requests must retain each indicated
+   * entry origin in the same slot (including a closed slot). Requires IO. */
+  unsigned preserve_fds;
 } sg_act_frame_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -822,6 +825,7 @@ typedef enum {
   SG_ACT_HELPER,
   SG_ACT_FUNCTION,
   SG_ACT_FRAME_RESULT,
+  SG_ACT_FRAME_HANDLE,
   SG_ACT_FRAME_INPUT,
   SG_ACT_FRAME_REMAINDER,
   SG_ACT_FRAME_CALLER,

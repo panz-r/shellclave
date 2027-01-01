@@ -1865,6 +1865,14 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       unsigned d = owner->depth;
       if (contract->same_shell && (r->stage || owner->shell != r->child))
         frame_note(a, owner, SG_ACT_FRAME_ESCAPE, f.raw);
+      if (contract->preserve_fds) {
+        if (!owner->fds || !r->fds || contract->preserve_fds >> SHELL_ACT_FDS)
+          return SHELL_DEP_EUNMODELED;
+        for (unsigned j = 0; j < SHELL_ACT_FDS; ++j)
+          if ((contract->preserve_fds & (1u << j)) &&
+              owner->fds->slot[j].origin != r->fds->slot[j].origin)
+            frame_note(a, owner, SG_ACT_FRAME_HANDLE, f.raw);
+      }
       if (contract->forward_from) {
         unsigned base = contract->forward_from - 1u;
         bool ok =
