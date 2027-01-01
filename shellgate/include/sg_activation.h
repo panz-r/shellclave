@@ -1630,6 +1630,8 @@ typedef struct {
   bool result;       /* Include the final shell byte. */
   bool termination;  /* Abort, explicit exit and expansion failure flags. */
   bool elapsed;      /* Compare upper bounds under a declared window. */
+  uint64_t
+      initial; /* Keep these service entry bits correlated with each trace. */
 } sg_act_view_t;
 typedef struct {
   sg_effect_status_t status;

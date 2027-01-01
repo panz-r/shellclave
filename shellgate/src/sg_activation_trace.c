@@ -172,6 +172,12 @@ shell_dep_error_t sg_trace_close(sg_trace_t *t, const sg_act_result_t *r) {
     if (st)
       return st;
   }
+  if (t->view->initial) {
+    uint64_t key = r->entry_state & t->view->initial;
+    shell_dep_error_t st = sg_trace_put(t, 22, &key, sizeof key);
+    if (st)
+      return st;
+  }
   t->end[t->count++] = t->used;
   return SHELL_DEP_OK;
 }
@@ -218,6 +224,10 @@ sg_act_difference_t sg_act_compare(const sg_act_world_t *left,
   for (unsigned j = 0; j < 2; ++j) {
     const sg_act_world_t *w = worlds[j];
     if (view->elapsed && !w->rule->window) {
+      d.analysis = SHELL_DEP_EUNMODELED;
+      goto done;
+    }
+    if ((view->initial) && !w->rule->service) {
       d.analysis = SHELL_DEP_EUNMODELED;
       goto done;
     }
