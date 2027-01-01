@@ -716,3 +716,16 @@ shell_dep_error_t act_compile(const char *s, size_t length,
     *out = p;
   return st;
 }
+
+shell_dep_error_t shell_act_analyze(const char *s, size_t length,
+                                    const shell_act_entry_t *entry,
+                                    shell_act_model_fn model, void *context,
+                                    shell_act_report_t *out) {
+  if (!entry->clean_entry || !entry->ordinary_bindings)
+    return SHELL_DEP_EUNMODELED;
+  act_program_t p;
+  shell_dep_error_t st = act_compile(s, length, &p);
+  if (st != SHELL_DEP_OK)
+    return st;
+  return act_analyze(&p, model, context, out);
+}

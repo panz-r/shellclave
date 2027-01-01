@@ -419,7 +419,57 @@ static void failure_prevents_only_the_linked_activation(void) {
         report.aborted && report.status == 9);
 }
 
+static shell_dep_error_t refuse_second(const shell_act_request_t *r,
+                                       unsigned char *raw, void *context) {
+  if (r->ordinal)
+    return SHELL_DEP_EUNMODELED;
+  return observe(r, raw, context);
+}
+static const shell_act_entry_t clean = {.clean_entry = true,
+                                        .ordinary_bindings = true};
+static void public_admission_is_all_or_unknown(void) {
+  const char *s = "f(){ a; b; }; f";
+  seen_t seen = {0};
+  shell_act_report_t r = {.requests = 123};
+  CHECK(shell_act_analyze(s, strlen(s), &(shell_act_entry_t){0}, observe, &seen,
+                          &r) == SHELL_DEP_EUNMODELED &&
+        !seen.count && r.requests == 123);
+  CHECK(shell_act_analyze(s, strlen(s), &clean, refuse_second, &seen, &r) ==
+            SHELL_DEP_EUNMODELED &&
+        seen.count == 1 && r.requests == 123);
+  seen = (seen_t){.status = {3, 4}};
+  CHECK(shell_act_analyze(s, strlen(s), &clean, observe, &seen, &r) ==
+            SHELL_DEP_OK &&
+        r.status == 4 && r.requests == 2);
+  s = "f(){ a; }; f; b >out";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &clean, observe, &seen, &r) !=
+            SHELL_DEP_OK &&
+        !seen.count && r.status == 4);
+}
+
+static void failed_exempt_prefix_is_not_a_second_failure(void) {
+  const char *s = "set -e; if true; then alpha && beta; fi; gamma";
+  seen_t seen = {.status = {7, 0}};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &clean, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 2 && !report.aborted && report.status == 0);
+  s = "set -e; f(){ if true; then alpha && beta; fi; }; f; gamma";
+  seen = (seen_t){.status = {7, 0}};
+  CHECK(shell_act_analyze(s, strlen(s), &clean, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && report.aborted && report.status == 7);
+  s = "set -e; f(){ for x; do alpha && beta; done; gamma; }; f A B";
+  seen = (seen_t){.status = {7, 7, 0}};
+  CHECK(shell_act_analyze(s, strlen(s), &clean, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 3 && !report.aborted && !report.status);
+}
+
 int main(void) {
+  failed_exempt_prefix_is_not_a_second_failure();
+  public_admission_is_all_or_unknown();
   failure_prevents_only_the_linked_activation();
   two_source_loops_do_not_inherit_the_last_binding();
   recursive_source_retains_pop_arguments();

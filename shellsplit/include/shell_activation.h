@@ -49,6 +49,27 @@ typedef struct {
   unsigned char status;
   bool aborted;
 } shell_act_report_t;
+
+/* Opt-in static evaluation of bounded activation sources, not execution
+ * permission or general graph admission. Start in the documented clean
+ * noninteractive Bash profile, errexit off unless the source prefix sets
+ * it. No aliases, traps, shell startup effects, or outside functions.
+ * Builtins are enabled. All admitted definitions and for bindings must
+ * be writable and ordinary. Every remaining request must resolve to the
+ * modeled external program with normal completion and without changing
+ * shell state. Reached requests require an explicit outcome.
+ *
+ * The provider is synchronous. Observations are provisional until OK.
+ * Source and report are disjoint, source is immutable, report unchanged
+ * on refusal. Only the reserved public entry point checks source syntax. */
+typedef struct {
+  bool clean_entry, ordinary_bindings;
+} shell_act_entry_t;
+shell_dep_error_t shell_act_analyze(const char *source, size_t length,
+                                    const shell_act_entry_t *entry,
+                                    shell_act_model_fn model, void *context,
+                                    shell_act_report_t *report)
+    SHELL_NONNULL(1, 3, 4, 6);
 #ifdef __cplusplus
 }
 #endif
