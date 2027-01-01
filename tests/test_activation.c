@@ -29138,7 +29138,23 @@ static void copied_array_cell_not_equivalent_to_same_text_rewrite(void) {
   st_policy_free(z);
 }
 
+static void array_transfer_preserves_command_substitution_owner(void) {
+  const char *s =
+      "x=$(sourcecmd); a=([2]=\"$x\"); v=\"${a[2]}\"; emit \"$v\"; for t in "
+      "\"${a[@]}\"; do emit \"$t\"; done; a[2]=other; emit \"${a[2]}\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.scalar_output = e.indexed_arrays = e.extended_loops = true;
+  e.bank_size = strlen(s);
+  CHECK(shell_act_analyze(s, strlen(s), &e, capture_for_parser, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 4 && seen.input_supplier[1] == 1 &&
+        seen.input_supplier[2] == 1 && !seen.input_supplier[3]);
+}
+
 int main(void) {
+  array_transfer_preserves_command_substitution_owner();
   copied_array_cell_not_equivalent_to_same_text_rewrite();
   loop_snapshot_keeps_original_row_after_array_change();
   forwarded_batch_slice_preserves_actual_positions();

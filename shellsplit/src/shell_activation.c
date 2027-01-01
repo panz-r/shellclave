@@ -2318,8 +2318,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                                 &b.value, &origin);
         if (st)
           return st;
-        if (origin)
+        if (origin) {
           b.row = origin->row;
+          b.supplier = origin->supplier;
+        }
       } else if (rhs->role == ACT_NAMED) {
         const act_binding_t *source =
             act_lookup(&m->jobs, p->source, rhs->bytes);
@@ -2808,8 +2810,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         array = head->bytes;
         keys = head->role == ACT_KEYS;
         for (unsigned k = 0; k < count; ++k) {
-          if (!keys)
+          if (!keys) {
             origins.rows[k] = view.cells[k].row;
+            origins.suppliers[k] = view.cells[k].supplier;
+          }
           versions[k] = view.cells[k].version;
           snapshot[k] = keys ? view.cells[k].key : view.cells[k].value;
           paired[k] = keys ? view.cells[k].value : view.cells[k].key;

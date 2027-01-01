@@ -172,7 +172,8 @@ shell_dep_error_t act_array_build(act_jobs_t *state, const act_program_t *p,
     err = store_cell(&next, p->source,
                      (act_cell_t){.key = target,
                                   .value = value.values.fields[0],
-                                  .row = value.rows[0]});
+                                  .row = value.rows[0],
+                                  .supplier = value.suppliers[0]});
     if (err)
       return err;
   }

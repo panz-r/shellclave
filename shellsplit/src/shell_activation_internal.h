@@ -444,6 +444,8 @@ typedef struct {
   unsigned number;
   shell_source_span_t key, value;
   shell_act_row_ref_t row;
+  unsigned char
+      supplier; /* One plus producing request, zero without direct transfer. */
   unsigned version;
 } act_cell_t;
 typedef struct {

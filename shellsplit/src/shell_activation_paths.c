@@ -150,8 +150,10 @@ shell_dep_error_t act_glob_args(const char *s, const act_jobs_t *state,
       for (unsigned j = 0; j < view.count; j++) {
         const act_cell_t *cell = view.cells + j;
         part.fields[j] = w->role == ACT_KEYS ? cell->key : cell->value;
-        if (w->role == ACT_VALUES)
+        if (w->role == ACT_VALUES) {
           v.rows[v.values.count + j] = cell->row;
+          v.suppliers[v.values.count + j] = cell->supplier;
+        }
       }
     } else if (w->role == ACT_ELEMENT) {
       if (v.values.count == SHELL_ACT_ARGS)
@@ -162,8 +164,10 @@ shell_dep_error_t act_glob_args(const char *s, const act_jobs_t *state,
           act_project_cell(state, s, *w, args, part.fields, &origin);
       if (st)
         return st;
-      if (origin)
+      if (origin) {
         v.rows[v.values.count] = origin->row;
+        v.suppliers[v.values.count] = origin->supplier;
+      }
     } else if (w->role == ACT_PATHNAME) {
       if (!dir)
         return SHELL_DEP_EUNMODELED;
