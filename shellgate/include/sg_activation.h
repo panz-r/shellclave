@@ -395,6 +395,11 @@ typedef struct {
   uint64_t published;
   const sg_act_slice_t *recover_slice;
 } sg_act_service_t;
+/* Borrow a complete, unambiguous mapping for reached raw bytes. */
+typedef struct {
+  sg_act_outcomes_t statuses;
+  shell_source_span_t bytes;
+} sg_act_output_case_t;
 /* Exact stdout of the corresponding admitted form, covering all raw
  * results unless explicitly partitioned. Source-bank span is borrowed. */
 typedef struct {
@@ -405,6 +410,10 @@ typedef struct {
   /* Nonzero projects this one-based argument unchanged instead of
    * bytes. Cannot combine with separate_failure. */
   unsigned field;
+  /* When supplied, replace the fixed output. One matching row
+   * required. Mutually exclusive with other selectors. */
+  const sg_act_output_case_t *cases;
+  size_t case_count;
 } sg_act_output_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {

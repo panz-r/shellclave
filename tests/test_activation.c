@@ -16378,7 +16378,36 @@ static void masked_capture_policy_keeps_original_raw_byte(void) {
   st_policy_free(b);
 }
 
+static void three_way_query_distinguishes_empty_from_failure(void) {
+  const char *s = "x=$(fetch); case $? in 0) test \"$x\" = row;; 1) test -z "
+                  "\"$x\";; *) test \"$x\" = err;; esacrowerr";
+  unsigned n = 87;
+  shell_act_entry_t e = clean;
+  e.scalar_output = true;
+  e.bank_size = strlen(s);
+  st_policy_t *p = shape("fetch"), *b = shape("emit *");
+  sg_act_output_t output = {.bytes = FIELD(n, 6)};
+  sg_act_form_t f[] = {{.shape = p, .output = &output}, {.shape = b}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  e.case_dispatch = e.extended_loops = true;
+  sg_act_outcomes_t all = {{7}};
+  f[0].outcomes = &all;
+  sg_act_output_case_t rows[] = {{.statuses = {{1}}, .bytes = FIELD(n, 3)},
+                                 {.statuses = {{2}}, .bytes = FIELD(n, 0)},
+                                 {.statuses = {{4}}, .bytes = FIELD(n + 3, 3)}};
+  output.cases = rows;
+  output.case_count = 3;
+  sg_act_paths_t got = sg_act_paths(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH &&
+        (got.complete && got.routes == 3 && got.normal[0] == 1));
+  rows[1].statuses.bits[0] = 6;
+  CHECK(sg_act_paths(s, n, &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+  st_policy_free(b);
+}
+
 int main(void) {
+  three_way_query_distinguishes_empty_from_failure();
   masked_capture_policy_keeps_original_raw_byte();
   declaration_success_is_distinct_from_producer_success();
   capture_output_can_retain_argument_origin();

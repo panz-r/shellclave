@@ -2586,7 +2586,22 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     }
     if (!f.output || f.helper)
       return SHELL_DEP_EUNMODELED;
-    if (f.output->field) {
+    if (f.output->cases) {
+      if (f.output->field || f.output->separate_failure)
+        return SHELL_DEP_EUNMODELED;
+      if (f.output->case_count > 256)
+        return SHELL_DEP_ETRUNC;
+      for (size_t i = 0; i < f.output->case_count; ++i) {
+        const sg_act_output_case_t *row = f.output->cases + i;
+        if (!(row->statuses.bits[f.raw / 64u] & (UINT64_C(1) << (f.raw % 64u))))
+          continue;
+        if (r->output->known)
+          return SHELL_DEP_EUNMODELED;
+        *r->output = (shell_act_output_t){.known = true, .bytes = row->bytes};
+      }
+      if (!r->output->known)
+        return SHELL_DEP_EUNMODELED;
+    } else if (f.output->field) {
       if (f.output->separate_failure || f.output->field > r->args.count)
         return SHELL_DEP_EUNMODELED;
       *r->output = (shell_act_output_t){
