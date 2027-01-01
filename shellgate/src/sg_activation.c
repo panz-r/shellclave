@@ -324,6 +324,8 @@ typedef struct {
   struct {
     unsigned children;
     unsigned delegated_credit;
+    bool restoring;
+    unsigned restore_base;
     unsigned events, credit, last, failed, progress;
     unsigned char first_error;
   } frames[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
@@ -6358,6 +6360,12 @@ static shell_dep_error_t start_call(void *opaque, const char *source,
       a->frames[k].delegated_credit = a->frames[k].credit;
     }
   }
+  if (f->restore_child) {
+    const shell_act_call_t *x = enclosing_frame(f, call);
+    if (x && a->frames[x->depth].restoring &&
+        a->frames[x->depth].credit == a->frames[x->depth].restore_base)
+      frame_note(a, x, SG_ACT_FRAME_RESTORE, 0);
+  }
   ++a->result.selected_calls;
   if (f->limit_calls && a->result.selected_calls > f->maximum_calls)
     frame_note(a, call, SG_ACT_FRAME_COUNT, 0);
@@ -6420,6 +6428,20 @@ close_call(void *opaque, const char *source, const shell_act_call_t *call,
         completion.reason != ACT_FALLTHROUGH) ||
        a->frames[call->depth].children != (unsigned)(call->rank != 0)))
     frame_note(a, call, SG_ACT_FRAME_CHAIN, completion.byte);
+  if (selected_frame(frame, call)) {
+    unsigned d = call->depth;
+    (void)d;
+    if (frame->restore_child) {
+      if (a->frames[d].restoring &&
+          a->frames[d].credit == a->frames[d].restore_base)
+        frame_note(a, call, SG_ACT_FRAME_RESTORE, completion.byte);
+      const shell_act_call_t *x = enclosing_frame(frame, call);
+      if (x) {
+        a->frames[x->depth].restoring = true;
+        a->frames[x->depth].restore_base = a->frames[x->depth].credit;
+      }
+    }
+  }
   if (selected_frame(frame, call) && frame->ordered_sweep &&
       a->frames[call->depth].events != call->entry.count)
     frame_note(a, call, SG_ACT_FRAME_ORDER, completion.byte);
