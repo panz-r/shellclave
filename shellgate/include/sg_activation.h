@@ -82,6 +82,10 @@ typedef struct {
    * all kinds. Matched retests are distinct from initial hits. */
   shell_source_span_t header;
   unsigned kinds;
+  /* Optional borrowed credit set and minimum credited completions.
+   * The attempt bound is independent of credited returns. */
+  const sg_act_outcomes_t *accepted;
+  unsigned minimum_credit;
 } sg_act_arm_rule_t;
 /* A selected handler requires an active case and an exact subject
  * in this borrowed set. Empty set permits no subject. Byte storage
