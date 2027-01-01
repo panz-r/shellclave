@@ -935,6 +935,10 @@ typedef struct {
                                         * exact producer and group. */
   /* On an approved helper these coordinates are relative to its own head.
    * Outcome-filtered settlement requires a unique nested status. */
+  /* Nonzero stride repeats the field contract through the end of
+   * actual argv. Each record must be complete. Peer, subject and mate
+   * coordinates advance by the same stride. */
+  unsigned stride;
   unsigned field, group;
 } sg_act_match_use_t;
 struct sg_act_companion {

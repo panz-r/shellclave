@@ -3306,6 +3306,34 @@ static shell_dep_error_t require_capture(audit_t *a,
   ++a->result.capture_uses;
   return SHELL_DEP_OK;
 }
+static shell_dep_error_t capture_batch(audit_t *a, const shell_act_request_t *r,
+                                       const sg_act_match_use_t *use,
+                                       unsigned char raw) {
+  if (!use->stride)
+    return require_capture(a, r, use, raw);
+  if (!use->field || use->field > r->args.count ||
+      use->stride > SHELL_ACT_ARGS ||
+      (r->args.count - use->field + 1u) % use->stride) {
+    note(a, SG_ACT_CAPTURE_REQUIRED, r->site, r->ordinal);
+    return SHELL_DEP_OK;
+  }
+  if (use->row_peer > SHELL_ACT_ARGS || use->mate > SHELL_ACT_ARGS ||
+      use->subject_field > SHELL_ACT_ARGS)
+    return SHELL_DEP_EUNMODELED;
+  sg_act_match_use_t slot = *use;
+  for (; slot.field <= r->args.count; slot.field += use->stride) {
+    shell_dep_error_t st = require_capture(a, r, &slot, raw);
+    if (st)
+      return st;
+    if (slot.row_peer)
+      slot.row_peer += use->stride;
+    if (slot.mate)
+      slot.mate += use->stride;
+    if (slot.subject_field)
+      slot.subject_field += use->stride;
+  }
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t companion_event(audit_t *a,
                                          const shell_act_request_t *r,
                                          const sg_act_selection_t *f) {
@@ -3517,7 +3545,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       if (nested.match_use->accepted && nested.width != 1u)
         return SHELL_DEP_EUNMODELED;
       bool clear = a->result.finding == SG_ACT_CLEAR;
-      st = require_capture(a, &child, nested.match_use, nested.raw);
+      st = capture_batch(a, &child, nested.match_use, nested.raw);
       if (clear && a->result.finding != SG_ACT_CLEAR)
         a->result.helper = child.executable;
     }
@@ -3689,7 +3717,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       return st;
   }
   if (f.match_use) {
-    st = require_capture(a, r, f.match_use, f.raw);
+    st = capture_batch(a, r, f.match_use, f.raw);
     if (st)
       return st;
   }
