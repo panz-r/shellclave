@@ -2928,6 +2928,13 @@ static shell_dep_error_t parser_visit(void *opaque, const char *s,
         memcmp(q->destination.data, s + v->target.start, v->target.length))) ||
       (q->positional && v->explicit_data))
     note(a, SG_ACT_PARSER_FORM, v->site, v->ordinal);
+  bool unknown = q->reject_unknown && v->step.kind == SHELL_ACT_UNKNOWN_OPTION;
+  bool missing = q->reject_missing && v->step.kind == SHELL_ACT_MISSING_VALUE;
+  if ((unknown || missing) && a->result.finding == SG_ACT_CLEAR) {
+    a->result.offending_option = v->step.letter;
+    note(a, unknown ? SG_ACT_PARSER_UNKNOWN : SG_ACT_PARSER_MISSING, v->site,
+         v->ordinal);
+  }
   ++a->result.selected_scans;
   if (!(a->parsed_calls[k] & bit)) {
     a->parsed_calls[k] |= bit;

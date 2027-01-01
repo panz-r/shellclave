@@ -849,6 +849,7 @@ typedef struct {
   /* Nonempty strings select exact expanded bytes, not lexical tokens. */
   sg_effect_operand_bytes_t grammar, destination;
   bool positional; /* Require actual positional fallback. */
+  bool reject_unknown, reject_missing;
 } sg_act_parser_rule_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1863,6 +1864,8 @@ typedef enum {
   SG_ACT_EXIT_FAILED,
   SG_ACT_CREATE_MODE,
   SG_ACT_MASK,
+  SG_ACT_PARSER_UNKNOWN,
+  SG_ACT_PARSER_MISSING,
   SG_ACT_PARSER_FORM,
   SG_ACT_PARSER_STALE,
   SG_ACT_DIRECTORY,
@@ -1972,6 +1975,8 @@ typedef struct {
   unsigned fd;     /* Final descriptor at a channel witness. */
   unsigned projected_mode; /* Requested permissions less masked bits. */
   unsigned observed_mask;  /* At a mask violation. */
+  shell_source_span_t
+      offending_option; /* Actual byte, not the diagnostic marker. */
   unsigned selected_scans,
       parser_batches;     /* Actual probes and distinct activations. */
   unsigned matched_opens; /* Successful required-open matches. */
