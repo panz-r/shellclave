@@ -5080,7 +5080,35 @@ static void copied_vector_does_not_change_filename_roles(void) {
         out.events[1].first == 1 && out.events[0].original == 3);
 }
 
+static void typed_replacement_retires_stale_pattern_evidence(void) {
+  const char *s =
+      "f(){ set -- a; op \"$@\"; shift; op \"$@\"; set -- safe; op \"$@\"; }; f"
+      "a.xb.x";
+  unsigned n = 66;
+  shell_source_span_t names[] = {FIELD(66, 3), FIELD(69, 3)};
+  shell_act_directory_t dir = {.names = names, .count = 2};
+  shell_act_entry_t e = clean;
+  e.directory = &dir;
+  e.bank_size = strlen(s);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  act_program_t p;
+  CHECK(act_prepare(s, n, &e, &p) == SHELL_DEP_OK);
+  char bank[256];
+  memcpy(bank, s, strlen(s) + 1);
+  p.source = bank;
+  act_word_t *w = p.words + p.ops[0].words + 1;
+  bank[w->bytes.start] = '*';
+  w->role = ACT_PATHNAME;
+  p.directory = &dir;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 3 && seen.fields[0] == 2 && seen.fields[1] == 1 &&
+        seen.globs[1] == 1 && !seen.globs[2]);
+}
+
 int main(void) {
+  typed_replacement_retires_stale_pattern_evidence();
   copied_vector_does_not_change_filename_roles();
   an_empty_vector_can_have_multiple_omissions();
   interval_projection_keeps_the_original_pattern();

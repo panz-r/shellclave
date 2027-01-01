@@ -215,6 +215,14 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         act_context(op->incoming, next, tested, current.byte);
     if (!context.run)
       continue;
+    if (frame && frame->trace.count) {
+      if (op->kind == ACT_INCLUDE || op->kind == ACT_FOR ||
+          op->kind == ACT_CALL)
+        return SHELL_DEP_EUNMODELED;
+      if ((op->kind == ACT_ASSIGN || op->kind == ACT_LOCAL) &&
+          p->words[op->words].role == ACT_INDEX)
+        return SHELL_DEP_EUNMODELED;
+    }
     if (op->background && !m->worker) {
       /* Only single top-level submissions. Parent assignment and wait
        * ownership never migrate into the forked application. */
@@ -465,12 +473,15 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     } else if (op->kind == ACT_REPLACE) {
       if (!frame)
         return SHELL_DEP_EUNMODELED;
-      act_values_t values;
-      shell_dep_error_t st =
-          act_expand_bound(&m->jobs, p->source, p->words + op->words + 1u,
-                           op->count - 1u, args, iterator, &values);
+      act_globs_t replaced;
+      shell_dep_error_t st = act_glob_args(
+          p->source, &m->jobs, p->words + op->words + 1u, op->count - 1u, args,
+          iterator, p->directory, m->options, frame, &replaced);
       if (st != SHELL_DEP_OK)
         return st;
+      if (replaced.failed || (m->reading && replaced.used))
+        return SHELL_DEP_EUNMODELED;
+      act_values_t values = replaced.values;
       if (m->reading && m->read_depth == m->stack.depth && m->temporary) {
         *m->read_storage = values;
         m->read_args =
@@ -481,6 +492,9 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           return SHELL_DEP_EUNMODELED;
         frame->values = values;
         frame->offset = 0;
+        frame->trace.count = replaced.used;
+        memcpy(frame->trace.events, replaced.events,
+               replaced.used * sizeof *replaced.events);
       }
       raw = 0;
     } else if (op->kind == ACT_SHIFT) {
