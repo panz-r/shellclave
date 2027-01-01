@@ -1485,6 +1485,8 @@ typedef struct {
    * Progress compares body-entry values across continue and fallthrough. */
   bool start_at, stride;
   int64_t start, step;
+  /* Limit trips per dynamic loop, including break and return. */
+  unsigned trip_limit;
 } sg_act_counter_t;
 /* One exact loop site in the same immutable source bank. A dynamic
  * body entry starts fresh evidence. Guard probes are not body entries.
@@ -2274,6 +2276,7 @@ typedef enum {
   SG_ACT_COUNTER_RANGE,
   SG_ACT_COUNTER_NAME,
   SG_ACT_COUNTER_PROGRESS,
+  SG_ACT_COUNTER_TRIPS,
   SG_ACT_PASS_DOMAIN,
   SG_ACT_PASS_ELEMENT,
   SG_ACT_SOURCE_VERSION,
@@ -2480,6 +2483,7 @@ typedef struct {
   unsigned
       frame_id; /* One-based failing activation; ordinal is id minus one. */
   unsigned char frame_status; /* Raw completion for result findings. */
+  unsigned counted_loops, peak_trips;
   unsigned counted_bodies, counter_owner, counter_pass; /* Pass within owner. */
   int64_t counter_value;         /* First measured violation. */
   unsigned completed_passes;     /* Only at the selected site. */

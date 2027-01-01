@@ -932,6 +932,8 @@ counter_event(void *opaque, const shell_act_iteration_t *v,
   const sg_act_counter_t *q = a->rule->counter;
   if (!counter_site(q, v))
     return SHELL_DEP_OK;
+  if (phase == SHELL_ARITH_FOR_INITIALIZE)
+    ++a->result.counted_loops;
   if (phase != SHELL_ARITH_FOR_CONDITION || !value->value)
     return SHELL_DEP_OK;
   if (!v->measured)
@@ -952,6 +954,10 @@ counter_event(void *opaque, const shell_act_iteration_t *v,
         v->index != v->previous_index + q->step)
       counter_note(a, v, ordinal, v->pass + 1, SG_ACT_COUNTER_PROGRESS);
   }
+  if (v->pass + 1 > a->result.peak_trips)
+    a->result.peak_trips = v->pass + 1;
+  if (q->trip_limit && v->pass >= q->trip_limit)
+    counter_note(a, v, ordinal, v->pass + 1, SG_ACT_COUNTER_TRIPS);
   ++a->result.counted_bodies;
   return SHELL_DEP_OK;
 }

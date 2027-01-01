@@ -35169,7 +35169,47 @@ static void counter_stride_proof(void) {
   }
 }
 
+static void counter_trip_limits(void) {
+  {
+    char bank[4096] =
+        "for ((i=1;i<=2;++i)); do :; done; for ((i=0;i<2;++i)); do :; done";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    st_policy_t *a = shape("hit *");
+    sg_act_form_t f = {.shape = a};
+    sg_act_rule_t rule = {.forms = &f, .count = 1};
+    sg_act_counter_t q = {0};
+    rule.counter = &q;
+    q.trip_limit = 2;
+    sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
+    CHECK(got.status == SG_EFFECT_NO_MATCH && got.counted_loops == 2 &&
+          got.peak_trips == 2 && got.counted_bodies == 4);
+    {
+      char other[4096] = "for ((i=0;i<3;i++)); do :; done";
+      unsigned length = (unsigned)strlen(other);
+      shell_act_numbers_t alt;
+      shell_source_span_t slots[41];
+      CHECK(shell_act_prepare_numbers(other, length, sizeof other, -8, 41,
+                                      slots, &alt) == SHELL_DEP_OK);
+      shell_act_entry_t view = e;
+      view.bank_size = alt.used;
+      view.numbers = &alt;
+      sg_act_result_t bad = sg_act_evaluate(other, length, &view, &rule);
+      CHECK(bad.finding == SG_ACT_COUNTER_TRIPS);
+    }
+    st_policy_free(a);
+  }
+}
+
 int main(void) {
+  counter_trip_limits();
   counter_stride_proof();
   counter_signed_policy();
   counter_shadow_check();
