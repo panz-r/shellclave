@@ -2610,9 +2610,14 @@ shell_dep_error_t act_expand_bound(const act_jobs_t *state, const char *s,
   act_word_t plan[SHELL_ACT_ARGS];
   for (unsigned i = 0; i < count; ++i) {
     plan[i] = words[i];
-    if (words[i].role != ACT_NAMED)
+    if (plan[i].role == ACT_CHOICE) {
+      shell_dep_error_t st = act_choose(state, s, plan[i], args, &plan[i]);
+      if (st != SHELL_DEP_OK)
+        return st;
+    }
+    if (plan[i].role != ACT_NAMED)
       continue;
-    const act_binding_t *binding = act_lookup(state, s, words[i].bytes);
+    const act_binding_t *binding = act_lookup(state, s, plan[i].bytes);
     if (!binding || binding->kind != ACT_BIND_BYTES)
       return SHELL_DEP_EUNMODELED;
     plan[i] = (act_word_t){.role = ACT_LITERAL, .bytes = binding->value};

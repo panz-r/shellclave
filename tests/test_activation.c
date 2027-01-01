@@ -10154,7 +10154,53 @@ static void inactive_unknown_fallback_is_not_an_obligation(void) {
         out.role == ACT_LITERAL && !out.bytes.length);
 }
 
+static void mixed_default_fields_preserve_vector_boundaries(void) {
+  act_jobs_t jobs = {0};
+  act_word_t w[] = {{.role = ACT_CHOICE, .index = 2, .fallback = FIELD(0, 1)},
+                    {.role = ACT_VECTOR, .index = 1},
+                    {.role = ACT_CHOICE,
+                     .index = 1,
+                     .alternate = true,
+                     .other = ACT_NAMED,
+                     .fallback = FIELD(0, 1)}};
+  act_values_t values = {.count = 8};
+  shell_source_span_t a = FIELD(1, 0);
+  shell_act_args_t args = {&a, 1};
+  CHECK(act_expand_bound(&jobs, "X", w, 3, args, NULL, &values) ==
+            SHELL_DEP_EUNMODELED &&
+        values.count == 8);
+  CHECK(act_store(&jobs, "X",
+                  (act_binding_t){.name = FIELD(0, 1), .value = FIELD(0, 1)}) ==
+        SHELL_DEP_OK);
+  CHECK(act_expand_bound(&jobs, "X", w, 3, args, NULL, &values) ==
+            SHELL_DEP_OK &&
+        values.count == 3 && !values.fields[1].length &&
+        values.fields[2].length == 1);
+}
+
+static void redirect_choice_uses_the_caller_not_the_fallback_spelling(void) {
+  act_jobs_t jobs = {0};
+  shell_source_span_t value = FIELD(3, 2), result;
+  act_word_t w = {.role = ACT_CHOICE,
+                  .index = 1,
+                  .nonempty = true,
+                  .fallback = FIELD(0, 3)};
+  CHECK(act_fd_target(&jobs, "badok", w, (shell_act_args_t){&value, 1},
+                      &result) == SHELL_DEP_OK &&
+        result.start == 3);
+  value.length = 0;
+  CHECK(act_fd_target(&jobs, "badok", w, (shell_act_args_t){&value, 1},
+                      &result) == SHELL_DEP_OK &&
+        result.start == 0 && result.length == 3);
+  w.index = 0;
+  w.bytes = FIELD(3, 2);
+  CHECK(act_fd_target(&jobs, "badok", w, (shell_act_args_t){0}, &result) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  redirect_choice_uses_the_caller_not_the_fallback_spelling();
+  mixed_default_fields_preserve_vector_boundaries();
   inactive_unknown_fallback_is_not_an_obligation();
   unused_alternate_has_an_empty_not_missing_result();
   empty_value_and_literal_default_have_distinct_owners();

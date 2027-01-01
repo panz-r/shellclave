@@ -45,7 +45,7 @@ shell_dep_error_t act_fd_target(const act_jobs_t *jobs, const char *s,
                                 act_word_t word, shell_act_args_t args,
                                 shell_source_span_t *out) {
   if (word.role != ACT_LITERAL && word.role != ACT_NAMED &&
-      word.role != ACT_INDEX)
+      word.role != ACT_INDEX && word.role != ACT_CHOICE)
     return SHELL_DEP_EUNMODELED;
   act_values_t values;
   shell_dep_error_t st =
