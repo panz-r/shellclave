@@ -2248,6 +2248,12 @@ static shell_dep_error_t delivery_event(audit_t *a,
       a->result.row = number;
       note(a, SG_ACT_QUEUE_DUPLICATE, r->site, r->ordinal);
     }
+    if (a->rule->queue->ordered &&
+        (a->result.delivered & (bit - 1u)) != bit - 1u &&
+        a->result.finding == SG_ACT_CLEAR) {
+      a->result.row = shell_ctz64((bit - 1u) & ~a->result.delivered) + 1u;
+      note(a, SG_ACT_QUEUE_ORDER, r->site, r->ordinal);
+    }
     a->result.delivered |= bit;
   }
   return SHELL_DEP_OK;

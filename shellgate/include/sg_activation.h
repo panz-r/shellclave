@@ -468,6 +468,7 @@ typedef struct {
   bool single_open; /* All nonempty read visits share an origin. */
   bool complete;    /* Demand dispatch credit for every physical row. */
   bool unique;      /* One credited dispatch per row. */
+  bool ordered;     /* No earlier uncredited row at dispatch. */
 } sg_act_queue_t;
 /* One-based actual field and optional one-based source column.
  * A delivery needs a whole physical read from rule.queue. */
@@ -1172,6 +1173,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_QUEUE_ORDER,
   SG_ACT_QUEUE_DUPLICATE,
   SG_ACT_QUEUE_MISSING,
   SG_ACT_QUEUE_COLUMN,
