@@ -2190,7 +2190,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
             return st;
           continue;
         }
-        if (w->role == ACT_RESULT || w->role == ACT_CHOICE ||
+        if (w->role == ACT_SIZE || w->role == ACT_COUNT ||
+            w->role == ACT_RESULT || w->role == ACT_CHOICE ||
             w->role == ACT_MATCH || w->role == ACT_VECTOR ||
             w->role == ACT_VALUES || w->role == ACT_KEYS ||
             w->role == ACT_ELEMENT) {
@@ -3957,6 +3958,30 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
             .phase = SHELL_ACT_EXIT_LATE, .synthetic = true, .status = true};
         continue;
       }
+      if (slot->window &&
+          (slot->window->role == ACT_SIZE || slot->window->role == ACT_COUNT)) {
+        if (total == SHELL_ACT_ARGS)
+          return SHELL_DEP_ETRUNC;
+        unsigned n;
+        if (slot->window->role == ACT_SIZE) {
+          const act_array_t *map =
+              act_array_get(&m.jobs, p->source, slot->window->bytes);
+          if (!map)
+            return SHELL_DEP_EUNMODELED;
+          n = map->count;
+        } else {
+          if (p->uses_read)
+            return SHELL_DEP_EUNMODELED;
+          const act_frame_t *last = m.terminal_args ? m.terminal_args : &m.root;
+          n = last->values.count - last->offset;
+        }
+        st = exit_number(p, (unsigned char)n, fields + total);
+        if (st)
+          return st;
+        evidence[total++] = (shell_act_exit_field_t){
+            .phase = SHELL_ACT_EXIT_LATE, .synthetic = true};
+        continue;
+      }
       if (slot->window && (slot->window->role == ACT_KEYS ||
                            slot->window->role == ACT_VALUES)) {
         act_window_t view;
@@ -4908,7 +4933,7 @@ static shell_dep_error_t exit_words(act_program_t *p, shell_source_span_t word,
     if (s[word.start] == 39 && p->indexed_arrays &&
         act_array_word(s, part, &window) &&
         (window.role == ACT_VALUES || window.role == ACT_KEYS ||
-         window.role == ACT_ELEMENT)) {
+         window.role == ACT_ELEMENT || window.role == ACT_SIZE)) {
       p->words[p->used++] = window;
       ++op->count;
       continue;
@@ -4934,6 +4959,12 @@ static shell_dep_error_t exit_words(act_program_t *p, shell_source_span_t word,
     if (s[word.start] == '"' &&
         (spelling(s, ref, "$?") || spelling(s, ref, "${?}"))) {
       p->words[p->used++] = (act_word_t){.role = ACT_RESULT, .limited = true};
+      ++op->count;
+      continue;
+    }
+    if (s[word.start] == 39 &&
+        (spelling(s, part, "\"$#\"") || spelling(s, part, "\"${#}\""))) {
+      p->words[p->used++] = (act_word_t){.role = ACT_COUNT};
       ++op->count;
       continue;
     }
