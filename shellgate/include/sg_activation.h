@@ -83,6 +83,7 @@ enum {
 typedef struct {
   sg_effect_operand_bytes_t root;
   unsigned operations;
+  bool exact; /* Match only the root itself instead of descendants. */
 } sg_act_grant_t;
 /* Exact pair, not independent sets of objects and versions. */
 typedef struct {

@@ -2790,8 +2790,8 @@ static void grants_must_cover_all_operations_on_a_field(void) {
   sg_act_form_t f = {
       .shape = p, .writes_known = true, .write_fields = 2, .access = &access};
   sg_act_rule_t rule = {.forms = &f, .count = 1};
-  sg_act_grant_t grants[] = {{{"/in", 3}, SG_ACT_READ},
-                             {{"/out", 4}, SG_ACT_WRITE}};
+  sg_act_grant_t grants[] = {{{"/in", 3}, SG_ACT_READ, false},
+                             {{"/out", 4}, SG_ACT_WRITE, false}};
   rule.check_access = true;
   rule.grants = grants;
   rule.grant_count = 2;
@@ -2810,7 +2810,31 @@ static void grants_must_cover_all_operations_on_a_field(void) {
   st_policy_free(p);
 }
 
+static void single_file_grant_does_not_authorize_descendants(void) {
+  st_policy_t *p = shape("plan * *");
+  sg_act_access_t access = {.reads = 1};
+  sg_act_form_t f = {
+      .shape = p, .writes_known = true, .write_fields = 2, .access = &access};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_grant_t grants[] = {{{"/in", 3}, SG_ACT_READ, false},
+                             {{"/out/b", 6}, SG_ACT_WRITE, true}};
+  rule.check_access = true;
+  rule.grants = grants;
+  rule.grant_count = 2;
+  rule.cwd = (sg_effect_operand_bytes_t){"/out", 4};
+  const char *s = "plan /in/a b";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  s = "plan /in/a b/c";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status == SG_EFFECT_MATCH);
+  grants[1].exact = false;
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+}
+
 int main(void) {
+  single_file_grant_does_not_authorize_descendants();
   grants_must_cover_all_operations_on_a_field();
   workspace_covers_read_and_mutation_roles();
   access_roles_require_complete_consistent_forms();

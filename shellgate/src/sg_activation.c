@@ -153,7 +153,8 @@ static shell_dep_error_t access_grants(audit_t *a, const shell_act_request_t *r,
     }
     if (!valid_path_components(g->root.data, n, true))
       return SHELL_DEP_EUNMODELED;
-    if (path->length <= n || (n != 1 && path_byte(path, n) != '/'))
+    if (g->exact ? path->length != n
+                 : (path->length <= n || (n != 1 && path_byte(path, n) != '/')))
       continue;
     size_t i = 0;
     while (i < n && path_byte(path, i) == (unsigned char)g->root.data[i])
