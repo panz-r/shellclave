@@ -139,6 +139,13 @@ typedef struct {
   bool configuration; /* Select config instead of the explicit layer. */
   sg_act_delta_t delta;
 } sg_act_option_t;
+/* A reached exported value supplies the lookup key. Declared absence
+ * leaves the lower setting unchanged. A missing premise invalidates
+ * only the mapper's declared footprint. */
+typedef struct {
+  sg_effect_operand_bytes_t name;
+  const sg_act_values_t *values;
+} sg_act_env_setting_t;
 /* A complete per-invocation model for the matched trie. Only axes
  * selected by the requirements matter. Absence of a needed value
  * is not a known disabled setting. No live service guarantee. */
@@ -164,6 +171,10 @@ struct sg_act_settings {
    * high: defaults, inherited, config, options. First mask swaps the
    * middle two; second puts config above everything on selected axes. */
   sg_act_delta_t inherited, config;
+  /* Ordered, later bindings overwrite earlier ones. Borrow array, names
+   * and required value maps through evaluation. Zero count needs none. */
+  const sg_act_env_setting_t *environment;
+  size_t environment_count;
   /* Optional map for a required one-based profile operand. */
   const sg_act_values_t *profile;
   unsigned profile_field;
