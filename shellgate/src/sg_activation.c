@@ -1083,7 +1083,7 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
   sg_act_path_t wanted = {.field = {r->source + key.start, key.length},
                           .length = key.length};
   if (rule->lexical) {
-    if (!rule->keyed || delegated || rule->owner_field)
+    if (!rule->keyed || delegated)
       return SHELL_DEP_EUNMODELED;
     shell_act_request_t view = {
         .source = r->source, .cwd = r->cwd, .args = {&key, 1}};
@@ -1138,11 +1138,22 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
       note(a, SG_ACT_FLOW_SCOPE, r->site, r->ordinal);
     if (frame)
       owner = frame->identity;
-    if (frame && rule->owner_field &&
-        (rule->owner_field > frame->entry.count ||
-         !key_equal(r->source, key,
-                    frame->entry.fields[rule->owner_field - 1])))
-      note(a, SG_ACT_FLOW_SCOPE, r->site, r->ordinal);
+    if (frame && rule->owner_field) {
+      bool matches = rule->owner_field <= frame->entry.count;
+      if (matches && rule->lexical) {
+        shell_act_request_t view = {
+            .source = r->source, .args = frame->entry, .cwd = frame->cwd};
+        sg_act_path_t entry;
+        if (!sg_act_path_resolve(&view, rule->owner_field - 1u, a->rule->cwd,
+                                 &entry))
+          return SHELL_DEP_EUNMODELED;
+        matches = !sg_act_path_compare(&wanted, &entry);
+      } else if (matches)
+        matches = key_equal(r->source, key,
+                            frame->entry.fields[rule->owner_field - 1u]);
+      if (!matches)
+        note(a, SG_ACT_FLOW_SCOPE, r->site, r->ordinal);
+    }
   }
   const shell_act_decision_t *decision =
       (rule->guarded || rule->compared) ? governing(r, rule->guard_site) : NULL;

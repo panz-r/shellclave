@@ -1207,7 +1207,8 @@ typedef struct {
    * the named function. Borrow name bytes throughout evaluation. */
   sg_effect_operand_bytes_t owner_name;
   /* With keyed and owner_name, require this one-based entry field at
-   * both endpoints. Missing fields are policy failures. Zero disables. */
+   * both endpoints. Missing fields are policy failures. Zero disables.
+   * Lexical owner fields are resolved at invocation, never at use. */
   unsigned owner_field;
   /* Disallow evidence crossing an explicit child shell boundary in
    * either direction. Output invalidation still crosses that boundary. */

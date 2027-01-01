@@ -26131,7 +26131,36 @@ relative_artifacts_neither_cross_directories_nor_survive_absolute_rewrites(
   st_policy_free(b);
 }
 
+static void
+entry_relative_keys_survive_cd_only_when_the_effect_still_names_the_same_file(
+    void) {
+  const char *s = "f(){ cd /out; make \"$1\"; use \"$1\"; }; f file/work";
+  unsigned n = 44;
+  shell_act_navigation_t loc = {.cwd = FIELD(n, 5)};
+  shell_act_entry_t e = clean;
+  e.location = &loc;
+  e.bank_size = strlen(s);
+  loc.change = nav_answer;
+  st_policy_t *p = shape("make *"), *b = shape("use *");
+  sg_act_form_t f[] = {{.shape = p, .flow_role = SG_ACT_PRODUCE, .key = 1},
+                       {.shape = b, .flow_role = SG_ACT_CONSUME, .key = 1}};
+  sg_act_flow_t flow = {.accepted = {{1}}, .keyed = true, .lexical = true};
+  sg_act_rule_t rule = {.forms = f, .count = 2, .flow = &flow};
+  flow.owner_name = (sg_effect_operand_bytes_t){"f", 1};
+  flow.owner_field = 1;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_FLOW_SCOPE);
+  s = "f(){ make \"$1\"; cd /out; use /work/file; }; f file/work";
+  n = (unsigned)strlen(s) - 5;
+  e.bank_size = strlen(s);
+  loc.cwd.start = n;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+  st_policy_free(b);
+}
+
 int main(void) {
+  entry_relative_keys_survive_cd_only_when_the_effect_still_names_the_same_file();
   relative_artifacts_neither_cross_directories_nor_survive_absolute_rewrites();
   mask_sets_do_not_mix_aborted_and_successful_exits();
   initial_mask_and_service_choices_do_not_share_a_decision_slot();
