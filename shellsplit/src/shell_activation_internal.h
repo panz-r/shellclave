@@ -86,6 +86,7 @@ typedef enum {
   ACT_LOCAL_PATH,
   ACT_GLOB_SET,
   ACT_GLOB_CLEAR,
+  ACT_GLOB_TEST,
   ACT_FIXED,
   ACT_CALL,
   ACT_TRAP,

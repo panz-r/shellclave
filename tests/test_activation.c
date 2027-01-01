@@ -4703,6 +4703,30 @@ static void typed_mode_write_is_worker_local(void) {
         !report.glob_options);
 }
 
+static void multi_option_test_has_real_failure_status(void) {
+  const char *s = "set -e; true; op *.z"
+                  "a.xb.x";
+  unsigned n = 20;
+  shell_source_span_t names[] = {FIELD(20, 3), FIELD(23, 3)};
+  shell_act_directory_t dir = {.names = names, .count = 2};
+  shell_act_entry_t e = clean;
+  e.directory = &dir;
+  e.bank_size = strlen(s);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  act_program_t p;
+  CHECK(act_prepare(s, n, &e, &p) == SHELL_DEP_OK);
+  p.ops[0].kind = ACT_GLOB_TEST;
+  p.ops[0].value = SHELL_ACT_NULL | SHELL_ACT_DOT;
+  p.options = SHELL_ACT_NULL;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        report.aborted && report.status == 1 && !seen.count);
+  p.ops[0].negated = true;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        !report.aborted && seen.count == 1);
+}
+
 static void shopt_changes_are_not_lexical_defaults(void) {
   const char *s = "false && shopt -s nullglob; op *.z; shopt -s nullglob "
                   "dotglob; op *.z; op *.x; shopt -u nullglob; op *.z"
@@ -4727,6 +4751,7 @@ static void shopt_changes_are_not_lexical_defaults(void) {
 
 int main(void) {
   shopt_changes_are_not_lexical_defaults();
+  multi_option_test_has_real_failure_status();
   typed_mode_write_is_worker_local();
   nullglob_needs_empty_safe_actual_form();
   a_quoted_star_is_not_a_fallback();
