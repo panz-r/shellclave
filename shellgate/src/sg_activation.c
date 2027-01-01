@@ -156,6 +156,7 @@ typedef struct {
   const sg_act_rule_t *rule;
   size_t bank_size;
   const shell_act_args_t *inputs;
+  bool has_field;
   uint64_t separators;
   unsigned latest_read;
   struct {
@@ -3391,6 +3392,15 @@ static void audit_print(void *opaque, const act_print_t *event) {
   if (q->columns)
     for (unsigned j = 0; j < bytes->length; ++j) {
       unsigned char c = (unsigned char)bytes->bytes[j];
+      if (q->required_columns) {
+        if (c == q->separator || c == q->delimiter) {
+          if (!a->has_field && a->separators < 64 &&
+              (q->required_columns & (UINT64_C(1) << a->separators)))
+            note(a, SG_ACT_STREAM_BLANK, event->site, event->ordinal);
+          a->has_field = false;
+        } else
+          a->has_field = true;
+      }
       if (c == q->delimiter) {
         if (a->separators != q->columns - 1u)
           note(a, SG_ACT_STREAM_COLUMNS, event->site, event->ordinal);
@@ -3696,6 +3706,11 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
   return SHELL_DEP_OK;
 }
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->stream && rule->stream->required_columns) {
+    unsigned n = rule->stream->columns;
+    if (!n || n > 64 || (n < 64 && (rule->stream->required_columns >> n)))
+      return true;
+  }
   if (rule->stream && rule->stream->columns &&
       rule->stream->separator == rule->stream->delimiter)
     return true;

@@ -19169,7 +19169,35 @@ static void separator_in_an_operand_creates_an_extra_column(void) {
   CHECK(got.status == SG_EFFECT_UNKNOWN);
 }
 
+static void empty_required_column_survives_exact_arity(void) {
+  const char *s = "printf '%s=%s\\n' a 1 b 2";
+  shell_act_entry_t e = clean;
+  shell_act_io_t io = {.print_stream = true,
+                       .read_mask = 1,
+                       .write_mask = 6,
+                       .resolve = io_answer};
+  e.io = &io;
+  e.scalar_output = true;
+  e.extended_loops = true;
+  e.brace_groups = true;
+  sg_act_transcript_t stream = {.exact_arity = true,
+                                .columns = 2,
+                                .separator = '=',
+                                .delimiter = '\n',
+                                .required_columns = 2};
+  sg_act_rule_t rule = {.stream = &stream};
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "printf '%s=%s\\n' a 1 b ''";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_STREAM_BLANK);
+  stream.required_columns = 4;
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_UNKNOWN);
+}
+
 int main(void) {
+  empty_required_column_survives_exact_arity();
   separator_in_an_operand_creates_an_extra_column();
   encoder_groups_need_complete_tuples();
   column_join_preserves_explicit_empties();

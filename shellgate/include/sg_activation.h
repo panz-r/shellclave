@@ -324,6 +324,8 @@ typedef struct {
   unsigned columns;
   unsigned char separator; /* Nonzero columns: exact delimited width, require a
                               terminated final row and a distinct separator. */
+  uint64_t required_columns; /* Bit j demands payload in column j+1. Requires
+                                columns 1..64. */
 } sg_act_transcript_t;
 /* Policy over successfully materialized scalar outputs, not arbitrary
  * shell assignments. Names and values borrow the source bank. */
@@ -1294,6 +1296,7 @@ typedef enum {
   SG_ACT_STREAM_FORMAT,
   SG_ACT_STREAM_OPERAND,
   SG_ACT_STREAM_COLUMNS,
+  SG_ACT_STREAM_BLANK,
   SG_ACT_TRANSCRIPT,
   SG_ACT_WRITE_ARGUMENT,
   SG_ACT_WRITE_BUDGET,
