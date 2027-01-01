@@ -6286,7 +6286,8 @@ static shell_dep_error_t audit_position(void *opaque, const act_position_t *v) {
   if (!selected_frame(f, v->call) || !f->cursor)
     return SHELL_DEP_OK;
   const sg_act_cursor_t *q = f->cursor;
-  if (q->advance && !v->replace && (v->raw || !v->amount))
+  if ((q->advance && !v->replace && (v->raw || !v->amount)) ||
+      v->after.count < q->reserve)
     frame_note(a, v->call, SG_ACT_FRAME_STALL, v->raw);
   if (q->immutable && (v->replace || (!v->raw && v->amount)))
     frame_note(a, v->call, SG_ACT_FRAME_MUTATED, v->raw);

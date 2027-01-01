@@ -37394,6 +37394,7 @@ static void shift_progress(void) {
     sg_act_cursor_t cursor = {0};
     q.cursor = &cursor;
     cursor.advance = true;
+    cursor.reserve = 1;
     sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
     CHECK(got.status == SG_EFFECT_NO_MATCH);
     {
@@ -37411,6 +37412,19 @@ static void shift_progress(void) {
     }
     {
       char other[4096] = "f(){ shift 3 || :; }; f A";
+      unsigned length = (unsigned)strlen(other);
+      shell_act_numbers_t alt;
+      shell_source_span_t slots[41];
+      CHECK(shell_act_prepare_numbers(other, length, sizeof other, -8, 41,
+                                      slots, &alt) == SHELL_DEP_OK);
+      shell_act_entry_t view = e;
+      view.bank_size = alt.used;
+      view.numbers = &alt;
+      sg_act_result_t bad = sg_act_evaluate(other, length, &view, &rule);
+      CHECK(bad.finding == SG_ACT_FRAME_STALL);
+    }
+    {
+      char other[4096] = "f(){ set --; }; f A";
       unsigned length = (unsigned)strlen(other);
       shell_act_numbers_t alt;
       shell_source_span_t slots[41];

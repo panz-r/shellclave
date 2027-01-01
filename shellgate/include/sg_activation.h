@@ -1684,8 +1684,10 @@ typedef struct {
 typedef struct {
   bool immutable; /* Reject even equal replacement, not shift 0 or a failed
                      shift. */
-  /* Every reached shift must consume a positive prefix successfully. */
+  /* Every reached shift must consume a positive prefix successfully.
+   * Keep at least reserve entries after a transaction, including set. */
   bool advance;
+  unsigned reserve;
 } sg_act_cursor_t;
 /* Per actual activation of the exact definition name span in this
  * immutable source. Setup failures do not enter a function. */
