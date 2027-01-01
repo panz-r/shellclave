@@ -3525,6 +3525,16 @@ static void product_claim(audit_t *a, const shell_act_request_t *r,
     tuple_note(a, r, SG_ACT_PRODUCT_ORIGIN, field);
     return;
   }
+  if (a->rule->product->current_pass) {
+    const shell_act_iteration_t *it = r->iteration;
+    shell_source_span_t value = r->args.fields[field - 1];
+    if (!it || !it->name.length || it->guard ||
+        (it->by_key ? it->element.start : it->item.start) != value.start ||
+        (it->by_key ? it->element.length : it->item.length) != value.length) {
+      tuple_note(a, r, SG_ACT_PRODUCT_PASS, field);
+      return;
+    }
+  }
   uint64_t bit = UINT64_C(1) << ref.rank;
   if (a->rule->product->attempts &&
       ++a->rank_attempts[ref.rank] > a->rule->product->attempts &&

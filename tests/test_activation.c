@@ -31086,7 +31086,43 @@ static void implicit_cells_preserve_subgroup_identity_and_default_bytes(void) {
         seen.width[1] == 8);
 }
 
+static void prior_loop_value_cannot_claim_current_pass(void) {
+  char bank[4096] = "for x in {x,x}; do if probe; then prior=\"$x\"; fi; send "
+                    "\"$prior\"; done";
+  unsigned n = strlen(bank);
+  shell_source_span_t words[] = {FIELD(9, 5)};
+  shell_product_t records[1];
+  shell_product_table_t table = {0};
+  CHECK(shell_product_prepare(bank, n, sizeof bank, words, 1, records,
+                              &table) == SHELL_DEP_OK);
+  shell_act_entry_t e = clean;
+  e.products = &table;
+  e.bank_size = table.used;
+  st_policy_t *b = shape("send *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = b}, {.shape = z}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  st_policy_t *allow = shape("x");
+  sg_act_tuples_t tuples = {.first = 1, .width = 1, .allowed = allow};
+  f[0].tuples = &tuples;
+  sg_act_product_rule_t product = {.word = words[0], .complete = true};
+  rule.product = &product;
+  tuples.claim = 1;
+  e.extended_loops = true;
+  product.current_pass = true;
+  f[1].raw = 0;
+  sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.claimed_ranks == 3);
+  f[1].alternative = true;
+  f[1].other = 1;
+  sg_act_paths_t paths = sg_act_paths(bank, n, &e, &rule);
+  CHECK(!paths.complete);
+  st_policy_free(allow);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  prior_loop_value_cannot_claim_current_pass();
   implicit_cells_preserve_subgroup_identity_and_default_bytes();
   array_initializer_reads_original_map_not_partial_stores();
   array_product_splice_keeps_empty_argument_and_duplicates();

@@ -1021,6 +1021,8 @@ typedef struct {
   bool once;         /* No second accepted use of the same rank. */
   unsigned attempts; /* Optional nonzero cap, includes failed uses. */
   bool ordered; /* No first settlement before every earlier emitted rank. */
+  bool current_pass; /* Exact item of the innermost active list. For a key loop
+                        select its paired value. */
 } sg_act_product_rule_t;
 struct sg_act_companion {
   bool dispatched, by_argument; /* Innermost case must match this option
@@ -2116,6 +2118,7 @@ typedef enum {
   SG_ACT_PRODUCT_RETRY,
   SG_ACT_PRODUCT_REPEAT,
   SG_ACT_PRODUCT_ORDER,
+  SG_ACT_PRODUCT_PASS,
   SG_ACT_TUPLE_WIDTH,
   SG_ACT_TUPLE_DENIED,
   SG_ACT_TUPLE_AXES,
