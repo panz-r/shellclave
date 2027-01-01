@@ -120,6 +120,8 @@ typedef struct {
   /* With source_family, spend this request's one-shot eligibility
    * on the first permitted attempt, even across distinct dispatches. */
   bool consume_source;
+  /* With source_family, require the same committed loop pass. */
+  bool pass_source;
 } sg_act_handler_t;
 /* Bit i addresses final descriptor i (0..9). Unset bits impose no
  * condition. A grant describes a capability, never actual byte use. */
