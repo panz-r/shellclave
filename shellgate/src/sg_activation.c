@@ -2365,24 +2365,31 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
   if (r->worker || r->stage || !r->fds || !r->fds->slot[1].writable)
     return SHELL_DEP_EUNMODELED;
   shell_act_bytes_t bytes = {0};
+  if (encode && encode->repeat && (!spec->field || !encode->columns))
+    return SHELL_DEP_EUNMODELED;
   unsigned cursor = spec->field;
-  if (encode && !put_span(&bytes, encode->prefix))
-    return SHELL_DEP_ETRUNC;
-  if (encode && encode->columns) {
-    if (!spec->field || encode->columns > r->args.count - cursor + 1u)
-      return SHELL_DEP_EUNMODELED;
-    for (unsigned j = 0; j < encode->columns; ++j) {
-      if (j && !put_span(&bytes, encode->separator))
-        return SHELL_DEP_ETRUNC;
-      shell_source_span_t x = r->args.fields[cursor - 1 + j];
-      if (!encode_span(&bytes, r->source + x.start, x.length, encode))
-        return SHELL_DEP_ETRUNC;
-    }
-  } else if (!encode_span(&bytes, r->source + span.start, span.length,
-                          encode))
-    return SHELL_DEP_ETRUNC;
-  if (encode && !put_span(&bytes, encode->suffix))
-    return SHELL_DEP_ETRUNC;
+  do {
+    if (encode && !put_span(&bytes, encode->prefix))
+      return SHELL_DEP_ETRUNC;
+    if (encode && encode->columns) {
+      if (!spec->field || encode->columns > r->args.count - cursor + 1u)
+        return SHELL_DEP_EUNMODELED;
+      for (unsigned j = 0; j < encode->columns; ++j) {
+        if (j && !put_span(&bytes, encode->separator))
+          return SHELL_DEP_ETRUNC;
+        shell_source_span_t x = r->args.fields[cursor - 1 + j];
+        if (!encode_span(&bytes, r->source + x.start, x.length, encode))
+          return SHELL_DEP_ETRUNC;
+      }
+    } else if (!encode_span(&bytes, r->source + span.start, span.length,
+                            encode))
+      return SHELL_DEP_ETRUNC;
+    if (encode && !put_span(&bytes, encode->suffix))
+      return SHELL_DEP_ETRUNC;
+    if (!encode || !encode->repeat)
+      break;
+    cursor += encode->columns;
+  } while (cursor <= r->args.count);
   audit_print(a, &(act_print_t){.source = r->source,
                                 .site = r->site,
                                 .output = &r->fds->slot[1],

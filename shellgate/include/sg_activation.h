@@ -446,6 +446,8 @@ typedef struct {
    * output.field. */
   unsigned columns;
   sg_effect_operand_bytes_t separator;
+  bool repeat; /* Repeat columns-sized groups through the final operand, framing
+                  each group. */
 } sg_act_encoder_t;
 /* Exact stdout of the corresponding admitted form, covering all raw
  * results unless explicitly partitioned. Source-bank span is borrowed. */
