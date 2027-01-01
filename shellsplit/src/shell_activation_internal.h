@@ -243,6 +243,7 @@ typedef struct {
   const shell_act_navigation_t *location;
   shell_act_image_fn image_outcomes;
   void *image_context;
+  unsigned (*choose_directory)(void *, unsigned);
   bool uses_cd;
   bool uses_next;
   bool conditions;

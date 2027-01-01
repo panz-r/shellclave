@@ -553,7 +553,8 @@ typedef unsigned (*shell_act_image_fn)(const char *, shell_source_span_t,
 typedef struct {
   shell_source_span_t cwd;
   /* Exact ordinary cd domain for this source, old cwd and expanded
-   * operand. Return SHELL_ACT_CD_OK or SHELL_ACT_CD_FAIL (or zero
+   * operand. Return a mask of SHELL_ACT_CD_OK and SHELL_ACT_CD_FAIL. Both
+   * means independently feasible at each visit (zero
    * without a proof). Write a canonical bank span on success. No
    * CDPATH search, cdspell, cdable_vars, symlink or logical/physical
    * divergence, output, or side effects beyond directory bookkeeping.

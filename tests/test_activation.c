@@ -24102,6 +24102,15 @@ static unsigned image_result(const char *s, shell_source_span_t site,
   CHECK(site.length && image.length);
   return *(const unsigned *)context;
 }
+static unsigned nav_either(const char *s, shell_source_span_t cwd,
+                           shell_source_span_t target,
+                           shell_source_span_t *next, void *context) {
+  (void)s;
+  (void)cwd;
+  (void)context;
+  *next = target;
+  return SHELL_ACT_CD_OK | SHELL_ACT_CD_FAIL;
+}
 static unsigned nav_answer(const char *s, shell_source_span_t cwd,
                            shell_source_span_t target,
                            shell_source_span_t *next, void *context) {
@@ -25254,7 +25263,37 @@ static void relative_directory_change_retargets_binary_search(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void
+directory_choice_drives_path_grants_and_has_no_direct_default(void) {
+  const char *s = "cd /safe; emit file/work";
+  unsigned n = 19;
+  shell_act_navigation_t loc = {.cwd = FIELD(n, 5)};
+  shell_act_entry_t e = clean;
+  e.location = &loc;
+  e.bank_size = strlen(s);
+  loc.change = nav_either;
+  st_policy_t *p = shape("emit *");
+  sg_act_access_t access = {0};
+  sg_act_form_t f = {
+      .shape = p, .access = &access, .writes_known = true, .write_fields = 1};
+  sg_act_grant_t grant = {.root = {"/safe", 5}, .operations = SG_ACT_WRITE};
+  sg_act_rule_t rule = {.forms = &f,
+                        .count = 1,
+                        .check_access = true,
+                        .grants = &grant,
+                        .grant_count = 1};
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_UNKNOWN);
+  sg_act_paths_t got = sg_act_paths(s, n, &e, &rule);
+  CHECK(got.witness.finding == SG_ACT_ACCESS &&
+        got.witness.report.directory_failures == 1);
+  rule.check_access = false;
+  got = sg_act_paths(s, n, &e, &rule);
+  CHECK(got.complete && got.routes == 2);
+  st_policy_free(p);
+}
+
 int main(void) {
+  directory_choice_drives_path_grants_and_has_no_direct_default();
   relative_directory_change_retargets_binary_search();
   function_changes_parent_directory_unless_executed_in_a_child();
   directory_failure_keeps_the_last_successful_base();

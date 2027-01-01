@@ -1218,6 +1218,12 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         return SHELL_DEP_EUNMODELED;
       unsigned domain =
           nav->change(p->source, m->jobs.cwd, target, &next_dir, nav->context);
+      if (domain == (SHELL_ACT_CD_OK | SHELL_ACT_CD_FAIL)) {
+        if (!p->choose_directory)
+          return SHELL_DEP_EUNMODELED;
+        domain = p->choose_directory(m->context, 2) ? SHELL_ACT_CD_FAIL
+                                                    : SHELL_ACT_CD_OK;
+      }
       if (domain == SHELL_ACT_CD_OK) {
         if (!act_directory_name(p->source, p->bank_size, next_dir) ||
             (absolute && !same(p->source, target, next_dir)))

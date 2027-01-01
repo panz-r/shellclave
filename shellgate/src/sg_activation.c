@@ -202,7 +202,7 @@ typedef struct {
   bool concurrent_inputs;
   unsigned char input_attempts[SHELL_ACT_ARGS];
   const unsigned char *choices;
-  unsigned short widths[2 * SHELL_ACT_EVENTS + 3 * ACT_STEPS + 1];
+  unsigned short widths[2 * SHELL_ACT_EVENTS + 4 * ACT_STEPS + 1];
   uint64_t emitted[SHELL_ACT_STAGES];
   const sg_act_stream_t *streams[SHELL_ACT_STAGES];
   struct {
@@ -4289,7 +4289,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
            max_masked = 0;
   unsigned min_dispatches = UINT32_MAX, max_dispatches = 0,
            min_arms = UINT32_MAX, max_arms = 0, max_forced = 0;
-  unsigned char choices[2 * SHELL_ACT_EVENTS + 3 * ACT_STEPS + 1] = {0};
+  unsigned char choices[2 * SHELL_ACT_EVENTS + 4 * ACT_STEPS + 1] = {0};
   uint32_t may_pending = 0, must_pending = UINT32_MAX;
   uint32_t may_collected = 0, must_collected = UINT32_MAX, may_due = 0,
            must_due = UINT32_MAX;
@@ -4354,6 +4354,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
     if (rule->input && rule->input->resume_suffix)
       p.on_remaining = audit_remaining;
     p.choose_job = choose_rank;
+    p.choose_directory = choose_rank;
     p.choose_image = choose_rank;
     p.choose_open = choose_open;
     if (rule->ledger) {
