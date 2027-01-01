@@ -344,6 +344,13 @@ bool sg_act_sources(const shell_act_entry_t *entry, const sg_act_rule_t *rule,
 }
 static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
   shell_source_span_t site;
+  unsigned forbidden = a->result.report.fixed_used & ~a->rule->fixed_allowed;
+  if (a->rule->check_fixed && forbidden) {
+    note(a, SG_ACT_FIXED_BUILTIN,
+         a->result.report.fixed_site[shell_ctz64(forbidden)], 0);
+    a->result.status = SG_EFFECT_MATCH;
+    return;
+  }
   if (a->rule->check_sources &&
       !sg_act_sources(entry, a->rule, &a->result.report, &site)) {
     note(a, SG_ACT_SOURCE_VERSION, site, 0);

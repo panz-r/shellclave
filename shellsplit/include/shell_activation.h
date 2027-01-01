@@ -54,11 +54,19 @@ shell_dep_error_t shell_act_netargv(const shell_act_request_t *request,
                                     char *bytes, size_t capacity,
                                     size_t *written) SHELL_NONNULL(1, 4);
 
+enum {
+  SHELL_ACT_FIXED_TRUE = 1,
+  SHELL_ACT_FIXED_FALSE = 2,
+  SHELL_ACT_FIXED_COLON = 4
+};
 /* Summary of a fully proved finite route. aborted is a shell exit,
  * not simply a nonzero final byte. Unresolved reached requests never
  * manufacture successful completion. */
 typedef struct {
   unsigned requests, steps, calls, peak_depth;
+  unsigned
+      fixed_used; /* Reached true, false and colon; not arbitrary builtins. */
+  shell_source_span_t fixed_site[3]; /* First site indexed by bit number. */
   /* Bit j and first_read[j] identify a reached bank entry, not a
    * lexical mention. Site offsets are in the same source bank. */
   uint32_t read_set;

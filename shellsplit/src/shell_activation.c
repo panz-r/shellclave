@@ -644,7 +644,13 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         m->worker = 0;
         raw = 0;
       }
-    } else if (op->kind != ACT_FIXED)
+    } else if (op->kind == ACT_FIXED) {
+      unsigned k = op->value ? 1u : op->head.length == 1 ? 2u : 0u;
+      unsigned flag = 1u << k;
+      if (!(m->report.fixed_used & flag))
+        m->report.fixed_site[k] = op->site;
+      m->report.fixed_used |= flag;
+    } else
       return SHELL_DEP_EUNMODELED;
     /* A selected arm or iteration already applied errexit at its
      * reached commands. A skipped AND/OR suffix can leave a nonzero

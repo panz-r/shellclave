@@ -83,6 +83,9 @@ typedef struct {
   /* Borrow exact definition name spans in this same immutable source.
    * A call-site spelling, even with equal bytes, cannot grant a body. */
   bool check_functions;
+  /* Scope only true, false and colon. Use SHELL_ACT_FIXED_* bits. */
+  bool check_fixed;
+  unsigned fixed_allowed;
   const shell_source_span_t *functions;
   size_t function_count;
   const uint64_t *tools;
@@ -157,6 +160,7 @@ typedef enum {
   SG_ACT_SOURCE_VERSION,
   SG_ACT_TOOL,
   SG_ACT_FUNCTION,
+  SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
   SG_ACT_EXIT_FAILED,
   SG_ACT_EXIT_MISSING,
