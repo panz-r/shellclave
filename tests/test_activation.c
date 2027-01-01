@@ -26229,7 +26229,31 @@ static void option_steps_preserve_cluster_offset_and_argument_occurrence(void) {
         !out.raw);
 }
 
+static void
+reached_getopts_assigns_actual_values_and_returns_one_only_at_end(void) {
+  const char *s = "f(){ while getopts ab: o; do show \"$o\"; done; final "
+                  "\"$o\"; }; f -abVAL tailOPTARG?";
+  unsigned n = 74;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(r.scans == 3 && r.scan_ends == 1 && r.cursor.index == 2 &&
+        seen.count == 3 &&
+        seen.arg[0] == (unsigned)(strstr(s, "-abVAL") - s) + 1u &&
+        seen.arg[1] == seen.arg[0] + 1u && seen.arg[2] == n + 6u && !r.status);
+  e.parser = NULL;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  reached_getopts_assigns_actual_values_and_returns_one_only_at_end();
   option_steps_preserve_cluster_offset_and_argument_occurrence();
   wrapper_and_helper_do_not_share_an_implicit_working_directory();
   entry_relative_keys_survive_cd_only_when_the_effect_still_names_the_same_file();

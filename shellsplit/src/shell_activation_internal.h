@@ -137,6 +137,7 @@ typedef enum {
   ACT_PRINT_STREAM,
   ACT_PERSIST,
   ACT_CD,
+  ACT_OPTIONS,
   ACT_MASK,
   ACT_MASK_CAPTURE,
   ACT_PWD,
@@ -252,6 +253,8 @@ typedef struct {
   const shell_source_span_t *mask_spellings;
   unsigned spelling_count;
   shell_dep_error_t (*on_mask)(void *, unsigned, shell_source_span_t, unsigned);
+  const shell_act_parser_t *parser;
+  bool uses_parser;
   bool uses_mask;
   unsigned entry_mask; /* Encoded as value + 1; zero disables tracking. */
   bool uses_cd;

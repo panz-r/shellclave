@@ -315,6 +315,26 @@ typedef struct {
   shell_source_span_t
       destination; /* Empty when no -p assignment was requested. */
 } shell_act_join_t;
+/* Actual getopts coordinates, both one-based. offset is the byte
+ * position after the leading dash (one at a fresh boundary). */
+typedef struct {
+  unsigned index, offset;
+} shell_act_scan_pos_t;
+typedef struct {
+  shell_act_scan_pos_t before, after;
+  unsigned char option, raw; /* End is 1, parser diagnostics return 0. */
+  shell_source_span_t letter, argument; /* Original input occurrences.
+                                         * End has no letter. An empty present
+                                         * argument still has an occurrence. */
+  bool present, marker; /* OPTARG assigned; consumed an explicit --. */
+} shell_act_option_t;
+/* Fresh OPTIND=1, no pending cluster, ordinary writable OPTARG
+ * and option destinations, disabled localvar_inherit and no traps
+ * on writes. Supply immutable bank spellings of OPTARG and ?.
+ * Treat diagnostics as unobserved, not stdout data. */
+typedef struct {
+  shell_source_span_t optarg, question;
+} shell_act_parser_t;
 /* The provider receives only a reached request. The source and argv
  * borrow immutable storage for this callback. Supply a known raw byte
  * under an explicit invocation contract, or return EUNMODELED. This
@@ -488,6 +508,8 @@ typedef struct {
   bool mask_known;
   unsigned mask; /* Final parent mask when known. */
   unsigned mask_changes, mask_failures;
+  unsigned scans, scan_ends; /* Include failed end probes, not setup failure. */
+  shell_act_scan_pos_t cursor; /* Root at completion, zero without parser. */
   unsigned directory_changes, directory_failures; /* Actual cd results. */
   unsigned failed_boundary; /* Requests preceding the first image error. */
   unsigned image_failures;  /* Attempts, not external requests. */
@@ -592,6 +614,7 @@ enum { SHELL_ACT_CD_OK = 1, SHELL_ACT_CD_FAIL = 2 };
  * on refusal. Only the reserved public entry point checks source syntax. */
 typedef struct {
   bool clean_entry, ordinary_bindings;
+  const shell_act_parser_t *parser; /* NULL disables activation getopts. */
   /* Opt into the Bash mask builtin with exact nine permission bits.
    * No ACL, actual file permission or creation claim. */
   bool track_mask;
@@ -800,19 +823,6 @@ shell_dep_error_t shell_act_umask(const char *text, size_t length,
                                   unsigned before, unsigned *after,
                                   unsigned char *raw) SHELL_NONNULL(1, 4, 5);
 
-/* Actual getopts coordinates, both one-based. offset is the byte
- * position after the leading dash (one at a fresh boundary). */
-typedef struct {
-  unsigned index, offset;
-} shell_act_scan_pos_t;
-typedef struct {
-  shell_act_scan_pos_t before, after;
-  unsigned char option, raw; /* End is 1, parser diagnostics return 0. */
-  shell_source_span_t letter, argument; /* Original input occurrences.
-                                         * End has no letter. An empty present
-                                         * argument still has an occurrence. */
-  bool present, marker; /* OPTARG assigned; consumed an explicit --. */
-} shell_act_option_t;
 /* Apply one step to a certified current vector and cursor. All fields
  * and header spans borrow disjoint-from-out, in-bounds, NUL-free bytes
  * in bank. Empty vectors may use NULL fields. Use an ordinary writable

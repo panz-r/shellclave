@@ -187,6 +187,11 @@ typedef struct {
   shell_act_report_t report;
   act_stack_t stack;
   act_frame_t root;
+  struct {
+    shell_act_scan_pos_t pos;
+    shell_source_span_t cluster;
+    unsigned owner;
+  } scanner;
   act_jobs_t jobs;
   act_registration_t registration;
   unsigned exit_depth, exit_activation;
@@ -1281,6 +1286,53 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         m->execfail = op->value != 0;
         raw = 0;
       }
+      goto complete_command;
+    }
+    if (op->kind == ACT_OPTIONS) {
+      if (!p->parser || m->worker || m->stage || m->reading || !frame)
+        return SHELL_DEP_EUNMODELED;
+      shell_act_args_t data = args;
+      shell_source_span_t spec = p->words[op->words].bytes;
+      shell_source_span_t name = p->words[op->words + 1u].bytes;
+      shell_act_scan_pos_t pos = m->scanner.pos;
+      unsigned owner = m->activations[m->stack.depth];
+      if (pos.offset != 1u) {
+        if (pos.index > data.count || m->scanner.owner != owner)
+          return SHELL_DEP_EUNMODELED;
+        shell_source_span_t active = data.fields[pos.index - 1u];
+        if (active.start != m->scanner.cluster.start ||
+            active.length != m->scanner.cluster.length)
+          return SHELL_DEP_EUNMODELED;
+      } else if (pos.index > data.count + 1u)
+        pos.index = data.count + 1u;
+      shell_act_option_t scan;
+      shell_dep_error_t st =
+          shell_act_option_step(p->source, spec, name, data, pos, &scan);
+      if (st)
+        return st;
+      shell_source_span_t value = scan.option == '?' ? p->parser->question
+                                  : scan.option == ':'
+                                      ? (shell_source_span_t){spec.start, 1}
+                                      : scan.letter;
+      act_binding_t arg = {.name = p->parser->optarg,
+                           .value = scan.argument,
+                           .kind =
+                               scan.present ? ACT_BIND_BYTES : ACT_BIND_UNSET};
+      st = act_store(&m->jobs, p->source,
+                     (act_binding_t){.name = name, .value = value});
+      if (!st)
+        st = act_store(&m->jobs, p->source, arg);
+      if (st)
+        return st;
+      binding_event(m, name);
+      binding_event(m, arg.name);
+      m->scanner.pos = scan.after;
+      m->scanner.owner = owner;
+      if (scan.after.offset != 1u)
+        m->scanner.cluster = data.fields[scan.after.index - 1u];
+      ++m->report.scans;
+      m->report.scan_ends += scan.raw;
+      raw = scan.raw;
       goto complete_command;
     }
     if (op->kind == ACT_MASK || op->kind == ACT_MASK_CAPTURE) {
@@ -3123,6 +3175,8 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
     if (checked)
       return checked;
   }
+  if (p->parser)
+    m.scanner.pos = (shell_act_scan_pos_t){1, 1};
   m.jobs.initial = p->initial;
   m.jobs.initial_count = p->initial_count;
   for (unsigned i = 0; i < p->initial_count; ++i) {
@@ -3142,6 +3196,7 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
   m.report.mask_known = m.jobs.creation != 0;
   if (m.report.mask_known)
     m.report.mask = m.jobs.creation - 1u;
+  m.report.cursor = m.scanner.pos;
   m.report.cwd = m.jobs.cwd;
   m.report.glob_options = m.options;
   m.report.fatal_image = result.reason == ACT_IMAGE_ERROR;
@@ -4007,6 +4062,12 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
     } else if (p->io && p->io->print_stream && spelling(s, r->head, "pwd") &&
                !r->count) {
       op.kind = ACT_PWD;
+    } else if (spelling(s, r->head, "getopts")) {
+      if (r->count != 2 || op.override_path || op.environment_name.length ||
+          r->words[0].role != ACT_LITERAL || r->words[1].role != ACT_LITERAL)
+        return SHELL_DEP_EUNMODELED;
+      op.kind = ACT_OPTIONS;
+      p->uses_parser = true;
     } else if (spelling(s, r->head, "umask")) {
       if (op.override_path || op.environment_name.length)
         return SHELL_DEP_EUNMODELED;
@@ -5487,6 +5548,19 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
   out->image_context = entry->image_context;
   if (out->uses_mask && !entry->track_mask)
     return SHELL_DEP_EUNMODELED;
+  if (out->uses_parser && !entry->parser)
+    return SHELL_DEP_EUNMODELED;
+  if (entry->parser) {
+    const shell_act_parser_t *q = entry->parser;
+    if (entry->bank_size < n || entry->bank_size > 65536u ||
+        q->optarg.start > entry->bank_size ||
+        q->optarg.length > entry->bank_size - q->optarg.start ||
+        !spelling(s, q->optarg, "OPTARG") ||
+        q->question.start >= entry->bank_size || q->question.length != 1 ||
+        s[q->question.start] != '?')
+      return SHELL_DEP_EUNMODELED;
+    out->parser = q;
+  }
   if (entry->track_mask) {
     if (entry->initial_mask > 0777u)
       return SHELL_DEP_EUNMODELED;
