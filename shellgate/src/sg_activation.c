@@ -1062,10 +1062,17 @@ static shell_dep_error_t close_pipeline(void *opaque,
   }
   if (a->streams[0] && a->streams[0]->require)
     pipe_note(a, run, SG_ACT_PIPE_SUPPLIER, 1);
-  if (a->joint)
-    for (unsigned j = 0; j < run->count; j++)
-      if (!run->requests[j])
-        return SHELL_DEP_EUNMODELED;
+  if (a->joint) {
+    if (run->setup_failed)
+      return SHELL_DEP_EUNMODELED;
+    for (unsigned j = 0; j < run->count; j++) {
+      if (run->requests[j])
+        continue;
+      for (unsigned i = 0; i < a->joint->rows; i++)
+        if (a->joint->bytes[i * run->count + j] != run->bytes[j])
+          return SHELL_DEP_EUNMODELED;
+    }
+  }
   /* Stage outcome rules. */
   return SHELL_DEP_OK;
 }

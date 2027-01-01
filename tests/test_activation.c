@@ -9744,7 +9744,48 @@ static void joint_tables_belong_to_one_source_owner(void) {
   st_policy_free(c);
 }
 
+static void constant_stages_constrain_every_declared_tuple(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  e.foreground_pipes = true;
+  st_policy_t *a = shape("alpha"), *b = shape("beta"), *c = shape("gamma");
+  sg_act_form_t f[] = {{.shape = a, .raw = 7}, {.shape = b}, {.shape = c}};
+  sg_act_pipeline_rule_t pipes = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .pipeline = &pipes};
+  const char *s;
+  sg_act_result_t r;
+  e.pipefail = true;
+  f[0].alternative = true;
+  f[0].other = 0;
+  f[1].alternative = true;
+  f[1].other = 9;
+  unsigned char matrix[] = {7, 0, 0, 9};
+  sg_act_joint_t joint = {.bytes = matrix, .rows = 2, .width = 2};
+  pipes.joint = &joint;
+  (void)r;
+  sg_act_paths_t paths;
+  s = "alpha | false";
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_UNKNOWN);
+  matrix[1] = matrix[3] = 1;
+  s = "alpha | false";
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.routes == 2 && paths.normal[0] == 2);
+  s = "alpha <bad | false";
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_UNKNOWN);
+  matrix[3] = 0;
+  s = "alpha | false";
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_UNKNOWN);
+  st_policy_free(a);
+  st_policy_free(b);
+  st_policy_free(c);
+}
+
 int main(void) {
+  constant_stages_constrain_every_declared_tuple();
   joint_tables_belong_to_one_source_owner();
   equal_stage_marginals_can_have_different_success_routes();
   stream_settings_do_not_bleed_across_siblings();
