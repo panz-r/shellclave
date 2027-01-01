@@ -527,12 +527,19 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       } else
         raw = 0;
     } else if (op->kind == ACT_WHILE || op->kind == ACT_UNTIL) {
-      ++m->report.loops;
+      shell_act_iteration_t visit = {
+          .owner = ++m->report.loops, .site = op->site, .outer = m->iteration};
       act_completion_t edge = current;
       raw = 0;
       for (;;) {
+        visit.guard = true;
+        visit.id = 0;
+        ++visit.pass;
+        ++m->report.guard_visits;
+        m->iteration = &visit;
         shell_dep_error_t st =
             walk(m, body, op->then_start, true, iterator, &edge);
+        m->iteration = visit.outer;
         if (st != SHELL_DEP_OK)
           return st;
         if (edge.reason != ACT_FALLTHROUGH) {
@@ -541,8 +548,11 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         }
         if ((edge.byte != 0) == (op->kind == ACT_WHILE))
           break;
-        ++m->report.iterations;
+        visit.guard = false;
+        visit.id = ++m->report.iterations;
+        m->iteration = &visit;
         st = walk(m, op->then_start, op->end, context.tested, iterator, &edge);
+        m->iteration = visit.outer;
         if (st != SHELL_DEP_OK)
           return st;
         if (loop_done(&edge)) {

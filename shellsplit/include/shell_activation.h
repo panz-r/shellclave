@@ -70,6 +70,7 @@ typedef struct shell_act_iteration {
   const struct shell_act_iteration *outer;
   shell_source_span_t site, name, item;
   unsigned owner, pass, id;
+  bool guard; /* Prospective pass only. id is zero on guard probes. */
 } shell_act_iteration_t;
 /* The provider receives only a reached request. The source and argv
  * borrow immutable storage for this callback. Supply a known raw byte
@@ -129,7 +130,7 @@ typedef struct {
   unsigned requests, steps, calls, peak_depth;
   /* Dynamic loop executions include reached zero-pass owners. Iterations
    * count actual body entries, even those ending in immediate transfer. */
-  unsigned loops, iterations;
+  unsigned loops, iterations, guard_visits;
   unsigned
       fixed_used; /* Reached true, false and colon; not arbitrary builtins. */
   shell_source_span_t fixed_site[3]; /* First site indexed by bit number. */

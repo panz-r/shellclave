@@ -105,6 +105,7 @@ static void canonical_call_fields_do_not_reparse_values(void) {
 typedef struct {
   unsigned count;
   unsigned workers[128];
+  bool guard[128];
   unsigned pass[128], item[128], parent[128];
   unsigned fields[128], globs[128];
   uint64_t executables[128];
@@ -122,6 +123,7 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
   s->workers[n] = r->worker;
   if (r->iteration) {
     s->pass[n] = r->iteration->pass;
+    s->guard[n] = r->iteration->guard;
     s->item[n] = r->iteration->item.start;
     s->parent[n] = r->iteration->outer ? r->iteration->outer->id : 0;
   }
@@ -5956,7 +5958,22 @@ static void item_identity_outlives_iterator_rebinding(void) {
         !seen.pass[2] && s[seen.item[1]] == 'B' && s[seen.arg[1]] == 'o');
 }
 
+static void guard_visits_are_not_phantom_iterations(void) {
+  const char *s = "for x in A B; do while probe; do op; done; done";
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  seen_t seen = {.status = {0, 0, 1, 1}};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        report.loops == 3 && report.iterations == 3 &&
+        report.guard_visits == 3 && seen.count == 4 && seen.guard[0] &&
+        !seen.guard[1] && seen.guard[2] && seen.pass[2] == 2 &&
+        seen.parent[2] == 1 && seen.parent[3] == 3);
+}
+
 int main(void) {
+  guard_visits_are_not_phantom_iterations();
   item_identity_outlives_iterator_rebinding();
   empty_and_skipped_loops_are_distinct();
   shift_uses_full_runtime_count();
