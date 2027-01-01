@@ -55,6 +55,9 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
   for (unsigned i = 0; i < r->args.count; ++i) {
     shell_source_span_t arg = r->args.fields[i];
     const char *word = r->source + arg.start;
+    if (spec->stop.length && spec->stop.length == arg.length &&
+        !memcmp(word, spec->stop.data, arg.length))
+      break;
     if (arg.length < 2 || word[0] != '-')
       continue;
     const sg_act_option_t *hit = NULL;
