@@ -518,3 +518,86 @@ shell_dep_error_t act_inventory(const char *s, size_t length,
   *out = inv;
   return SHELL_DEP_OK;
 }
+
+static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
+                                      act_link_t incoming, bool function) {
+  if (p->count == ACT_OPS || r->count > ACT_WORDS - p->used)
+    return SHELL_DEP_ETRUNC;
+  act_op_t op = {.kind = ACT_REQUEST,
+                 .site = r->site,
+                 .head = r->head,
+                 .incoming = incoming,
+                 .words = p->used,
+                 .count = r->count};
+  for (unsigned d = 0; d < p->definitions; ++d)
+    if (same(p->source, r->head, p->defs[d].name)) {
+      op.kind = ACT_CALL;
+      op.definition = d;
+      break;
+    }
+  for (unsigned i = 0; i < r->count; ++i) {
+    if (!function && r->words[i].role != ACT_LITERAL)
+      return SHELL_DEP_EUNMODELED;
+    p->words[p->used++] = r->words[i];
+  }
+  p->ops[p->count++] = op;
+  return SHELL_DEP_OK;
+}
+static shell_dep_error_t
+compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
+             unsigned end, bool function, shell_source_span_t iterator,
+             unsigned depth) {
+  if (depth > 8u)
+    return SHELL_DEP_ETRUNC;
+  const char *s = p->source;
+  unsigned at = newlines(s, start, end);
+  if (at >= end)
+    return SHELL_DEP_EUNMODELED;
+  act_link_t link = ACT_ALWAYS;
+  while (at < end) {
+    for (size_t j = 0; j < inv->count; ++j)
+      if (inv->spans[j].start == at)
+        return SHELL_DEP_EUNMODELED;
+    act_request_t request;
+    shell_dep_error_t st = act_request(s, at, end, iterator, &request);
+    if (st != SHELL_DEP_OK)
+      return st;
+    st = emit_request(p, &request, link, function);
+    if (st != SHELL_DEP_OK)
+      return st;
+    link = request.next;
+    at = newlines(s, request.after, end);
+  }
+  return link == ACT_ALWAYS ? SHELL_DEP_OK : SHELL_DEP_EUNMODELED;
+}
+shell_dep_error_t act_compile(const char *s, size_t length,
+                              act_program_t *out) {
+  act_inventory_t inv;
+  shell_dep_error_t st = act_inventory(s, length, &inv);
+  if (st != SHELL_DEP_OK)
+    return st;
+  act_program_t p = {
+      .source = s, .definitions = inv.definitions, .errexit = inv.errexit};
+  for (unsigned j = 0; j < p.definitions; ++j) {
+    const shell_loop_span_t *span = inv.spans + inv.functions[j];
+    p.defs[j].name =
+        (shell_source_span_t){(unsigned)span->name_start,
+                              (unsigned)(span->name_end - span->name_start)};
+  }
+  for (unsigned j = 0; j < p.definitions; ++j) {
+    const shell_loop_span_t *span = inv.spans + inv.functions[j];
+    p.defs[j].begin = p.count;
+    st = compile_list(&p, &inv, (unsigned)span->body_start,
+                      (unsigned)span->body_end, true, (shell_source_span_t){0},
+                      0);
+    if (st != SHELL_DEP_OK)
+      return st;
+    p.defs[j].end = p.count;
+  }
+  p.entry = p.count;
+  st = compile_list(&p, &inv, inv.root, (unsigned)length, false,
+                    (shell_source_span_t){0}, 0);
+  if (st == SHELL_DEP_OK)
+    *out = p;
+  return st;
+}

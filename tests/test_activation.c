@@ -328,7 +328,25 @@ static void only_complete_declaration_prefixes(void) {
     CHECK(act_inventory(bad[i], strlen(bad[i]), &inv) != SHELL_DEP_OK);
 }
 
+static void source_links_forward_calls_and_rejects_bad_suffix(void) {
+  act_program_t p;
+  const char *source =
+      "outer(){ inner \"$1\"; a \"$1\"; }; inner(){ b \"$1\"; }; outer Q";
+  CHECK(act_compile(source, strlen(source), &p) == SHELL_DEP_OK &&
+        p.definitions == 2 && p.entry == 3);
+  seen_t s = {.status = {8, 4}};
+  shell_act_report_t r;
+  CHECK(act_analyze(&p, observe, &s, &r) == SHELL_DEP_OK && s.count == 2 &&
+        s.depth[0] == 2 && s.depth[1] == 1 && s.arg[0] == s.arg[1] &&
+        source[s.arg[0]] == 'Q' && r.status == 4);
+  source = "outer(){ a; }; outer; z >out";
+  CHECK(act_compile(source, strlen(source), &p) == SHELL_DEP_EUNMODELED);
+  source = "outer(){ a; }; outer \"$1\"";
+  CHECK(act_compile(source, strlen(source), &p) == SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  source_links_forward_calls_and_rejects_bad_suffix();
   only_complete_declaration_prefixes();
   tokenized_connector_ownership();
   slice_role_not_default_operator();

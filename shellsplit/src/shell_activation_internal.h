@@ -122,4 +122,9 @@ typedef struct {
 /* Complete source eligibility, independent of body request lowering. */
 shell_dep_error_t act_inventory(const char *source, size_t length,
                                 act_inventory_t *out) SHELL_NONNULL(1, 3);
+
+/* A private compiled plan owns structural indices, never source bytes.
+ * Only expose a program on complete lowering. */
+shell_dep_error_t act_compile(const char *source, size_t length,
+                              act_program_t *out) SHELL_NONNULL(1, 3);
 #endif
