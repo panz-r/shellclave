@@ -47,7 +47,12 @@ typedef struct {
   uint16_t reads, metadata, removals;
   const sg_act_walk_t *walk; /* NULL for no traversal. */
 } sg_act_access_t;
+typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
+  /* NULL declares no nested invocation; otherwise a single successful
+   * direct helper launch with the argv suffix unchanged. Parent raw
+   * status and effects remain separate. Share identical declarations. */
+  const sg_act_helper_t *helper;
   const sg_act_access_t *access;
   const st_policy_t *shape;
   /* Optional identity restriction; zero means this contract applies
@@ -66,6 +71,15 @@ typedef struct {
   bool writes_known;
   uint16_t write_fields;
 } sg_act_form_t;
+/* field is the one-based actual helper head. Borrow an independent
+ * stable catalog and nonempty set of SG_ACT_OTHER contracts. Helper
+ * outcome does not establish wrapper outcome. No nested wrappers. */
+struct sg_act_helper {
+  unsigned field;
+  const shell_act_search_t *search;
+  const sg_act_form_t *forms;
+  size_t count;
+};
 typedef struct {
   sg_act_role_t role;
   unsigned char raw;
@@ -75,6 +89,7 @@ typedef struct {
   bool writes_known;
   uint16_t write_fields;
   const sg_act_access_t *access;
+  const sg_act_helper_t *helper;
 } sg_act_selection_t;
 /* On success the key span borrows the reached request's source. */
 shell_dep_error_t sg_act_select(const shell_act_request_t *request,

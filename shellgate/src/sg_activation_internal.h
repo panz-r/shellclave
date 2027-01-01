@@ -69,4 +69,9 @@ sg_act_tree_select(const shell_act_request_t *r, const sg_act_walk_t *walk,
 shell_dep_error_t sg_act_child(const shell_act_request_t *parent,
                                unsigned field, shell_act_request_t *out)
     SHELL_NONNULL(1, 3);
+shell_dep_error_t sg_act_helper_select(const shell_act_request_t *parent,
+                                       const sg_act_helper_t *spec,
+                                       shell_act_request_t *view,
+                                       sg_act_selection_t *selection)
+    SHELL_NONNULL(1, 2, 3, 4);
 #endif

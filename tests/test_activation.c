@@ -2991,7 +2991,53 @@ static void helper_view_preserves_empty_and_spaced_fields(void) {
         sg_act_child(&r, 5, &child) == SHELL_DEP_EUNMODELED);
 }
 
+static void wrappers_cannot_supply_helper_identity(void) {
+  st_policy_t *parent = shape("wrap * *"), *inner = shape("tool *");
+  shell_act_candidate_t table[] = {{"/a/wrap", 7, 11}, {"/b/tool", 7, 22}};
+  shell_act_search_t outer = {
+      .candidates = table, .count = 2, .path = "/a", .length = 2};
+  shell_act_search_t nested = outer;
+  nested.path = "/b";
+  shell_act_entry_t e = clean;
+  e.search = &outer;
+  sg_act_access_t empty = {0};
+  sg_act_form_t child = {.shape = inner,
+                         .executable = 22,
+                         .access = &empty,
+                         .writes_known = true,
+                         .write_fields = 1};
+  sg_act_helper_t spec = {
+      .field = 1, .forms = &child, .count = 1, .search = &nested};
+  sg_act_form_t f = {.shape = parent,
+                     .helper = &spec,
+                     .raw = 6,
+                     .access = &empty,
+                     .writes_known = true};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  const char *s = "wrap tool /a/x";
+  shell_source_span_t fields[] = {FIELD(5, 4), FIELD(10, 4)};
+  shell_act_request_t r = {
+      .source = s, .command = FIELD(0, 4), .args = {fields, 2}};
+  sg_act_selection_t selection, actual;
+  shell_act_request_t view;
+  CHECK(sg_act_select(&r, rule.forms, 1, &selection) == SHELL_DEP_OK &&
+        selection.helper == &spec);
+  CHECK(sg_act_helper_select(&r, &spec, &view, &actual) == SHELL_DEP_OK &&
+        view.executable == 22 && view.args.count == 1 &&
+        actual.write_fields == 1);
+  spec.search = e.search;
+  CHECK(sg_act_helper_select(&r, &spec, &view, &actual) ==
+        SHELL_DEP_EUNMODELED);
+  spec.search = &nested;
+  child.helper = &spec;
+  CHECK(sg_act_helper_select(&r, &spec, &view, &actual) ==
+        SHELL_DEP_EUNMODELED);
+  st_policy_free(parent);
+  st_policy_free(inner);
+}
+
 int main(void) {
+  wrappers_cannot_supply_helper_identity();
   helper_view_preserves_empty_and_spaced_fields();
   walk_writes_conflict_only_until_join();
   traversal_cannot_cross_the_owner_boundary();

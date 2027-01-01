@@ -40,7 +40,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
         ((uint32_t)f->write_fields >> request->args.count) ||
         f->key > request->args.count ||
         (selected &&
-         (f->access != selected->access ||
+         (f->helper != selected->helper || f->access != selected->access ||
           f->writes_known != selected->writes_known ||
           f->write_fields != selected->write_fields ||
           f->role != selected->role || f->key != selected->key ||
@@ -51,7 +51,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   }
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
-  sg_act_selection_t found = {.access = selected->access,
+  sg_act_selection_t found = {.helper = selected->helper,
+                              .access = selected->access,
                               .role = selected->role,
                               .writes_known = selected->writes_known,
                               .write_fields = selected->write_fields,
@@ -300,6 +301,8 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   shell_dep_error_t st = sg_act_select(r, a->rule->forms, a->rule->count, &f);
   if (st != SHELL_DEP_OK)
     return st;
+  if (f.helper)
+    return SHELL_DEP_EUNMODELED;
   if (f.alternative) {
     if (!a->choices)
       return SHELL_DEP_EUNMODELED;
@@ -822,5 +825,28 @@ shell_dep_error_t sg_act_child(const shell_act_request_t *parent,
       .launch = parent->launch,
       .activation = parent->activation,
       .depth = parent->depth};
+  return SHELL_DEP_OK;
+}
+
+shell_dep_error_t sg_act_helper_select(const shell_act_request_t *parent,
+                                       const sg_act_helper_t *spec,
+                                       shell_act_request_t *view,
+                                       sg_act_selection_t *selection) {
+  shell_act_request_t child;
+  shell_dep_error_t st = sg_act_child(parent, spec->field, &child);
+  if (st != SHELL_DEP_OK)
+    return st;
+  st = act_resolve(spec->search, child.source + child.command.start,
+                   child.command.length, &child.executable);
+  if (st != SHELL_DEP_OK)
+    return st;
+  sg_act_selection_t f;
+  st = sg_act_select(&child, spec->forms, spec->count, &f);
+  if (st != SHELL_DEP_OK)
+    return st;
+  if (f.helper || f.role != SG_ACT_OTHER)
+    return SHELL_DEP_EUNMODELED;
+  *view = child;
+  *selection = f;
   return SHELL_DEP_OK;
 }
