@@ -26505,7 +26505,28 @@ empty_option_argument_and_unset_flag_expand_but_differ_in_presence(void) {
         seen.head[1] == (unsigned)(strstr(s, "gone") - s) && r.scans == 2);
 }
 
+static void
+restoring_a_stored_index_restarts_at_an_argument_not_a_hidden_offset(void) {
+  const char *s =
+      "f(){ getopts ab x; save=$OPTIND; getopts ab x; OPTIND=\"$save\"; "
+      "getopts ab x; show \"$x\"; }; f -abOPTARG?1234567891011121314151617";
+  unsigned n = 96;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  parser.indices = FIELD(n + 7, 25);
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(r.scans == 3 && r.cursor.index == 1 && r.cursor.offset == 2 &&
+        seen.arg[0] == n - 2u);
+}
+
 int main(void) {
+  restoring_a_stored_index_restarts_at_an_argument_not_a_hidden_offset();
   empty_option_argument_and_unset_flag_expand_but_differ_in_presence();
   index_projection_distinguishes_held_clusters_saved_bytes_and_live_values();
   shift_after_getopts_keeps_the_first_operand_and_all_empty_fields();
