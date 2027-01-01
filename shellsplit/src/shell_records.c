@@ -595,14 +595,19 @@ shell_record_activation_guard(shell_record_bytes_t guard,
       ++ifs.data;
       ifs.length -= 2u;
     }
-    if (is_word(ifs, "''") || is_word(ifs, "\"\""))
+    /* A removed quote pair is never syntax a second time. Preserve
+     * literal separators for the locale-aware field decoder. */
+    if (!quoted && (is_word(ifs, "''") || is_word(ifs, "\"\"")))
       ifs.length = 0;
-    /* Restrict assignment RHS to literal separator bytes. Do not treat
-     * a decoded spelling such as quoted 'IFS=' as an assignment role. */
-    for (size_t j = 0; j < ifs.length; ++j)
-      if (!shell_ascii_in(":,._-", ifs.data[j]) &&
-          !(quoted && inline_blank(ifs.data[j])))
+    for (size_t j = 0; j < ifs.length; j++) {
+      unsigned char ch = (unsigned char)ifs.data[j];
+      if (!quoted) {
+        if (!shell_ascii_in(":,._-", ch))
+          return SHELL_RECORD_UNKNOWN;
+      } else if (!ch ||
+                 (word.data[4] == '"' && (ch == '$' || ch == '\\' || ch == 96)))
         return SHELL_RECORD_UNKNOWN;
+    }
     if (!take_word(&guard, &word))
       return SHELL_RECORD_UNKNOWN;
   }

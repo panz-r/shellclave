@@ -29917,7 +29917,47 @@ static void array_tail_recovery_checks_real_element_after_failed_read(void) {
   st_policy_free(z);
 }
 
+static void quoted_separator_bytes_are_not_reinterpreted_as_empty_ifs(void) {
+  {
+    const char *s =
+        "IFS=\"''\" read -ra a; emit \"${a[@]}\"a'b'c\n0123456789101112131415";
+    unsigned n = 35;
+    shell_act_entry_t e = clean;
+    e.indexed_arrays = e.extended_loops = e.conditions = true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    e.bank_size = n + 6 + 22;
+    shell_act_feed_t feed = {.bytes = FIELD(n, 6), .seekable = true};
+    shell_act_inputs_t input = {
+        .feeds = &feed, .count = 1, .array_indices = FIELD(n + 6, 22)};
+    shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+    e.io = &io;
+    seen_t seen = {0};
+    shell_act_report_t r = {0};
+    CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+    CHECK(seen.fields[0] == 3 && seen.width[0] == 1);
+  }
+  {
+    const char *s = "IFS='=' read -ra a; emit "
+                    "\"${a[@]}\"left=right\n0123456789101112131415";
+    unsigned n = 34;
+    shell_act_entry_t e = clean;
+    e.indexed_arrays = e.extended_loops = e.conditions = true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    e.bank_size = n + 11 + 22;
+    shell_act_feed_t feed = {.bytes = FIELD(n, 11), .seekable = true};
+    shell_act_inputs_t input = {
+        .feeds = &feed, .count = 1, .array_indices = FIELD(n + 11, 22)};
+    shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+    e.io = &io;
+    seen_t seen = {0};
+    shell_act_report_t r = {0};
+    CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+    CHECK(seen.fields[0] == 2 && seen.width[0] == 4);
+  }
+}
+
 int main(void) {
+  quoted_separator_bytes_are_not_reinterpreted_as_empty_ifs();
   array_tail_recovery_checks_real_element_after_failed_read();
   mixed_ifs_array_does_not_trim_nonwhitespace_empty_cells();
   array_target_is_an_option_value_not_a_trailing_assignment();
