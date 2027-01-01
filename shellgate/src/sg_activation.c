@@ -4750,11 +4750,11 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     if (f.role != SG_ACT_EXIT_FIELD || !f.keyed || !a->rule->exit_name_length)
       return SHELL_DEP_EUNMODELED;
     a->exit_selected = true;
-    if (!r->captured || !r->registered_known ||
-        !key_equal(r->source, f.key, r->registered) ||
-        r->action_name.length != a->rule->exit_name_length ||
-        memcmp(r->source + r->action_name.start, a->rule->exit_name,
-               r->action_name.length))
+    const shell_act_exit_field_t *x = r->exit_fields + f.key_field - 1;
+    if (x->phase != SHELL_ACT_EXIT_EARLY || !x->known ||
+        !key_equal(r->source, f.key, x->registered) ||
+        x->name.length != a->rule->exit_name_length ||
+        memcmp(r->source + x->name.start, a->rule->exit_name, x->name.length))
       note(a, SG_ACT_EXIT_BINDING, r->site, r->ordinal);
     else if (a->rule->expected_length &&
              (a->rule->expected_length != f.key.length ||

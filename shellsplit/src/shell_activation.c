@@ -3828,10 +3828,21 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
     if (m.report.requests == SHELL_ACT_EVENTS || m.report.steps == ACT_STEPS)
       return SHELL_DEP_ETRUNC;
     shell_source_span_t fields[SHELL_ACT_ARGS];
+    shell_act_exit_field_t evidence[SHELL_ACT_ARGS] = {0};
     shell_act_glob_t origins[SHELL_ACT_ARGS];
     unsigned used = 0;
     for (unsigned j = 0; j < m.registration.count; ++j) {
       const act_registration_t *slot = m.registration.slots + j;
+      evidence[j] = (shell_act_exit_field_t){
+          .phase =
+              slot->action.kind == ACT_EXIT_LITERAL   ? SHELL_ACT_EXIT_LITERAL
+              : slot->action.kind == ACT_EXIT_CAPTURE ? SHELL_ACT_EXIT_EARLY
+                                                      : SHELL_ACT_EXIT_LATE,
+          .name = slot->action.kind == ACT_EXIT_LITERAL
+                      ? (shell_source_span_t){0}
+                      : slot->action.name,
+          .registered = slot->registered,
+          .known = slot->known};
       if (slot->action.kind == ACT_EXIT_LITERAL) {
         fields[j] = slot->registered;
         continue;
@@ -3862,6 +3873,7 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
                                    .incoming_exit = result.byte,
                                    .globs = used ? origins : NULL,
                                    .glob_count = used};
+    request.exit_fields = evidence;
     if (m.registration.count && reg->action.kind != ACT_EXIT_LITERAL) {
       request.captured = reg->action.kind == ACT_EXIT_CAPTURE;
       request.registered_known = reg->known;
@@ -4539,8 +4551,12 @@ static shell_dep_error_t exit_words(act_program_t *p, shell_source_span_t word,
       ++at;
     shell_source_span_t part = {start, at - start};
     act_word_t field = {.index = ACT_EXIT_LITERAL, .bytes = part};
-    if (!atom(s, part))
-      return SHELL_DEP_EUNMODELED;
+    if (!atom(s, part)) {
+      if (s[word.start] != '"' || s[part.start] != '$' ||
+          !job_ref(s, part, true, &field.bytes) || !field.bytes.length)
+        return SHELL_DEP_EUNMODELED;
+      field.index = ACT_EXIT_CAPTURE;
+    }
     p->words[p->used++] = field;
     ++op->count;
   }

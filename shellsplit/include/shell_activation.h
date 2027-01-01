@@ -153,6 +153,19 @@ typedef struct shell_act_case {
    * during the callback; a guard is not a committed list pass. */
   const shell_act_iteration_t *iteration;
 } shell_act_case_t;
+/* A capture is expanded at registration. A lookup is expanded at
+ * shell termination. A literal belongs to neither binding phase.
+ * registered is meaningful only with known. All spans borrow the bank. */
+typedef enum {
+  SHELL_ACT_EXIT_LITERAL,
+  SHELL_ACT_EXIT_EARLY,
+  SHELL_ACT_EXIT_LATE
+} shell_act_exit_phase_t;
+typedef struct {
+  shell_act_exit_phase_t phase;
+  shell_source_span_t name, registered;
+  bool known;
+} shell_act_exit_field_t;
 typedef enum {
   SHELL_ACT_INHERITED,
   SHELL_ACT_INPUT,
@@ -457,6 +470,8 @@ typedef struct {
   bool empty_environment; /* exec -c: no inherited or prefixed exports. */
   bool handoff; /* A successful exec; model supplies successor status. */
   bool drain;   /* Raw provider byte describes completion after EOF only. */
+  /* Callback-lifetime evidence parallel to args on EXIT requests. */
+  const shell_act_exit_field_t *exit_fields;
   /* For a named first field only: separate registration snapshot and actual
    * execution argument. */
   bool exit_action, captured, registered_known;

@@ -32932,7 +32932,28 @@ static void exit_static_vector(void) {
         (!seen.count));
 }
 
+static void exit_named_coordinates(void) {
+  const char *s = "x=A; y=A; trap \"ack -- $y ${x}\" EXIT; x=B";
+  shell_act_entry_t e = exit_entry;
+  st_policy_t *a = shape("ack -- A A");
+  sg_act_form_t f = {.shape = a, .role = SG_ACT_EXIT_FIELD, .key = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  rule.require_exit_capture = true;
+  rule.exit_name = "x";
+  rule.exit_name_length = 1;
+  f.key = 3;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  f.key = 2;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_EXIT_BINDING);
+  s = "x=A; y='x y'; trap \"ack -- $x $y\" EXIT";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(a);
+}
+
 int main(void) {
+  exit_named_coordinates();
   exit_static_vector();
   exit_option_and_status();
   case_path_extrema();
