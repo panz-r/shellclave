@@ -140,6 +140,9 @@ typedef struct shell_act_case {
   unsigned matched;    /* Exact match identity for a saved or direct subject. */
   bool status_subject, forced;
   shell_source_span_t previous_arm; /* Empty on first entry. */
+  /* Exact header through ')' of the last tested hit and of
+   * the running arm. They can differ throughout a ;& chain. */
+  shell_source_span_t selected_header, current_header;
 } shell_act_case_t;
 typedef enum {
   SHELL_ACT_INHERITED,

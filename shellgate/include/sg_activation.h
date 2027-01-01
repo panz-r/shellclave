@@ -96,6 +96,9 @@ typedef struct {
    * A nonempty predecessor requires the exact preceding executed arm. */
   bool initial_only;
   shell_source_span_t predecessor;
+  /* Optional exact headers, excluding any opening parenthesis.
+   * A forced body does not replace the header that actually matched. */
+  shell_source_span_t selected_header, current_header;
 } sg_act_handler_t;
 /* Bit i addresses final descriptor i (0..9). Unset bits impose no
  * condition. A grant describes a capability, never actual byte use. */
