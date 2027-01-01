@@ -818,7 +818,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (st != SHELL_DEP_OK)
         return st;
       binding_event(m, name);
-      current = (act_completion_t){0};
+      current = (act_completion_t){.byte = op->negated};
       continue;
     }
     if (op->kind == ACT_SHADOW) {
@@ -862,7 +862,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
             return export_status;
         }
       }
-      current = (act_completion_t){0};
+      current = (act_completion_t){.byte = op->negated};
       continue;
     }
     if (op->kind == ACT_ASSIGN || op->kind == ACT_LOCAL) {
@@ -3314,7 +3314,8 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       act_op_t *item = &p->ops[p->count - 1u];
       if (item->background ||
           (item->kind != ACT_CALL && item->kind != ACT_REQUEST &&
-           item->kind != ACT_FIXED && item->kind != ACT_TEST &&
+           item->kind != ACT_FIXED && item->kind != ACT_SHADOW &&
+           item->kind != ACT_PRINT_SET && item->kind != ACT_TEST &&
            item->kind != ACT_GLOB_TEST && item->kind != ACT_PIPE_QUERY))
         return SHELL_DEP_EUNMODELED;
       item->negated = true;

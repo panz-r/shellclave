@@ -16015,7 +16015,22 @@ static void local_export_exposes_printf_output_only_inside_the_frame(void) {
         env.length[1] == 3 && !env.present[2]);
 }
 
+static void negated_output_assignment_is_not_rolled_back(void) {
+  const char *s = "f(){ ! local x || ! printf -v x red || emit \"$x\"; }; "
+                  "x=blue; f; emit \"$x\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.scalar_output = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && !memcmp(s + seen.arg[0], "red", 3) &&
+        !memcmp(s + seen.arg[1], "blue", 4));
+}
+
 int main(void) {
+  negated_output_assignment_is_not_rolled_back();
   local_export_exposes_printf_output_only_inside_the_frame();
   local_inherit_copies_before_callee_mutation();
   indirect_local_names_are_checked_after_expansion();
