@@ -303,6 +303,7 @@ typedef struct {
   /* Reuse rule data marks; nonzero requires data. */
   uint64_t deny_format;
   uint64_t deny_value; /* Same mark table, after rendering. */
+  bool lossless;       /* No newline removal by substitution. */
 } sg_act_scalar_write_t;
 /* Borrow immutable service declarations throughout analysis. Each bit
  * denotes one independent policy fact, not a shell or filesystem fact.
@@ -1080,6 +1081,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_WRITE_TRIM,
   SG_ACT_WRITE_VALUE,
   SG_ACT_WRITE_FORMAT,
   SG_ACT_WRITE_SIZE,

@@ -191,6 +191,7 @@ typedef struct {
 typedef struct {
   shell_source_span_t site, name, value, format;
   unsigned depth, owner, ordinal;
+  uint64_t lost;
   bool exported;
 } act_write_t;
 typedef struct {

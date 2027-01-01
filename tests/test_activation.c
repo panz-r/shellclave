@@ -16178,7 +16178,22 @@ static void format_escape_loss_is_added_to_actual_argument_newlines(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void significant_newlines_are_checked_before_later_writes(void) {
+  const char *s = "x=$(printf row)";
+  shell_act_entry_t e = clean;
+  e.scalar_output = true;
+  sg_act_scalar_write_t policy = {0};
+  sg_act_rule_t rule = {.write = &policy};
+  policy.lossless = true;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "x=$(printf 'row\\n'); x=ok";
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_WRITE_TRIM);
+  CHECK(got.report.trimmed == 1);
+}
+
 int main(void) {
+  significant_newlines_are_checked_before_later_writes();
   format_escape_loss_is_added_to_actual_argument_newlines();
   capture_trims_the_entire_final_run_not_the_interior();
   capture_projection_preserves_interior_bytes_and_rejects_nul();

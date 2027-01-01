@@ -317,13 +317,15 @@ static bool scalar_format(const char *s, shell_source_span_t fmt,
 }
 
 static void write_event(act_machine_t *m, const act_op_t *op,
-                        shell_source_span_t name, shell_source_span_t format) {
+                        shell_source_span_t name, shell_source_span_t format,
+                        uint64_t lost) {
   if (!m->program->on_write)
     return;
   const char *s = m->program->source;
   const act_binding_t *b = act_lookup(&m->jobs, s, name);
   act_write_t event = {.name = name,
                        .site = op->site,
+                       .lost = lost,
                        .format = format,
                        .value = b->value,
                        .exported = b->exported,
@@ -839,7 +841,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         return st;
       m->report.captures++;
       m->report.trimmed += (uint64_t)lost + escapes;
-      write_event(m, op, op->capture, values.fields[0]);
+      write_event(m, op, op->capture, values.fields[0],
+                  (uint64_t)lost + escapes);
       binding_event(m, op->capture);
       current = (act_completion_t){0};
       continue;
@@ -874,7 +877,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                      (act_binding_t){.name = name, .value = fmt});
       if (st != SHELL_DEP_OK)
         return st;
-      write_event(m, op, name, values.fields[format]);
+      write_event(m, op, name, values.fields[format], 0);
       binding_event(m, name);
       current = (act_completion_t){.byte = op->negated};
       continue;
