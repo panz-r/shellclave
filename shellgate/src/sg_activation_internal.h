@@ -158,6 +158,8 @@ typedef struct {
   shell_source_span_t token;
   uint64_t family;
   unsigned owner;
+  shell_source_span_t payload;
+  bool bound;
 } sg_resource_token_t;
 typedef struct {
   sg_resource_slot_t rows[SHELL_ACT_EVENTS];

@@ -142,6 +142,8 @@ static SHELL_NONNULL(1, 2, 3, 5) shell_dep_error_t
   shell_source_span_t key = r->args.fields[x->token - 1];
   if (!key.length)
     return SHELL_DEP_EUNMODELED;
+  shell_source_span_t payload =
+      x->payload ? r->args.fields[x->payload - 1] : (shell_source_span_t){0};
   unsigned lo = 0, hi = l->token_count;
   while (lo < hi) {
     unsigned mid = lo + (hi - lo) / 2;
@@ -165,6 +167,8 @@ static SHELL_NONNULL(1, 2, 3, 5) shell_dep_error_t
   ++l->token_count;
   *pos =
       (sg_resource_token_t){.token = key, .family = x->family, .owner = owner};
+  pos->payload = payload;
+  pos->bound = x->payload != 0;
   *out = pos;
   return SHELL_DEP_OK;
 }
@@ -188,6 +192,8 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
   if ((x->counted) && !form->keyed)
     return SHELL_DEP_EUNMODELED;
   if (!!x->token != !!x->family || (x->token && !form->keyed))
+    return SHELL_DEP_EUNMODELED;
+  if (x->payload && (!x->token || x->payload > r->args.count))
     return SHELL_DEP_EUNMODELED;
   if (!form->keyed) {
     if (x->set || x->clear || x->commits || x->failure_set || x->failure_clear)
@@ -232,6 +238,10 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
     st = reserve_token(l, r, x, owner, &token);
     if (st)
       return st;
+    if (token->bound != !!x->payload ||
+        (token->bound &&
+         compare(r->source, token->payload, r->args.fields[x->payload - 1])))
+      witness(result, r, row->key, SG_ACT_RESOURCE_PAYLOAD, 0);
     if (token->owner != owner)
       witness(result, r, row->key, SG_ACT_RESOURCE_TOKEN, 0);
   }
