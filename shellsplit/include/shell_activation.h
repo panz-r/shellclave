@@ -772,6 +772,14 @@ after retirement; no invented PID bytes. No change on refusal. */
 shell_dep_error_t shell_act_job_binding(const shell_act_request_t *request,
                                         const char *name, size_t length,
                                         unsigned *token) SHELL_NONNULL(1, 2, 4);
+
+/* Apply a single actual umask operand after option processing.
+ * Borrow length bytes (no embedded NUL). before is the nine permission
+ * bits. Outputs are disjoint, unchanged on refusal. On a certified
+ * numeric error, return raw 1 and preserve before. */
+shell_dep_error_t shell_act_umask(const char *text, size_t length,
+                                  unsigned before, unsigned *after,
+                                  unsigned char *raw) SHELL_NONNULL(1, 4, 5);
 #ifdef __cplusplus
 }
 #endif

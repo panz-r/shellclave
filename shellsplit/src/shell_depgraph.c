@@ -13087,6 +13087,25 @@ static SHELL_NONNULL(1) dep_umask_mode_t
   return (dep_umask_mode_t){.query = true};
 }
 
+uint32_t shell_umask_operand(const char *text, size_t length, bool *invalid) {
+  dep_umask_operand_t operand = {.end_options = true};
+  for (size_t j = 0; j < length; j++)
+    dep_umask_operand_byte((unsigned char)text[j], &operand);
+  *invalid = operand.invalid;
+  if (operand.invalid)
+    return SHELL_DEP_UMASK_NONE;
+  if (operand.numeric) {
+    unsigned mask = operand.value & SHELL_DEP_UMASK_BITS;
+    return dep_umask_transfer(mask, SHELL_DEP_UMASK_BITS ^ mask);
+  }
+  if (operand.symbolic.invalid || !operand.symbolic.op)
+    return SHELL_DEP_UMASK_UNKNOWN;
+  dep_umask_action_boundary(&operand.symbolic);
+  return operand.symbolic.opaque
+             ? SHELL_DEP_UMASK_UNKNOWN
+             : dep_umask_symbolic_transfer(&operand.symbolic);
+}
+
 static SHELL_NONNULL(1, 2) uint32_t
     dep_static_short_flags(const dep_token_t *word, const char *allowed);
 

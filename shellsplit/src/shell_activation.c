@@ -4,6 +4,7 @@
 #include "shell_netstring.h"
 #include "shell_test_internal.h"
 #include "shell_tokenizer_full_internal.h"
+#include "shell_umask_internal.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -6065,4 +6066,22 @@ shell_dep_error_t shell_act_job_binding(const shell_act_request_t *r,
     return SHELL_DEP_OK;
   }
   return SHELL_DEP_EUNMODELED;
+}
+
+shell_dep_error_t shell_act_umask(const char *text, size_t length,
+                                  unsigned before, unsigned *after,
+                                  unsigned char *raw) {
+  if (before > 0777u)
+    return SHELL_DEP_EUNMODELED;
+  bool invalid;
+  uint32_t effect = shell_umask_operand(text, length, &invalid);
+  if (effect == SHELL_DEP_UMASK_UNKNOWN)
+    return SHELL_DEP_EUNMODELED;
+  uint32_t start = before | ((0777u ^ before) << SHELL_DEP_UMASK_CLEAR_SHIFT);
+  uint32_t bits = shell_umask_transfer_bits(effect, start);
+  if (((bits | (bits >> SHELL_DEP_UMASK_CLEAR_SHIFT)) & 0777u) != 0777u)
+    return SHELL_DEP_EUNMODELED;
+  *raw = invalid ? 1u : 0u;
+  *after = bits & 0777u;
+  return SHELL_DEP_OK;
 }

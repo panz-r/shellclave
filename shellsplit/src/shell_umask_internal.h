@@ -23,4 +23,9 @@ enum {
   SHELL_UMASK_BIT_COUNT = 9,
 };
 
+/* One expanded, NUL-free operand, after option processing. A bad
+ * numeric operand sets invalid; unsupported transfer remains unknown. */
+uint32_t shell_umask_operand(const char *text, size_t length, bool *invalid)
+    SHELL_NONNULL(1, 3);
+uint32_t shell_umask_transfer_bits(uint32_t effect, uint32_t before);
 #endif

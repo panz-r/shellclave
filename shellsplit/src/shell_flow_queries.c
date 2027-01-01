@@ -7540,6 +7540,9 @@ static inline uint32_t flow_umask_after(const shell_dep_graph_t *dep,
       !(effect & SHELL_DEP_UMASK_REPORT))
     return before;
   effect &= ~((uint32_t)SHELL_DEP_UMASK_REPORT);
+  return shell_umask_transfer_bits(effect, before);
+}
+uint32_t shell_umask_transfer_bits(uint32_t effect, uint32_t before) {
   if (effect < SHELL_DEP_UMASK_TRANSFER)
     return before;
   if (effect & SHELL_DEP_UMASK_COPY)

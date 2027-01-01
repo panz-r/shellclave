@@ -25632,7 +25632,25 @@ static void root_convergence_is_by_value_not_by_cd_site(void) {
         !got.final_cwd.length);
 }
 
+static void exact_mask_step_respects_copy_sources_and_inert_failures(void) {
+  for (unsigned i = 0; i < 512; i++) {
+    unsigned out = 999;
+    unsigned char byte = 9;
+    CHECK(shell_act_umask("g=u,o=g", 7, i, &out, &byte) == SHELL_DEP_OK &&
+          !byte && out == ((i & 0700u) | ((i >> 3u) & 077u)));
+    CHECK(shell_act_umask("078", 3, i, &out, &byte) == SHELL_DEP_OK &&
+          byte == 1 && out == i);
+    CHECK(shell_act_umask("7077", 4, i, &out, &byte) == SHELL_DEP_OK && !byte &&
+          out == 077u);
+  }
+  unsigned out = 5;
+  unsigned char byte = 6;
+  CHECK(shell_act_umask("g+s", 3, 0, &out, &byte) == SHELL_DEP_EUNMODELED &&
+        out == 5 && byte == 6);
+}
+
 int main(void) {
+  exact_mask_step_respects_copy_sources_and_inert_failures();
   root_convergence_is_by_value_not_by_cd_site();
   equal_public_argv_can_have_distinct_working_directories();
   a_worker_cannot_visit_its_siblings_workspace_then_return();
