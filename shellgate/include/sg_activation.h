@@ -1020,6 +1020,7 @@ typedef struct {
   const sg_act_outcomes_t *accepted; /* NULL accepts every raw result. */
   bool once;         /* No second accepted use of the same rank. */
   unsigned attempts; /* Optional nonzero cap, includes failed uses. */
+  bool ordered; /* No first settlement before every earlier emitted rank. */
 } sg_act_product_rule_t;
 struct sg_act_companion {
   bool dispatched, by_argument; /* Innermost case must match this option
@@ -2114,6 +2115,7 @@ typedef enum {
   SG_ACT_PRODUCT_ORIGIN,
   SG_ACT_PRODUCT_RETRY,
   SG_ACT_PRODUCT_REPEAT,
+  SG_ACT_PRODUCT_ORDER,
   SG_ACT_TUPLE_WIDTH,
   SG_ACT_TUPLE_DENIED,
   SG_ACT_TUPLE_AXES,

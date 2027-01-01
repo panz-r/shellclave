@@ -3540,6 +3540,12 @@ static void product_claim(audit_t *a, const shell_act_request_t *r,
     tuple_note(a, r, SG_ACT_PRODUCT_REPEAT, field);
     a->result.product_rank = ref.rank + 1u;
   }
+  uint64_t due =
+      (bit - 1u) & a->result.required_ranks & ~a->result.claimed_ranks;
+  if (a->rule->product->ordered && due && a->result.finding == SG_ACT_CLEAR) {
+    tuple_note(a, r, SG_ACT_PRODUCT_ORDER, field);
+    a->result.product_rank = shell_ctz64(due) + 1u;
+  }
   a->result.claimed_ranks |= bit;
 }
 static shell_dep_error_t tuple_event(audit_t *a, const shell_act_request_t *r,
