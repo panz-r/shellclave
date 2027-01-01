@@ -30228,7 +30228,26 @@ uncertain_batch_size_keeps_rendered_and_skipped_sets_separate(void) {
   st_policy_free(z);
 }
 
+static void ranked_brace_fields_vary_the_last_list_first(void) {
+  const char *s = "{east,west}-{small,large}";
+  shell_product_plan_t p;
+  CHECK(shell_product_plan(s, strlen(s), &p) == SHELL_DEP_OK && p.count == 4 &&
+        p.width == 3);
+  const char *expected[] = {"east-small", "east-large", "west-small",
+                            "west-large"};
+  for (unsigned i = 4; i; --i) {
+    char buf[20];
+    size_t n = 0;
+    CHECK(shell_product_render(&p, s, i - 1, buf, sizeof buf, &n) ==
+              SHELL_DEP_OK &&
+          n == strlen(expected[i - 1]) && !memcmp(buf, expected[i - 1], n));
+  }
+  CHECK(shell_product_plan("{a}", 3, &p) == SHELL_DEP_EUNMODELED &&
+        p.count == 4);
+}
+
 int main(void) {
+  ranked_brace_fields_vary_the_last_list_first();
   uncertain_batch_size_keeps_rendered_and_skipped_sets_separate();
   array_shape_disclosure_is_not_field_byte_disclosure();
   printing_a_sibling_or_repairing_late_cannot_credit_delivery();

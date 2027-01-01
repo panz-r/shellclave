@@ -1,0 +1,95 @@
+#include "shell_product.h"
+#include "shell_ascii.h"
+#include <string.h>
+static bool atom_byte(unsigned char byte) {
+  return shell_ascii_alnum(byte) || shell_ascii_in("._/:+-", byte);
+}
+shell_dep_error_t shell_product_plan(const char *word, size_t len,
+                                     shell_product_plan_t *out) {
+  if (!len)
+    return SHELL_DEP_EUNMODELED;
+  if (len > SHELL_PRODUCT_BYTES)
+    return SHELL_DEP_ETRUNC;
+  shell_product_plan_t plan = {0};
+  shell_product_atom_t *spans = plan.atoms;
+  shell_product_piece_t *pieces = plan.pieces;
+  unsigned span_count = 0, piece_count = 0, fields = 1;
+  bool expanded = false;
+  for (size_t pos = 0; pos < len;) {
+    if (piece_count == SHELL_PRODUCT_PIECES ||
+        span_count == SHELL_PRODUCT_SPANS)
+      return SHELL_DEP_EUNMODELED;
+    unsigned head = span_count;
+    if (word[pos] == '{') {
+      ++pos;
+      for (;;) {
+        size_t start = pos;
+        while (pos < len && atom_byte((unsigned char)word[pos]))
+          ++pos;
+        if (start == pos || pos == len || span_count == SHELL_PRODUCT_SPANS)
+          return SHELL_DEP_EUNMODELED;
+        spans[span_count++] =
+            (shell_product_atom_t){(uint16_t)start, (uint16_t)(pos - start)};
+        char delimiter = word[pos++];
+        if (delimiter == '}')
+          break;
+        if (delimiter != ',')
+          return SHELL_DEP_EUNMODELED;
+      }
+      unsigned choices = span_count - head;
+      if (fields > SHELL_PRODUCT_FIELDS / choices)
+        return SHELL_DEP_ETRUNC;
+      if (choices < 2u)
+        return SHELL_DEP_EUNMODELED;
+      fields *= choices;
+      expanded = true;
+    } else {
+      size_t start = pos;
+      while (pos < len && atom_byte((unsigned char)word[pos]))
+        ++pos;
+      if (start == pos)
+        return SHELL_DEP_EUNMODELED;
+      spans[span_count++] =
+          (shell_product_atom_t){(uint16_t)start, (uint16_t)(pos - start)};
+    }
+    pieces[piece_count++] =
+        (shell_product_piece_t){(uint8_t)head, (uint8_t)(span_count - head), 0};
+  }
+  if (!expanded)
+    return SHELL_DEP_EUNMODELED;
+
+  unsigned stride = 1;
+  for (unsigned i = piece_count; i; --i) {
+    pieces[i - 1].stride = (uint8_t)stride;
+    stride *= pieces[i - 1].count;
+  }
+  plan.count = fields;
+  plan.width = piece_count;
+  *out = plan;
+  return SHELL_DEP_OK;
+}
+static SHELL_NONNULL(1) shell_product_atom_t
+    selected(const shell_product_plan_t *p, unsigned rank, unsigned index) {
+  shell_product_piece_t d = p->pieces[index];
+  return p->atoms[d.first + (rank / d.stride) % d.count];
+}
+shell_dep_error_t shell_product_render(const shell_product_plan_t *p,
+                                       const char *word, unsigned rank,
+                                       char *out, size_t capacity,
+                                       size_t *length) {
+  if (rank >= p->count)
+    return SHELL_DEP_EUNMODELED;
+  size_t bytes = 0;
+  for (unsigned j = 0; j < p->width; ++j)
+    bytes += selected(p, rank, j).length;
+  if (bytes > capacity)
+    return SHELL_DEP_ETRUNC;
+  size_t used = 0;
+  for (unsigned j = 0; j < p->width; ++j) {
+    shell_product_atom_t x = selected(p, rank, j);
+    memcpy(out + used, word + x.start, x.length);
+    used += x.length;
+  }
+  *length = used;
+  return SHELL_DEP_OK;
+}

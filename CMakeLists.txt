@@ -56,6 +56,7 @@ set(SHELLCLAVE_PUBLIC_HEADERS
   shellsplit/include/shell_depgraph.h
   shellsplit/include/shell_flow.h
   shellsplit/include/shell_records.h
+  shellsplit/include/shell_product.h
   shellsplit/include/shell_activation.h
   shellsplit/include/shell_status.h
   shellsplit/include/shell_expand.h
@@ -141,6 +142,7 @@ set(SHELLSPLIT_SOURCES
   shellsplit/src/shell_activation_pipeline.c
   shellsplit/src/shell_activation_choice.c
   shellsplit/src/shell_activation_array.c
+  shellsplit/src/shell_product.c
   shellsplit/src/shell_activation_batch.c
   shellsplit/src/shell_activation_match.c
   shellsplit/src/shell_activation_options.c

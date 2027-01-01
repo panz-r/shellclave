@@ -1,5 +1,6 @@
 #ifndef SHELL_ACTIVATION_H
 #define SHELL_ACTIVATION_H
+#include "shell_product.h"
 #include "shell_records.h"
 #include "shell_source.h"
 #ifdef __cplusplus

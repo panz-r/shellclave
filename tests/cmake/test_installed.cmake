@@ -34,6 +34,7 @@ set(expected_headers
   shell_interop.h
   shell_netstring.h
   shell_processor.h
+  shell_product.h
   shell_records.h
   shell_sequence.h
   shell_source.h
