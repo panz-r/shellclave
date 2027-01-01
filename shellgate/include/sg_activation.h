@@ -652,6 +652,9 @@ typedef struct {
   uint64_t need, forbid;
   uint64_t set,
       clear; /* Atomic with the primary commit. No peer update on noncommit. */
+  bool derive; /* Issuing a primary revision requires a current peer revision.
+                  Its issuing occurrence must still be live when using the
+                  derived result. */
 } sg_act_peer_t;
 /* A producer replaces the previous proof even on failure. Only a
 committing producer establishes a revision. Consumers compare a nonempty
@@ -1548,6 +1551,7 @@ typedef enum {
   SG_ACT_RESOURCE_GUARD,
   SG_ACT_RESOURCE_PEER,
   SG_ACT_RESOURCE_ALIAS,
+  SG_ACT_RESOURCE_ANCESTOR,
   SG_ACT_RESOURCE_PRECONDITION,
   SG_ACT_FLOW_MISSING,
   SG_ACT_FLOW_DISPATCH,

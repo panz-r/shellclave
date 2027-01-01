@@ -84,6 +84,23 @@ shell_dep_error_t sg_ledger_begin(sg_ledger_t *l, const sg_act_ledger_t *q,
   result->resources = l->count;
   return SHELL_DEP_OK;
 }
+/* Walk only the requested chain. Version edges refer to older
+requests, never to a later equal-valued reissue. */
+static SHELL_NONNULL(1, 2) const sg_resource_slot_t *stale(
+    const sg_ledger_t *l, const sg_resource_slot_t *row,
+    const sg_resource_slot_t *replacing) {
+  for (unsigned j = 0; j < l->count; ++j) {
+    if (row == replacing || !row->revision.length)
+      return row;
+    if (!row->parent)
+      return NULL;
+    const sg_resource_slot_t *base = l->rows + row->parent - 1;
+    if (base->producer != row->parent_ordinal)
+      return base;
+    row = base;
+  }
+  return row;
+}
 void sg_ledger_rewrite(sg_ledger_t *l, const shell_act_open_t *q,
                        sg_act_result_t *result) {
   for (unsigned j = 0; j < l->count; ++j) {
@@ -302,6 +319,8 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
   target(l, q, r, row, result);
   sg_resource_slot_t *peer = NULL;
   if (x->peer) {
+    if (x->peer->derive && (!x->revision || !x->revision->issue))
+      return SHELL_DEP_EUNMODELED;
     if (x->peer->set & x->peer->clear)
       return SHELL_DEP_EUNMODELED;
     shell_source_span_t key = r->args.fields[x->peer->field - 1];
@@ -376,6 +395,14 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
       row->call = v->local_call ? r->activation : 0;
       row->pass = v->local_pass ? r->iteration->id : 0;
       row->shell = r->child ? r->child->identity : 0;
+      row->parent = 0;
+      if (peer && x->peer->derive) {
+        const sg_resource_slot_t *lost = stale(l, peer, row);
+        if (lost)
+          witness(result, r, lost->key, SG_ACT_RESOURCE_ANCESTOR, 0);
+        row->parent = (unsigned)(peer - l->rows) + 1;
+        row->parent_ordinal = peer->producer;
+      }
       row->producer = r->ordinal;
     } else if ((!row->revision.length ||
                 compare(r->source, row->revision, version)) &&
@@ -383,6 +410,11 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
       result->revision = row->revision;
       result->other_ordinal = row->producer;
       witness(result, r, row->key, SG_ACT_RESOURCE_VERSION, 0);
+    }
+    if (!v->issue && row->parent) {
+      const sg_resource_slot_t *base = stale(l, row, NULL);
+      if (base)
+        witness(result, r, base->key, SG_ACT_RESOURCE_ANCESTOR, 0);
     }
     if (v->same_shell && row->shell != (r->child ? r->child->identity : 0))
       witness(result, r, row->key, SG_ACT_RESOURCE_SHELL, 0);

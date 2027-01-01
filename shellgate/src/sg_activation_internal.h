@@ -160,6 +160,8 @@ typedef struct {
   unsigned call;
   unsigned pass;
   unsigned shell;
+  unsigned parent,
+      parent_ordinal; /* One plus parent slot and its actual producing event. */
 } sg_resource_slot_t;
 typedef struct {
   shell_source_span_t token;

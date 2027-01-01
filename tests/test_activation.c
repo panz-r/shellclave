@@ -22239,7 +22239,89 @@ static void handoff_releases_only_the_selected_source_on_commit(void) {
   st_policy_free(z);
 }
 
+static void reissuing_the_same_version_breaks_derivation(void) {
+  const char *s = "issue src v1; build pkg src v2; use pkg v2";
+  shell_act_entry_t e = clean;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  e.brace_groups = true;
+  st_policy_t *p = shape("issue * *"), *b = shape("build * * *"),
+              *z = shape("use * *");
+  sg_act_resource_t issue = {.set = 1}, use = {.need = 1}, drop = {.clear = 1};
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .resource = &issue},
+                       {.shape = b, .key = 1, .resource = &use},
+                       {.shape = z, .key = 1, .resource = &drop}};
+  sg_act_ledger_t ledger = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .ledger = &ledger};
+  sg_act_revision_t proof = {.field = 2, .issue = true},
+                    derived = {.field = 3, .issue = true}, read = {.field = 2};
+  sg_act_peer_t peer = {.field = 2, .derive = true};
+  issue.revision = &proof;
+  use.revision = &derived;
+  use.peer = &peer;
+  use.need = 0;
+  drop.revision = &read;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "issue src v1; build pkg src v2; issue src v1; use pkg v2";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH &&
+        got.finding == SG_ACT_RESOURCE_ANCESTOR && (true));
+  s = "build pkg src v2";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_RESOURCE_ANCESTOR);
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
+static void multi_stage_derivation_requires_every_live_ancestor(void) {
+  const char *s = "issue a v; build b a w; build c b x; use c x";
+  shell_act_entry_t e = clean;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  e.brace_groups = true;
+  st_policy_t *p = shape("issue * *"), *b = shape("build * * *"),
+              *z = shape("use * *");
+  sg_act_resource_t issue = {.set = 1}, use = {.need = 1}, drop = {.clear = 1};
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .resource = &issue},
+                       {.shape = b, .key = 1, .resource = &use},
+                       {.shape = z, .key = 1, .resource = &drop}};
+  sg_act_ledger_t ledger = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .ledger = &ledger};
+  sg_act_revision_t proof = {.field = 2, .issue = true},
+                    derived = {.field = 3, .issue = true}, read = {.field = 2};
+  sg_act_peer_t peer = {.field = 2, .derive = true};
+  issue.revision = &proof;
+  use.revision = &derived;
+  use.peer = &peer;
+  use.need = 0;
+  drop.revision = &read;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "issue a v; build b a w; build c b x; issue a v; use c x";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH &&
+        got.finding == SG_ACT_RESOURCE_ANCESTOR &&
+        (s[got.resource_key.start] == 'a'));
+  s = "issue a v; build b a w; build a b x";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH &&
+        got.finding == SG_ACT_RESOURCE_ANCESTOR && (true));
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  multi_stage_derivation_requires_every_live_ancestor();
+  reissuing_the_same_version_breaks_derivation();
   handoff_releases_only_the_selected_source_on_commit();
   peer_requirement_binds_the_actual_second_operand();
   earlier_open_revokes_even_if_the_next_open_fails();
