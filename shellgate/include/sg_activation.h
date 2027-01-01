@@ -2986,6 +2986,9 @@ typedef struct {
   /* Compare unwind kind, return byte and remaining width.
    * Optionally include the live suffix, even on abrupt unwind. */
   bool frame_returns, frame_remainders;
+  /* Requires a frame cursor. Observe operation, amount, status,
+   * prior offset and widths. Optional values reveal both vectors. */
+  bool cursor_steps, cursor_values;
 } sg_act_view_t;
 typedef struct {
   sg_effect_status_t status;

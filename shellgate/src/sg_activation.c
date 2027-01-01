@@ -6344,6 +6344,8 @@ static void check_delegation(audit_t *a, const shell_act_call_t *call) {
   }
   frame_note(a, x, SG_ACT_FRAME_PROTECTION, 0);
 }
+static shell_dep_error_t trace_vector(audit_t *, unsigned char,
+                                      shell_act_args_t);
 static shell_dep_error_t audit_position(void *opaque, const act_position_t *v) {
   audit_t *a = opaque;
   const sg_act_frame_t *f = a->rule->frame;
@@ -6423,6 +6425,22 @@ static shell_dep_error_t audit_position(void *opaque, const act_position_t *v) {
       a->frames[d].retired <= SHELL_ACT_ARGS &&
       !(a->frames[d].boundaries & (1u << (a->frames[d].retired - 1))))
     frame_note(a, v->call, SG_ACT_FRAME_SPLIT, 0);
+  if (a->trace &&
+      (a->trace->view->cursor_steps || a->trace->view->cursor_values)) {
+    unsigned stamp[] = {d,         v->replace, v->replaced,     v->raw,
+                        v->offset, v->amount,  v->before.count, v->after.count};
+    shell_dep_error_t st = sg_trace_put(a->trace, 81, stamp, sizeof stamp);
+    if (st)
+      return st;
+    if (a->trace->view->cursor_values) {
+      st = trace_vector(a, 82, v->before);
+      if (st)
+        return st;
+      st = trace_vector(a, 83, v->after);
+      if (st)
+        return st;
+    }
+  }
   if (q->immutable && (v->replace || (!v->raw && v->amount)))
     frame_note(a, v->call, SG_ACT_FRAME_MUTATED, v->raw);
   return SHELL_DEP_OK;
@@ -7423,6 +7441,9 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
     return result;
   if (trace && (trace->view->frame_returns || trace->view->frame_remainders) &&
       (!rule->frame || entry->fixed_jobs))
+    return result;
+  if (trace && (trace->view->cursor_steps || trace->view->cursor_values) &&
+      (!rule->frame || !rule->frame->cursor || entry->fixed_jobs))
     return result;
   if (trace && (trace->view->fill_shapes || trace->view->input_values) &&
       !rule->queue)
