@@ -98,6 +98,12 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
                                 const sg_act_form_t *forms, size_t count,
                                 sg_act_selection_t *out) SHELL_NONNULL(1, 2, 4);
 
+/* Policy-authored independent setting axes. A mask bit writes one
+ * axis. Unknown overwrites previous knowledge; a known zero is off.
+ * Unmentioned axes survive. No program-specific meaning is implied. */
+typedef struct {
+  uint32_t mask, on, unknown;
+} sg_act_delta_t;
 /* A lexical workspace grant belongs to the exact parent launch site in
  * the submitted source, not a callee spelling, nested operation or
  * scheduler PID. Keep the same immutable source and grant set together. */

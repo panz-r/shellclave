@@ -3268,7 +3268,33 @@ static void per_pair_grants_cover_transitive_targets(void) {
   st_policy_free(inner);
 }
 
+static void setting_updates_preserve_other_axes(void) {
+  sg_act_state_t v = {0};
+  sg_act_overlay(&v, (sg_act_delta_t){.mask = 3, .on = 3});
+  sg_act_overlay(&v, (sg_act_delta_t){.mask = 5, .unknown = 4});
+  CHECK(v.written == 7 && v.on == 2 && v.unknown == 4);
+  sg_act_overlay(&v, (sg_act_delta_t){.mask = 4, .on = 4});
+  CHECK(v.on == 6 && !v.unknown);
+}
+
+static void layer_order_is_per_axis(void) {
+  sg_act_layers_t l = {0};
+  sg_act_overlay(&l.base, (sg_act_delta_t){.mask = 7, .on = 7});
+  sg_act_overlay(&l.inherited, (sg_act_delta_t){.mask = 3, .unknown = 2});
+  sg_act_overlay(&l.config, (sg_act_delta_t){.mask = 1, .on = 1});
+  sg_act_overlay(&l.explicit_values, (sg_act_delta_t){.mask = 2, .on = 2});
+  sg_act_state_t s = sg_act_effective(&l, 0, 0);
+  CHECK(s.on == 7 && !s.unknown);
+  s = sg_act_effective(&l, 1, 0);
+  CHECK(s.on == 6);
+  sg_act_overlay(&l.config, (sg_act_delta_t){.mask = 2, .unknown = 2});
+  s = sg_act_effective(&l, 0, 2);
+  CHECK(s.unknown == 2 && s.on == 5);
+}
+
 int main(void) {
+  layer_order_is_per_axis();
+  setting_updates_preserve_other_axes();
   per_pair_grants_cover_transitive_targets();
   relative_helper_targets_require_child_context();
   worker_helper_uses_parent_workspace_and_lifetime();

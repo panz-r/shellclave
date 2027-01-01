@@ -74,4 +74,14 @@ shell_dep_error_t sg_act_helper_select(const shell_act_request_t *parent,
                                        shell_act_request_t *view,
                                        sg_act_selection_t *selection)
     SHELL_NONNULL(1, 2, 3, 4);
+typedef struct {
+  uint32_t written, on, unknown;
+} sg_act_state_t;
+void sg_act_overlay(sg_act_state_t *v, sg_act_delta_t delta) SHELL_NONNULL(1);
+typedef struct {
+  sg_act_state_t base, inherited, config, explicit_values;
+} sg_act_layers_t;
+sg_act_state_t sg_act_effective(const sg_act_layers_t *layers,
+                                uint32_t env_last, uint32_t config_last)
+    SHELL_NONNULL(1);
 #endif
