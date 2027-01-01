@@ -4143,6 +4143,18 @@ static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
       a->result.selected_hits < a->rule->matches->minimum)
     note(a, SG_ACT_CAPTURE_BUDGET, (shell_source_span_t){0},
          a->result.report.requests);
+  if (a->rule->matches && a->rule->matches->require_all &&
+      !a->result.report.blocked) {
+    for (unsigned k = 0; k < a->result.selected_hits; ++k)
+      if (!a->used_hit[k]) {
+        if (a->result.finding == SG_ACT_CLEAR) {
+          note(a, SG_ACT_CAPTURE_UNUSED, a->hits[k].pattern,
+               a->hits[k].ordinal);
+          a->result.origin = a->hits[k].group;
+        }
+        break;
+      }
+  }
   if (!a->result.report.blocked)
     parser_close(a, NULL, a->result.report.requests);
   if (a->rule->final_directory && !a->result.report.blocked) {

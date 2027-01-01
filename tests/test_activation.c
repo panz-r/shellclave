@@ -28062,7 +28062,35 @@ static void duplicate_use_is_not_a_second_invoice(void) {
   st_policy_free(z);
 }
 
+static void lost_matching_item_remains_due_on_early_exit(void) {
+  const char *s = "[[ inv42 =~ inv([0-9]+) ]]; probe && exit 3; bill "
+                  "\"${BASH_REMATCH[1]}\"";
+  unsigned n = strlen(s);
+  shell_act_entry_t e = clean;
+  e.conditions = e.decimal_matches = e.extended_loops = e.case_dispatch = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  st_policy_t *b = shape("bill *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = b, .key = 1}, {.shape = z}};
+  sg_act_match_use_t use = {.field = 1, .group = 1};
+  f[0].match_use = &use;
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_matches_t spec = {.pattern = {"inv([0-9]+)", 11}};
+  rule.matches = &spec;
+  spec.require_all = true;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_CAPTURE_UNUSED && got.origin.start == 6 &&
+        got.report.status == 3);
+  f[1].raw = 7;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  f[1].alternative = true;
+  f[1].other = 0;
+  CHECK(sg_act_paths(s, n, &e, &rule).witness.finding == SG_ACT_CAPTURE_UNUSED);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  lost_matching_item_remains_due_on_early_exit();
   duplicate_use_is_not_a_second_invoice();
   two_equal_captures_cannot_be_cross_paired();
   unrelated_guard_cannot_authorize_saved_invoice();

@@ -889,6 +889,9 @@ typedef struct {
   /* Retain at most SHELL_ACT_EVENTS successes per route. Overflow is unknown.
    */
   bool single; /* At most one qualifying consumption per selected success. */
+  bool require_all; /* All selected successes need consumption on each
+                     * completed route, including early exit. A blocked prefix
+                     * is not an exit. */
   unsigned minimum, maximum;
 } sg_act_matches_t;
 /* A borrowed direct-form constraint. Field is one-based after
@@ -1974,6 +1977,7 @@ typedef enum {
   SG_ACT_CAPTURE_CONTROL,
   SG_ACT_CAPTURE_PAIR,
   SG_ACT_CAPTURE_REUSED,
+  SG_ACT_CAPTURE_UNUSED,
   SG_ACT_CAPTURE_PRODUCER,
   SG_ACT_CAPTURE_REQUIRED,
   SG_ACT_PARSER_CLASS,
