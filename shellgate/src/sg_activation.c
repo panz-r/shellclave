@@ -568,6 +568,14 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     st = sg_act_helper_select(r, f.helper, &child, &nested);
     if (st != SHELL_DEP_OK)
       return st;
+    if (a->rule->check_attempts && nested.attempt) {
+      bool clear = a->result.finding == SG_ACT_CLEAR;
+      st = record_attempt(a, &child, nested.attempt);
+      if (st != SHELL_DEP_OK)
+        return st;
+      if (clear && a->result.finding != SG_ACT_CLEAR)
+        a->result.helper = child.executable;
+    }
     if (a->rule->pass && nested.pass_event) {
       if (nested.alternative && a->rule->pass->success_minimum &&
           (!nested.raw != !nested.other))

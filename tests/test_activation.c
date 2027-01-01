@@ -6278,7 +6278,57 @@ static void idempotent_forms_cannot_protect_an_unrelated_retry(void) {
   st_policy_free(q);
 }
 
+static void helper_retry_joins_the_direct_key_history(void) {
+  st_policy_t *parent = shape("wrap * *"), *inner = shape("tool *");
+  shell_act_candidate_t table[] = {{"/a/wrap", 7, 11}, {"/b/tool", 7, 22}};
+  shell_act_search_t outer = {
+      .candidates = table, .count = 2, .path = "/a", .length = 2};
+  shell_act_search_t nested = outer;
+  nested.path = "/b";
+  shell_act_entry_t e = clean;
+  e.search = &outer;
+  sg_act_access_t empty = {0};
+  sg_act_form_t child = {.shape = inner,
+                         .executable = 22,
+                         .access = &empty,
+                         .writes_known = true,
+                         .write_fields = 1};
+  sg_act_helper_t spec = {
+      .field = 1, .forms = &child, .count = 1, .search = &nested};
+  sg_act_form_t f = {.shape = parent,
+                     .helper = &spec,
+                     .raw = 6,
+                     .access = &empty,
+                     .writes_known = true};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_pair_t pair = {11, 22};
+  rule.check_helpers = true;
+  rule.pairs = &pair;
+  rule.pair_count = 1;
+  sg_act_attempt_t contract = {.family = 7, .field = 1};
+  child.attempt = &contract;
+  rule.check_attempts = true;
+  sg_act_form_t forms[] = {f, child};
+  rule.forms = forms;
+  rule.count = 2;
+  outer.path = "/a:/b";
+  outer.length = 5;
+  shell_act_candidate_t entries[] = {
+      {"/a/tool", 7, 0}, {"/a/wrap", 7, 11}, {"/b/tool", 7, 22}};
+  outer.candidates = entries;
+  outer.count = 3;
+  const char *s = "tool X; wrap tool X";
+  sg_act_result_t r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_RETRY && r.helper == 22 && r.ordinal == 1 &&
+        !r.other_ordinal);
+  s = "wrap tool X; tool Y";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(parent);
+  st_policy_free(inner);
+}
+
 int main(void) {
+  helper_retry_joins_the_direct_key_history();
   idempotent_forms_cannot_protect_an_unrelated_retry();
   retry_tokens_must_be_stable_and_nonempty();
   failed_attempts_still_count_on_each_route();
