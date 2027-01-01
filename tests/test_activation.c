@@ -33610,7 +33610,37 @@ static void exit_continuous_rewrite(void) {
   st_policy_free(z);
 }
 
+static void exit_prearmed_acquisition(void) {
+  const char *s = "trap 'ack A' EXIT; make A";
+  shell_act_entry_t e = exit_entry;
+  st_policy_t *a = shape("make *"), *b = shape("ack *"), *z = shape("use *");
+  sg_act_resource_t create = {.set = 4}, cleaner = {.clear = 4}, other = {0};
+  sg_act_form_t f[] = {{.shape = a, .key = 1, .resource = &create},
+                       {.shape = b, .key = 1, .resource = &cleaner},
+                       {.shape = z, .key = 1, .resource = &other}};
+  sg_act_ledger_t ledger = {0};
+  sg_act_exit_rule_t policy = {.protect = 4};
+  sg_act_rule_t rule = {
+      .forms = f, .count = 3, .ledger = &ledger, .exit_rule = &policy};
+  policy.pledge = 1;
+  policy.prearmed = true;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "make A; trap 'ack A' EXIT";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_EXIT_UNCOVERED);
+  f[0].raw = 7;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  create.failure_set = 4;
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).witness.finding ==
+        SG_ACT_EXIT_UNCOVERED);
+  st_policy_free(a);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  exit_prearmed_acquisition();
   exit_continuous_rewrite();
   exit_frozen_cleanup();
   exit_peer_coverage();

@@ -4497,6 +4497,8 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     st = sg_ledger_apply(a->ledger, a->rule->ledger, r, &f, &a->result);
     if (st)
       return st;
+    if (a->rule->exit_rule && a->rule->exit_rule->prearmed && !r->exit_action)
+      check_pledges(a, r->site, r->ordinal);
   } else if (f.resource)
     return SHELL_DEP_EUNMODELED;
   if (a->rule->check_tools) {
@@ -6199,6 +6201,8 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->exit_rule && rule->exit_rule->prearmed && !rule->exit_rule->pledge)
+    return true;
   if (rule->exit_rule && shell_popcount64(rule->exit_rule->pledge) > 2)
     return true;
   if (rule->exit_rule && (rule->exit_rule->pledge) && !rule->exit_rule->protect)

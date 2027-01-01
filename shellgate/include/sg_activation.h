@@ -1816,6 +1816,9 @@ typedef struct {
    * On every reached trap write, all outstanding keys must still
    * be covered. This is separate from effects at actual termination. */
   uint16_t pledge;
+  /* Also check immediately after each ordinary ledger transition,
+   * including noncommitting failure updates. Requires pledge. */
+  bool prearmed;
 } sg_act_exit_rule_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
