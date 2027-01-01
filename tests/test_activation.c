@@ -14977,7 +14977,39 @@ static void retiring_one_shared_root_preserves_other_dependencies(void) {
   st_policy_free(p2);
 }
 
+static void retention_vectors_resolve_names_under_function_forwarding(void) {
+  shell_act_entry_t e = clean;
+  st_policy_t *p0 = shape("retain * *");
+  st_policy_t *p1 = shape("drop");
+  st_policy_t *p2 = shape("check");
+  sg_act_change_t x[3] = {{.set = 1}, {.clear = 1}, {.need = 1}};
+  sg_act_form_t f[] = {{.shape = p0, .change = &x[0]},
+                       {.shape = p1, .change = &x[1]},
+                       {.shape = p2, .change = &x[2]}};
+  sg_act_service_t q = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .service = &q};
+  uint64_t deps[64] = {0, 1, 2, 2};
+  q.dependencies = deps;
+  q.roots = 12;
+  q.initial = 31;
+  q.roots = 0;
+  sg_act_item_t targets[] = {{.name = {"C", 1}, .retain = 4},
+                             {.name = {"D", 1}, .retain = 8}};
+  x[0] = (sg_act_change_t){
+      .items = targets, .field = 1, .item_count = 2, .suffix = true};
+  const char *s = "f(){ retain \"$1\" \"$2\"; }; f C D; check";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "retain C D; drop";
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_SERVICE_MISSING);
+  CHECK(got.retained == 12);
+  st_policy_free(p0);
+  st_policy_free(p1);
+  st_policy_free(p2);
+}
+
 int main(void) {
+  retention_vectors_resolve_names_under_function_forwarding();
   retiring_one_shared_root_preserves_other_dependencies();
   shared_backup_dependencies_are_not_one_hop();
   service_aliases_cannot_double_assign_one_resource();

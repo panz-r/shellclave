@@ -1951,6 +1951,8 @@ static shell_dep_error_t service_event(audit_t *a, const shell_act_request_t *r,
       if (touched & it->exclusive)
         note(a, SG_ACT_SERVICE_DUPLICATE, r->site, r->ordinal);
       touched |= it->exclusive;
+      bound.retain |= it->retain;
+      bound.release |= it->release;
       bound.clear |= it->clear;
     }
     x = &bound;

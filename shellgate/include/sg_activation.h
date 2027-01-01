@@ -235,6 +235,7 @@ typedef struct {
   uint64_t flush; /* Persist the corresponding committed cells. */
   /* Nonzero labels identify exclusive resource groups per request. */
   uint64_t exclusive;
+  uint64_t retain, release; /* Same commit as the other fields. */
 } sg_act_item_t;
 /* Borrow immutable service declarations throughout analysis. Each bit
  * denotes one independent policy fact, not a shell or filesystem fact.
