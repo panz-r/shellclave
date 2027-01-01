@@ -92,7 +92,8 @@ typedef enum {
   SHELL_ACT_INPUT,
   SHELL_ACT_TRUNCATE,
   SHELL_ACT_APPEND,
-  SHELL_ACT_UPDATE
+  SHELL_ACT_UPDATE,
+  SHELL_ACT_ASYNC_NULL /* Implicit stdin, no pathname open witness. */
 } shell_act_access_t;
 enum { SHELL_ACT_FDS = 10 };
 /* Descriptor state at callback time does not imply a read or write.

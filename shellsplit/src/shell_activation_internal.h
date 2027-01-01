@@ -595,4 +595,7 @@ shell_dep_error_t act_setup(const act_program_t *p, const act_op_t *op,
                             const act_jobs_t *jobs, shell_act_args_t args,
                             shell_act_report_t *report, shell_act_fds_t *f,
                             bool *ok) SHELL_NONNULL(1, 2, 3, 5, 6, 7);
+
+bool act_input_redirect(const act_program_t *p, const act_op_t *op)
+    SHELL_NONNULL(1, 2);
 #endif

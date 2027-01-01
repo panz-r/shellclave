@@ -295,9 +295,16 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       bool parent_set = m->path_set;
       unsigned saved = m->jobs.bindings;
       memcpy(m->parent, m->jobs.saved, saved * sizeof *m->parent);
+      shell_act_fd_t input = m->fds.slot[0];
+      if (p->io && !act_input_redirect(p, op))
+        m->fds.slot[0] =
+            (shell_act_fd_t){.mode = SHELL_ACT_ASYNC_NULL,
+                             .origin = SHELL_ACT_FDS + ACT_STEPS + token,
+                             .readable = true};
       m->worker = token;
       st = walk(m, i, i + 1u, false, NULL, &child);
       m->worker = 0;
+      m->fds.slot[0] = input;
       memcpy(m->jobs.saved, m->parent, saved * sizeof *m->parent);
       m->jobs.bindings = saved;
       m->mode = parent_mode;

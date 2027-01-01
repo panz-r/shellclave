@@ -7653,7 +7653,29 @@ static void failed_builtin_setup_never_credits_true(void) {
         !report.fixed_used && !seen.count && report.status == 1);
 }
 
+static void worker_null_input_is_not_parent_stdin(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  act_program_t p = {.source = "okbad", .io = &io, .count = 2};
+  seen_t seen = {0};
+  shell_act_report_t report;
+  p.ops[0] = (act_op_t){.kind = ACT_REQUEST, .actions = 1};
+  p.ops[1].kind = ACT_REQUEST;
+  p.redirect[0] = (act_redir_t){
+      .dst = 1, .mode = SHELL_ACT_TRUNCATE, .target = {.bytes = FIELD(0, 2)}};
+  p.ops[0].background = true;
+  p.ops[0].actions = 0;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.in_fd[0] > 10 && seen.in_fd[1] == 1 && report.opens == 0);
+  p.ops[0].actions = 1;
+  p.redirect[0].dst = 0;
+  p.redirect[0].mode = SHELL_ACT_INPUT;
+  seen = (seen_t){0};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.in_fd[0] == 11 && seen.in_fd[1] == 1);
+}
+
 int main(void) {
+  worker_null_input_is_not_parent_stdin();
   failed_builtin_setup_never_credits_true();
   call_io_is_inherited_and_restored();
   failed_open_produces_status_without_a_request();

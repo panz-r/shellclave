@@ -107,4 +107,20 @@ shell_dep_error_t act_setup(const act_program_t *p, const act_op_t *op,
   }
   return SHELL_DEP_OK;
 }
+/* Bash classifies the whole simple command before the fork's
+ * null-input step. File input and update count even on another fd.
+ * For descriptor actions a close of zero or <&n on zero counts;
+ * neither a move nor an output duplication is an input redirect. */
+bool act_input_redirect(const act_program_t *p, const act_op_t *op) {
+  for (unsigned j = 0; j < op->actions; j++) {
+    const act_redir_t *a = p->redirect + op->first_action + j;
+    if (a->kind == ACT_OPEN &&
+        (a->mode == SHELL_ACT_INPUT || a->mode == SHELL_ACT_UPDATE))
+      return true;
+    if (!a->dst && (a->kind == ACT_CLOSE ||
+                    (a->kind == ACT_DUP && a->mode == SHELL_ACT_INPUT)))
+      return true;
+  }
+  return false;
+}
 /* IO lowering. */
