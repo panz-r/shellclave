@@ -27989,7 +27989,57 @@ static void unrelated_guard_cannot_authorize_saved_invoice(void) {
   st_policy_free(z);
 }
 
+static void two_equal_captures_cannot_be_cross_paired(void) {
+  {
+    const char *s = "[[ inv42 =~ inv([0-9]+) ]]; bill \"${BASH_REMATCH[@]}\"";
+    unsigned n = strlen(s);
+    shell_act_entry_t e = clean;
+    e.conditions = e.decimal_matches = e.extended_loops = e.case_dispatch =
+        true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    st_policy_t *b = shape("bill * *"), *z = shape("probe");
+    sg_act_form_t f[] = {{.shape = b, .key = 1}, {.shape = z}};
+    sg_act_match_use_t use = {.field = 1, .group = 1};
+    f[0].match_use = &use;
+    sg_act_rule_t rule = {.forms = f, .count = 2};
+    sg_act_matches_t spec = {.pattern = {"inv([0-9]+)", 11}};
+    rule.matches = &spec;
+    use.field = 2;
+    use.mate = 1;
+    sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+    CHECK(got.status == SG_EFFECT_NO_MATCH && got.capture_uses == 1);
+    st_policy_free(b);
+    st_policy_free(z);
+  }
+  {
+    const char *s =
+        "[[ inv42 =~ inv([0-9]+) ]]; n=${BASH_REMATCH[1]}; [[ inv42 =~ "
+        "inv([0-9]+) ]]; bill \"${BASH_REMATCH[0]}\" \"$n\"";
+    unsigned n = strlen(s);
+    shell_act_entry_t e = clean;
+    e.conditions = e.decimal_matches = e.extended_loops = e.case_dispatch =
+        true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    st_policy_t *b = shape("bill * *"), *z = shape("probe");
+    sg_act_form_t f[] = {{.shape = b, .key = 1}, {.shape = z}};
+    sg_act_match_use_t use = {.field = 1, .group = 1};
+    f[0].match_use = &use;
+    sg_act_rule_t rule = {.forms = f, .count = 2};
+    sg_act_matches_t spec = {.pattern = {"inv([0-9]+)", 11}};
+    rule.matches = &spec;
+    use.field = 2;
+    use.mate = 1;
+    sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+    CHECK(got.finding == SG_ACT_CAPTURE_PAIR && !got.capture_uses);
+    use.mate = 0;
+    CHECK(sg_act_evaluate(s, n, &e, &rule).capture_uses == 1);
+    st_policy_free(b);
+    st_policy_free(z);
+  }
+}
+
 int main(void) {
+  two_equal_captures_cannot_be_cross_paired();
   unrelated_guard_cannot_authorize_saved_invoice();
   prior_iteration_cannot_supply_current_pass();
   dynamic_frame_ownership_excludes_caller_and_nested_shell();

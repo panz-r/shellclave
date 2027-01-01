@@ -3180,6 +3180,14 @@ static shell_dep_error_t require_capture(audit_t *a,
     note(a, SG_ACT_CAPTURE_CONTROL, r->site, r->ordinal);
     return SHELL_DEP_OK;
   }
+  if (use->mate) {
+    const shell_act_match_ref_t *mate =
+        use->mate <= r->args.count ? r->matches + use->mate - 1 : NULL;
+    if (!mate || mate->identity != ref->identity || mate->group == ref->group) {
+      note(a, SG_ACT_CAPTURE_PAIR, r->site, r->ordinal);
+      return SHELL_DEP_OK;
+    }
+  }
   ++a->result.capture_uses;
   return SHELL_DEP_OK;
 }

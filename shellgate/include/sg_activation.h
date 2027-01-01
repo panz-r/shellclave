@@ -906,6 +906,9 @@ typedef struct {
   /* A live direct guard or an innermost non-forced case on that
    * dynamic capture. Equal subjects and unrelated guards never count. */
   bool guarded, dispatched;
+  unsigned
+      mate; /* Optional one-based field requiring the other group
+             * of this very match, not a byte-compatible independent match. */
   unsigned field, group;
 } sg_act_match_use_t;
 struct sg_act_companion {
@@ -1968,6 +1971,7 @@ typedef enum {
   SG_ACT_CAPTURE_FRAME,
   SG_ACT_CAPTURE_PASS,
   SG_ACT_CAPTURE_CONTROL,
+  SG_ACT_CAPTURE_PAIR,
   SG_ACT_CAPTURE_PRODUCER,
   SG_ACT_CAPTURE_REQUIRED,
   SG_ACT_PARSER_CLASS,
