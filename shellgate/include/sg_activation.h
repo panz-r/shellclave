@@ -474,6 +474,8 @@ typedef struct {
   bool retire_once; /* No re-dispatch of a retired row or backward/repeated ACK.
                      */
   bool retire_on_success; /* All rows retired at zero shell exit. */
+  bool bound_window;
+  unsigned window; /* Distinct read but unretired rows. */
 } sg_act_queue_t;
 typedef enum {
   SG_ACT_ROW_DELIVER,
@@ -1191,6 +1193,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_QUEUE_WINDOW,
   SG_ACT_QUEUE_UNRETIRED,
   SG_ACT_QUEUE_REPLAY,
   SG_ACT_QUEUE_RETIRED,
@@ -1374,6 +1377,7 @@ typedef struct {
   shell_source_span_t
       write_name;        /* Resolved destination at first output violation. */
   uint64_t consumed;     /* External bytes across direct declared demands. */
+  unsigned peak_rows;    /* Maximum outstanding rows with bound_window. */
   uint64_t acknowledged; /* Cumulative retired physical rows. */
   uint64_t delivered;    /* Physical queue rows sent to selected tools. */
   uint64_t read_rows;    /* Bit i is a matching physical record read. */

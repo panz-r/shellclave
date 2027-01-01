@@ -18184,7 +18184,54 @@ static void failed_acknowledgement_is_a_debt_on_exposed_success(void) {
   st_policy_free(b);
 }
 
+static void queue_backpressure_peaks_before_a_late_acknowledgement(void) {
+  const char *s =
+      "while IFS= read -r x; do emit \"$x\"; ack \"$x\"; doneA\nB\n";
+  unsigned n = 50;
+  shell_act_entry_t e = clean;
+  shell_act_feed_t feed = {.bytes = FIELD(n, 4)};
+  shell_act_inputs_t inputs = {.feeds = &feed, .count = 1};
+  shell_act_io_t io = {
+      .resolve = io_answer, .read_mask = 1, .write_mask = 6, .inputs = &inputs};
+  e.io = &io;
+  e.extended_loops = true;
+  e.brace_groups = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.bank_size =
+      sizeof("while IFS= read -r x; do emit \"$x\"; ack \"$x\"; doneA\nB\n") -
+      1u;
+  st_policy_t *p = shape("ack *"), *b = shape("emit *");
+  sg_act_consume_t take = {.count = 1}, none = {0};
+  sg_act_form_t f[] = {{.shape = p, .consume = &take},
+                       {.shape = b, .consume = &none}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_queue_t queue = {.delimiter = '\n'};
+  rule.queue = &queue;
+  sg_act_delivery_t delivery = {.field = 1};
+  f[1].delivery = &delivery;
+  sg_act_delivery_t ack = {.field = 1, .action = SG_ACT_ROW_ACK};
+  take.count = 0;
+  f[0].delivery = &ack;
+  sg_act_outcomes_t accepted = {{1}};
+  delivery.credit = &accepted;
+  queue.bound_window = true;
+  queue.window = 1;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && (true));
+  s = "IFS= read -r a; IFS= read -r b; emit \"$a\"; emit \"$b\"; ack "
+      "\"$b\"A\nB\n";
+  n = 62;
+  e.bank_size = strlen(s);
+  feed.bytes.start = n;
+  got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_QUEUE_WINDOW);
+  CHECK(got.peak_rows == 2 && got.row == 2 && got.acknowledged == 3);
+  st_policy_free(p);
+  st_policy_free(b);
+}
+
 int main(void) {
+  queue_backpressure_peaks_before_a_late_acknowledgement();
   failed_acknowledgement_is_a_debt_on_exposed_success();
   retired_rows_cannot_be_resubmitted_on_a_failing_retry();
   physical_revision_cannot_rely_on_old_success();

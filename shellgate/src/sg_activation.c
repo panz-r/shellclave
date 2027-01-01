@@ -3474,6 +3474,18 @@ static void audit_record(void *opaque, const act_record_event_t *event) {
     }
     a->row_number[event->identity] = (unsigned char)(j + 1u);
     a->result.read_rows |= UINT64_C(1) << j;
+    if (q->bound_window) {
+      unsigned count = 0;
+      for (uint64_t m = a->result.read_rows & ~a->result.acknowledged; m;
+           m &= m - 1u)
+        ++count;
+      if (count > a->result.peak_rows)
+        a->result.peak_rows = count;
+      if (count > q->window && a->result.finding == SG_ACT_CLEAR) {
+        a->result.row = j + 1u;
+        note(a, SG_ACT_QUEUE_WINDOW, event->site, event->ordinal);
+      }
+    }
     return;
   }
   if (q->aligned)
