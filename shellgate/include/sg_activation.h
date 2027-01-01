@@ -600,6 +600,10 @@ typedef struct {
    * No suffix allowed. same_origin applies to each member, including
    * empty fields. All entry arguments must be present in order. */
   unsigned forward_from;
+  /* Exactly one selected attempt per entry argument, in order, by
+   * actual key (empty allowed). same_origin additionally checks spans.
+   * Concurrent stage ordering is not proof of traversal. */
+  bool ordered_sweep;
 } sg_act_frame_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -823,6 +827,7 @@ typedef enum {
   SG_ACT_FRAME_MASKED,
   SG_ACT_FRAME_FORWARD,
   SG_ACT_FRAME_KEY,
+  SG_ACT_FRAME_ORDER,
   SG_ACT_FRAME_VECTOR,
   SG_ACT_FRAME_ESCAPE,
   SG_ACT_FIXED_BUILTIN,

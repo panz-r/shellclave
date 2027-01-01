@@ -1878,6 +1878,19 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
         if (!ok)
           frame_note(a, owner, SG_ACT_FRAME_VECTOR, f.raw);
       }
+      if (contract->ordered_sweep) {
+        if (!f.keyed)
+          return SHELL_DEP_EUNMODELED;
+        unsigned at = a->frames[d].events;
+        bool ok = !r->stage && at < owner->entry.count;
+        if (ok) {
+          shell_source_span_t item = owner->entry.fields[at];
+          ok = key_equal(r->source, item, f.key) &&
+               (!contract->same_origin || item.start == f.key.start);
+        }
+        if (!ok)
+          frame_note(a, owner, SG_ACT_FRAME_ORDER, f.raw);
+      }
       if (contract->entry_field) {
         if (!f.keyed)
           return SHELL_DEP_EUNMODELED;
@@ -2239,6 +2252,9 @@ static shell_dep_error_t close_call(void *opaque, const char *source,
     a->result.prior_status = a->frames[call->depth].first_error;
     frame_note(a, call, SG_ACT_FRAME_MASKED, 0);
   }
+  if (selected_frame(frame, call) && frame->ordered_sweep &&
+      a->frames[call->depth].events != call->entry.count)
+    frame_note(a, call, SG_ACT_FRAME_ORDER, completion.byte);
   if (selected_frame(frame, call) && frame->forward_last) {
     unsigned wanted = a->frames[call->depth].last;
     if (!wanted || wanted != completion.forwarded ||
