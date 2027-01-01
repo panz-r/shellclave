@@ -3161,10 +3161,12 @@ static shell_dep_error_t require_capture(audit_t *a,
     }
     return SHELL_DEP_OK;
   }
+  const unsigned selected =
+      a->rule->matches ? capture_index(a, ref->identity) : SHELL_ACT_EVENTS;
   if (use->selected || use->first || use->latest) {
     if (!a->rule->matches)
       return SHELL_DEP_EUNMODELED;
-    unsigned idx = capture_index(a, ref->identity);
+    unsigned idx = selected;
     if (idx == SHELL_ACT_EVENTS || (use->first && idx) ||
         (use->latest && idx + 1u != a->result.selected_hits)) {
       note(a, SG_ACT_CAPTURE_ORDER, r->site, r->ordinal);
@@ -3174,7 +3176,7 @@ static shell_dep_error_t require_capture(audit_t *a,
   if (use->same_frame) {
     if (!a->rule->matches)
       return SHELL_DEP_EUNMODELED;
-    unsigned k = capture_index(a, ref->identity);
+    unsigned k = selected;
     if (k == SHELL_ACT_EVENTS || a->hits[k].activation != r->activation ||
         a->hits[k].worker != r->worker ||
         a->hits[k].child != (r->child ? r->child->identity : 0)) {
@@ -3185,7 +3187,7 @@ static shell_dep_error_t require_capture(audit_t *a,
   if (use->active_pass) {
     if (!a->rule->matches)
       return SHELL_DEP_EUNMODELED;
-    unsigned k = capture_index(a, ref->identity);
+    unsigned k = selected;
     const shell_act_iteration_t *it = r->iteration;
     while (it && (k == SHELL_ACT_EVENTS || it->id != a->hits[k].iteration))
       it = it->outer;
@@ -3231,12 +3233,26 @@ static shell_dep_error_t require_capture(audit_t *a,
       return SHELL_DEP_OK;
     }
   }
+  if (use->subject_field) {
+    if (!a->rule->matches)
+      return SHELL_DEP_EUNMODELED;
+    const shell_source_span_t *peer =
+        use->subject_field <= r->args.count
+            ? r->args.fields + use->subject_field - 1
+            : NULL;
+    if (!peer || selected == SHELL_ACT_EVENTS ||
+        peer->start != a->hits[selected].subject.start ||
+        peer->length != a->hits[selected].subject.length) {
+      note(a, SG_ACT_CAPTURE_SUBJECT, r->site, r->ordinal);
+      return SHELL_DEP_OK;
+    }
+  }
   if (!permits_byte(use->accepted, raw)) {
     ++a->result.rejected_uses;
     return SHELL_DEP_OK;
   }
   if (a->rule->matches) {
-    unsigned index = capture_index(a, ref->identity);
+    unsigned index = selected;
     if (index < SHELL_ACT_EVENTS) {
       if (!a->used_hit[index]) {
         if (a->rule->matches->fifo && index != a->result.consumed_hits) {
