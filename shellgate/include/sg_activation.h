@@ -473,6 +473,7 @@ typedef struct {
  * A delivery needs a whole physical read from rule.queue. */
 typedef struct {
   unsigned field, column;
+  const sg_act_outcomes_t *credit; /* NULL credits every attempt. */
 } sg_act_delivery_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {

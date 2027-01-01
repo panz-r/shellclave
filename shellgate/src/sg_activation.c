@@ -2239,6 +2239,9 @@ static shell_dep_error_t delivery_event(audit_t *a,
   else if (d->column && d->column != ref.column)
     note(a, SG_ACT_QUEUE_COLUMN, r->site, r->ordinal);
   else {
+    if (d->credit && !(d->credit->bits[form->raw / 64u] &
+                       (UINT64_C(1) << (form->raw % 64u))))
+      return SHELL_DEP_OK;
     uint64_t bit = UINT64_C(1) << (number - 1u);
     if (a->rule->queue->unique && (a->result.delivered & bit) &&
         a->result.finding == SG_ACT_CLEAR) {

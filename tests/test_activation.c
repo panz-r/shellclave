@@ -17617,7 +17617,47 @@ static void equal_payloads_may_be_distinct_occurrences(void) {
   st_policy_free(b);
 }
 
+static void delivery_credit_is_not_shell_success(void) {
+  const char *s = "IFS= read -r x; emit \"$x\"A\n";
+  unsigned n = 25;
+  shell_act_entry_t e = clean;
+  shell_act_feed_t feed = {.bytes = FIELD(n, 2)};
+  shell_act_inputs_t inputs = {.feeds = &feed, .count = 1};
+  shell_act_io_t io = {
+      .resolve = io_answer, .read_mask = 1, .write_mask = 6, .inputs = &inputs};
+  e.io = &io;
+  e.extended_loops = true;
+  e.brace_groups = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.bank_size = sizeof("IFS= read -r x; emit \"$x\"A\n") - 1u;
+  st_policy_t *p = shape("scan"), *b = shape("emit *");
+  sg_act_consume_t take = {.count = 1}, none = {0};
+  sg_act_form_t f[] = {{.shape = p, .consume = &take},
+                       {.shape = b, .consume = &none}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_queue_t queue = {.delimiter = '\n'};
+  rule.queue = &queue;
+  sg_act_delivery_t delivery = {.field = 1};
+  f[1].delivery = &delivery;
+  sg_act_outcomes_t accepted = {{1}};
+  delivery.credit = &accepted;
+  queue.complete = true;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && (true));
+  s = "IFS= read -r x; ! emit \"$x\"A\n";
+  n = 27;
+  e.bank_size = strlen(s);
+  feed.bytes.start = n;
+  f[1].raw = 7;
+  got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_QUEUE_MISSING);
+  CHECK(!got.delivered && !got.report.status);
+  st_policy_free(p);
+  st_policy_free(b);
+}
+
 int main(void) {
+  delivery_credit_is_not_shell_success();
   equal_payloads_may_be_distinct_occurrences();
   assigned_partial_tail_is_not_necessarily_dispatched();
   equal_text_is_not_read_provenance();
