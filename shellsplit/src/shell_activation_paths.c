@@ -63,4 +63,40 @@ shell_dep_error_t act_matches(const char *s, shell_source_span_t pattern,
   *out = values;
   return SHELL_DEP_OK;
 }
+shell_act_glob_action_t act_glob_finish(shell_source_span_t word,
+                                        unsigned options,
+                                        act_values_t *fields) {
+  if (!(options & SHELL_ACT_OFF)) {
+    if (fields->count)
+      return SHELL_ACT_MATCHED;
+    if (options & SHELL_ACT_FAIL)
+      return SHELL_ACT_FAILED;
+    if (options & SHELL_ACT_NULL)
+      return SHELL_ACT_OMITTED;
+  }
+  fields->fields[0] = word;
+  fields->count = 1;
+  return options & SHELL_ACT_OFF ? SHELL_ACT_DISABLED : SHELL_ACT_RETAINED;
+}
+shell_dep_error_t act_glob_word(const char *s, shell_source_span_t word,
+                                const shell_act_directory_t *dir,
+                                unsigned options, act_values_t *out,
+                                shell_act_glob_t *event) {
+  act_values_t fields = {0};
+  if (!(options & SHELL_ACT_OFF)) {
+    shell_dep_error_t st =
+        act_matches(s, word, dir, (options & SHELL_ACT_DOT) != 0, &fields);
+    if (st != SHELL_DEP_OK)
+      return st;
+  }
+  unsigned actual = fields.count;
+  shell_act_glob_action_t action = act_glob_finish(word, options, &fields);
+  *event = (shell_act_glob_t){.pattern = word,
+                              .options = options,
+                              .action = action,
+                              .matches = actual,
+                              .count = fields.count};
+  *out = fields;
+  return SHELL_DEP_OK;
+}
 /* Path transfers. */

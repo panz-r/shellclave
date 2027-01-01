@@ -4482,7 +4482,48 @@ static void dot_prefix_is_not_a_bracket_member(void) {
         !values.count);
 }
 
+static void failglob_precedes_nullglob_without_a_launch(void) {
+  act_values_t fields = {0};
+  shell_source_span_t word = FIELD(7, 3);
+  CHECK(act_glob_finish(word, 0, &fields) == SHELL_ACT_RETAINED &&
+        fields.count == 1 && fields.fields[0].start == 7);
+  fields.count = 0;
+  CHECK(act_glob_finish(word, SHELL_ACT_NULL, &fields) == SHELL_ACT_OMITTED &&
+        !fields.count);
+  CHECK(act_glob_finish(word, SHELL_ACT_NULL | SHELL_ACT_FAIL, &fields) ==
+            SHELL_ACT_FAILED &&
+        !fields.count);
+  CHECK(act_glob_finish(word, SHELL_ACT_OFF | SHELL_ACT_FAIL, &fields) ==
+            SHELL_ACT_DISABLED &&
+        fields.count == 1);
+  CHECK(act_glob_finish(word, SHELL_ACT_FAIL, &fields) == SHELL_ACT_MATCHED);
+}
+
+static void fallback_spelling_is_not_a_real_match(void) {
+  const char *s = "x*"
+                  "x*y";
+  unsigned n = 2;
+  shell_source_span_t names[] = {FIELD(2, 2), FIELD(4, 1)};
+  shell_act_directory_t dir = {.names = names, .count = 2};
+  act_values_t values;
+  shell_act_glob_t event;
+  CHECK(act_glob_word(s, FIELD(0, 2), &dir, 0, &values, &event) ==
+            SHELL_DEP_OK &&
+        event.action == SHELL_ACT_MATCHED && event.matches == 1 &&
+        event.count == 1 && values.fields[0].start == n);
+  dir.names++;
+  dir.count--;
+  CHECK(
+      act_glob_word(s, FIELD(0, 2), &dir, 0, &values, &event) == SHELL_DEP_OK &&
+      !event.matches && event.count == 1 && event.action == SHELL_ACT_RETAINED);
+  CHECK(act_glob_word(s, FIELD(0, 2), &dir, SHELL_ACT_NULL, &values, &event) ==
+            SHELL_DEP_OK &&
+        !event.count && !event.matches);
+}
+
 int main(void) {
+  fallback_spelling_is_not_a_real_match();
+  failglob_precedes_nullglob_without_a_launch();
   dot_prefix_is_not_a_bracket_member();
   component_match_uses_full_subject();
   directory_requires_exact_sorted_names();

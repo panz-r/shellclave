@@ -417,4 +417,14 @@ shell_dep_error_t act_component(const char *source, shell_source_span_t pattern,
 shell_dep_error_t act_matches(const char *source, shell_source_span_t pattern,
                               const shell_act_directory_t *dir, bool dot,
                               act_values_t *out) SHELL_NONNULL(1, 3, 5);
+
+shell_act_glob_action_t act_glob_finish(shell_source_span_t word,
+                                        unsigned options, act_values_t *fields)
+    SHELL_NONNULL(3);
+
+shell_dep_error_t act_glob_word(const char *source, shell_source_span_t word,
+                                const shell_act_directory_t *dir,
+                                unsigned options, act_values_t *out,
+                                shell_act_glob_t *event)
+    SHELL_NONNULL(1, 3, 5, 6);
 #endif

@@ -30,6 +30,27 @@ typedef struct {
   const shell_source_span_t *names;
   unsigned count;
 } shell_act_directory_t;
+enum {
+  SHELL_ACT_NULL = 1,
+  SHELL_ACT_FAIL = 2,
+  SHELL_ACT_DOT = 4,
+  SHELL_ACT_OFF = 8
+};
+typedef enum {
+  SHELL_ACT_MATCHED,
+  SHELL_ACT_RETAINED,
+  SHELL_ACT_OMITTED,
+  SHELL_ACT_FAILED,
+  SHELL_ACT_DISABLED
+} shell_act_glob_action_t;
+/* Distinguish how many entries matched from how many fields were
+ * delivered. first is zero-based among data arguments; word is the
+ * one-based operand word. Empty expansions retain a boundary. */
+typedef struct {
+  shell_source_span_t pattern;
+  unsigned first, word, options, matches, count;
+  shell_act_glob_action_t action;
+} shell_act_glob_t;
 /* The provider receives only a reached request. The source and argv
  * borrow immutable storage for this callback. Supply a known raw byte
  * under an explicit invocation contract, or return EUNMODELED. This
