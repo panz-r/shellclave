@@ -810,10 +810,23 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (st != SHELL_DEP_OK)
         return st;
       shell_source_span_t value;
-      if (!values.count || values.fields[0].length == 0 ||
-          p->source[values.fields[0].start] == '-' ||
-          !scalar_format(p->source, values.fields[0], values.fields + 1,
-                         values.count - 1, &value))
+      if (!values.count)
+        return SHELL_DEP_EUNMODELED;
+      shell_source_span_t format = values.fields[0];
+      unsigned escapes = 0;
+      while (format.length >= 2 &&
+             !memcmp(p->source + format.start + format.length - 2u, "\\n", 2)) {
+        format.length -= 2;
+        ++escapes;
+      }
+      if (escapes && values.count > 2)
+        return SHELL_DEP_EUNMODELED;
+      if (!format.length && escapes)
+        value = format;
+      else if (values.fields[0].length == 0 ||
+               p->source[values.fields[0].start] == '-' ||
+               !scalar_format(p->source, format, values.fields + 1,
+                              values.count - 1, &value))
         return SHELL_DEP_EUNMODELED;
       unsigned lost;
       st = shell_act_capture(p->source, (size_t)value.start + value.length,
@@ -825,7 +838,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (st != SHELL_DEP_OK)
         return st;
       m->report.captures++;
-      m->report.trimmed += lost;
+      m->report.trimmed += (uint64_t)lost + escapes;
       write_event(m, op, op->capture, values.fields[0]);
       binding_event(m, op->capture);
       current = (act_completion_t){0};
