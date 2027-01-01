@@ -5258,7 +5258,26 @@ static void arity_comparison_uses_remaining_fields(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void failed_replacement_does_not_run_a_handler(void) {
+  const char *s = "f(){ set -- *.z; op after; }; f || op recovery; op end"
+                  "a.xb.x";
+  unsigned n = 54;
+  shell_source_span_t names[] = {FIELD(54, 3), FIELD(57, 3)};
+  shell_act_directory_t dir = {.names = names, .count = 2};
+  shell_act_entry_t e = clean;
+  e.directory = &dir;
+  e.bank_size = strlen(s);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  e.glob_options = SHELL_ACT_FAIL;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &report) == SHELL_DEP_OK &&
+        report.aborted && report.status == 1 && report.glob_failed &&
+        report.calls == 1 && !seen.count);
+}
+
 int main(void) {
+  failed_replacement_does_not_run_a_handler();
   arity_comparison_uses_remaining_fields();
   loop_calls_may_rebind_the_current_item();
   loop_items_follow_the_original_expansion();

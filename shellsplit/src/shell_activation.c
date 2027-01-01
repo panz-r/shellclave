@@ -192,7 +192,7 @@ static shell_dep_error_t expansion_failure(act_machine_t *m,
                                            const act_globs_t *projection,
                                            act_completion_t *out) {
   if (!m->program->single_input || m->worker || m->reading ||
-      m->program->uses_exit || m->stack.depth)
+      m->program->uses_exit)
     return SHELL_DEP_EUNMODELED;
   m->report.glob_failed = true;
   m->report.failed_glob = projection->events[projection->used - 1u].pattern;
@@ -510,7 +510,9 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           iterator, p->directory, m->options, frame, &replaced);
       if (st != SHELL_DEP_OK)
         return st;
-      if (replaced.failed || (m->reading && replaced.used))
+      if (replaced.failed)
+        return expansion_failure(m, &replaced, out);
+      if (m->reading && replaced.used)
         return SHELL_DEP_EUNMODELED;
       act_values_t values = replaced.values;
       if (m->reading && m->read_depth == m->stack.depth && m->temporary) {
