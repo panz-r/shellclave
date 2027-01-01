@@ -26363,7 +26363,26 @@ getopts_writes_to_the_selected_dynamic_scope_and_rejects_special_names(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void worker_scans_do_not_consume_the_parents_unread_options(void) {
+  const char *s = "f(){ getopts a x; show \"$x\"; }; x=parent; f -a & wait; "
+                  "show \"$x\"; getopts q x -q && quietOPTARG?";
+  unsigned n = 89;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.fixed_jobs = true;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(r.scans == 2 && r.cursor.index == 2 && seen.count == 3 &&
+        seen.workers[0] && seen.arg[1] == (unsigned)(strstr(s, "parent") - s));
+}
+
 int main(void) {
+  worker_scans_do_not_consume_the_parents_unread_options();
   getopts_writes_to_the_selected_dynamic_scope_and_rejects_special_names();
   option_grammar_comes_from_the_current_call_not_the_first_definition();
   empty_explicit_vector_reverts_to_positionals_but_empty_field_does_not();

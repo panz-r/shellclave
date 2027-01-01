@@ -1040,6 +1040,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         p->on_fork(m->context, token, op->site, m->report.requests);
       act_completion_t child = current;
       unsigned saved_creation = m->jobs.creation;
+      option_cursor_t parent_parser = m->scanner;
       shell_source_span_t saved_cwd = m->jobs.cwd;
       bool saved_execfail = m->execfail;
       unsigned parent_mode = m->mode, parent_options = m->options;
@@ -1060,6 +1061,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       memcpy(m->jobs.saved, m->parent, saved * sizeof *m->parent);
       m->jobs.bindings = saved;
       m->jobs.creation = saved_creation;
+      m->scanner = parent_parser;
       m->jobs.cwd = saved_cwd;
       m->execfail = saved_execfail;
       m->mode = parent_mode;
@@ -1290,7 +1292,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       goto complete_command;
     }
     if (op->kind == ACT_RESET_PARSER) {
-      if (!p->parser || m->worker || m->stage || m->reading)
+      if (!p->parser || m->stage || m->reading)
         return SHELL_DEP_EUNMODELED;
       unsigned depth = m->stack.depth;
       if (op->value && !m->saved_parser[depth].pos.index)
@@ -1314,7 +1316,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       continue;
     }
     if (op->kind == ACT_OPTIONS) {
-      if (!p->parser || m->worker || m->stage || m->reading)
+      if (!p->parser || m->stage || m->reading)
         return SHELL_DEP_EUNMODELED;
       shell_act_args_t data = args;
       act_values_t explicit_data = {0};
