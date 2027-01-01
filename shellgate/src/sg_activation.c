@@ -158,6 +158,7 @@ typedef struct {
     shell_source_span_t key;
     bool known;
     shell_source_span_t site;
+    unsigned char raw;
   } stage_keys[SHELL_ACT_EVENTS];
   unsigned
       pending_stage[SHELL_ACT_EVENTS]; /* Producer ordinal -> dynamic group. */
@@ -1618,8 +1619,16 @@ static shell_dep_error_t data_event(audit_t *a, const shell_act_request_t *r,
 static bool selected_frame(const sg_act_frame_t *, const shell_act_call_t *);
 static void frame_note(audit_t *, const shell_act_call_t *, sg_act_finding_t,
                        unsigned char);
-static bool branch_allowed(const sg_act_branch_t *q,
+static bool branch_allowed(const audit_t *a, const sg_act_branch_t *q,
                            const shell_act_decision_t *d) {
+  if (q->source_statuses) {
+    unsigned id = q->comparison ? d->compared : d->producer;
+    if (!id)
+      return false;
+    unsigned char b = a->stage_keys[id - 1u].raw;
+    if (!(q->source_statuses->bits[b / 64u] & (UINT64_C(1) << (b % 64u))))
+      return false;
+  }
   return !q->statuses || (q->statuses->bits[d->status / 64u] &
                           (UINT64_C(1) << (d->status % 64u)));
 }
@@ -1631,7 +1640,12 @@ static void close_branch(void *opaque, const shell_act_decision_t *d,
   if (q->owner.length &&
       (d->site.start != q->owner.start || d->site.length != q->owner.length))
     return;
-  if (q->require_event && branch_allowed(q, d) &&
+  if (q->require_event && q->source_statuses &&
+      !(q->comparison ? d->compared : d->producer)) {
+    note(a, SG_ACT_BRANCH_SCOPE, d->site, n);
+    return;
+  }
+  if (q->require_event && branch_allowed(a, q, d) &&
       !a->branch_events[d->identity]) {
     if (a->result.finding == SG_ACT_CLEAR)
       a->result.prior_status = d->status;
@@ -1959,6 +1973,8 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       note(a, SG_ACT_TOOL, r->site, r->ordinal);
     }
   }
+  if (a->rule->branch && a->rule->branch->source_statuses)
+    a->stage_keys[r->ordinal].raw = f.raw;
   st = flow_event(a, r, &f, false);
   if (st != SHELL_DEP_OK)
     return st;
@@ -1968,7 +1984,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   if (f.decision_event && a->rule->branch) {
     const sg_act_branch_t *q = a->rule->branch;
     const shell_act_decision_t *d = governing(r, q->owner);
-    if (!d || !branch_allowed(q, d))
+    if (!d || !branch_allowed(a, q, d))
       note(a, SG_ACT_BRANCH_SCOPE, r->site, r->ordinal);
     else {
       if (q->producer_key) {

@@ -13318,7 +13318,35 @@ static void handler_key_must_belong_to_guard_not_latest_nested_request(void) {
   st_policy_free(b);
 }
 
+static void comparison_true_does_not_authorize_all_nonzero_outcomes(void) {
+  shell_act_entry_t e = clean;
+  e.saved_results = e.extended_loops = true;
+  st_policy_t *a = shape("probe *"), *b = shape("emit *");
+  sg_act_form_t forms[] = {{.shape = a, .key = 1},
+                           {.shape = b, .key = 1, .decision_event = true}};
+  sg_act_branch_t branch = {0};
+  sg_act_rule_t rule = {.forms = forms, .count = 2, .branch = &branch};
+  const char *s = "probe A; if [ \"$?\" -ne 0 ]; then emit A; fi";
+  sg_act_outcomes_t source = {{2}}, positive = {{1}};
+  forms[0].raw = 1;
+  branch.comparison = true;
+  branch.source_statuses = &source;
+  branch.statuses = &positive;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "probe A; if [ \"$?\" -ne 0 ]; then emit A; fi";
+  forms[0].raw = 2;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_BRANCH_SCOPE);
+  forms[0].alternative = true;
+  forms[0].other = 1;
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).witness.finding ==
+        SG_ACT_BRANCH_SCOPE);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  comparison_true_does_not_authorize_all_nonzero_outcomes();
   handler_key_must_belong_to_guard_not_latest_nested_request();
   negative_guard_needs_handler_even_when_else_is_absent();
   selected_events_require_active_branch_not_prior_guard();

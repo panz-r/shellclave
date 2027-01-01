@@ -682,6 +682,9 @@ typedef struct {
    * guard request, or the sole externally attributed comparison
    * operand when comparison is enabled. Missing key models are unknown. */
   bool producer_key, comparison;
+  /* Optional additional borrowed domain on the actual source result,
+   * independent of the test outcome. No source is not an exclusion. */
+  const sg_act_outcomes_t *source_statuses;
 } sg_act_branch_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
