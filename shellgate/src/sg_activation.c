@@ -6499,6 +6499,17 @@ close_call(void *opaque, const char *source, const shell_act_call_t *call,
           frame->rollback_durable)))
       frame_note(a, call, SG_ACT_FRAME_ROLLBACK, completion.byte);
   }
+  if (selected_frame(frame, call)) {
+    unsigned d = call->depth;
+    (void)d;
+    if (!completion.byte &&
+        (completion.reason == ACT_RETURN ||
+         completion.reason == ACT_FALLTHROUGH) &&
+        ((frame->published & ~a->result.state) ||
+         (frame->persisted & ~a->result.durable) ||
+         (frame->retired_state & a->result.state)))
+      frame_note(a, call, SG_ACT_FRAME_PUBLISH, completion.byte);
+  }
   if (selected_frame(frame, call) && frame->ordered_sweep &&
       a->frames[call->depth].events != call->entry.count)
     frame_note(a, call, SG_ACT_FRAME_ORDER, completion.byte);
@@ -6819,6 +6830,11 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->frame &&
+      (rule->frame->published || rule->frame->persisted ||
+       rule->frame->retired_state) &&
+      !rule->service)
+    return true;
   if (rule->frame && (rule->frame->rollback || rule->frame->rollback_durable) &&
       !rule->service)
     return true;

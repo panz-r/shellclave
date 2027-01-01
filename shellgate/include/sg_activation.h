@@ -1799,6 +1799,9 @@ typedef struct {
   /* On nonzero return or abrupt termination require entry bits
    * restored in the indicated committed and persistent projections. */
   uint64_t rollback, rollback_durable;
+  /* Check the last modeled state at each normal zero return,
+   * not after the caller has had a chance to finish the operation. */
+  uint64_t published, persisted, retired_state;
 } sg_act_frame_t;
 /* A selected direct effect must reference one original argument by
  * its declared key, including empty arguments. Require the exact
@@ -2458,6 +2461,7 @@ typedef enum {
   SG_ACT_FRAME_CHILD_RESULT,
   SG_ACT_FRAME_PROTECTION,
   SG_ACT_FRAME_ROLLBACK,
+  SG_ACT_FRAME_PUBLISH,
   SG_ACT_FRAME_ESCAPE,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
