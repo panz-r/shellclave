@@ -12168,7 +12168,30 @@ static void descendant_accounting_stops_at_recursive_owner(void) {
   st_policy_free(p);
 }
 
+static void entry_origin_is_not_interchangeable_with_equal_text(void) {
+  const char *s = "f(){ shift; g \"$1\"; }; g(){ emit \"$1\"; }; f B A";
+  shell_act_entry_t e = clean;
+  sg_act_frame_t frame = {.definition = FIELD(0, 1)};
+  sg_act_rule_t rule = {.frame = &frame};
+  st_policy_t *p = shape("emit *");
+  sg_act_form_t form = {.shape = p, .frame_event = true, .key = 1};
+  rule.forms = &form;
+  rule.count = 1;
+  frame.descendants = frame.same_origin = true;
+  frame.entry_field = 2;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "f(){ shift; g A; }; g(){ emit \"$1\"; }; f B A";
+  sg_act_result_t result = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(result.finding == SG_ACT_FRAME_KEY);
+  frame.same_origin = false;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "f(){ emit A; }; f A";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding == SG_ACT_FRAME_KEY);
+  st_policy_free(p);
+}
+
 int main(void) {
+  entry_origin_is_not_interchangeable_with_equal_text();
   descendant_accounting_stops_at_recursive_owner();
   one_call_cannot_compensate_for_another();
   entry_budget_counts_body_not_syntax();

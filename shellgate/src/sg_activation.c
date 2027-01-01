@@ -1862,6 +1862,19 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
         note(a, SG_ACT_FRAME_ESCAPE, r->site, r->ordinal);
     } else {
       unsigned d = owner->depth;
+      if (contract->entry_field) {
+        if (!f.keyed)
+          return SHELL_DEP_EUNMODELED;
+        bool ok = contract->entry_field <= owner->entry.count && f.key.length;
+        if (ok) {
+          shell_source_span_t key =
+              owner->entry.fields[contract->entry_field - 1u];
+          ok = key_equal(r->source, key, f.key) &&
+               (!contract->same_origin || key.start == f.key.start);
+        }
+        if (!ok)
+          frame_note(a, owner, SG_ACT_FRAME_KEY, f.raw);
+      }
       unsigned n = ++a->frames[d].events;
       if (contract->bound_events && n > contract->maximum_events)
         frame_note(a, owner, SG_ACT_FRAME_EVENTS, f.raw);

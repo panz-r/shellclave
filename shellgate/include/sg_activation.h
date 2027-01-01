@@ -582,6 +582,11 @@ typedef struct {
   /* Include synchronous callee requests up to the nearest matching
    * invocation. With confined, also forbid selected requests outside it. */
   bool descendants, confined;
+  /* Nonzero: bind each selected event key to the nonempty one-based
+   * entry field. With same_origin require the same supplying source range
+   * in addition to byte equality. Not filesystem identity. */
+  unsigned entry_field;
+  bool same_origin;
 } sg_act_frame_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -802,6 +807,7 @@ typedef enum {
   SG_ACT_FRAME_CONTEXT,
   SG_ACT_FRAME_COUNT,
   SG_ACT_FRAME_EVENTS,
+  SG_ACT_FRAME_KEY,
   SG_ACT_FRAME_ESCAPE,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
