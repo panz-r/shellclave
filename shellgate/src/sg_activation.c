@@ -280,6 +280,7 @@ typedef struct {
   uint16_t last_failure[ACT_STEPS + 1];
   evidence_t evidence[2 * SHELL_ACT_EVENTS];
   unsigned evidence_count;
+  uint16_t counted_credit[ACT_STEPS + 1];
   uint16_t events[ACT_STEPS + 1], successes[ACT_STEPS + 1];
   saved_t stack[SHELL_ACT_EVENTS];
   attempt_t inventory[2 * SHELL_ACT_EVENTS];
@@ -909,6 +910,7 @@ static shell_dep_error_t check_patterns(audit_t *a,
   }
   return SHELL_DEP_OK;
 }
+static bool permits_byte(const sg_act_outcomes_t *, unsigned char);
 static bool counter_site(const sg_act_counter_t *q,
                          const shell_act_iteration_t *v) {
   return !q->site.length ||
@@ -1019,6 +1021,9 @@ static void close_pass(void *opaque, const shell_act_iteration_t *visit,
   const sg_act_pass_t *rule = a->rule->pass;
   const sg_act_counter_t *counter = a->rule->counter;
   if (counter && visit->counted && counter_site(counter, visit) &&
+      a->counted_credit[visit->id] < counter->minimum_credit)
+    counter_note(a, visit, ordinal, visit->pass, SG_ACT_COUNTER_CREDIT);
+  if (counter && visit->counted && counter_site(counter, visit) &&
       (counter->exhaust || counter->finish_at) &&
       completion.reason != ACT_FALLTHROUGH &&
       !(completion.reason == ACT_CONTINUING && completion.levels == 1))
@@ -1124,6 +1129,10 @@ static shell_dep_error_t counter_request(audit_t *a,
        (owner->stage || owner->worker != v->worker ||
         (owner->child ? owner->child->identity : 0) != v->child)))
     counter_note(a, v, r->ordinal, v->pass, SG_ACT_COUNTER_SCOPE);
+  if (q->credit && f->alternative)
+    return SHELL_DEP_EUNMODELED;
+  if (permits_byte(q->credit, f->raw))
+    ++a->counted_credit[v->id];
   if (q->key_is_counter && !f->keyed)
     return SHELL_DEP_EUNMODELED;
   if (q->key_is_counter && !key_equal(a->bank, v->counter_value, f->key))
