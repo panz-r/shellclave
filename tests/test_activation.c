@@ -15958,7 +15958,31 @@ static void local_list_freezes_names_before_installing_shadows(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void indirect_local_names_are_checked_after_expansion(void) {
+  const char *s =
+      "f(){ local \"$@\"; printf -v \"$1\" changed; emit \"$target\"; }; "
+      "target=outside; f target other; emit \"$target\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.scalar_output = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && !memcmp(s + seen.arg[0], "changed", 7) &&
+        !memcmp(s + seen.arg[1], "outside", 7));
+  s = "f(){ local \"$@\"; }; f";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+  s = "f(){ local \"$1\"; }; f IFS";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  indirect_local_names_are_checked_after_expansion();
   local_list_freezes_names_before_installing_shadows();
   printf_end_of_options_protects_dash_formats();
   dynamic_string_precision_consumes_its_own_argument();

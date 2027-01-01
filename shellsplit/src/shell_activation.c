@@ -2281,11 +2281,11 @@ read_request(bool arrays, bool results, bool patterns, bool choices,
         r.count = 1;
       } else {
         if (r.local) {
-          if (r.exporting || !identifier(s, w) ||
-              !shell_builtin_plain_scalar_name(s + w.start, w.length))
+          if (r.exporting ||
+              !act_operand(s, w, (shell_source_span_t){0}, r.words))
             return SHELL_DEP_EUNMODELED;
           r.local = false;
-          r.words[r.count++].bytes = w;
+          r.count = 1;
           r.site.length = (unsigned)after - r.site.start;
           at = blanks(s, (unsigned)after, end);
           continue;
@@ -2530,8 +2530,9 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
         r->words->role == ACT_LITERAL && spelling(s, r->words[0].bytes, "-v")) {
       op.kind = ACT_PRINT_SET;
     } else if (p->scalar_output && function && spelling(s, r->head, "local") &&
-               r->count && r->words->role == ACT_LITERAL &&
-               !spelling(s, r->words->bytes, "-")) {
+               r->count &&
+               (r->words->role != ACT_LITERAL ||
+                !spelling(s, r->words->bytes, "-"))) {
       op.kind = ACT_SHADOW;
     } else if (spelling(s, r->head, "[")) {
       if (!p->extended_loops || !r->count ||
