@@ -225,9 +225,33 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       current = (act_completion_t){0};
       continue;
     }
+    if (op->kind == ACT_WRITER || op->kind == ACT_CLOSE_WRITER) {
+      shell_dep_error_t st;
+      if (op->kind == ACT_CLOSE_WRITER)
+        st = act_writer_close(&m->jobs, p->source, op->head);
+      else {
+        if (!m->jobs.pipe.child ||
+            !same(p->source, p->coprocess, p->words[op->words].bytes))
+          return SHELL_DEP_EUNMODELED;
+        st = act_writer_bind(&m->jobs, p->source, op->head, 1u);
+      }
+      if (st != SHELL_DEP_OK)
+        return st;
+      current = (act_completion_t){0};
+      continue;
+    }
     if (op->kind == ACT_ASSIGN || op->kind == ACT_LOCAL) {
       const act_word_t *rhs = p->words + op->words;
       act_binding_t b = {.name = op->head};
+      if (rhs->role == ACT_NAMED &&
+          act_drain_pid(&m->jobs, p->source, rhs->bytes)) {
+        shell_dep_error_t capture =
+            act_drain_capture(&m->jobs, p->source, op->head, rhs->bytes);
+        if (capture != SHELL_DEP_OK)
+          return capture;
+        current = (act_completion_t){0};
+        continue;
+      }
       if (rhs->role == ACT_NAMED) {
         const act_binding_t *source =
             act_lookup(&m->jobs, p->source, rhs->bytes);

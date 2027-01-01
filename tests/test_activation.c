@@ -1742,7 +1742,35 @@ static void no_request_after_a_blocked_barrier(void) {
         !r.status && r.pending == 1);
 }
 
+static void only_released_drain_supplies_raw_wait_byte(void) {
+  act_program_t p = {
+      .source = "C_PIDpfdrain",
+      .coprocess = FIELD(0, 1),
+      .count = 5,
+      .ops = {{.kind = ACT_DRAIN, .head = FIELD(7, 5)},
+              {.kind = ACT_ASSIGN, .head = FIELD(5, 1)},
+              {.kind = ACT_WRITER, .head = FIELD(6, 1), .words = 1},
+              {.kind = ACT_CLOSE_WRITER, .head = FIELD(6, 1)},
+              {.kind = ACT_WAIT, .words = 2, .count = 1}},
+      .words = {{.role = ACT_NAMED, .bytes = FIELD(0, 5)},
+                {.bytes = FIELD(0, 1)},
+                {.bytes = FIELD(5, 1)}}};
+  seen_t seen = {.status = {23}};
+  shell_act_report_t report;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        !report.blocked && report.status == 23 && !report.writers &&
+        !report.pending);
+  act_op_t op = p.ops[3];
+  p.ops[3] = p.ops[4];
+  p.ops[4] = op;
+  seen = (seen_t){.status = {23}};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        report.blocked && report.writers == 1 && report.pending == 1 &&
+        report.steps == 4);
+}
+
 int main(void) {
+  only_released_drain_supplies_raw_wait_byte();
   no_request_after_a_blocked_barrier();
   writer_blocks_only_waits_selecting_its_reader();
   named_drain_pid_is_not_the_latest_other_launch();
