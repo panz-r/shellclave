@@ -98,6 +98,33 @@ static SHELL_NONNULL(1, 3, 4, 5, 7,
   *result = v;
   return true;
 }
+static SHELL_NONNULL(1, 3) shell_dep_error_t
+    number(const char *s, unsigned n, shell_act_bytes_t *out, char spec) {
+  bool negative = n && s[0] == '-';
+  unsigned j = negative || (n && s[0] == '+');
+  if (n && (j == n || (n - j > 1 && s[j] == '0')))
+    return SHELL_DEP_EUNMODELED;
+  unsigned value = 0;
+  for (; j < n; ++j) {
+    if (s[j] < '0' || s[j] > '9')
+      return SHELL_DEP_EUNMODELED;
+    unsigned d = (unsigned)(s[j] - '0');
+    if (value > (2147483647u - d) / 10u)
+      return SHELL_DEP_EUNMODELED;
+    value = value * 10u + d;
+  }
+  char buf[34];
+  unsigned at = sizeof buf;
+  do {
+    buf[--at] = (char)('0' + value % 10);
+    value /= 10;
+  } while (value);
+  if (negative && at < sizeof buf && buf[at] != '0' &&
+      (spec == 'd' || spec == 'i'))
+    buf[--at] = '-';
+  return append(out, buf + at, sizeof buf - at) ? SHELL_DEP_OK
+                                                : SHELL_DEP_ETRUNC;
+}
 shell_dep_error_t shell_act_format(const char *bank, size_t size,
                                    shell_act_args_t args,
                                    shell_act_bytes_t *out) {
@@ -135,6 +162,20 @@ shell_dep_error_t shell_act_format(const char *bank, size_t size,
       if (s[i] == '%') {
         if (!append(&b, "%", 1))
           return SHELL_DEP_ETRUNC;
+        continue;
+      }
+      if (s[i] == 'd' || s[i] == 'i') {
+        shell_source_span_t x = {0};
+        if (next == args.count)
+          ++b.missing;
+        else {
+          x = args.fields[next++];
+          if (!x.length)
+            b.status = 1;
+        }
+        shell_dep_error_t e = number(bank + x.start, x.length, &b, s[i]);
+        if (e)
+          return e;
         continue;
       }
       if (s[i] == 'c') {

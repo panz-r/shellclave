@@ -642,6 +642,9 @@ enum { SHELL_ACT_BYTES = 4096 };
 typedef struct {
   unsigned length;
   unsigned cycles, missing, consumed; /* Actual operands exclude the format. */
+  unsigned char
+      status;     /* Raw builtin result, not a delivery guarantee. Invalid empty
+                     numbers write zero and fail. Diagnostics excluded. */
   bool cancelled; /* %b operand suppressed all following output. */
   char bytes[SHELL_ACT_BYTES];
 } shell_act_bytes_t;

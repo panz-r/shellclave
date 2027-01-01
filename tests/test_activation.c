@@ -18486,6 +18486,32 @@ static void star_fields_are_consumed_each_pass(void) {
         (b.cycles == 2 && b.consumed == 6));
 }
 
+static void signed_conversion_refuses_overflow(void) {
+  const char *s = "%d/%i-32+2-0";
+  shell_source_span_t fields[] = {FIELD(0, 5), FIELD(5, 3), FIELD(8, 2),
+                                  FIELD(10, 2)};
+  shell_act_bytes_t b = {.length = 42};
+  CHECK(shell_act_format(s, strlen(s), (shell_act_args_t){fields, 4}, &b) ==
+        SHELL_DEP_OK);
+  CHECK(b.length == 8 && !memcmp(b.bytes, "-32/20/0", 8) && (b.missing == 1));
+  {
+    const char *s = "%d2147483648";
+    shell_source_span_t fields[] = {FIELD(0, 2), FIELD(2, 10)};
+    shell_act_bytes_t b = {.length = 42};
+    CHECK(shell_act_format(s, strlen(s), (shell_act_args_t){fields, 2}, &b) ==
+          SHELL_DEP_EUNMODELED);
+    CHECK(b.length == 42 && (true));
+  }
+  {
+    const char *s = "%d";
+    shell_source_span_t fields[] = {FIELD(0, 2), FIELD(2, 0)};
+    shell_act_bytes_t b = {.length = 42};
+    CHECK(shell_act_format(s, strlen(s), (shell_act_args_t){fields, 2}, &b) ==
+          SHELL_DEP_OK);
+    CHECK(b.status == 1 && b.length == 1 && !b.missing);
+  }
+}
+
 static void negative_stars_keep_unclipped_text(void) {
   const char *s = "%*.*s!-6-1text";
   shell_source_span_t fields[] = {FIELD(0, 6), FIELD(6, 2), FIELD(8, 2),
@@ -18498,6 +18524,7 @@ static void negative_stars_keep_unclipped_text(void) {
 
 int main(void) {
   negative_stars_keep_unclipped_text();
+  signed_conversion_refuses_overflow();
   star_fields_are_consumed_each_pass();
   field_width_handles_implicit_values();
   byte_precision_does_not_count_delimiters();
