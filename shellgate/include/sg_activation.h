@@ -1533,6 +1533,9 @@ typedef struct {
   /* Required ledger facts on the entry counter key at body
    * close, before pass-local expiry. A missing row is not evidence. */
   uint64_t settled_facts;
+  /* Require exactly one body per original positional, in order
+   * (or reverse), with credited input_field work and natural exhaustion. */
+  bool sweep, reverse_sweep;
 } sg_act_counter_t;
 /* One exact loop site in the same immutable source bank. A dynamic
  * body entry starts fresh evidence. Guard probes are not body entries.
@@ -2340,6 +2343,7 @@ typedef enum {
   SG_ACT_COUNTER_RETRY,
   SG_ACT_COUNTER_MASKED,
   SG_ACT_COUNTER_UNSETTLED,
+  SG_ACT_COUNTER_SWEEP,
   SG_ACT_PASS_DOMAIN,
   SG_ACT_PASS_ELEMENT,
   SG_ACT_SOURCE_VERSION,

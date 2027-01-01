@@ -964,6 +964,17 @@ counter_event(void *opaque, const shell_act_iteration_t *v,
         v->index != v->previous_index + q->advance)
       counter_note(a, v, ordinal, v->pass, SG_ACT_COUNTER_ADVANCE);
   }
+  if (q->sweep && phase == SHELL_ARITH_FOR_CONDITION) {
+    unsigned count = v->invocation.count;
+    if (!value->value) {
+      if (v->pass != count)
+        counter_note(a, v, ordinal, v->pass, SG_ACT_COUNTER_SWEEP);
+    } else if (v->pass >= count || !v->measured ||
+               v->index !=
+                   (int64_t)(q->reverse_sweep ? count - 1 - v->pass : v->pass) +
+                       q->one_based)
+      counter_note(a, v, ordinal, v->pass + 1, SG_ACT_COUNTER_SWEEP);
+  }
   if (phase != SHELL_ARITH_FOR_CONDITION || !value->value)
     return SHELL_DEP_OK;
   if (!v->measured)
@@ -1029,7 +1040,7 @@ static void close_pass(void *opaque, const shell_act_iteration_t *visit,
       a->counted_credit[visit->id] < counter->minimum_credit)
     counter_note(a, visit, ordinal, visit->pass, SG_ACT_COUNTER_CREDIT);
   if (counter && visit->counted && counter_site(counter, visit) &&
-      (counter->exhaust || counter->finish_at) &&
+      (counter->exhaust || counter->finish_at || counter->sweep) &&
       completion.reason != ACT_FALLTHROUGH &&
       !(completion.reason == ACT_CONTINUING && completion.levels == 1))
     counter_note(a, visit, ordinal, visit->pass, SG_ACT_COUNTER_EARLY);
@@ -6555,6 +6566,11 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->counter &&
+      ((rule->counter->sweep &&
+        (!rule->counter->input_field || !rule->counter->minimum_credit)) ||
+       (rule->counter->reverse_sweep && !rule->counter->sweep)))
+    return true;
   if (rule->counter && (rule->counter->settled_facts && !rule->ledger))
     return true;
   if (rule->counter &&

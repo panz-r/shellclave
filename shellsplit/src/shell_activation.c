@@ -3085,6 +3085,9 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       shell_act_iteration_t visit = {
           .owner = ++m->report.loops, .site = op->site, .outer = m->iteration};
       act_completion_t edge = current;
+      visit.invocation = m->call          ? m->call->entry
+                         : p->positionals ? *p->positionals
+                                          : (shell_act_args_t){0};
       while (ctl.phase != SHELL_ARITH_FOR_CONTROL_DONE) {
         if (ctl.phase != SHELL_ARITH_FOR_CONTROL_BODY) {
           if (m->report.steps == ACT_STEPS)
@@ -3143,9 +3146,6 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         visit.counter_touched = false;
         act_watch_t watch = {m->watch, &visit, m->child, m->worker};
         m->watch = &watch;
-        visit.invocation = m->call          ? m->call->entry
-                           : p->positionals ? *p->positionals
-                                            : (shell_act_args_t){0};
         if (p->counter_array.length) {
           const act_array_t *map =
               act_array_get(&m->jobs, p->source, p->counter_array);
