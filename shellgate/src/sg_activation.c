@@ -63,6 +63,10 @@ typedef struct {
   unsigned depth;
   uint32_t jobs;
   struct {
+    shell_source_span_t site;
+    unsigned ordinal;
+  } launches[ACT_JOBS];
+  struct {
     unsigned activation;
     bool prepared;
     shell_source_span_t key;
@@ -102,6 +106,10 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   }
   *raw = f.raw;
   if (r->worker && f.role == SG_ACT_JOB) {
+    if (!(a->jobs & (UINT32_C(1) << (r->worker - 1u)))) {
+      a->launches[r->worker - 1u].site = r->launch;
+      a->launches[r->worker - 1u].ordinal = r->ordinal;
+    }
     a->jobs |= UINT32_C(1) << (r->worker - 1u);
     uint32_t live = r->live & a->jobs;
     unsigned n = 0;
@@ -157,6 +165,12 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
 }
 static void finish_audit(audit_t *a) {
   a->result.pending_selected = a->result.report.pending & a->jobs;
+  if (a->rule->require_join && a->result.pending_selected) {
+    unsigned i = 0;
+    while (!(a->result.pending_selected & (UINT32_C(1) << i)))
+      ++i;
+    note(a, SG_ACT_MISSING_JOIN, a->launches[i].site, a->launches[i].ordinal);
+  }
   if (a->depth) {
     const saved_t *top = &a->stack[a->depth - 1u];
     note(a, SG_ACT_UNBALANCED, top->site, top->ordinal);

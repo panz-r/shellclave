@@ -53,6 +53,7 @@ typedef struct {
   /* A matched job counts its enclosing asynchronous submission once,
    * not each request and not each lexical source site. */
   bool bound_pending;
+  bool require_join; /* Include actual errexit and empty final lists. */
   unsigned pending_limit;
   /* A failed preparation invalidates prior credit. No sibling or child
    * call may supply the parent activation's evidence. */
@@ -70,6 +71,7 @@ typedef enum {
   SG_ACT_ORDER,
   SG_ACT_UNPREPARED,
   SG_ACT_JOB_LIMIT,
+  SG_ACT_MISSING_JOIN,
   SG_ACT_UNBALANCED
 } sg_act_finding_t;
 typedef struct {

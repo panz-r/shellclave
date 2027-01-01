@@ -805,7 +805,28 @@ static void selected_peak_counts_unjoined_submissions(void) {
   st_policy_free(render);
 }
 
+static void unjoined_worker_witness_is_the_parent_site(void) {
+  st_policy_t *render = shape("render *");
+  sg_act_form_t f = {.shape = render, .role = SG_ACT_JOB};
+  sg_act_rule_t rule = {
+      .id = 68, .forms = &f, .count = 1, .require_join = true};
+  const char *s = "set -e; f(){ render \"$1\"; }; f a & false; wait";
+  sg_act_result_t r = sg_act_evaluate(s, strlen(s), &job_entry, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.report.aborted &&
+        r.finding == SG_ACT_MISSING_JOIN && r.site.length == 3 &&
+        !memcmp(s + r.site.start, "f a", 3));
+  s = "render a & render b & wait \"$!\"";
+  r = sg_act_evaluate(s, strlen(s), &job_entry, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.pending_selected == 1 &&
+        r.ordinal == 0);
+  s = "render a & wait";
+  r = sg_act_evaluate(s, strlen(s), &job_entry, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  st_policy_free(render);
+}
+
 int main(void) {
+  unjoined_worker_witness_is_the_parent_site();
   selected_peak_counts_unjoined_submissions();
   actual_join_and_unknown_or_overwritten_handle();
   background_and_wait_require_explicit_premises();

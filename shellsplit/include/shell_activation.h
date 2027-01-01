@@ -33,6 +33,7 @@ typedef struct {
   /* Worker is zero in the parent. Bit worker-1 identifies a launch in
    * the live set. Source order is a submission order, not scheduling. */
   unsigned worker;
+  shell_source_span_t launch; /* Parent submission site for a worker request. */
   uint32_t live;
   unsigned activation; /* Zero at root, otherwise the dynamic call identity. */
   bool tested;

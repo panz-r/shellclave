@@ -309,6 +309,9 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                .args = {expanded.fields, expanded.count},
                                .ordinal = m->report.requests,
                                .worker = m->worker,
+                               .launch = m->worker
+                                             ? m->jobs.sites[m->worker - 1u]
+                                             : (shell_source_span_t){0},
                                .live = m->jobs.live,
                                .activation = m->activations[m->stack.depth],
                                .depth = m->stack.depth,
