@@ -1091,6 +1091,9 @@ typedef struct {
   unsigned min_pipelines, max_pipelines, min_masked, max_masked;
   unsigned min_requests, max_requests, peak_pending;
   unsigned min_dispatches, max_dispatches, min_arms, max_arms, max_forced;
+  /* Unions and intersections of final entry-position masks. Valid
+   * only when complete; correlations still require a single route. */
+  uint32_t may_process, must_process, may_retire, must_retire;
   sg_act_result_t witness;
 } sg_act_paths_t;
 sg_act_paths_t sg_act_paths(const char *source, size_t length,

@@ -2798,6 +2798,8 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
   unsigned min_dispatches = UINT32_MAX, max_dispatches = 0,
            min_arms = UINT32_MAX, max_arms = 0, max_forced = 0;
   unsigned char choices[2 * SHELL_ACT_EVENTS + 2 * ACT_STEPS] = {0};
+  uint32_t may_process = 0, must_process = UINT32_MAX, may_retire = 0,
+           must_retire = UINT32_MAX;
   size_t remaining = 1u << 22;
   for (;;) {
     audit_t a = {.inputs = entry->positionals,
@@ -2835,6 +2837,10 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
       return result;
     }
     ++result.routes;
+    may_process |= a.result.input_mask;
+    must_process &= a.result.input_mask;
+    may_retire |= a.result.retired_mask;
+    must_retire &= a.result.retired_mask;
     const shell_act_report_t *report = &a.result.report;
     uint64_t *plane = report->aborted ? aborted : normal;
     plane[report->status / 64u] |= UINT64_C(1) << (report->status % 64u);
@@ -2880,6 +2886,10 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
     if (!n) {
       result.status = SG_EFFECT_NO_MATCH;
       result.complete = true;
+      result.may_process = may_process;
+      result.must_process = must_process;
+      result.may_retire = may_retire;
+      result.must_retire = must_retire;
       memcpy(result.normal, normal, sizeof normal);
       memcpy(result.aborted, aborted, sizeof aborted);
       result.min_dispatches = min_dispatches;

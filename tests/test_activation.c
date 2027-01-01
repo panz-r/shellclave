@@ -14354,7 +14354,49 @@ static void failed_acknowledgement_does_not_authorize_publication(void) {
   st_policy_free(end);
 }
 
+static void prefix_coverage_is_not_merged_into_impossible_witnesses(void) {
+  const char *s = "handle 1; ack 1; handle 2 && ack 2123";
+  unsigned n = 34;
+  shell_source_span_t rows[] = {FIELD(n + 0, 1), FIELD(n + 1, 1),
+                                FIELD(n + 2, 1)};
+  shell_act_args_t initial = {rows, 3};
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = true;
+  e.positionals = &initial;
+  e.bank_size = strlen(s);
+  st_policy_t *work = shape("handle *"), *end = shape("ack *");
+  sg_act_form_t f[] = {
+      {.shape = work, .key = 1, .input_event = true},
+      {.shape = end, .key = 1, .checkpoint = SG_ACT_CHECK_ACK}};
+  sg_act_input_t input = {.success_only = true};
+  sg_act_rule_t rule = {.forms = f, .count = 2, .input = &input};
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "handle 1; ack 1; ack 2123";
+  n = 22;
+  e.bank_size = strlen(s);
+  for (unsigned j = 0; j < initial.count; ++j)
+    rows[j].start = n + j;
+
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_INPUT_GAP);
+  sg_act_paths_t paths = sg_act_paths(s, n, &e, &rule);
+  CHECK(!paths.complete && !paths.may_process && !paths.must_retire);
+  s = "handle 1; ack 1; handle 2 && ack 2123";
+  n = (unsigned)strlen(s) - 3;
+  e.bank_size = strlen(s);
+  for (unsigned j = 0; j < 3; ++j)
+    rows[j].start = n + j;
+  f[1].alternative = true;
+  f[1].other = 9;
+  paths = sg_act_paths(s, n, &e, &rule);
+  CHECK(paths.complete && paths.routes == 4 && paths.must_process == 3 &&
+        paths.may_process == 3 && paths.may_retire == 3 && !paths.must_retire);
+  st_policy_free(work);
+  st_policy_free(end);
+}
+
 int main(void) {
+  prefix_coverage_is_not_merged_into_impossible_witnesses();
   failed_acknowledgement_does_not_authorize_publication();
   later_acknowledgement_cannot_repair_a_missed_pass_deadline();
   attempt_limits_are_local_to_manifest_occurrences();
