@@ -2449,6 +2449,12 @@ static void audit_remaining(void *opaque, const char *s, shell_act_args_t left,
          requests);
 }
 static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
+  const sg_act_service_t *service = a->rule->service;
+  if (service && !a->result.report.blocked &&
+      ((a->result.state & service->required) != service->required ||
+       (a->result.state & service->forbidden)))
+    note(a, SG_ACT_SERVICE_EXIT, (shell_source_span_t){0},
+         a->result.report.requests);
   if (a->rule->input && a->rule->input->record_width && a->inputs &&
       a->inputs->count % a->rule->input->record_width)
     note(a, SG_ACT_INPUT_SHAPE, (shell_source_span_t){0},

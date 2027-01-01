@@ -235,6 +235,8 @@ typedef struct {
 } sg_act_change_t;
 typedef struct {
   uint64_t initial;
+  /* At every completed exit, demand all required and no forbidden bits. */
+  uint64_t required, forbidden;
 } sg_act_service_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -920,6 +922,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_SERVICE_EXIT,
   SG_ACT_SERVICE_PRE,
   SG_ACT_DATA_ARITY,
   SG_ACT_DATA_TRUST,
