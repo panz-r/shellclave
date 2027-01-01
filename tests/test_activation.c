@@ -30386,7 +30386,28 @@ static void product_argv_survives_shift_and_replacement(void) {
         seen.arg[1] == records[0].offsets[0]);
 }
 
+static void brace_loop_repeats_identical_bytes_at_distinct_ranks(void) {
+  char bank[4096] = "for x in pre{A,A}{1,2} end; do show \"$x\"; done";
+  unsigned n = strlen(bank);
+  shell_source_span_t words[] = {FIELD(9, 13)};
+  shell_product_t records[1];
+  shell_product_table_t table = {0};
+  CHECK(shell_product_prepare(bank, n, sizeof bank, words, 1, records,
+                              &table) == SHELL_DEP_OK);
+  shell_act_entry_t e = clean;
+  e.products = &table;
+  e.bank_size = table.used;
+  seen_t seen = {0};
+  shell_act_report_t report = {0};
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 5 && seen.pass[4] == 5 && seen.arg[0] == n &&
+        seen.arg[2] == n + 10 && seen.width[4] == 3);
+}
+
 int main(void) {
+  brace_loop_repeats_identical_bytes_at_distinct_ranks();
   product_argv_survives_shift_and_replacement();
   product_marks_do_not_bleed_across_siblings();
   actual_trie_sees_all_four_regions_not_a_zip();

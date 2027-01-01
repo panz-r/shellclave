@@ -6937,9 +6937,17 @@ shell_dep_error_t act_list_words(act_program_t *p, unsigned at, unsigned end,
     else if (!(p->indexed_arrays && act_array_word(s, word, w)) &&
              !act_operand(s, word, (shell_source_span_t){0}, w) &&
              !(p->choices && act_choice_decode(s, word, w))) {
-      if (!act_pattern_word(s, word))
-        return SHELL_DEP_EUNMODELED;
-      *w = (act_word_t){.role = ACT_PATHNAME, .bytes = word};
+      const shell_product_t *product =
+          p->products ? shell_product_site(p->products, word) : NULL;
+      if (product) {
+        *w = (act_word_t){.role = ACT_PRODUCT,
+                          .bytes = word,
+                          .index = (int)(product - p->products->items)};
+      } else {
+        if (!act_pattern_word(s, word))
+          return SHELL_DEP_EUNMODELED;
+        *w = (act_word_t){.role = ACT_PATHNAME, .bytes = word};
+      }
     }
     if (!positional && (w->role == ACT_INDEX || w->role == ACT_VECTOR ||
                         (w->role == ACT_ELEMENT && w->other == ACT_INDEX)))
