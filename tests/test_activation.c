@@ -27787,7 +27787,24 @@ static void negated_else_guard_tracks_actual_match_event(void) {
         seen.match[0].identity == 2);
 }
 
+static void match_vector_printf_repeats_and_misses_omit_fields(void) {
+  const char *s =
+      "[[ inv42 =~ inv([0-9]+) ]]; printf \"%s,\" \"${BASH_REMATCH[@]}\"; [[ "
+      "no =~ inv([0-9]+) ]]; printf \"%s,\" \"${BASH_REMATCH[@]}\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = e.decimal_matches = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  shell_act_io_t io = {.print_stream = true, .read_mask = 1, .write_mask = 6};
+  e.io = &io;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.prints == 2 && r.printed_bytes == 10 && !r.status);
+}
+
 int main(void) {
+  match_vector_printf_repeats_and_misses_omit_fields();
   negated_else_guard_tracks_actual_match_event();
   match_driven_return_and_exit_are_not_raw_match_success();
   case_selects_original_capture_after_clobber();
