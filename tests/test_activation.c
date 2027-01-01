@@ -23107,7 +23107,45 @@ static void bulk_join_loses_every_status_except_the_last(void) {
   st_policy_free(z);
 }
 
+static void outcome_specific_debt_survives_early_abort(void) {
+  const char *s =
+      "render A & a=$!; failjob B & b=$!; if wait -n; then inspect A; fi; wait";
+  shell_act_entry_t e = job_entry;
+  e.next_jobs = true;
+  e.saved_results = true;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  st_policy_t *p = shape("render *"), *b = shape("inspect *"),
+              *z = shape("failjob *");
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .role = SG_ACT_JOB},
+                       {.shape = b, .key = 1},
+                       {.shape = z, .key = 1, .role = SG_ACT_JOB, .raw = 7}};
+  sg_act_rule_t rule = {.forms = f, .count = 3};
+  sg_act_reap_t reap = {0};
+  rule.reap = &reap;
+  f[1].collect = true;
+  sg_act_outcomes_t ok = {{1}};
+  reap.accepted = &ok;
+  reap.complete = true;
+  sg_act_paths_t paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.status == SG_EFFECT_NO_MATCH);
+  s = "set -e; render A & wait -n; false; inspect A";
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_MATCH &&
+        paths.witness.finding == SG_ACT_REAP_MISSING &&
+        (paths.witness.report.aborted && paths.witness.due == 1));
+  s = "failjob B & wait -n";
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_NO_MATCH && paths.complete && (true));
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  outcome_specific_debt_survives_early_abort();
   bulk_join_loses_every_status_except_the_last();
   failed_inspection_can_retry_but_not_use_wrong_key();
   repeated_inspection_cannot_steal_a_second_worker_credit();

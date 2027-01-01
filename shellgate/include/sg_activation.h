@@ -721,6 +721,8 @@ typedef struct {
   bool require_result; /* Every retired selected job must supply an individual
                           wait result. Combine with require_join for all
                           submissions. */
+  bool complete; /* Each reported job satisfying accepted and produced needs
+                    credit by exit. */
 } sg_act_reap_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1661,6 +1663,7 @@ typedef enum {
   SG_ACT_REAP_PRODUCER,
   SG_ACT_REAP_REUSED,
   SG_ACT_REAP_DISCARDED,
+  SG_ACT_REAP_MISSING,
   SG_ACT_JOB_LIMIT,
   SG_ACT_MISSING_JOIN,
   SG_ACT_UNBALANCED
@@ -1751,7 +1754,8 @@ typedef struct {
   unsigned output_count,
       output_field; /* Distinct keys and one-based witness. */
   uint32_t reported,
-      discarded;      /* Selected retirements with and without a result byte. */
+      discarded; /* Selected retirements with and without a result byte. */
+  uint32_t due;  /* Individually reported and eligible but not yet handled. */
   uint32_t collected; /* Bit i denotes a matching handler for submission i+1. */
   unsigned joined_worker; /* One-based worker at a completion violation, zero if
                              absent. */

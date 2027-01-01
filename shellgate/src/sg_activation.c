@@ -2455,12 +2455,19 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
                                 .ordinal = r->ordinal});
   return SHELL_DEP_OK;
 }
+static bool permits_byte(const sg_act_outcomes_t *set, unsigned char raw) {
+  return !set || (set->bits[raw / 64u] & (UINT64_C(1) << (raw % 64u)));
+}
 static void audit_retire(void *opaque, const shell_act_join_t *join,
                          unsigned ordinal) {
   audit_t *a = opaque;
   const sg_act_reap_t *q = a->rule->reap;
   uint32_t selected = join->retired & a->jobs;
   uint32_t owner = join->owner ? UINT32_C(1) << (join->owner - 1u) : 0;
+  if ((selected & owner) && permits_byte(q->accepted, join->raw) &&
+      permits_byte(q->produced,
+                   a->stage_keys[a->launches[join->owner - 1u].ordinal].raw))
+    a->result.due |= owner;
   uint32_t lost = selected & ~owner;
   a->result.reported |= selected & owner;
   a->result.discarded |= lost;
@@ -2523,6 +2530,7 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     note(a, SG_ACT_REAP_REUSED, r->site, r->ordinal);
     return SHELL_DEP_OK;
   }
+  a->result.due &= ~bit;
   a->result.collected |= bit;
   return SHELL_DEP_OK;
 }
@@ -3465,6 +3473,12 @@ static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
   if (a->rule->require_exit_capture && !a->exit_selected)
     note(a, SG_ACT_EXIT_MISSING, (shell_source_span_t){0},
          a->result.report.requests);
+  if (a->rule->reap && a->rule->reap->complete && a->result.due &&
+      a->result.finding == SG_ACT_CLEAR) {
+    unsigned j = shell_ctz64(a->result.due);
+    a->result.joined_worker = j + 1;
+    note(a, SG_ACT_REAP_MISSING, a->launches[j].site, a->launches[j].ordinal);
+  }
   a->result.pending_selected = a->result.report.pending & a->jobs;
   if (a->rule->require_join && a->result.pending_selected) {
     unsigned i = 0;
