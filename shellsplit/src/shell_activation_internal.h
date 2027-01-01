@@ -203,6 +203,14 @@ typedef struct {
   bool exported;
 } act_write_t;
 typedef struct {
+  const char *source;
+  shell_source_span_t site;
+  const shell_act_fd_t *output;
+  const shell_act_bytes_t *bytes;
+  shell_act_args_t actual;
+  unsigned ordinal;
+} act_print_t;
+typedef struct {
   const shell_act_record_t *record;
   shell_source_span_t site;
   unsigned feed, origin, identity, ordinal, fd;
@@ -213,6 +221,7 @@ typedef struct {
   /* Definition ranges precede the root entry point. */
   unsigned entry, definitions, root_end;
   void (*on_record)(void *, const act_record_event_t *);
+  void (*on_print)(void *, const act_print_t *);
   void (*on_write)(void *, const char *, const act_write_t *);
   size_t bank_size;
   bool scalar_output;

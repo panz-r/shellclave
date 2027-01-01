@@ -568,6 +568,9 @@ static SHELL_NONNULL(1, 2, 4, 6) shell_dep_error_t
   st = shell_act_format(p->source, p->bank_size, actual, &bytes);
   if (st)
     return st;
+  if (p->on_print)
+    p->on_print(m->context, &(act_print_t){p->source, op->site, &fds->slot[1],
+                                           &bytes, actual, m->report.requests});
   *raw = bytes.status;
   ++m->report.prints;
   m->report.printed_bytes += bytes.length;

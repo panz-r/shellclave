@@ -291,6 +291,12 @@ typedef struct {
   bool bound_units;
   uint64_t capacity;
 } sg_act_window_t;
+/* Ordered, synchronous builtin stdout events, not final filesystem
+contents or all effects. Requires io.print_stream. Borrow exact.length
+binary bytes until evaluation completes; NULL data disables comparison. */
+typedef struct {
+  sg_effect_operand_bytes_t exact;
+} sg_act_transcript_t;
 /* Policy over successfully materialized scalar outputs, not arbitrary
  * shell assignments. Names and values borrow the source bank. */
 typedef struct {
@@ -1088,6 +1094,7 @@ typedef struct {
   /* Borrow exact definition name spans in this same immutable source.
    * A call-site spelling, even with equal bytes, cannot grant a body. */
   bool check_functions;
+  const sg_act_transcript_t *stream;  /* NULL disables stream checking. */
   const sg_act_scalar_write_t *write; /* NULL disables output policy. */
   const sg_act_queue_t *queue;     /* NULL without a physical record policy. */
   const sg_act_window_t *window;   /* NULL disables timing. */
@@ -1230,6 +1237,7 @@ typedef enum {
   SG_ACT_RECEIPT_KEY,
   SG_ACT_RECEIPT_STATUS,
   SG_ACT_RECEIPT_ORIGIN,
+  SG_ACT_TRANSCRIPT,
   SG_ACT_WRITE_ARGUMENT,
   SG_ACT_WRITE_BUDGET,
   SG_ACT_WRITE_MASKED,
@@ -1383,6 +1391,7 @@ typedef struct {
   unsigned block;      /* One plus first block witness, zero if absent. */
   shell_source_span_t
       write_name;        /* Resolved destination at first output violation. */
+  uint64_t emitted;      /* Selected byte count. */
   uint64_t consumed;     /* External bytes across direct declared demands. */
   unsigned peak_rows;    /* Maximum outstanding rows with bound_window. */
   uint64_t acknowledged; /* Cumulative retired physical rows. */

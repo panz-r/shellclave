@@ -18622,7 +18622,54 @@ static void print_actual_sparse_rows_and_defaults(void) {
   CHECK(r.prints == 3 && r.printed_bytes == 15);
 }
 
+static void capture_loss_changes_the_transcript(void) {
+  const char *s = "printf r; printf 'ow\\n'";
+  shell_act_entry_t e = clean;
+  shell_act_io_t io = {.print_stream = true,
+                       .read_mask = 1,
+                       .write_mask = 6,
+                       .resolve = io_answer};
+  e.io = &io;
+  e.scalar_output = true;
+  e.extended_loops = true;
+  e.brace_groups = true;
+  sg_act_transcript_t stream = {.exact = {"row\n", 4}};
+  sg_act_rule_t rule = {.stream = &stream};
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.emitted == 4);
+  s = "v=$(printf 'row\\n'); printf '%s' \"$v\"";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_TRANSCRIPT && got.emitted == 3);
+  io.print_stream = false;
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_UNKNOWN);
+}
+
+static void empty_number_writes_zero_but_fails(void) {
+  const char *s = "printf '%d' '' || printf failed";
+  shell_act_entry_t e = clean;
+  shell_act_io_t io = {.print_stream = true,
+                       .read_mask = 1,
+                       .write_mask = 6,
+                       .resolve = io_answer};
+  e.io = &io;
+  e.scalar_output = true;
+  e.extended_loops = true;
+  e.brace_groups = true;
+  sg_act_transcript_t stream = {.exact = {"0failed", 7}};
+  sg_act_rule_t rule = {.stream = &stream};
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && !got.report.status);
+  s = "set -e; printf '%d' ''; printf skipped";
+  stream.exact.length = 1;
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.report.status == 1 && got.report.aborted &&
+        got.status == SG_EFFECT_NO_MATCH);
+}
+
 int main(void) {
+  empty_number_writes_zero_but_fails();
+  capture_loss_changes_the_transcript();
   print_actual_sparse_rows_and_defaults();
   failed_print_setup_selects_recovery();
   printf_option_end_is_a_real_argument();

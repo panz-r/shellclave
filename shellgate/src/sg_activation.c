@@ -3050,6 +3050,10 @@ static void audit_remaining(void *opaque, const char *s, shell_act_args_t left,
          requests);
 }
 static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
+  if (a->rule->stream && a->rule->stream->exact.data &&
+      a->result.emitted != a->rule->stream->exact.length)
+    note(a, SG_ACT_TRANSCRIPT, (shell_source_span_t){0},
+         a->result.report.requests);
   if (a->rule->queue && a->rule->queue->require_reads &&
       !a->result.report.blocked && a->result.finding == SG_ACT_CLEAR) {
     for (unsigned j = 0; j < a->domain->count; ++j) {
@@ -3261,6 +3265,17 @@ static shell_dep_error_t frame_vector(audit_t *a, const char *source,
       frame_note(a, call, why, 0);
   }
   return SHELL_DEP_OK;
+}
+static void audit_print(void *opaque, const act_print_t *event) {
+  audit_t *a = opaque;
+  const sg_act_transcript_t *q = a->rule->stream;
+  const shell_act_bytes_t *bytes = event->bytes;
+  uint64_t offset = a->result.emitted;
+  a->result.emitted += bytes->length;
+  if (q->exact.data &&
+      (offset > q->exact.length || bytes->length > q->exact.length - offset ||
+       memcmp(q->exact.data + offset, bytes->bytes, bytes->length)))
+    note(a, SG_ACT_TRANSCRIPT, event->site, event->ordinal);
 }
 static void audit_write(void *opaque, const char *s, const act_write_t *event) {
   audit_t *a = opaque;
@@ -3547,6 +3562,7 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
   act_program_t p;
   shell_dep_error_t st =
       missing_ledger(rule) ||
+              (rule->stream && (!entry->io || !entry->io->print_stream)) ||
               ((rule->require_setup || rule->required_open) && !entry->io) ||
               (rule->input &&
                (!entry->positionals ||
@@ -3569,6 +3585,8 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
     p.before_pipeline = begin_pipeline;
     p.on_pipeline = close_pipeline;
     p.on_open = audit_open;
+    if (rule->stream)
+      p.on_print = audit_print;
     p.observer = &a;
     if (rule->branch)
       p.on_branch = close_branch;
@@ -3615,6 +3633,7 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
                            .analysis = SHELL_DEP_EUNMODELED};
   act_program_t p;
   if (missing_ledger(rule) ||
+      (rule->stream && (!entry->io || !entry->io->print_stream)) ||
       ((rule->require_setup || rule->required_open) && !entry->io) ||
       (rule->input && (!entry->positionals || (rule->input->retire_prefix &&
                                                !rule->input->success_only))))
@@ -3687,6 +3706,8 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
     p.before_pipeline = begin_pipeline;
     p.on_pipeline = close_pipeline;
     p.on_open = audit_open;
+    if (rule->stream)
+      p.on_print = audit_print;
     p.observer = &a;
     if (rule->branch)
       p.on_branch = close_branch;
