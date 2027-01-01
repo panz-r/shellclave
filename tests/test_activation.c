@@ -2124,7 +2124,46 @@ static void bank_bodies_do_not_fall_through(void) {
         report.status == 1 && !seen.count);
 }
 
+static void included_assignment_persists(void) {
+  const char *s = "v=A; load /i; show \"$v\""
+                  "/i"
+                  "v=B; log \"$v\"";
+  unsigned n = 23;
+  shell_act_file_t file = {FIELD(n, 2), FIELD(n + 2, 13), 23, 42};
+  act_program_t p;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(act_compile(s, n, &p) == SHELL_DEP_OK &&
+        act_bank_compile(&p, &file, 1) == SHELL_DEP_OK);
+  p.ops[1].kind = ACT_INCLUDE;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 2 && seen.arg[0] == n + 4 && seen.arg[1] == n + 4 &&
+        report.calls == 0 && report.reads == 1);
+}
+
+static void included_return_and_exit_are_different(void) {
+  const char *s = "load /i || recover"
+                  "/i"
+                  "return 37; nope";
+  unsigned n = 18;
+  shell_act_file_t file = {FIELD(n, 2), FIELD(n + 2, 15), 23, 42};
+  act_program_t p;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(act_compile(s, n, &p) == SHELL_DEP_OK &&
+        act_bank_compile(&p, &file, 1) == SHELL_DEP_OK);
+  p.ops[0].kind = ACT_INCLUDE;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 1 && seen.head[0] == 11 && !report.status);
+  p.ops[p.root_end].kind = ACT_TERMINATE_BYTE;
+  seen = (seen_t){0};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        !seen.count && report.status == 37 && report.explicit_exit);
+}
+
 int main(void) {
+  included_return_and_exit_are_different();
+  included_assignment_persists();
   bank_bodies_do_not_fall_through();
   bank_bounds_and_version_consistency();
   read_binding_needs_exact_evidence();

@@ -75,6 +75,7 @@ act_completion_t act_complete(unsigned char raw, bool errexit, bool tested,
 enum { ACT_FILES = 16, ACT_OPS = 96, ACT_WORDS = 192, ACT_STEPS = 512 };
 typedef enum {
   ACT_REQUEST,
+  ACT_INCLUDE,
   ACT_FIXED,
   ACT_CALL,
   ACT_TRAP,

@@ -58,6 +58,7 @@ shell_dep_error_t shell_act_netargv(const shell_act_request_t *request,
  * manufacture successful completion. */
 typedef struct {
   unsigned requests, steps, calls, peak_depth;
+  unsigned reads; /* Successful source bindings, not external requests. */
   unsigned launches, peak_pending;
   uint32_t pending;
   unsigned char status;

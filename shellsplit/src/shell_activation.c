@@ -144,6 +144,7 @@ typedef struct {
   act_jobs_t jobs;
   act_registration_t registration;
   unsigned exit_depth, exit_activation;
+  unsigned reading;
   unsigned mode;
   /* One reusable save area. Nested asynchronous submissions are not
    * admitted; synchronous nested frames see the same worker state. */
@@ -329,7 +330,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       break;
     }
     if (op->kind == ACT_RETURN_BYTE || op->kind == ACT_RETURN_LAST) {
-      if (!m->stack.depth)
+      if (!m->stack.depth && !m->reading)
         return SHELL_DEP_EUNMODELED;
       if (op->kind == ACT_RETURN_LAST)
         raw = current.byte;
@@ -418,6 +419,33 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (!m->stack.depth)
         return SHELL_DEP_EUNMODELED;
       raw = args.count ? 0u : 1u;
+    } else if (op->kind == ACT_INCLUDE) {
+      act_values_t values;
+      shell_dep_error_t st =
+          act_expand_bound(&m->jobs, p->source, p->words + op->words, op->count,
+                           args, iterator, &values);
+      if (st != SHELL_DEP_OK)
+        return st;
+      if (values.count != 1 || m->reading)
+        return SHELL_DEP_EUNMODELED;
+      unsigned file;
+      st = act_read_index(p->source, values.fields[0], p->files, p->file_count,
+                          &file);
+      if (st != SHELL_DEP_OK)
+        return st;
+      ++m->report.reads;
+      m->reading = file + 1u;
+      act_completion_t child = current;
+      st = walk(m, p->ranges[file].begin, p->ranges[file].end, context.tested,
+                NULL, &child);
+      m->reading = 0;
+      if (st != SHELL_DEP_OK)
+        return st;
+      if (child.reason != ACT_FALLTHROUGH && child.reason != ACT_RETURN) {
+        current = child;
+        break;
+      }
+      raw = child.byte;
     } else if (op->kind == ACT_CALL) {
       act_values_t values;
       shell_dep_error_t st =
