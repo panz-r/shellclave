@@ -1485,10 +1485,11 @@ typedef struct {
    * Progress compares body-entry values across continue and fallthrough. */
   bool start_at, stride;
   int64_t start, step;
-  /* Limit trips per dynamic loop, including break and return. */
+  /* trip_limit is per dynamic loop, including broke or returned
+   * passes. Require at least one entry on each reached instance;
+   * require_site also rejects an entirely unreached site. */
   unsigned trip_limit;
-  /* Require a body entry for each reached instance. */
-  bool require_body;
+  bool require_body, require_site;
 } sg_act_counter_t;
 /* One exact loop site in the same immutable source bank. A dynamic
  * body entry starts fresh evidence. Guard probes are not body entries.

@@ -5481,6 +5481,10 @@ static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
       a->result.status = SG_EFFECT_UNKNOWN;
     return;
   }
+  if (a->rule->counter && a->rule->counter->require_site &&
+      !a->result.counted_loops && !a->result.report.blocked)
+    note(a, SG_ACT_COUNTER_TRIPS, a->rule->counter->site,
+         a->result.report.requests);
   if (a->rule->pass && a->rule->pass->require_entry &&
       !a->result.completed_passes)
     note(a, SG_ACT_PASS_ABSENT, a->rule->pass->site, a->result.report.requests);
