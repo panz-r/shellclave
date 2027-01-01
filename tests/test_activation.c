@@ -24096,7 +24096,79 @@ static void equal_join_key_and_status_sets_can_have_different_pairings(void) {
   st_policy_free(z);
 }
 
+static void replacement_ignores_errexit_and_negation(void) {
+  act_program_t p = {
+      .source = "a b",
+      .count = 2,
+      .errexit = true,
+      .ops = {{.head = FIELD(0, 1), .handoff = true, .negated = true},
+              {.head = FIELD(2, 1)}}};
+  for (unsigned i = 0; i < 256u; ++i) {
+    seen_t seen = {0};
+    seen.status[0] = (unsigned char)i;
+    shell_act_report_t r;
+    CHECK(act_analyze(&p, observe, &seen, &r) == SHELL_DEP_OK &&
+          seen.count == 1 && r.status == i && r.replaced &&
+          r.replacement == 1 && !r.explicit_exit && !r.aborted);
+  }
+}
+
+static void exec_stops_the_list_and_requires_an_explicit_premise(void) {
+  const char *s = "account; exec worker A; late";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.handoffs = true;
+  seen.status[1] = 7;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.replaced && r.replacement == 2 && r.status == 7 && seen.count == 2 &&
+        seen.head[1] == 14 && seen.arg[1] == 21);
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &clean, observe, &seen, &r) ==
+            SHELL_DEP_EUNMODELED &&
+        !seen.count);
+}
+
+static void exec_forms_do_not_authorize_an_ordinary_call(void) {
+  st_policy_t *p = shape("worker *");
+  sg_act_form_t f[] = {{.shape = p, .raw = 3},
+                       {.shape = p, .handoff = true, .raw = 17}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  shell_act_entry_t e = clean;
+  e.handoffs = true;
+  const char *s = "worker A; exec worker A; dead";
+  sg_act_result_t v = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(v.status == SG_EFFECT_NO_MATCH && v.report.replaced &&
+        v.report.status == 17 && v.report.requests == 2);
+  rule.count = 1;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
+static void exec_cannot_hide_a_lost_positional_record(void) {
+  const char *s = "shift; exec workerAB";
+  unsigned n = (unsigned)strlen(s) - 2;
+  shell_source_span_t data[] = {FIELD(n, 1), FIELD(n + 1, 1)};
+  shell_act_args_t initial = {data, 2};
+  shell_act_entry_t e = clean;
+  e.positionals = &initial;
+  e.bank_size = strlen(s);
+  e.handoffs = true;
+  st_policy_t *p = shape("worker");
+  sg_act_form_t f = {.shape = p, .handoff = true};
+  sg_act_input_t input = {.ordered = true, .resume_suffix = true};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .input = &input};
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.report.replaced && got.finding == SG_ACT_INPUT_SUFFIX);
+  st_policy_free(p);
+}
+
 int main(void) {
+  exec_cannot_hide_a_lost_positional_record();
+  exec_forms_do_not_authorize_an_ordinary_call();
+  exec_stops_the_list_and_requires_an_explicit_premise();
+  replacement_ignores_errexit_and_negation();
   equal_join_key_and_status_sets_can_have_different_pairings();
   private_forks_never_serialize_worker_activity_as_public_events();
   wait_choice_changes_the_live_conflict_frontier();

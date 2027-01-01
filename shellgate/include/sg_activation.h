@@ -828,7 +828,10 @@ typedef struct {
       *expose; /* Borrowed; NULL omits this request from paired observations. */
   const sg_act_resource_t
       *resource; /* Borrow through evaluation; NULL without a ledger. */
-  bool collect;  /* Foreground keyed completion handler. Requires rule.reap. */
+  /* Match only successful process replacement requests. raw/outcomes
+   * describe the new image, never an exec builtin return. */
+  bool handoff;
+  bool collect; /* Foreground keyed completion handler. Requires rule.reap. */
   const sg_act_update_t
       *update; /* Required on all reached forms with parallel. */
   const sg_act_delivery_t *delivery; /* NULL without a delivery. */
@@ -913,7 +916,10 @@ typedef struct {
       *expose; /* Borrowed; NULL omits this request from paired observations. */
   const sg_act_resource_t
       *resource; /* Borrow through evaluation; NULL without a ledger. */
-  bool collect;  /* Foreground keyed completion handler. Requires rule.reap. */
+  /* Match only successful process replacement requests. raw/outcomes
+   * describe the new image, never an exec builtin return. */
+  bool handoff;
+  bool collect; /* Foreground keyed completion handler. Requires rule.reap. */
   const sg_act_update_t
       *update; /* Required on all reached forms with parallel. */
   const sg_act_delivery_t *delivery; /* NULL without a delivery. */
@@ -1302,7 +1308,8 @@ typedef struct {
    * validate all attempts but advance only on a zero raw result. */
   bool ordered, success_only;
   /* With ordered: require the actual root vector at completion to
-   * equal the unprocessed suffix. Includes explicit exit and errexit. */
+   * equal the unprocessed suffix. Includes explicit exit, replacement and
+   * errexit. */
   bool resume_suffix;
   /* Require each ACK to move past the preceding successful frontier.
    * A failed attempt may be retried at the same target. */

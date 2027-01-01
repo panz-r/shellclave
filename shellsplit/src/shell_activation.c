@@ -2391,6 +2391,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           .masks_output_status =
               op->capture.length && (op->declare_capture || op->exporting),
           .output = op->capture.length ? &output : NULL,
+          .handoff = op->handoff,
           .drain = op->kind == ACT_DRAIN,
           .character_mode = m->mode,
           .worker = m->worker,
@@ -2468,6 +2469,13 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         binding_event(m, op->capture);
       }
       ++m->report.requests;
+      if (op->handoff) {
+        *out = (act_completion_t){.byte = raw,
+                                  .reason = ACT_HANDOFF,
+                                  .producer = m->report.requests,
+                                  .forwarded = m->report.requests};
+        return SHELL_DEP_OK;
+      }
       if (op->kind == ACT_DRAIN) {
         m->jobs.pipe.completion = raw;
         m->worker = 0;
@@ -2582,10 +2590,15 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
     *out = m.report;
     return SHELL_DEP_OK;
   }
+  if (result.reason == ACT_HANDOFF) {
+    m.report.replaced = true;
+    m.report.replacement = result.producer;
+  }
   const act_registration_t *reg = &m.registration;
-  m.report.action_ignored = reg->action.kind == ACT_EXIT_IGNORE;
-  if (reg->action.kind == ACT_EXIT_CAPTURE ||
-      reg->action.kind == ACT_EXIT_LOOKUP) {
+  m.report.action_ignored =
+      !m.report.replaced && reg->action.kind == ACT_EXIT_IGNORE;
+  if (!m.report.replaced && (reg->action.kind == ACT_EXIT_CAPTURE ||
+                             reg->action.kind == ACT_EXIT_LOOKUP)) {
     if (m.report.requests == SHELL_ACT_EVENTS || m.report.steps == ACT_STEPS)
       return SHELL_DEP_ETRUNC;
     shell_source_span_t field;
@@ -3354,6 +3367,19 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       op.kind = ACT_ATTRIBUTE;
       op.words += first;
       op.count -= first;
+    } else if (spelling(s, r->head, "exec")) {
+      if (!p->handoffs || function || r->background || r->capture.length ||
+          p->foreground_pipes || p->subshells || p->io ||
+          r->environment_name.length || r->override_path || !r->count ||
+          r->words[0].role != ACT_LITERAL)
+        return SHELL_DEP_EUNMODELED;
+      shell_source_span_t target = r->words[0].bytes;
+      if (!atom(s, target) || s[target.start] == '-')
+        return SHELL_DEP_EUNMODELED;
+      op.handoff = true;
+      op.head = target;
+      ++op.words;
+      --op.count;
     } else if (spelling(s, r->head, "command")) {
       unsigned first = 0;
       if (r->count && r->words[0].role == ACT_LITERAL &&
@@ -3889,7 +3915,8 @@ static shell_dep_error_t capture_word(act_program_t *p, unsigned at,
   st = emit_request(p, &inner, link, function);
   if (st != SHELL_DEP_OK)
     return st;
-  if (p->ops[p->count - 1u].kind != (builtin ? ACT_CAPTURE_PRINT : ACT_REQUEST))
+  if (p->ops[p->count - 1u].handoff ||
+      p->ops[p->count - 1u].kind != (builtin ? ACT_CAPTURE_PRINT : ACT_REQUEST))
     return SHELL_DEP_EUNMODELED;
   p->ops[p->count - 1u].capture = name;
   p->ops[p->count - 1u].declare_capture = local;
@@ -4304,8 +4331,8 @@ static shell_dep_error_t
 compile_profile(bool conditions, bool output, bool arrays, bool results,
                 const shell_act_args_t *positionals, bool children, bool braces,
                 bool extended, bool cases, bool pipes, bool choices,
-                const shell_act_io_t *io, const char *s, size_t length,
-                act_program_t *out) {
+                bool handoffs, const shell_act_io_t *io, const char *s,
+                size_t length, act_program_t *out) {
   act_inventory_t inv;
   shell_dep_error_t st = inventory(children, braces, s, length, &inv);
   if (st != SHELL_DEP_OK)
@@ -4321,6 +4348,7 @@ compile_profile(bool conditions, bool output, bool arrays, bool results,
                      .extended_loops = extended,
                      .case_dispatch = cases,
                      .foreground_pipes = pipes,
+                     .handoffs = handoffs,
                      .choices = choices,
                      .io = io,
                      .definitions = inv.definitions,
@@ -4354,8 +4382,8 @@ compile_profile(bool conditions, bool output, bool arrays, bool results,
     st = emit_request(&p, &header.child, ACT_ALWAYS, false);
     if (st != SHELL_DEP_OK)
       return st;
-    if (p.ops[0].kind != ACT_REQUEST || p.ops[0].override_path ||
-        p.ops[0].environment_name.length)
+    if (p.ops[0].handoff || p.ops[0].kind != ACT_REQUEST ||
+        p.ops[0].override_path || p.ops[0].environment_name.length)
       return SHELL_DEP_EUNMODELED;
     p.ops[0].kind = ACT_DRAIN;
     p.ops[0].site = header.site;
@@ -4711,7 +4739,8 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
       entry->conditions, entry->scalar_output, entry->indexed_arrays,
       entry->saved_results, entry->positionals, entry->subshells,
       entry->brace_groups, entry->extended_loops, entry->case_dispatch,
-      entry->foreground_pipes, entry->parameter_choices, entry->io, s, n, out);
+      entry->foreground_pipes, entry->parameter_choices, entry->handoffs,
+      entry->io, s, n, out);
   if (st != SHELL_DEP_OK)
     return st;
   out->bank_size = entry->bank_size > n ? entry->bank_size : n;
@@ -5383,7 +5412,7 @@ shell_dep_error_t act_list_words(act_program_t *p, unsigned at, unsigned end,
 shell_dep_error_t act_compile(const char *s, size_t length,
                               act_program_t *out) {
   return compile_profile(false, false, false, false, NULL, false, false, false,
-                         false, false, false, NULL, s, length, out);
+                         false, false, false, false, NULL, s, length, out);
 }
 
 static bool test_is(act_field_t v, const char *q) {

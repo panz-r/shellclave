@@ -341,7 +341,8 @@ typedef struct {
   uint32_t live;
   unsigned activation; /* Zero at root, otherwise the dynamic call identity. */
   bool tested;
-  bool drain; /* Raw provider byte describes completion after EOF only. */
+  bool handoff; /* A successful exec; model supplies successor status. */
+  bool drain;   /* Raw provider byte describes completion after EOF only. */
   /* Separate registration snapshot and actual execution argument. */
   bool exit_action, captured, registered_known;
   shell_source_span_t action_name, registered;
@@ -456,6 +457,11 @@ typedef struct {
   bool blocked;
   shell_source_span_t wait_site;
   unsigned writers;
+  /* Successful root process replacement. status then describes the
+   * replacement's eventual byte, never a resumed shell status. */
+  bool replaced;
+  unsigned
+      replacement;    /* One plus request ordinal, zero without replacement. */
   bool explicit_exit; /* A reached exit, independent of failure inside EXIT. */
   /* Distinguish an explicit ignored EXIT disposition from default.
    * Count reached writes, not merely lexical trap statements. */
@@ -629,6 +635,11 @@ typedef struct {
   unjoined submitted jobs remain eligible until selected. Any eligible member
   may be next; no competing consumers, timeout, lost status or signal delivery.
   Do not enable on an executor that cannot ensure these premises. */
+  /* Opt into external exec with a guaranteed successful replacement
+   * after successful shell setup. No lookup/loader failure, execfail,
+   * traps in the successor or inference of the successor's behavior.
+   * The model must refuse any unsupported handoff. */
+  bool handoffs;
   bool next_jobs;
   bool fixed_jobs;
   /* In addition to fixed_jobs, require successful named coprocess

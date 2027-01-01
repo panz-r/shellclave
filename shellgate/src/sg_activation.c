@@ -19,6 +19,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   const sg_act_form_t *selected = NULL;
   for (size_t i = 0; i < count; ++i) {
     const sg_act_form_t *f = forms + i;
+    if (request->handoff != f->handoff)
+      continue;
     if (f->executable && f->executable != request->executable)
       continue;
     if (!st_policy_may_match_command_head(
@@ -79,7 +81,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   }
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
-  sg_act_selection_t found = {.resource = selected->resource,
+  sg_act_selection_t found = {.handoff = selected->handoff,
+                              .resource = selected->resource,
                               .update = selected->update,
                               .collect = selected->collect,
                               .expose = selected->expose,

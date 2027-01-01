@@ -82,6 +82,7 @@ typedef enum {
   ACT_RETURN,
   ACT_ABORT,
   ACT_TERMINATE,
+  ACT_HANDOFF,
   ACT_BLOCKED,
   ACT_BREAKING,
   ACT_CONTINUING
@@ -184,6 +185,7 @@ typedef struct {
   shell_source_span_t wait_name;
   bool next_job;
   shell_source_span_t site, head;
+  bool handoff;
   bool declare_capture;
   shell_source_span_t capture;
   bool stage_count, stage_reverse;
@@ -229,6 +231,7 @@ typedef struct {
   void (*on_print)(void *, const act_print_t *);
   void (*on_write)(void *, const char *, const act_write_t *);
   size_t bank_size;
+  bool handoffs;
   bool uses_next;
   bool conditions;
   bool scalar_output;
