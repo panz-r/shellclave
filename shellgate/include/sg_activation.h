@@ -578,6 +578,8 @@ typedef struct {
   const unsigned char *classes; /* Borrow 256 result labels instead of raw. */
   sg_effect_operand_bytes_t
       environment; /* Nonempty: one exact inherited or local launch name. */
+  const sg_act_outcomes_t *visible; /* NULL observes all attempts, otherwise
+                                       only matching results. */
 } sg_act_public_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {

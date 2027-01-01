@@ -19965,7 +19965,37 @@ static void launch_projection_distinguishes_empty_from_absent(void) {
   st_policy_free(b);
 }
 
+static void outcome_filter_controls_activity_count(void) {
+  const char *x = "tick; true", *y = "true";
+  shell_act_entry_t e = clean;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  st_policy_t *p = shape("tick"), *b = shape("private");
+  sg_act_public_t pub = {.label = 1}, second = {.label = 2};
+  (void)second;
+  sg_act_form_t f[] = {{.shape = p, .expose = &pub}, {.shape = b}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_world_t left = {x, strlen(x), &e, &rule},
+                 right = {y, strlen(y), &e, &rule};
+  sg_act_view_t view = {0};
+  sg_act_outcomes_t mask = {{1}};
+  pub.visible = &mask;
+  f[0].raw = 9;
+  sg_act_difference_t d = sg_act_compare(&left, &right, &view);
+  CHECK(d.status == SG_EFFECT_NO_MATCH);
+  f[0].alternative = true;
+  f[0].other = 0;
+  d = sg_act_compare(&left, &right, &view);
+  CHECK(d.status == SG_EFFECT_MATCH && d.left_unique == 2);
+  st_policy_free(p);
+  st_policy_free(b);
+}
+
 int main(void) {
+  outcome_filter_controls_activity_count();
   launch_projection_distinguishes_empty_from_absent();
   distinct_failures_can_share_a_public_class();
   visible_status_is_not_the_final_shell_byte();

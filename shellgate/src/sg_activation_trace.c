@@ -36,6 +36,9 @@ shell_dep_error_t sg_trace_request(sg_trace_t *t, const shell_act_request_t *r,
   const sg_act_public_t *q = form->expose;
   if (!q->label || (q->fields >> r->args.count))
     return SHELL_DEP_EUNMODELED;
+  if (q->visible &&
+      !(q->visible->bits[form->raw / 64u] & (UINT64_C(1) << (form->raw % 64u))))
+    return SHELL_DEP_OK;
   shell_dep_error_t st = sg_trace_put(t, 1, &q->label, sizeof q->label);
   if (st)
     return st;
