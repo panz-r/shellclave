@@ -2447,7 +2447,31 @@ static void path_lookup_requires_the_entire_prefix(void) {
   CHECK(act_resolve(&search, "./op", 4, &id) == SHELL_DEP_EUNMODELED);
 }
 
+static void unproved_search_never_reaches_a_model(void) {
+  st_policy_t *shape_op = shape("op");
+  shell_act_candidate_t table[] = {{"/a/op", 5, 11}, {"/b/op", 5, 22}};
+  shell_act_search_t search = {
+      .candidates = table, .count = 2, .path = "/a:/b", .length = 5};
+  shell_act_entry_t e = clean;
+  e.search = &search;
+  sg_act_form_t f = {.shape = shape_op, .raw = 7};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  CHECK(sg_act_evaluate("op", 2, &e, &rule).report.status == 7);
+  search.count = 0;
+  CHECK(sg_act_evaluate("op", 2, &e, &rule).status == SG_EFFECT_UNKNOWN);
+  CHECK(sg_act_evaluate("true", 4, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  e.exit_actions = true;
+  const char *s = "v=A; trap 'op \"$v\"' EXIT";
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_EUNMODELED &&
+        !seen.count);
+  st_policy_free(shape_op);
+}
+
 int main(void) {
+  unproved_search_never_reaches_a_model();
   path_lookup_requires_the_entire_prefix();
   executable_miss_is_not_an_unknown_slot();
   source_trap_keeps_early_payload();

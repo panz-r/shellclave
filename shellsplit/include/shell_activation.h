@@ -30,6 +30,7 @@ typedef struct {
   shell_source_span_t site, command;
   shell_act_args_t args;
   unsigned ordinal, depth;
+  uint64_t executable;     /* Zero only outside the optional search profile. */
   unsigned character_mode; /* Effective at this request. */
   /* Worker is zero in the parent. Bit worker-1 identifies a launch in
    * the live set. Source order is a submission order, not scheduling. */
@@ -122,6 +123,9 @@ typedef struct {
  * on refusal. Only the reserved public entry point checks source syntax. */
 typedef struct {
   bool clean_entry, ordinary_bindings;
+  /* Optional stable search catalog. path is the initial PATH value;
+   * an empty PATH cannot resolve a bare name. No implicit CWD search. */
+  const shell_act_search_t *search;
   /* Optional bank. Source points at bank_size immutable bytes; only
    * its first length bytes are the submitted script. Files borrow spans
    * through the query. A zero count needs no table or extra storage.

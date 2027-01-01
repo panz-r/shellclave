@@ -156,6 +156,17 @@ typedef struct {
   unsigned worker;
   unsigned activations[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
 } act_machine_t;
+static shell_dep_error_t dispatch(act_machine_t *m, shell_act_request_t *r,
+                                  unsigned char *raw) {
+  if (m->program->search) {
+    shell_dep_error_t st =
+        act_resolve(m->program->search, r->source + r->command.start,
+                    r->command.length, &r->executable);
+    if (st != SHELL_DEP_OK)
+      return st;
+  }
+  return m->model(r, raw, m->context);
+}
 static bool identifier(const char *s, shell_source_span_t n);
 static bool same(const char *src, shell_source_span_t a, shell_source_span_t b);
 static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
@@ -558,7 +569,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                .activation = m->activations[m->stack.depth],
                                .depth = m->stack.depth,
                                .tested = context.tested};
-      st = m->model(&r, &raw, m->context);
+      st = dispatch(m, &r, &raw);
       if (st != SHELL_DEP_OK)
         return st;
       ++m->report.requests;
@@ -632,7 +643,7 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
                                    .registered = reg->registered,
                                    .incoming_exit = result.byte};
     m.report.before_action = result.byte;
-    st = model(&request, &m.report.action_raw, context);
+    st = dispatch(&m, &request, &m.report.action_raw);
     if (st != SHELL_DEP_OK)
       return st;
     ++m.report.requests;
@@ -1648,6 +1659,7 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
     return SHELL_DEP_EUNMODELED;
   if (out->uses_jobs && !entry->fixed_jobs)
     return SHELL_DEP_EUNMODELED;
+  out->search = entry->search;
   out->character_mode = entry->character_mode;
   return SHELL_DEP_OK;
 }

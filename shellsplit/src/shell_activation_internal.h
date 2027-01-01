@@ -118,6 +118,7 @@ typedef struct {
   const char *source;
   /* Definition ranges precede the root entry point. */
   unsigned entry, definitions, root_end;
+  const shell_act_search_t *search;
   const shell_act_file_t *files;
   unsigned file_count;
   struct {
