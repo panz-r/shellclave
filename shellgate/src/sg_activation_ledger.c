@@ -158,12 +158,17 @@ shell_dep_error_t sg_ledger_project(const sg_ledger_t *l, const char *s,
   for (unsigned j = 0; j < l->count; ++j) {
     const sg_resource_slot_t *row = l->rows + l->order[j];
     uint64_t visible = row->facts & trace->view->resource_facts;
-    if (!visible)
+    if (!visible && !(trace->view->posted && row->posted))
       continue;
     shell_dep_error_t st =
         sg_trace_put(trace, 31, s + row->key.start, row->key.length);
     if (st)
       return st;
+    if (trace->view->posted) {
+      st = sg_trace_put(trace, 33, &row->posted, sizeof row->posted);
+      if (st)
+        return st;
+    }
     st = sg_trace_put(trace, 32, &visible, sizeof visible);
     if (st)
       return st;

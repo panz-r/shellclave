@@ -4044,7 +4044,7 @@ sg_act_paths_t sg_trace_walk(const char *source, size_t length,
       return result;
     }
     if (trace) {
-      if (trace->view->resource_facts) {
+      if (trace->view->resource_facts || trace->view->posted) {
         result.analysis = sg_ledger_project(&a.ledger, source, trace);
         if (result.analysis)
           return result;
