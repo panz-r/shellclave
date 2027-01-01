@@ -1971,6 +1971,8 @@ static shell_dep_error_t service_event(audit_t *a, const shell_act_request_t *r,
       (x->failure_set & x->failure_clear))
     return SHELL_DEP_EUNMODELED;
   uint64_t old = a->result.state;
+  if ((a->result.durable & x->persisted) != x->persisted)
+    note(a, SG_ACT_SERVICE_UNFLUSHED, r->site, r->ordinal);
   if ((old & x->need) != x->need || (old & x->forbid))
     note(a, SG_ACT_SERVICE_PRE, r->site, r->ordinal);
   if (x->commits ? (x->commits->bits[form->raw / 64u] &

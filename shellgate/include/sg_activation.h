@@ -264,6 +264,8 @@ typedef struct {
   bool suffix;
   /* Disjoint updates to retention on commit. */
   uint64_t retain, release;
+  /* Required durable inputs before attempting this operation. */
+  uint64_t persisted;
 } sg_act_change_t;
 /* Each active trigger requires every dependency and excludes each
  * conflict. Checked on the committed map with no intermediate state. */
@@ -992,6 +994,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_SERVICE_UNFLUSHED,
   SG_ACT_SERVICE_ROLLBACK,
   SG_ACT_SERVICE_PUBLISH,
   SG_ACT_SERVICE_BACKING,
