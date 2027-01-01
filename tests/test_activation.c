@@ -24780,7 +24780,41 @@ static void handoff_credit_cannot_cross_sibling_calls_or_loop_passes(void) {
   st_policy_free(z);
 }
 
+static void successful_fallthrough_is_not_an_obligatory_transfer(void) {
+  shell_act_entry_t e = clean;
+  e.handoffs = true;
+  e.extended_loops = true;
+  e.subshells = true;
+  st_policy_t *p = shape("account *"), *q = shape("worker *"),
+              *z = shape("touch *");
+  sg_act_form_t f[] = {{.shape = p, .account = true, .key = 1},
+                       {.shape = q, .handoff = true, .key = 1},
+                       {.shape = z, .key = 1}};
+  sg_act_transfer_t policy = {
+      .accounted = true,
+  };
+  sg_act_rule_t rule = {.forms = f, .count = 3, .transfer = &policy};
+  sg_act_outcomes_t ok = {.bits = {1}};
+  policy.required = &ok;
+  const char *s = "account A; exec worker A";
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "( exec worker A ); exit 0";
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH && got.finding == SG_ACT_TRANSFER_ABSENT);
+  s = "account A && exec worker A";
+  f[0].alternative = true;
+  f[0].other = 7;
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).complete);
+  ok.bits[0] |= 128;
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).witness.finding ==
+        SG_ACT_TRANSFER_ABSENT);
+  st_policy_free(p);
+  st_policy_free(q);
+  st_policy_free(z);
+}
+
 int main(void) {
+  successful_fallthrough_is_not_an_obligatory_transfer();
   handoff_credit_cannot_cross_sibling_calls_or_loop_passes();
   unrelated_mutations_do_not_discard_keyed_accounting();
   same_text_does_not_prove_the_same_handoff_argument();

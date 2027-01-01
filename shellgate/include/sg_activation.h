@@ -1386,6 +1386,9 @@ typedef struct {
   /* Require an actual shared dynamic owner, not two top-level events
    * or a coincidentally equal definition or iteration number. */
   bool same_call, same_pass;
+  /* Borrow an optional set of terminal bytes for which only a
+   * successful root replacement is acceptable. */
+  const sg_act_outcomes_t *required;
 } sg_act_transfer_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -1775,6 +1778,7 @@ typedef enum {
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
   SG_ACT_EXIT_FAILED,
+  SG_ACT_TRANSFER_ABSENT,
   SG_ACT_TRANSFER_SCOPE,
   SG_ACT_TRANSFER_KEY,
   SG_ACT_TRANSFER_ACCOUNT,
