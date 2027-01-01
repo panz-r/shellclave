@@ -1543,7 +1543,33 @@ static void only_the_final_reached_exit_disposition_runs(void) {
         !r.action_ignored && !r.action_ran && r.action_writes == 2);
 }
 
+static void
+action_raw_failure_does_not_replace_a_normal_exit_unconditionally(void) {
+  const char *s = "set -e; id=A; trap 'receipt \"$id\"' EXIT; alpha; id=B";
+  shell_act_report_t r;
+  seen_t seen = {.status = {17, 9}};
+  CHECK(shell_act_analyze(s, strlen(s), &exit_entry, observe, &seen, &r) ==
+            SHELL_DEP_OK &&
+        r.aborted && r.before_action == 17 && r.action_raw == 9 &&
+        r.status == 9 && s[seen.arg[1]] == 'A');
+  seen = (seen_t){.status = {17, 0}};
+  CHECK(shell_act_analyze(s, strlen(s), &exit_entry, observe, &seen, &r) ==
+            SHELL_DEP_OK &&
+        r.status == 17 && r.before_action == 17);
+  s = "set -e; id=A; trap \"receipt $id\" EXIT; false && alpha";
+  seen = (seen_t){.status = {7}};
+  CHECK(shell_act_analyze(s, strlen(s), &exit_entry, observe, &seen, &r) ==
+            SHELL_DEP_OK &&
+        r.status == 7 && r.before_action == 1 && r.aborted);
+  s = "id=A; trap \"receipt $id\" EXIT; false";
+  seen = (seen_t){.status = {7}};
+  CHECK(shell_act_analyze(s, strlen(s), &exit_entry, observe, &seen, &r) ==
+            SHELL_DEP_OK &&
+        r.status == 1 && !r.aborted && r.action_raw == 7);
+}
+
 int main(void) {
+  action_raw_failure_does_not_replace_a_normal_exit_unconditionally();
   only_the_final_reached_exit_disposition_runs();
   receipt_policy_checks_registration_time_not_value_equality();
   only_reached_registrations_schedule_one_request();

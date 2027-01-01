@@ -209,7 +209,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       context.tested = true;
     unsigned char raw = op->value;
     if (op->kind == ACT_TRAP) {
-      if (m->worker || m->stack.depth || p->errexit)
+      if (m->worker || m->stack.depth)
         return SHELL_DEP_EUNMODELED;
       act_action_t action = {.kind = (act_action_kind_t)op->value,
                              .name = p->words[op->words].bytes,
@@ -477,6 +477,11 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
     ++m.report.requests;
     ++m.report.steps;
     m.report.action_ran = true;
+    /* On the modeled untested one-command trap, errexit can itself
+     * terminate the action. Without it the incoming status survives. */
+    if (p->errexit && m.report.action_raw)
+      result =
+          (act_completion_t){.byte = m.report.action_raw, .reason = ACT_ABORT};
   }
   m.report.status = result.byte;
   m.report.aborted = result.reason == ACT_ABORT;
@@ -853,7 +858,7 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   if (op.kind == ACT_REQUEST) {
     const char *s = p->source;
     if (spelling(s, r->head, "trap")) {
-      if (function || p->errexit || r->count != 2 ||
+      if (function || r->count != 2 ||
           !spelling(s, r->words[1].bytes, "EXIT") || r->background)
         return SHELL_DEP_EUNMODELED;
       act_action_t action = {0};
