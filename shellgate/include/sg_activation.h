@@ -322,6 +322,8 @@ typedef struct {
   uint64_t persisted;
   /* Optional ordered move on commit. NULL leaves the volume alone. */
   const sg_act_copy_t *copy;
+  /* Optional source-origin obligation at attempt, even on failure. */
+  const sg_act_slice_t *read_slice;
 } sg_act_change_t;
 /* Each active trigger requires every dependency and excludes each
  * conflict. Checked on the committed map with no intermediate state. */

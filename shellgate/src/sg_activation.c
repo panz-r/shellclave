@@ -2024,6 +2024,11 @@ static shell_dep_error_t service_event(audit_t *a, const shell_act_request_t *r,
   if (r->worker || r->stage || form->helper || (x->set & x->clear) ||
       (x->failure_set & x->failure_clear))
     return SHELL_DEP_EUNMODELED;
+  if (x->read_slice) {
+    if (!valid_slice(x->read_slice))
+      return SHELL_DEP_EUNMODELED;
+    check_slice(a, x->read_slice, r->site, r->ordinal);
+  }
   uint64_t old = a->result.state;
   if ((a->result.durable & x->persisted) != x->persisted)
     note(a, SG_ACT_SERVICE_UNFLUSHED, r->site, r->ordinal);
