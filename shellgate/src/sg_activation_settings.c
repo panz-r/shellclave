@@ -69,7 +69,9 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
     }
     if (!hit)
       return SHELL_DEP_EUNMODELED;
-    sg_act_overlay(&l->explicit_values, hit->delta);
+    sg_act_state_t *dest =
+        hit->configuration ? &l->config : &l->explicit_values;
+    sg_act_overlay(dest, hit->delta);
     if (hit->values) {
       if (++i == r->args.count)
         return SHELL_DEP_EUNMODELED;
@@ -79,7 +81,7 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
           sg_act_decode(hit->values, r->source + value.start, value.length, &d);
       if (st != SHELL_DEP_OK)
         return st;
-      sg_act_overlay(&l->explicit_values, d);
+      sg_act_overlay(dest, d);
     }
   }
   return SHELL_DEP_OK;
