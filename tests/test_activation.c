@@ -16750,7 +16750,24 @@ raw_read_uses_decoder_offsets_including_empty_and_partial_fields(void) {
         row.next == 8);
 }
 
+static void feed_identity_survives_duplication_and_fresh_opens(void) {
+  const char *s = "queuequeueA";
+  shell_act_feed_t feeds[] = {{.fd = 0, .bytes = FIELD(10, 1)},
+                              {.path = FIELD(0, 5), .bytes = FIELD(10, 1)}};
+  shell_act_fd_t fd = {.origin = 1, .readable = true};
+  unsigned hit = 4;
+  CHECK(shell_act_feed(s, 11, feeds, 2, &fd, &hit) == SHELL_DEP_OK && hit == 0);
+  fd = (shell_act_fd_t){.mode = SHELL_ACT_INPUT,
+                        .origin = 11,
+                        .path = FIELD(5, 5),
+                        .readable = true};
+  CHECK(shell_act_feed(s, 11, feeds, 2, &fd, &hit) == SHELL_DEP_OK && hit == 1);
+  feeds[0] = feeds[1];
+  CHECK(shell_act_feed(s, 11, feeds, 2, &fd, &hit) == SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  feed_identity_survives_duplication_and_fresh_opens();
   raw_read_uses_decoder_offsets_including_empty_and_partial_fields();
   capture_use_checks_dynamic_activation_not_definition_identity();
   receipt_from_prior_iteration_cannot_authorize_next_pass();

@@ -1,6 +1,41 @@
 #include "shell_activation_internal.h"
 #include <string.h>
 
+shell_dep_error_t shell_act_feed(const char *bank, size_t size,
+                                 const shell_act_feed_t *feeds, unsigned count,
+                                 const shell_act_fd_t *handle,
+                                 unsigned *index) {
+  if (count > SHELL_ACT_FILES || size > SHELL_RECORD_INPUT_LIMIT)
+    return SHELL_DEP_ETRUNC;
+  if (!handle->readable || !handle->origin ||
+      (handle->mode != SHELL_ACT_INHERITED && handle->mode != SHELL_ACT_INPUT))
+    return SHELL_DEP_EUNMODELED;
+  shell_source_span_t path = handle->path;
+  if (path.start > size || path.length > size - path.start)
+    return SHELL_DEP_EUNMODELED;
+  unsigned found = count;
+  for (unsigned i = 0; i < count; i++) {
+    const shell_act_feed_t *f = feeds + i;
+    if (f->bytes.start > size || f->bytes.length > size - f->bytes.start ||
+        f->path.start > size || f->path.length > size - f->path.start)
+      return SHELL_DEP_EUNMODELED;
+    if (f->path.length
+            ? (handle->mode != SHELL_ACT_INPUT ||
+               path.length != f->path.length ||
+               memcmp(bank + path.start, bank + f->path.start, path.length))
+            : (handle->mode != SHELL_ACT_INHERITED ||
+               f->fd != handle->origin - 1u))
+      continue;
+    if (found != count)
+      return SHELL_DEP_EUNMODELED;
+    found = i;
+  }
+  if (found == count)
+    return SHELL_DEP_EUNMODELED;
+  *index = found;
+  return SHELL_DEP_OK;
+}
+
 shell_dep_error_t shell_act_scan(const char *bank, size_t size,
                                  shell_source_span_t input, unsigned offset,
                                  const shell_record_reader_t *reader,

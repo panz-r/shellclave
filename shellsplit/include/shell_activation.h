@@ -152,6 +152,20 @@ typedef struct {
 typedef struct {
   shell_act_fd_t slot[SHELL_ACT_FDS];
 } shell_act_fds_t;
+/* A finite, stable stream. Empty path means inherited descriptor fd;
+ * otherwise match the exact input-open name. Bytes and names borrow
+ * the same bank. Distinct opens need not have distinct bytes. */
+typedef struct {
+  shell_source_span_t path, bytes;
+  unsigned fd;
+} shell_act_feed_t;
+/* Select one unambiguous immutable input fact. Only a readable
+ * inherited handle or regular input open qualifies. count zero may
+ * use NULL feeds. Output is the zero-based fact index on success. */
+shell_dep_error_t shell_act_feed(const char *bank, size_t size,
+                                 const shell_act_feed_t *feeds, unsigned count,
+                                 const shell_act_fd_t *handle, unsigned *index)
+    SHELL_NONNULL(1, 5, 6);
 /* Synchronous regular-file premise. Resolve each reached open in
  * order. Return OK with success set only for a guaranteed outcome,
  * or EUNMODELED. No filesystem calls or implicit successful opens.
