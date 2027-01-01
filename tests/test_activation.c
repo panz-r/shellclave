@@ -667,7 +667,33 @@ static void saved_handles_are_values_not_live_names(void) {
         token == 1);
 }
 
+static void joins_consume_ownership_not_success(void) {
+  act_jobs_t jobs = {0};
+  unsigned t;
+  unsigned char raw = 41;
+  const char *s = "abc";
+  for (unsigned i = 0; i < 3; i++) {
+    CHECK(act_launch(&jobs, FIELD(i, 1), &t) == SHELL_DEP_OK);
+    CHECK(act_save_job(&jobs, s, FIELD(i, 1), FIELD(0, 0)) == SHELL_DEP_OK);
+    CHECK(act_finish(&jobs, t, (unsigned char)(5 + i)) == SHELL_DEP_OK);
+  }
+  shell_source_span_t v[] = {FIELD(0, 0), FIELD(2, 1)};
+  CHECK(act_join(&jobs, s, v, 2, &raw) == SHELL_DEP_EUNMODELED &&
+        jobs.live == 7 && raw == 41);
+  v[1] = FIELD(0, 1);
+  CHECK(act_join(&jobs, s, v, 2, &raw) == SHELL_DEP_OK && raw == 5 &&
+        jobs.live == 2);
+  CHECK(act_select_job(&jobs, s, FIELD(0, 0), &t) == SHELL_DEP_EUNMODELED);
+  CHECK(act_join(&jobs, s, NULL, 0, &raw) == SHELL_DEP_OK && !raw &&
+        !jobs.live);
+  CHECK(act_launch(&jobs, FIELD(0, 1), &t) == SHELL_DEP_OK && t == 4 &&
+        jobs.peak == 3);
+  CHECK(act_join(&jobs, s, NULL, 0, &raw) == SHELL_DEP_EUNMODELED &&
+        jobs.live == 8);
+}
+
 int main(void) {
+  joins_consume_ownership_not_success();
   saved_handles_are_values_not_live_names();
   completion_is_not_a_join();
   all_reached_failure_routes_not_a_body_cache();

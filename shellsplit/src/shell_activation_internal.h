@@ -158,6 +158,13 @@ shell_dep_error_t act_save_job(act_jobs_t *jobs, const char *source,
                                shell_source_span_t selector)
     SHELL_NONNULL(1, 2);
 
+/* Under uninterrupted wait with no monitor mode or PID recycling,
+ * a nonzero child status still retires that child. No operands joins
+ * all and returns zero. Repeated/stale handles remain unproved. */
+shell_dep_error_t act_join(act_jobs_t *jobs, const char *source,
+                           const shell_source_span_t *selectors, unsigned count,
+                           unsigned char *raw) SHELL_NONNULL(1, 2, 5);
+
 /* Shared entry checks for deterministic and alternative-outcome runs. */
 shell_dep_error_t act_prepare(const char *source, size_t length,
                               const shell_act_entry_t *entry,

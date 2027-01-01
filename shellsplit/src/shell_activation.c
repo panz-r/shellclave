@@ -798,6 +798,31 @@ shell_dep_error_t act_save_job(act_jobs_t *jobs, const char *s,
   return SHELL_DEP_OK;
 }
 
+shell_dep_error_t act_join(act_jobs_t *jobs, const char *s,
+                           const shell_source_span_t *selectors, unsigned count,
+                           unsigned char *raw) {
+  if (count > ACT_JOBS)
+    return SHELL_DEP_ETRUNC;
+  uint32_t retired = count ? 0 : jobs->live;
+  unsigned char byte = 0;
+  for (unsigned i = 0; i < count; ++i) {
+    unsigned token;
+    shell_dep_error_t st = act_select_job(jobs, s, selectors[i], &token);
+    if (st != SHELL_DEP_OK)
+      return st;
+    uint32_t bit = UINT32_C(1) << (token - 1u);
+    if (retired & bit)
+      return SHELL_DEP_EUNMODELED;
+    retired |= bit;
+    byte = jobs->status[token - 1u];
+  }
+  if (retired & ~jobs->completed)
+    return SHELL_DEP_EUNMODELED;
+  jobs->live &= ~retired;
+  *raw = byte;
+  return SHELL_DEP_OK;
+}
+
 shell_dep_error_t act_prepare(const char *s, size_t n,
                               const shell_act_entry_t *entry,
                               act_program_t *out) {
