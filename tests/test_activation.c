@@ -14654,7 +14654,36 @@ static void durability_is_not_volatile_presence(void) {
   st_policy_free(p2);
 }
 
+static void service_entry_choice_survives_nested_calls(void) {
+  shell_act_entry_t e = clean;
+  st_policy_t *p0 = shape("put");
+  st_policy_t *p1 = shape("drop");
+  st_policy_t *p2 = shape("check");
+  sg_act_change_t x[3] = {{.set = 1}, {.clear = 1}, {.need = 1}};
+  sg_act_form_t f[] = {{.shape = p0, .change = &x[0]},
+                       {.shape = p1, .change = &x[1]},
+                       {.shape = p2, .change = &x[2]}};
+  sg_act_service_t q = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .service = &q};
+  uint64_t worlds[] = {0, 1};
+  q.worlds = worlds;
+  q.world_count = 2;
+  q.restore = 1;
+  const char *s = "f(){ true; }; f";
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "f(){ drop; }; f";
+  sg_act_paths_t path = sg_act_paths(s, strlen(s), &e, &rule);
+  sg_act_result_t got = path.witness;
+  CHECK(got.finding == SG_ACT_SERVICE_RESTORE);
+  CHECK(path.routes == 2 && got.entry_state == 1 && !got.state);
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p0);
+  st_policy_free(p1);
+  st_policy_free(p2);
+}
+
 int main(void) {
+  service_entry_choice_survives_nested_calls();
   durability_is_not_volatile_presence();
   durable_reference_cannot_precede_its_payload();
   failed_changes_can_leave_staged_facts();

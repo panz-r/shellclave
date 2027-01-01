@@ -265,6 +265,10 @@ typedef struct {
   size_t recovery_count;
   /* On normal completion these bits must equal durable state. */
   uint64_t synced;
+  /* If nonempty replace initial with this finite domain (1..256).
+   * Durable entry stays common. More than one row requires paths. */
+  const uint64_t *worlds;
+  unsigned world_count;
 } sg_act_service_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1074,8 +1078,9 @@ typedef struct {
   uint64_t id;
   sg_effect_status_t status;
   shell_dep_error_t analysis;
-  uint64_t durable; /* Surviving service facts. */
-  uint64_t state;   /* Last committed service bits on this route. */
+  uint64_t entry_state; /* Route-local volatile snapshot. */
+  uint64_t durable;     /* Surviving service facts. */
+  uint64_t state;       /* Last committed service bits on this route. */
   sg_act_finding_t finding;
   unsigned
       handlers; /* Number of eligible direct and delegated handler events. */

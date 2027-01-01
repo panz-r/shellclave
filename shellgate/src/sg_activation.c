@@ -150,7 +150,7 @@ typedef struct {
   bool concurrent_inputs;
   unsigned char input_attempts[SHELL_ACT_ARGS];
   const unsigned char *choices;
-  unsigned short widths[2 * SHELL_ACT_EVENTS + 2 * ACT_STEPS];
+  unsigned short widths[2 * SHELL_ACT_EVENTS + 2 * ACT_STEPS + 1];
   uint64_t emitted[SHELL_ACT_STAGES];
   const sg_act_stream_t *streams[SHELL_ACT_STAGES];
   struct {
@@ -2512,7 +2512,7 @@ static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
     note(a, SG_ACT_SERVICE_EXIT, (shell_source_span_t){0},
          a->result.report.requests);
   if (service && !a->result.report.blocked && !a->result.report.aborted &&
-      ((a->result.state ^ service->initial) & service->restore))
+      ((a->result.state ^ a->result.entry_state) & service->restore))
     note(a, SG_ACT_SERVICE_RESTORE, (shell_source_span_t){0},
          a->result.report.requests);
   if (service && !a->result.report.blocked && !a->result.report.aborted &&
@@ -2789,6 +2789,23 @@ static void audit_function(void *opaque, shell_source_span_t site,
   }
   note(a, SG_ACT_FUNCTION, site, ordinal);
 }
+static shell_dep_error_t service_start(audit_t *a) {
+  const sg_act_service_t *q = a->rule->service;
+  if (!q)
+    return SHELL_DEP_OK;
+  if (q->world_count > 256)
+    return SHELL_DEP_ETRUNC;
+  if (q->world_count) {
+    if (q->world_count > 1) {
+      if (!a->choices)
+        return SHELL_DEP_EUNMODELED;
+      a->widths[a->decisions++] = (unsigned short)q->world_count;
+    }
+    a->result.state = q->worlds[a->choices ? a->choices[0] : 0];
+  }
+  a->result.entry_state = a->result.state;
+  return SHELL_DEP_OK;
+}
 static bool missing_ledger(const sg_act_rule_t *rule) {
   return rule->pass && rule->pass->settle_prefix &&
          (!rule->input || !rule->input->success_only);
@@ -2810,6 +2827,8 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
                 (rule->input->retire_prefix && !rule->input->success_only)))
           ? SHELL_DEP_EUNMODELED
           : act_prepare(source, length, entry, &p);
+  if (st == SHELL_DEP_OK)
+    st = service_start(&a);
   if (st == SHELL_DEP_OK && rule->data)
     st = sg_act_marks_check(
         rule->data, entry->bank_size > length ? entry->bank_size : length);
@@ -2893,7 +2912,7 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
            max_masked = 0;
   unsigned min_dispatches = UINT32_MAX, max_dispatches = 0,
            min_arms = UINT32_MAX, max_arms = 0, max_forced = 0;
-  unsigned char choices[2 * SHELL_ACT_EVENTS + 2 * ACT_STEPS] = {0};
+  unsigned char choices[2 * SHELL_ACT_EVENTS + 2 * ACT_STEPS + 1] = {0};
   uint32_t may_process = 0, must_process = UINT32_MAX, may_retire = 0,
            must_retire = UINT32_MAX;
   size_t remaining = 1u << 22;
@@ -2924,6 +2943,9 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
     if (rule->input && rule->input->resume_suffix)
       p.on_remaining = audit_remaining;
     p.choose_open = choose_open;
+    result.analysis = service_start(&a);
+    if (result.analysis != SHELL_DEP_OK)
+      return result;
     result.analysis = act_analyze(&p, apply_request, &a, &a.result.report);
     if (result.analysis != SHELL_DEP_OK)
       return result;
