@@ -2572,6 +2572,15 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     return SHELL_DEP_OK;
   }
   a->result.due &= ~bit;
+  if (q->ordered) {
+    uint32_t gap = (bit - 1u) & a->jobs & ~a->result.collected;
+    if (gap) {
+      if (a->result.finding == SG_ACT_CLEAR)
+        a->result.joined_worker = shell_ctz64(gap) + 1;
+      note(a, SG_ACT_REAP_ORDER, r->site, r->ordinal);
+      return SHELL_DEP_OK;
+    }
+  }
   a->result.collected |= bit;
   return SHELL_DEP_OK;
 }

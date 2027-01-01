@@ -736,6 +736,8 @@ typedef struct {
                  instead of latest, guard or case. */
   sg_effect_operand_bytes_t destination; /* Require that the supplying wait
                                             assigned this exact name. */
+  bool ordered; /* Require all older selected jobs credited before this credit.
+                 */
 } sg_act_reap_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1680,6 +1682,7 @@ typedef enum {
   SG_ACT_REAP_OVERWRITTEN,
   SG_ACT_REAP_BACKLOG,
   SG_ACT_REAP_DESTINATION,
+  SG_ACT_REAP_ORDER,
   SG_ACT_JOB_LIMIT,
   SG_ACT_MISSING_JOIN,
   SG_ACT_UNBALANCED
