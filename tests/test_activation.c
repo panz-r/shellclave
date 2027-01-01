@@ -6457,7 +6457,57 @@ static void status_dispatch_sees_negation_after_raw_result(void) {
         seen.head[1] == 7 && report.status == 6);
 }
 
+static void forced_case_skips_an_incompatible_pattern(void) {
+  act_program_t p = {.source = "ABA)B)xy",
+                     .count = 5,
+                     .ops = {{.kind = ACT_CASE, .end = 5},
+                             {.kind = ACT_ARM, .head = FIELD(2, 2), .end = 3},
+                             {.head = FIELD(6, 1)},
+                             {.kind = ACT_ARM, .head = FIELD(4, 2), .end = 5},
+                             {.head = FIELD(7, 1)}},
+                     .words = {{.bytes = FIELD(0, 1)}}};
+  seen_t seen = {.status = {27, 63}};
+  shell_act_report_t report;
+  p.ops[1].value = ACT_ARM_FORCE;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 2 && seen.head[1] == 7 && report.status == 63);
+  p.errexit = true;
+  seen = (seen_t){.status = {19}};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        report.aborted && report.status == 19 && seen.count == 1);
+}
+
+static void empty_arm_resets_result_but_not_incoming_status(void) {
+  act_program_t p = {.source = "ABA)B)xy",
+                     .count = 5,
+                     .ops = {{.kind = ACT_CASE, .end = 5},
+                             {.kind = ACT_ARM, .head = FIELD(2, 2), .end = 3},
+                             {.head = FIELD(6, 1)},
+                             {.kind = ACT_ARM, .head = FIELD(4, 2), .end = 5},
+                             {.head = FIELD(7, 1)}},
+                     .words = {{.bytes = FIELD(0, 1)}}};
+  seen_t seen = {.status = {27, 63}};
+  shell_act_report_t report;
+  p.ops[1].value = ACT_ARM_FORCE;
+  p.ops[0].end = 4;
+  p.count = 4;
+  p.ops[3].end = 4;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 1 && !report.status);
+  p.count = 6;
+  p.ops[0].end = 6;
+  p.ops[3].value = ACT_ARM_FORCE;
+  p.ops[4] = p.ops[1];
+  p.ops[4].end = 6;
+  p.ops[5].kind = ACT_TERMINATE_LAST;
+  seen = (seen_t){.status = {46}};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        report.status == 46 && report.explicit_exit);
+}
+
 int main(void) {
+  empty_arm_resets_result_but_not_incoming_status();
+  forced_case_skips_an_incompatible_pattern();
   status_dispatch_sees_negation_after_raw_result();
   typed_case_has_one_selected_body();
   case_first_match_skips_nested_headers();

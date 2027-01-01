@@ -519,9 +519,9 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (st != SHELL_DEP_OK)
         return st;
       raw = 0;
-      if (at < op->end) {
+      act_completion_t branch = current;
+      while (at < op->end) {
         const act_op_t *arm = p->ops + at;
-        act_completion_t branch = current;
         st = walk(m, at + 1u, arm->end, context.tested, iterator, &branch);
         if (st != SHELL_DEP_OK)
           return st;
@@ -530,6 +530,9 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           return SHELL_DEP_OK;
         }
         raw = arm->end == at + 1u ? 0 : branch.byte;
+        if (arm->value != ACT_ARM_FORCE)
+          break;
+        at = arm->end;
       }
     } else if (op->kind == ACT_IF) {
       act_completion_t branch = current;
