@@ -538,9 +538,11 @@ static shell_dep_error_t indexed_write(act_program_t *p, unsigned start,
   if (p->count == ACT_OPS || p->used > ACT_WORDS - 2u)
     return SHELL_DEP_ETRUNC;
   act_word_t pair[2] = {0};
-  if (prefix <= start + 1u ||
-      !act_array_target(s, (shell_source_span_t){start, prefix - start - 1u},
-                        pair))
+  if (prefix <= start + 1u)
+    return SHELL_DEP_EUNMODELED;
+  shell_source_span_t target = {start, prefix - start - 1u};
+  if (!act_array_target(s, target, pair) &&
+      !(p->numbers && act_computed_target(s, target, pair)))
     return SHELL_DEP_EUNMODELED;
   size_t stop = prefix;
   if (prefix < end && !shell_ascii_in(" \t\n;|&", s[prefix])) {
