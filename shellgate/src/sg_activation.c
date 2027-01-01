@@ -3294,6 +3294,8 @@ static void audit_print(void *opaque, const act_print_t *event) {
   ++a->result.emissions;
   uint64_t offset = a->result.emitted;
   a->result.emitted += bytes->length;
+  if (q->limit_bytes && a->result.emitted > q->max_bytes)
+    note(a, SG_ACT_STREAM_LIMIT, event->site, event->ordinal);
   if (q->exact.data &&
       (offset > q->exact.length || bytes->length > q->exact.length - offset ||
        memcmp(q->exact.data + offset, bytes->bytes, bytes->length)))

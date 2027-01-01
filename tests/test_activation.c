@@ -18747,6 +18747,26 @@ static void zero_byte_emissions_are_distinct_events(void) {
   CHECK(got.finding == SG_ACT_STREAM_COUNT);
 }
 
+static void output_budget_counts_real_passes(void) {
+  const char *s = "printf '%s' a b c || printf xy";
+  shell_act_entry_t e = clean;
+  shell_act_io_t io = {.print_stream = true,
+                       .read_mask = 1,
+                       .write_mask = 6,
+                       .resolve = io_answer};
+  e.io = &io;
+  e.scalar_output = true;
+  e.extended_loops = true;
+  e.brace_groups = true;
+  sg_act_transcript_t stream = {.limit_bytes = true, .max_bytes = 3};
+  sg_act_rule_t rule = {.stream = &stream};
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.emitted == 3);
+  s = "for i in a b; do printf '%s\\n' \"$i\"; done";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_STREAM_LIMIT && got.emitted == 4);
+}
+
 static void empty_number_writes_zero_but_fails(void) {
   const char *s = "printf '%d' '' || printf failed";
   shell_act_entry_t e = clean;
@@ -18771,6 +18791,7 @@ static void empty_number_writes_zero_but_fails(void) {
 
 int main(void) {
   empty_number_writes_zero_but_fails();
+  output_budget_counts_real_passes();
   zero_byte_emissions_are_distinct_events();
   one_open_persists_across_function_calls();
   append_requires_the_selected_handle();
