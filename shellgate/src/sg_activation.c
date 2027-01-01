@@ -6289,6 +6289,17 @@ static shell_dep_error_t audit_position(void *opaque, const act_position_t *v) {
   if ((q->advance && !v->replace && (v->raw || !v->amount)) ||
       v->after.count < q->reserve)
     frame_note(a, v->call, SG_ACT_FRAME_STALL, v->raw);
+  if (q->suffix_only && v->replace) {
+    bool ok = v->after.count < v->before.count;
+    for (unsigned j = 0; ok && j < v->after.count; ++j) {
+      shell_source_span_t x = v->after.fields[j],
+                          y = v->before
+                                  .fields[v->before.count - v->after.count + j];
+      ok = key_equal(a->bank, x, y) && (!f->same_origin || x.start == y.start);
+    }
+    if (!ok)
+      frame_note(a, v->call, SG_ACT_FRAME_SPLICE, 0);
+  }
   if (q->immutable && (v->replace || (!v->raw && v->amount)))
     frame_note(a, v->call, SG_ACT_FRAME_MUTATED, v->raw);
   return SHELL_DEP_OK;

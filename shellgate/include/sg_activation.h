@@ -1688,6 +1688,9 @@ typedef struct {
    * Keep at least reserve entries after a transaction, including set. */
   bool advance;
   unsigned reserve;
+  /* A replacement must discard a nonempty prefix without reordering
+   * the rest. The frame's same_origin flag also checks supplying spans. */
+  bool suffix_only;
 } sg_act_cursor_t;
 /* Per actual activation of the exact definition name span in this
  * immutable source. Setup failures do not enter a function. */
@@ -2486,6 +2489,7 @@ typedef enum {
   SG_ACT_FRAME_PARTITION,
   SG_ACT_FRAME_MUTATED,
   SG_ACT_FRAME_STALL,
+  SG_ACT_FRAME_SPLICE,
   SG_ACT_FRAME_ESCAPE,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
