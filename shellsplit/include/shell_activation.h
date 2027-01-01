@@ -77,6 +77,10 @@ typedef struct {
    * identities remain stable without recycling and joins complete
    * uninterrupted. Credits represent unjoined work, not wall time. */
   bool fixed_jobs;
+  /* Opt in only when LC_ALL is writable, the requested C/POSIX or
+   * C.UTF-8 locale exists, and the executor permits shell locale
+   * changes. This models Bash interpretation, not external behavior. */
+  bool mutable_locale;
   /* SHELL_DEP_ENTRY_CHARACTERS_*; zero means both interpretations
    * must agree on each reached test. */
   unsigned character_mode;

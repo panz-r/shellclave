@@ -635,7 +635,8 @@ shell_dep_error_t act_request(const char *s, unsigned start, unsigned end,
         unsigned width = (unsigned)(eq - (s + w.start));
         r.head = (shell_source_span_t){w.start, width};
         if (!identifier(s, r.head) ||
-            !shell_builtin_plain_scalar_name(s + w.start, width))
+            (!shell_builtin_plain_scalar_name(s + w.start, width) &&
+             !spelling(s, r.head, "LC_ALL")))
           return SHELL_DEP_EUNMODELED;
         shell_source_span_t rhs = {w.start + width + 1u, w.length - width - 1u},
                             ref;
@@ -778,6 +779,19 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
     return SHELL_DEP_EUNMODELED;
   if (r->assign)
     op.kind = r->local ? ACT_LOCAL : ACT_ASSIGN;
+  if ((r->assign || r->save) && spelling(p->source, r->head, "LC_ALL")) {
+    if (r->local || r->save || r->words[0].role != ACT_LITERAL)
+      return SHELL_DEP_EUNMODELED;
+    shell_source_span_t value = r->words[0].bytes;
+    if (spelling(p->source, value, "C") || spelling(p->source, value, "POSIX"))
+      op.value = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    else if (spelling(p->source, value, "C.UTF-8"))
+      op.value = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+    else
+      return SHELL_DEP_EUNMODELED;
+    op.kind = ACT_LOCALE;
+    p->uses_locale = true;
+  }
   if (r->save) {
     if (function)
       return SHELL_DEP_EUNMODELED;
@@ -1226,6 +1240,8 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
   shell_dep_error_t st = act_compile(s, n, out);
   if (st != SHELL_DEP_OK)
     return st;
+  if (out->uses_locale && !entry->mutable_locale)
+    return SHELL_DEP_EUNMODELED;
   if (out->uses_jobs && !entry->fixed_jobs)
     return SHELL_DEP_EUNMODELED;
   out->character_mode = entry->character_mode;

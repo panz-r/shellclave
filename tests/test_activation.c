@@ -1328,7 +1328,34 @@ static void multibyte_assignment_is_one_exact_field(void) {
                             &report) != SHELL_DEP_OK);
 }
 
+static void locale_setup_is_explicit_and_scoped(void) {
+  const char *s = "f(){ LC_ALL=C; alpha; }; f & wait; beta";
+  seen_t seen = {0};
+  shell_act_report_t report;
+  shell_act_entry_t e = job_entry;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_EUNMODELED &&
+        !seen.count);
+  e.mutable_locale = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.modes[0] == SHELL_DEP_ENTRY_CHARACTERS_C_POSIX &&
+        seen.modes[1] == SHELL_DEP_ENTRY_CHARACTERS_UTF8);
+  s = "LC_ALL=POSIX; alpha; LC_ALL=C.UTF-8; beta";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.modes[0] != seen.modes[1]);
+  const char *bad[] = {"LC_ALL=", "LC_ALL=missing", "LC_ALL=C alpha",
+                       "LC_ALL=$x", "LC_ALL=$!"};
+  for (unsigned j = 0; j < sizeof bad / sizeof *bad; ++j)
+    CHECK(shell_act_analyze(bad[j], strlen(bad[j]), &e, observe, &seen,
+                            &report) != SHELL_DEP_OK);
+}
+
 int main(void) {
+  locale_setup_is_explicit_and_scoped();
   multibyte_assignment_is_one_exact_field();
   effective_locale_is_scope_sensitive();
   all_queries_share_entry_character_contract();

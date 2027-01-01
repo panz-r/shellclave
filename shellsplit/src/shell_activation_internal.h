@@ -105,7 +105,7 @@ typedef struct {
   unsigned count;
   act_word_t words[ACT_WORDS];
   unsigned used;
-  bool errexit, uses_jobs;
+  bool errexit, uses_jobs, uses_locale;
   unsigned character_mode;
 } act_program_t;
 shell_dep_error_t act_analyze(const act_program_t *program,
