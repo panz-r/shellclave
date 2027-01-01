@@ -22776,7 +22776,30 @@ static void negated_wait_retains_the_failing_child(void) {
         r.status == 1 && !r.aborted && !r.pending);
 }
 
+static void function_local_wait_destination_restores_outer_handle(void) {
+  const char *s = "f(){ local p; wait -n -p p \"$a\"; [[ $p == \"$a\" ]]; }; "
+                  "p=outer; alpha & a=$!; f && [[ $p == outer ]] && hit";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.fixed_jobs = true;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.next_jobs = true;
+  e.scalar_output = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.calls == 1 && seen.count == 2 && !r.pending && !r.status);
+  s = "f(){ wait -n; }; alpha & f & wait";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  function_local_wait_destination_restores_outer_handle();
   negated_wait_retains_the_failing_child();
   retirement_sets_preserve_unselected_work();
   next_choice_preserves_status_and_identity();

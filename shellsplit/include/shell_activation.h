@@ -621,9 +621,9 @@ typedef struct {
   /* No inherited jobs or monitor mode. All launches succeed, child
    * identities remain stable without recycling and joins complete
    * uninterrupted. Credits represent unjoined work, not wall time. */
-  /* With fixed_jobs, opt into wait -n. All unjoined submitted jobs
-  remain eligible until selected. Any eligible member may be next;
-  no competing consumers, timeout, lost status or signal delivery.
+  /* With fixed_jobs, opt into foreground function waits and wait -n. All
+  unjoined submitted jobs remain eligible until selected. Any eligible member
+  may be next; no competing consumers, timeout, lost status or signal delivery.
   Do not enable on an executor that cannot ensure these premises. */
   bool next_jobs;
   bool fixed_jobs;

@@ -1501,7 +1501,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       continue;
     }
     if (op->kind == ACT_WAIT || op->kind == ACT_SAVE_JOB) {
-      if (m->worker || m->stack.depth)
+      if (m->worker || (m->stack.depth && op->kind == ACT_SAVE_JOB))
         return SHELL_DEP_EUNMODELED;
       shell_dep_error_t st;
       if (op->kind == ACT_SAVE_JOB) {
@@ -3463,7 +3463,7 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       op.value = (unsigned char)value;
     } else if (spelling(s, r->head, "wait")) {
       if (function)
-        return SHELL_DEP_EUNMODELED;
+        p->uses_next = true;
       if (r->next_job) {
         op.wait_name = r->wait_name;
         op.next_job = true;
