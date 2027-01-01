@@ -4,6 +4,11 @@
 terms fit in int64_t even for INT32_MIN. Do not subtract them. */
 static SHELL_NONNULL(1, 2) bool commute(const sg_parallel_event_t *a,
                                         const sg_parallel_event_t *b) {
+  if (a->flags) {
+    const sg_act_flags_t *x = a->flags, *y = b->flags;
+    return !((x->set & y->clear) | (y->set & x->clear) |
+             ((x->set | x->clear) & y->read) | ((y->set | y->clear) & x->read));
+  }
   if (a->map) {
     const unsigned char *x = a->map->next, *y = b->map->next;
     for (unsigned j = 0; j < a->map->count; ++j)
@@ -66,6 +71,12 @@ shell_dep_error_t sg_parallel_apply(sg_parallel_t *p,
                            .family = x->family,
                            .scale = x->scale,
                            .offset = x->offset};
+  if (x->flags) {
+    if (x->map || x->scale || x->offset || x->value ||
+        (x->flags->set & x->flags->clear))
+      return SHELL_DEP_EUNMODELED;
+    e.flags = x->flags;
+  }
   if (x->map) {
     if (x->scale || x->offset || x->value || !x->map->count)
       return SHELL_DEP_EUNMODELED;
@@ -95,7 +106,7 @@ shell_dep_error_t sg_parallel_apply(sg_parallel_t *p,
         memcmp(r->source + other->key.start, r->source + e.key.start,
                e.key.length))
       continue;
-    if (!!other->map != !!e.map ||
+    if (!!other->flags != !!e.flags || !!other->map != !!e.map ||
         (e.map && (e.map->count != other->map->count ||
                    e.map->domain != other->map->domain)))
       return SHELL_DEP_EUNMODELED;

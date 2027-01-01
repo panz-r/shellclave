@@ -205,6 +205,7 @@ typedef struct {
   uint64_t family;
   int32_t scale, offset;
   const sg_act_map_t *map;
+  const sg_act_flags_t *flags;
 } sg_parallel_event_t;
 typedef struct {
   sg_parallel_event_t events[SHELL_ACT_EVENTS];
