@@ -150,6 +150,14 @@ typedef struct {
   unsigned identity, number, count;
   bool pipefail, negated;
 } shell_act_stage_t;
+/* Synchronous dynamic call chain, innermost first. Borrowed only for
+ * this callback. No synthetic root; unwound EXIT contexts have no chain. */
+typedef struct shell_act_call {
+  const struct shell_act_call *caller;
+  shell_source_span_t site, name;
+  unsigned identity;
+  bool tested;
+} shell_act_call_t;
 /* The provider receives only a reached request. The source and argv
  * borrow immutable storage for this callback. Supply a known raw byte
  * under an explicit invocation contract, or return EUNMODELED. This
@@ -161,6 +169,7 @@ typedef struct {
       *fds; /* Borrowed during callback, NULL outside IO profile. */
   shell_act_args_t args;
   unsigned ordinal, depth;
+  const shell_act_call_t *call;     /* NULL without a live call. */
   const shell_act_stage_t *stage;   /* NULL outside a foreground pipeline. */
   const shell_act_case_t *dispatch; /* NULL outside case execution. */
   const shell_act_iteration_t *iteration; /* NULL outside active loops. */

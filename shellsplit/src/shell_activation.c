@@ -142,6 +142,7 @@ static bool slice_decimal(const char *s, unsigned n, unsigned *cursor,
 static bool length_compare(size_t n, act_compare_t op, unsigned limit);
 typedef struct {
   const act_program_t *program;
+  const shell_act_call_t *call;
   shell_act_fds_t fds;
   const shell_act_iteration_t *iteration;
   unsigned readers, writers;
@@ -199,6 +200,7 @@ static shell_dep_error_t dispatch(act_machine_t *m, shell_act_request_t *r,
   }
   shell_act_environment_t view = {.machine = m};
   r->environment = &view;
+  r->call = m->call;
   r->iteration = m->iteration;
   r->dispatch = m->dispatch;
   r->stage = m->stage;
@@ -1058,6 +1060,13 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (p->on_call)
         p->on_call(m->context, op->site, p->defs[d].name, m->report.calls);
       ++m->report.calls;
+      shell_act_call_t active = {
+          .caller = m->call,
+          .site = op->site,
+          .name = p->defs[d].name,
+          .identity = m->report.calls,
+          .tested = context.tested};
+      m->call = &active;
       m->activations[m->stack.depth] = m->report.calls;
       if (m->stack.depth > m->report.peak_depth)
         m->report.peak_depth = m->stack.depth;
@@ -1085,6 +1094,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         }
         m->saved_path[level].declared = false;
       }
+      m->call = active.caller;
       act_leave(&m->stack);
       if (st != SHELL_DEP_OK)
         return st;

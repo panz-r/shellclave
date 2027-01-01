@@ -114,6 +114,7 @@ typedef struct {
   unsigned char status[128];
   unsigned opened, accepted;
   unsigned modes[128], in_fd[128], out_fd[128], err_fd[128];
+  unsigned caller[128], call[128];
   unsigned depth[128], arg[128], head[128];
   bool tested[128];
 } seen_t;
@@ -148,6 +149,12 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
   s->globs[n] = r->glob_count;
   s->executables[n] = r->executable;
   s->masks[n] = r->live;
+  if (r->call) {
+    CHECK(r->call->identity == r->activation);
+    s->call[n] = r->call->identity;
+    if (r->call->caller)
+      s->caller[n] = r->call->caller->identity;
+  }
   s->depth[n] = r->depth;
   s->modes[n] = r->character_mode;
   s->tested[n] = r->tested;
@@ -11555,7 +11562,20 @@ static void each_segment_needs_exactly_one_code_source(void) {
   st_policy_free(p);
 }
 
+static void activation_lineage_tracks_real_parents(void) {
+  const char *s = "f(){ leaf; }; g(){ f; leaf; }; g; f; leaf";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.calls == 3 && seen.count == 4 && seen.caller[0] == 1 &&
+        seen.call[0] == 2 && seen.call[1] == 1 && seen.call[2] == 3 &&
+        !seen.caller[2] && !seen.call[3]);
+}
+
 int main(void) {
+  activation_lineage_tracks_real_parents();
   each_segment_needs_exactly_one_code_source();
   trusted_switch_cannot_vouch_for_unmarked_code();
   partial_or_split_marks_do_not_certify_an_entire_value();
