@@ -2023,11 +2023,7 @@ shell_dep_error_t act_bank_compile(act_program_t *p,
                       (shell_source_span_t){0}, 0);
     if (st != SHELL_DEP_OK)
       return st;
-    for (unsigned k = p->ranges[j].begin; k < p->count; ++k) {
-      const act_op_t *op = p->ops + k;
-      if (op->kind == ACT_TRAP)
-        return SHELL_DEP_EUNMODELED;
-    }
+
     p->ranges[j].end = p->count;
   }
   return SHELL_DEP_OK;

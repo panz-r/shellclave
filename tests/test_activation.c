@@ -2401,7 +2401,29 @@ static void source_set_replaces_only_the_effective_frame(void) {
         s[seen.arg[2]] == 'D' && s[seen.arg[3]] == 'D');
 }
 
+static void source_trap_keeps_early_payload(void) {
+  const char *s = "v=first; . /i; v=last"
+                  "/i"
+                  "trap \"receipt $v\" EXIT; return 3";
+  unsigned n = 21;
+  shell_act_file_t file = {FIELD(n, 2), FIELD(n + 2, 32), 23, 42};
+  shell_act_entry_t entry = clean;
+  entry.files = &file;
+  entry.file_count = 1;
+  entry.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, n, &entry, observe, &seen, &report) ==
+        SHELL_DEP_EUNMODELED);
+  entry.exit_actions = true;
+  CHECK(shell_act_analyze(s, n, &entry, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && seen.arg[0] == 2 && report.action_ran &&
+        !report.status);
+}
+
 int main(void) {
+  source_trap_keeps_early_payload();
   source_set_replaces_only_the_effective_frame();
   source_without_arguments_shifts_function();
   source_local_expires_at_function_exit();
