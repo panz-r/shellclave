@@ -25210,7 +25210,30 @@ static void directory_failure_keeps_the_last_successful_base(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void function_changes_parent_directory_unless_executed_in_a_child(void) {
+  const char *s = "f(){ cd -- \"$@\"; }; f /a; ( f /b ); run/work";
+  unsigned n = 39;
+  shell_act_navigation_t loc = {.cwd = FIELD(n, 5)};
+  shell_act_entry_t e = clean;
+  e.location = &loc;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  loc.change = nav_answer;
+  e.subshells = true;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(r.directory_changes == 2 &&
+        r.cwd.start == (unsigned)(strstr(s, "/a") - s) && seen.count == 1);
+  s = "f(){ cd \"$@\"; }; f /a /b/work";
+  n = (unsigned)strlen(s) - 5;
+  e.bank_size = strlen(s);
+  loc.cwd = FIELD(n, 5);
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  function_changes_parent_directory_unless_executed_in_a_child();
   directory_failure_keeps_the_last_successful_base();
   feed_identity_uses_open_base_and_rejects_an_ambiguous_relative_fact();
   file_key_and_required_open_use_the_certified_base();

@@ -1201,7 +1201,17 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (m->worker || m->stage || !p->location || !p->location->change)
         return SHELL_DEP_EUNMODELED;
       const shell_act_navigation_t *nav = p->location;
-      shell_source_span_t target = p->words[op->words].bytes, next_dir = {0};
+      act_values_t paths;
+      shell_dep_error_t expanded =
+          act_expand_bound(&m->jobs, p->source, p->words + op->words, op->count,
+                           args, iterator, &paths);
+      if (expanded)
+        return expanded;
+      unsigned first =
+          paths.count && spelling(p->source, paths.fields[0], "--") ? 1u : 0u;
+      if (paths.count != first + 1u)
+        return SHELL_DEP_EUNMODELED;
+      shell_source_span_t target = paths.fields[first], next_dir = {0};
       if (!act_directory_name(p->source, p->bank_size, target))
         return SHELL_DEP_EUNMODELED;
       unsigned domain =
@@ -3666,8 +3676,7 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       op.words += first + 1u;
       op.count -= first + 1u;
     } else if (spelling(s, r->head, "cd")) {
-      if (r->count != 1 || r->words[0].role != ACT_LITERAL ||
-          op.override_path || op.environment_name.length)
+      if (!r->count || op.override_path || op.environment_name.length)
         return SHELL_DEP_EUNMODELED;
       op.kind = ACT_CD;
       p->uses_cd = true;
@@ -3877,7 +3886,7 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
           (op.kind != ACT_REQUEST && op.kind != ACT_CALL &&
            op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL &&
            op.kind != ACT_PATH && op.kind != ACT_LOCAL_PATH &&
-           op.kind != ACT_TEST && op.kind != ACT_REPLACE &&
+           op.kind != ACT_CD && op.kind != ACT_TEST && op.kind != ACT_REPLACE &&
            op.kind != ACT_PRINT_SET && op.kind != ACT_PRINT_STREAM &&
            op.kind != ACT_CAPTURE_PRINT && op.kind != ACT_INCLUDE &&
            op.kind != ACT_RETURN_VALUE && op.kind != ACT_TERMINATE_VALUE &&
@@ -3913,7 +3922,7 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
     } else if (r->words[i].role == ACT_CHOICE) {
       if (op.kind != ACT_PRINT_SET && op.kind != ACT_PRINT_STREAM &&
           op.kind != ACT_CAPTURE_PRINT && op.kind != ACT_ASSIGN &&
-          op.kind != ACT_LOCAL && op.kind != ACT_REQUEST &&
+          op.kind != ACT_CD && op.kind != ACT_LOCAL && op.kind != ACT_REQUEST &&
           op.kind != ACT_CALL && op.kind != ACT_REPLACE &&
           op.kind != ACT_TEST && op.kind != ACT_SHIFT && op.kind != ACT_BREAK &&
           op.kind != ACT_CONTINUE && op.kind != ACT_RETURN_VALUE &&
