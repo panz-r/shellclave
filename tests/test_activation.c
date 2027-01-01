@@ -11931,7 +11931,23 @@ static void brace_groups_do_not_fork_function_state(void) {
         seen.arg[0] == seen.arg[1] && seen.depth[0] == 1 && !seen.depth[1]);
 }
 
+static void braces_restore_fds_even_on_return(void) {
+  const char *s =
+      "f(){ { alpha; return 3; } >out; }; f || beta; { skip; } >bad || gamma";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  e.brace_groups = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.setup_failures == 1 && seen.count == 3 && seen.out_fd[0] == 11 &&
+        seen.out_fd[1] == 2 && seen.out_fd[2] == 2);
+}
+
 int main(void) {
+  braces_restore_fds_even_on_return();
   brace_groups_do_not_fork_function_state();
   child_setup_precedes_body_and_does_not_escape();
   child_exit_is_a_result_not_a_parent_termination();

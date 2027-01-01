@@ -341,9 +341,27 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     bool setup_failed = false;
     unsigned char raw = op->value;
     if (op->kind == ACT_GROUP) {
+      shell_act_fds_t save;
+      if (op->actions) {
+        save = m->fds;
+        bool ok;
+        shell_dep_error_t setup = act_setup(p, op, &m->jobs, args, &m->report,
+                                            &m->fds, m->worker, &ok);
+        if (setup != SHELL_DEP_OK)
+          return setup;
+        if (!ok) {
+          m->fds = save;
+          current = act_complete(1, p->errexit, context.tested, false);
+          if (current.reason != ACT_FALLTHROUGH)
+            break;
+          continue;
+        }
+      }
       act_completion_t edge = current;
       shell_dep_error_t st =
           walk(m, body, op->end, context.tested, iterator, &edge);
+      if (op->actions)
+        m->fds = save;
       if (st != SHELL_DEP_OK)
         return st;
       if (edge.reason != ACT_FALLTHROUGH) {
@@ -2474,7 +2492,7 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       owner->end = p->count;
       act_request_t tail;
       unsigned after = (unsigned)span->end;
-      if (p->io && owner->kind == ACT_CHILD) {
+      if (p->io && (owner->kind == ACT_GROUP || owner->kind == ACT_CHILD)) {
         err = compound_setup(p, owner, end, &after);
         if (err != SHELL_DEP_OK)
           return err;
