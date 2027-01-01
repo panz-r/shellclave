@@ -163,7 +163,8 @@ typedef struct {
   shell_act_fd_t slot[SHELL_ACT_FDS];
 } shell_act_fds_t;
 /* A finite, stable stream. Empty path means inherited descriptor fd;
- * otherwise match the exact input-open name. Bytes and names borrow
+ * otherwise match the exact input-open name (absolute with a certified
+ * cwd, using the unmodified relative suffix). Bytes and names borrow
  * the same bank. Distinct opens need not have distinct bytes. */
 typedef struct {
   shell_source_span_t path, bytes;

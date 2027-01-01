@@ -13,6 +13,11 @@ shell_dep_error_t shell_act_feed(const char *bank, size_t size,
   shell_source_span_t path = handle->path;
   if (path.start > size || path.length > size - path.start)
     return SHELL_DEP_EUNMODELED;
+  shell_source_span_t base = handle->cwd;
+  if (base.start > size || base.length > size - base.start)
+    return SHELL_DEP_EUNMODELED;
+  bool relative = base.length && path.length && bank[path.start] != '/';
+  unsigned prefix = relative ? base.length + (base.length != 1u) : 0;
   unsigned found = count;
   for (unsigned i = 0; i < count; i++) {
     const shell_act_feed_t *f = feeds + i;
@@ -21,8 +26,13 @@ shell_dep_error_t shell_act_feed(const char *bank, size_t size,
       return SHELL_DEP_EUNMODELED;
     if (f->path.length
             ? (handle->mode != SHELL_ACT_INPUT ||
-               path.length != f->path.length ||
-               memcmp(bank + path.start, bank + f->path.start, path.length))
+               prefix + path.length != f->path.length ||
+               (relative &&
+                (memcmp(bank + base.start, bank + f->path.start, base.length) ||
+                 (base.length != 1 &&
+                  bank[f->path.start + base.length] != '/'))) ||
+               memcmp(bank + path.start, bank + f->path.start + prefix,
+                      path.length))
             : (handle->mode != SHELL_ACT_INHERITED ||
                f->fd != handle->origin - 1u))
       continue;

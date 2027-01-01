@@ -25162,7 +25162,28 @@ static void file_key_and_required_open_use_the_certified_base(void) {
   st_policy_free(p);
 }
 
+static void
+feed_identity_uses_open_base_and_rejects_an_ambiguous_relative_fact(void) {
+  const char *s = "/work/queue/else/queue";
+  shell_act_feed_t f[] = {{.path = FIELD(11, 11)}, {.path = FIELD(0, 11)}};
+  shell_act_fd_t fd = {.origin = 11,
+                       .path = FIELD(6, 5),
+                       .cwd = FIELD(0, 5),
+                       .mode = SHELL_ACT_INPUT,
+                       .readable = true};
+  unsigned index = 99;
+  CHECK(shell_act_feed(s, strlen(s), f, 2, &fd, &index) == SHELL_DEP_OK &&
+        index == 1);
+  fd.cwd = FIELD(11, 5);
+  CHECK(shell_act_feed(s, strlen(s), f, 2, &fd, &index) == SHELL_DEP_OK &&
+        !index);
+  f[0].path = FIELD(6, 5);
+  CHECK(shell_act_feed(s, strlen(s), f, 2, &fd, &index) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  feed_identity_uses_open_base_and_rejects_an_ambiguous_relative_fact();
   file_key_and_required_open_use_the_certified_base();
   relative_operands_do_not_inherit_the_wrong_static_grant();
   entry_directory_overrides_static_search_base_only_for_this_analysis();
