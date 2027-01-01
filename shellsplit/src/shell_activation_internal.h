@@ -389,4 +389,8 @@ const shell_act_candidate_t *act_candidate(const shell_act_search_t *search,
 shell_dep_error_t act_resolve(const shell_act_search_t *search,
                               const char *head, size_t length, uint64_t *out)
     SHELL_NONNULL(1, 2, 4);
+
+shell_dep_error_t act_initial_check(const char *s, size_t size,
+                                    const shell_act_initial_t *seed,
+                                    unsigned count) SHELL_NONNULL(1, 3);
 #endif

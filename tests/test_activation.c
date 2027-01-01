@@ -3774,6 +3774,18 @@ static void export_attribute_belongs_to_the_destination(void) {
   CHECK(act_store(&jobs, s, b) == SHELL_DEP_OK && jobs.saved[0].exported);
 }
 
+static void entry_projection_rejects_duplicate_and_special_names(void) {
+  const char *s = "MODEyesMODELC_ALL";
+  shell_act_initial_t seed[] = {{.name = FIELD(0, 4), .value = FIELD(4, 3)},
+                                {.name = FIELD(7, 4), .absent = true}};
+  CHECK(act_initial_check(s, 17, seed, 1) == SHELL_DEP_OK);
+  CHECK(act_initial_check(s, 17, seed, 2) == SHELL_DEP_EUNMODELED);
+  seed[1].name = FIELD(11, 6);
+  CHECK(act_initial_check(s, 17, seed, 2) == SHELL_DEP_EUNMODELED);
+  seed[0].value.start = UINT32_MAX;
+  CHECK(act_initial_check(s, 17, seed, 1) == SHELL_DEP_EUNMODELED);
+}
+
 static void short_index_is_scoped_and_demand_driven(void) {
   st_policy_t *p = shape("fetch *");
   sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
@@ -3803,6 +3815,7 @@ static void short_index_is_scoped_and_demand_driven(void) {
 
 int main(void) {
   short_index_is_scoped_and_demand_driven();
+  entry_projection_rejects_duplicate_and_special_names();
   export_attribute_belongs_to_the_destination();
   helper_settings_do_not_borrow_wrapper_defaults();
   cluster_values_are_not_reparsed_as_switches();

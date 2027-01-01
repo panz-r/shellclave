@@ -121,6 +121,13 @@ typedef struct {
   const char *directory;
   size_t directory_length;
 } shell_act_search_t;
+/* One initial ordinary, writable scalar. Absent is explicit evidence
+ * of no binding; an empty value is still a binding. Each byte span
+ * belongs to the immutable bank, not a second value table. */
+typedef struct {
+  shell_source_span_t name, value;
+  bool exported, absent;
+} shell_act_initial_t;
 /* Opt-in static evaluation of bounded activation sources, not execution
  * permission or general graph admission. Start in the documented clean
  * noninteractive Bash profile, errexit off unless the source prefix sets

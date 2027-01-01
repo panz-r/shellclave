@@ -2227,3 +2227,23 @@ shell_dep_error_t act_resolve(const shell_act_search_t *search,
   }
   return SHELL_DEP_EUNMODELED;
 }
+
+shell_dep_error_t act_initial_check(const char *s, size_t size,
+                                    const shell_act_initial_t *seed,
+                                    unsigned count) {
+  if (size > 65536u || count > ACT_OPS)
+    return SHELL_DEP_ETRUNC;
+  for (unsigned j = 0; j < count; ++j) {
+    shell_source_span_t n = seed[j].name, v = seed[j].value;
+    if (n.start > size || n.length > size - n.start || !scalar_name(s, n) ||
+        spelling(s, n, "LC_ALL") || spelling(s, n, "PATH"))
+      return SHELL_DEP_EUNMODELED;
+    if (!seed[j].absent && (v.start > size || v.length > size - v.start ||
+                            memchr(s + v.start, 0, v.length)))
+      return SHELL_DEP_EUNMODELED;
+    for (unsigned k = 0; k < j; ++k)
+      if (same(s, n, seed[k].name))
+        return SHELL_DEP_EUNMODELED;
+  }
+  return SHELL_DEP_OK;
+}
