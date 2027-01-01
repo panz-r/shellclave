@@ -45,9 +45,9 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
           f->channels != selected->channels ||
           f->handler != selected->handler ||
           f->flow_role != selected->flow_role ||
-          f->receipt != selected->receipt || f->output != selected->output ||
-          f->cost != selected->cost || f->change != selected->change ||
-          f->attempt != selected->attempt ||
+          f->consume != selected->consume || f->receipt != selected->receipt ||
+          f->output != selected->output || f->cost != selected->cost ||
+          f->change != selected->change || f->attempt != selected->attempt ||
           f->decision_event != selected->decision_event ||
           f->checkpoint != selected->checkpoint ||
           f->input_event != selected->input_event ||
@@ -82,6 +82,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
                               .flow_role = selected->flow_role,
                               .receipt = selected->receipt,
                               .output = selected->output,
+                              .consume = selected->consume,
                               .cost = selected->cost,
                               .change = selected->change,
                               .attempt = selected->attempt,
@@ -2713,6 +2714,18 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
           .bytes = f.raw && f.output->separate_failure ? f.output->failure
                                                        : f.output->bytes};
   }
+  if (r->cursor) {
+    if (!f.consume || f.helper)
+      return SHELL_DEP_EUNMODELED;
+    if (f.consume->count) {
+      shell_act_take_t used;
+      st = shell_act_take(r, f.consume->fd, f.consume->count, &used);
+      if (st != SHELL_DEP_OK)
+        return st;
+      a->result.consumed += used.next - used.start;
+    }
+  } else if (f.consume && f.consume->count)
+    return SHELL_DEP_EUNMODELED;
   *raw = f.raw;
   st = footprint(a, r, f, a->rule);
   if (st != SHELL_DEP_OK)

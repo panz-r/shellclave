@@ -145,7 +145,11 @@ static bool length_compare(size_t n, act_compare_t op, unsigned limit);
 static shell_dep_error_t measured(const char *, shell_source_span_t,
                                   const act_length_t *, unsigned,
                                   unsigned char *);
+struct shell_act_cursor {
+  unsigned offset[SHELL_ACT_FDS + ACT_STEPS + 1];
+};
 typedef struct {
+  shell_act_cursor_t *cursor;
   const act_program_t *program;
   const shell_act_child_t *child;
   const shell_act_call_t *call;
@@ -206,6 +210,7 @@ static shell_dep_error_t dispatch(act_machine_t *m, shell_act_request_t *r,
     if (st != SHELL_DEP_OK)
       return st;
   }
+  r->cursor = m->cursor;
   shell_act_environment_t view = {.machine = m};
   r->environment = &view;
   r->child = m->child;
@@ -217,6 +222,30 @@ static shell_dep_error_t dispatch(act_machine_t *m, shell_act_request_t *r,
   return m->model(r, raw, m->context);
 }
 static bool identifier(const char *s, shell_source_span_t n);
+shell_dep_error_t shell_act_take(const shell_act_request_t *r, unsigned fd,
+                                 unsigned count, shell_act_take_t *out) {
+  if (!r->cursor || fd >= SHELL_ACT_FDS)
+    return SHELL_DEP_EUNMODELED;
+  const act_machine_t *m = r->environment->machine;
+  const shell_act_inputs_t *inputs = m->program->io->inputs;
+  const shell_act_fd_t *handle = r->fds->slot + fd;
+  unsigned i;
+  shell_dep_error_t st =
+      shell_act_feed(r->source, m->program->bank_size, inputs->feeds,
+                     inputs->count, handle, &i);
+  if (st != SHELL_DEP_OK)
+    return st;
+  unsigned *at = r->cursor->offset + handle->origin;
+  unsigned available = inputs->feeds[i].bytes.length - *at;
+  unsigned n = available < count ? available : count;
+  *out = (shell_act_take_t){.origin = handle->origin,
+                            .feed = i,
+                            .start = *at,
+                            .next = *at + n,
+                            .short_read = n < count};
+  *at += n;
+  return SHELL_DEP_OK;
+}
 static bool same(const char *src, shell_source_span_t a, shell_source_span_t b);
 static shell_dep_error_t expansion_failure(act_machine_t *m,
                                            const act_globs_t *projection,
@@ -1971,6 +2000,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
 }
 shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
                               void *context, shell_act_report_t *out) {
+  shell_act_cursor_t cursor = {0};
   act_machine_t m = {.program = p,
                      .model = model,
                      .context = context,
@@ -1978,6 +2008,8 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
                      .pipefail = p->pipefail,
                      .options = p->options};
   if (p->io) {
+    if (p->io->inputs)
+      m.cursor = &cursor;
     shell_dep_error_t init =
         act_fd_seed(p->io->read_mask, p->io->write_mask, &m.fds);
     if (init != SHELL_DEP_OK)
@@ -3983,6 +4015,13 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
     out->directory = entry->directory;
     out->options = entry->glob_options;
     out->single_input = !memchr(s, '\n', n);
+  }
+  if (entry->io && entry->io->inputs) {
+    if (out->uses_jobs || out->foreground_pipes)
+      return SHELL_DEP_EUNMODELED;
+    if (out->bank_size > SHELL_RECORD_INPUT_LIMIT ||
+        entry->io->inputs->count > SHELL_ACT_FILES)
+      return SHELL_DEP_ETRUNC;
   }
   if (entry->io &&
       (out->uses_exit || out->coprocess.length ||

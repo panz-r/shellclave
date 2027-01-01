@@ -441,6 +441,10 @@ typedef struct {
   bool same_pass; /* Same nonzero innermost iteration identity. */
   bool same_call; /* Same nonzero dynamic activation, worker and shell. */
 } sg_act_receipt_t;
+/* Explicit direct tool consumption. A zero count is inert. */
+typedef struct {
+  unsigned fd, count;
+} sg_act_consume_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
   /* NULL declares no nested invocation; otherwise a single successful
@@ -467,6 +471,7 @@ typedef struct {
   /* NULL denotes an inert form. Direct foreground changes only;
    * no inferred ordering for concurrent or wrapped changes. */
   const sg_act_change_t *change;
+  const sg_act_consume_t *consume; /* Required under IO inputs. */
   const sg_act_receipt_t *receipt; /* NULL without a use condition. */
   const sg_act_output_t *output;   /* NULL provides no capture evidence. */
   const sg_act_cost_t *cost;       /* Required by a window, zero is explicit. */
@@ -543,6 +548,7 @@ typedef struct {
   /* NULL denotes an inert form. Direct foreground changes only;
    * no inferred ordering for concurrent or wrapped changes. */
   const sg_act_change_t *change;
+  const sg_act_consume_t *consume; /* Required under IO inputs. */
   const sg_act_receipt_t *receipt; /* NULL without a use condition. */
   const sg_act_output_t *output;   /* NULL provides no capture evidence. */
   const sg_act_cost_t *cost;       /* Required by a window, zero is explicit. */
@@ -1292,6 +1298,7 @@ typedef struct {
   unsigned block;      /* One plus first block witness, zero if absent. */
   shell_source_span_t
       write_name;       /* Resolved destination at first output violation. */
+  uint64_t consumed;    /* External bytes across direct declared demands. */
   uint64_t entry_state; /* Route-local volatile snapshot. */
   uint64_t durable;     /* Surviving service facts. */
   uint64_t retained;    /* Current roots, not all available data. */

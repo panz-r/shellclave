@@ -16766,7 +16766,36 @@ static void feed_identity_survives_duplication_and_fresh_opens(void) {
   CHECK(shell_act_feed(s, 11, feeds, 2, &fd, &hit) == SHELL_DEP_EUNMODELED);
 }
 
+static void input_demands_share_duplicate_cursors_not_fresh_opens(void) {
+  const char *s = "( scan ); scan <&0A";
+  unsigned n = 18;
+  shell_act_entry_t e = clean;
+  shell_act_feed_t feed = {.bytes = FIELD(n, 1)};
+  shell_act_inputs_t inputs = {.feeds = &feed, .count = 1};
+  shell_act_io_t io = {
+      .resolve = io_answer, .read_mask = 1, .write_mask = 6, .inputs = &inputs};
+  e.io = &io;
+  e.extended_loops = true;
+  e.brace_groups = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.bank_size = sizeof("( scan ); scan <&0A") - 1u;
+  st_policy_t *p = shape("scan"), *b = shape("emit *");
+  sg_act_consume_t take = {.count = 1}, none = {0};
+  sg_act_form_t f[] = {{.shape = p, .consume = &take},
+                       {.shape = b, .consume = &none}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  e.subshells = true;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH &&
+        (got.consumed == 1 && got.report.requests == 2));
+  f[0].consume = NULL;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+  st_policy_free(b);
+}
+
 int main(void) {
+  input_demands_share_duplicate_cursors_not_fresh_opens();
   feed_identity_survives_duplication_and_fresh_opens();
   raw_read_uses_decoder_offsets_including_empty_and_partial_fields();
   capture_use_checks_dynamic_activation_not_definition_identity();

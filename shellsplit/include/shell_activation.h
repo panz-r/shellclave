@@ -166,6 +166,19 @@ shell_dep_error_t shell_act_feed(const char *bank, size_t size,
                                  const shell_act_feed_t *feeds, unsigned count,
                                  const shell_act_fd_t *handle, unsigned *index)
     SHELL_NONNULL(1, 5, 6);
+/* Borrow stable, complete feed declarations. Require blocking, error-free
+ * finite inputs, no writers, buffering surprises or outside consumers.
+ * Use ordinary synchronous IO only. Every model must describe all
+ * consumption explicitly; leave offsets unchanged for inert programs. */
+typedef struct {
+  const shell_act_feed_t *feeds;
+  unsigned count;
+} shell_act_inputs_t;
+typedef struct shell_act_cursor shell_act_cursor_t;
+typedef struct {
+  unsigned feed, origin, start, next;
+  bool short_read;
+} shell_act_take_t;
 /* Synchronous regular-file premise. Resolve each reached open in
  * order. Return OK with success set only for a guaranteed outcome,
  * or EUNMODELED. No filesystem calls or implicit successful opens.
@@ -187,6 +200,7 @@ typedef struct {
    * Only exhaustive policy exploration may choose between them;
    * false uses resolve. Neither callback may depend on replay order. */
   bool (*either)(const shell_act_open_t *, void *);
+  const shell_act_inputs_t *inputs; /* NULL disables finite input tracking. */
   unsigned action_limit; /* Optional smaller route budget, default 512. */
   unsigned read_mask, write_mask; /* Independent inherited descriptors 0..9. */
   shell_dep_error_t (*resolve)(const shell_act_open_t *, bool *,
@@ -257,6 +271,7 @@ typedef struct {
    * supplying external ordinal for proven capture forwarding only.
    * Zero or no array is no evidence, not proof of unrelatedness. */
   const unsigned char *suppliers;
+  shell_act_cursor_t *cursor; /* Borrow only for this direct model call. */
   shell_act_output_t *output; /* NULL outside command substitution. */
   shell_source_span_t site, command;
   const shell_act_fds_t
@@ -289,6 +304,12 @@ typedef struct {
   shell_source_span_t action_name, registered;
   unsigned char incoming_exit;
 } shell_act_request_t;
+/* Consume up to count bytes, reporting the cursor range and whether
+ * EOF prevented full delivery. Cursor belongs to this synchronous request.
+ * Feed index is zero-based. Refusal leaves out and cursor unchanged. */
+shell_dep_error_t shell_act_take(const shell_act_request_t *request,
+                                 unsigned fd, unsigned count,
+                                 shell_act_take_t *out) SHELL_NONNULL(1, 4);
 /* Query an exact ordinary name at this request. On OK, present
  * distinguishes absence from empty. Value is meaningful only if
  * present. No ambient process environment is consulted. */
