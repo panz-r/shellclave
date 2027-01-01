@@ -26755,7 +26755,43 @@ static void freshness_is_checked_on_the_incoming_cursor_for_each_call(void) {
   st_policy_free(z);
 }
 
+static void
+a_changed_grammar_or_explicit_vector_is_not_the_certified_batch(void) {
+  const char *s = "f(){ local OPTIND=1 o; spec=\"$1\"; shift; getopts "
+                  "\"$spec\" o; }; f q -q; f q: -q valueOPTARG?";
+  unsigned n = 84;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.scalar_output = true;
+  e.case_dispatch = true;
+  e.bank_size = strlen(s);
+  st_policy_t *p = shape("quiet"), *b = shape("emit *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = p}, {.shape = b, .key = 1}, {.shape = z}};
+  sg_act_parser_rule_t policy = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .parser = &policy};
+  policy.grammar = (sg_effect_operand_bytes_t){"q", 1};
+  policy.destination = (sg_effect_operand_bytes_t){"o", 1};
+  policy.positional = true;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_PARSER_FORM && got.selected_scans == 2);
+  s = "f(){ getopts q o -q; }; f -qOPTARG?";
+  n = 28;
+  parser.optarg.start = n;
+  parser.question.start = n + 6;
+  e.bank_size = strlen(s);
+  CHECK(sg_act_paths(s, n, &e, &rule).witness.finding == SG_ACT_PARSER_FORM);
+  policy.positional = false;
+  CHECK(sg_act_paths(s, n, &e, &rule).complete);
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  a_changed_grammar_or_explicit_vector_is_not_the_certified_batch();
   freshness_is_checked_on_the_incoming_cursor_for_each_call();
   end_marker_and_first_operand_are_different_parser_frontiers();
   pipeline_probes_do_not_store_into_the_waiting_shell();

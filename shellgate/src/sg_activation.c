@@ -2920,6 +2920,14 @@ static shell_dep_error_t parser_visit(void *opaque, const char *s,
     return SHELL_DEP_OK;
   unsigned k = v->activation / 64u;
   uint64_t bit = UINT64_C(1) << (v->activation % 64u);
+  if ((q->grammar.length &&
+       (q->grammar.length != v->spec.length ||
+        memcmp(q->grammar.data, s + v->spec.start, v->spec.length))) ||
+      (q->destination.length &&
+       (q->destination.length != v->target.length ||
+        memcmp(q->destination.data, s + v->target.start, v->target.length))) ||
+      (q->positional && v->explicit_data))
+    note(a, SG_ACT_PARSER_FORM, v->site, v->ordinal);
   ++a->result.selected_scans;
   if (!(a->parsed_calls[k] & bit)) {
     a->parsed_calls[k] |= bit;

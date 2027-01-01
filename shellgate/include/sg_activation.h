@@ -846,6 +846,9 @@ typedef struct {
 typedef struct {
   shell_source_span_t definition;
   bool fresh; /* First reached scan in each activation starts at (1,1). */
+  /* Nonempty strings select exact expanded bytes, not lexical tokens. */
+  sg_effect_operand_bytes_t grammar, destination;
+  bool positional; /* Require actual positional fallback. */
 } sg_act_parser_rule_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1860,6 +1863,7 @@ typedef enum {
   SG_ACT_EXIT_FAILED,
   SG_ACT_CREATE_MODE,
   SG_ACT_MASK,
+  SG_ACT_PARSER_FORM,
   SG_ACT_PARSER_STALE,
   SG_ACT_DIRECTORY,
   SG_ACT_TRANSFER_BUSY,
