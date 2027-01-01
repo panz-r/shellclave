@@ -216,6 +216,9 @@ typedef struct {
  * occurrence accounting. Both require success_only and a sequential history. */
 typedef enum {
   SG_ACT_CHECK_NONE,
+  /* A REVISE attempt forgets that unique record even on failure.
+   * Already retired work must not be revised. */
+  SG_ACT_CHECK_REVISE,
   SG_ACT_CHECK_ACK,
   SG_ACT_CHECK_SEAL
 } sg_act_checkpoint_t;
@@ -950,6 +953,7 @@ typedef enum {
   SG_ACT_FRAME_RESULT,
   SG_ACT_INPUT_KEY,
   SG_ACT_INPUT_GAP,
+  SG_ACT_INPUT_RETIRED,
   SG_ACT_INPUT_PENDING,
   SG_ACT_INPUT_ROLLBACK,
   SG_ACT_BRANCH_SCOPE,

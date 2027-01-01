@@ -1736,7 +1736,9 @@ static shell_dep_error_t checkpoint(audit_t *a, const shell_act_request_t *r,
       a->result.retired_mask = full;
     return SHELL_DEP_OK;
   }
-  if (form->checkpoint != SG_ACT_CHECK_ACK || !form->keyed || !form->key.length)
+  if ((form->checkpoint != SG_ACT_CHECK_REVISE &&
+       form->checkpoint != SG_ACT_CHECK_ACK) ||
+      !form->keyed || !form->key.length)
     return SHELL_DEP_EUNMODELED;
   unsigned end = 0;
   for (unsigned j = 0; j < a->inputs->count; j += width) {
@@ -1749,6 +1751,14 @@ static shell_dep_error_t checkpoint(audit_t *a, const shell_act_request_t *r,
   }
   if (!end) {
     note(a, SG_ACT_INPUT_KEY, r->site, r->ordinal);
+    return SHELL_DEP_OK;
+  }
+  if (form->checkpoint == SG_ACT_CHECK_REVISE) {
+    uint32_t row = ((UINT32_C(1) << width) - 1u) << (end - width);
+    if (row & a->result.retired_mask)
+      note(a, SG_ACT_INPUT_RETIRED, r->site, r->ordinal);
+    else
+      a->result.input_mask &= ~row;
     return SHELL_DEP_OK;
   }
   uint32_t mask = (UINT32_C(1) << end) - 1u;

@@ -14199,7 +14199,53 @@ unacknowledged_success_survives_early_exit_but_not_a_hole_above_it(void) {
   st_policy_free(end);
 }
 
+static void revision_reopens_exact_record_without_erasing_neighbors(void) {
+  const char *s = "handle 1; handle 2; revise 1; handle 1; ack 2123";
+  unsigned n = 45;
+  shell_source_span_t rows[] = {FIELD(n + 0, 1), FIELD(n + 1, 1),
+                                FIELD(n + 2, 1)};
+  shell_act_args_t initial = {rows, 3};
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = true;
+  e.positionals = &initial;
+  e.bank_size = strlen(s);
+  st_policy_t *work = shape("handle *"), *end = shape("ack *");
+  sg_act_form_t f[] = {
+      {.shape = work, .key = 1, .input_event = true},
+      {.shape = end, .key = 1, .checkpoint = SG_ACT_CHECK_ACK}};
+  sg_act_input_t input = {.success_only = true};
+  sg_act_rule_t rule = {.forms = f, .count = 2, .input = &input};
+  st_policy_t *rev = shape("revise *");
+  sg_act_form_t all[] = {
+      f[0],
+      f[1],
+      {.shape = rev, .key = 1, .raw = 7, .checkpoint = SG_ACT_CHECK_REVISE}};
+  rule.forms = all;
+  rule.count = 3;
+  input.unique = true;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "handle 1; handle 2; revise 1; ack 2123";
+  n = 35;
+  e.bank_size = strlen(s);
+  for (unsigned j = 0; j < initial.count; ++j)
+    rows[j].start = n + j;
+
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_INPUT_GAP);
+  CHECK(got.input_mask == 2 && got.gap_field == 1);
+  s = "handle 1; ack 1; revise 1123";
+  n = (unsigned)strlen(s) - 3;
+  e.bank_size = strlen(s);
+  for (unsigned j = 0; j < 3; ++j)
+    rows[j].start = n + j;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_INPUT_RETIRED);
+  st_policy_free(rev);
+  st_policy_free(work);
+  st_policy_free(end);
+}
+
 int main(void) {
+  revision_reopens_exact_record_without_erasing_neighbors();
   unacknowledged_success_survives_early_exit_but_not_a_hole_above_it();
   successful_ack_cannot_roll_back_to_a_shorter_prefix();
   late_duplicate_post_cannot_repair_premature_reconciliation();
