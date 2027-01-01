@@ -5157,7 +5157,26 @@ static void nested_forwarding_keeps_omission_credit_local(void) {
   st_policy_free(p);
 }
 
+static void function_glob_expansion_precedes_call(void) {
+  const char *s = "f(){ op \"$@\"; }; f *.x; f *.z; op end"
+                  "a.xb.x";
+  unsigned n = 37;
+  shell_source_span_t names[] = {FIELD(37, 3), FIELD(40, 3)};
+  shell_act_directory_t dir = {.names = names, .count = 2};
+  shell_act_entry_t e = clean;
+  e.directory = &dir;
+  e.bank_size = strlen(s);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  e.glob_options = SHELL_ACT_FAIL;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &report) == SHELL_DEP_OK &&
+        report.glob_failed && report.calls == 1 && seen.count == 1 &&
+        seen.fields[0] == 2 && seen.globs[0] == 1);
+}
+
 int main(void) {
+  function_glob_expansion_precedes_call();
   nested_forwarding_keeps_omission_credit_local();
   set_glob_guard_binds_the_replaced_frame();
   typed_replacement_retires_stale_pattern_evidence();

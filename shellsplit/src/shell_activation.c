@@ -187,6 +187,17 @@ static shell_dep_error_t dispatch(act_machine_t *m, shell_act_request_t *r,
 }
 static bool identifier(const char *s, shell_source_span_t n);
 static bool same(const char *src, shell_source_span_t a, shell_source_span_t b);
+static shell_dep_error_t expansion_failure(act_machine_t *m,
+                                           const act_globs_t *projection,
+                                           act_completion_t *out) {
+  if (!m->program->single_input || m->worker || m->reading ||
+      m->program->uses_exit || m->stack.depth)
+    return SHELL_DEP_EUNMODELED;
+  m->report.glob_failed = true;
+  m->report.failed_glob = projection->events[projection->used - 1u].pattern;
+  *out = (act_completion_t){.byte = 1, .reason = ACT_ABORT};
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                               bool tested, const shell_source_span_t *iterator,
                               act_completion_t *out) {
@@ -618,7 +629,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (st != SHELL_DEP_OK)
         return st;
       if (call.failed)
-        return SHELL_DEP_EUNMODELED;
+        return expansion_failure(m, &call, out);
       unsigned d = op->definition;
       st = act_enter(&m->stack, d, &call.values, context.tested);
       if (st != SHELL_DEP_OK)
@@ -679,15 +690,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           p->directory, m->options, frame, &projected);
       if (st != SHELL_DEP_OK)
         return st;
-      if (projected.failed) {
-        if (!p->single_input || m->worker || m->reading || p->uses_exit ||
-            m->stack.depth)
-          return SHELL_DEP_EUNMODELED;
-        m->report.glob_failed = true;
-        m->report.failed_glob = projected.events[projected.used - 1].pattern;
-        current = (act_completion_t){.byte = 1, .reason = ACT_ABORT};
-        break;
-      }
+      if (projected.failed)
+        return expansion_failure(m, &projected, out);
       shell_act_request_t r = {
           .source = p->source,
           .globs = projected.events,
@@ -1471,7 +1475,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   }
   for (unsigned i = 0; i < r->count; ++i) {
     if (r->words[i].role == ACT_PATHNAME) {
-      if (op.kind != ACT_REQUEST && op.kind != ACT_REPLACE)
+      if (op.kind != ACT_REQUEST && op.kind != ACT_REPLACE &&
+          op.kind != ACT_CALL)
         return SHELL_DEP_EUNMODELED;
       p->uses_patterns = true;
     } else if (!function && r->words[i].role != ACT_LITERAL &&
