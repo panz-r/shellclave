@@ -114,6 +114,7 @@ typedef struct {
   unsigned char status[128];
   unsigned opened, accepted;
   unsigned modes[128], in_fd[128], out_fd[128], err_fd[128];
+  unsigned first_arg[128], entry_count[128];
   unsigned caller[128], call[128];
   unsigned depth[128], arg[128], head[128];
   bool tested[128];
@@ -151,6 +152,9 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
   s->masks[n] = r->live;
   if (r->call) {
     CHECK(r->call->identity == r->activation);
+    s->entry_count[n] = r->call->entry.count;
+    if (s->entry_count[n])
+      s->first_arg[n] = r->call->entry.fields[0].start;
     s->call[n] = r->call->identity;
     if (r->call->caller)
       s->caller[n] = r->call->caller->identity;
@@ -11590,6 +11594,18 @@ static void live_function_must_still_own_authority(void) {
   st_policy_free(b);
 }
 
+static void entry_vector_survives_replacement(void) {
+  const char *s = "f(){ shift; leaf \"$1\"; set -- C; leaf \"$1\"; }; f A B";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && seen.entry_count[1] == 2 &&
+        seen.first_arg[0] == seen.first_arg[1] && s[seen.first_arg[1]] == 'A' &&
+        s[seen.arg[0]] == 'B' && s[seen.arg[1]] == 'C');
+}
+
 static void sibling_helpers_share_only_the_selected_scope(void) {
   const char *s = "a(){ lookup A; }; b(){ create A; }; run(){ a; b; }; run";
   shell_act_entry_t e = clean;
@@ -11610,6 +11626,7 @@ static void sibling_helpers_share_only_the_selected_scope(void) {
 
 int main(void) {
   sibling_helpers_share_only_the_selected_scope();
+  entry_vector_survives_replacement();
   live_function_must_still_own_authority();
   activation_lineage_tracks_real_parents();
   each_segment_needs_exactly_one_code_source();
