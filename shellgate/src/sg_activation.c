@@ -1,5 +1,6 @@
 #include "sg_activation_internal.h"
 #include "shell_activation_internal.h"
+#include "shell_bits_internal.h"
 #include <string.h>
 
 shell_dep_error_t sg_act_select(const shell_act_request_t *request,
@@ -258,4 +259,46 @@ shell_dep_error_t sg_act_acquire(sg_act_order_t *o,
   if (!raw)
     o->held[w] |= bit;
   return SHELL_DEP_OK;
+}
+
+bool sg_act_closes_cycle(const sg_act_order_t *o, uint32_t live,
+                         unsigned *other) {
+  if (!o->used)
+    return false;
+  const sg_act_edge_t *last = &o->edges[o->used - 1u];
+  if (!(last->worker & live))
+    return false;
+  if (last->held & last->target) {
+    *other = last->ordinal;
+    return true;
+  }
+  /* Paths starting at the new target. Track a second plane for paths
+   * already crossing a worker boundary. Each key enters each plane at
+   * most once, even in a cyclic older component. */
+  uint64_t reached = last->target, cross = 0;
+  unsigned witness[64] = {0};
+  for (;;) {
+    uint64_t previous = reached, old_cross = cross;
+    for (unsigned i = 0; i + 1u < o->used; ++i) {
+      const sg_act_edge_t *edge = o->edges + i;
+      if (!(edge->worker & live) || !(edge->held & reached))
+        continue;
+      reached |= edge->target;
+      if (edge->target & cross)
+        continue;
+      bool distinct = edge->worker != last->worker;
+      uint64_t via = edge->held & cross;
+      if (!distinct && !via)
+        continue;
+      unsigned at = (unsigned)shell_ctz64(edge->target);
+      witness[at] = distinct ? edge->ordinal : witness[shell_ctz64(via)];
+      cross |= edge->target;
+      if (cross & last->held) {
+        *other = witness[at];
+        return true;
+      }
+    }
+    if (reached == previous && cross == old_cross)
+      return false;
+  }
 }

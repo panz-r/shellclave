@@ -21,4 +21,10 @@ shell_dep_error_t sg_act_acquire(sg_act_order_t *order,
                                  const shell_act_request_t *r,
                                  shell_source_span_t key, unsigned char raw)
     SHELL_NONNULL(1, 2);
+/* Check the most recently appended edge group against earlier groups
+ * whose worker is still unjoined. A path must include a distinct
+ * worker; direct non-reentrant acquisition is its own violation.
+ * On a cycle, other receives an earlier participating request ordinal. */
+bool sg_act_closes_cycle(const sg_act_order_t *order, uint32_t live,
+                         unsigned *other) SHELL_NONNULL(1, 3);
 #endif

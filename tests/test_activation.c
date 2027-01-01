@@ -842,7 +842,27 @@ static void only_success_creates_a_held_lock(void) {
         o.edges[2].held == 5 && o.edges[2].target == 2);
 }
 
+static void order_cycles_cannot_borrow_a_joined_worker(void) {
+  sg_act_order_t o = {0};
+  shell_act_request_t r = {.source = "abc"};
+  unsigned other = 99;
+  for (unsigned j = 0; j < 3; ++j) {
+    r.worker = j + 1;
+    r.ordinal = j * 2;
+    CHECK(sg_act_acquire(&o, &r, FIELD(j, 1), 0) == SHELL_DEP_OK);
+    ++r.ordinal;
+    CHECK(sg_act_acquire(&o, &r, FIELD((j + 1) % 3, 1), 0) == SHELL_DEP_OK);
+    CHECK(sg_act_closes_cycle(&o, 7, &other) == (j == 2));
+  }
+  CHECK(other == 1 || other == 3);
+  CHECK(!sg_act_closes_cycle(&o, 6, &other));
+  CHECK(!sg_act_closes_cycle(&o, 5, &other));
+  CHECK(sg_act_acquire(&o, &r, FIELD(0, 1), 1) == SHELL_DEP_OK &&
+        sg_act_closes_cycle(&o, 4, &other));
+}
+
 int main(void) {
+  order_cycles_cannot_borrow_a_joined_worker();
   only_success_creates_a_held_lock();
   unjoined_worker_witness_is_the_parent_site();
   selected_peak_counts_unjoined_submissions();
