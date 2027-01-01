@@ -80,6 +80,8 @@ typedef enum {
   ACT_TRAP,
   ACT_ASSIGN,
   ACT_LOCAL,
+  ACT_DUP_WRITER,
+  ACT_MOVE_WRITER,
   ACT_WRITER,
   ACT_CLOSE_WRITER,
   ACT_DRAIN,
@@ -102,6 +104,7 @@ typedef struct {
   act_link_t incoming;
   shell_source_span_t site, head;
   unsigned words, count, definition, end, then_start, else_start;
+  shell_source_span_t descriptor_source;
   bool background, negated;
   unsigned char value;
 } act_op_t;

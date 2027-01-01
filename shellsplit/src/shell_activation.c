@@ -225,6 +225,15 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       current = (act_completion_t){0};
       continue;
     }
+    if (op->kind == ACT_DUP_WRITER || op->kind == ACT_MOVE_WRITER) {
+      shell_dep_error_t st = act_writer_duplicate(&m->jobs, p->source, op->head,
+                                                  op->descriptor_source,
+                                                  op->kind == ACT_MOVE_WRITER);
+      if (st != SHELL_DEP_OK)
+        return st;
+      current = (act_completion_t){0};
+      continue;
+    }
     if (op->kind == ACT_WRITER || op->kind == ACT_CLOSE_WRITER) {
       shell_dep_error_t st;
       if (op->kind == ACT_CLOSE_WRITER)
@@ -1760,10 +1769,33 @@ shell_dep_error_t act_writer_statement(const char *s, unsigned start,
   shell_source_span_t name = {begin, i - begin};
   if (!scalar_name(s, name) || drain_reserved(s, name, owner))
     return SHELL_DEP_EUNMODELED;
+  act_kind_t kind = ACT_WRITER;
+  shell_source_span_t from = {0};
   if (close) {
-    if (end - i < 4u || memcmp(s + i, "}>&-", 4u))
+    if (end - i < 4u || memcmp(s + i, "}>&", 3u))
       return SHELL_DEP_EUNMODELED;
-    i += 4u;
+    i += 3u;
+    if (s[i] == '-') {
+      ++i;
+      kind = ACT_CLOSE_WRITER;
+    } else {
+      if (s[i] != '"')
+        return SHELL_DEP_EUNMODELED;
+      unsigned q = i++;
+      while (i < end && s[i] != '"')
+        ++i;
+      if (i == end)
+        return SHELL_DEP_EUNMODELED;
+      ++i;
+      if (!job_ref(s, (shell_source_span_t){q, i - q}, false, &from) ||
+          !from.length || drain_reserved(s, from, owner))
+        return SHELL_DEP_EUNMODELED;
+      kind = ACT_DUP_WRITER;
+      if (i < end && s[i] == '-') {
+        ++i;
+        kind = ACT_MOVE_WRITER;
+      }
+    }
   } else {
     if (end - i < 7u + owner.length || memcmp(s + i, "=${", 3u) ||
         memcmp(s + i + 3u, s + owner.start, owner.length) ||
@@ -1775,7 +1807,8 @@ shell_dep_error_t act_writer_statement(const char *s, unsigned start,
   shell_dep_error_t st = connector(s, i, end, &tail);
   if (st != SHELL_DEP_OK || tail.background || tail.next != ACT_ALWAYS)
     return SHELL_DEP_EUNMODELED;
-  *out = (act_op_t){.kind = close ? ACT_CLOSE_WRITER : ACT_WRITER,
+  *out = (act_op_t){.kind = kind,
+                    .descriptor_source = from,
                     .site = {start, i - start},
                     .head = name};
   *after = tail.after;
