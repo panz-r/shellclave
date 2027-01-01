@@ -152,7 +152,7 @@ typedef struct {
       pending_stage[SHELL_ACT_EVENTS]; /* Producer ordinal -> dynamic group. */
   struct {
     sg_act_path_t key;
-    unsigned users;
+    unsigned users, mutators;
   } peer[SHELL_ACT_EVENTS];
   const shell_act_stage_t *stage;
   unsigned peer_count;
@@ -271,10 +271,11 @@ static shell_dep_error_t flow_event(audit_t *, const shell_act_request_t *,
                                     const sg_act_selection_t *, bool);
 /* Per-group lexical path index. A repeated key within one stage
  * is not a concurrency witness. */
-static shell_dep_error_t peer_write(audit_t *a, const shell_act_stage_t *stage,
-                                    const sg_act_path_t *key,
-                                    shell_source_span_t site, unsigned ordinal,
-                                    unsigned field) {
+static shell_dep_error_t peer_access(audit_t *a, bool mutation,
+                                     const shell_act_stage_t *stage,
+                                     const sg_act_path_t *key,
+                                     shell_source_span_t site, unsigned ordinal,
+                                     unsigned field) {
   unsigned bit = 1u << (stage->number - 1u);
   unsigned lo = 0, hi = a->peer_count;
   if (a->remaining) {
@@ -290,8 +291,11 @@ static shell_dep_error_t peer_write(audit_t *a, const shell_act_stage_t *stage,
     else if (cmp > 0)
       lo = mid + 1;
     else {
-      unsigned conflict = a->peer[mid].users & ~bit;
+      unsigned conflict =
+          (mutation ? a->peer[mid].users : a->peer[mid].mutators) & ~bit;
       a->peer[mid].users |= bit;
+      if (mutation)
+        a->peer[mid].mutators |= bit;
       if (conflict && a->result.finding == SG_ACT_CLEAR) {
         note(a, SG_ACT_PIPE_CONFLICT, site, ordinal);
         a->result.pipeline_id = stage->identity;
@@ -308,6 +312,7 @@ static shell_dep_error_t peer_write(audit_t *a, const shell_act_stage_t *stage,
           (a->peer_count - lo) * sizeof *a->peer);
   a->peer[lo].key = *key;
   a->peer[lo].users = bit;
+  a->peer[lo].mutators = mutation ? bit : 0;
   ++a->peer_count;
   return SHELL_DEP_OK;
 }
@@ -347,8 +352,9 @@ static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
       ok && need && need->mode == q->mode &&
       (!need->site.length || (need->site.start == q->site.start &&
                               need->site.length == q->site.length));
-  bool peer =
-      a->stage && rule->pipeline->disjoint_writes && q->mode != SHELL_ACT_INPUT;
+  bool peer = a->stage &&
+              (rule->pipeline->exclusive_access ||
+               (rule->pipeline->disjoint_writes && q->mode != SHELL_ACT_INPUT));
   bool budget = rule->bound_outputs && q->mode != SHELL_ACT_INPUT;
   if (!rule->check_access && !workspace && !track && !truncates && !budget &&
       !candidate && !peer)
@@ -362,8 +368,8 @@ static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
   }
   if (peer) {
     bool clear = a->result.finding == SG_ACT_CLEAR;
-    shell_dep_error_t st =
-        peer_write(a, a->stage, &path, q->site, q->next_request, 0);
+    shell_dep_error_t st = peer_access(a, q->mode != SHELL_ACT_INPUT, a->stage,
+                                       &path, q->site, q->next_request, 0);
     if (st != SHELL_DEP_OK)
       return st;
     if (clear && a->result.finding == SG_ACT_PIPE_CONFLICT)
@@ -1236,15 +1242,21 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     a->stage_keys[r->ordinal].site = r->site;
     a->stage_keys[r->ordinal].known = f.keyed;
     a->stage_keys[r->ordinal].key = f.key;
-    if (a->rule->pipeline->disjoint_writes) {
-      if (!f.writes_known)
+    bool exclusive = a->rule->pipeline->exclusive_access;
+    if (exclusive || a->rule->pipeline->disjoint_writes) {
+      if (!f.writes_known || (exclusive && (!f.access || f.access->walk)))
         return SHELL_DEP_EUNMODELED;
-      for (unsigned mask = f.write_fields; mask; mask &= mask - 1u) {
+      unsigned mutations = f.write_fields;
+      if (exclusive)
+        mutations |= f.access->metadata | f.access->removals;
+      for (unsigned mask = mutations | (exclusive ? f.access->reads : 0u); mask;
+           mask &= mask - 1u) {
         unsigned j = shell_ctz64(mask);
         sg_act_path_t key;
         if (!sg_act_path_resolve(r, j, a->rule->cwd, &key))
           return SHELL_DEP_EUNMODELED;
-        st = peer_write(a, r->stage, &key, r->site, r->ordinal, j + 1);
+        st = peer_access(a, (mutations & (1u << j)) != 0, r->stage, &key,
+                         r->site, r->ordinal, j + 1);
         if (st != SHELL_DEP_OK)
           return st;
       }

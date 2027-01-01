@@ -435,8 +435,12 @@ typedef struct {
                            * require an eligible handler on the exact member's
                            * status case. */
   sg_act_outcomes_t handle_bytes;
-  bool disjoint_writes; /* Compare direct declared writes and output opens
-                           within each group. */
+  bool disjoint_writes;  /* Compare direct declared writes and output opens
+                            within each group. */
+  bool exclusive_access; /* Direct reads and opens may share only with
+                          * other reads. Metadata, removal and writes are
+                          * mutations. Unmodeled direct operations or traversals
+                          * refuse proof. */
   bool independent;
   unsigned preserve; /* Nonzero: one-based member whose failures must emerge
                         unchanged. */
