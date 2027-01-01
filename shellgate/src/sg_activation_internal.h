@@ -64,4 +64,9 @@ shell_dep_error_t
 sg_act_tree_select(const shell_act_request_t *r, const sg_act_walk_t *walk,
                    sg_effect_operand_bytes_t cwd, const sg_act_tree_t **out)
     SHELL_NONNULL(1, 2, 4);
+/* A direct argv tail only. The wrapper identity, shell EXIT and drain
+ * roles are not inherited. Keep owner, event and source coordinates. */
+shell_dep_error_t sg_act_child(const shell_act_request_t *parent,
+                               unsigned field, shell_act_request_t *out)
+    SHELL_NONNULL(1, 3);
 #endif

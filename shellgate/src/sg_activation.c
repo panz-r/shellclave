@@ -803,3 +803,24 @@ shell_dep_error_t sg_act_tree_select(const shell_act_request_t *r,
   *out = match;
   return SHELL_DEP_OK;
 }
+
+shell_dep_error_t sg_act_child(const shell_act_request_t *parent,
+                               unsigned field, shell_act_request_t *out) {
+  if (!field || field > parent->args.count)
+    return SHELL_DEP_EUNMODELED;
+  shell_source_span_t head = parent->args.fields[field - 1u];
+  if (!head.length)
+    return SHELL_DEP_EUNMODELED;
+  *out = (shell_act_request_t){
+      .command = head,
+      .source = parent->source,
+      .site = parent->site,
+      .ordinal = parent->ordinal,
+      .args = {parent->args.fields + field, parent->args.count - field},
+      .worker = parent->worker,
+      .live = parent->live,
+      .launch = parent->launch,
+      .activation = parent->activation,
+      .depth = parent->depth};
+  return SHELL_DEP_OK;
+}

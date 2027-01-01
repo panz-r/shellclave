@@ -2972,7 +2972,27 @@ static void walk_writes_conflict_only_until_join(void) {
   st_policy_free(p);
 }
 
+static void helper_view_preserves_empty_and_spaced_fields(void) {
+  const char *s = "wrap flag tool a b";
+  shell_source_span_t fields[] = {FIELD(5, 4), FIELD(10, 4), FIELD(15, 3),
+                                  FIELD(18, 0)};
+  shell_act_request_t r = {.source = s,
+                           .command = FIELD(0, 4),
+                           .args = {fields, 4},
+                           .worker = 7,
+                           .ordinal = 12,
+                           .executable = 99};
+  shell_act_request_t child;
+  CHECK(sg_act_child(&r, 2, &child) == SHELL_DEP_OK &&
+        child.command.start == 10 && child.args.count == 2 &&
+        child.args.fields[0].length == 3 && !child.args.fields[1].length &&
+        child.worker == 7 && child.ordinal == 12 && !child.executable);
+  CHECK(sg_act_child(&r, 4, &child) == SHELL_DEP_EUNMODELED &&
+        sg_act_child(&r, 5, &child) == SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  helper_view_preserves_empty_and_spaced_fields();
   walk_writes_conflict_only_until_join();
   traversal_cannot_cross_the_owner_boundary();
   contained_start_does_not_prove_contained_walk();
