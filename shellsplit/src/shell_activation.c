@@ -494,7 +494,8 @@ shell_dep_error_t act_inventory(const char *s, size_t length,
         s[f->body_end] != '}')
       return SHELL_DEP_EUNMODELED;
     shell_source_span_t name = {at, (unsigned)f->name_end - at};
-    if (!identifier(s, name))
+    if (!identifier(s, name) ||
+        shell_source_word_is_builtin(s + name.start, name.length))
       return SHELL_DEP_EUNMODELED;
     for (unsigned j = 0; j < inv.definitions; ++j) {
       const shell_loop_span_t *other = inv.spans + inv.functions[j];
@@ -535,6 +536,34 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       op.definition = d;
       break;
     }
+  if (op.kind == ACT_REQUEST) {
+    const char *s = p->source;
+    if (spelling(s, r->head, "return")) {
+      if (!function || r->count > 1)
+        return SHELL_DEP_EUNMODELED;
+      op.kind = ACT_RETURN_LAST;
+      if (r->count) {
+        const act_word_t *w = r->words;
+        unsigned cursor = 0, value;
+        if (w->role != ACT_LITERAL ||
+            !slice_decimal(s + w->bytes.start, w->bytes.length, &cursor,
+                           &value) ||
+            cursor != w->bytes.length || value > 255u)
+          return SHELL_DEP_EUNMODELED;
+        op.kind = ACT_RETURN_BYTE;
+        op.value = (unsigned char)value;
+      }
+    } else if (spelling(s, r->head, "true") || spelling(s, r->head, "false") ||
+               spelling(s, r->head, ":")) {
+      if (r->count)
+        return SHELL_DEP_EUNMODELED;
+      op.kind = ACT_FIXED;
+      op.value = spelling(s, r->head, "false") ? 1u : 0u;
+    } else if (shell_source_word_is_builtin(s + r->head.start,
+                                            r->head.length) ||
+               spelling(s, r->head, "time") || spelling(s, r->head, "coproc"))
+      return SHELL_DEP_EUNMODELED;
+  }
   for (unsigned i = 0; i < r->count; ++i) {
     if (!function && r->words[i].role != ACT_LITERAL)
       return SHELL_DEP_EUNMODELED;

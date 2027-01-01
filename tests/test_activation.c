@@ -345,7 +345,27 @@ static void source_links_forward_calls_and_rejects_bad_suffix(void) {
   CHECK(act_compile(source, strlen(source), &p) == SHELL_DEP_EUNMODELED);
 }
 
+static void builtins_never_acquire_external_outcomes(void) {
+  const char *s = "f(){ false; return; unreachable; }; f || handle";
+  act_program_t p;
+  seen_t seen = {.status = {27}};
+  shell_act_report_t report;
+  CHECK(act_compile(s, strlen(s), &p) == SHELL_DEP_OK &&
+        act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        report.status == 27 && seen.count == 1 && !seen.depth[0]);
+  s = "f(){ true; return 255; }; f";
+  CHECK(act_compile(s, strlen(s), &p) == SHELL_DEP_OK &&
+        act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        report.status == 255 && !report.requests);
+  const char *bad[] = {"return 1", "f(){ return 256; }; f",
+                       "f(){ eval command; }; f", "f(){ set +e; }; f",
+                       "true(){ a; }; true"};
+  for (unsigned j = 0; j < sizeof bad / sizeof *bad; ++j)
+    CHECK(act_compile(bad[j], strlen(bad[j]), &p) != SHELL_DEP_OK);
+}
+
 int main(void) {
+  builtins_never_acquire_external_outcomes();
   source_links_forward_calls_and_rejects_bad_suffix();
   only_complete_declaration_prefixes();
   tokenized_connector_ownership();
