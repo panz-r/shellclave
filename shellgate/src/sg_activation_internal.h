@@ -151,6 +151,7 @@ typedef struct {
   uint64_t facts;
   uint64_t entry;
   bool touched;
+  uint64_t expected, posted;
 } sg_resource_slot_t;
 typedef struct {
   sg_resource_slot_t rows[SHELL_ACT_EVENTS];

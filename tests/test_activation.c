@@ -21037,7 +21037,48 @@ static void exclusive_branches_never_cross_spend_keys(void) {
   st_policy_free(z);
 }
 
+static void invoice_compares_per_key_multiplicity(void) {
+  const char *s = "issue A; issue B; issue A; seal";
+  shell_act_entry_t e = clean;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  e.brace_groups = true;
+  st_policy_t *p = shape("issue *"), *b = shape("seal"), *z = shape("drop *");
+  sg_act_resource_t issue = {.set = 1}, use = {.need = 1}, drop = {.clear = 1};
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .resource = &issue},
+                       {.shape = b, .key = 1, .resource = &use},
+                       {.shape = z, .key = 1, .resource = &drop}};
+  sg_act_ledger_t ledger = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .ledger = &ledger};
+  shell_source_span_t lines[] = {FIELD(6, 1), FIELD(6, 1), FIELD(15, 1)};
+  shell_act_args_t invoice = {lines, 3};
+  ledger.invoice = &invoice;
+  issue.add = 1;
+  f[1].key = 0;
+  use.need = 0;
+  use.reconcile = true;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "issue A; issue B; issue B; seal";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH &&
+        got.finding == SG_ACT_RESOURCE_INVOICE &&
+        (got.expected_units == 2 && got.posted_units == 1));
+  s = "issue A; issue B; issue A; seal";
+  f[0].raw = 7;
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH &&
+        got.finding == SG_ACT_RESOURCE_INVOICE && (!got.posted_units));
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  invoice_compares_per_key_multiplicity();
   exclusive_branches_never_cross_spend_keys();
   cleanup_cannot_erase_an_invalid_transition();
   rollback_must_restore_prior_set_bits();

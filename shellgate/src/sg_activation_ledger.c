@@ -63,6 +63,21 @@ shell_dep_error_t sg_ledger_begin(sg_ledger_t *l, const sg_act_ledger_t *q,
     if (l->count != j + 1)
       return SHELL_DEP_EUNMODELED;
   }
+  if (q->invoice) {
+    if (q->invoice->count > SHELL_ACT_EVENTS)
+      return SHELL_DEP_ETRUNC;
+    for (unsigned j = 0; j < q->invoice->count; ++j) {
+      shell_source_span_t k = q->invoice->fields[j];
+      if (k.start > size || k.length > size - k.start ||
+          memchr(s + k.start, 0, k.length))
+        return SHELL_DEP_EUNMODELED;
+      sg_resource_slot_t *row;
+      shell_dep_error_t st = locate(l, s, k, q->initial, &row);
+      if (st)
+        return st;
+      ++row->expected;
+    }
+  }
   result->resources = l->count;
   return SHELL_DEP_OK;
 }
@@ -89,11 +104,21 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
   const sg_act_resource_t *x = form->resource;
   if (!x || r->stage || r->worker || form->helper || (x->set & x->clear))
     return SHELL_DEP_EUNMODELED;
+  if ((x->add && (!form->keyed || !q->invoice)) ||
+      (x->reconcile && (form->keyed || !q->invoice)))
+    return SHELL_DEP_EUNMODELED;
   if (!form->keyed) {
     if (x->set || x->clear || x->commits || x->failure_set || x->failure_clear)
       return SHELL_DEP_EUNMODELED;
     for (unsigned j = 0; j < l->count; ++j) {
       const sg_resource_slot_t *v = l->rows + j;
+      if (x->reconcile && v->posted != v->expected &&
+          result->finding == SG_ACT_CLEAR) {
+        witness(result, r, v->key, SG_ACT_RESOURCE_INVOICE, 0);
+        result->expected_units = v->expected;
+        result->posted_units = v->posted;
+        break;
+      }
       uint64_t gap = (x->need & ~v->facts) | (x->forbid & v->facts);
       if (gap) {
         witness(result, r, v->key, SG_ACT_RESOURCE_BARRIER, gap);
@@ -108,7 +133,7 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
     return st;
   if (x->failure_set & x->failure_clear)
     return SHELL_DEP_EUNMODELED;
-  if (q->closed && row >= l->rows + q->seed_count)
+  if (q->closed && !row->expected && row >= l->rows + q->seed_count)
     witness(result, r, row->key, SG_ACT_RESOURCE_DOMAIN, 0);
   result->resources = l->count;
   if (!row->touched) {
@@ -123,6 +148,8 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
   bool commits = x->commits ? (x->commits->bits[form->raw / 64u] &
                                (UINT64_C(1) << (form->raw % 64u))) != 0
                             : !form->raw;
+  if (commits)
+    row->posted += x->add;
   if (commits)
     row->facts = (row->facts & ~x->clear) | x->set;
   else

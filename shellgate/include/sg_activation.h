@@ -609,7 +609,7 @@ typedef struct {
       *seeds; /* Borrowed, distinct nonempty source-bank keys with exact initial
                  facts. NULL for zero count. */
   unsigned seed_count;
-  bool closed; /* Every keyed request must reference a seeded key. */
+  bool closed; /* Every keyed request must reference a seed or invoice key. */
   uint64_t publish, rollback; /* Require publish bits at zero exit; forbid
                                  rollback bits on nonzero. */
   uint64_t
@@ -619,6 +619,9 @@ typedef struct {
   size_t relation_count;
   bool limit_distinct;
   unsigned distinct; /* Count actual targeted keys, even on failure. */
+  const shell_act_args_t
+      *invoice; /* Optional full multiset of nonempty source-bank keys.
+                   Duplicates are independent expected units. */
 } sg_act_ledger_t;
 typedef struct {
   uint64_t need, forbid; /* Checked on attempt. */
@@ -626,6 +629,8 @@ typedef struct {
   const sg_act_outcomes_t
       *commits; /* NULL selects zero; otherwise the exact committing set. */
   uint64_t failure_set, failure_clear; /* Disjoint updates on noncommit. */
+  unsigned add;   /* Credited units on commit, requires invoice and key. */
+  bool reconcile; /* Unkeyed barrier checks exact multiplicity on attempt. */
 } sg_act_resource_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1453,6 +1458,7 @@ typedef enum {
   SG_ACT_RESOURCE_DOMAIN,
   SG_ACT_RESOURCE_INVARIANT,
   SG_ACT_RESOURCE_DISTINCT,
+  SG_ACT_RESOURCE_INVOICE,
   SG_ACT_RESOURCE_PRECONDITION,
   SG_ACT_FLOW_MISSING,
   SG_ACT_FLOW_DISPATCH,
@@ -1589,6 +1595,7 @@ typedef struct {
       resource_key;       /* First resource violation, source-bank span. */
   uint64_t resource_bits; /* Missing or forbidden facts at that witness. */
   unsigned targeted;      /* Distinct resources reached by keyed attempts. */
+  uint64_t expected_units, posted_units; /* At first invoice witness. */
   unsigned peak_saved, peak_selected;
   size_t largest_payload;
   unsigned payloads;
