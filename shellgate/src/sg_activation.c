@@ -86,6 +86,8 @@ static bool key_equal(const char *s, shell_source_span_t a,
                       shell_source_span_t b) {
   return a.length == b.length && !memcmp(s + a.start, s + b.start, a.length);
 }
+static unsigned lock_index(const sg_act_order_t *o, const char *s,
+                           shell_source_span_t key);
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
@@ -107,6 +109,16 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       f.raw = f.other;
   }
   *raw = f.raw;
+  if (a->rule->lock_order && f.role == SG_ACT_RELEASE) {
+    if (!r->worker || !f.keyed || !f.key.length)
+      return SHELL_DEP_EUNMODELED;
+    unsigned index = lock_index(&a->order, r->source, f.key);
+    uint64_t *held = &a->order.held[r->worker - 1u];
+    if (index == a->order.count || !(*held & (UINT64_C(1) << index)))
+      note(a, SG_ACT_LOCK_OWNERSHIP, r->site, r->ordinal);
+    else if (!f.raw)
+      *held &= ~(UINT64_C(1) << index);
+  }
   if (a->rule->lock_order && f.role == SG_ACT_ACQUIRE) {
     unsigned before = a->order.used;
     if (!f.keyed)

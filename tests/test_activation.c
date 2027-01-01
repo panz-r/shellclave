@@ -887,7 +887,26 @@ static void concurrent_function_lock_order_uses_actual_arguments(void) {
   st_policy_free(work);
 }
 
+static void explicit_release_is_keyed_and_status_sensitive(void) {
+  st_policy_t *ac = shape("ac *"), *rel = shape("rel *");
+  sg_act_form_t f[] = {{.shape = ac, .role = SG_ACT_ACQUIRE, .key = 1},
+                       {.shape = rel, .role = SG_ACT_RELEASE, .key = 1}};
+  sg_act_rule_t rule = {.forms = f, .count = 2, .lock_order = true};
+  const char *s = "f(){ ac a; rel a; ac b; }; g(){ ac b; ac a; }; f & g & wait";
+  CHECK(job_proof(s, &rule).status == SG_EFFECT_NO_MATCH);
+  f[1].raw = 1;
+  CHECK(job_proof(s, &rule).finding == SG_ACT_LOCK_CYCLE);
+  f[1].raw = 0;
+  CHECK(job_proof("f(){ ac a; rel b; }; f & wait", &rule).finding ==
+        SG_ACT_LOCK_OWNERSHIP);
+  s = "f(){ ac a; ac b; rel b; rel a; }; g(){ ac b; ac a; }; f & g & wait";
+  CHECK(job_proof(s, &rule).finding == SG_ACT_LOCK_CYCLE);
+  st_policy_free(ac);
+  st_policy_free(rel);
+}
+
 int main(void) {
+  explicit_release_is_keyed_and_status_sensitive();
   concurrent_function_lock_order_uses_actual_arguments();
   order_cycles_cannot_borrow_a_joined_worker();
   only_success_creates_a_held_lock();

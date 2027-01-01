@@ -17,7 +17,8 @@ typedef enum {
   SG_ACT_PREPARE,
   SG_ACT_USE,
   SG_ACT_JOB,
-  SG_ACT_ACQUIRE
+  SG_ACT_ACQUIRE,
+  SG_ACT_RELEASE
 } sg_act_role_t;
 typedef struct {
   const st_policy_t *shape;
@@ -52,7 +53,8 @@ typedef struct {
   size_t count;
   bool lifo;
   /* Blocking exclusive lock requests in background workers. Successful
-   * acquisitions remain held until worker completion; jobs without a
+   * acquisitions remain held until successful release or worker exit.
+   * Jobs without a
    * proved intervening join may overlap. Cycles indicate potential
    * conflicting order, not proof of deadlock or scheduler behavior. */
   bool lock_order;
@@ -76,6 +78,7 @@ typedef enum {
   SG_ACT_UNDERFLOW,
   SG_ACT_ORDER,
   SG_ACT_UNPREPARED,
+  SG_ACT_LOCK_OWNERSHIP,
   SG_ACT_LOCK_CYCLE,
   SG_ACT_JOB_LIMIT,
   SG_ACT_MISSING_JOIN,
