@@ -4536,6 +4536,16 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     st = sg_ledger_apply(a->ledger, a->rule->ledger, r, &f, &a->result);
     if (st)
       return st;
+    if (a->rule->exit_rule && a->rule->exit_rule->protect) {
+      const sg_act_exit_rule_t *q = a->rule->exit_rule;
+      unsigned live = 0;
+      for (unsigned j = 0; j < a->ledger->count; ++j)
+        live += (a->ledger->rows[j].facts & q->protect) != 0;
+      if (live > a->result.peak_cleanup)
+        a->result.peak_cleanup = live;
+      if (q->live_limit && live > q->live_limit)
+        note(a, SG_ACT_EXIT_PEAK, r->site, r->ordinal);
+    }
     if (a->rule->exit_rule && a->rule->exit_rule->prearmed && !r->exit_action)
       check_pledges(a, r->site, r->ordinal);
   } else if (f.resource)
@@ -6246,6 +6256,9 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->exit_rule && (rule->exit_rule->live_limit) &&
+      !rule->exit_rule->protect)
+    return true;
   if (rule->exit_rule && (rule->exit_rule->after_revision) &&
       !rule->exit_rule->protect)
     return true;

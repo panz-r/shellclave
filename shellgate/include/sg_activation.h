@@ -1833,6 +1833,9 @@ typedef struct {
    * ledger revision issued strictly before the winning installation.
    * No comparison of physical files is implied. */
   bool after_revision;
+  /* Optional upper bound on distinct live protected keys after
+   * each declared transition, independent of the final balance. */
+  unsigned live_limit;
 } sg_act_exit_rule_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -2363,6 +2366,7 @@ typedef enum {
   SG_ACT_EXIT_WRITE,
   SG_ACT_EXIT_UNCOVERED,
   SG_ACT_EXIT_EXCESS,
+  SG_ACT_EXIT_PEAK,
   SG_ACT_EXIT_MISSING,
   SG_ACT_EXIT_BINDING,
   SG_ACT_PAYLOAD_LIMIT,
@@ -2452,7 +2456,8 @@ typedef struct {
   uint64_t executable; /* Disallowed external identity for SG_ACT_TOOL. */
   unsigned ordinal;
   shell_source_span_t site;
-  unsigned resources; /* Distinct keys encountered. */
+  unsigned peak_cleanup; /* Maximum live protected keys after a request. */
+  unsigned resources;    /* Distinct keys encountered. */
   shell_source_span_t
       resource_key;       /* First resource violation, source-bank span. */
   uint64_t resource_bits; /* Missing or forbidden facts at that witness. */
