@@ -271,6 +271,7 @@ typedef struct {
   uint16_t arm_credits[ACT_STEPS + 1];
   unsigned credit_owner[2];
   uint16_t arm_failure[ACT_STEPS + 1], handler_request[2];
+  shell_source_span_t arm_key[ACT_STEPS + 1];
   uint16_t handled[ACT_STEPS + 1];
   uint16_t branch_events[ACT_STEPS + 1], branch_attempts[ACT_STEPS + 1];
   uint16_t last_failure[ACT_STEPS + 1];
@@ -1640,6 +1641,20 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
       a->stage_keys[witness - 1].spent = true;
     if (witness)
       a->retiring[delegated ? 1 : 0] = witness;
+    if (a->rule->arms && a->rule->arms->one_key &&
+        selected_case(a->rule->arms, visit)) {
+      if (!form->keyed)
+        return SHELL_DEP_EUNMODELED;
+      shell_source_span_t *first = a->arm_key + visit->identity;
+      if (!form->key.length ||
+          (first->length && !key_equal(r->source, *first, form->key))) {
+        if (a->result.finding == SG_ACT_CLEAR) {
+          note(a, SG_ACT_ARM_KEY, r->site, r->ordinal);
+          a->result.dispatch_id = visit->identity;
+        }
+      } else
+        *first = form->key;
+    }
     const sg_act_arm_rule_t *policy = a->rule->arms;
     if (policy && policy->steps && selected_case(policy, visit) &&
         a->result.finding == SG_ACT_CLEAR) {
@@ -5218,6 +5233,7 @@ static void close_arm(void *opaque, const shell_act_case_t *v, unsigned ordinal,
   a->arm_failure[id] = 0;
   unsigned credit = a->arm_credits[id];
   a->arm_credits[id] = 0;
+  a->arm_key[id] = (shell_source_span_t){0};
   a->arm_count[id] = 0;
   if (!selected_case(q, v) || a->result.finding != SG_ACT_CLEAR)
     return;

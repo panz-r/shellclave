@@ -94,6 +94,9 @@ typedef struct {
    * each selected arm. Attempt order counts wrapper before helper. */
   const uint64_t *sequence;
   unsigned steps;
+  /* Compare the actual nonempty declared keys of all eligible
+   * handlers within each selected arm. Reset even on a retest. */
+  bool one_key;
 } sg_act_arm_rule_t;
 /* A selected handler requires an active case and an exact subject
  * in this borrowed set. Empty set permits no subject. Byte storage
@@ -2107,6 +2110,7 @@ typedef enum {
   SG_ACT_RESULT_FENCE,
   SG_ACT_ARM_MASKED,
   SG_ACT_ARM_SEQUENCE,
+  SG_ACT_ARM_KEY,
   SG_ACT_RESULT_ORDER,
   SG_ACT_MISSING_HANDLER,
   SG_ACT_RESOURCE_BARRIER,
