@@ -20751,7 +20751,44 @@ static void commit_partition_uses_raw_byte(void) {
   st_policy_free(z);
 }
 
+static void failed_revision_revokes_prior_approval(void) {
+  const char *s = "issue a; drop b || use a";
+  shell_act_entry_t e = clean;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  e.brace_groups = true;
+  st_policy_t *p = shape("issue *"), *b = shape("use *"), *z = shape("drop *");
+  sg_act_resource_t issue = {.set = 1}, use = {.need = 1}, drop = {.clear = 1};
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .resource = &issue},
+                       {.shape = b, .key = 1, .resource = &use},
+                       {.shape = z, .key = 1, .resource = &drop}};
+  sg_act_ledger_t ledger = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .ledger = &ledger};
+  f[2].raw = 7;
+  drop.failure_clear = 1;
+  drop.failure_set = 2;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "issue a; drop a || use a";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH &&
+        got.finding == SG_ACT_RESOURCE_PRECONDITION && (true));
+  use.need = 2;
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && (true));
+  drop.failure_clear = 2;
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_UNKNOWN && (true));
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  failed_revision_revokes_prior_approval();
   commit_partition_uses_raw_byte();
   barrier_requires_all_outstanding_keys();
   keyed_protocol_does_not_borrow_other_resources();

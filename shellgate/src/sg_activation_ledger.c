@@ -53,7 +53,7 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
   if (!x || r->stage || r->worker || form->helper || (x->set & x->clear))
     return SHELL_DEP_EUNMODELED;
   if (!form->keyed) {
-    if (x->set || x->clear || x->commits)
+    if (x->set || x->clear || x->commits || x->failure_set || x->failure_clear)
       return SHELL_DEP_EUNMODELED;
     for (unsigned j = 0; j < l->count; ++j) {
       const sg_resource_slot_t *v = l->rows + j;
@@ -69,6 +69,8 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
   shell_dep_error_t st = locate(l, r->source, form->key, q->initial, &row);
   if (st)
     return st;
+  if (x->failure_set & x->failure_clear)
+    return SHELL_DEP_EUNMODELED;
   result->resources = l->count;
   uint64_t bad = (x->need & ~row->facts) | (x->forbid & row->facts);
   if (bad)
@@ -78,5 +80,7 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
                             : !form->raw;
   if (commits)
     row->facts = (row->facts & ~x->clear) | x->set;
+  else
+    row->facts = (row->facts & ~x->failure_clear) | x->failure_set;
   return SHELL_DEP_OK;
 }
