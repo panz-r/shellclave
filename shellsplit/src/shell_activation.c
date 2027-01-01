@@ -302,6 +302,44 @@ static bool atom(const char *src, shell_source_span_t w) {
   }
   return true;
 }
+static bool slice_decimal(const char *s, unsigned n, unsigned *cursor,
+                          unsigned *out) {
+  unsigned start = *cursor, value = 0;
+  if (start >= n)
+    return false;
+  while (*cursor < n && shell_ascii_digit((unsigned char)s[*cursor])) {
+    if (*cursor - start >= 3u)
+      return false;
+    value = 10u * value + (unsigned)(s[(*cursor)++] - '0');
+  }
+  if (*cursor == start || (*cursor > start + 1u && s[start] == '0'))
+    return false;
+  *out = value;
+  return true;
+}
+static bool vector_slice(const char *s, unsigned n, act_word_t *out) {
+  unsigned p = 2, offset, length = 0;
+  bool negative = false;
+  if (p < n && s[p] == ' ') {
+    ++p;
+    if (p < n && s[p] == '-') {
+      negative = true;
+      ++p;
+    }
+  }
+  if (!slice_decimal(s, n, &p, &offset) || !offset)
+    return false;
+  bool limited = p < n;
+  if (limited && (s[p++] != ':' || !slice_decimal(s, n, &p, &length)))
+    return false;
+  if (p != n)
+    return false;
+  *out = (act_word_t){.role = ACT_VECTOR,
+                      .index = negative ? -(int)offset : (int)offset,
+                      .limited = limited,
+                      .length = length};
+  return true;
+}
 bool act_operand(const char *s, shell_source_span_t w,
                  shell_source_span_t iterator, act_word_t *out) {
   if (!w.length)
@@ -325,6 +363,8 @@ bool act_operand(const char *s, shell_source_span_t w,
         ++w.start;
         w.length -= 2;
       }
+      if (braced && w.length > 2 && !memcmp(s + w.start, "@:", 2))
+        return vector_slice(s + w.start, w.length, out);
       if (spelling(s, w, "@"))
         result = (act_word_t){.role = ACT_VECTOR, .index = 1};
       else if (iterator.length && same(s, w, iterator))

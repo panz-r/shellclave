@@ -289,7 +289,22 @@ static void whole_operands_reject_partial_evaluation(void) {
   CHECK(!act_operand("\"x$1\"", FIELD(0, 5), FIELD(0, 0), &w));
 }
 
+static void slice_role_not_default_operator(void) {
+  act_word_t w;
+  const char *tail = "\"${@:2}\"";
+  CHECK(act_operand(tail, FIELD(0, strlen(tail)), FIELD(0, 0), &w) &&
+        w.role == ACT_VECTOR && w.index == 2 && !w.limited);
+  const char *part = "\"${@: -2:1}\"";
+  CHECK(act_operand(part, FIELD(0, strlen(part)), FIELD(0, 0), &w) &&
+        w.index == -2 && w.limited && w.length == 1);
+  const char *bad[] = {"\"${@:-2}\"", "\"${@:0}\"", "\"${@:1:-1}\"",
+                       "\"${@:i++}\"", "\"${@:01}\""};
+  for (unsigned i = 0; i < sizeof bad / sizeof *bad; ++i)
+    CHECK(!act_operand(bad[i], FIELD(0, strlen(bad[i])), FIELD(0, 0), &w));
+}
+
 int main(void) {
+  slice_role_not_default_operator();
   whole_operands_reject_partial_evaluation();
   tested_call_does_not_suppress_then_branch();
   implicit_for_takes_snapshot_and_last_completed_status();
