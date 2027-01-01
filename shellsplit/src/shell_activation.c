@@ -5400,7 +5400,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       op.kind = spelling(s, r->head, "break") ? ACT_BREAK : ACT_CONTINUE;
       op.value = 1;
       if (r->count &&
-          (r->words->role == ACT_INDEX || r->words->role == ACT_NAMED ||
+          (r->words->role == ACT_CALC || r->words->role == ACT_INDEX ||
+           r->words->role == ACT_NAMED ||
            (r->words->role == ACT_CHOICE || r->words->role == ACT_ELEMENT)))
         op.value = (unsigned char)p->lexical_loops;
       else if (r->count) {
@@ -5763,7 +5764,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
     if (r->words[i].role == ACT_CALC) {
       if (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL &&
           op.kind != ACT_REQUEST && op.kind != ACT_CALL &&
-          op.kind != ACT_REPLACE && op.kind != ACT_SHIFT &&
+          op.kind != ACT_REPLACE && op.kind != ACT_BREAK &&
+          op.kind != ACT_CONTINUE && op.kind != ACT_SHIFT &&
           op.kind != ACT_RETURN_VALUE && op.kind != ACT_TERMINATE_VALUE)
         return SHELL_DEP_EUNMODELED;
     } else if (r->words[i].role == ACT_MATCH) {
