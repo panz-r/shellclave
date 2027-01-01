@@ -230,3 +230,23 @@ shell_dep_error_t act_array_compile(act_program_t *p, unsigned start,
   *after = at + 1u;
   return SHELL_DEP_OK;
 }
+
+bool act_array_word(const char *s, shell_source_span_t w, act_word_t *out) {
+  unsigned at = w.start, end = w.start + w.length;
+  if (w.length < 9 || s[at] != '"' || s[at + 1] != '$' || s[at + 2] != '{' ||
+      s[end - 1] != '"' || s[end - 2] != '}')
+    return false;
+  at += 3u;
+  end -= 2u;
+  bool keys = s[at] == '!';
+  if (keys)
+    ++at;
+  unsigned begin = at;
+  while (at < end && s[at] != '[')
+    ++at;
+  shell_source_span_t name = {begin, at - begin};
+  if (!ordinary(s, name) || end - at != 3u || memcmp(s + at, "[@]", 3))
+    return false;
+  *out = (act_word_t){.role = keys ? ACT_KEYS : ACT_VALUES, .bytes = name};
+  return true;
+}

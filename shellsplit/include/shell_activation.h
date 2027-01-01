@@ -404,6 +404,12 @@ typedef struct {
    * only. Unsupported conversions (including unbacked argv bytes)
    * refuse the route rather than synthesizing a source span. */
   bool saved_results;
+  /* Opt-in ordinary indexed arrays with initially absent, writable,
+   * non-exported names. No special attributes, tracing, asynchronous
+   * jobs or inherited array variables. Explicit canonical decimal
+   * indices only. Nounset off; supported vectors are whole quoted words.
+   * At most eight array slots with SHELL_ACT_ARGS populated cells each. */
+  bool indexed_arrays;
   /* Optional borrowed initial positional vector (excluding $0), not
    * source syntax. Each field must address the immutable source bank;
    * count zero admits NULL fields. Nounset off. No implicit function

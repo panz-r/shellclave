@@ -182,6 +182,7 @@ typedef struct {
   const char *source;
   /* Definition ranges precede the root entry point. */
   unsigned entry, definitions, root_end;
+  bool indexed_arrays;
   bool subshells, has_children, braces;
   const shell_act_args_t *positionals;
   void (*on_remaining)(void *, const char *, shell_act_args_t, unsigned);
@@ -750,4 +751,7 @@ shell_dep_error_t act_array_build(act_jobs_t *, const act_program_t *,
 /* after equals start for a non-array statement. No partial plan on error. */
 shell_dep_error_t act_array_compile(act_program_t *, unsigned, unsigned,
                                     act_link_t, unsigned *) SHELL_NONNULL(1, 5);
+
+bool act_array_word(const char *, shell_source_span_t, act_word_t *)
+    SHELL_NONNULL(1, 3);
 #endif

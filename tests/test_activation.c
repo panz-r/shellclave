@@ -13535,7 +13535,25 @@ static void indexed_initializer_requires_a_complete_bounded_plan(void) {
         !p.count && !p.used);
 }
 
+static void indexed_vectors_are_opt_in_and_do_not_create_phantom_fields(void) {
+  const char *s = "jobs=([9]=b [2]=a [3]=); alpha \"${!jobs[@]}\"; beta "
+                  "\"${jobs[@]}\"; jobs=(); gamma \"${jobs[@]}\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.indexed_arrays = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 3 && seen.fields[0] == 3 && s[seen.arg[0]] == '2' &&
+        seen.fields[1] == 3 && s[seen.arg[1]] == 'a' && !seen.fields[2]);
+  e.indexed_arrays = false;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &(seen_t){0}, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  indexed_vectors_are_opt_in_and_do_not_create_phantom_fields();
   indexed_initializer_requires_a_complete_bounded_plan();
   array_replacement_reads_old_values_and_commits_as_unit();
   dynamic_subscripts_are_checked_decimal_values();
