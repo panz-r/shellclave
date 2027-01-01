@@ -11830,7 +11830,28 @@ static void child_profile_is_opt_in_and_lowers_entire_source(void) {
         seen.count == 2 && s[seen.arg[0]] == 'B' && s[seen.arg[1]] == 'A');
 }
 
+static void scope_flow_does_not_confuse_siblings(void) {
+  const char *s = "f(){ create A; }; ( lookup A; f )";
+  shell_act_entry_t e = clean;
+  st_policy_t *a = shape("lookup *"), *b = shape("create *");
+  sg_act_form_t forms[] = {{.shape = a, .flow_role = SG_ACT_PRODUCE, .key = 1},
+                           {.shape = b, .flow_role = SG_ACT_CONSUME, .key = 1}};
+  sg_act_flow_t flow = {.accepted = {{1}}, .keyed = true};
+  sg_act_rule_t rule = {.forms = forms, .count = 2, .flow = &flow};
+  e.subshells = true;
+  flow.same_shell = true;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "( lookup A ); ( create A )";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding == SG_ACT_FLOW_SCOPE);
+  s = "lookup A; ( create A )";
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).witness.finding ==
+        SG_ACT_FLOW_SCOPE);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  scope_flow_does_not_confuse_siblings();
   child_profile_is_opt_in_and_lowers_entire_source();
   subshell_inventory_ignores_case_closers_and_quotes();
   child_scopes_follow_nesting_and_reentry();

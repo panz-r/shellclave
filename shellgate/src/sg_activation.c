@@ -130,7 +130,7 @@ typedef struct {
   shell_source_span_t key;
   bool pending;
   shell_source_span_t site;
-  unsigned activation, owner;
+  unsigned activation, owner, shell;
   unsigned iteration;
   bool delegated;
 } evidence_t;
@@ -865,6 +865,7 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
                              .ordinal = r->ordinal,
                              .raw = f->raw};
     previous->delegated = delegated;
+    previous->shell = r->child ? r->child->identity : 0;
     previous->owner = owner;
     previous->activation = r->activation;
     previous->iteration = r->iteration ? r->iteration->id : 0;
@@ -885,7 +886,12 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
     note(a, SG_ACT_FLOW_SCOPE, r->site, r->ordinal);
   else if (rule->live_owner && !owns_call(r->call, previous->activation))
     note(a, SG_ACT_FLOW_SCOPE, r->site, r->ordinal);
-  else if (rule->same_activation && previous->activation != r->activation)
+  else if (rule->same_shell &&
+           previous->shell != (r->child ? r->child->identity : 0u)) {
+    if (a->result.finding == SG_ACT_CLEAR)
+      a->result.other_ordinal = previous->ordinal;
+    note(a, SG_ACT_FLOW_SCOPE, r->site, r->ordinal);
+  } else if (rule->same_activation && previous->activation != r->activation)
     note(a, SG_ACT_FLOW_SCOPE, r->site, r->ordinal);
   else if (!(rule->accepted.bits[previous->raw / 64u] &
              (UINT64_C(1) << (previous->raw % 64u))) &&

@@ -489,6 +489,9 @@ typedef struct {
   /* With keyed and owner_name, require this one-based entry field at
    * both endpoints. Missing fields are policy failures. Zero disables. */
   unsigned owner_field;
+  /* Disallow evidence crossing an explicit child shell boundary in
+   * either direction. Output invalidation still crosses that boundary. */
+  bool same_shell;
   bool same_activation; /* Check dynamic invocation, not definition. */
   bool same_pass; /* Both requests must be inside one innermost loop body. */
   bool invalidate_outputs; /* IO output attempts invalidate the current worker
