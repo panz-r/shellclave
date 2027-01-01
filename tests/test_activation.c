@@ -12697,7 +12697,30 @@ static void input_progress_requires_corresponding_shift(void) {
   st_policy_free(p);
 }
 
+static void typed_status_is_not_an_empty_source_span(void) {
+  act_program_t p = {
+      .source = "a X",
+      .count = 4,
+      .ops = {{.head = FIELD(0, 1)},
+              {.kind = ACT_ASSIGN, .head = FIELD(2, 1), .count = 1},
+              {.kind = ACT_FIXED},
+              {.kind = ACT_TERMINATE_VALUE, .words = 1, .count = 1}},
+      .words = {{.role = ACT_RESULT},
+                {.role = ACT_NAMED, .bytes = FIELD(2, 1)}}};
+  for (unsigned i = 0; i < 256; ++i) {
+    seen_t seen = {.status = {(unsigned char)i}};
+    shell_act_report_t report;
+    CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+          report.explicit_exit && report.status == i);
+  }
+  p.ops[3].kind = ACT_REQUEST;
+  p.ops[3].head = FIELD(0, 1);
+  shell_act_report_t r = {0};
+  CHECK(act_analyze(&p, observe, &(seen_t){0}, &r) == SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  typed_status_is_not_an_empty_source_span();
   input_progress_requires_corresponding_shift();
   ordered_input_cannot_skip_a_failed_record();
   tuple_membership_rejects_cross_products();

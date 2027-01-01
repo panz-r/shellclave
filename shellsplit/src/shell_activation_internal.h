@@ -13,7 +13,8 @@ typedef enum {
   ACT_VECTOR,
   ACT_ITERATOR,
   ACT_NAMED,
-  ACT_CHOICE
+  ACT_CHOICE,
+  ACT_RESULT
 } act_role_t;
 typedef struct {
   act_role_t role;
@@ -276,6 +277,7 @@ shell_dep_error_t act_compile(const char *source, size_t length,
 enum { ACT_JOBS = 32 };
 typedef enum {
   ACT_BIND_BYTES,
+  ACT_BIND_RESULT,
   ACT_BIND_UNSET,
   ACT_BIND_JOB,
   ACT_BIND_WRITER
@@ -286,7 +288,14 @@ typedef struct {
   bool latent; /* A bare export does not establish absence at entry. */
   shell_act_glob_t origin; /* Zero pattern length for ordinary bytes. */
   bool exported; /* Attribute of the destination in this dynamic scope. */
-  unsigned token, scope; /* zero is the parent shell */
+  unsigned scope;
+  union {
+    unsigned token;
+    struct {
+      unsigned char byte;
+      unsigned source;
+    } result;
+  };
 } act_binding_t;
 typedef struct {
   uint32_t live, completed;

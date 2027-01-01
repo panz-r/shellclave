@@ -618,7 +618,11 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         current = (act_completion_t){0};
         continue;
       }
-      if (rhs->role == ACT_NAMED) {
+      if (rhs->role == ACT_RESULT) {
+        b.kind = ACT_BIND_RESULT;
+        b.result.byte = current.byte;
+        b.result.source = current.forwarded;
+      } else if (rhs->role == ACT_NAMED) {
         const act_binding_t *source =
             act_lookup(&m->jobs, p->source, rhs->bytes);
         if (!source || source->kind == ACT_BIND_UNSET)
@@ -689,17 +693,26 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       continue;
     }
     if (op->kind == ACT_TERMINATE_VALUE || op->kind == ACT_RETURN_VALUE) {
-      act_values_t values;
-      shell_dep_error_t st =
-          act_expand_bound(&m->jobs, p->source, p->words + op->words, 1, args,
-                           iterator, &values);
-      if (st != SHELL_DEP_OK)
-        return st;
-      if (values.count != 1)
-        return SHELL_DEP_EUNMODELED;
-      st = act_status_operand(p->source, values.fields[0], &raw);
-      if (st != SHELL_DEP_OK)
-        return st;
+      const act_word_t *word = p->words + op->words;
+      const act_binding_t *saved =
+          word->role == ACT_NAMED ? act_lookup(&m->jobs, p->source, word->bytes)
+                                  : NULL;
+      if (saved && saved->kind == ACT_BIND_RESULT) {
+        raw = saved->result.byte;
+        forwarded = saved->result.source;
+      } else {
+        act_values_t values;
+        shell_dep_error_t st =
+            act_expand_bound(&m->jobs, p->source, p->words + op->words, 1, args,
+                             iterator, &values);
+        if (st != SHELL_DEP_OK)
+          return st;
+        if (values.count != 1)
+          return SHELL_DEP_EUNMODELED;
+        st = act_status_operand(p->source, values.fields[0], &raw);
+        if (st != SHELL_DEP_OK)
+          return st;
+      }
     }
     if (op->kind == ACT_TERMINATE_LAST || op->kind == ACT_TERMINATE_BYTE ||
         op->kind == ACT_TERMINATE_VALUE) {
@@ -709,7 +722,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       }
       current = (act_completion_t){
           .byte = op->kind == ACT_TERMINATE_LAST ? current.byte : raw,
-          .forwarded = op->kind == ACT_TERMINATE_LAST ? current.forwarded : 0,
+          .forwarded =
+              op->kind == ACT_TERMINATE_LAST ? current.forwarded : forwarded,
           .reason = ACT_TERMINATE};
       break;
     }
@@ -721,8 +735,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         raw = current.byte;
       unsigned origin = current.forwarded;
       current = act_complete(raw, p->errexit, context.tested, true);
-      if (op->kind == ACT_RETURN_LAST)
-        current.forwarded = origin;
+      current.forwarded = op->kind == ACT_RETURN_LAST ? origin : forwarded;
       break;
     }
     if (op->kind == ACT_BREAK || op->kind == ACT_CONTINUE) {
