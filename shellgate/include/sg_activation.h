@@ -1797,6 +1797,8 @@ typedef struct {
    * stable requires a known registration snapshot and unchanged bytes.
    * late_only additionally requires a deferred operand at each bit. */
   uint16_t stable, late_only;
+  /* Require the tracked mask at EXIT to match the winning installation. */
+  bool same_mask;
 } sg_act_exit_rule_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.

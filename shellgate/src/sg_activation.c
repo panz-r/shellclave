@@ -4776,6 +4776,14 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       }
     }
   }
+  if (a->rule->exit_rule && r->exit_action) {
+    const sg_act_exit_rule_t *q = a->rule->exit_rule;
+    const shell_act_install_t *t = r->installation;
+    if (q->same_mask && (!t->mask_known || !r->mask_known))
+      return SHELL_DEP_EUNMODELED;
+    if (q->same_mask && t->mask != r->mask)
+      note(a, SG_ACT_EXIT_VALUE, r->site, r->ordinal);
+  }
   if (a->rule->require_exit_capture && r->exit_action) {
     if (f.role != SG_ACT_EXIT_FIELD || !f.keyed || !a->rule->exit_name_length)
       return SHELL_DEP_EUNMODELED;
