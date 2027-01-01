@@ -876,6 +876,32 @@ static SHELL_NONNULL(1, 5, 6) shell_dep_error_t
                              (unsigned)q->operand_lengths[0]},
                         name, value;
     bool resolved = false;
+    if (m->stack.depth || m->program->positionals) {
+      shell_source_span_t z = x;
+      if (z.length >= 2 && s[z.start] == '"' &&
+          s[z.start + z.length - 1] == '"') {
+        ++z.start;
+        z.length -= 2;
+      }
+      if (z.length >= 2 && s[z.start] == '$') {
+        ++z.start;
+        --z.length;
+        if (z.length >= 3 && s[z.start] == '{' &&
+            s[z.start + z.length - 1] == '}') {
+          ++z.start;
+          z.length -= 2;
+        } else if (z.length != 1)
+          z.length = 0;
+        unsigned k, at = 0;
+        if (z.length && s[z.start] != '0' &&
+            slice_decimal(s + z.start, z.length, &at, &k) && at == z.length &&
+            k) {
+          value = k <= args.count ? args.fields[k - 1]
+                                  : (shell_source_span_t){x.start, 0};
+          resolved = true;
+        }
+      }
+    }
     if (job_ref(s, x, true, &name) && name.length) {
       const act_binding_t *b = act_lookup(&m->jobs, s, name);
       if (!b || b->latent ||

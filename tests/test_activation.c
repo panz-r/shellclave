@@ -27670,7 +27670,22 @@ static void decimal_subject_uses_live_scalar_bytes(void) {
         seen.match[0].identity == 1);
 }
 
+static void function_match_sees_shift_and_missing_operand(void) {
+  const char *s = "f(){ shift; [[ $1 =~ inv([0-9]+) ]] && bill "
+                  "\"${BASH_REMATCH[1]}\"; }; f x inv19; f inv44";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = e.decimal_matches = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && seen.width[0] == 2 && r.match_attempts == 2 &&
+        r.match_hits == 1 && r.status == 1);
+}
+
 int main(void) {
+  function_match_sees_shift_and_missing_operand();
   decimal_subject_uses_live_scalar_bytes();
   boolean_capture_writes_follow_reached_primaries();
   worker_match_cannot_replace_parent();
