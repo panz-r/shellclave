@@ -2736,7 +2736,32 @@ static void relative_command_never_searches_path(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void access_roles_require_complete_consistent_forms(void) {
+  st_policy_t *p = shape("plan * *");
+  sg_act_access_t access = {.reads = 1};
+  sg_act_form_t f = {
+      .shape = p, .writes_known = true, .write_fields = 2, .access = &access};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  shell_source_span_t fields[] = {FIELD(5, 1), FIELD(7, 1)};
+  shell_act_request_t r = {
+      .source = "plan a b", .command = FIELD(0, 4), .args = {fields, 2}};
+  sg_act_selection_t selection;
+  CHECK(sg_act_select(&r, rule.forms, 1, &selection) == SHELL_DEP_OK &&
+        selection.access == &access);
+  access.metadata = 4;
+  CHECK(sg_act_select(&r, &f, 1, &selection) == SHELL_DEP_EUNMODELED);
+  access.metadata = 0;
+  sg_act_form_t forms[] = {f, f};
+  forms[1].access = NULL;
+  CHECK(sg_act_select(&r, forms, 2, &selection) == SHELL_DEP_EUNMODELED);
+  f.writes_known = false;
+  f.write_fields = 0;
+  CHECK(sg_act_select(&r, &f, 1, &selection) == SHELL_DEP_EUNMODELED);
+  st_policy_free(p);
+}
+
 int main(void) {
+  access_roles_require_complete_consistent_forms();
   relative_command_never_searches_path();
   fixed_builtin_is_not_an_executable();
   function_grants_bind_definitions_not_launch_names();

@@ -23,7 +23,15 @@ typedef enum {
   SG_ACT_EXIT_FIELD,
   SG_ACT_DRAIN
 } sg_act_role_t;
+/* Complete additional direct file accesses. Bits use the same actual
+ * fields as write_fields; roles may overlap. Non-NULL requires
+ * writes_known, including for no writes. Share one immutable contract
+ * between overlapping matches; NULL makes no completeness claim. */
 typedef struct {
+  uint16_t reads, metadata, removals;
+} sg_act_access_t;
+typedef struct {
+  const sg_act_access_t *access;
   const st_policy_t *shape;
   /* Optional identity restriction; zero means this contract applies
    * to every resolution of these precise arguments. */
@@ -49,6 +57,7 @@ typedef struct {
   shell_source_span_t key;
   bool writes_known;
   uint16_t write_fields;
+  const sg_act_access_t *access;
 } sg_act_selection_t;
 /* On success the key span borrows the reached request's source. */
 shell_dep_error_t sg_act_select(const shell_act_request_t *request,
