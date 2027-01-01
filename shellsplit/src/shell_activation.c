@@ -269,8 +269,7 @@ static bool scalar_format(const char *s, shell_source_span_t fmt,
     *out = fmt;
     return true;
   }
-  if (fmt.length < 2 || bytes[0] != '%' || bytes[fmt.length - 1] != 's' ||
-      count > 1)
+  if (fmt.length < 2 || bytes[0] != '%' || bytes[fmt.length - 1] != 's')
     return false;
   unsigned limit = UINT32_MAX;
   if (fmt.length > 2) {
@@ -284,8 +283,16 @@ static bool scalar_format(const char *s, shell_source_span_t fmt,
     }
   }
   *out = count ? fields[0] : (shell_source_span_t){fmt.start, 0};
-  if (out->length > limit)
-    out->length = limit;
+  out->length = 0;
+  for (unsigned j = 0; j < count; j++) {
+    if (!fields[j].length || !limit)
+      continue;
+    if (out->length)
+      return false;
+    *out = fields[j];
+    if (out->length > limit)
+      out->length = limit;
+  }
   return true;
 }
 
