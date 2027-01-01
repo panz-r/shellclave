@@ -228,4 +228,19 @@ shell_dep_error_t act_length_test(const act_jobs_t *state, const char *s,
 shell_dep_error_t act_prepare(const char *source, size_t length,
                               const shell_act_entry_t *entry,
                               act_program_t *out) SHELL_NONNULL(1, 3, 4);
+
+/* A single direct action word with one data field. The plan retains
+ * the two expansion times; no shell text is synthesized or executed. */
+typedef enum {
+  ACT_EXIT_DEFAULT,
+  ACT_EXIT_CAPTURE,
+  ACT_EXIT_LOOKUP,
+  ACT_EXIT_IGNORE
+} act_action_kind_t;
+typedef struct {
+  act_action_kind_t kind;
+  shell_source_span_t command, name, site;
+} act_action_t;
+bool act_action_decode(const char *source, shell_source_span_t word,
+                       act_action_t *out) SHELL_NONNULL(1, 3);
 #endif

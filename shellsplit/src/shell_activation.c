@@ -1286,3 +1286,36 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
   out->character_mode = entry->character_mode;
   return SHELL_DEP_OK;
 }
+
+bool act_action_decode(const char *s, shell_source_span_t word,
+                       act_action_t *out) {
+  if (word.length < 5u)
+    return false;
+  unsigned begin = word.start + 1u, end = word.start + word.length - 1u;
+  char quote = s[word.start];
+  if ((quote != '\'' && quote != '"') || s[end] != quote)
+    return false;
+  unsigned at = begin;
+  while (at < end && s[at] != ' ' && s[at] != '\t')
+    ++at;
+  shell_source_span_t command = {begin, at - begin};
+  if (!atom(s, command) ||
+      shell_source_word_is_builtin(s + command.start, command.length) ||
+      spelling(s, command, "time") || spelling(s, command, "coproc"))
+    return false;
+  unsigned arg = blanks(s, at, end);
+  if (arg == end)
+    return false;
+  bool capture = quote == '"';
+  if (capture && s[arg] != '$')
+    return false;
+  shell_source_span_t name;
+  if (!job_ref(s, (shell_source_span_t){arg, end - arg}, capture, &name) ||
+      !name.length)
+    return false;
+  *out = (act_action_t){.kind = capture ? ACT_EXIT_CAPTURE : ACT_EXIT_LOOKUP,
+                        .command = command,
+                        .name = name,
+                        .site = word};
+  return true;
+}

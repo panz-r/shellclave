@@ -1403,7 +1403,23 @@ static void byte_cap_is_not_a_character_cap(void) {
   st_policy_free(label);
 }
 
+static void action_decoder_preserves_two_expansion_times(void) {
+  const char *a = "\"receipt $id\"", *b = "'receipt \"$id\"'";
+  act_action_t plan;
+  CHECK(act_action_decode(a, FIELD(0, strlen(a)), &plan) &&
+        plan.kind == ACT_EXIT_CAPTURE && plan.name.length == 2 &&
+        !memcmp(a + plan.command.start, "receipt", 7));
+  CHECK(act_action_decode(b, FIELD(0, strlen(b)), &plan) &&
+        plan.kind == ACT_EXIT_LOOKUP && !memcmp(b + plan.name.start, "id", 2));
+  const char *bad[] = {"'receipt $id'",          "\"receipt $id; next\"",
+                       "'receipt \"$id\" more'", "\"receipt $!\"",
+                       "'eval \"$id\"'",         "'receipt \"$x\"; other'"};
+  for (unsigned j = 0; j < sizeof bad / sizeof *bad; ++j)
+    CHECK(!act_action_decode(bad[j], FIELD(0, strlen(bad[j])), &plan));
+}
+
 int main(void) {
+  action_decoder_preserves_two_expansion_times();
   byte_cap_is_not_a_character_cap();
   locale_guard_qualifies_actual_request_count();
   locale_setup_is_explicit_and_scoped();
