@@ -2455,6 +2455,20 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
                                 .ordinal = r->ordinal});
   return SHELL_DEP_OK;
 }
+static void audit_retire(void *opaque, const shell_act_join_t *join,
+                         unsigned ordinal) {
+  audit_t *a = opaque;
+  const sg_act_reap_t *q = a->rule->reap;
+  uint32_t selected = join->retired & a->jobs;
+  uint32_t owner = join->owner ? UINT32_C(1) << (join->owner - 1u) : 0;
+  uint32_t lost = selected & ~owner;
+  a->result.reported |= selected & owner;
+  a->result.discarded |= lost;
+  if (q->require_result && lost && a->result.finding == SG_ACT_CLEAR) {
+    a->result.joined_worker = shell_ctz64(lost) + 1u;
+    note(a, SG_ACT_REAP_DISCARDED, join->site, ordinal);
+  }
+}
 static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     collect_job(audit_t *a, const shell_act_request_t *r,
                 const sg_act_selection_t *f) {
@@ -3967,6 +3981,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
     p.on_open = audit_open;
     if (rule->stream)
       p.on_print = audit_print;
+    if (rule->reap)
+      p.on_retire = audit_retire;
     p.observer = &a;
     if (rule->branch)
       p.on_branch = close_branch;
@@ -4098,6 +4114,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
     p.on_open = audit_open;
     if (rule->stream)
       p.on_print = audit_print;
+    if (rule->reap)
+      p.on_retire = audit_retire;
     p.observer = &a;
     if (rule->branch)
       p.on_branch = close_branch;
