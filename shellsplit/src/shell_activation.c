@@ -2496,11 +2496,30 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
               memchr(p->source + image.start, '/', image.length))
             return SHELL_DEP_EUNMODELED;
           if ((mode != SHELL_ACT_NOT_FOUND && mode != SHELL_ACT_UNUSABLE) ||
-              op->override_path || op->environment_name.length ||
-              op->capture.length)
+              op->override_path || op->environment_name.length)
             return SHELL_DEP_EUNMODELED;
           ++m->report.image_failures;
           raw = mode == SHELL_ACT_UNUSABLE ? 126u : 127u;
+          if (op->capture.length) {
+            /* Only the diagnostic channel is written; capture grammar excludes
+             * merging. */
+            act_binding_t empty = {.name = op->capture,
+                                   .value = {op->capture.start, 0}};
+            st = op->declare_capture
+                     ? act_declare(&m->jobs, p->source, empty, m->stack.depth)
+                     : act_store(&m->jobs, p->source, empty);
+            if (!st && op->exporting)
+              st = act_export(&m->jobs, p->source, op->capture, true);
+            if (st)
+              return st;
+            if (op->declare_capture || op->exporting)
+              raw = 0;
+            ++m->report.captures;
+            write_event(m, op, op->capture, (shell_source_span_t){0}, 0, 0);
+            binding_event(m, op->capture);
+            setup_failed = true;
+            goto complete_command;
+          }
           if (m->execfail && !m->child && !m->stage && !m->worker) {
             setup_failed = true;
             goto complete_command;

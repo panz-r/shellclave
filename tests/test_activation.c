@@ -24997,7 +24997,31 @@ failed_image_in_a_child_ignores_parent_execfail_but_returns_its_byte(void) {
         r.last_pipeline.image_failed == 1 && !r.last_pipeline.requests[0]);
 }
 
+static void
+failed_image_capture_replaces_stale_bytes_and_preserves_declaration_masking(
+    void) {
+  const char *s = "x=stale; x=$(exec missing) || test -z \"$x\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.handoffs = true;
+  unsigned image_mode = SHELL_ACT_NOT_FOUND;
+  e.image_outcomes = image_result;
+  e.image_context = &image_mode;
+  e.scalar_output = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(!seen.count && r.captures == 1 && !r.status && !r.fatal_image &&
+        !r.captured_bytes && r.image_failures == 1);
+  s = "f(){ local x=$(exec missing) && test -z \"$x\"; }; f";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_OK &&
+        r.captures == 1 && r.image_failures == 1 && !r.status);
+}
+
 int main(void) {
+  failed_image_capture_replaces_stale_bytes_and_preserves_declaration_masking();
   failed_image_in_a_child_ignores_parent_execfail_but_returns_its_byte();
   execfail_controls_only_the_failed_attempt_not_the_successor_status();
   fatal_exec_reaches_exit_with_the_inner_activation_still_visible();
