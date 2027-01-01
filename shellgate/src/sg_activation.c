@@ -153,6 +153,12 @@ typedef struct {
   sg_act_order_t order;
   sg_act_writes_t writes;
   struct {
+    sg_act_path_t path;
+    unsigned serial;
+  } truncated[SHELL_ACT_EVENTS];
+  unsigned truncations;
+  bool unknown_truncation;
+  struct {
     shell_source_span_t site;
     unsigned ordinal;
   } launches[ACT_JOBS];
@@ -245,7 +251,7 @@ static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
                                     bool ok) {
   audit_t *a = opaque;
   const sg_act_rule_t *rule = a->rule;
-  (void)ok;
+  bool truncates = ok && q->mode == SHELL_ACT_TRUNCATE && rule->check_channels;
   bool workspace =
       q->worker && (rule->workspace_access ||
                     (rule->workspace_outputs && q->mode != SHELL_ACT_INPUT));
@@ -268,11 +274,35 @@ static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
     if (st != SHELL_DEP_OK)
       return st;
   }
-  if (!rule->check_access && !workspace && !track)
+  if (!rule->check_access && !workspace && !track && !truncates)
     return SHELL_DEP_OK;
   sg_act_path_t path;
-  if (!sg_act_path_resolve(&view, 0, rule->cwd, &path))
-    return SHELL_DEP_EUNMODELED;
+  if (!sg_act_path_resolve(&view, 0, rule->cwd, &path)) {
+    if (rule->check_access || workspace || track)
+      return SHELL_DEP_EUNMODELED;
+    a->unknown_truncation = true;
+    return SHELL_DEP_OK;
+  }
+  if (truncates) {
+    unsigned at = 0, limit = a->truncations;
+    while (at < limit) {
+      unsigned mid = at + (limit - at) / 2;
+      if (sg_act_path_compare(&a->truncated[mid].path, &path) < 0)
+        at = mid + 1;
+      else
+        limit = mid;
+    }
+    if (at == a->truncations ||
+        sg_act_path_compare(&a->truncated[at].path, &path)) {
+      if (a->truncations == SHELL_ACT_EVENTS)
+        return SHELL_DEP_ETRUNC;
+      memmove(a->truncated + at + 1, a->truncated + at,
+              (a->truncations - at) * sizeof *a->truncated);
+      ++a->truncations;
+      a->truncated[at].path = path;
+    }
+    a->truncated[at].serial = q->serial;
+  }
   if (workspace) {
     bool inside;
     shell_dep_error_t status = workspace_output(rule, &view, &path, &inside);
@@ -733,6 +763,20 @@ static bool fd_path(const shell_act_request_t *r, const shell_act_fd_t *fd,
   shell_act_request_t view = {.source = r->source, .args = {&fd->path, 1}};
   return sg_act_path_resolve(&view, 0, cwd, out);
 }
+static unsigned truncation(const audit_t *a, const sg_act_path_t *key) {
+  unsigned low = 0, high = a->truncations;
+  while (low < high) {
+    unsigned mid = low + (high - low) / 2;
+    int cmp = sg_act_path_compare(key, &a->truncated[mid].path);
+    if (!cmp)
+      return a->truncated[mid].serial;
+    if (cmp < 0)
+      high = mid;
+    else
+      low = mid + 1;
+  }
+  return 0;
+}
 static shell_dep_error_t check_channels(audit_t *a,
                                         const shell_act_request_t *r,
                                         const sg_act_selection_t *form) {
@@ -742,6 +786,22 @@ static shell_dep_error_t check_channels(audit_t *a,
         c->explicit_input | c->separate | c->distinct_files | c->same_key) >>
        SHELL_ACT_FDS))
     return SHELL_DEP_EUNMODELED;
+  if (c->protect_reads) {
+    if (!form->access || (form->access->reads && a->unknown_truncation))
+      return SHELL_DEP_EUNMODELED;
+    for (unsigned mask = form->access->reads; mask; mask &= mask - 1u) {
+      unsigned j = shell_ctz64(mask);
+      sg_act_path_t key;
+      if (!sg_act_path_resolve(r, j, a->rule->cwd, &key))
+        return SHELL_DEP_EUNMODELED;
+      unsigned serial = truncation(a, &key);
+      if (serial && a->result.finding == SG_ACT_CLEAR) {
+        note(a, SG_ACT_CLOBBER, r->site, r->ordinal);
+        a->result.open_serial = serial;
+        a->result.output_field = j + 1;
+      }
+    }
+  }
   for (unsigned i = 0; i < SHELL_ACT_FDS; i++) {
     unsigned bit = 1u << i;
     const shell_act_fd_t *slot = r->fds->slot + i;

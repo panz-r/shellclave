@@ -8405,7 +8405,66 @@ static void helper_input_cannot_be_inferred_from_the_parent(void) {
   st_policy_free(inner);
 }
 
+static void input_history_sees_displaced_and_prelaunch_truncation(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  st_policy_t *p = shape("alpha *");
+  sg_act_channels_t channels = {0};
+  sg_act_form_t form = {.shape = p, .channels = &channels};
+  sg_act_rule_t rule = {
+      .forms = &form, .count = 1, .check_channels = true, .cwd = {"/work", 5}};
+  const char *s;
+  sg_act_result_t r;
+  sg_act_access_t access = {.reads = 1};
+  form.access = &access;
+  form.writes_known = true;
+  channels.protect_reads = true;
+  s = "alpha log >/work/log 1>&2";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_CLOBBER && r.open_serial == 1 &&
+        r.output_field == 1);
+  s = ": >log <bad; alpha log";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_CLOBBER);
+  s = ": >>log; alpha log";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = ": >bad; alpha bad";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = "false && : >log; alpha log";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  form.access = NULL;
+  s = "alpha log";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
+static void separation_ignores_unresolved_truncations(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  st_policy_t *p = shape("alpha");
+  sg_act_channels_t channels = {0};
+  sg_act_form_t form = {.shape = p, .channels = &channels};
+  sg_act_rule_t rule = {
+      .forms = &form, .count = 1, .check_channels = true, .cwd = {"/work", 5}};
+  const char *s;
+  sg_act_result_t r;
+  rule.cwd = (sg_effect_operand_bytes_t){0};
+  channels.separate = 6;
+  s = "alpha >log";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+}
+
 int main(void) {
+  separation_ignores_unresolved_truncations();
+  input_history_sees_displaced_and_prelaunch_truncation();
   helper_input_cannot_be_inferred_from_the_parent();
   mapped_file_channel_tracks_actual_key_after_shift();
   different_descriptions_can_target_the_same_name();

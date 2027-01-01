@@ -85,7 +85,10 @@ typedef struct {
  * condition. A grant describes a capability, never actual byte use. */
 typedef struct {
   unsigned readable, writable, closed;
-  unsigned same_key; /* Each marked file must equal the lexical key operand. */
+  bool protect_reads; /* No earlier successful truncating open of a direct
+                       * declared read key in submission order. Not physical
+                       * file identity. */
+  unsigned same_key;  /* Each marked file must equal the lexical key operand. */
   unsigned distinct_files; /* Require pairwise distinct lexical file names. */
   unsigned separate;       /* Require live, pairwise distinct descriptions. */
   unsigned explicit_input; /* Require readable file or implicit worker null. */
@@ -516,6 +519,7 @@ typedef enum {
   SG_ACT_CLEAR,
   SG_ACT_SETUP,
   SG_ACT_CHANNEL,
+  SG_ACT_CLOBBER,
   SG_ACT_HANDLER,
   SG_ACT_EXTRA_HANDLER,
   SG_ACT_MISSING_HANDLER,
@@ -587,7 +591,8 @@ typedef struct {
   unsigned payloads;
   unsigned target;      /* One-based closure witness; zero for direct fields. */
   unsigned fd;          /* Final descriptor at a channel witness. */
-  unsigned open_serial; /* One-based setup witness; output_field is zero. */
+  unsigned open_serial; /* One-based setup witness; on clobber, identifies the
+                           prior open. */
   unsigned denied; /* Missing operation bits at the first access witness. */
   unsigned other_ordinal; /* Earlier lock edge or conflicting write. */
   unsigned output_count,
