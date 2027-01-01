@@ -649,8 +649,12 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         return st;
       for (unsigned j = 0; j < row.count; ++j) {
         shell_source_span_t name = p->words[op->words + j].bytes;
-        st = act_store(&m->jobs, p->source,
-                       (act_binding_t){.name = name, .value = row.fields[j]});
+        st = act_store(
+            &m->jobs, p->source,
+            (act_binding_t){.name = name,
+                            .value = row.fields[j],
+                            .row = {(uint16_t)(m->report.record_reads + 1u),
+                                    (unsigned char)(j + 1u)}});
         if (st != SHELL_DEP_OK)
           return st;
         binding_event(m, name);
@@ -1953,6 +1957,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           .glob_count = projected.used,
           .site = op->site,
           .command = op->head,
+          .rows = projected.rows,
           .suppliers = projected.suppliers,
           .args = {projected.values.fields, projected.values.count},
           .ordinal = m->report.requests,

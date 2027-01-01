@@ -37,6 +37,12 @@ shell_dep_error_t shell_act_slice(shell_act_args_t args, int offset,
                                   bool limited, unsigned length,
                                   shell_act_args_t *out) SHELL_NONNULL(5);
 
+/* Compact evidence for one assigned field. identity is the one-based
+ * read occurrence, column the one-based target slot. Zero is no proof. */
+typedef struct {
+  uint16_t identity;
+  unsigned char column;
+} shell_act_row_ref_t;
 typedef struct shell_act_environment shell_act_environment_t;
 /* One additional stable directory spelling ending in '/'. Each
  * complete returned path (prefix plus basename) must already occur in
@@ -282,6 +288,7 @@ typedef struct {
   /* Optional callback-lifetime array parallel to args. One plus
    * supplying external ordinal for proven capture forwarding only.
    * Zero or no array is no evidence, not proof of unrelatedness. */
+  const shell_act_row_ref_t *rows; /* Borrowed parallel to args or NULL. */
   const unsigned char *suppliers;
   shell_act_cursor_t *cursor; /* Borrow only for this direct model call. */
   shell_act_output_t *output; /* NULL outside command substitution. */

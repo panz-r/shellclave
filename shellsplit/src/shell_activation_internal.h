@@ -335,6 +335,7 @@ typedef struct {
   shell_source_span_t name, value;
   act_binding_kind_t kind;
   bool latent; /* A bare export does not establish absence at entry. */
+  shell_act_row_ref_t row;
   unsigned char supplier;  /* One plus external capture ordinal. */
   shell_act_glob_t origin; /* Zero pattern length for ordinary bytes. */
   bool exported; /* Attribute of the destination in this dynamic scope. */
@@ -597,6 +598,7 @@ typedef struct {
   shell_act_glob_t events[SHELL_ACT_ARGS];
   unsigned used;
   bool failed;
+  shell_act_row_ref_t rows[SHELL_ACT_ARGS];
 } act_globs_t;
 shell_dep_error_t act_glob_args(const char *source, const act_jobs_t *state,
                                 const act_word_t *words, unsigned count,

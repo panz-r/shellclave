@@ -45,6 +45,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
           f->channels != selected->channels ||
           f->handler != selected->handler ||
           f->flow_role != selected->flow_role ||
+          f->delivery != selected->delivery ||
           f->consume != selected->consume || f->receipt != selected->receipt ||
           f->output != selected->output || f->cost != selected->cost ||
           f->change != selected->change || f->attempt != selected->attempt ||
@@ -82,6 +83,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
                               .flow_role = selected->flow_role,
                               .receipt = selected->receipt,
                               .output = selected->output,
+                              .delivery = selected->delivery,
                               .consume = selected->consume,
                               .cost = selected->cost,
                               .change = selected->change,
@@ -154,6 +156,7 @@ typedef struct {
   const sg_act_rule_t *rule;
   const shell_act_args_t *inputs;
   unsigned queue_origin;
+  unsigned char row_number[ACT_STEPS + 1];
   const shell_record_domain_t *domain;
   uint32_t reserved[ACT_JOBS];
   unsigned char disk[64];
@@ -2222,6 +2225,23 @@ static shell_dep_error_t use_receipt(audit_t *a, const shell_act_request_t *r,
   return SHELL_DEP_OK;
 }
 
+static shell_dep_error_t delivery_event(audit_t *a,
+                                        const shell_act_request_t *r,
+                                        const sg_act_selection_t *form) {
+  const sg_act_delivery_t *d = form->delivery;
+  if (!a->rule->queue || !d->field || d->field > r->args.count)
+    return SHELL_DEP_EUNMODELED;
+  shell_act_row_ref_t ref =
+      r->rows ? r->rows[d->field - 1u] : (shell_act_row_ref_t){0};
+  unsigned number = r->rows ? a->row_number[ref.identity] : 0u;
+  if (!number)
+    note(a, SG_ACT_QUEUE_SOURCE, r->site, r->ordinal);
+  else if (d->column && d->column != ref.column)
+    note(a, SG_ACT_QUEUE_COLUMN, r->site, r->ordinal);
+  else
+    a->result.delivered |= UINT64_C(1) << (number - 1u);
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
@@ -2644,6 +2664,11 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       if (!contract->success_only || !f.raw)
         ++a->frames[d].credit;
     }
+  }
+  if (f.delivery) {
+    st = delivery_event(a, r, &f);
+    if (st != SHELL_DEP_OK)
+      return st;
   }
   if (f.receipt) {
     st = use_receipt(a, r, f.receipt);
@@ -3344,6 +3369,7 @@ static void audit_record(void *opaque, const act_record_event_t *event) {
       a->result.row = j + 1u;
       note(a, SG_ACT_QUEUE_REREAD, event->site, event->ordinal);
     }
+    a->row_number[event->identity] = (unsigned char)(j + 1u);
     a->result.read_rows |= UINT64_C(1) << j;
     return;
   }
@@ -3878,7 +3904,7 @@ shell_dep_error_t sg_act_helper_select(const shell_act_request_t *parent,
   st = sg_act_select(&child, spec->forms, spec->count, &f);
   if (st != SHELL_DEP_OK)
     return st;
-  if (f.helper || f.receipt || f.role != SG_ACT_OTHER)
+  if (f.helper || f.receipt || f.delivery || f.role != SG_ACT_OTHER)
     return SHELL_DEP_EUNMODELED;
   if (spec->same_channels)
     child.fds = parent->fds;

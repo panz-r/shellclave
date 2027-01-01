@@ -467,6 +467,11 @@ typedef struct {
   bool guard_only; /* Declared external reads must not spend any queue bytes. */
   bool single_open; /* All nonempty read visits share an origin. */
 } sg_act_queue_t;
+/* One-based actual field and optional one-based source column.
+ * A delivery needs a whole physical read from rule.queue. */
+typedef struct {
+  unsigned field, column;
+} sg_act_delivery_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
   /* NULL declares no nested invocation; otherwise a single successful
@@ -493,11 +498,12 @@ typedef struct {
   /* NULL denotes an inert form. Direct foreground changes only;
    * no inferred ordering for concurrent or wrapped changes. */
   const sg_act_change_t *change;
-  const sg_act_consume_t *consume; /* Required under IO inputs. */
-  const sg_act_receipt_t *receipt; /* NULL without a use condition. */
-  const sg_act_output_t *output;   /* NULL provides no capture evidence. */
-  const sg_act_cost_t *cost;       /* Required by a window, zero is explicit. */
-  bool decision_event; /* Direct request selected for branch checking. */
+  const sg_act_delivery_t *delivery; /* NULL without a delivery. */
+  const sg_act_consume_t *consume;   /* Required under IO inputs. */
+  const sg_act_receipt_t *receipt;   /* NULL without a use condition. */
+  const sg_act_output_t *output;     /* NULL provides no capture evidence. */
+  const sg_act_cost_t *cost; /* Required by a window, zero is explicit. */
+  bool decision_event;       /* Direct request selected for branch checking. */
   sg_act_checkpoint_t checkpoint; /* Mutually exclusive with input_event. */
   bool input_event; /* Direct request references submitted input. */
   bool frame_event; /* Select the direct command for call-local checks. */
@@ -570,11 +576,12 @@ typedef struct {
   /* NULL denotes an inert form. Direct foreground changes only;
    * no inferred ordering for concurrent or wrapped changes. */
   const sg_act_change_t *change;
-  const sg_act_consume_t *consume; /* Required under IO inputs. */
-  const sg_act_receipt_t *receipt; /* NULL without a use condition. */
-  const sg_act_output_t *output;   /* NULL provides no capture evidence. */
-  const sg_act_cost_t *cost;       /* Required by a window, zero is explicit. */
-  bool decision_event; /* Direct request selected for branch checking. */
+  const sg_act_delivery_t *delivery; /* NULL without a delivery. */
+  const sg_act_consume_t *consume;   /* Required under IO inputs. */
+  const sg_act_receipt_t *receipt;   /* NULL without a use condition. */
+  const sg_act_output_t *output;     /* NULL provides no capture evidence. */
+  const sg_act_cost_t *cost; /* Required by a window, zero is explicit. */
+  bool decision_event;       /* Direct request selected for branch checking. */
   sg_act_checkpoint_t checkpoint; /* Mutually exclusive with input_event. */
   bool input_event; /* Direct request references submitted input. */
   bool frame_event; /* Select the direct command for call-local checks. */
@@ -1162,6 +1169,8 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_QUEUE_COLUMN,
+  SG_ACT_QUEUE_SOURCE,
   SG_ACT_QUEUE_REOPEN,
   SG_ACT_QUEUE_DRAIN,
   SG_ACT_QUEUE_REREAD,
@@ -1331,6 +1340,7 @@ typedef struct {
   shell_source_span_t
       write_name;     /* Resolved destination at first output violation. */
   uint64_t consumed;  /* External bytes across direct declared demands. */
+  uint64_t delivered; /* Physical queue rows sent to selected tools. */
   uint64_t read_rows; /* Bit i is a matching physical record read. */
   unsigned row;       /* One plus queue witness index, zero when unavailable. */
   uint64_t entry_state; /* Route-local volatile snapshot. */

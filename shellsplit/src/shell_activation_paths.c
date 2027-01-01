@@ -164,6 +164,7 @@ shell_dep_error_t act_glob_args(const char *s, const act_jobs_t *state,
         const act_binding_t *b = act_lookup(state, s, w->bytes);
         if (v.values.count == SHELL_ACT_ARGS)
           return SHELL_DEP_ETRUNC;
+        v.rows[v.values.count] = b->row;
         v.suppliers[v.values.count] = b->supplier;
         if (b->origin.pattern.length) {
           if (v.used == SHELL_ACT_ARGS)
