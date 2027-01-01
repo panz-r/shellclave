@@ -313,6 +313,7 @@ typedef struct {
   uint64_t records; /* Exact delimiter count, excluding any tail. */
   bool bound_record;
   uint64_t max_record; /* Payload bytes, delimiter excluded. */
+  bool nonempty;       /* Reject zero-length completed records. */
 } sg_act_transcript_t;
 /* Policy over successfully materialized scalar outputs, not arbitrary
  * shell assignments. Names and values borrow the source bank. */
@@ -1262,6 +1263,7 @@ typedef enum {
   SG_ACT_STREAM_TAIL,
   SG_ACT_STREAM_ROWS,
   SG_ACT_STREAM_WIDTH,
+  SG_ACT_STREAM_EMPTY,
   SG_ACT_TRANSCRIPT,
   SG_ACT_WRITE_ARGUMENT,
   SG_ACT_WRITE_BUDGET,

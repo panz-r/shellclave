@@ -3310,6 +3310,8 @@ static void audit_print(void *opaque, const act_print_t *event) {
         (unsigned char)bytes->bytes[bytes->length - 1] != q->delimiter;
   for (unsigned j = 0; j < bytes->length; ++j)
     if ((unsigned char)bytes->bytes[j] == q->delimiter) {
+      if (q->nonempty && !a->result.tail_bytes)
+        note(a, SG_ACT_STREAM_EMPTY, event->site, event->ordinal);
       ++a->result.records;
       a->result.tail_bytes = 0;
     } else if (++a->result.tail_bytes > a->result.longest_record)

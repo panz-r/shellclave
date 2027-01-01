@@ -18853,6 +18853,26 @@ static void record_width_includes_a_partial_tail(void) {
   CHECK(got.finding == SG_ACT_STREAM_WIDTH && got.longest_record == 5);
 }
 
+static void empty_record_between_calls_is_visible(void) {
+  const char *s = "printf a; printf '\\n'";
+  shell_act_entry_t e = clean;
+  shell_act_io_t io = {.print_stream = true,
+                       .read_mask = 1,
+                       .write_mask = 6,
+                       .resolve = io_answer};
+  e.io = &io;
+  e.scalar_output = true;
+  e.extended_loops = true;
+  e.brace_groups = true;
+  sg_act_transcript_t stream = {.delimiter = '\n', .nonempty = true};
+  sg_act_rule_t rule = {.stream = &stream};
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "printf 'a\\n'; printf '\\n'";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_STREAM_EMPTY);
+}
+
 static void empty_number_writes_zero_but_fails(void) {
   const char *s = "printf '%d' '' || printf failed";
   shell_act_entry_t e = clean;
@@ -18877,6 +18897,7 @@ static void empty_number_writes_zero_but_fails(void) {
 
 int main(void) {
   empty_number_writes_zero_but_fails();
+  empty_record_between_calls_is_visible();
   record_width_includes_a_partial_tail();
   repeated_formats_count_records_not_calls();
   transcript_framing_can_cross_calls();
