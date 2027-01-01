@@ -213,6 +213,9 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
     return SHELL_DEP_EUNMODELED;
   if (x->revision && !form->keyed)
     return SHELL_DEP_EUNMODELED;
+  if ((x->commit_only && !x->revoke) ||
+      (x->revoke && (!form->keyed || (x->revision && x->revision->issue))))
+    return SHELL_DEP_EUNMODELED;
   if (!form->keyed) {
     if (x->set || x->clear || x->commits || x->failure_set || x->failure_clear)
       return SHELL_DEP_EUNMODELED;
@@ -300,6 +303,8 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
       witness(result, r, row->key, SG_ACT_RESOURCE_VERSION, 0);
     }
   }
+  if (x->revoke && (!x->commit_only || commits))
+    row->revision = (shell_source_span_t){0};
   if (token) {
     if (x->retry_after && l->token_count == previous &&
         !(x->retry_after->bits[token->previous / 64u] &

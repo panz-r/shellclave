@@ -673,6 +673,9 @@ typedef struct {
                 the first commit for this token. All protocol and attempt checks
                 still run. */
   const sg_act_revision_t *revision; /* Optional borrowed receipt contract. */
+  bool revoke,
+      commit_only; /* Invalidate the selected resource revision on attempt or
+                      only on commit. Cannot issue in the same step. */
 } sg_act_resource_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
