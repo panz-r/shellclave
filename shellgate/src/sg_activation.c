@@ -3632,6 +3632,16 @@ static void product_claim(audit_t *a, const shell_act_request_t *r,
     a->result.product_rank = shell_ctz64(due) + 1u;
   }
   a->result.claimed_ranks |= bit;
+  unsigned pending =
+      shell_popcount64(a->result.claimed_ranks & ~a->result.retired_ranks);
+  if (pending > a->result.peak_ranks)
+    a->result.peak_ranks = pending;
+  if (a->rule->product->bound_pending &&
+      pending > a->rule->product->pending_limit &&
+      a->result.finding == SG_ACT_CLEAR) {
+    tuple_note(a, r, SG_ACT_PRODUCT_CAPACITY, field);
+    a->result.product_rank = ref.rank + 1u;
+  }
 }
 static void axis_authority(audit_t *a, const shell_act_request_t *r,
                            unsigned at, const sg_act_tuples_t *q) {

@@ -1050,6 +1050,8 @@ typedef struct {
   unsigned limit_axis,
       max_per_choice; /* Optional one-based axis and nonzero cap on distinct
                          targeted ranks per alternative, including failures. */
+  bool bound_pending;
+  unsigned pending_limit; /* Peak distinct claimed ranks not yet retired. */
 } sg_act_product_rule_t;
 struct sg_act_companion {
   bool dispatched, by_argument; /* Innermost case must match this option
@@ -2157,6 +2159,7 @@ typedef enum {
   SG_ACT_PRODUCT_FANOUT,
   SG_ACT_PRODUCT_REVISION,
   SG_ACT_PRODUCT_SEAL,
+  SG_ACT_PRODUCT_CAPACITY,
   SG_ACT_TUPLE_WIDTH,
   SG_ACT_TUPLE_DENIED,
   SG_ACT_TUPLE_AXES,
@@ -2297,6 +2300,7 @@ typedef struct {
   uint64_t attempted_ranks; /* Includes uncredited outcomes. */
   uint64_t
       retired_ranks; /* Inclusive acknowledged prefix, excluding null ranks. */
+  unsigned peak_ranks; /* Maximum outstanding distinct ranks. */
   uint64_t required_ranks, claimed_ranks; /* Bit j names raw rank j. */
   unsigned product_rank;                  /* First problematic rank plus one. */
   unsigned checked_tuples,
