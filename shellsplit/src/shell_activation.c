@@ -1349,6 +1349,14 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
           return SHELL_DEP_EUNMODELED;
       }
       p->uses_patterns = true;
+    } else if (spelling(s, r->head, "set") && r->count == 1 &&
+               r->words[0].role == ACT_LITERAL &&
+               (spelling(s, r->words[0].bytes, "-f") ||
+                spelling(s, r->words[0].bytes, "+f"))) {
+      op.kind =
+          spelling(s, r->words[0].bytes, "-f") ? ACT_GLOB_SET : ACT_GLOB_CLEAR;
+      op.value = SHELL_ACT_OFF;
+      p->uses_patterns = true;
     } else if (spelling(s, r->head, "set")) {
       if (!function || !r->count || r->words[0].role != ACT_LITERAL ||
           !spelling(s, r->words[0].bytes, "--"))

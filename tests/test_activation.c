@@ -4768,7 +4768,26 @@ static void quiet_option_tests_control_reachability(void) {
         !seen.fields[1]);
 }
 
+static void noglob_disables_even_failglob(void) {
+  const char *s =
+      "shopt -s nullglob failglob; set -f; op *.z; set +f; op *.z; op skipped"
+      "a.xb.x";
+  unsigned n = 70;
+  shell_source_span_t names[] = {FIELD(70, 3), FIELD(73, 3)};
+  shell_act_directory_t dir = {.names = names, .count = 2};
+  shell_act_entry_t e = clean;
+  e.directory = &dir;
+  e.bank_size = strlen(s);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 1 && seen.fields[0] == 1 && report.glob_failed &&
+        report.status == 1);
+}
+
 int main(void) {
+  noglob_disables_even_failglob();
   quiet_option_tests_control_reachability();
   shopt_changes_are_not_lexical_defaults();
   multi_option_test_has_real_failure_status();
