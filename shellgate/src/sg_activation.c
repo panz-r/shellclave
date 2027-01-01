@@ -1107,6 +1107,11 @@ static void close_pass(void *opaque, const shell_act_iteration_t *visit,
                           completion.byte};
       a->trace->error = sg_trace_put(a->trace, 73, stamp, sizeof stamp);
     }
+    if (!a->trace->error && view->counter_work) {
+      unsigned stamp[] = {a->counted_attempts[visit->id],
+                          a->counted_credit[visit->id]};
+      a->trace->error = sg_trace_put(a->trace, 74, stamp, sizeof stamp);
+    }
   }
   if (counter && counter->preserve_body && visit->counted &&
       counter_site(counter, visit) && visit->counter_touched)
@@ -6885,7 +6890,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
   if (trace && (trace->view->counter_steps || trace->view->counter_values) &&
       (!rule->counter || entry->fixed_jobs))
     return result;
-  if (trace && trace->view->counter_exits &&
+  if (trace && (trace->view->counter_exits || trace->view->counter_work) &&
       (!rule->counter || entry->fixed_jobs))
     return result;
   if (trace && (trace->view->fill_shapes || trace->view->input_values) &&

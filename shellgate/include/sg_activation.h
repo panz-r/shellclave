@@ -2823,8 +2823,9 @@ typedef struct {
   /* Header control schedule (phase and guard decision) and optional
    * measured post-phase values, including the final failed condition. */
   bool counter_steps, counter_values;
-  /* Compare body transfers, depth and result byte at actual close. */
-  bool counter_exits;
+  /* Compare body transfers, depth and result byte at actual close.
+   * Work additionally reveals the per-body attempts and credited count. */
+  bool counter_exits, counter_work;
 } sg_act_view_t;
 typedef struct {
   sg_effect_status_t status;
