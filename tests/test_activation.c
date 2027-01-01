@@ -7299,7 +7299,32 @@ static void a_compatible_subject_is_not_a_tested_arm(void) {
   st_policy_free(b);
 }
 
+static void handler_payload_uses_dispatch_snapshot(void) {
+  const char *s =
+      "x=normal; case \"$x\" in normal) x=other; enqueue \"$x\" ;; esac";
+  shell_act_entry_t e = clean;
+  e.case_dispatch = true;
+  st_policy_t *a = shape("page_team"), *b = shape("enqueue");
+  sg_effect_operand_bytes_t normal = {"normal", 6};
+  sg_act_handler_t handler = {.subjects = &normal, .count = 1};
+  sg_act_form_t forms[] = {{.shape = a}, {.shape = b, .handler = &handler}};
+  sg_act_rule_t rule = {.forms = forms, .count = 2, .check_handlers = true};
+  st_policy_free(b);
+  b = shape("enqueue *");
+  forms[1].shape = b;
+  forms[1].key = 1;
+  handler.same_key = true;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding == SG_ACT_HANDLER);
+  s = "x=normal; case $x in normal) enqueue \"$x\" ;; esac";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  forms[1].key = 0;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  handler_payload_uses_dispatch_snapshot();
   a_compatible_subject_is_not_a_tested_arm();
   handler_scope_follows_the_selected_case();
   urgent_dispatch_does_not_authorize_normal_queue();

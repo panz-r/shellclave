@@ -680,6 +680,13 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
         break;
       }
     }
+  if (allowed && h->same_key) {
+    if (!form->keyed)
+      return SHELL_DEP_EUNMODELED;
+    allowed =
+        visit->length == form->key.length &&
+        !memcmp(visit->subject, r->source + form->key.start, visit->length);
+  }
   if (!allowed && a->result.finding == SG_ACT_CLEAR) {
     note(a, SG_ACT_HANDLER, r->site, r->ordinal);
     a->result.dispatch_id = visit ? visit->identity : 0;
