@@ -26070,7 +26070,34 @@ initial_mask_and_service_choices_do_not_share_a_decision_slot(void) {
   st_policy_free(p);
 }
 
+static void mask_sets_do_not_mix_aborted_and_successful_exits(void) {
+  const char *s = "set -e; emit key; umask 0777";
+  shell_act_entry_t e = clean;
+  e.track_mask = true;
+  e.initial_mask = 022;
+  st_policy_t *p = shape("emit *");
+  sg_act_form_t f = {.shape = p, .key = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_mask_t limit = {.required = 077};
+  unsigned masks[] = {0, 077};
+  rule.initial_masks = masks;
+  rule.mask_count = 2;
+  f.alternative = true;
+  f.other = 7;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_UNKNOWN);
+  sg_act_paths_t paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.routes == 4 && paths.masks_known &&
+        paths.abort_masks[0] == (UINT64_C(1) | (UINT64_C(1) << 63)) &&
+        paths.zero_masks[7] == (UINT64_C(1) << 63) && !paths.nonzero_masks[0]);
+  f.mask = &limit;
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(!paths.complete && !paths.masks_known && !paths.zero_masks[7]);
+  st_policy_free(p);
+}
+
 int main(void) {
+  mask_sets_do_not_mix_aborted_and_successful_exits();
   initial_mask_and_service_choices_do_not_share_a_decision_slot();
   hidden_context_is_not_an_observation_but_projected_creation_state_is();
   restoring_a_mask_cannot_hide_a_temporary_exposure();

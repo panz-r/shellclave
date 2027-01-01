@@ -4538,6 +4538,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
            fatal_image[4] = {0};
   unsigned minimum = SHELL_ACT_EVENTS, maximum = 0, peak = 0;
   sg_act_outcomes_t pipe_raw = {0}, pipe_exposed = {0};
+  uint64_t terminal_masks[3][8] = {{0}};
   unsigned min_moves = UINT32_MAX, max_moves = 0, max_failures = 0;
   shell_source_span_t consensus = {0};
   bool first_dir = true;
@@ -4713,6 +4714,11 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       pipe_raw.bits[j] |= a.pipeline_raw.bits[j];
       pipe_exposed.bits[j] |= a.pipeline_exposed.bits[j];
     }
+    if (report->mask_known) {
+      unsigned kind = report->aborted ? 2u : report->status ? 1u : 0u;
+      terminal_masks[kind][report->mask / 64u] |= UINT64_C(1)
+                                                  << (report->mask % 64u);
+    }
     if (report->directory_changes < min_moves)
       min_moves = report->directory_changes;
     if (report->directory_changes > max_moves)
@@ -4807,6 +4813,11 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       memcpy(result.normal, normal, sizeof normal);
       memcpy(result.aborted, aborted, sizeof aborted);
       result.min_dispatches = min_dispatches;
+      result.masks_known = entry->track_mask;
+      memcpy(result.zero_masks, terminal_masks[0], sizeof result.zero_masks);
+      memcpy(result.nonzero_masks, terminal_masks[1],
+             sizeof result.nonzero_masks);
+      memcpy(result.abort_masks, terminal_masks[2], sizeof result.abort_masks);
       result.min_moves = min_moves;
       result.max_moves = max_moves;
       result.max_move_failures = max_failures;
