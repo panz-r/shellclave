@@ -365,7 +365,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       } else
         raw = 0;
     } else if (op->kind == ACT_FOR) {
-      if (!m->stack.depth)
+      if (!m->stack.depth && !m->reading)
         return SHELL_DEP_EUNMODELED;
       /* A positional for-list expands before its first iteration.
        * Subsequent set -- writes cannot redirect an existing snapshot. */
@@ -1971,7 +1971,10 @@ shell_dep_error_t act_bank_compile(act_program_t *p,
       return st;
     for (size_t k = 0; k < inv.count; ++k) {
       shell_loop_span_t *span = inv.spans + k;
-      if (span->kind != SHELL_LOOP_IF)
+      if (span->kind == SHELL_LOOP_FOR_LIST) {
+        span->name_start += b.start;
+        span->name_end += b.start;
+      } else if (span->kind != SHELL_LOOP_IF)
         return SHELL_DEP_EUNMODELED;
       span->start += b.start;
       span->end += b.start;

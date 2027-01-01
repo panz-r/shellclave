@@ -2302,7 +2302,27 @@ static void source_branches_retain_correlated_status(void) {
   st_policy_free(c);
 }
 
+static void source_for_uses_argument_frame(void) {
+  const char *s = "f(){ . /i A B; op \"$1\"; }; f C"
+                  "/i"
+                  "for v; do op \"$v\"; done";
+  unsigned n = 30;
+  shell_act_file_t file = {FIELD(n, 2), FIELD(n + 2, 23), 23, 42};
+  shell_act_entry_t entry = clean;
+  entry.files = &file;
+  entry.file_count = 1;
+  entry.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, n, &entry, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 3);
+  for (unsigned i = 0; i < 3; ++i)
+    CHECK(s[seen.arg[i]] == (char)('A' + i));
+}
+
 int main(void) {
+  source_for_uses_argument_frame();
   source_branches_retain_correlated_status();
   approved_source_bytes_drive_subsequent_policy();
   version_grants_do_not_cross_pair();
