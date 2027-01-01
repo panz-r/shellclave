@@ -1970,15 +1970,18 @@ static shell_dep_error_t copy_blocks(audit_t *a, const shell_act_request_t *r,
   if (op->length > 64 || op->from > 64u - op->length ||
       op->to > 64u - op->length)
     return SHELL_DEP_EUNMODELED;
+  unsigned char captured[64];
+  if (op->snapshot)
+    memcpy(captured, a->blocks + op->from, op->length);
   for (unsigned j = 0; j < op->length; j++) {
     unsigned offset = op->backward ? op->length - 1u - j : j;
     unsigned src = op->from + offset;
-    if (op->original && a->blocks[src] != src &&
-        a->result.finding == SG_ACT_CLEAR) {
+    unsigned char value = op->snapshot ? captured[offset] : a->blocks[src];
+    if (op->original && value != src && a->result.finding == SG_ACT_CLEAR) {
       a->result.block = src + 1u;
       note(a, SG_ACT_SERVICE_CLOBBER, r->site, r->ordinal);
     }
-    a->blocks[op->to + offset] = a->blocks[src];
+    a->blocks[op->to + offset] = value;
   }
   return SHELL_DEP_OK;
 }

@@ -235,6 +235,8 @@ typedef struct {
   bool backward, original;
   /* Exact prefix completed on noncommitting results. */
   unsigned failed_count;
+  /* Freeze the current source slice before this transfer. */
+  bool snapshot;
 } sg_act_copy_t;
 /* Require the indicated destination slice to carry the corresponding
  * entry tokens of source. Offsets are zero-based; count may be zero. */
