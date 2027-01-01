@@ -783,7 +783,7 @@ static SHELL_NONNULL(1, 2, 5, 6) shell_dep_error_t
     if (act_match_word(s, x, false, &reg)) {
       if (!p->uses_matches)
         return SHELL_DEP_EUNMODELED;
-      shell_source_span_t hit = m->jobs.rematch.group[reg.index];
+      shell_source_span_t hit = act_match_value(&m->jobs, &reg);
       values[j] = (shell_conditional_value_t){s + hit.start, hit.length, true};
       continue;
     }
@@ -903,8 +903,8 @@ static SHELL_NONNULL(1, 5, 6) shell_dep_error_t
     }
     act_word_t reg;
     if (act_match_word(s, x, false, &reg)) {
-      parent = act_match_origin(&m->jobs, (unsigned)reg.index);
-      value = m->jobs.rematch.group[reg.index];
+      parent = act_match_ref(&m->jobs, &reg, 0);
+      value = act_match_value(&m->jobs, &reg);
       resolved = true;
     }
     if (m->stack.depth || m->program->positionals) {
@@ -2274,7 +2274,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           b.row = frame->trace.rows[slot];
         }
         if (rhs->role == ACT_MATCH)
-          b.match = act_match_origin(&m->jobs, (unsigned)rhs->index);
+          b.match = act_match_ref(&m->jobs, rhs, 0);
         b.value = expanded.fields[0];
         if (rhs->role == ACT_INDEX && frame && frame->trace.count) {
           act_globs_t projected = {0};
@@ -2527,8 +2527,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (!op->status_subject && !op->arity_subject && !op->stage_index &&
           p->words[op->words].role == ACT_MATCH)
         active.matched =
-            act_match_origin(&m->jobs, (unsigned)p->words[op->words].index)
-                .identity;
+            act_match_ref(&m->jobs, p->words + op->words, 0).identity;
       if (captured && captured->kind == ACT_BIND_BYTES) {
         if (captured->argument)
           active.parsed_argument = captured->parsed;
@@ -5828,7 +5827,7 @@ shell_dep_error_t act_expand_bound(const act_jobs_t *state, const char *s,
     unsigned i = width++;
     plan[i] = *w;
     if (w->role == ACT_MATCH) {
-      plan[i] = (act_word_t){.bytes = state->rematch.group[w->index]};
+      plan[i] = (act_word_t){.bytes = act_match_value(state, w)};
       continue;
     }
     if (w->role == ACT_SCAN_INDEX) {

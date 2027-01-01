@@ -23,6 +23,30 @@ bool act_match_word(const char *s, shell_source_span_t w, bool quoted,
   }
   static const char ref[] = "${BASH_REMATCH[0]}";
   unsigned at = sizeof ref - 4;
+  /* Both populated elements are nonempty. Only literal fallback
+   * atoms are admitted: no recursive expansion or ambiguous quoting. */
+  if (n >= at + 5u && !memcmp(p, ref, at) && (p[at] == '0' || p[at] == '1') &&
+      p[at + 1] == ']' && p[n - 1] == '}') {
+    unsigned pos = at + 2u;
+    if (p[pos] == ':')
+      ++pos;
+    if (p[pos] != '-' && p[pos] != '+')
+      return false;
+    bool alternate = p[pos++] == '+';
+    for (unsigned i = pos; i < n - 1; i++) {
+      char ch = p[i];
+      if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+            (ch >= '0' && ch <= '9') || ch == '_' || ch == '-'))
+        return false;
+    }
+    *out = (act_word_t){.role = ACT_MATCH,
+                        .bytes = w,
+                        .index = p[at] - '0',
+                        .conditional = true,
+                        .alternate = alternate,
+                        .fallback = {(unsigned)(p - s) + pos, n - pos - 1}};
+    return true;
+  }
   if (n != sizeof ref - 1 || memcmp(p, ref, at) ||
       memcmp(p + at + 1, "]}", 2) || (p[at] != '0' && p[at] != '1'))
     return false;

@@ -935,4 +935,19 @@ static inline SHELL_NONNULL(1) shell_act_match_ref_t
   return (shell_act_match_ref_t){state->rematch.identity, group,
                                  state->rematch.pattern};
 }
+
+static inline SHELL_NONNULL(1, 2) shell_source_span_t
+    act_match_value(const act_jobs_t *state, const act_word_t *word) {
+  shell_source_span_t group = state->rematch.group[word->index];
+  return word->conditional && ((group.length != 0) == word->alternate)
+             ? word->fallback
+             : group;
+}
+static inline SHELL_NONNULL(1, 2) shell_act_match_ref_t
+    act_match_ref(const act_jobs_t *state, const act_word_t *word,
+                  unsigned offset) {
+  if (word->alternate)
+    return (shell_act_match_ref_t){0};
+  return act_match_origin(state, (unsigned)word->index + offset);
+}
 #endif

@@ -28419,7 +28419,35 @@ static void overlapping_affixes_leave_the_longest_legal_subgroup(void) {
         r.match_hits == 1 && r.status == 1);
 }
 
+static void match_fallback_never_borrows_a_hidden_origin(void) {
+  {
+    const char *s = "[[ inv42 =~ inv([0-9]+) ]]; bill "
+                    "\"${BASH_REMATCH[1]:-0}\" \"${BASH_REMATCH[1]:+42}\"";
+    shell_act_entry_t e = clean;
+    seen_t seen = {0};
+    shell_act_report_t r = {0};
+    e.conditions = e.decimal_matches = true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+          SHELL_DEP_OK);
+    CHECK(seen.count == 1 && seen.match[0].identity == 1 &&
+          !seen.last_match[0].identity && seen.width[0] == 2);
+  }
+  {
+    const char *s = "[[ x =~ x([0-9]+) ]]; bill \"${BASH_REMATCH[1]:-42}\"";
+    shell_act_entry_t e = clean;
+    seen_t seen = {0};
+    shell_act_report_t r = {0};
+    e.conditions = e.decimal_matches = true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+          SHELL_DEP_OK);
+    CHECK(seen.count == 1 && !seen.match[0].identity && seen.width[0] == 2);
+  }
+}
+
 int main(void) {
+  match_fallback_never_borrows_a_hidden_origin();
   overlapping_affixes_leave_the_longest_legal_subgroup();
   unindexed_match_denotes_whole_not_subgroup();
   optarg_requires_a_complete_captured_field();
