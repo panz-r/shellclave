@@ -324,6 +324,8 @@ typedef struct {
   const unsigned char *suppliers;
   shell_act_cursor_t *cursor; /* Borrow only for this direct model call. */
   shell_act_output_t *output; /* NULL outside command substitution. */
+  bool mask_known;
+  unsigned mask;           /* Effective at launch when known. */
   shell_source_span_t cwd; /* Effective at request, empty without location. */
   shell_source_span_t site, command; /* command is actual argv[0]. */
   shell_source_span_t image; /* For exec -a only: actual lookup spelling. */
@@ -478,6 +480,9 @@ typedef struct {
   unsigned writers;
   /* Successful root process replacement. status then describes the
    * replacement's eventual byte, never a resumed shell status. */
+  bool mask_known;
+  unsigned mask; /* Final parent mask when known. */
+  unsigned mask_changes, mask_failures;
   unsigned directory_changes, directory_failures; /* Actual cd results. */
   unsigned failed_boundary; /* Requests preceding the first image error. */
   unsigned image_failures;  /* Attempts, not external requests. */
@@ -582,6 +587,10 @@ enum { SHELL_ACT_CD_OK = 1, SHELL_ACT_CD_FAIL = 2 };
  * on refusal. Only the reserved public entry point checks source syntax. */
 typedef struct {
   bool clean_entry, ordinary_bindings;
+  /* Opt into the Bash mask builtin with exact nine permission bits.
+   * No ACL, actual file permission or creation claim. */
+  bool track_mask;
+  unsigned initial_mask;
   const shell_act_navigation_t
       *location; /* Optional. Overrides search.directory. */
   /* Optional borrowed descriptor profile. Require independent inherited

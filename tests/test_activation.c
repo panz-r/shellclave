@@ -25649,7 +25649,25 @@ static void exact_mask_step_respects_copy_sources_and_inert_failures(void) {
         out == 5 && byte == 6);
 }
 
+static void
+mask_mutation_is_scoped_to_the_current_shell_and_requires_a_seed(void) {
+  const char *s = "f(){ umask 0077; }; f; ( umask 0 ); umask 088 || recover";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.track_mask = true;
+  e.initial_mask = 0022;
+  e.subshells = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && r.mask_known && r.mask == 077 &&
+        r.mask_changes == 2 && r.mask_failures == 1);
+  CHECK(shell_act_analyze(s, strlen(s), &clean, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  mask_mutation_is_scoped_to_the_current_shell_and_requires_a_seed();
   exact_mask_step_respects_copy_sources_and_inert_failures();
   root_convergence_is_by_value_not_by_cd_site();
   equal_public_argv_can_have_distinct_working_directories();

@@ -137,6 +137,7 @@ typedef enum {
   ACT_PRINT_STREAM,
   ACT_PERSIST,
   ACT_CD,
+  ACT_MASK,
   ACT_PWD,
   ACT_TRANSIENT,
   ACT_PRINT_SET,
@@ -247,6 +248,8 @@ typedef struct {
   void *image_context;
   unsigned (*choose_directory)(void *, unsigned);
   shell_dep_error_t (*on_directory)(void *, const shell_act_request_t *);
+  bool uses_mask;
+  unsigned entry_mask; /* Encoded as value + 1; zero disables tracking. */
   bool uses_cd;
   bool uses_next;
   bool conditions;
@@ -412,6 +415,7 @@ typedef struct {
 enum { ACT_ARRAYS = 8 };
 typedef struct {
   shell_source_span_t cwd;
+  unsigned creation; /* Mask + 1; zero if untracked. */
   unsigned array_count, array_clock;
   act_array_t arrays[ACT_ARRAYS];
   uint32_t live, completed;

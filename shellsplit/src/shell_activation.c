@@ -223,6 +223,9 @@ static void stage_masks(act_machine_t *m, const shell_act_fds_t *fds) {
 }
 static shell_dep_error_t dispatch(act_machine_t *m, shell_act_request_t *r,
                                   unsigned char *raw) {
+  r->mask_known = m->jobs.creation != 0;
+  if (r->mask_known)
+    r->mask = m->jobs.creation - 1u;
   r->cwd = m->jobs.cwd;
   if (m->program->search) {
     shell_act_search_t current = *m->program->search;
@@ -1224,6 +1227,26 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       else {
         m->execfail = op->value != 0;
         raw = 0;
+      }
+      goto complete_command;
+    }
+    if (op->kind == ACT_MASK) {
+      if (m->worker || m->stage || !m->jobs.creation)
+        return SHELL_DEP_EUNMODELED;
+      shell_source_span_t value = p->words[op->words].bytes;
+      if (!value.length || p->source[value.start] == '-')
+        return SHELL_DEP_EUNMODELED;
+      unsigned after;
+      shell_dep_error_t st =
+          shell_act_umask(p->source + value.start, value.length,
+                          m->jobs.creation - 1u, &after, &raw);
+      if (st)
+        return st;
+      if (raw)
+        ++m->report.mask_failures;
+      else {
+        ++m->report.mask_changes;
+        m->jobs.creation = after + 1u;
       }
       goto complete_command;
     }
@@ -2938,6 +2961,7 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
   }
   if (p->location)
     m.jobs.cwd = p->location->cwd;
+  m.jobs.creation = p->entry_mask;
   m.jobs.initial = p->initial;
   m.jobs.initial_count = p->initial_count;
   for (unsigned i = 0; i < p->initial_count; ++i) {
@@ -2954,6 +2978,9 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
     return st;
   if (result.reason == ACT_BREAKING || result.reason == ACT_CONTINUING)
     return SHELL_DEP_EUNMODELED;
+  m.report.mask_known = m.jobs.creation != 0;
+  if (m.report.mask_known)
+    m.report.mask = m.jobs.creation - 1u;
   m.report.cwd = m.jobs.cwd;
   m.report.glob_options = m.options;
   m.report.fatal_image = result.reason == ACT_IMAGE_ERROR;
@@ -3806,6 +3833,12 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
     } else if (p->io && p->io->print_stream && spelling(s, r->head, "pwd") &&
                !r->count) {
       op.kind = ACT_PWD;
+    } else if (spelling(s, r->head, "umask")) {
+      if (r->count != 1 || r->words[0].role != ACT_LITERAL ||
+          op.override_path || op.environment_name.length)
+        return SHELL_DEP_EUNMODELED;
+      op.kind = ACT_MASK;
+      p->uses_mask = true;
     } else if (spelling(s, r->head, "cd")) {
       if (!r->count || op.override_path || op.environment_name.length)
         return SHELL_DEP_EUNMODELED;
@@ -5274,6 +5307,13 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
   out->pipefail = entry->foreground_pipes && entry->pipefail;
   out->image_outcomes = entry->image_outcomes;
   out->image_context = entry->image_context;
+  if (out->uses_mask && !entry->track_mask)
+    return SHELL_DEP_EUNMODELED;
+  if (entry->track_mask) {
+    if (entry->initial_mask > 0777u)
+      return SHELL_DEP_EUNMODELED;
+    out->entry_mask = entry->initial_mask + 1u;
+  }
   if (out->uses_cd) {
     if (!entry->location || !entry->location->change || out->uses_patterns ||
         out->coprocess.length)
