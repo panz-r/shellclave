@@ -448,3 +448,73 @@ shell_dep_error_t act_request(const char *s, unsigned start, unsigned end,
     *out = r;
   return e;
 }
+
+static bool identifier(const char *s, shell_source_span_t n) {
+  if (!n.length || shell_ascii_digit((unsigned char)s[n.start]))
+    return false;
+  for (unsigned i = 0; i < n.length; ++i) {
+    unsigned char c = (unsigned char)s[n.start + i];
+    if (c != '_' && !shell_ascii_alnum(c))
+      return false;
+  }
+  return true;
+}
+static unsigned newlines(const char *s, unsigned i, unsigned end) {
+  i = blanks(s, i, end);
+  while (i < end && s[i] == '\n')
+    i = blanks(s, i + 1u, end);
+  return i;
+}
+shell_dep_error_t act_inventory(const char *s, size_t length,
+                                act_inventory_t *out) {
+  if (length > 65536u)
+    return SHELL_DEP_ETRUNC;
+  act_inventory_t inv = {0};
+  bool doc;
+  shell_error_t st = shell_tokenizer_analysis_spans(
+      s, length, inv.spans, SHELL_MAX_GROUPS, &inv.count, &doc, true);
+  if (st == SHELL_ETRUNC)
+    return SHELL_DEP_ETRUNC;
+  if (st != SHELL_OK || doc)
+    return SHELL_DEP_EUNMODELED;
+  unsigned end = (unsigned)length, at = newlines(s, 0, end);
+  if (end - at >= 7u && !memcmp(s + at, "set -e;", 7)) {
+    inv.errexit = true;
+    at = newlines(s, at + 7u, end);
+  }
+  for (unsigned i = 0; i < inv.count; ++i) {
+    const shell_loop_span_t *f = inv.spans + i;
+    if (f->kind != SHELL_LOOP_FUNCTION) {
+      if (f->kind != SHELL_LOOP_IF && f->kind != SHELL_LOOP_FOR_LIST)
+        return SHELL_DEP_EUNMODELED;
+      continue;
+    }
+    if (f->start != at || f->name_start != at || f->body_start == 0 ||
+        s[f->body_start - 1] != '{' || f->end != f->body_end + 1u ||
+        s[f->body_end] != '}')
+      return SHELL_DEP_EUNMODELED;
+    shell_source_span_t name = {at, (unsigned)f->name_end - at};
+    if (!identifier(s, name))
+      return SHELL_DEP_EUNMODELED;
+    for (unsigned j = 0; j < inv.definitions; ++j) {
+      const shell_loop_span_t *other = inv.spans + inv.functions[j];
+      if (same(s, name,
+               (shell_source_span_t){
+                   (unsigned)other->name_start,
+                   (unsigned)(other->name_end - other->name_start)}))
+        return SHELL_DEP_EUNMODELED;
+    }
+    if (inv.definitions == SHELL_SAIR_MAX_ACTIVE_FUNCTIONS)
+      return SHELL_DEP_ETRUNC;
+    inv.functions[inv.definitions++] = i;
+    at = blanks(s, (unsigned)f->end, end);
+    if (at == end || (s[at] != ';' && s[at] != '\n'))
+      return SHELL_DEP_EUNMODELED;
+    at = newlines(s, at + 1u, end);
+  }
+  if (at == end)
+    return SHELL_DEP_EUNMODELED;
+  inv.root = at;
+  *out = inv;
+  return SHELL_DEP_OK;
+}

@@ -316,7 +316,20 @@ static void tokenized_connector_ownership(void) {
           SHELL_DEP_OK);
 }
 
+static void only_complete_declaration_prefixes(void) {
+  act_inventory_t inv;
+  const char *s = "set -e; f(){ a; }; g(){ f; }; if g; then b; fi";
+  CHECK(act_inventory(s, strlen(s), &inv) == SHELL_DEP_OK && inv.errexit &&
+        inv.definitions == 2 && !strcmp(s + inv.root, "if g; then b; fi"));
+  const char *bad[] = {"f(){ true; } >out; f", "f(){ a; }; f(){ b; }; f",
+                       "early; f(){ b; }; f", "f(){ g(){ b; }; }; f",
+                       "f(){ a; }; "};
+  for (unsigned i = 0; i < sizeof bad / sizeof *bad; ++i)
+    CHECK(act_inventory(bad[i], strlen(bad[i]), &inv) != SHELL_DEP_OK);
+}
+
 int main(void) {
+  only_complete_declaration_prefixes();
   tokenized_connector_ownership();
   slice_role_not_default_operator();
   whole_operands_reject_partial_evaluation();

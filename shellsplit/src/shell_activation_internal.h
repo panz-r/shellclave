@@ -1,6 +1,7 @@
 #ifndef SHELL_ACTIVATION_INTERNAL_H
 #define SHELL_ACTIVATION_INTERNAL_H
 #include "shell_activation.h"
+#include "shell_tokenizer_full_internal.h"
 
 /* Typed operand roles. Expansion is deliberately independent of the
  * source admission grammar. An indexed scalar requires actual presence;
@@ -111,4 +112,14 @@ typedef struct {
 shell_dep_error_t act_request(const char *source, unsigned start, unsigned end,
                               shell_source_span_t iterator, act_request_t *out)
     SHELL_NONNULL(1, 5);
+
+typedef struct {
+  shell_loop_span_t spans[SHELL_MAX_GROUPS];
+  size_t count;
+  unsigned root, functions[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS], definitions;
+  bool errexit;
+} act_inventory_t;
+/* Complete source eligibility, independent of body request lowering. */
+shell_dep_error_t act_inventory(const char *source, size_t length,
+                                act_inventory_t *out) SHELL_NONNULL(1, 3);
 #endif
