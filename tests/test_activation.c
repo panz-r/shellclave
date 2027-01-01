@@ -28260,7 +28260,39 @@ static void same_subject_is_not_an_equal_retyped_word(void) {
   st_policy_free(z);
 }
 
+static void captured_column_requires_its_read_occurrence(void) {
+  const char *s = "while IFS= read -r x; do [[ \"$x\" =~ inv([0-9]+) ]] && "
+                  "bill \"${BASH_REMATCH[1]}\" \"$x\"; doneinv42\ninv42\n";
+  unsigned n = strlen(s) - 12;
+  shell_act_entry_t e = clean;
+  e.conditions = e.decimal_matches = e.extended_loops = e.case_dispatch = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  shell_act_feed_t feed = {.bytes = FIELD(n, 12)};
+  shell_act_inputs_t input = {.feeds = &feed, .count = 1};
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .inputs = &input};
+  e.io = &io;
+  e.bank_size = n + 12;
+  st_policy_t *b = shape("bill * *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = b, .key = 1}, {.shape = z}};
+  sg_act_match_use_t use = {.field = 1, .group = 1};
+  f[0].match_use = &use;
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_matches_t spec = {.pattern = {"inv([0-9]+)", 11}};
+  rule.matches = &spec;
+  sg_act_consume_t take = {0};
+  f[0].consume = &take;
+  use.row_peer = 2;
+  use.column = 1;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.capture_uses == 2);
+  use.column = 2;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_CAPTURE_ROW);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  captured_column_requires_its_read_occurrence();
   same_subject_is_not_an_equal_retyped_word();
   marked_affix_does_not_taint_the_disjoint_invoice_number();
   miss_still_reads_protected_subject_and_pattern();

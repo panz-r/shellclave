@@ -3247,6 +3247,20 @@ static shell_dep_error_t require_capture(audit_t *a,
       return SHELL_DEP_OK;
     }
   }
+  if (use->column || use->row_peer) {
+    if (!a->rule->matches)
+      return SHELL_DEP_EUNMODELED;
+    shell_act_row_ref_t row = selected < SHELL_ACT_EVENTS
+                                  ? a->hits[selected].row
+                                  : (shell_act_row_ref_t){0};
+    if (!row.identity || (use->column && use->column != row.column) ||
+        (use->row_peer &&
+         (!r->rows || use->row_peer > r->args.count ||
+          r->rows[use->row_peer - 1].identity != row.identity))) {
+      note(a, SG_ACT_CAPTURE_ROW, r->site, r->ordinal);
+      return SHELL_DEP_OK;
+    }
+  }
   if (!permits_byte(use->accepted, raw)) {
     ++a->result.rejected_uses;
     return SHELL_DEP_OK;

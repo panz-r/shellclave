@@ -248,6 +248,7 @@ typedef struct {
  * denotes a failed match, independent of Boolean negation. */
 typedef struct {
   shell_source_span_t pattern, subject, whole, group;
+  shell_act_row_ref_t row;
   unsigned identity, activation, iteration, child, worker, ordinal;
 } act_match_event_t;
 typedef struct {
