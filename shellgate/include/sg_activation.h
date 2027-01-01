@@ -572,6 +572,8 @@ typedef struct {
   uint64_t label;
   uint16_t fields; /* Bit j selects actual argument j+1. Missing required
                       positions refuse comparison. */
+  unsigned suffix; /* Also include this one-based argument through the end. A
+                      boundary just past the end is valid. */
 } sg_act_public_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {

@@ -40,12 +40,14 @@ shell_dep_error_t sg_trace_request(sg_trace_t *t, const shell_act_request_t *r,
   if (st)
     return st;
   for (unsigned j = 0; j < r->args.count; ++j)
-    if (q->fields & (1u << j)) {
+    if ((q->fields & (1u << j)) || (q->suffix && j + 1 >= q->suffix)) {
       shell_source_span_t field = r->args.fields[j];
       st = sg_trace_put(t, 2, r->source + field.start, field.length);
       if (st)
         return st;
     }
+  if (q->suffix > r->args.count + 1u)
+    return SHELL_DEP_EUNMODELED;
   return SHELL_DEP_OK;
 }
 void sg_trace_close(sg_trace_t *t) { t->end[t->count++] = t->used; }
