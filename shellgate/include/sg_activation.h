@@ -104,6 +104,7 @@ typedef struct {
  * The classes are author-defined facts, not inferred from tool names. */
 typedef struct {
   uint64_t emits, reject;
+  uint64_t require; /* All required classes must arrive on the selected link. */
   unsigned output_fd, input_fd;
 } sg_act_stream_t;
 typedef struct sg_act_helper sg_act_helper_t;
@@ -566,6 +567,7 @@ typedef enum {
   SG_ACT_PIPE_OPTION,
   SG_ACT_PIPE_MASK,
   SG_ACT_PIPE_BYTE,
+  SG_ACT_PIPE_SUPPLIER,
   SG_ACT_PIPE_FLOW,
   SG_ACT_PIPE_ALIAS,
   SG_ACT_PIPE_DIAGNOSTIC,

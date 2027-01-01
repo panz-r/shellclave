@@ -1036,8 +1036,13 @@ static shell_dep_error_t close_pipeline(void *opaque,
       pipe_note(a, run, SG_ACT_PIPE_FLOW, j + 2);
       a->result.stream_classes = src->emits & sink->reject;
     }
+    if (sink && sink->require &&
+        (!sends || !receives || (src->emits & sink->require) != sink->require))
+      pipe_note(a, run, SG_ACT_PIPE_SUPPLIER, j + 2);
     /* Stream obligations. */
   }
+  if (a->streams[0] && a->streams[0]->require)
+    pipe_note(a, run, SG_ACT_PIPE_SUPPLIER, 1);
   /* Stage outcome rules. */
   return SHELL_DEP_OK;
 }
