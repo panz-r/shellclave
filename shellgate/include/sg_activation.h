@@ -794,6 +794,9 @@ final state under both serializations, not return values, intermediate
 visibility, OS scheduling or atomicity itself. */
 typedef struct {
   bool exclusive; /* Reject even commuting same-key operations. */
+  bool limit_width;
+  unsigned width; /* Count distinct potential concurrent owners per key,
+                     including the foreground. */
 } sg_act_parallel_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1744,6 +1747,7 @@ typedef enum {
   SG_ACT_REAP_BACKLOG,
   SG_ACT_REAP_DESTINATION,
   SG_ACT_REAP_ORDER,
+  SG_ACT_PARALLEL_WIDTH,
   SG_ACT_PARALLEL_ORDER,
   SG_ACT_JOB_LIMIT,
   SG_ACT_MISSING_JOIN,
@@ -1840,7 +1844,8 @@ typedef struct {
   unsigned peak_backlog;
   unsigned overlaps; /* Compared same-key operation pairs. */
   unsigned prior_worker,
-      current_worker; /* At order witness; zero for parent. */
+      current_worker;  /* At order witness; zero for parent. */
+  unsigned peak_width; /* Maximum projected update concurrency for one key. */
   uint32_t collected; /* Bit i denotes a matching handler for submission i+1. */
   unsigned joined_worker; /* One-based worker at a completion violation, zero if
                              absent. */

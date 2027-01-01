@@ -137,6 +137,11 @@ shell_dep_error_t sg_parallel_apply(sg_parallel_t *p,
       (x->value > r->args.count ||
        !integer(r->source, r->args.fields[x->value - 1], &e.offset)))
     return SHELL_DEP_EUNMODELED;
+  unsigned keep = 0;
+  for (unsigned j = 0; j < p->count; ++j)
+    if (r->live & (UINT32_C(1) << (p->events[j].worker - 1)))
+      p->events[keep++] = p->events[j];
+  p->count = keep;
   unsigned first = f->key_field - 1u,
            limit = x->suffix ? r->args.count : first + 1u;
   for (unsigned k = first; k < limit; ++k) {
@@ -150,6 +155,7 @@ shell_dep_error_t sg_parallel_apply(sg_parallel_t *p,
                   e.key.length))
         return SHELL_DEP_EUNMODELED;
     }
+    uint32_t owners = 0;
     for (unsigned i = 0; i < p->count; ++i) {
       const sg_parallel_event_t *other = p->events + i;
       if (other->worker == e.worker ||
@@ -168,6 +174,7 @@ shell_dep_error_t sg_parallel_apply(sg_parallel_t *p,
           (e.map && (e.map->count != other->map->count ||
                      e.map->domain != other->map->domain)))
         return SHELL_DEP_EUNMODELED;
+      owners |= UINT32_C(1) << (other->worker - 1);
       ++result->overlaps;
       if (result->finding == SG_ACT_CLEAR &&
           (q->exclusive || !commute(other, &e))) {
@@ -178,6 +185,17 @@ shell_dep_error_t sg_parallel_apply(sg_parallel_t *p,
         result->prior_worker = other->worker;
         result->current_worker = e.worker;
       }
+    }
+    unsigned width = 1;
+    for (; owners; owners &= owners - 1u)
+      ++width;
+    if (width > result->peak_width)
+      result->peak_width = width;
+    if (q->limit_width && width > q->width && result->finding == SG_ACT_CLEAR) {
+      result->finding = SG_ACT_PARALLEL_WIDTH;
+      result->site = r->site;
+      result->ordinal = r->ordinal;
+      result->current_worker = e.worker;
     }
     /* Parent operations precede later submissions. Workers stay visible
     until the corresponding wait, not merely through lexical completion. */
