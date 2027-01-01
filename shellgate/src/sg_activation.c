@@ -172,10 +172,18 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     }
   }
   *raw = f.raw;
-  if (r->worker && (a->rule->disjoint_outputs || a->rule->workspace_outputs)) {
+  if (r->worker && (a->rule->disjoint_outputs || a->rule->workspace_outputs ||
+                    a->rule->workspace_access)) {
     if (!f.writes_known)
       return SHELL_DEP_EUNMODELED;
-    for (uint32_t bits = f.write_fields; bits; bits &= bits - 1u) {
+    uint32_t selected_fields = f.write_fields;
+    if (a->rule->workspace_access) {
+      if (!f.access)
+        return SHELL_DEP_EUNMODELED;
+      selected_fields |=
+          f.access->reads | f.access->metadata | f.access->removals;
+    }
+    for (uint32_t bits = selected_fields; bits; bits &= bits - 1u) {
       unsigned index = shell_ctz64(bits);
       sg_act_path_t path;
       if (!sg_act_path_resolve(r, index, a->rule->cwd, &path))
@@ -185,7 +193,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
           return SHELL_DEP_ETRUNC;
         *a->remaining -= path.length;
       }
-      if (a->rule->workspace_outputs) {
+      if (a->rule->workspace_outputs || a->rule->workspace_access) {
         bool inside;
         st = workspace_output(a->rule, r, &path, &inside);
         if (st != SHELL_DEP_OK)
@@ -195,7 +203,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
           a->result.output_field = index + 1u;
         }
       }
-      if (!a->rule->disjoint_outputs)
+      if (!a->rule->disjoint_outputs || !(f.write_fields & (1u << index)))
         continue;
       bool conflict;
       unsigned prior;

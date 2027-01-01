@@ -2760,7 +2760,32 @@ static void access_roles_require_complete_consistent_forms(void) {
   st_policy_free(p);
 }
 
+static void workspace_covers_read_and_mutation_roles(void) {
+  st_policy_t *p = shape("plan * *");
+  sg_act_access_t access = {.reads = 1};
+  sg_act_form_t f = {
+      .shape = p, .writes_known = true, .write_fields = 2, .access = &access};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  const char *s = "f(){ plan \"$@\"; }; f /a/x /a/y & f /b/y /b/z & wait";
+  sg_act_workspace_t grants[] = {{FIELD(strstr(s, "f /a") - s, 11), {"/a", 2}},
+                                 {FIELD(strstr(s, "f /b") - s, 11), {"/b", 2}}};
+  rule.workspace_access = true;
+  rule.workspaces = grants;
+  rule.workspace_count = 2;
+  CHECK(job_proof(s, &rule).status == SG_EFFECT_NO_MATCH);
+  const char *bad = "f(){ plan \"$@\"; }; f /b/x /a/y & f /b/y /b/z & wait";
+  sg_act_result_t r = job_proof(bad, &rule);
+  CHECK(r.finding == SG_ACT_WORKSPACE_ESCAPE && r.output_field == 1);
+  access.reads = 0;
+  access.removals = 1;
+  CHECK(job_proof(bad, &rule).status == SG_EFFECT_MATCH);
+  f.access = NULL;
+  CHECK(job_proof(s, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  workspace_covers_read_and_mutation_roles();
   access_roles_require_complete_consistent_forms();
   relative_command_never_searches_path();
   fixed_builtin_is_not_an_executable();

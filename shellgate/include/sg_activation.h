@@ -116,6 +116,10 @@ typedef struct {
    * or govern unmodeled reads. Borrow workspaces through the query.
    * A zero-length set cannot grant a write. */
   bool workspace_outputs;
+  /* Require the complete access declaration on every worker request,
+   * checking read, write, removal and metadata fields against the same
+   * owner. Strict lexical descendants only, not physical containment. */
+  bool workspace_access;
   const sg_act_workspace_t *workspaces;
   size_t workspace_count;
   /* A DRAIN form requires the dedicated coprocess owner and supplies
