@@ -86,6 +86,10 @@ typedef struct {
    * The attempt bound is independent of credited returns. */
   const sg_act_outcomes_t *accepted;
   unsigned minimum_credit;
+  /* The first nonzero direct handler must supply the unchanged arm
+   * completion. A negation or coincident equal byte cannot qualify.
+   * Delegated outcomes cannot stand in for shell status. */
+  bool propagate_failure;
 } sg_act_arm_rule_t;
 /* A selected handler requires an active case and an exact subject
  * in this borrowed set. Empty set permits no subject. Byte storage
@@ -2096,6 +2100,7 @@ typedef enum {
   SG_ACT_EXTRA_HANDLER,
   SG_ACT_RESULT_PEAK,
   SG_ACT_RESULT_FENCE,
+  SG_ACT_ARM_MASKED,
   SG_ACT_RESULT_ORDER,
   SG_ACT_MISSING_HANDLER,
   SG_ACT_RESOURCE_BARRIER,

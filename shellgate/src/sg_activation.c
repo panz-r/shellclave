@@ -270,6 +270,7 @@ typedef struct {
   uint16_t arm_count[ACT_STEPS + 1];
   uint16_t arm_credits[ACT_STEPS + 1];
   unsigned credit_owner[2];
+  uint16_t arm_failure[ACT_STEPS + 1], handler_request[2];
   uint16_t handled[ACT_STEPS + 1];
   uint16_t branch_events[ACT_STEPS + 1], branch_attempts[ACT_STEPS + 1];
   uint16_t last_failure[ACT_STEPS + 1];
@@ -1641,8 +1642,10 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
       a->retiring[delegated ? 1 : 0] = witness;
     if (a->rule->arms)
       ++a->arm_count[visit->identity];
-    if (a->rule->arms && selected_case(a->rule->arms, visit))
+    if (a->rule->arms && selected_case(a->rule->arms, visit)) {
       a->credit_owner[delegated ? 1 : 0] = visit->identity;
+      a->handler_request[delegated ? 1 : 0] = (uint16_t)(r->ordinal + 1);
+    }
     ++a->result.handlers;
     if (++a->handled[visit->identity] > 1 && a->rule->single_handler &&
         a->result.finding == SG_ACT_CLEAR) {
@@ -2852,6 +2855,12 @@ static shell_dep_error_t credit_handler(audit_t *a, const sg_act_selection_t *f,
   unsigned arm = a->credit_owner[slot];
   a->credit_owner[slot] = 0;
   if (arm) {
+    if (a->rule->arms->propagate_failure) {
+      if (delegated)
+        return SHELL_DEP_EUNMODELED;
+      if (f->raw && !a->arm_failure[arm])
+        a->arm_failure[arm] = a->handler_request[slot];
+    }
     const sg_act_outcomes_t *set = a->rule->arms->accepted;
     if (set && f->alternative)
       return SHELL_DEP_EUNMODELED;
@@ -5195,11 +5204,19 @@ static void close_arm(void *opaque, const shell_act_case_t *v, unsigned ordinal,
   audit_t *a = opaque;
   const sg_act_arm_rule_t *q = a->rule->arms;
   unsigned id = v->identity, n = a->arm_count[id];
+  unsigned failed = a->arm_failure[id];
+  a->arm_failure[id] = 0;
   unsigned credit = a->arm_credits[id];
   a->arm_credits[id] = 0;
   a->arm_count[id] = 0;
   if (!selected_case(q, v) || a->result.finding != SG_ACT_CLEAR)
     return;
+  if (failed && end.forwarded != failed) {
+    note(a, SG_ACT_ARM_MASKED, v->arm, ordinal);
+    a->result.other_ordinal = failed - 1;
+    a->result.dispatch_id = id;
+    return;
+  }
   if (n < q->minimum || credit < q->minimum_credit ||
       (q->maximum && n > q->maximum)) {
     note(a,
