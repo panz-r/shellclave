@@ -1336,8 +1336,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         raw = 0;
         goto complete_command;
       }
-      if (symbolic || reusable)
-        return SHELL_DEP_EUNMODELED;
+
       shell_source_span_t value = values.fields[first];
       if (!value.length || (!ended && p->source[value.start] == '-'))
         return SHELL_DEP_EUNMODELED;
@@ -1351,6 +1350,12 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         ++m->report.mask_failures;
       else {
         ++m->report.mask_changes;
+        if (symbolic) {
+          shell_dep_error_t output =
+              mask_output(m, op, &local, after, true, false);
+          if (output)
+            return output;
+        }
         if (!m->stage)
           m->jobs.creation = after + 1u;
       }

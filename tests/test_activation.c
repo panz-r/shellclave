@@ -25769,7 +25769,26 @@ static void mask_queries_emit_exact_octal_and_symbolic_permission_lines(void) {
         got.emissions == 3 && got.report.mask == 077);
 }
 
+static void
+symbolic_report_is_post_change_and_presentation_is_not_a_query(void) {
+  const char *s = "umask -p 077; umask -Sp 027; umask -S 089 || umask";
+  shell_act_entry_t e = clean;
+  e.track_mask = true;
+  e.initial_mask = 022;
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  io.print_stream = true;
+  sg_act_transcript_t stream = {.inherited = 2,
+                                .exact = {"u=rwx,g=rx,o=\n0027\n", 19}};
+  sg_act_rule_t rule = {.stream = &stream};
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.report.mask_changes == 2 &&
+        got.report.mask_failures == 1 && got.report.mask == 027 &&
+        got.emissions == 2);
+}
+
 int main(void) {
+  symbolic_report_is_post_change_and_presentation_is_not_a_query();
   mask_queries_emit_exact_octal_and_symbolic_permission_lines();
   forked_masks_are_not_parent_state_and_bad_stage_modes_still_fail();
   setter_own_redirections_use_the_previous_mask();
