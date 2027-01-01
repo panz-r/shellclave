@@ -2685,6 +2685,8 @@ static shell_dep_error_t transfer_event(audit_t *a,
   }
   if (!r->handoff)
     return SHELL_DEP_OK;
+  if (q->quiescent && (r->live || a->result.due || a->top[0]))
+    note(a, SG_ACT_TRANSFER_BUSY, r->site, r->ordinal);
   if (q->ready || q->durable || q->forbidden) {
     if (!a->rule->service)
       return SHELL_DEP_EUNMODELED;

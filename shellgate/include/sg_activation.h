@@ -1392,6 +1392,10 @@ typedef struct {
   /* With service, check the pre-image before applying the successor's
    * declared transition. durable additionally requires persisted bits. */
   uint64_t ready, durable, forbidden;
+  /* Check before the successor acts, not after teardown. No outstanding
+   * local workers, pending reap handlers or parent saves under the
+   * corresponding enabled analyses. */
+  bool quiescent;
 } sg_act_transfer_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -1781,6 +1785,7 @@ typedef enum {
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
   SG_ACT_EXIT_FAILED,
+  SG_ACT_TRANSFER_BUSY,
   SG_ACT_TRANSFER_STATE,
   SG_ACT_TRANSFER_ABSENT,
   SG_ACT_TRANSFER_SCOPE,
