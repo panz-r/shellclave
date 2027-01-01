@@ -5004,7 +5004,32 @@ static void glob_cannot_mint_its_own_delimiter(void) {
   st_policy_free(p);
 }
 
+static void pattern_cannot_absorb_a_fixed_footer(void) {
+  const char *s = "op *.x"
+                  "a.xb.x";
+  unsigned n = 6;
+  shell_source_span_t names[] = {FIELD(6, 3), FIELD(9, 3)};
+  shell_act_directory_t dir = {.names = names, .count = 2};
+  shell_act_entry_t e = clean;
+  e.directory = &dir;
+  e.bank_size = strlen(s);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  st_policy_t *p = shape("op * *");
+  sg_act_form_t f = {.shape = p, .destructive = true};
+  sg_act_rule_t rule = {.check_globs = true, .forms = &f, .count = 1};
+  f.footer = 1;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_PATTERN_WINDOW);
+  const char *s2 = "op a* suffix"
+                   "a.xb.x";
+  names[0].start = 12;
+  names[1].start = 15;
+  e.bank_size = strlen(s2);
+  CHECK(sg_act_evaluate(s2, 12, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+}
+
 int main(void) {
+  pattern_cannot_absorb_a_fixed_footer();
   glob_cannot_mint_its_own_delimiter();
   dash_path_is_not_ordinary_data_by_default();
   repeated_pattern_spends_the_field_budget_twice();

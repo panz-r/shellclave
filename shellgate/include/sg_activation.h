@@ -67,6 +67,7 @@ typedef struct {
   /* A one-based actual -- field known by the matched grammar to
    * end option processing. Never accept a pattern-produced delimiter. */
   unsigned marker;
+  unsigned footer; /* Final actual fields reserved for non-pattern data. */
   unsigned pattern_limit; /* Optional nonzero cap per word. */
   bool require_pattern;   /* A direct expansion occurrence, even if omitted. */
   const st_policy_t *shape;
@@ -115,6 +116,7 @@ typedef struct {
   /* A one-based actual -- field known by the matched grammar to
    * end option processing. Never accept a pattern-produced delimiter. */
   unsigned marker;
+  unsigned footer; /* Final actual fields reserved for non-pattern data. */
   unsigned pattern_limit; /* Optional nonzero cap per word. */
   bool require_pattern;   /* A direct expansion occurrence, even if omitted. */
 } sg_act_selection_t;
@@ -392,6 +394,7 @@ typedef enum {
   SG_ACT_PATTERN_MISSING,
   SG_ACT_PATTERN_LIMIT,
   SG_ACT_PATTERN_OPTION,
+  SG_ACT_PATTERN_WINDOW,
   SG_ACT_GLOB_MODE,
   SG_ACT_HELPER,
   SG_ACT_FUNCTION,
