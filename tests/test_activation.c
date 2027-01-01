@@ -23331,7 +23331,46 @@ static void stored_case_retrieves_the_specific_retired_job(void) {
   st_policy_free(z);
 }
 
+static void copied_completion_handle_needs_a_prior_report(void) {
+  const char *s = "render A & a=$!; render B & b=$!; wait -n -p p \"$a\"; "
+                  "saved=$p; wait -n -p p \"$b\"; inspect A";
+  shell_act_entry_t e = job_entry;
+  e.next_jobs = true;
+  e.saved_results = true;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  st_policy_t *p = shape("render *"), *b = shape("inspect *"),
+              *z = shape("failjob *");
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .role = SG_ACT_JOB},
+                       {.shape = b, .key = 1},
+                       {.shape = z, .key = 1, .role = SG_ACT_JOB, .raw = 7}};
+  sg_act_rule_t rule = {.forms = f, .count = 3};
+  sg_act_reap_t reap = {0};
+  rule.reap = &reap;
+  f[1].collect = true;
+  reap.handle = (sg_effect_operand_bytes_t){"saved", 5};
+  sg_act_paths_t paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.status == SG_EFFECT_NO_MATCH);
+  s = "render A & a=$!; render B & b=$!; saved=$a; wait \"$b\"; inspect A";
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_MATCH &&
+        paths.witness.finding == SG_ACT_REAP_SOURCE && (true));
+  s = "render A & a=$!; render B & b=$!; wait \"$a\"; saved=123; inspect A";
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_UNKNOWN && (true));
+  s = "render A & a=$!; render B & b=$!; saved=$b; wait \"$b\"; inspect A";
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_MATCH &&
+        paths.witness.finding == SG_ACT_REAP_KEY && (true));
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  copied_completion_handle_needs_a_prior_report();
   stored_case_retrieves_the_specific_retired_job();
   outer_wait_guard_survives_an_inner_join();
   choice_summary_does_not_union_incompatible_collectors();

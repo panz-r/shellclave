@@ -5533,3 +5533,25 @@ shell_dep_error_t shell_act_capture(const char *bank, size_t size,
   *value = bytes;
   return SHELL_DEP_OK;
 }
+
+shell_dep_error_t shell_act_job_binding(const shell_act_request_t *r,
+                                        const char *name, size_t length,
+                                        unsigned *token) {
+  if (!r->environment || r->worker)
+    return SHELL_DEP_EUNMODELED;
+  const act_machine_t *m = r->environment->machine;
+  if (m->prefix_name.length == length &&
+      !memcmp(name, r->source + m->prefix_name.start, length))
+    return SHELL_DEP_EUNMODELED;
+  for (unsigned k = m->jobs.bindings; k; --k) {
+    const act_binding_t *b = m->jobs.saved + k - 1;
+    if (b->name.length != length ||
+        memcmp(name, r->source + b->name.start, length))
+      continue;
+    if (b->kind != ACT_BIND_JOB)
+      return SHELL_DEP_EUNMODELED;
+    *token = b->token;
+    return SHELL_DEP_OK;
+  }
+  return SHELL_DEP_EUNMODELED;
+}

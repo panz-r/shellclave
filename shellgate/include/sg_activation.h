@@ -731,6 +731,9 @@ typedef struct {
                     latest wait. */
   bool by_case;  /* Require an exact direct or saved wait result in the current
                     case. Mutually exclusive with by_guard. */
+  sg_effect_operand_bytes_t
+      handle; /* Optional nonempty variable name selects its reported token,
+                 instead of latest, guard or case. */
 } sg_act_reap_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {

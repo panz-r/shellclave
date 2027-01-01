@@ -689,6 +689,13 @@ typedef struct {
 shell_dep_error_t shell_act_format(const char *bank, size_t size,
                                    shell_act_args_t args,
                                    shell_act_bytes_t *out) SHELL_NONNULL(1, 4);
+
+/* During a request only, resolve a nonempty ordinary scalar name
+against the shell's live bindings. A job identity remains a token
+after retirement; no invented PID bytes. No change on refusal. */
+shell_dep_error_t shell_act_job_binding(const shell_act_request_t *request,
+                                        const char *name, size_t length,
+                                        unsigned *token) SHELL_NONNULL(1, 2, 4);
 #ifdef __cplusplus
 }
 #endif
