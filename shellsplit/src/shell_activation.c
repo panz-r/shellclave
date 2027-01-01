@@ -1301,6 +1301,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           return SHELL_DEP_ETRUNC;
         if (view.skipped && p->on_record)
           return SHELL_DEP_EUNMODELED;
+        batch.prior_events = m->report.input_events;
         st = act_batch_store(&m->jobs, p, &batch, &view);
         if (st)
           return st;
@@ -5921,20 +5922,13 @@ shell_dep_error_t act_expand_bound(const act_jobs_t *state, const char *s,
         return st;
     }
     if (plan[i].role == ACT_ELEMENT) {
-      const act_cell_t *hit;
-      shell_dep_error_t status = act_element(state, s, plan[i], args, &hit);
-      if (status != SHELL_DEP_OK)
-        return status;
-      shell_source_span_t empty = {plan[i].bytes.start, 0};
-      shell_source_span_t actual = hit ? hit->value : empty;
-      if (plan[i].conditional) {
-        bool present = hit && (!plan[i].nonempty || actual.length);
-        if (present == plan[i].alternate)
-          actual = plan[i].replacement;
-        else if (plan[i].alternate)
-          actual = empty;
-      }
-      plan[i] = (act_word_t){.bytes = actual};
+      shell_source_span_t field;
+      const act_cell_t *origin;
+      shell_dep_error_t st =
+          act_project_cell(state, s, plan[i], args, &field, &origin);
+      if (st)
+        return st;
+      plan[i] = (act_word_t){.bytes = field};
       continue;
     }
     if (plan[i].role != ACT_NAMED)

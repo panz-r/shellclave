@@ -142,8 +142,11 @@ shell_dep_error_t act_batch_store(act_jobs_t *state, const act_program_t *p,
   }
   unsigned version = state->array_clock;
   for (unsigned j = 0; j < next.count; j++)
-    if (!next.cells[j].version)
+    if (!next.cells[j].version) {
       next.cells[j].version = ++version;
+      next.cells[j].row = (shell_act_row_ref_t){
+          (uint16_t)(op->prior_events + 1u + next.cells[j].number - start), 1};
+    }
   shell_dep_error_t st = act_array_install(state, p->source, op->head, &next);
   if (!st)
     state->array_clock += view->count;

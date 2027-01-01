@@ -443,6 +443,7 @@ typedef struct {
 typedef struct {
   unsigned number;
   shell_source_span_t key, value;
+  shell_act_row_ref_t row;
   unsigned version;
 } act_cell_t;
 typedef struct {
@@ -958,6 +959,7 @@ static inline SHELL_NONNULL(1, 2) shell_act_match_ref_t
 typedef struct {
   shell_act_batch_plan_t batch;
   shell_source_span_t head;
+  unsigned prior_events;
   unsigned batch_origin, input_fd;
 } act_batch_spec_t;
 shell_dep_error_t act_batch_parse(const char *, const shell_source_span_t *,
@@ -972,4 +974,11 @@ shell_dep_error_t act_batch_store(act_jobs_t *, const act_program_t *,
 bool act_array_name(const char *, shell_source_span_t) SHELL_NONNULL(1);
 bool act_array_number(const char *, shell_source_span_t, unsigned *)
     SHELL_NONNULL(1, 3);
+
+/* Resolve once. origin borrows the selected cell until mutation, or
+ * is NULL for an omitted element or selected replacement. */
+shell_dep_error_t act_project_cell(const act_jobs_t *, const char *, act_word_t,
+                                   shell_act_args_t, shell_source_span_t *,
+                                   const act_cell_t **)
+    SHELL_NONNULL(1, 2, 5, 6);
 #endif

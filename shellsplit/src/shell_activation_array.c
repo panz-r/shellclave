@@ -515,3 +515,27 @@ shell_dep_error_t act_array_window(const act_jobs_t *state, const char *s,
   *out = (act_window_t){map->cells + first, count, map->count};
   return SHELL_DEP_OK;
 }
+
+shell_dep_error_t act_project_cell(const act_jobs_t *state, const char *s,
+                                   act_word_t w, shell_act_args_t args,
+                                   shell_source_span_t *value,
+                                   const act_cell_t **origin) {
+  const act_cell_t *hit;
+  shell_dep_error_t st = act_element(state, s, w, args, &hit);
+  if (st)
+    return st;
+  shell_source_span_t empty = {w.bytes.start, 0};
+  *value = hit ? hit->value : empty;
+  *origin = hit;
+  if (w.conditional) {
+    bool present = hit && (!w.nonempty || value->length);
+    if (present == w.alternate) {
+      *value = w.replacement;
+      *origin = NULL;
+    } else if (w.alternate) {
+      *value = empty;
+      *origin = NULL;
+    }
+  }
+  return SHELL_DEP_OK;
+}

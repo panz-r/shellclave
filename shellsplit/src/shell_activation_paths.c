@@ -139,7 +139,18 @@ shell_dep_error_t act_glob_args(const char *s, const act_jobs_t *state,
         return status;
       w = &selected;
     }
-    if (w->role == ACT_PATHNAME) {
+    if (w->role == ACT_ELEMENT) {
+      if (v.values.count == SHELL_ACT_ARGS)
+        return SHELL_DEP_ETRUNC;
+      const act_cell_t *origin;
+      part.count = 1;
+      shell_dep_error_t st =
+          act_project_cell(state, s, *w, args, part.fields, &origin);
+      if (st)
+        return st;
+      if (origin)
+        v.rows[v.values.count] = origin->row;
+    } else if (w->role == ACT_PATHNAME) {
       if (!dir)
         return SHELL_DEP_EUNMODELED;
       if (v.used == SHELL_ACT_ARGS)
