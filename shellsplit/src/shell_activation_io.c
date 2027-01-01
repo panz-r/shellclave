@@ -65,4 +65,38 @@ shell_dep_error_t act_try_open(shell_act_fds_t *f, const shell_act_io_t *io,
     act_fd_open(f, q->dst, q->mode, q->path, q->serial);
   return st;
 }
+shell_dep_error_t act_setup(const act_program_t *p, const act_op_t *op,
+                            const act_jobs_t *jobs, shell_act_args_t args,
+                            shell_act_report_t *report, shell_act_fds_t *f,
+                            bool *ok) {
+  *ok = true;
+  for (unsigned j = 0; j < op->actions; j++) {
+    const act_redir_t *a = p->redirect + op->first_action + j;
+    if (a->kind == ACT_DUP)
+      *ok = act_fd_dup(f, a->dst, a->src);
+    else if (a->kind == ACT_MOVE)
+      *ok = act_fd_move(f, a->dst, a->src);
+    else if (a->kind == ACT_CLOSE)
+      act_fd_close(f, a->dst);
+    else {
+      shell_act_open_t q = {.source = p->source,
+                            .site = a->site,
+                            .dst = a->dst,
+                            .mode = a->mode,
+                            .serial = ++report->opens};
+      shell_dep_error_t st =
+          act_fd_target(jobs, p->source, a->target, args, &q.path);
+      if (st != SHELL_DEP_OK)
+        return st;
+      st = act_try_open(f, p->io, &q, ok);
+      if (st != SHELL_DEP_OK)
+        return st;
+    }
+    if (!*ok) {
+      ++report->setup_failures;
+      break;
+    }
+  }
+  return SHELL_DEP_OK;
+}
 /* IO lowering. */

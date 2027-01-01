@@ -133,11 +133,20 @@ typedef enum {
   ACT_TEST,
   ACT_RETURN_LAST
 } act_kind_t;
+typedef enum { ACT_OPEN, ACT_DUP, ACT_MOVE, ACT_CLOSE } act_redir_kind_t;
+typedef struct {
+  act_redir_kind_t kind;
+  unsigned dst, src;
+  shell_act_access_t mode;
+  act_word_t target;
+  shell_source_span_t site;
+} act_redir_t;
 enum { ACT_ARM_STOP, ACT_ARM_FORCE, ACT_ARM_RETEST };
 typedef struct {
   act_kind_t kind;
   act_link_t incoming;
   shell_source_span_t site, head;
+  unsigned first_action, actions;
   unsigned words, count, definition, end, then_start, else_start;
   shell_source_span_t descriptor_source;
   bool background, negated, override_path, exporting, status_subject,
@@ -177,6 +186,9 @@ typedef struct {
     shell_source_span_t name;
     unsigned begin, end;
   } defs[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS];
+  const shell_act_io_t *io; /* NULL without descriptor analysis. */
+  act_redir_t redirect[ACT_WORDS];
+  unsigned redirects;
   act_op_t ops[ACT_OPS];
   unsigned count;
   act_word_t words[ACT_WORDS];
@@ -577,4 +589,9 @@ shell_dep_error_t act_fd_target(const act_jobs_t *jobs, const char *s,
 shell_dep_error_t act_try_open(shell_act_fds_t *f, const shell_act_io_t *io,
                                const shell_act_open_t *q, bool *ok)
     SHELL_NONNULL(1, 2, 3, 4);
+
+shell_dep_error_t act_setup(const act_program_t *p, const act_op_t *op,
+                            const act_jobs_t *jobs, shell_act_args_t args,
+                            shell_act_report_t *report, shell_act_fds_t *f,
+                            bool *ok) SHELL_NONNULL(1, 2, 3, 5, 6, 7);
 #endif

@@ -7493,7 +7493,32 @@ static void unknown_open_is_not_a_failed_command(void) {
         f.slot[1].origin == 11);
 }
 
+static void first_setup_failure_suppresses_the_suffix(void) {
+  act_jobs_t jobs = {0};
+  shell_act_io_t io = {.resolve = io_answer};
+  act_program_t p = {.source = "okbad", .io = &io};
+  act_op_t op = {.actions = 3};
+  p.redirect[0] = (act_redir_t){
+      .dst = 1, .mode = SHELL_ACT_TRUNCATE, .target = {.bytes = FIELD(0, 2)}};
+  p.redirect[1] = (act_redir_t){
+      .dst = 0, .mode = SHELL_ACT_INPUT, .target = {.bytes = FIELD(2, 3)}};
+  p.redirect[2] = (act_redir_t){.kind = ACT_DUP, .dst = 2, .src = 1};
+  shell_act_report_t report = {0};
+  shell_act_fds_t f = {0};
+  bool ok;
+  CHECK(act_setup(&p, &op, &jobs, (shell_act_args_t){0}, &report, &f, &ok) ==
+            SHELL_DEP_OK &&
+        !ok && report.opens == 2 && report.setup_failures == 1 &&
+        f.slot[1].origin == 11 && !f.slot[2].origin);
+  p.redirect[1].kind = ACT_DUP;
+  p.redirect[1].src = 7;
+  CHECK(act_setup(&p, &op, &jobs, (shell_act_args_t){0}, &report, &f, &ok) ==
+            SHELL_DEP_OK &&
+        !ok && report.opens == 3 && report.setup_failures == 2);
+}
+
 int main(void) {
+  first_setup_failure_suppresses_the_suffix();
   unknown_open_is_not_a_failed_command();
   targets_require_one_exact_scalar();
   reopening_the_same_path_is_not_a_copy();
