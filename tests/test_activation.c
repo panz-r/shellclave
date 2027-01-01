@@ -12600,7 +12600,40 @@ static void repeated_input_obligations_require_distinct_occurrences(void) {
   st_policy_free(p);
 }
 
+static void tuple_membership_rejects_cross_products(void) {
+  const char *base = "emit \"$1\" \"$2\"; shift 2; emit \"$1\" \"$2\"",
+             *s = "emit \"$1\" \"$2\"; shift 2; emit \"$1\" \"$2\"AXBY";
+  unsigned n = (unsigned)strlen(base);
+  shell_source_span_t data[4] = {FIELD(n + 0, 1), FIELD(n + 1, 1),
+                                 FIELD(n + 2, 1), FIELD(n + 3, 1)};
+  shell_act_args_t initial = {data, 4};
+  shell_act_entry_t e = clean;
+  e.positionals = &initial;
+  e.bank_size = strlen(s);
+  st_policy_t *p = shape("emit * *");
+  sg_act_form_t form = {.shape = p, .input_event = true, .key = 1};
+  sg_act_input_t input = {0};
+  sg_act_rule_t rule = {.forms = &form, .count = 1, .input = &input};
+  input.record_width = 2;
+  input.complete = true;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  base = "emit \"$1\" \"$4\"; emit \"$3\" \"$2\"";
+  s = "emit \"$1\" \"$4\"; emit \"$3\" \"$2\"AXBY";
+  n = (unsigned)strlen(base);
+  e.bank_size = strlen(s);
+  for (unsigned j = 0; j < initial.count; ++j)
+    data[j].start = n + j;
+
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_INPUT_KEY);
+  CHECK(got.ordinal == 0);
+  input.record_width = 3;
+  CHECK(sg_act_paths(s, n, &e, &rule).witness.finding == SG_ACT_INPUT_SHAPE);
+  st_policy_free(p);
+}
+
 int main(void) {
+  tuple_membership_rejects_cross_products();
   repeated_input_obligations_require_distinct_occurrences();
   root_input_membership_uses_bank_not_replacement();
   indexed_length_respects_active_character_mode();

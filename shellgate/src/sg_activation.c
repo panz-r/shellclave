@@ -97,6 +97,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
                               .alternative = selected->alternative &&
                                              selected->raw != selected->other,
                               .other = selected->other,
+                              .key_field = selected->key,
                               .keyed = selected->key != 0u};
   found.outcomes = selected->outcomes;
   found.width = found.alternative ? 2u : 1u;
@@ -1581,13 +1582,29 @@ static shell_dep_error_t input_event(audit_t *a, const shell_act_request_t *r,
   const sg_act_input_t *q = a->rule->input;
   if (!a->inputs || !form->keyed)
     return SHELL_DEP_EUNMODELED;
+  unsigned width = q->record_width ? q->record_width : 1u;
+  if (width > SHELL_ACT_ARGS)
+    return SHELL_DEP_EUNMODELED;
+  unsigned base = form->key_field - 1u;
+  if (width > r->args.count - base || a->inputs->count % width) {
+    note(a, SG_ACT_INPUT_SHAPE, r->site, r->ordinal);
+    return SHELL_DEP_OK;
+  }
   bool matched = false;
-  for (unsigned j = 0; j < a->inputs->count; ++j) {
-    shell_source_span_t x = a->inputs->fields[j];
-    if (key_equal(r->source, x, form->key) &&
-        (!q->same_origin || x.start == form->key.start)) {
+  for (unsigned j = 0; j < a->inputs->count; j += width) {
+    bool hit = true;
+    for (unsigned k = 0; k < width; ++k) {
+      shell_source_span_t x = a->inputs->fields[j + k],
+                          y = r->args.fields[base + k];
+      if (!key_equal(r->source, x, y) ||
+          (q->same_origin && x.start != y.start)) {
+        hit = false;
+        break;
+      }
+    }
+    if (hit) {
       matched = true;
-      uint32_t bit = UINT32_C(1) << j;
+      uint32_t bit = ((UINT32_C(1) << width) - 1u) << j;
       if ((q->unique || q->complete) && (a->result.input_mask & bit))
         continue;
       a->result.input_mask |= bit;
@@ -2125,6 +2142,10 @@ bool sg_act_sources(const shell_act_entry_t *entry, const sg_act_rule_t *rule,
   return true;
 }
 static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
+  if (a->rule->input && a->rule->input->record_width && a->inputs &&
+      a->inputs->count % a->rule->input->record_width)
+    note(a, SG_ACT_INPUT_SHAPE, (shell_source_span_t){0},
+         a->result.report.requests);
   if (a->rule->input && a->rule->input->complete && a->inputs &&
       !a->result.report.blocked) {
     for (unsigned j = 0; j < a->inputs->count; ++j)

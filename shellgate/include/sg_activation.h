@@ -276,6 +276,7 @@ typedef struct {
   sg_act_role_t role;
   unsigned char raw;
   bool keyed, alternative;
+  unsigned key_field; /* One-based, zero without a key. */
   unsigned char other;
   shell_source_span_t key;
   bool writes_known;
@@ -635,6 +636,9 @@ typedef struct {
   /* Consume one previously unspent occurrence per request. With
    * complete, require a bijection on each completed route. */
   bool unique, complete;
+  /* Consecutive fields per submitted record, compared against the
+   * actual command starting at its key. Zero denotes a scalar. */
+  unsigned record_width;
 } sg_act_input_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -851,6 +855,7 @@ typedef enum {
   SG_ACT_FUNCTION,
   SG_ACT_FRAME_RESULT,
   SG_ACT_INPUT_KEY,
+  SG_ACT_INPUT_SHAPE,
   SG_ACT_INPUT_REPEAT,
   SG_ACT_INPUT_MISSING,
   SG_ACT_FRAME_OPTIONS,
