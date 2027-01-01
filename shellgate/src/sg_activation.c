@@ -2685,6 +2685,13 @@ static shell_dep_error_t transfer_event(audit_t *a,
   }
   if (!r->handoff)
     return SHELL_DEP_OK;
+  if (q->ready || q->durable || q->forbidden) {
+    if (!a->rule->service)
+      return SHELL_DEP_EUNMODELED;
+    if ((q->ready & ~a->result.state) || (q->durable & ~a->result.durable) ||
+        (q->forbidden & a->result.state))
+      note(a, SG_ACT_TRANSFER_STATE, r->site, r->ordinal);
+  }
   if ((q->accounted || q->same_key || q->same_source) && !a->account)
     note(a, SG_ACT_TRANSFER_ACCOUNT, r->site, r->ordinal);
   else if ((q->same_key || q->same_source) &&

@@ -24813,7 +24813,42 @@ static void successful_fallthrough_is_not_an_obligatory_transfer(void) {
   st_policy_free(z);
 }
 
+static void
+successor_side_effects_do_not_establish_their_own_preconditions(void) {
+  shell_act_entry_t e = clean;
+  e.handoffs = true;
+  e.extended_loops = true;
+  e.subshells = true;
+  st_policy_t *p = shape("account *"), *q = shape("worker *"),
+              *z = shape("touch *");
+  sg_act_form_t f[] = {{.shape = p, .account = true, .key = 1},
+                       {.shape = q, .handoff = true, .key = 1},
+                       {.shape = z, .key = 1}};
+  sg_act_transfer_t policy = {.accounted = true, .ready = 1, .durable = 1};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .transfer = &policy};
+  sg_act_service_t service = {0};
+  sg_act_change_t publish = {.set = 1, .flush = 1};
+  f[2].change = &publish;
+  f[1].change = &publish;
+  rule.service = &service;
+  const char *s = "touch A; account A; exec worker A";
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "account A; exec worker A";
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH && got.finding == SG_ACT_TRANSFER_STATE);
+  s = "touch A; account A; exec worker A";
+  publish.flush = 0;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_TRANSFER_STATE);
+  rule.service = NULL;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+  st_policy_free(q);
+  st_policy_free(z);
+}
+
 int main(void) {
+  successor_side_effects_do_not_establish_their_own_preconditions();
   successful_fallthrough_is_not_an_obligatory_transfer();
   handoff_credit_cannot_cross_sibling_calls_or_loop_passes();
   unrelated_mutations_do_not_discard_keyed_accounting();
