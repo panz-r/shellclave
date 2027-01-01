@@ -423,6 +423,17 @@ static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
                                     bool ok) {
   audit_t *a = opaque;
   const sg_act_rule_t *rule = a->rule;
+  if (rule->open_mask && ok && q->mode != SHELL_ACT_INPUT) {
+    bool clear = a->result.finding == SG_ACT_CLEAR;
+    shell_dep_error_t status = check_mask(a, rule->open_mask, q->mask_known,
+                                          q->mask, q->site, q->next_request);
+    if (status)
+      return status;
+    if (clear && a->result.finding == SG_ACT_MASK) {
+      a->result.open_serial = q->serial;
+      a->result.fd = q->dst;
+    }
+  }
   if (rule->ledger && rule->ledger->revoke_opens && ok &&
       q->mode != SHELL_ACT_INPUT) {
     if (q->worker || a->stage)
@@ -4267,7 +4278,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
               (rule->persistent && (!entry->io || !entry->io->persist)) ||
               (rule->ledger && rule->ledger->revoke_opens && !entry->io) ||
               (rule->stream && (!entry->io || !entry->io->print_stream)) ||
-              ((rule->terminal || rule->require_setup || rule->required_open) &&
+              ((rule->open_mask || rule->terminal || rule->require_setup ||
+                rule->required_open) &&
                !entry->io) ||
               (rule->input &&
                (!entry->positionals ||
@@ -4356,7 +4368,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       (rule->persistent && (!entry->io || !entry->io->persist)) ||
       (rule->ledger && rule->ledger->revoke_opens && !entry->io) ||
       (rule->stream && (!entry->io || !entry->io->print_stream)) ||
-      ((rule->terminal || rule->require_setup || rule->required_open) &&
+      ((rule->open_mask || rule->terminal || rule->require_setup ||
+        rule->required_open) &&
        !entry->io) ||
       (rule->input && (!entry->positionals || (rule->input->retire_prefix &&
                                                !rule->input->success_only))))

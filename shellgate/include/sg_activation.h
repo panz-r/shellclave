@@ -1432,6 +1432,9 @@ typedef struct {
   const sg_act_place_t *final_directory; /* Root at exit or handoff. */
   bool workspace_changes; /* Each worker cd must remain in its launch root or
                              below. */
+  /* Every successful shell open capable of creation, even when
+   * a later setup operation prevents the intended command. */
+  const sg_act_mask_t *open_mask;
   bool check_sources;
   const sg_act_transfer_t *transfer; /* Optional root handoff contract. */
   /* Optional external-tool scope. Borrow a strictly increasing set

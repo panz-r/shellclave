@@ -25830,7 +25830,31 @@ static void mask_assurance_is_a_launch_fact_not_a_final_value(void) {
   st_policy_free(p);
 }
 
+static void
+an_earlier_open_counts_even_if_a_later_redirection_prevents_launch(void) {
+  const char *s = "emit key >file <bad";
+  shell_act_entry_t e = clean;
+  e.track_mask = true;
+  e.initial_mask = 022;
+  st_policy_t *p = shape("emit *");
+  sg_act_form_t f = {.shape = p, .key = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_mask_t limit = {.required = 077};
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  rule.open_mask = &limit;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_MASK && got.open_serial == 1 && got.fd == 1 &&
+        !got.report.requests && got.report.setup_failures == 1);
+  s = "emit key <bad >file";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "umask 077; emit key <>data";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+}
+
 int main(void) {
+  an_earlier_open_counts_even_if_a_later_redirection_prevents_launch();
   mask_assurance_is_a_launch_fact_not_a_final_value();
   captured_mask_restores_the_original_even_after_intervening_changes();
   symbolic_report_is_post_change_and_presentation_is_not_a_query();
