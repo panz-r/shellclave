@@ -323,6 +323,7 @@ typedef struct {
   } credit[ACT_JOBS + SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1 + ACT_CHILDREN];
   struct {
     unsigned children;
+    unsigned delegated_credit;
     unsigned events, credit, last, failed, progress;
     unsigned char first_error;
   } frames[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
@@ -6346,6 +6347,16 @@ static shell_dep_error_t start_call(void *opaque, const char *source,
     const shell_act_call_t *x = enclosing_frame(f, call);
     if (x)
       ++a->frames[x->depth].children;
+  }
+  if (f->before_descent) {
+    const shell_act_call_t *x = enclosing_frame(f, call);
+    if (x) {
+      unsigned k = x->depth;
+      if (a->frames[k].credit - a->frames[k].delegated_credit <
+          f->before_descent)
+        frame_note(a, x, SG_ACT_FRAME_UNCREDITED, 0);
+      a->frames[k].delegated_credit = a->frames[k].credit;
+    }
   }
   ++a->result.selected_calls;
   if (f->limit_calls && a->result.selected_calls > f->maximum_calls)

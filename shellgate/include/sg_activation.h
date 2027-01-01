@@ -1781,6 +1781,10 @@ typedef struct {
    * rank delegates exactly once to rank minus one before normal return;
    * rank zero is a leaf. Intervening helper definitions are transparent. */
   bool countdown;
+  /* Before every recursive entry, require this many credited
+   * frame events since the preceding delegation in its immediate
+   * selected ancestor. No sibling reuse and no credit from a child. */
+  unsigned before_descent;
 } sg_act_frame_t;
 /* A selected direct effect must reference one original argument by
  * its declared key, including empty arguments. Require the exact
@@ -2435,6 +2439,7 @@ typedef enum {
   SG_ACT_FRAME_DROP,
   SG_ACT_FRAME_PRESSURE,
   SG_ACT_FRAME_CHAIN,
+  SG_ACT_FRAME_UNCREDITED,
   SG_ACT_FRAME_ESCAPE,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
