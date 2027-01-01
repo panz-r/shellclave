@@ -3084,6 +3084,18 @@ static shell_dep_error_t match_visit(void *opaque, const char *s,
       (spec->pattern.length != v->pattern.length ||
        memcmp(spec->pattern.data, s + v->pattern.start, v->pattern.length)))
     return SHELL_DEP_OK;
+  if (a->trace &&
+      (a->trace->view->match_steps || a->trace->view->match_values)) {
+    unsigned char success = v->group.length != 0;
+    shell_dep_error_t st =
+        sg_trace_put(a->trace, 48, s + v->pattern.start, v->pattern.length);
+    if (!st)
+      st = sg_trace_put(a->trace, 49, &success, 1);
+    if (!st && success && a->trace->view->match_values)
+      st = sg_trace_put(a->trace, 50, s + v->group.start, v->group.length);
+    if (st)
+      return st;
+  }
   if (spec->before_next && a->result.selected_hits != a->result.consumed_hits &&
       a->result.finding == SG_ACT_CLEAR) {
     note(a, SG_ACT_CAPTURE_OUTSTANDING, v->pattern, v->ordinal);
@@ -5140,6 +5152,9 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
   sg_act_paths_t result = {.status = SG_EFFECT_UNKNOWN,
                            .analysis = SHELL_DEP_EUNMODELED};
   act_program_t p;
+  if (trace && (trace->view->match_steps || trace->view->match_values) &&
+      !rule->matches)
+    return result;
   if (trace && (trace->view->parser_steps || trace->view->parser_values) &&
       !rule->parser)
     return result;

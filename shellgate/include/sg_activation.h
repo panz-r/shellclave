@@ -2272,6 +2272,10 @@ typedef struct {
   /* Observe selected parser steps in occurrence order, including raw
    * end results, option roles and cursor coordinates. Arguments add
    * length-framed bytes, separate from presence. Requires rule.parser. */
+  /* Compare selected attempts in order. Include exact ERE and hit
+   * or miss independent of negation. match_values adds length-framed
+   * subgroup bytes, not the entire subject. Both require rule.matches. */
+  bool match_steps, match_values;
   bool parser_steps, parser_values;
   bool open_context; /* Include certified cwd and mask on selected opens. */
   unsigned opens;    /* Destination descriptor mask for ordered open attempts,

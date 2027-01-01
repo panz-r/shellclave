@@ -28558,7 +28558,38 @@ static void outstanding_range_is_correlated_per_route(void) {
   st_policy_free(z);
 }
 
+static void equal_match_control_can_disclose_different_digits(void) {
+  const char *s = "[[ inv42 =~ inv([0-9]+) ]]";
+  unsigned n = strlen(s);
+  shell_act_entry_t e = clean;
+  e.conditions = e.decimal_matches = e.extended_loops = e.case_dispatch = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  st_policy_t *b = shape("bill *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = b, .key = 1}, {.shape = z}};
+  sg_act_match_use_t use = {.field = 1, .group = 1};
+  f[0].match_use = &use;
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_matches_t spec = {.pattern = {"inv([0-9]+)", 11}};
+  rule.matches = &spec;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  sg_act_world_t left = {s, n, &e, &rule},
+                 right = {"[[ inv43 =~ inv([0-9]+) ]]", n, &e, &rule};
+  sg_act_view_t view = {.match_steps = true};
+  CHECK(sg_act_compare(&left, &right, &view).status == SG_EFFECT_NO_MATCH);
+  view.match_values = true;
+  CHECK(sg_act_compare(&left, &right, &view).status == SG_EFFECT_MATCH);
+  view.match_values = false;
+  right.source = "[[ invxx =~ inv([0-9]+) ]]";
+  CHECK(sg_act_compare(&left, &right, &view).status == SG_EFFECT_MATCH);
+  rule.matches = NULL;
+  CHECK(sg_act_compare(&left, &right, &view).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  equal_match_control_can_disclose_different_digits();
   outstanding_range_is_correlated_per_route();
   batch_tail_is_not_licensed_by_first_capture();
   helper_capture_uses_child_coordinates_and_outcomes();
