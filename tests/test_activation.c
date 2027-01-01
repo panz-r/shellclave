@@ -68,7 +68,27 @@ static void same_definition_requires_actual_descent(void) {
   CHECK(act_enter(&s, 20, &v, false) == SHELL_DEP_ETRUNC);
 }
 
+static void tested_context_and_skipped_suffix_are_distinct(void) {
+  for (unsigned i = 0; i < 256u; ++i) {
+    act_context_t left =
+        act_context(ACT_ALWAYS, ACT_AND, false, (unsigned char)i);
+    CHECK(left.run && left.tested &&
+          act_complete((unsigned char)i, true, left.tested, false).reason ==
+              ACT_FALLTHROUGH);
+    CHECK(act_context(ACT_AND, ACT_ALWAYS, false, (unsigned char)i).run ==
+          (i == 0));
+    CHECK(act_context(ACT_OR, ACT_ALWAYS, false, (unsigned char)i).run ==
+          (i != 0));
+    CHECK(act_context(ACT_ALWAYS, ACT_ALWAYS, true, (unsigned char)i).tested);
+    CHECK(act_complete((unsigned char)i, true, false, false).reason ==
+          (i ? ACT_ABORT : ACT_FALLTHROUGH));
+    CHECK(act_complete((unsigned char)i, true, false, true).reason ==
+          ACT_RETURN);
+  }
+}
+
 int main(void) {
+  tested_context_and_skipped_suffix_are_distinct();
   same_definition_requires_actual_descent();
   mixed_expansion_keeps_empty_members();
   positional_windows_preserve_field_identity();

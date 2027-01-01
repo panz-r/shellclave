@@ -89,3 +89,17 @@ shell_dep_error_t act_enter(act_stack_t *s, unsigned definition,
   return SHELL_DEP_OK;
 }
 void act_leave(act_stack_t *s) { --s->depth; }
+
+act_context_t act_context(act_link_t incoming, act_link_t following,
+                          bool inherited, unsigned char previous) {
+  bool run = incoming == ACT_ALWAYS || (incoming == ACT_AND && !previous) ||
+             (incoming == ACT_OR && previous);
+  return (act_context_t){run, inherited || following != ACT_ALWAYS};
+}
+act_completion_t act_complete(unsigned char raw, bool errexit, bool tested,
+                              bool returning) {
+  act_exit_t reason = returning                   ? ACT_RETURN
+                      : raw && errexit && !tested ? ACT_ABORT
+                                                  : ACT_FALLTHROUGH;
+  return (act_completion_t){raw, reason};
+}

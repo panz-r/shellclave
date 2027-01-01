@@ -38,4 +38,20 @@ shell_dep_error_t act_enter(act_stack_t *stack, unsigned definition,
                             const act_values_t *values, bool tested)
     SHELL_NONNULL(1, 3);
 void act_leave(act_stack_t *stack) SHELL_NONNULL(1);
+
+typedef enum { ACT_ALWAYS, ACT_AND, ACT_OR } act_link_t;
+typedef struct {
+  bool run, tested;
+} act_context_t;
+/* Left-associative links inspect the previous reached status. Prefix
+ * positions are tested regardless of which suffix later executes. */
+act_context_t act_context(act_link_t incoming, act_link_t following,
+                          bool inherited, unsigned char previous);
+typedef enum { ACT_FALLTHROUGH, ACT_RETURN, ACT_ABORT } act_exit_t;
+typedef struct {
+  unsigned char byte;
+  act_exit_t reason;
+} act_completion_t;
+act_completion_t act_complete(unsigned char raw, bool errexit, bool tested,
+                              bool returning);
 #endif
