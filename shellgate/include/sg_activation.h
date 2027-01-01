@@ -245,6 +245,9 @@ typedef struct {
   /* Optional explicit duration when the raw result is nonzero. */
   bool separate_failure;
   uint32_t failure_duration;
+  /* Absolute completion deadline for each reached occurrence. */
+  bool deadline;
+  uint64_t due;
 } sg_act_cost_t;
 typedef struct {
   /* Dedicated workers launch immediately; waits retire only selected
@@ -1014,6 +1017,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_DEADLINE,
   SG_ACT_WINDOW,
   SG_ACT_SERVICE_UNFLUSHED,
   SG_ACT_SERVICE_ROLLBACK,

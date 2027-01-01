@@ -2027,6 +2027,8 @@ static shell_dep_error_t measure(audit_t *a, const shell_act_request_t *r,
       a->stage_end = end;
   } else
     *at = end;
+  if (cost->deadline && end > cost->due)
+    note(a, SG_ACT_DEADLINE, r->site, r->ordinal);
   if (end > a->result.elapsed)
     a->result.elapsed = end;
   if (a->result.elapsed > a->rule->window->limit)

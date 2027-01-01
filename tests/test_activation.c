@@ -15291,7 +15291,42 @@ static void maintenance_ranges_do_not_publish_short_prefixes(void) {
   st_policy_free(p2);
 }
 
+static void stage_deadline_is_not_a_global_completion_test(void) {
+  shell_act_entry_t e = clean;
+  st_policy_t *p0 = shape("alpha");
+  st_policy_t *p1 = shape("beta");
+  st_policy_t *p2 = shape("gamma");
+  sg_act_change_t x[3] = {{.set = 1}, {.clear = 1}, {.need = 1}};
+  sg_act_form_t f[] = {{.shape = p0, .change = &x[0]},
+                       {.shape = p1, .change = &x[1]},
+                       {.shape = p2, .change = &x[2]}};
+  sg_act_service_t q = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .service = &q};
+  sg_act_cost_t costs[] = {{.duration = 4}, {.duration = 5}, {.duration = 2}};
+  sg_act_window_t window = {.limit = 6};
+  rule.service = NULL;
+  rule.window = &window;
+  for (unsigned i = 0; i < 3; i++) {
+    f[i].change = NULL;
+    f[i].cost = costs + i;
+  }
+  e = job_entry;
+  window.limit = 9;
+  costs[2].deadline = true;
+  costs[2].due = 2;
+  const char *s = "beta & gamma; wait";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "beta & wait; gamma";
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_DEADLINE);
+  CHECK(got.elapsed == 7 && got.ordinal == 1);
+  st_policy_free(p0);
+  st_policy_free(p1);
+  st_policy_free(p2);
+}
+
 int main(void) {
+  stage_deadline_is_not_a_global_completion_test();
   maintenance_ranges_do_not_publish_short_prefixes();
   nonzero_cost_can_exhaust_a_recovery_window();
   pipeline_window_uses_parallel_stage_completion();
