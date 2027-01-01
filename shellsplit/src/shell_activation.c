@@ -191,11 +191,14 @@ static bool same(const char *src, shell_source_span_t a, shell_source_span_t b);
 static shell_dep_error_t expansion_failure(act_machine_t *m,
                                            const act_globs_t *projection,
                                            act_completion_t *out) {
-  if (!m->program->single_input || m->worker || m->reading ||
-      m->program->uses_exit)
+  if (!m->program->single_input || m->reading || m->program->uses_exit)
     return SHELL_DEP_EUNMODELED;
-  m->report.glob_failed = true;
-  m->report.failed_glob = projection->events[projection->used - 1u].pattern;
+  if (m->worker)
+    m->report.worker_glob_failures |= UINT32_C(1) << (m->worker - 1u);
+  else {
+    m->report.glob_failed = true;
+    m->report.failed_glob = projection->events[projection->used - 1u].pattern;
+  }
   *out = (act_completion_t){.byte = 1, .reason = ACT_ABORT};
   return SHELL_DEP_OK;
 }

@@ -120,6 +120,7 @@ typedef struct {
   unsigned char status;
   bool aborted;
   unsigned glob_options; /* Parent options at the last reached boundary. */
+  uint32_t worker_glob_failures; /* Worker identity bits, not parent abort. */
   bool glob_failed;
   shell_source_span_t failed_glob; /* Expansion, not a launch. */
   /* A modeled EOF dependency can stop analysis at a blocking wait.

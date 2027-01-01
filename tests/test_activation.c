@@ -5276,7 +5276,28 @@ static void failed_replacement_does_not_run_a_handler(void) {
         report.calls == 1 && !seen.count);
 }
 
+static void worker_failure_is_not_parent_expansion_failure(void) {
+  const char *s = "f(){ op *.z; }; f & p=$!; op parent; wait \"$p\""
+                  "a.xb.x";
+  unsigned n = 46;
+  shell_source_span_t names[] = {FIELD(46, 3), FIELD(49, 3)};
+  shell_act_directory_t dir = {.names = names, .count = 2};
+  shell_act_entry_t e = clean;
+  e.directory = &dir;
+  e.bank_size = strlen(s);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  e.glob_options = SHELL_ACT_FAIL;
+  e.fixed_jobs = true;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &report) == SHELL_DEP_OK &&
+        !report.glob_failed && report.worker_glob_failures == 1 &&
+        !report.aborted && report.status == 1 && seen.count == 1 &&
+        !seen.workers[0]);
+}
+
 int main(void) {
+  worker_failure_is_not_parent_expansion_failure();
   failed_replacement_does_not_run_a_handler();
   arity_comparison_uses_remaining_fields();
   loop_calls_may_rebind_the_current_item();
