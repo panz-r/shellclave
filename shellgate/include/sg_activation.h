@@ -2603,6 +2603,10 @@ typedef struct {
    * after zero hits. arm_subjects adds exact frozen bytes at close.
    * No comparison across private worker schedules. */
   bool arm_steps, arm_subjects;
+  /* Require required_family. Compare demanded results on creation
+   * and retirement in order. result_keys adds actual nonempty producer
+   * keys. Observation is not defined with private worker schedules. */
+  bool result_steps, result_keys;
 } sg_act_view_t;
 typedef struct {
   sg_effect_status_t status;

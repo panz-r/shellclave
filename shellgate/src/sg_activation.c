@@ -2877,6 +2877,20 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
 static bool permits_byte(const sg_act_outcomes_t *set, unsigned char raw) {
   return !set || (set->bits[raw / 64u] & (UINT64_C(1) << (raw % 64u)));
 }
+static shell_dep_error_t observe_result(audit_t *a, unsigned ordinal,
+                                        bool retired) {
+  if (!a->trace ||
+      (!a->trace->view->result_steps && !a->trace->view->result_keys))
+    return SHELL_DEP_OK;
+  unsigned char status = a->stage_keys[ordinal].raw;
+  shell_dep_error_t st = sg_trace_put(a->trace, retired ? 60 : 59, &status, 1);
+  if (st || !a->trace->view->result_keys)
+    return st;
+  shell_source_span_t key = a->stage_keys[ordinal].key;
+  if (!a->stage_keys[ordinal].known || !key.length)
+    return SHELL_DEP_EUNMODELED;
+  return sg_trace_put(a->trace, 61, a->bank + key.start, key.length);
+}
 static shell_dep_error_t credit_handler(audit_t *a, const sg_act_selection_t *f,
                                         bool delegated) {
   unsigned slot = delegated ? 1u : 0u, id = a->retiring[slot];
@@ -2907,6 +2921,9 @@ static shell_dep_error_t credit_handler(audit_t *a, const sg_act_selection_t *f,
             a->result.other_ordinal = j;
             break;
           }
+      shell_dep_error_t observed = observe_result(a, id - 1, true);
+      if (observed)
+        return observed;
       --a->result.pending_results;
       a->stage_keys[id - 1].due = false;
     }
@@ -4378,6 +4395,9 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       note(a, SG_ACT_RESULT_PEAK, r->site, r->ordinal);
     a->stage_keys[r->ordinal].due = true;
     a->stage_keys[r->ordinal].raw = f.raw;
+    st = observe_result(a, r->ordinal, false);
+    if (st)
+      return st;
   }
   if (a->rule->transfer) {
     st = transfer_event(a, r, &f);
@@ -6175,6 +6195,9 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
   act_program_t p;
   if (trace && (trace->view->arm_steps || trace->view->arm_subjects) &&
       (!rule->arms || !entry->case_dispatch || entry->fixed_jobs))
+    return result;
+  if (trace && (trace->view->result_steps || trace->view->result_keys) &&
+      (!rule->required_family || entry->fixed_jobs))
     return result;
   if (trace && (trace->view->fill_shapes || trace->view->input_values) &&
       !rule->queue)
