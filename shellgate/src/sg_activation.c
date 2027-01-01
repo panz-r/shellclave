@@ -1290,6 +1290,20 @@ static shell_dep_error_t data_event(audit_t *a, const shell_act_request_t *r,
       data_note(a, r, SG_ACT_DATA_CODE, j + 1, scan.values[j],
                 tags & spec->deny_code);
     }
+    if (spec->roles->code_position) {
+      unsigned pos = 0;
+      for (unsigned j = 0; j <= r->args.count; j++) {
+        if (j == r->args.count || (scan.segments & (1u << j))) {
+          if (pos < spec->roles->code_position)
+            return SHELL_DEP_EUNMODELED;
+          pos = 0;
+          continue;
+        }
+        if ((scan.operands & (1u << j)) && ++pos == spec->roles->code_position)
+          data_note(a, r, SG_ACT_DATA_CODE, j + 1, r->args.fields[j],
+                    v->fields[j] & spec->deny_code);
+      }
+    }
     /* Scanned role checks. */
   }
   /* Selected sinks. */

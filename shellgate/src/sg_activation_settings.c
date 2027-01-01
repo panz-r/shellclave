@@ -141,6 +141,8 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
               spec->global_options);
       if (positions)
         positions->controls |= 1u << i;
+      if (positions)
+        positions->segments |= 1u << i;
       first = i + 1;
       data = 0;
       continue;

@@ -139,6 +139,8 @@ typedef struct {
 /* Uses the matched settings grammar, not a second option table.
  * For these roles a dash-led argument before stop must be modeled. */
 typedef struct {
+  unsigned code_position; /* One-based required data operand per segment; zero
+                             disables. */
   uint64_t deny_control;
 } sg_act_roles_t;
 /* Per-form data destinations. Empty contract explicitly selects

@@ -10812,7 +10812,49 @@ static void attached_code_is_not_the_switch_spelling(void) {
   st_policy_free(p);
 }
 
+static void code_position_resets_across_transfer_segments(void) {
+  shell_act_entry_t e = clean;
+  e.parameter_choices = true;
+  e.extended_loops = true;
+  st_policy_t *p = shape("send * * * * *");
+  sg_act_mark_t mark = {FIELD(2, 3), 1};
+  sg_act_data_t data = {.marks = &mark, .count = 1};
+  sg_act_data_form_t spec = {.deny_argv = 1};
+  sg_act_form_t f = {.shape = p, .data = &spec};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .data = &data};
+  const char *s;
+  sg_act_result_t r;
+  sg_act_values_t values = {0};
+  sg_act_option_t opts[] = {
+      {.word = {"-v", 2}},
+      {.word = {"-c", 2}, .values = &values},
+      {.word = {"--run", 5}, .values = &values, .equals = true}};
+  sg_act_settings_t settings = {
+      .options = opts, .option_count = 3, .stop = {"--", 2}, .cluster = true};
+  f.settings = &settings;
+  spec.deny_argv = 0;
+  sg_act_roles_t roles = {0};
+  spec.roles = &roles;
+  settings.segment = (sg_effect_operand_bytes_t){"next", 4};
+  spec.deny_code = 1;
+  roles.code_position = 1;
+  mark.span = FIELD(18, 3);
+  s = "send -c x ok next key";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DATA_CODE && r.data_field == 5);
+  mark.span = FIELD(8, 1);
+  s = "send -c x ok next key";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  roles.code_position = 2;
+  s = "send -c x ok next key";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  code_position_resets_across_transfer_segments();
   attached_code_is_not_the_switch_spelling();
   code_option_values_follow_the_real_grammar();
   only_active_switches_are_control_sinks();
