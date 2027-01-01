@@ -661,6 +661,15 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       current = (act_completion_t){0};
       continue;
     }
+    if (op->kind == ACT_ARRAY_ERASE) {
+      shell_dep_error_t st =
+          act_array_erase(&m->jobs, p->source, op->prefix, args);
+      if (st != SHELL_DEP_OK)
+        return st;
+      binding_event(m, op->head);
+      current = (act_completion_t){0};
+      continue;
+    }
     if (op->kind == ACT_UNSET) {
       const act_binding_t *b = act_lookup(&m->jobs, p->source, op->head);
       if (b) {
@@ -2329,12 +2338,19 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
           r->words[1].role != ACT_LITERAL)
         return SHELL_DEP_EUNMODELED;
       shell_source_span_t n = r->words[1].bytes;
-      if (!identifier(s, n) ||
-          !shell_builtin_plain_scalar_name(s + n.start, n.length) ||
-          spelling(s, n, "PATH") || spelling(s, n, "LC_ALL"))
-        return SHELL_DEP_EUNMODELED;
-      op.head = n;
-      op.kind = ACT_UNSET;
+      if (p->indexed_arrays && n.start &&
+          (s[n.start - 1] == '\'' || s[n.start - 1] == '"') &&
+          act_array_target(s, n, &op.prefix)) {
+        op.kind = ACT_ARRAY_ERASE;
+        op.head = op.prefix.bytes;
+      } else {
+        if (!identifier(s, n) ||
+            !shell_builtin_plain_scalar_name(s + n.start, n.length) ||
+            spelling(s, n, "PATH") || spelling(s, n, "LC_ALL"))
+          return SHELL_DEP_EUNMODELED;
+        op.head = n;
+        op.kind = ACT_UNSET;
+      }
     } else if (spelling(s, r->head, "export")) {
       unsigned first = 0;
       op.value = 1;

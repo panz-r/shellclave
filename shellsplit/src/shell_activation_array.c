@@ -370,3 +370,18 @@ static shell_dep_error_t indexed_write(act_program_t *p, unsigned start,
   *after = (unsigned)stop;
   return SHELL_DEP_OK;
 }
+
+shell_dep_error_t act_array_erase(act_jobs_t *state, const char *s,
+                                  act_word_t w, shell_act_args_t args) {
+  const act_cell_t *cell;
+  shell_dep_error_t st = act_element(state, s, w, args, &cell);
+  if (st != SHELL_DEP_OK || !cell)
+    return st;
+  const act_binding_t *b = act_lookup(state, s, w.bytes);
+  act_array_t *map = state->arrays + b->token;
+  unsigned j = (unsigned)(cell - map->cells);
+  --map->count;
+  memmove(map->cells + j, map->cells + j + 1,
+          (map->count - j) * sizeof *map->cells);
+  return SHELL_DEP_OK;
+}
