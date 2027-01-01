@@ -150,6 +150,11 @@ typedef struct {
   } stage_keys[SHELL_ACT_EVENTS];
   unsigned
       pending_stage[SHELL_ACT_EVENTS]; /* Producer ordinal -> dynamic group. */
+  struct {
+    sg_act_path_t key;
+    unsigned users;
+  } peer[SHELL_ACT_EVENTS];
+  unsigned peer_count;
   unsigned decisions;
   size_t *remaining;
   sg_act_result_t result;
@@ -263,6 +268,48 @@ static shell_dep_error_t access_grants(audit_t *a, const shell_act_request_t *r,
 }
 static shell_dep_error_t flow_event(audit_t *, const shell_act_request_t *,
                                     const sg_act_selection_t *, bool);
+/* Per-group lexical path index. A repeated key within one stage
+ * is not a concurrency witness. */
+static shell_dep_error_t peer_write(audit_t *a, const shell_act_stage_t *stage,
+                                    const sg_act_path_t *key,
+                                    shell_source_span_t site, unsigned ordinal,
+                                    unsigned field) {
+  unsigned bit = 1u << (stage->number - 1u);
+  unsigned lo = 0, hi = a->peer_count;
+  if (a->remaining) {
+    if (*a->remaining < key->length)
+      return SHELL_DEP_ETRUNC;
+    *a->remaining -= key->length;
+  }
+  while (lo < hi) {
+    unsigned mid = lo + (hi - lo) / 2;
+    int cmp = sg_act_path_compare(key, &a->peer[mid].key);
+    if (cmp < 0)
+      hi = mid;
+    else if (cmp > 0)
+      lo = mid + 1;
+    else {
+      unsigned conflict = a->peer[mid].users & ~bit;
+      a->peer[mid].users |= bit;
+      if (conflict && a->result.finding == SG_ACT_CLEAR) {
+        note(a, SG_ACT_PIPE_CONFLICT, site, ordinal);
+        a->result.pipeline_id = stage->identity;
+        a->result.member = stage->number;
+        a->result.other_member = shell_ctz64(conflict) + 1;
+        a->result.output_field = field;
+      }
+      return SHELL_DEP_OK;
+    }
+  }
+  if (a->peer_count == SHELL_ACT_EVENTS)
+    return SHELL_DEP_ETRUNC;
+  memmove(a->peer + lo + 1, a->peer + lo,
+          (a->peer_count - lo) * sizeof *a->peer);
+  a->peer[lo].key = *key;
+  a->peer[lo].users = bit;
+  ++a->peer_count;
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
                                     bool ok) {
   audit_t *a = opaque;
@@ -1110,6 +1157,7 @@ static shell_dep_error_t close_pipeline(void *opaque,
 static shell_dep_error_t begin_pipeline(void *opaque,
                                         const shell_act_pipeline_t *run) {
   audit_t *a = opaque;
+  a->peer_count = 0;
   memset(a->streams, 0, sizeof a->streams);
   if (!a->rule->pipeline)
     return SHELL_DEP_EUNMODELED;
@@ -1172,6 +1220,19 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     a->stage_keys[r->ordinal].site = r->site;
     a->stage_keys[r->ordinal].known = f.keyed;
     a->stage_keys[r->ordinal].key = f.key;
+    if (a->rule->pipeline->disjoint_writes) {
+      if (!f.writes_known)
+        return SHELL_DEP_EUNMODELED;
+      for (unsigned mask = f.write_fields; mask; mask &= mask - 1u) {
+        unsigned j = shell_ctz64(mask);
+        sg_act_path_t key;
+        if (!sg_act_path_resolve(r, j, a->rule->cwd, &key))
+          return SHELL_DEP_EUNMODELED;
+        st = peer_write(a, r->stage, &key, r->site, r->ordinal, j + 1);
+        if (st != SHELL_DEP_OK)
+          return st;
+      }
+    }
     if (a->rule->pipeline->check_streams) {
       if (!f.stream || f.stream->output_fd > SHELL_ACT_FDS ||
           f.stream->input_fd > SHELL_ACT_FDS)

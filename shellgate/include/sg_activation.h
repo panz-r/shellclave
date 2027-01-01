@@ -435,6 +435,7 @@ typedef struct {
                            * require an eligible handler on the exact member's
                            * status case. */
   sg_act_outcomes_t handle_bytes;
+  bool disjoint_writes; /* Compare direct declared writes within each group. */
   bool independent;
   unsigned preserve; /* Nonzero: one-based member whose failures must emerge
                         unchanged. */
@@ -596,6 +597,7 @@ typedef enum {
   SG_ACT_PIPE_OPTION,
   SG_ACT_PIPE_MASK,
   SG_ACT_PIPE_BYTE,
+  SG_ACT_PIPE_CONFLICT,
   SG_ACT_PIPE_PENDING,
   SG_ACT_PIPE_KEY,
   SG_ACT_PIPE_CANCEL,
@@ -684,9 +686,10 @@ typedef struct {
   unsigned pipeline_id,
       member; /* One-based group and member at a pipeline witness. */
   uint64_t stream_classes;
-  unsigned output_keys; /* Only with bound_outputs. */
-  unsigned open_serial; /* One-based setup witness; on clobber, identifies the
-                           prior open. */
+  unsigned other_member; /* Peer member at a pipeline conflict. */
+  unsigned output_keys;  /* Only with bound_outputs. */
+  unsigned open_serial;  /* One-based setup witness; on clobber, identifies the
+                            prior open. */
   unsigned denied; /* Missing operation bits at the first access witness. */
   unsigned other_ordinal; /* Earlier lock edge or conflicting write. */
   unsigned output_count,
