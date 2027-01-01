@@ -10460,7 +10460,36 @@ static void conditional_transfer_reaches_the_intended_loop(void) {
         SHELL_DEP_OK);
 }
 
+static void explicit_unset_creates_a_real_absence_witness(void) {
+  shell_act_entry_t e = clean;
+  e.parameter_choices = true;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  const char *s;
+  s = "unset -v X; alpha \"${X:-safe}\"";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1);
+  s = "f(){ unset -v X; }; f; alpha \"${X+bad}\"";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.fields[0] == 1);
+  s = "false && unset -v X; alpha \"${X:-safe}\"";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) !=
+            SHELL_DEP_OK &&
+        !seen.count);
+  s = "unset -v X; X=yes; alpha \"${X:-safe}\"";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.arg[0] == 14);
+}
+
 int main(void) {
+  explicit_unset_creates_a_real_absence_witness();
   conditional_transfer_reaches_the_intended_loop();
   shift_defaults_do_not_consume_on_failure();
   conditional_open_preserves_failed_prefix_semantics();

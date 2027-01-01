@@ -460,6 +460,14 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           return SHELL_DEP_EUNMODELED;
         m->jobs.saved[b - m->jobs.saved] =
             (act_binding_t){.name = op->head, .kind = ACT_BIND_UNSET};
+      } else if (p->choices) {
+        if (m->jobs.pipe.child)
+          return SHELL_DEP_EUNMODELED;
+        shell_dep_error_t st = act_store(
+            &m->jobs, p->source,
+            (act_binding_t){.name = op->head, .kind = ACT_BIND_UNSET});
+        if (st != SHELL_DEP_OK)
+          return st;
       }
       current = (act_completion_t){0};
       continue;
