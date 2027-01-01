@@ -485,6 +485,9 @@ typedef struct {
   /* With check_handlers, a nonempty case span requires an eligible
    * handler per completed visit, including early exits and no match. */
   shell_source_span_t required_case;
+  /* Optional borrowed filter for required_case. A non-status selector
+   * does not prove that the declared partition was handled. */
+  const sg_act_outcomes_t *required_statuses;
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,

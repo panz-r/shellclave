@@ -1089,8 +1089,16 @@ static void close_case(void *opaque, const shell_act_case_t *visit,
                        unsigned ordinal) {
   audit_t *a = opaque;
   shell_source_span_t site = a->rule->required_case;
-  if (site.start == visit->site.start && site.length == visit->site.length &&
-      !a->handled[visit->identity] && a->result.finding == SG_ACT_CLEAR) {
+  if (site.start != visit->site.start || site.length != visit->site.length)
+    return;
+  const sg_act_outcomes_t *filter = a->rule->required_statuses;
+  if (filter && visit->status_subject &&
+      !(filter->bits[visit->incoming / 64u] &
+        (UINT64_C(1) << (visit->incoming % 64u))))
+    return;
+  if ((!a->handled[visit->identity] || (filter && !visit->status_subject)) &&
+      a->result.finding == SG_ACT_CLEAR) {
+    a->result.prior_status = visit->incoming;
     note(a, SG_ACT_MISSING_HANDLER, site, ordinal);
     a->result.dispatch_id = visit->identity;
   }

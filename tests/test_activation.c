@@ -7372,7 +7372,41 @@ static void a_return_or_empty_arm_is_not_a_handler(void) {
   st_policy_free(b);
 }
 
+static void only_the_absence_partition_needs_a_handler(void) {
+  const char *s = "lookup A; case $? in 1) create A ;; esac";
+  shell_act_entry_t e = clean;
+  e.case_dispatch = true;
+  e.extended_loops = true;
+  e.fixed_jobs = true;
+  st_policy_t *a = shape("lookup *"), *b = shape("create *");
+  sg_act_outcomes_t outcomes = {{7}};
+  sg_act_form_t forms[] = {{.shape = a,
+                            .flow_role = SG_ACT_PRODUCE,
+                            .outcomes = &outcomes,
+                            .key = 1},
+                           {.shape = b, .flow_role = SG_ACT_CONSUME, .key = 1}};
+  sg_act_flow_t flow = {.accepted = {{2}}};
+  sg_act_rule_t rule = {.forms = forms, .count = 2, .flow = &flow};
+  sg_effect_operand_bytes_t one = {"1", 1};
+  sg_act_handler_t handler = {.subjects = &one, .count = 1};
+  forms[1].handler = &handler;
+  rule.check_handlers = true;
+  rule.required_case = FIELD(10, strlen(s) - 10);
+  sg_act_outcomes_t needed = {{2}};
+  rule.required_statuses = &needed;
+  sg_act_paths_t paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.routes == 3);
+  needed.bits[0] = 6;
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_MATCH &&
+        paths.witness.finding == SG_ACT_MISSING_HANDLER &&
+        paths.witness.prior_status == 2);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  only_the_absence_partition_needs_a_handler();
   a_return_or_empty_arm_is_not_a_handler();
   fallthrough_spends_a_second_handler_slot();
   handler_payload_uses_dispatch_snapshot();
