@@ -45,7 +45,7 @@ shell_dep_error_t shell_act_netargv(const shell_act_request_t *request,
  * not simply a nonzero final byte. Unresolved reached requests never
  * manufacture successful completion. */
 typedef struct {
-  unsigned requests, steps;
+  unsigned requests, steps, calls, peak_depth;
   unsigned char status;
   bool aborted;
 } shell_act_report_t;

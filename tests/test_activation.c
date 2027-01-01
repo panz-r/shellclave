@@ -135,7 +135,33 @@ static void only_reached_requests_get_status(void) {
         s.head[1] == 2 && !r.aborted && !r.status);
 }
 
+static void nested_calls_get_their_own_frames(void) {
+  act_program_t p = {.source = "A B F G",
+                     .entry = 3,
+                     .definitions = 2,
+                     .count = 4,
+                     .defs = {{.begin = 0, .end = 2}, {.begin = 2, .end = 3}},
+                     .ops = {{.kind = ACT_CALL, .definition = 1, .count = 1},
+                             {.head = FIELD(4, 1), .words = 1, .count = 1},
+                             {.head = FIELD(6, 1), .words = 1, .count = 1},
+                             {.kind = ACT_CALL, .words = 2, .count = 1}},
+                     .words = {{.bytes = FIELD(2, 1)},
+                               {.role = ACT_INDEX, .index = 1},
+                               {.bytes = FIELD(0, 1)}}};
+  seen_t s = {.status = {3, 7}};
+  shell_act_report_t report;
+  CHECK(act_analyze(&p, observe, &s, &report) == SHELL_DEP_OK &&
+        report.calls == 2 && report.peak_depth == 2 && report.status == 7);
+  CHECK(s.count == 2 && s.arg[0] == 2 && s.depth[0] == 2 && s.arg[1] == 0 &&
+        s.depth[1] == 1);
+  p.errexit = true;
+  s = (seen_t){.status = {9}};
+  CHECK(act_analyze(&p, observe, &s, &report) == SHELL_DEP_OK &&
+        report.aborted && report.status == 9 && s.count == 1);
+}
+
 int main(void) {
+  nested_calls_get_their_own_frames();
   only_reached_requests_get_status();
   canonical_call_fields_do_not_reparse_values();
   tested_context_and_skipped_suffix_are_distinct();
