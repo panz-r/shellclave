@@ -723,3 +723,31 @@ shell_dep_error_t sg_act_write(sg_act_writes_t *set, const sg_act_path_t *path,
   *conflict = false;
   return SHELL_DEP_OK;
 }
+
+shell_dep_error_t sg_act_tree_select(const shell_act_request_t *r,
+                                     const sg_act_walk_t *walk,
+                                     sg_effect_operand_bytes_t cwd,
+                                     const sg_act_tree_t **out) {
+  if (walk->count > SHELL_ACT_EVENTS)
+    return SHELL_DEP_ETRUNC;
+  sg_act_path_t start;
+  if (!walk->field || !walk->operations || (walk->operations & ~15u) ||
+      !sg_act_path_resolve(r, walk->field - 1u, cwd, &start))
+    return SHELL_DEP_EUNMODELED;
+  const sg_act_tree_t *match = NULL;
+  for (size_t j = 0; j < walk->count; ++j) {
+    const sg_act_tree_t *tree = walk->trees + j;
+    sg_act_path_t key = {.field = tree->start, .length = tree->start.length};
+    if (sg_act_path_compare(&start, &key))
+      continue;
+    if (match || !tree->complete)
+      return SHELL_DEP_EUNMODELED;
+    if (tree->count > SHELL_ACT_EVENTS)
+      return SHELL_DEP_ETRUNC;
+    match = tree;
+  }
+  if (!match)
+    return SHELL_DEP_EUNMODELED;
+  *out = match;
+  return SHELL_DEP_OK;
+}

@@ -23,6 +23,22 @@ typedef enum {
   SG_ACT_EXIT_FIELD,
   SG_ACT_DRAIN
 } sg_act_role_t;
+/* A form-specific, immutable traversal relation. Given the exact
+ * absolute start, targets enumerates ALL additional file keys reached,
+ * including outside that start. No implicit subtree or filesystem
+ * enumeration. Include the start as a direct role if it is accessed.
+ * All arrays borrowed for evaluation, NULL only when count is zero. */
+typedef struct {
+  sg_effect_operand_bytes_t start;
+  const sg_effect_operand_bytes_t *targets;
+  size_t count;
+  bool complete;
+} sg_act_tree_t;
+typedef struct {
+  unsigned field, operations;
+  const sg_act_tree_t *trees;
+  size_t count;
+} sg_act_walk_t;
 /* Complete additional direct file accesses. Bits use the same actual
  * fields as write_fields; roles may overlap. Non-NULL requires
  * writes_known, including for no writes. Share one immutable contract

@@ -2833,7 +2833,37 @@ static void single_file_grant_does_not_authorize_descendants(void) {
   st_policy_free(p);
 }
 
+static void traversal_cannot_borrow_a_nearby_closure(void) {
+  sg_effect_operand_bytes_t targets[] = {{"/a/y", 4}, {"/a/z", 4}};
+  sg_act_tree_t tree = {
+      .start = {"/a/x", 4}, .complete = true, .targets = targets, .count = 2};
+  sg_act_walk_t walk = {
+      .field = 1, .operations = SG_ACT_REMOVE, .trees = &tree, .count = 1};
+  sg_act_rule_t rule = {0};
+  shell_source_span_t field = FIELD(5, 1);
+  shell_act_request_t r = {
+      .source = "walk x", .command = FIELD(0, 4), .args = {&field, 1}};
+  const sg_act_tree_t *found;
+  rule.cwd = (sg_effect_operand_bytes_t){"/a", 2};
+  CHECK(sg_act_tree_select(&r, &walk, rule.cwd, &found) == SHELL_DEP_OK &&
+        found == &tree);
+  tree.complete = false;
+  CHECK(sg_act_tree_select(&r, &walk, rule.cwd, &found) ==
+        SHELL_DEP_EUNMODELED);
+  tree.complete = true;
+  tree.start.data = "/b/x";
+  CHECK(sg_act_tree_select(&r, &walk, rule.cwd, &found) ==
+        SHELL_DEP_EUNMODELED);
+  sg_act_tree_t duplicate[] = {tree, tree};
+  walk.trees = duplicate;
+  walk.count = 2;
+  rule.cwd.data = "/b";
+  CHECK(sg_act_tree_select(&r, &walk, rule.cwd, &found) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  traversal_cannot_borrow_a_nearby_closure();
   single_file_grant_does_not_authorize_descendants();
   grants_must_cover_all_operations_on_a_field();
   workspace_covers_read_and_mutation_roles();

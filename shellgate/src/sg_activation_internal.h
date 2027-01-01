@@ -60,4 +60,8 @@ shell_dep_error_t sg_act_write(sg_act_writes_t *set, const sg_act_path_t *path,
 bool sg_act_sources(const shell_act_entry_t *entry, const sg_act_rule_t *rule,
                     const shell_act_report_t *report, shell_source_span_t *site)
     SHELL_NONNULL(1, 2, 3, 4);
+shell_dep_error_t
+sg_act_tree_select(const shell_act_request_t *r, const sg_act_walk_t *walk,
+                   sg_effect_operand_bytes_t cwd, const sg_act_tree_t **out)
+    SHELL_NONNULL(1, 2, 4);
 #endif
