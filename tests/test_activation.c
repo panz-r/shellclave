@@ -2347,6 +2347,24 @@ static void shift_in_source_does_not_consume_function_args(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void source_local_expires_at_function_exit(void) {
+  const char *s = "f(){ . /i; op \"$v\"; }; v=root; f; op \"$v\""
+                  "/i"
+                  "local v=child";
+  unsigned n = 41;
+  shell_act_file_t file = {FIELD(n, 2), FIELD(n + 2, 13), 23, 42};
+  shell_act_entry_t entry = clean;
+  entry.files = &file;
+  entry.file_count = 1;
+  entry.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, n, &entry, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 2 && !memcmp(s + seen.arg[0], "child", 5) &&
+        !memcmp(s + seen.arg[1], "root", 4));
+}
+
 static void source_without_arguments_shifts_function(void) {
   const char *s = "f(){ . /i; op \"$1\"; }; f A B"
                   "/i"
@@ -2366,6 +2384,7 @@ static void source_without_arguments_shifts_function(void) {
 
 int main(void) {
   source_without_arguments_shifts_function();
+  source_local_expires_at_function_exit();
   shift_in_source_does_not_consume_function_args();
   source_for_uses_argument_frame();
   source_branches_retain_correlated_status();

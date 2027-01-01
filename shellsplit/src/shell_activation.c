@@ -2012,8 +2012,7 @@ shell_dep_error_t act_bank_compile(act_program_t *p,
       return st;
     for (unsigned k = p->ranges[j].begin; k < p->count; ++k) {
       const act_op_t *op = p->ops + k;
-      if (op->kind == ACT_LOCAL || op->kind == ACT_REPLACE ||
-          op->kind == ACT_TRAP)
+      if (op->kind == ACT_REPLACE || op->kind == ACT_TRAP)
         return SHELL_DEP_EUNMODELED;
     }
     p->ranges[j].end = p->count;
