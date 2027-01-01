@@ -437,8 +437,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       current = act_complete(raw, p->errexit, context.tested, true);
       break;
     }
-    if (op->kind == ACT_BREAK) {
-      current = (act_completion_t){.reason = ACT_BREAKING, .levels = op->value};
+    if (op->kind == ACT_BREAK || op->kind == ACT_CONTINUE) {
+      current = (act_completion_t){
+          .reason = op->kind == ACT_BREAK ? ACT_BREAKING : ACT_CONTINUING,
+          .levels = op->value};
       break;
     }
     if (op->kind == ACT_IF) {
@@ -515,6 +517,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
             walk(m, body, op->end, context.tested, snapshot + j, &last);
         if (st != SHELL_DEP_OK)
           return st;
+        if (last.reason == ACT_CONTINUING && !--last.levels) {
+          last.reason = ACT_FALLTHROUGH;
+          continue;
+        }
         if (last.reason == ACT_BREAKING) {
           if (--last.levels == 0) {
             last.reason = ACT_FALLTHROUGH;
@@ -728,7 +734,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       act_leave(&m->stack);
       if (st != SHELL_DEP_OK)
         return st;
-      if (child.reason == ACT_BREAKING)
+      if (child.reason == ACT_BREAKING || child.reason == ACT_CONTINUING)
         return SHELL_DEP_EUNMODELED;
       if (child.reason == ACT_ABORT || child.reason == ACT_TERMINATE) {
         current = child;
@@ -859,7 +865,7 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
            &result);
   if (st != SHELL_DEP_OK)
     return st;
-  if (result.reason == ACT_BREAKING)
+  if (result.reason == ACT_BREAKING || result.reason == ACT_CONTINUING)
     return SHELL_DEP_EUNMODELED;
   m.report.glob_options = m.options;
   m.report.explicit_exit = result.reason == ACT_TERMINATE;

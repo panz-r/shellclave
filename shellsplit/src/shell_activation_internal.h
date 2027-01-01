@@ -67,7 +67,8 @@ typedef enum {
   ACT_ABORT,
   ACT_TERMINATE,
   ACT_BLOCKED,
-  ACT_BREAKING
+  ACT_BREAKING,
+  ACT_CONTINUING
 } act_exit_t;
 typedef struct {
   unsigned char byte;
@@ -116,6 +117,7 @@ typedef enum {
   ACT_FOR,
   ACT_LIST,
   ACT_BREAK,
+  ACT_CONTINUE,
   ACT_REPLACE,
   ACT_SHIFT,
   ACT_LOCALE,

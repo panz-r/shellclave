@@ -5470,7 +5470,37 @@ static void break_levels_leave_the_correct_successor(void) {
         seen.count == 4);
 }
 
+static void outer_continue_skips_the_inner_and_outer_suffix(void) {
+  const char *s = "xABop";
+  act_program_t p = {
+      .source = s,
+      .count = 2,
+      .ops = {{.kind = ACT_LIST, .head = FIELD(0, 1), .count = 2, .end = 2},
+              {.head = FIELD(3, 2), .words = 2, .count = 1}},
+      .words = {{.bytes = FIELD(1, 1)},
+                {.bytes = FIELD(2, 1)},
+                {.role = ACT_NAMED, .bytes = FIELD(0, 1)}}};
+  seen_t seen = {.status = {7, 19}};
+  shell_act_report_t report;
+  p.count = 5;
+  p.ops[0].end = 5;
+  p.ops[4] = p.ops[1];
+  p.ops[1] = p.ops[0];
+  p.ops[1].end = 4;
+  p.ops[1].head = FIELD(3, 2);
+  p.ops[2] = p.ops[4];
+  p.ops[3] = (act_op_t){.kind = ACT_CONTINUE, .value = 2};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 2 && seen.arg[0] == 1 && seen.arg[1] == 2 &&
+        !report.status);
+  p.ops[3].value = 1;
+  seen = (seen_t){0};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 6);
+}
+
 int main(void) {
+  outer_continue_skips_the_inner_and_outer_suffix();
   break_levels_leave_the_correct_successor();
   list_snapshot_is_not_the_function_vector();
   rooted_globs_use_the_real_worker_arguments();
