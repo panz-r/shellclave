@@ -762,4 +762,7 @@ bool act_array_target(const char *, shell_source_span_t, act_word_t *)
 
 shell_dep_error_t act_array_erase(act_jobs_t *, const char *, act_word_t,
                                   shell_act_args_t) SHELL_NONNULL(1, 2);
+
+/* Drop the specified slot immediately before its binding is discarded. */
+void act_array_release(act_jobs_t *, unsigned) SHELL_NONNULL(1);
 #endif

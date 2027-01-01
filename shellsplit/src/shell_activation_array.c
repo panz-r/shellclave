@@ -385,3 +385,17 @@ shell_dep_error_t act_array_erase(act_jobs_t *state, const char *s,
           (map->count - j) * sizeof *map->cells);
   return SHELL_DEP_OK;
 }
+
+void act_array_release(act_jobs_t *state, unsigned slot) {
+  unsigned last = --state->array_count;
+  if (last == slot)
+    return;
+  state->arrays[slot] = state->arrays[last];
+  for (unsigned j = 0; j < state->bindings; ++j) {
+    act_binding_t *b = state->saved + j;
+    if (b->kind == ACT_BIND_ARRAY && b->token == last) {
+      b->token = slot;
+      break;
+    }
+  }
+}

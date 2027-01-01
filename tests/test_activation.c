@@ -13669,7 +13669,22 @@ static void unset_changes_the_live_maximum_not_existing_snapshots(void) {
         s[seen.arg[1]] == '2');
 }
 
+static void whole_array_unset_preserves_unrelated_slot_handles(void) {
+  const char *s = "A[2]=a; B[5]=b; unset -v A; A[7]=c; alpha \"${B[5]}\"; beta "
+                  "\"${!A[@]}\"; gamma \"${A[7]}\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.indexed_arrays = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 3 && s[seen.arg[0]] == 'b' && s[seen.arg[1]] == '7' &&
+        s[seen.arg[2]] == 'c');
+}
+
 int main(void) {
+  whole_array_unset_preserves_unrelated_slot_handles();
   unset_changes_the_live_maximum_not_existing_snapshots();
   indexed_update_preserves_other_cells_and_negative_aliases();
   parallel_assignment_reads_original_sparse_domain();

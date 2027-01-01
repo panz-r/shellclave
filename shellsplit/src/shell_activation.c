@@ -673,8 +673,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     if (op->kind == ACT_UNSET) {
       const act_binding_t *b = act_lookup(&m->jobs, p->source, op->head);
       if (b) {
-        if (b->kind == ACT_BIND_ARRAY || b->scope || m->jobs.pipe.child)
+        if (b->scope || m->jobs.pipe.child)
           return SHELL_DEP_EUNMODELED;
+        if (b->kind == ACT_BIND_ARRAY)
+          act_array_release(&m->jobs, b->token);
         m->jobs.saved[b - m->jobs.saved] =
             (act_binding_t){.name = op->head, .kind = ACT_BIND_UNSET};
       } else if (p->choices) {
