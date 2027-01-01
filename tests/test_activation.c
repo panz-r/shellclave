@@ -10565,7 +10565,7 @@ static void equal_literal_cannot_inherit_a_secret_label(void) {
   st_policy_free(p);
 }
 
-static void executable_marks_select_field_zero(void) {
+static void code_sinks_use_actual_fields_after_shift(void) {
   shell_act_entry_t e = clean;
   e.parameter_choices = true;
   e.extended_loops = true;
@@ -10578,16 +10578,32 @@ static void executable_marks_select_field_zero(void) {
   const char *s;
   sg_act_result_t r;
   spec.deny_argv = 0;
+  spec.deny_code = 1;
+  spec.code_fields = 2;
+  s = "X=key; send \"$X\" data";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = "X=key; send data \"$X\"";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DATA_CODE && r.data_field == 2);
+  s = "f(){ shift; send \"$@\"; }; f skip data key";
+  mark.span = FIELD(strlen(s) - 3, 3);
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DATA_CODE && r.data_field == 2);
   spec.deny_head = 1;
   mark.span = FIELD(0, 4);
   s = "send x y";
   r = sg_act_evaluate(s, strlen(s), &e, &rule);
   CHECK(r.finding == SG_ACT_DATA_HEAD && !r.data_field);
+  spec.code_fields = 4;
+  s = "send x y";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_UNKNOWN);
   st_policy_free(p);
 }
 
 int main(void) {
-  executable_marks_select_field_zero();
+  code_sinks_use_actual_fields_after_shift();
   equal_literal_cannot_inherit_a_secret_label();
   omitted_globs_do_not_mark_the_next_field();
   empty_origin_is_not_a_neighboring_nonempty_label();

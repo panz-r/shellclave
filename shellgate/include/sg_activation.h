@@ -139,7 +139,8 @@ typedef struct {
 /* Per-form data destinations. Empty contract explicitly selects
  * no data. Borrow all declarations and marks throughout analysis. */
 typedef struct {
-  uint64_t deny_head;
+  uint64_t deny_head, deny_code;
+  uint16_t code_fields; /* Bit j selects data argument j+1. */
   uint64_t deny_argv;
 } sg_act_data_form_t;
 typedef struct sg_act_helper sg_act_helper_t;
@@ -627,6 +628,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_DATA_CODE,
   SG_ACT_DATA_HEAD,
   SG_ACT_DATA_ARGV,
   SG_ACT_PIPE_OPTION,

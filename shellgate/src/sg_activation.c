@@ -1251,7 +1251,14 @@ static shell_dep_error_t data_event(audit_t *a, const shell_act_request_t *r,
   for (unsigned j = 0; j < r->args.count; j++)
     data_note(a, r, SG_ACT_DATA_ARGV, j + 1, r->args.fields[j],
               v->fields[j] & spec->deny_argv);
+  if ((unsigned)spec->code_fields >> r->args.count)
+    return SHELL_DEP_EUNMODELED;
   data_note(a, r, SG_ACT_DATA_HEAD, 0, r->command, v->head & spec->deny_head);
+  for (unsigned bits = spec->code_fields; bits; bits &= bits - 1u) {
+    unsigned j = shell_ctz64(bits);
+    data_note(a, r, SG_ACT_DATA_CODE, j + 1, r->args.fields[j],
+              v->fields[j] & spec->deny_code);
+  }
   /* Selected sinks. */
   return SHELL_DEP_OK;
 }
