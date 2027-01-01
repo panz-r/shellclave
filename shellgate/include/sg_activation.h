@@ -271,6 +271,7 @@ typedef struct {
    * Only a matched empty_safe form may
    * accept omissions. A proved expansion failure does not launch a tool. */
   bool check_globs;
+  unsigned match_budget; /* Optional nonzero cap per destructive invocation. */
   /* Forbidden enabled modes at entry or after a reached change,
    * including changes inside workers. Applies to a declared profile. */
   unsigned forbidden_glob_options;

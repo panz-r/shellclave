@@ -307,6 +307,7 @@ static shell_dep_error_t check_patterns(audit_t *a,
   if (!a->rule->check_globs)
     return SHELL_DEP_OK;
   bool seen = false;
+  unsigned total = 0;
   for (unsigned j = 0; j < r->glob_count; ++j) {
     const shell_act_glob_t *g = r->globs + j;
     if (g->count && g->first < begin && g->first + g->count > begin)
@@ -314,7 +315,9 @@ static shell_dep_error_t check_patterns(audit_t *a,
     if (g->first < begin || g->first >= end || !form->destructive)
       continue;
     seen = true;
-    if (form->pattern_limit && g->matches > form->pattern_limit &&
+    total += g->matches;
+    if (((form->pattern_limit && g->matches > form->pattern_limit) ||
+         (a->rule->match_budget && total > a->rule->match_budget)) &&
         a->result.finding == SG_ACT_CLEAR) {
       note(a, SG_ACT_PATTERN_LIMIT, r->site, r->ordinal);
       a->result.pattern = g->pattern;
