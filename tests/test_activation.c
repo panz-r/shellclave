@@ -6808,7 +6808,19 @@ static void case_probe_budget_ignores_forced_entries(void) {
         !seen.count && report.status == 207);
 }
 
+static void sparse_status_domain_round_trips(void) {
+  sg_act_outcomes_t set = {{2, 1, 0, UINT64_C(1) << 63}};
+  CHECK(sg_act_cardinality(&set) == 3 && sg_act_rank(&set, 0) == 1 &&
+        sg_act_rank(&set, 1) == 64 && sg_act_rank(&set, 2) == 255);
+  for (unsigned i = 0; i < 4; ++i)
+    set.bits[i] = UINT64_MAX;
+  CHECK(sg_act_cardinality(&set) == 256);
+  for (unsigned j = 0; j < 256; ++j)
+    CHECK(sg_act_rank(&set, j) == j);
+}
+
 int main(void) {
+  sparse_status_domain_round_trips();
   case_probe_budget_ignores_forced_entries();
   quoted_absence_is_a_real_empty_pattern();
   status_pattern_is_not_the_original_selector_status();

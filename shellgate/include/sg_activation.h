@@ -6,6 +6,11 @@
 extern "C" {
 #endif
 
+/* A set of exact unsigned result bytes. Bit b%64 in word b/64
+ * denotes b; an empty set supplies no outcome proof. */
+typedef struct {
+  uint64_t bits[4];
+} sg_act_outcomes_t;
 /* Each stable borrowed trie is an explicit external-resolution and
  * outcome premise for precisely the matched argv. Matching forms must
  * agree. A positive key is the actual one-based data field, not a

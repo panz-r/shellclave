@@ -97,4 +97,8 @@ shell_dep_error_t sg_act_settings_eval(const shell_act_request_t *r,
  * known. A possible no-write cannot masquerade as a definite write. */
 sg_act_delta_t sg_act_consensus(const sg_act_delta_t *values, size_t count)
     SHELL_NONNULL(1);
+unsigned sg_act_cardinality(const sg_act_outcomes_t *set) SHELL_NONNULL(1);
+/* Require rank strictly below the cardinality. */
+unsigned char sg_act_rank(const sg_act_outcomes_t *set, unsigned rank)
+    SHELL_NONNULL(1);
 #endif

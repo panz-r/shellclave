@@ -1236,3 +1236,26 @@ shell_dep_error_t sg_act_helper_select(const shell_act_request_t *parent,
   *selection = f;
   return SHELL_DEP_OK;
 }
+
+unsigned sg_act_cardinality(const sg_act_outcomes_t *set) {
+  unsigned n = 0;
+  for (unsigned i = 0; i < 4; ++i)
+    n += shell_popcount64(set->bits[i]);
+  return n;
+}
+unsigned char sg_act_rank(const sg_act_outcomes_t *set, unsigned rank) {
+  unsigned i = 0;
+  while (i < 3) {
+    unsigned n = shell_popcount64(set->bits[i]);
+    if (rank < n)
+      break;
+    rank -= n;
+    ++i;
+  }
+  uint64_t bits = set->bits[i];
+  while (rank) {
+    bits &= bits - 1;
+    --rank;
+  }
+  return (unsigned char)(i * 64 + shell_ctz64(bits));
+}
