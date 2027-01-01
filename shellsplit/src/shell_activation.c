@@ -1291,6 +1291,13 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       raw = 0;
     } else if (op->kind == ACT_GLOB_TEST) {
       raw = (m->options & op->value) == op->value ? 0u : 1u;
+    } else if (op->kind == ACT_TEST && op->prefix.role == ACT_ELEMENT) {
+      const act_cell_t *hit;
+      shell_dep_error_t st =
+          act_element(&m->jobs, p->source, op->prefix, args, &hit);
+      if (st != SHELL_DEP_OK)
+        return st;
+      raw = hit ? 0 : 1;
     } else if (op->kind == ACT_TEST) {
       shell_dep_error_t st = test_words(
           m, op, args, iterator, current,
@@ -2542,6 +2549,17 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       return SHELL_DEP_EUNMODELED;
   }
   for (unsigned i = 0; i < r->count; ++i) {
+    if (i == 0 && p->indexed_arrays && op.kind == ACT_TEST && op.count == 2 &&
+        r->words[0].role == ACT_LITERAL &&
+        spelling(p->source, r->words[0].bytes, "-v") &&
+        r->words[1].role == ACT_LITERAL) {
+      shell_source_span_t target = r->words[1].bytes;
+      if (!target.start ||
+          (p->source[target.start - 1] != '\'' &&
+           p->source[target.start - 1] != '"') ||
+          !act_array_target(p->source, target, &op.prefix))
+        return SHELL_DEP_EUNMODELED;
+    }
     if (r->words[i].role == ACT_ELEMENT) {
       if (!function && !p->positionals && r->words[i].other == ACT_INDEX)
         return SHELL_DEP_EUNMODELED;

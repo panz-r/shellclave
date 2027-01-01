@@ -13697,7 +13697,21 @@ static void case_element_is_frozen_across_arm_updates(void) {
   CHECK(seen.count == 2 && !memcmp(s + seen.arg[0], "no", 2) && r.arms == 3);
 }
 
+static void array_presence_does_not_use_element_truthiness(void) {
+  const char *s = "A=([2]= [7]=data); i=2; [ -v 'A[i]' ] && alpha; test -v "
+                  "'A[0]' || beta; unset -v 'A[2]'; test -v 'A[i]' || gamma";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.indexed_arrays = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 3 && !r.status && s[seen.head[1]] == 'b');
+}
+
 int main(void) {
+  array_presence_does_not_use_element_truthiness();
   case_element_is_frozen_across_arm_updates();
   whole_array_unset_preserves_unrelated_slot_handles();
   unset_changes_the_live_maximum_not_existing_snapshots();
