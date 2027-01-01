@@ -1527,6 +1527,9 @@ typedef struct {
    * to later attempts after any credited outcome. */
   const sg_act_outcomes_t *retry_after;
   bool stop_on_credit;
+  /* The first nonzero direct pass event must be the forwarded
+   * source of that body's status. Delegated results do not qualify. */
+  bool forward_failure;
 } sg_act_counter_t;
 /* One exact loop site in the same immutable source bank. A dynamic
  * body entry starts fresh evidence. Guard probes are not body entries.
@@ -2332,6 +2335,7 @@ typedef enum {
   SG_ACT_COUNTER_CREDIT,
   SG_ACT_COUNTER_LIMIT,
   SG_ACT_COUNTER_RETRY,
+  SG_ACT_COUNTER_MASKED,
   SG_ACT_PASS_DOMAIN,
   SG_ACT_PASS_ELEMENT,
   SG_ACT_SOURCE_VERSION,

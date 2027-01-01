@@ -285,6 +285,7 @@ typedef struct {
     shell_source_span_t key;
     unsigned char byte;
   } counter_retry[ACT_STEPS + 1];
+  unsigned counter_failure[ACT_STEPS + 1];
   uint16_t events[ACT_STEPS + 1], successes[ACT_STEPS + 1];
   saved_t stack[SHELL_ACT_EVENTS];
   attempt_t inventory[2 * SHELL_ACT_EVENTS];
@@ -1032,6 +1033,12 @@ static void close_pass(void *opaque, const shell_act_iteration_t *visit,
       completion.reason != ACT_FALLTHROUGH &&
       !(completion.reason == ACT_CONTINUING && completion.levels == 1))
     counter_note(a, visit, ordinal, visit->pass, SG_ACT_COUNTER_EARLY);
+  if (counter && visit->counted && counter_site(counter, visit) &&
+      counter->forward_failure && a->counter_failure[visit->id] &&
+      (!completion.byte ||
+       completion.forwarded != a->counter_failure[visit->id]))
+    counter_note(a, visit, ordinal, visit->pass, SG_ACT_COUNTER_MASKED);
+
   if (counter && counter->preserve_body && visit->counted &&
       counter_site(counter, visit) && visit->counter_touched)
     counter_note(a, visit, ordinal, visit->pass, SG_ACT_COUNTER_OVERWRITE);
@@ -1152,6 +1159,12 @@ static shell_dep_error_t counter_request(audit_t *a,
     counter_note(a, v, r->ordinal, v->pass, SG_ACT_COUNTER_LIMIT);
   if (permits_byte(q->credit, f->raw))
     ++a->counted_credit[v->id];
+  if (q->forward_failure) {
+    if (owner != r || f->alternative)
+      return SHELL_DEP_EUNMODELED;
+    if (f->raw && !a->counter_failure[v->id])
+      a->counter_failure[v->id] = r->ordinal + 1;
+  }
   if (q->key_is_counter && !f->keyed)
     return SHELL_DEP_EUNMODELED;
   if (q->key_is_counter && !key_equal(a->bank, v->counter_value, f->key))
