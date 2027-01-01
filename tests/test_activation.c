@@ -1118,7 +1118,33 @@ static void worker_state_keeps_parent_bytes_after_return(void) {
   CHECK(act_analyze(&p, observe, &s, &report) == SHELL_DEP_OK && s.arg[2] == 2);
 }
 
+static void zero_trip_preserves_previous_iterator(void) {
+  act_program_t p = {
+      .source = "xABq",
+      .entry = 2,
+      .definitions = 1,
+      .defs = {{.end = 2}},
+      .count = 5,
+      .ops = {{.kind = ACT_FOR, .head = FIELD(0, 1), .end = 2},
+              {.head = FIELD(3, 1), .count = 1},
+              {.kind = ACT_ASSIGN, .head = FIELD(0, 1), .words = 1},
+              {.kind = ACT_CALL, .words = 2, .count = 1},
+              {.head = FIELD(3, 1), .count = 1}},
+      .words = {{.role = ACT_NAMED, .bytes = FIELD(0, 1)},
+                {.bytes = FIELD(1, 1)},
+                {.bytes = FIELD(2, 1)}}};
+  seen_t s = {0};
+  shell_act_report_t r;
+  CHECK(act_analyze(&p, observe, &s, &r) == SHELL_DEP_OK && s.count == 2 &&
+        s.arg[0] == 2 && s.arg[1] == 2);
+  p.ops[3].count = 0;
+  s = (seen_t){0};
+  CHECK(act_analyze(&p, observe, &s, &r) == SHELL_DEP_OK && s.count == 1 &&
+        s.arg[0] == 1);
+}
+
 int main(void) {
+  zero_trip_preserves_previous_iterator();
   worker_state_keeps_parent_bytes_after_return();
   scalar_copy_retains_incoming_binding_and_assignment_zero();
   named_fields_compose_with_vector_roles();

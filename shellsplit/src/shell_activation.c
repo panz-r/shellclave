@@ -285,13 +285,6 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     } else if (op->kind == ACT_FOR) {
       if (!m->stack.depth)
         return SHELL_DEP_EUNMODELED;
-      /* for assigns a global name in this lane. Only an actually
-       * reached iteration in the parent can overwrite a saved PID. */
-      if (!m->worker && args.count && op->head.length) {
-        for (unsigned k = 0; k < m->jobs.bindings; ++k)
-          if (same(p->source, op->head, m->jobs.saved[k].name))
-            m->jobs.saved[k].token = 0;
-      }
       /* A positional for-list expands before its first iteration.
        * Subsequent set -- writes cannot redirect an existing snapshot. */
       shell_source_span_t snapshot[SHELL_ACT_ARGS];
@@ -299,6 +292,13 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         memcpy(snapshot, args.fields, args.count * sizeof *snapshot);
       act_completion_t last = current;
       for (unsigned j = 0; j < args.count; ++j) {
+        if (op->head.length) {
+          shell_dep_error_t bound = act_store(
+              &m->jobs, p->source,
+              (act_binding_t){.name = op->head, .value = snapshot[j]});
+          if (bound != SHELL_DEP_OK)
+            return bound;
+        }
         shell_dep_error_t st =
             walk(m, body, op->end, context.tested, snapshot + j, &last);
         if (st != SHELL_DEP_OK)
@@ -616,6 +616,10 @@ shell_dep_error_t act_request(const char *s, unsigned start, unsigned end,
           return SHELL_DEP_EUNMODELED;
       } else if (!act_operand(s, w, iterator, &r.words[r.count]))
         return SHELL_DEP_EUNMODELED;
+      /* The loop snapshot selects the next assignment, not the value
+       * of every later reference after a body write. */
+      if (r.words[r.count].role == ACT_ITERATOR)
+        r.words[r.count] = (act_word_t){.role = ACT_NAMED, .bytes = iterator};
       ++r.count;
     }
     r.site.length = (unsigned)after - r.site.start;
