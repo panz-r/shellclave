@@ -54,4 +54,28 @@ typedef struct {
 } act_completion_t;
 act_completion_t act_complete(unsigned char raw, bool errexit, bool tested,
                               bool returning);
+
+/* A bounded, source-backed instruction arena. Child ranges are half-open;
+ * incoming is the list connector owned by the current instruction. All
+ * indices and field spans are established by lowering, not by the model. */
+enum { ACT_OPS = 96, ACT_WORDS = 192, ACT_STEPS = 512 };
+typedef enum { ACT_REQUEST, ACT_FIXED } act_kind_t;
+typedef struct {
+  act_kind_t kind;
+  act_link_t incoming;
+  shell_source_span_t site, head;
+  unsigned words, count;
+  unsigned char value;
+} act_op_t;
+typedef struct {
+  const char *source;
+  act_op_t ops[ACT_OPS];
+  unsigned count;
+  act_word_t words[ACT_WORDS];
+  unsigned used;
+  bool errexit;
+} act_program_t;
+shell_dep_error_t act_analyze(const act_program_t *program,
+                              shell_act_model_fn model, void *context,
+                              shell_act_report_t *out) SHELL_NONNULL(1, 2, 4);
 #endif

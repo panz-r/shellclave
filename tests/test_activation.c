@@ -100,7 +100,43 @@ static void canonical_call_fields_do_not_reparse_values(void) {
         !memcmp(buf, "3:cmd,3:A B,0:,3:A B,", n));
 }
 
+typedef struct {
+  unsigned count;
+  unsigned char status[128];
+  unsigned depth[128], arg[128], head[128];
+  bool tested[128];
+} seen_t;
+static shell_dep_error_t observe(const shell_act_request_t *r,
+                                 unsigned char *raw, void *opaque) {
+  seen_t *s = opaque;
+  unsigned n = s->count++;
+  CHECK(r->ordinal == n && n < 128);
+  s->depth[n] = r->depth;
+  s->tested[n] = r->tested;
+  s->head[n] = r->command.start;
+  s->arg[n] = r->args.count ? r->args.fields[0].start : UINT32_MAX;
+  *raw = s->status[n];
+  return SHELL_DEP_OK;
+}
+static void only_reached_requests_get_status(void) {
+  act_program_t p = {.source = "a b c",
+                     .errexit = true,
+                     .count = 3,
+                     .ops = {{.head = FIELD(0, 1)},
+                             {.head = FIELD(2, 1), .incoming = ACT_AND},
+                             {.head = FIELD(4, 1), .incoming = ACT_OR}}};
+  seen_t s = {.status = {9, 17}};
+  shell_act_report_t r;
+  CHECK(act_analyze(&p, observe, &s, &r) == SHELL_DEP_OK && s.count == 2 &&
+        s.head[1] == 4 && s.tested[0] && !s.tested[1] && r.aborted &&
+        r.status == 17);
+  s = (seen_t){.status = {0, 0}};
+  CHECK(act_analyze(&p, observe, &s, &r) == SHELL_DEP_OK && s.count == 2 &&
+        s.head[1] == 2 && !r.aborted && !r.status);
+}
+
 int main(void) {
+  only_reached_requests_get_status();
   canonical_call_fields_do_not_reparse_values();
   tested_context_and_skipped_suffix_are_distinct();
   same_definition_requires_actual_descent();

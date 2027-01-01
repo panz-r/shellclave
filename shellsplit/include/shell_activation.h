@@ -40,6 +40,15 @@ typedef shell_dep_error_t (*shell_act_model_fn)(
 shell_dep_error_t shell_act_netargv(const shell_act_request_t *request,
                                     char *bytes, size_t capacity,
                                     size_t *written) SHELL_NONNULL(1, 4);
+
+/* Summary of a fully proved finite route. aborted is a shell exit,
+ * not simply a nonzero final byte. Unresolved reached requests never
+ * manufacture successful completion. */
+typedef struct {
+  unsigned requests, steps;
+  unsigned char status;
+  bool aborted;
+} shell_act_report_t;
 #ifdef __cplusplus
 }
 #endif

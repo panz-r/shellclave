@@ -129,3 +129,68 @@ shell_dep_error_t shell_act_netargv(const shell_act_request_t *r, char *bytes,
   }
   return SHELL_DEP_OK;
 }
+
+typedef struct {
+  const act_program_t *program;
+  shell_act_model_fn model;
+  void *context;
+  shell_act_report_t report;
+  act_stack_t stack;
+} act_machine_t;
+static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
+                              bool tested, const shell_source_span_t *iterator,
+                              act_completion_t *out) {
+  const act_program_t *p = m->program;
+  act_completion_t current = *out;
+  for (unsigned i = first; i < end; ++i) {
+    if (m->report.steps == ACT_STEPS)
+      return SHELL_DEP_ETRUNC;
+    ++m->report.steps;
+    const act_op_t *op = p->ops + i;
+    act_link_t next = i + 1u < end ? p->ops[i + 1u].incoming : ACT_ALWAYS;
+    act_context_t context =
+        act_context(op->incoming, next, tested, current.byte);
+    if (!context.run)
+      continue;
+    unsigned char raw = op->value;
+    if (op->kind == ACT_REQUEST) {
+      if (m->report.requests == SHELL_ACT_EVENTS)
+        return SHELL_DEP_ETRUNC;
+      act_values_t expanded;
+      shell_dep_error_t st =
+          act_expand(p->words + op->words, op->count, (shell_act_args_t){0},
+                     iterator, &expanded);
+      if (st != SHELL_DEP_OK)
+        return st;
+      shell_act_request_t r = {.source = p->source,
+                               .site = op->site,
+                               .command = op->head,
+                               .args = {expanded.fields, expanded.count},
+                               .ordinal = m->report.requests,
+                               .depth = m->stack.depth,
+                               .tested = context.tested};
+      st = m->model(&r, &raw, m->context);
+      if (st != SHELL_DEP_OK)
+        return st;
+      ++m->report.requests;
+    } else if (op->kind != ACT_FIXED)
+      return SHELL_DEP_EUNMODELED;
+    current = act_complete(raw, p->errexit, context.tested, false);
+    if (current.reason != ACT_FALLTHROUGH)
+      break;
+  }
+  *out = current;
+  return SHELL_DEP_OK;
+}
+shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
+                              void *context, shell_act_report_t *out) {
+  act_machine_t m = {.program = p, .model = model, .context = context};
+  act_completion_t result = {0};
+  shell_dep_error_t st = walk(&m, 0, p->count, false, NULL, &result);
+  if (st != SHELL_DEP_OK)
+    return st;
+  m.report.status = result.byte;
+  m.report.aborted = result.reason == ACT_ABORT;
+  *out = m.report;
+  return SHELL_DEP_OK;
+}
