@@ -18581,7 +18581,29 @@ static void printf_option_end_is_a_real_argument(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void failed_print_setup_selects_recovery(void) {
+  const char *s = "printf skipped >bad || printf ok >>log; ! printf hello >&2";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  shell_act_io_t io = {.print_stream = true,
+                       .read_mask = 1,
+                       .write_mask = 6,
+                       .resolve = io_answer};
+  e.io = &io;
+  e.extended_loops = true;
+  e.scalar_output = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.prints == 2 && r.printed_bytes == 7 && r.status == 1 &&
+        r.opens == 2 && r.setup_failures == 1);
+  s = "printf hidden >&-";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  failed_print_setup_selects_recovery();
   printf_option_end_is_a_real_argument();
   stream_output_is_not_an_external_request();
   negative_stars_keep_unclipped_text();

@@ -653,7 +653,20 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     bool setup_failed = false;
     unsigned char raw = op->value;
     if (op->kind == ACT_PRINT_STREAM) {
-      shell_dep_error_t st = print_stream(m, op, args, &m->fds, iterator, &raw);
+      shell_act_fds_t local = m->fds;
+      if (op->actions) {
+        bool ok;
+        shell_dep_error_t setup = act_setup(p, op, &m->jobs, args, &m->report,
+                                            &local, m->worker, &ok);
+        if (setup)
+          return setup;
+        if (!ok) {
+          raw = 1;
+          setup_failed = true;
+          goto complete_command;
+        }
+      }
+      shell_dep_error_t st = print_stream(m, op, args, &local, iterator, &raw);
       if (st)
         return st;
       goto complete_command;
@@ -3803,7 +3816,7 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       if (action_start != p->redirects) {
         act_op_t *command = p->ops + p->count - 1;
         if ((command->kind != ACT_REQUEST && command->kind != ACT_CALL &&
-             command->kind != ACT_FIXED) ||
+             command->kind != ACT_FIXED && command->kind != ACT_PRINT_STREAM) ||
             command->override_path || command->environment_name.length)
           return SHELL_DEP_EUNMODELED;
         command->first_action = action_start;
@@ -3829,8 +3842,9 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       if (item->background ||
           (item->kind != ACT_CALL && item->kind != ACT_REQUEST &&
            item->kind != ACT_FIXED && item->kind != ACT_SHADOW &&
-           item->kind != ACT_PRINT_SET && item->kind != ACT_TEST &&
-           item->kind != ACT_GLOB_TEST && item->kind != ACT_PIPE_QUERY))
+           item->kind != ACT_PRINT_STREAM && item->kind != ACT_PRINT_SET &&
+           item->kind != ACT_TEST && item->kind != ACT_GLOB_TEST &&
+           item->kind != ACT_PIPE_QUERY))
         return SHELL_DEP_EUNMODELED;
       item->negated = true;
     }
