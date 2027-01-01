@@ -117,6 +117,7 @@ typedef enum {
   ACT_CALL,
   ACT_TRAP,
   ACT_ARRAY_BUILD,
+  ACT_ARRAY_WRITE,
   ACT_ASSIGN,
   ACT_LOCAL,
   ACT_ATTRIBUTE,
@@ -753,5 +754,8 @@ shell_dep_error_t act_array_compile(act_program_t *, unsigned, unsigned,
                                     act_link_t, unsigned *) SHELL_NONNULL(1, 5);
 
 bool act_array_word(const char *, shell_source_span_t, act_word_t *)
+    SHELL_NONNULL(1, 3);
+
+bool act_array_target(const char *, shell_source_span_t, act_word_t *)
     SHELL_NONNULL(1, 3);
 #endif

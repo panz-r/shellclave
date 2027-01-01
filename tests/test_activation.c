@@ -13642,7 +13642,21 @@ static void parallel_assignment_reads_original_sparse_domain(void) {
   }
 }
 
+static void indexed_update_preserves_other_cells_and_negative_aliases(void) {
+  const char *s = "A[2]=a; A[9]=z; i=2; A[i]=b; A[-1]=\"${A[2]}\"; for x in "
+                  "\"${A[@]}\"; do alpha \"$x\"; done";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.indexed_arrays = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && seen.arg[0] == seen.arg[1] && s[seen.arg[0]] == 'b');
+}
+
 int main(void) {
+  indexed_update_preserves_other_cells_and_negative_aliases();
   parallel_assignment_reads_original_sparse_domain();
   element_assignment_freezes_supplier_across_replacement();
   index_parameters_keep_their_own_invocation();

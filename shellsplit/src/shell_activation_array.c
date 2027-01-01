@@ -135,6 +135,11 @@ shell_dep_error_t act_array_build(act_jobs_t *state, const act_program_t *p,
                                   const act_op_t *op, shell_act_args_t args,
                                   const act_frame_t *frame) {
   act_array_t next = {0};
+  if (op->kind == ACT_ARRAY_WRITE) {
+    const act_array_t *old = act_array_get(state, p->source, op->head);
+    if (old)
+      next = *old;
+  }
   for (unsigned j = 0; j < op->count; ++j) {
     const act_word_t *key = p->words + op->words + 2u * j;
     act_globs_t value;
@@ -145,7 +150,20 @@ shell_dep_error_t act_array_build(act_jobs_t *state, const act_program_t *p,
     /* A scalar assignment must not lose pathname witnesses. */
     if (value.used || value.values.count != 1)
       return SHELL_DEP_EUNMODELED;
-    err = act_array_put(&next, p->source, key->bytes, value.values.fields[0]);
+    shell_source_span_t target = key->bytes;
+    if (op->kind == ACT_ARRAY_WRITE) {
+      err = key_value(state, p->source, *key, args, &target);
+      if (err != SHELL_DEP_OK)
+        return err;
+      if (target.length && p->source[target.start] == '-') {
+        const act_cell_t *hit;
+        err = act_array_find(&next, p->source, target, &hit);
+        if (err != SHELL_DEP_OK || !hit)
+          return SHELL_DEP_EUNMODELED;
+        target = hit->key;
+      }
+    }
+    err = act_array_put(&next, p->source, target, value.values.fields[0]);
     if (err != SHELL_DEP_OK)
       return err;
   }
@@ -164,6 +182,8 @@ static bool ordinary(const char *s, shell_source_span_t n) {
          !(n.length == 6 && !memcmp(s + n.start, "LC_ALL", 6)) &&
          shell_builtin_plain_scalar_name(s + n.start, n.length);
 }
+static shell_dep_error_t indexed_write(act_program_t *, unsigned, unsigned,
+                                       unsigned, act_link_t, unsigned *);
 shell_dep_error_t act_array_compile(act_program_t *p, unsigned start,
                                     unsigned end, act_link_t link,
                                     unsigned *after) {
@@ -172,6 +192,8 @@ shell_dep_error_t act_array_compile(act_program_t *p, unsigned start,
   *after = start;
   array_word_t kind =
       shell_tokenizer_array_assignment_probe(s, end, start, true, &prefix);
+  if (kind == ARRAY_WORD_INDEXED)
+    return indexed_write(p, start, (unsigned)prefix, end, link, after);
   if (kind != ARRAY_WORD_COMPOUND)
     return SHELL_DEP_OK;
   if (prefix <= start + 1u || prefix >= end || s[prefix - 1] != '=')
@@ -295,4 +317,56 @@ bool act_array_word(const char *s, shell_source_span_t w, act_word_t *out) {
   }
   *out = (act_word_t){.role = keys ? ACT_KEYS : ACT_VALUES, .bytes = name};
   return true;
+}
+
+bool act_array_target(const char *s, shell_source_span_t text,
+                      act_word_t *out) {
+  unsigned at = text.start, end = at + text.length;
+  while (at < end && s[at] != '[')
+    ++at;
+  shell_source_span_t name = {text.start, at - text.start};
+  if (end - at < 3u || s[end - 1u] != ']' || !ordinary(s, name))
+    return false;
+  act_word_t w = {.role = ACT_ELEMENT, .bytes = name};
+  if (!subscript(s, (shell_source_span_t){at + 1u, end - at - 2u}, &w))
+    return false;
+  *out = w;
+  return true;
+}
+static shell_dep_error_t indexed_write(act_program_t *p, unsigned start,
+                                       unsigned prefix, unsigned end,
+                                       act_link_t link, unsigned *after) {
+  const char *s = p->source;
+  if (p->count == ACT_OPS || p->used > ACT_WORDS - 2u)
+    return SHELL_DEP_ETRUNC;
+  act_word_t pair[2] = {0};
+  if (prefix <= start + 1u ||
+      !act_array_target(s, (shell_source_span_t){start, prefix - start - 1u},
+                        pair))
+    return SHELL_DEP_EUNMODELED;
+  size_t stop = prefix;
+  if (prefix < end && !shell_ascii_in(" \t\n;|&", s[prefix])) {
+    if (!shell_source_skip_shell_word(s, end, prefix, &stop) ||
+        stop <= prefix || stop > end)
+      return SHELL_DEP_EUNMODELED;
+    shell_source_span_t rhs = {prefix, (unsigned)stop - prefix};
+    if (!act_operand(s, rhs, (shell_source_span_t){0}, pair + 1) &&
+        !act_array_word(s, rhs, pair + 1) &&
+        !(p->choices && act_choice_decode(s, rhs, pair + 1)))
+      return SHELL_DEP_EUNMODELED;
+    if (pair[1].role == ACT_VECTOR || pair[1].role == ACT_KEYS ||
+        pair[1].role == ACT_VALUES)
+      return SHELL_DEP_EUNMODELED;
+  } else
+    pair[1].bytes = (shell_source_span_t){prefix, 0};
+  p->ops[p->count++] = (act_op_t){.kind = ACT_ARRAY_WRITE,
+                                  .incoming = link,
+                                  .site = {start, (unsigned)stop - start},
+                                  .head = pair[0].bytes,
+                                  .words = p->used,
+                                  .count = 1};
+  memcpy(p->words + p->used, pair, sizeof pair);
+  p->used += 2u;
+  *after = (unsigned)stop;
+  return SHELL_DEP_OK;
 }
