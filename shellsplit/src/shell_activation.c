@@ -1319,7 +1319,14 @@ shell_dep_error_t act_finish(act_jobs_t *jobs, unsigned token,
 shell_dep_error_t act_select_job(const act_jobs_t *jobs, const char *s,
                                  shell_source_span_t selector, unsigned *out) {
   unsigned token = jobs->issued;
-  if (selector.length) {
+  if (selector.length && act_drain_pid(jobs, s, selector)) {
+    /* Bash can clear the named PID as soon as the coprocess finishes.
+     * With an open writer our drain is still waiting for EOF. After the
+     * last close require an earlier snapshot instead of guessing a PID. */
+    if (!jobs->pipe.writers)
+      return SHELL_DEP_EUNMODELED;
+    token = jobs->pipe.child;
+  } else if (selector.length) {
     const act_binding_t *b = act_lookup(jobs, s, selector);
     if (!b || b->kind != ACT_BIND_JOB)
       return SHELL_DEP_EUNMODELED;
