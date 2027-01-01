@@ -286,6 +286,7 @@ typedef struct {
     unsigned char byte;
   } counter_retry[ACT_STEPS + 1];
   unsigned counter_failure[ACT_STEPS + 1];
+  uint64_t counter_entry_state[ACT_STEPS + 1];
   uint16_t events[ACT_STEPS + 1], successes[ACT_STEPS + 1];
   saved_t stack[SHELL_ACT_EVENTS];
   attempt_t inventory[2 * SHELL_ACT_EVENTS];
@@ -1009,6 +1010,10 @@ counter_event(void *opaque, const shell_act_iteration_t *v,
     a->result.peak_trips = v->pass + 1;
   if (q->trip_limit && v->pass >= q->trip_limit)
     counter_note(a, v, ordinal, v->pass + 1, SG_ACT_COUNTER_TRIPS);
+  if ((q->ready & ~a->result.state) || (q->forbidden & a->result.state))
+    counter_note(a, v, ordinal, v->pass + 1, SG_ACT_COUNTER_STATE);
+  if (q->restore_state)
+    a->counter_entry_state[v->owner] = a->result.state;
   ++a->result.counted_bodies;
   return SHELL_DEP_OK;
 }
@@ -1074,6 +1079,10 @@ static void close_pass(void *opaque, const shell_act_iteration_t *visit,
       counter_note(a, visit, ordinal, visit->pass, SG_ACT_COUNTER_UNSETTLED);
   }
 
+  if (counter && visit->counted && counter_site(counter, visit) &&
+      ((a->counter_entry_state[visit->owner] ^ a->result.state) &
+       counter->restore_state))
+    counter_note(a, visit, ordinal, visit->pass, SG_ACT_COUNTER_STATE);
   if (counter && counter->preserve_body && visit->counted &&
       counter_site(counter, visit) && visit->counter_touched)
     counter_note(a, visit, ordinal, visit->pass, SG_ACT_COUNTER_OVERWRITE);
@@ -6577,6 +6586,11 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->counter &&
+      ((rule->counter->ready || rule->counter->forbidden ||
+        rule->counter->restore_state) &&
+       (!rule->service || (rule->counter->ready & rule->counter->forbidden))))
+    return true;
   if (rule->counter &&
       (rule->counter->sparse_sweep &&
        (!rule->counter->cell_field || !rule->counter->minimum_credit ||

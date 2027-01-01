@@ -36055,7 +36055,70 @@ static void counter_sparse_sweep(void) {
   }
 }
 
+static void counter_service_boundaries(void) {
+  {
+    char bank[4096] = "for ((i=0;i<2;++i)); do hit \"$i\"; done";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    st_policy_t *a = shape("hit *");
+    sg_act_form_t f = {.shape = a};
+    sg_act_rule_t rule = {.forms = &f, .count = 1};
+    sg_act_counter_t q = {0};
+    rule.counter = &q;
+    f.pass_event = true;
+    f.key = 1;
+    sg_act_service_t service = {0};
+    sg_act_change_t x = {.set = 1};
+    f.change = &x;
+    rule.service = &service;
+    q.restore_state = 2;
+    sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
+    CHECK(got.status == SG_EFFECT_NO_MATCH);
+    q.restore_state = 1;
+    {
+      char other[4096] = "for ((i=0;i<2;++i)); do hit A; continue; done";
+      unsigned length = (unsigned)strlen(other);
+      shell_act_numbers_t alt;
+      shell_source_span_t slots[41];
+      CHECK(shell_act_prepare_numbers(other, length, sizeof other, -8, 41,
+                                      slots, &alt) == SHELL_DEP_OK);
+      shell_act_entry_t view = e;
+      view.bank_size = alt.used;
+      view.numbers = &alt;
+      sg_act_result_t bad = sg_act_evaluate(other, length, &view, &rule);
+      CHECK(bad.finding == SG_ACT_COUNTER_STATE);
+    }
+    q.restore_state = 0;
+    q.forbidden = 1;
+    CHECK(sg_act_evaluate(bank, n, &e, &rule).finding == SG_ACT_COUNTER_STATE);
+    q.forbidden = 0;
+    q.ready = 1;
+    {
+      char other[4096] = "for ((i=0;i<1;++i)); do :; done";
+      unsigned length = (unsigned)strlen(other);
+      shell_act_numbers_t alt;
+      shell_source_span_t slots[41];
+      CHECK(shell_act_prepare_numbers(other, length, sizeof other, -8, 41,
+                                      slots, &alt) == SHELL_DEP_OK);
+      shell_act_entry_t view = e;
+      view.bank_size = alt.used;
+      view.numbers = &alt;
+      sg_act_result_t bad = sg_act_evaluate(other, length, &view, &rule);
+      CHECK(bad.finding == SG_ACT_COUNTER_STATE);
+    }
+    st_policy_free(a);
+  }
+}
+
 int main(void) {
+  counter_service_boundaries();
   counter_sparse_sweep();
   counter_input_sweep();
   counter_settled_ledger();

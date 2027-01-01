@@ -1540,6 +1540,9 @@ typedef struct {
    * domain. Requires cell_field credit and version checks at use.
    * Reject changed domain at any probe, including termination. */
   bool sparse_sweep;
+  /* Committed service state required at each taken guard, and
+   * bits that must match that exact snapshot on every body exit. */
+  uint64_t ready, forbidden, restore_state;
 } sg_act_counter_t;
 /* One exact loop site in the same immutable source bank. A dynamic
  * body entry starts fresh evidence. Guard probes are not body entries.
@@ -2349,6 +2352,7 @@ typedef enum {
   SG_ACT_COUNTER_UNSETTLED,
   SG_ACT_COUNTER_SWEEP,
   SG_ACT_COUNTER_SPARSE,
+  SG_ACT_COUNTER_STATE,
   SG_ACT_PASS_DOMAIN,
   SG_ACT_PASS_ELEMENT,
   SG_ACT_SOURCE_VERSION,
