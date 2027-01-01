@@ -88,6 +88,7 @@ shell_dep_error_t act_enter(act_stack_t *s, unsigned definition,
   act_frame_t *f = &s->frames[s->depth++];
   f->definition = definition;
   f->tested = tested;
+  f->replaced = false;
   f->offset = 0;
   f->entry_count = values->count;
   memset(f->trace.rows, 0, sizeof f->trace.rows);
@@ -1477,6 +1478,9 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
             .activation = owner,
             .worker = m->worker,
             .child = m->child ? m->child->identity : 0,
+            .entry_vector = !explicit_data.count && frame && !frame->replaced &&
+                            !frame->offset &&
+                            args.fields == frame->values.fields,
             .extent = data.count,
             .explicit_data = explicit_data.count != 0,
             .step = scan};
@@ -2720,6 +2724,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         if (m->reading && m->read_depth == m->stack.depth &&
             !m->inherited_frame)
           return SHELL_DEP_EUNMODELED;
+        frame->replaced = true;
         frame->values = values;
         frame->offset = 0;
         memcpy(frame->trace.rows, replaced.rows, sizeof frame->trace.rows);

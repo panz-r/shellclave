@@ -2965,7 +2965,8 @@ static shell_dep_error_t parser_visit(void *opaque, const char *s,
       (q->destination.length &&
        (q->destination.length != v->target.length ||
         memcmp(q->destination.data, s + v->target.start, v->target.length))) ||
-      (q->positional && v->explicit_data))
+      (q->positional && v->explicit_data) ||
+      (q->entry_vector && !v->entry_vector))
     note(a, SG_ACT_PARSER_FORM, v->site, v->ordinal);
   bool unknown = q->reject_unknown && v->step.kind == SHELL_ACT_UNKNOWN_OPTION;
   bool missing = q->reject_missing && v->step.kind == SHELL_ACT_MISSING_VALUE;

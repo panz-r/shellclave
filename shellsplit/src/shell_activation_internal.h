@@ -54,6 +54,7 @@ typedef struct {
 typedef struct {
   unsigned definition;
   act_values_t values;
+  bool replaced;
   unsigned offset, entry_count;
   act_trace_t trace;
   bool tested;

@@ -359,7 +359,8 @@ typedef struct {
                                         * the two-byte end marker. Excludes an attached argument. */
   shell_source_span_t control_pattern; /* Original pattern if known. */
   unsigned identity, activation, worker, child, extent;
-  unsigned ordinal; /* Number of external requests before this scan. */
+  unsigned ordinal;  /* Number of external requests before this scan. */
+  bool entry_vector; /* Still scanning the original activation positions. */
   bool explicit_data;
 } shell_act_parse_event_t;
 /* Fresh OPTIND=1, no pending cluster, ordinary writable OPTARG

@@ -872,6 +872,7 @@ typedef struct {
       require_destination; /* Every byte must
                             * have all required classes, not merely intersect
                             * one mark. */
+  bool entry_vector; /* Require original unshifted, unreplaced positions. */
 } sg_act_parser_rule_t;
 struct sg_act_companion {
   bool dispatched, by_argument; /* Innermost case must match this option

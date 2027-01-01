@@ -27251,7 +27251,43 @@ static void untrusted_glob_can_supply_a_real_switch_or_end_marker(void) {
   CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
 }
 
+static void same_bytes_after_set_do_not_restore_entry_vector_ownership(void) {
+  const char *s = "f(){ set -- \"$@\"; getopts q o; }; f -qOPTARG?";
+  unsigned n = 38;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.scalar_output = true;
+  e.case_dispatch = true;
+  e.bank_size = strlen(s);
+  st_policy_t *p = shape("quiet"), *b = shape("emit *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = p}, {.shape = b, .key = 1}, {.shape = z}};
+  sg_act_parser_rule_t policy = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .parser = &policy};
+  policy.entry_vector = true;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_PARSER_FORM);
+  s = "f(){ shift 0; getopts q o; }; f -qOPTARG?";
+  n = 34;
+  parser.optarg.start = n;
+  parser.question.start = n + 6;
+  e.bank_size = strlen(s);
+  CHECK(sg_act_paths(s, n, &e, &rule).complete);
+  s = "f(){ shift; getopts q o; }; f tag -qOPTARG?";
+  n = 36;
+  parser.optarg.start = n;
+  parser.question.start = n + 6;
+  e.bank_size = strlen(s);
+  CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_PARSER_FORM);
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  same_bytes_after_set_do_not_restore_entry_vector_ownership();
   untrusted_glob_can_supply_a_real_switch_or_end_marker();
   parser_grammar_trust_requires_every_byte_of_the_actual_binding();
   parser_marks_separate_the_option_prefix_from_its_attached_payload();
