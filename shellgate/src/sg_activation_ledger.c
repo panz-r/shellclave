@@ -287,6 +287,8 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
                             : !form->raw;
   if (x->revision) {
     const sg_act_revision_t *v = x->revision;
+    if ((v->success_only && !v->spend) || (v->issue && v->spend))
+      return SHELL_DEP_EUNMODELED;
     if (!v->field || v->field > r->args.count)
       return SHELL_DEP_EUNMODELED;
     shell_source_span_t version = r->args.fields[v->field - 1];
@@ -302,6 +304,8 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
       result->other_ordinal = row->producer;
       witness(result, r, row->key, SG_ACT_RESOURCE_VERSION, 0);
     }
+    if (v->spend && (!v->success_only || commits))
+      row->revision = (shell_source_span_t){0};
   }
   if (x->revoke && (!x->commit_only || commits))
     row->revision = (shell_source_span_t){0};

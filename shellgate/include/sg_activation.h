@@ -648,6 +648,8 @@ one-based field on attempt; equality is lexical, not a byte-content proof. */
 typedef struct {
   unsigned field;
   bool issue;
+  bool spend, success_only; /* Consumer invalidates on attempt or, with
+                               success_only, on commit. */
 } sg_act_revision_t;
 typedef struct {
   uint64_t need, forbid; /* Checked on attempt. */
