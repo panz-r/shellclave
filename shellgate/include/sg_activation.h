@@ -472,7 +472,11 @@ typedef struct {
   bool bound_attempts;
   unsigned attempts; /* Per physical record. */
 } sg_act_queue_t;
-typedef enum { SG_ACT_ROW_DELIVER, SG_ACT_ROW_ACK } sg_act_row_action_t;
+typedef enum {
+  SG_ACT_ROW_DELIVER,
+  SG_ACT_ROW_ACK,
+  SG_ACT_ROW_REVISE
+} sg_act_row_action_t;
 /* One-based actual field and optional one-based source column.
  * A delivery needs a whole physical read from rule.queue. */
 typedef struct {
@@ -484,6 +488,7 @@ typedef struct {
   bool guard_pass; /* Exact innermost while/until guard to body. */
   /* ACK checks the inclusive prefix on attempt and retires only on
    * raw zero. Set delivery credit explicitly for success-only handlers. */
+  /* REVISE spends any unretired credit even on raw failure. */
   sg_act_row_action_t action;
 } sg_act_delivery_t;
 typedef struct sg_act_helper sg_act_helper_t;
@@ -1183,6 +1188,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_QUEUE_RETIRED,
   SG_ACT_QUEUE_GAP,
   SG_ACT_QUEUE_ATTEMPTS,
   SG_ACT_QUEUE_PASS,

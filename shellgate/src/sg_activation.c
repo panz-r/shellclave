@@ -2264,6 +2264,14 @@ static shell_dep_error_t delivery_event(audit_t *a,
   else if (d->column && d->column != ref.column)
     note(a, SG_ACT_QUEUE_COLUMN, r->site, r->ordinal);
   else {
+    if (d->action == SG_ACT_ROW_REVISE) {
+      uint64_t target = UINT64_C(1) << (number - 1u);
+      if (a->result.acknowledged & target)
+        note(a, SG_ACT_QUEUE_RETIRED, r->site, r->ordinal);
+      else
+        a->result.delivered &= ~target;
+      return SHELL_DEP_OK;
+    }
     if (d->action == SG_ACT_ROW_ACK) {
       uint64_t prefix = UINT64_MAX >> (64u - number);
       uint64_t missing = prefix & ~a->result.delivered;
