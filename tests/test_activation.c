@@ -35561,7 +35561,52 @@ static void counter_original_coordinates(void) {
   }
 }
 
+static void counter_array_dispatch(void) {
+  {
+    char bank[4096] =
+        "A[0]=x; A[2]=z; for ((i=0;i<3;i+=2)); do hit \"${A[i]}\"; done";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    e.indexed_arrays = true;
+    e.counter_array = FIELD(0, 1);
+    st_policy_t *a = shape("hit *");
+    sg_act_form_t f = {.shape = a};
+    sg_act_rule_t rule = {.forms = &f, .count = 1};
+    sg_act_counter_t q = {0};
+    rule.counter = &q;
+    f.pass_event = true;
+    f.key = 1;
+    q.cell_field = 1;
+    q.origin = true;
+    sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
+    CHECK(got.status == SG_EFFECT_NO_MATCH);
+    {
+      char other[4096] =
+          "A[0]=x; A[2]=z; for ((i=0;i<3;i++)); do hit \"${A[i]}\"; done";
+      unsigned length = (unsigned)strlen(other);
+      shell_act_numbers_t alt;
+      shell_source_span_t slots[41];
+      CHECK(shell_act_prepare_numbers(other, length, sizeof other, -8, 41,
+                                      slots, &alt) == SHELL_DEP_OK);
+      shell_act_entry_t view = e;
+      view.bank_size = alt.used;
+      view.numbers = &alt;
+      sg_act_result_t bad = sg_act_evaluate(other, length, &view, &rule);
+      CHECK(bad.finding == SG_ACT_COUNTER_CELL);
+    }
+    st_policy_free(a);
+  }
+}
+
 int main(void) {
+  counter_array_dispatch();
   counter_original_coordinates();
   counter_request_keys();
   counter_body_ownership();

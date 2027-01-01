@@ -3146,6 +3146,20 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         visit.invocation = m->call          ? m->call->entry
                            : p->positionals ? *p->positionals
                                             : (shell_act_args_t){0};
+        if (p->counter_array.length) {
+          const act_array_t *map =
+              act_array_get(&m->jobs, p->source, p->counter_array);
+          if (!map || !visit.measured || visit.index < 0)
+            return SHELL_DEP_EUNMODELED;
+          const act_cell_t *cell;
+          shell_dep_error_t found =
+              act_array_find(map, p->source, visit.counter_value, &cell);
+          if (found)
+            return found;
+          visit.watched_array = p->counter_array;
+          visit.present = cell != NULL;
+          visit.watched_cell = cell ? cell->value : (shell_source_span_t){0};
+        }
         visit.previous_measured = visit.measured;
         visit.previous_index = visit.index;
         ++visit.pass;
@@ -7212,6 +7226,13 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
         return SHELL_DEP_EUNMODELED;
     }
   }
+  if (entry->counter_array.length) {
+    shell_source_span_t x = entry->counter_array;
+    if (!entry->numbers || !entry->indexed_arrays ||
+        x.start > entry->bank_size || x.length > entry->bank_size - x.start ||
+        !act_array_name(s, x))
+      return SHELL_DEP_EUNMODELED;
+  }
   if (entry->counter_name.length) {
     shell_source_span_t x = entry->counter_name;
     if (!entry->numbers || x.start > entry->bank_size ||
@@ -7235,6 +7256,7 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
       entry->parameter_choices, entry->handoffs, entry->io, s, n, out);
   if (st != SHELL_DEP_OK)
     return st;
+  out->counter_array = entry->counter_array;
   out->counter_name = entry->counter_name;
   out->bank_size = entry->bank_size > n ? entry->bank_size : n;
   if (out->scalar_output && out->bank_size > 65536u)

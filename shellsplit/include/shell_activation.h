@@ -138,6 +138,10 @@ typedef struct shell_act_iteration {
   /* Arithmetic owner entry arguments, excluding $0, before any
    * shifts. Borrow only while traversing the active iteration. */
   shell_act_args_t invocation;
+  /* Optional watched array cell at the nonnegative entry index.
+   * A missing cell is distinct from a present empty value. */
+  shell_source_span_t watched_array, watched_cell;
+  bool present;
 } shell_act_iteration_t;
 /* Callback-lifetime dynamic case context. The same frozen subject
  * backs all arm visits for a dispatch. An unconditional fall-through
@@ -783,6 +787,9 @@ typedef struct {
    * a command. Data-class analysis refuses this profile. */
   /* Optional ordinary name in the bank. Override the inferred
    * initializer for every counted loop, including empty initializers. */
+  /* Optional indexed array name to project beside the counter.
+   * Requires indexed_arrays and a modeled map on body entry. */
+  shell_source_span_t counter_array;
   shell_source_span_t counter_name;
   const shell_act_numbers_t *numbers;
   bool clean_entry, ordinary_bindings;

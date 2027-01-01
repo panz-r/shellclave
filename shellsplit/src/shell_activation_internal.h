@@ -296,6 +296,7 @@ typedef struct {
   shell_dep_error_t (*on_install)(void *, const shell_act_install_t *,
                                   const struct act_registration *);
   void (*on_write)(void *, const char *, const act_write_t *);
+  shell_source_span_t counter_array;
   shell_source_span_t counter_name;
   const shell_act_numbers_t *numbers;
   const shell_source_span_t *exit_pool;

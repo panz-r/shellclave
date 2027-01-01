@@ -1106,6 +1106,13 @@ static shell_dep_error_t counter_request(audit_t *a,
                     v->invocation.fields[(unsigned)v->index - base], q->origin))
       counter_note(a, v, r->ordinal, v->pass, SG_ACT_COUNTER_INPUT);
   }
+  if (q->cell_field) {
+    if (!v->watched_array.length)
+      return SHELL_DEP_EUNMODELED;
+    if (!v->present ||
+        !pass_field(r, q->cell_field, v->watched_cell, q->origin))
+      counter_note(a, v, r->ordinal, v->pass, SG_ACT_COUNTER_CELL);
+  }
   if (q->key_is_counter && !f->keyed)
     return SHELL_DEP_EUNMODELED;
   if (q->key_is_counter && !key_equal(a->bank, v->counter_value, f->key))
