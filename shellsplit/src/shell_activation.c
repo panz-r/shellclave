@@ -145,6 +145,7 @@ typedef struct {
   act_registration_t registration;
   unsigned exit_depth, exit_activation;
   unsigned reading, read_depth;
+  uint32_t active_files;
   shell_act_args_t read_args;
   unsigned mode;
   /* One reusable save area. Nested asynchronous submissions are not
@@ -429,13 +430,19 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                            args, iterator, &values);
       if (st != SHELL_DEP_OK)
         return st;
-      if (!values.count || m->reading)
+      if (!values.count)
         return SHELL_DEP_EUNMODELED;
       unsigned file;
       st = act_read_index(p->source, values.fields[0], p->files, p->file_count,
                           &file);
       if (st != SHELL_DEP_OK)
         return st;
+      uint32_t bit = UINT32_C(1) << file;
+      if (m->active_files & bit)
+        return SHELL_DEP_EUNMODELED;
+      m->active_files |= bit;
+      unsigned prior = m->reading, depth = m->read_depth;
+      shell_act_args_t old = m->read_args;
       ++m->report.reads;
       m->reading = file + 1u;
       m->read_depth = m->stack.depth;
@@ -445,7 +452,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       act_completion_t child = current;
       st = walk(m, p->ranges[file].begin, p->ranges[file].end, context.tested,
                 NULL, &child);
-      m->reading = 0;
+      m->active_files &= ~bit;
+      m->reading = prior;
+      m->read_depth = depth;
+      m->read_args = old;
       if (st != SHELL_DEP_OK)
         return st;
       if (child.reason != ACT_FALLTHROUGH && child.reason != ACT_RETURN) {

@@ -2181,7 +2181,27 @@ static void include_arguments_do_not_rebind_caller(void) {
         !memcmp(s + seen.arg[2], "outer", 5));
 }
 
+static void nested_includes_restore_source_positionals(void) {
+  const char *s = "load /i A"
+                  "/i/j"
+                  "load /j B; op \"$1\""
+                  "op \"$1\"";
+  shell_act_file_t files[] = {{FIELD(9, 2), FIELD(13, 18), 1, 1},
+                              {FIELD(11, 2), FIELD(31, 7), 2, 2}};
+  act_program_t p;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(act_compile(s, 9, &p) == SHELL_DEP_OK &&
+        act_bank_compile(&p, files, 2) == SHELL_DEP_OK);
+  p.ops[0].kind = p.ops[1].kind = ACT_INCLUDE;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 2 && s[seen.arg[0]] == 'B' && s[seen.arg[1]] == 'A');
+  p.words[p.ops[1].words].bytes = FIELD(9, 2);
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  nested_includes_restore_source_positionals();
   include_arguments_do_not_rebind_caller();
   included_return_and_exit_are_different();
   included_assignment_persists();
