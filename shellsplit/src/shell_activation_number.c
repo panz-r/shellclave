@@ -85,8 +85,23 @@ shell_dep_error_t act_number_eval(const act_program_t *p, act_jobs_t *jobs,
   if (memchr(text, '$', span.length) || memchr(text, 92, span.length) ||
       memchr(text, 96, span.length) ||
       !shell_arithmetic_for_evaluate(text, span.length, phase, number_read,
-                                     &ctx, out) ||
-      out->store)
+                                     &ctx, out))
     return SHELL_DEP_EUNMODELED;
-  return SHELL_DEP_OK;
+  if (!out->store)
+    return SHELL_DEP_OK;
+  const shell_arithmetic_scalar_update_t *u = &out->update;
+  if (!shell_builtin_plain_scalar_name(u->name, u->name_length))
+    return SHELL_DEP_EUNMODELED;
+  const shell_act_numbers_t *n = p->numbers;
+  uint64_t rank = (uint64_t)out->written - (uint64_t)n->first;
+  if (out->written < n->first || rank >= n->count)
+    return SHELL_DEP_ETRUNC;
+  shell_source_span_t key = {(unsigned)(u->name - p->source),
+                             (unsigned)u->name_length};
+  const act_binding_t *b = act_lookup(jobs, p->source, key);
+  if (b && b->kind != ACT_BIND_BYTES && b->kind != ACT_BIND_UNSET &&
+      b->kind != ACT_BIND_RESULT)
+    return SHELL_DEP_EUNMODELED;
+  return act_store(jobs, p->source,
+                   (act_binding_t){.name = key, .value = n->values[rank]});
 }

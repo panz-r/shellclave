@@ -3354,6 +3354,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           p, &m->jobs, op->head, SHELL_ARITH_FOR_INITIALIZE, &value);
       if (st)
         return st;
+      if (value.store)
+        binding_event(
+            m, (shell_source_span_t){(unsigned)(value.update.name - p->source),
+                                     (unsigned)value.update.name_length});
       raw = value.value ? 0u : 1u;
     } else if (op->kind == ACT_ARITY_COMPARE) {
       if (!frame && !m->reading)
