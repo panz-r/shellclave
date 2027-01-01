@@ -4148,6 +4148,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
   uint32_t may_collected = 0, must_collected = UINT32_MAX, may_due = 0,
            must_due = UINT32_MAX;
   unsigned max_backlog = 0;
+  unsigned min_overlap = UINT32_MAX, max_overlap = 0, max_width = 0;
   uint64_t may_live = 0, must_live = UINT64_MAX, may_durable = 0,
            must_durable = UINT64_MAX;
   uint64_t min_elapsed = UINT64_MAX, max_elapsed = 0;
@@ -4255,6 +4256,12 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
     must_due &= a.result.due;
     if (a.result.peak_backlog > max_backlog)
       max_backlog = a.result.peak_backlog;
+    if (a.result.overlaps < min_overlap)
+      min_overlap = a.result.overlaps;
+    if (a.result.overlaps > max_overlap)
+      max_overlap = a.result.overlaps;
+    if (a.result.peak_width > max_width)
+      max_width = a.result.peak_width;
     may_live |= a.result.state;
     must_live &= a.result.state;
     may_durable |= a.result.durable;
@@ -4333,6 +4340,9 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       result.may_due = may_due;
       result.must_due = must_due;
       result.max_backlog = max_backlog;
+      result.min_overlaps = min_overlap;
+      result.max_overlaps = max_overlap;
+      result.max_width = max_width;
       result.may_live = may_live;
       result.must_live = must_live;
       result.may_durable = may_durable;

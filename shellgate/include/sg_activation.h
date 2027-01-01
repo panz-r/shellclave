@@ -1882,6 +1882,9 @@ typedef struct {
                                          Complete walks only. */
   uint32_t may_collected, must_collected, may_due, must_due;
   unsigned max_backlog; /* Complete walks, dynamic submission positions. */
+  unsigned min_overlaps, max_overlaps,
+      max_width; /* Same-key update pairs and peak owner count on complete
+                    walks. */
   unsigned min_requests, max_requests, peak_pending;
   unsigned min_dispatches, max_dispatches, min_arms, max_arms, max_forced;
   /* Unions and intersections of final entry-position masks. Valid
