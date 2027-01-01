@@ -33050,7 +33050,31 @@ static void exit_capture_position(void) {
         (!seen.count));
 }
 
+static void exit_terminal_position(void) {
+  const char *s = "set -e; f(){ local id=B; shift; false; }; id=A; trap 'ack "
+                  "\"$1\" \"$id\"' EXIT; f q z";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.exit_actions = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.aborted && seen.count == 1 && s[seen.arg[0]] == 'z' &&
+        seen.fields[0] == 2);
+  s = "f(){ trap 'ack \"$1\"' EXIT; }; f q";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_OK &&
+        (seen.count == 1 && !seen.width[0]));
+  s = "f(){ trap 'ack \"$1\"' EXIT; exit 9; }; f Z";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_OK &&
+        (s[seen.arg[0]] == 'Z' && r.status == 9));
+}
+
 int main(void) {
+  exit_terminal_position();
   exit_capture_position();
   exit_named_provenance();
   exit_quoted_capture();

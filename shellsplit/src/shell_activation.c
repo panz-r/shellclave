@@ -196,6 +196,9 @@ typedef struct {
     unsigned count;
     act_registration_t slots[SHELL_ACT_ARGS];
   } registration;
+  /* First terminating call owns the positional view. No subsequent
+   * call can reuse this frame before the EXIT request. */
+  const act_frame_t *terminal_args;
   unsigned exit_depth, exit_activation;
   unsigned reading, read_depth;
   uint32_t active_files;
@@ -2151,12 +2154,14 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         a.name = w->bytes;
         act_registration_t *slot = m->registration.slots + j;
         if (w->other_index) {
-          if (m->reading || !frame)
+          if (m->reading || (!frame && a.kind == ACT_EXIT_CAPTURE))
             return SHELL_DEP_EUNMODELED;
           *slot = (act_registration_t){.action = a};
           st = exit_positional(frame, (unsigned)w->other_index, slot);
           if (st)
             return st;
+          if (a.kind == ACT_EXIT_LOOKUP)
+            continue;
           if (!slot->known ||
               (w->limited ? memchr(p->source + slot->registered.start, 39,
                                    slot->registered.length) != NULL
@@ -3436,6 +3441,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
             entry_options == m->options && entry_mode == m->mode &&
                 entry_pipefail == m->pipefail && entry_execfail == m->execfail);
       }
+      if (!m->worker && !m->terminal_args &&
+          (child.reason == ACT_ABORT || child.reason == ACT_TERMINATE ||
+           child.reason == ACT_IMAGE_ERROR))
+        m->terminal_args = m->stack.frames + level - 1;
       m->call = active.caller;
       act_leave(&m->stack);
       if (st != SHELL_DEP_OK)
@@ -3895,6 +3904,17 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
         fields[j] = slot->registered;
         continue;
       }
+      act_registration_t live = {0};
+      if (slot->position && slot->action.kind == ACT_EXIT_LOOKUP) {
+        if (p->uses_read)
+          return SHELL_DEP_EUNMODELED;
+        st = exit_positional(m.terminal_args ? m.terminal_args : &m.root,
+                             slot->position, &live);
+        if (st)
+          return st;
+        live.action.kind = ACT_EXIT_CAPTURE;
+        slot = &live;
+      }
       st = act_exit_field(&m.jobs, p->source, slot, fields + j);
       if (st)
         return st;
@@ -3935,7 +3955,7 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
     request.rows = rows;
     request.suppliers = suppliers;
     request.exit_fields = evidence;
-    if (m.registration.count && reg->action.kind != ACT_EXIT_LITERAL) {
+    if (m.registration.count && reg->action.name.length) {
       request.captured = reg->action.kind == ACT_EXIT_CAPTURE;
       request.registered_known = reg->known;
       request.action_name = reg->action.name;
@@ -4629,7 +4649,14 @@ static shell_dep_error_t exit_words(act_program_t *p, shell_source_span_t word,
         protected_arg ? (shell_source_span_t){start + 1, part.length - 2}
                       : part;
     unsigned pos = exit_position(s, ref);
-    if (pos && s[word.start] == '"') {
+    if (s[word.start] == 39 && part.length >= 4 && s[start] == '"' &&
+        s[at - 1] == '"' &&
+        (pos = exit_position(
+             s, (shell_source_span_t){start + 1, part.length - 2})) != 0) {
+      field.index = ACT_EXIT_LOOKUP;
+      field.other_index = (int)pos;
+      field.bytes = (shell_source_span_t){0};
+    } else if (pos && s[word.start] == '"') {
       field.index = ACT_EXIT_CAPTURE;
       field.other_index = (int)pos;
       field.limited = protected_arg;
