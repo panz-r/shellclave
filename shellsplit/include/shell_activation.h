@@ -146,6 +146,9 @@ typedef struct shell_act_case {
   /* Live owner at selection, not at a later handler invocation.
    * Zero denotes root activation, parent shell or foreground. */
   unsigned activation, child, worker;
+  /* Innermost loop at dispatch. NULL outside a loop. Borrow only
+   * during the callback; a guard is not a committed list pass. */
+  const shell_act_iteration_t *iteration;
 } shell_act_case_t;
 typedef enum {
   SHELL_ACT_INHERITED,

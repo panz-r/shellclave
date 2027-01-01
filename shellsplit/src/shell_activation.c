@@ -2704,6 +2704,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       active.activation = m->activations[m->stack.depth];
       active.child = m->child ? m->child->identity : 0;
       active.worker = m->worker;
+      active.iteration = m->iteration;
       if (op->status_subject)
         active.joined = current.joined;
       if (captured && captured->kind == ACT_BIND_RESULT) {

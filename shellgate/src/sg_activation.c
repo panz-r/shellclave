@@ -1531,6 +1531,16 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
       (r->stage || visit->worker != r->worker ||
        visit->child != (r->child ? r->child->identity : 0u)))
     allowed = false;
+  if (allowed && h->loop_item) {
+    const shell_act_iteration_t *v = visit->iteration;
+    if (!v || v->guard || !v->extent || !v->id || r->iteration != v ||
+        !v->item.length)
+      allowed = false;
+    else if (!form->keyed)
+      return SHELL_DEP_EUNMODELED;
+    else
+      allowed = key_equal(r->source, form->key, v->item);
+  }
   if (allowed && h->saved_external &&
       (!visit->saved_subject || !visit->saved_source))
     allowed = false;

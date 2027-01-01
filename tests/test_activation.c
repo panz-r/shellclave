@@ -32148,7 +32148,32 @@ static void case_dynamic_frame_check(void) {
   st_policy_free(b);
 }
 
+static void case_loop_delivery(void) {
+  const char *s = "for x in q r; do case A in A) hit \"$x\" ;; esac; done";
+  shell_act_entry_t e = clean;
+  e.case_dispatch = e.extended_loops = true;
+  st_policy_t *a = shape("probe"), *b = shape("hit *");
+  sg_effect_operand_bytes_t subject = {"A", 1};
+  sg_act_handler_t h = {.subjects = &subject, .count = 1};
+  sg_act_form_t f[] = {{.shape = a}, {.shape = b, .handler = &h}};
+  sg_act_rule_t rule = {.forms = f, .count = 2, .check_handlers = true};
+  f[1].key = 1;
+  h.loop_item = true;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.handlers == 2);
+  s = "for x in q; do case A in A) x=r; hit \"$x\" ;; esac; done";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_HANDLER);
+  s = "for x in q; do case A in A) for y in q; do hit \"$y\"; done ;; esac; "
+      "done";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_HANDLER);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  case_loop_delivery();
   case_dynamic_frame_check();
   case_selecting_clause();
   case_first_match_contract();

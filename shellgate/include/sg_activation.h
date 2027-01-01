@@ -102,6 +102,9 @@ typedef struct {
   /* Constrain dynamic execution: nested calls retain the shell but
    * not the activation. A worker or pipeline stage is not its parent. */
   bool same_activation, same_shell;
+  /* Require this same live list pass and the declared nonempty
+   * handler key equal to the list's frozen item, not the current binding. */
+  bool loop_item;
 } sg_act_handler_t;
 /* Bit i addresses final descriptor i (0..9). Unset bits impose no
  * condition. A grant describes a capability, never actual byte use. */
