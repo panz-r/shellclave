@@ -2,14 +2,22 @@
 #include "shell_builtin_internal.h"
 #include "shell_scalar_pattern_internal.h"
 #include <string.h>
-shell_dep_error_t act_directory_check(const char *s, size_t size,
-                                      const shell_act_directory_t *dir) {
+static shell_dep_error_t listing(const char *s, size_t size,
+                                 const shell_act_directory_t *dir,
+                                 shell_source_span_t prefix) {
   if (size > 65536u || dir->count > 1024u)
     return SHELL_DEP_ETRUNC;
   for (unsigned j = 0; j < dir->count; ++j) {
     shell_source_span_t n = dir->names[j];
     if (!n.length || n.start > size || n.length > size - n.start)
       return SHELL_DEP_EUNMODELED;
+    if (prefix.length) {
+      if (n.length <= prefix.length ||
+          memcmp(s + n.start, s + prefix.start, prefix.length))
+        return SHELL_DEP_EUNMODELED;
+      n.start += prefix.length;
+      n.length -= prefix.length;
+    }
     const char *name = s + n.start;
     if (memchr(name, 0, n.length) || memchr(name, '/', n.length) ||
         (n.length == 1 && *name == '.') ||
@@ -17,6 +25,8 @@ shell_dep_error_t act_directory_check(const char *s, size_t size,
       return SHELL_DEP_EUNMODELED;
     if (j) {
       shell_source_span_t prev = dir->names[j - 1];
+      prev.start += prefix.length;
+      prev.length -= prefix.length;
       int cmp = memcmp(s + prev.start, name,
                        n.length < prev.length ? n.length : prev.length);
       if (cmp > 0 || (!cmp && prev.length >= n.length))
@@ -228,6 +238,26 @@ shell_dep_error_t act_forward(const act_trace_t *trace, unsigned offset,
       return st;
     if (before != out->used && !one.events[0].count)
       out->events[before].first += start - offset;
+  }
+  return SHELL_DEP_OK;
+}
+shell_dep_error_t act_directory_check(const char *s, size_t size,
+                                      const shell_act_directory_t *dir) {
+  shell_dep_error_t st = listing(s, size, dir, (shell_source_span_t){0});
+  if (st != SHELL_DEP_OK)
+    return st;
+  if (dir->location_count > ACT_OPS)
+    return SHELL_DEP_ETRUNC;
+  for (unsigned j = 0; j < dir->location_count; ++j) {
+    const shell_act_location_t *loc = dir->locations + j;
+    shell_source_span_t p = loc->prefix;
+    if (!p.length || p.start > size || p.length > size - p.start ||
+        s[p.start + p.length - 1] != '/' || memchr(s + p.start, 0, p.length))
+      return SHELL_DEP_EUNMODELED;
+    shell_act_directory_t one = {.names = loc->names, .count = loc->count};
+    st = listing(s, size, &one, p);
+    if (st != SHELL_DEP_OK)
+      return st;
   }
   return SHELL_DEP_OK;
 }

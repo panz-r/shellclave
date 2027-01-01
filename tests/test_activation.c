@@ -5341,7 +5341,23 @@ static void source_inherits_the_exact_caller_trace(void) {
   st_policy_free(p);
 }
 
+static void prefixed_entries_need_the_same_parent(void) {
+  const char *s = "/a/x/a/y/b/z";
+  shell_source_span_t names[] = {FIELD(0, 4), FIELD(4, 4)};
+  shell_act_location_t place = {
+      .prefix = FIELD(0, 3), .names = names, .count = 2};
+  shell_act_directory_t dir = {.locations = &place, .location_count = 1};
+  CHECK(act_directory_check(s, 12, &dir) == SHELL_DEP_OK);
+  names[1] = FIELD(8, 4);
+  CHECK(act_directory_check(s, 12, &dir) == SHELL_DEP_EUNMODELED);
+  names[1] = FIELD(0, 4);
+  CHECK(act_directory_check(s, 12, &dir) == SHELL_DEP_EUNMODELED);
+  place.prefix.length = UINT32_MAX;
+  CHECK(act_directory_check(s, 12, &dir) == SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  prefixed_entries_need_the_same_parent();
   source_inherits_the_exact_caller_trace();
   deferred_action_checks_the_exiting_filename();
   worker_failure_is_not_parent_expansion_failure();
