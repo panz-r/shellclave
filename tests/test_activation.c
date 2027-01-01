@@ -18944,7 +18944,31 @@ static void transcript_follows_format_origin(void) {
   CHECK(got.status == SG_EFFECT_UNKNOWN);
 }
 
+static void cancellation_limits_source_demands(void) {
+  const char *s = "x=abc; printf '%b' '\\c' \"$x\"";
+  shell_act_entry_t e = clean;
+  shell_act_io_t io = {.print_stream = true,
+                       .read_mask = 1,
+                       .write_mask = 6,
+                       .resolve = io_answer};
+  e.io = &io;
+  e.scalar_output = true;
+  e.extended_loops = true;
+  e.brace_groups = true;
+  sg_act_transcript_t stream = {.deny_operand = 1};
+  sg_act_rule_t rule = {.stream = &stream};
+  sg_act_mark_t m = {FIELD(2, 3), 1};
+  sg_act_data_t data = {.marks = &m, .count = 1};
+  rule.data = &data;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "x=abc; printf '%.0s' \"$x\"";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_STREAM_OPERAND);
+}
+
 int main(void) {
+  cancellation_limits_source_demands();
   transcript_follows_format_origin();
   empty_number_writes_zero_but_fails();
   explicit_empty_is_not_implicit_padding();

@@ -316,6 +316,8 @@ typedef struct {
   bool nonempty;         /* Reject zero-length completed records. */
   bool exact_arity;      /* Neither defaulted nor ignored arguments. */
   uint64_t deny_format;  /* Forbidden marks on the actual format. */
+  uint64_t deny_operand; /* All consumed operands, including width and
+                            precision, not just emitted bytes. */
 } sg_act_transcript_t;
 /* Policy over successfully materialized scalar outputs, not arbitrary
  * shell assignments. Names and values borrow the source bank. */
@@ -1268,6 +1270,7 @@ typedef enum {
   SG_ACT_STREAM_EMPTY,
   SG_ACT_STREAM_ARITY,
   SG_ACT_STREAM_FORMAT,
+  SG_ACT_STREAM_OPERAND,
   SG_ACT_TRANSCRIPT,
   SG_ACT_WRITE_ARGUMENT,
   SG_ACT_WRITE_BUDGET,

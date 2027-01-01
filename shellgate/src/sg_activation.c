@@ -3324,6 +3324,13 @@ static void audit_print(void *opaque, const act_print_t *event) {
   if (q->deny_format &&
       (sg_act_classes(a->rule->data, event->actual.fields[0]) & q->deny_format))
     note(a, SG_ACT_STREAM_FORMAT, event->site, event->ordinal);
+  if (q->deny_operand)
+    for (unsigned j = 1; j <= bytes->consumed; ++j)
+      if (sg_act_classes(a->rule->data, event->actual.fields[j]) &
+          q->deny_operand) {
+        note(a, SG_ACT_STREAM_OPERAND, event->site, event->ordinal);
+        break;
+      }
   uint64_t offset = a->result.emitted;
   a->result.emitted += bytes->length;
   if (q->limit_bytes && a->result.emitted > q->max_bytes)
@@ -3599,7 +3606,8 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
   return SHELL_DEP_OK;
 }
 static bool missing_ledger(const sg_act_rule_t *rule) {
-  if (rule->stream && rule->stream->deny_format && !rule->data)
+  if (rule->stream &&
+      (rule->stream->deny_format || rule->stream->deny_operand) && !rule->data)
     return true;
   if (rule->write && (rule->write->deny_format || rule->write->deny_value) &&
       !rule->data)
