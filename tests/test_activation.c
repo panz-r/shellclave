@@ -10093,7 +10093,46 @@ static void positional_presence_respects_empty_and_missing(void) {
   CHECK(act_presence(&jobs, "A", ref, args, false, &p) == SHELL_DEP_EUNMODELED);
 }
 
+static void empty_value_and_literal_default_have_distinct_owners(void) {
+  act_jobs_t jobs = {0};
+  shell_source_span_t field = FIELD(0, 0);
+  shell_act_args_t args = {&field, 1};
+  act_word_t w = {.role = ACT_CHOICE, .index = 1, .fallback = FIELD(0, 4)},
+             result;
+  CHECK(act_choose(&jobs, "safe", w, args, &result) == SHELL_DEP_OK &&
+        result.role == ACT_INDEX);
+  w.nonempty = true;
+  CHECK(act_choose(&jobs, "safe", w, args, &result) == SHELL_DEP_OK &&
+        result.role == ACT_LITERAL && result.bytes.length == 4);
+  w.index = 2;
+  w.nonempty = false;
+  CHECK(act_choose(&jobs, "safe", w, args, &result) == SHELL_DEP_OK &&
+        result.role == ACT_LITERAL);
+}
+
+static void unused_alternate_has_an_empty_not_missing_result(void) {
+  act_jobs_t jobs = {0};
+  act_word_t w = {.role = ACT_CHOICE,
+                  .index = 1,
+                  .alternate = true,
+                  .fallback = FIELD(1, 3)},
+             result;
+  CHECK(act_choose(&jobs, "Xyes", w, (shell_act_args_t){0}, &result) ==
+            SHELL_DEP_OK &&
+        result.role == ACT_LITERAL && !result.bytes.length &&
+        result.bytes.start == 1);
+  shell_source_span_t field = FIELD(0, 0);
+  shell_act_args_t args = {&field, 1};
+  CHECK(act_choose(&jobs, "Xyes", w, args, &result) == SHELL_DEP_OK &&
+        result.bytes.length == 3);
+  w.nonempty = true;
+  CHECK(act_choose(&jobs, "Xyes", w, args, &result) == SHELL_DEP_OK &&
+        !result.bytes.length);
+}
+
 int main(void) {
+  unused_alternate_has_an_empty_not_missing_result();
+  empty_value_and_literal_default_have_distinct_owners();
   positional_presence_respects_empty_and_missing();
   absence_uses_name_identity_not_spelling_position();
   complete_paths_report_intermediate_group_outcomes();

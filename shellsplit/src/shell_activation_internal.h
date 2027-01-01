@@ -12,10 +12,13 @@ typedef enum {
   ACT_INDEX,
   ACT_VECTOR,
   ACT_ITERATOR,
-  ACT_NAMED
+  ACT_NAMED,
+  ACT_CHOICE
 } act_role_t;
 typedef struct {
   act_role_t role;
+  shell_source_span_t fallback;
+  bool nonempty, alternate;
   shell_source_span_t bytes;
   int index;
   bool limited;
@@ -654,4 +657,8 @@ shell_dep_error_t act_presence(const act_jobs_t *jobs, const char *s,
                                act_word_t ref, shell_act_args_t args,
                                bool nonempty, bool *present)
     SHELL_NONNULL(1, 2, 6);
+
+shell_dep_error_t act_choose(const act_jobs_t *jobs, const char *s,
+                             act_word_t choice, shell_act_args_t args,
+                             act_word_t *out) SHELL_NONNULL(1, 2, 5);
 #endif
