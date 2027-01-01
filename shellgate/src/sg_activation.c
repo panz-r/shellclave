@@ -4078,6 +4078,8 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   }
   sg_act_selection_t f;
   a->requests_seen = r->ordinal + 1;
+  if (a->rule->exit_rule && a->rule->exit_rule->before_next && !r->exit_action)
+    check_pledges(a, r->site, r->ordinal);
   shell_dep_error_t st = sg_act_select(r, a->rule->forms, a->rule->count, &f);
   if (st != SHELL_DEP_OK)
     return st;
@@ -6256,6 +6258,9 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->exit_rule && (rule->exit_rule->before_next) &&
+      !rule->exit_rule->pledge)
+    return true;
   if (rule->exit_rule && (rule->exit_rule->live_limit) &&
       !rule->exit_rule->protect)
     return true;

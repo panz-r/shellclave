@@ -1836,6 +1836,9 @@ typedef struct {
   /* Optional upper bound on distinct live protected keys after
    * each declared transition, independent of the final balance. */
   unsigned live_limit;
+  /* With pledge, require coverage before each subsequent ordinary
+   * request. Unlike prearmed, allow a trap directly after creation. */
+  bool before_next;
 } sg_act_exit_rule_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.

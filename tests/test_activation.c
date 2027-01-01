@@ -33786,6 +33786,7 @@ static void exit_peak_live_keys(void) {
 }
 
 static void exit_request_boundary(void) {
+  const char *s = "make A; x=A; trap \"ack $x\" EXIT; use A";
   shell_act_entry_t e = exit_entry;
   st_policy_t *a = shape("make *"), *b = shape("ack *"), *z = shape("use *");
   sg_act_resource_t create = {.set = 4}, cleaner = {.clear = 4}, other = {0};
@@ -33797,9 +33798,17 @@ static void exit_request_boundary(void) {
   sg_act_rule_t rule = {
       .forms = f, .count = 3, .ledger = &ledger, .exit_rule = &policy};
   policy.pledge = 1;
-  policy.before_return = true;
-  const char *s = "f(){ make A; }; use Z; f; trap 'ack A' EXIT";
+  policy.before_next = true;
   sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "make A; use A; trap 'ack A' EXIT";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_EXIT_UNCOVERED);
+  CHECK(got.ordinal == 1);
+  policy.before_next = false;
+  policy.before_return = true;
+  s = "f(){ make A; }; use Z; f; trap 'ack A' EXIT";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
   CHECK(got.finding == SG_ACT_EXIT_UNCOVERED);
   CHECK(got.ordinal == 2);
   st_policy_free(a);
