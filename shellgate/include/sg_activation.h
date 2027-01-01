@@ -606,6 +606,7 @@ typedef struct {
                             j+1 argument. */
   bool pass_key;     /* Observe the innermost list iteration's original item. */
   bool dispatch;     /* Include actual selector and forced-vs-matched entry. */
+  bool directory;    /* Include actual canonical cwd, not the fallback. */
   bool call_context; /* Name, caller test context and effective errexit of the
                         active call. */
 } sg_act_public_t;

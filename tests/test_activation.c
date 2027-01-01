@@ -25586,7 +25586,32 @@ static void a_worker_cannot_visit_its_siblings_workspace_then_return(void) {
   st_policy_free(p);
 }
 
+static void equal_public_argv_can_have_distinct_working_directories(void) {
+  const char *s = "cd /one; clean A/work";
+  unsigned n = 16;
+  shell_act_navigation_t loc = {.cwd = FIELD(n, 5)};
+  shell_act_entry_t e = clean;
+  e.location = &loc;
+  e.bank_size = strlen(s);
+  loc.change = nav_answer;
+  st_policy_t *p = shape("clean *");
+  sg_act_form_t f = {.shape = p, .key = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_public_t pub = {.label = 1, .fields = 1, .directory = true};
+  f.expose = &pub;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  const char *other = "cd /two; clean A/work";
+  sg_act_world_t a = {s, n, &e, &rule}, b = {other, n, &e, &rule};
+  sg_act_view_t view = {0};
+  CHECK(sg_act_compare(&a, &b, &view).status == SG_EFFECT_MATCH);
+  pub.directory = false;
+  CHECK(sg_act_compare(&a, &b, &view).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+}
+
 int main(void) {
+  equal_public_argv_can_have_distinct_working_directories();
   a_worker_cannot_visit_its_siblings_workspace_then_return();
   root_location_obligation_sees_early_replacement_and_no_later_restoration();
   directory_boundary_detects_temporary_escape_and_ignores_failed_cd();
