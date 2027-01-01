@@ -34974,7 +34974,33 @@ static void counter_let_sequence(void) {
   }
 }
 
+static void counter_option_fields(void) {
+  {
+    char bank[4096] = "i=3; getopts n: x -n \"$((i+1))\"; hit \"$OPTARG\"";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    memcpy(bank + numbers.used, "OPTARG?", 7);
+    shell_act_parser_t parser = {.optarg = FIELD(numbers.used, 6),
+                                 .question = FIELD(numbers.used + 6, 1)};
+    e.parser = &parser;
+    e.bank_size += 7;
+    seen_t seen = {0};
+    shell_act_report_t report = {0};
+    CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+          SHELL_DEP_OK);
+    CHECK(seen.count == 1 && bank[seen.arg[0]] == '4');
+  }
+}
+
 int main(void) {
+  counter_option_fields();
   counter_let_sequence();
   counter_dispatch_conditions();
   counter_builtin_fields();

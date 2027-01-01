@@ -5818,7 +5818,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
           op.kind != ACT_PRINT_SET && op.kind != ACT_CAPTURE_PRINT &&
           op.kind != ACT_REPLACE && op.kind != ACT_BREAK &&
           op.kind != ACT_CONTINUE && op.kind != ACT_SHIFT &&
-          op.kind != ACT_RETURN_VALUE && op.kind != ACT_TERMINATE_VALUE)
+          op.kind != ACT_RETURN_VALUE && op.kind != ACT_TERMINATE_VALUE &&
+          op.kind != ACT_OPTIONS)
         return SHELL_DEP_EUNMODELED;
     } else if (r->words[i].role == ACT_MATCH) {
       if (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL &&
