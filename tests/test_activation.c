@@ -25469,7 +25469,34 @@ same_named_output_in_another_directory_cannot_extend_a_receipt(void) {
   CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_MATCH);
 }
 
+static void
+cleanup_requires_a_real_entry_location_not_a_lexical_fallback(void) {
+  const char *s = "cd /build/one; clean tmp/work";
+  unsigned n = 24;
+  shell_act_navigation_t loc = {.cwd = FIELD(n, 5)};
+  shell_act_entry_t e = clean;
+  e.location = &loc;
+  e.bank_size = strlen(s);
+  loc.change = nav_answer;
+  st_policy_t *p = shape("clean *");
+  sg_act_form_t f = {.shape = p, .key = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_place_t place = {.root = {"/build", 6}};
+  f.place = &place;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_DIRECTORY);
+  place.descendants = true;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  place.root = (sg_effect_operand_bytes_t){"/buil", 5};
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_MATCH);
+  rule.cwd = (sg_effect_operand_bytes_t){"/build", 6};
+  CHECK(sg_act_evaluate("clean tmp", 9, &clean, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  cleanup_requires_a_real_entry_location_not_a_lexical_fallback();
   same_named_output_in_another_directory_cannot_extend_a_receipt();
   cd_dash_swaps_and_emits_only_the_reached_directory();
   directory_output_follows_the_live_description_and_preserves_a_newline();

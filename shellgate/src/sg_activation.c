@@ -47,8 +47,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
         f->key > request->args.count ||
         (selected &&
          (f->revoke_account != selected->revoke_account ||
-          f->account != selected->account || f->update != selected->update ||
-          f->collect != selected->collect ||
+          f->place != selected->place || f->account != selected->account ||
+          f->update != selected->update || f->collect != selected->collect ||
           f->resource != selected->resource || f->expose != selected->expose ||
           f->data != selected->data || f->stream != selected->stream ||
           f->channels != selected->channels ||
@@ -86,6 +86,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
   sg_act_selection_t found = {.revoke_account = selected->revoke_account,
+                              .place = selected->place,
                               .account = selected->account,
                               .handoff = selected->handoff,
                               .resource = selected->resource,
@@ -2708,6 +2709,19 @@ static shell_dep_error_t transfer_event(audit_t *a,
     note(a, SG_ACT_TRANSFER_SCOPE, r->site, r->ordinal);
   return SHELL_DEP_OK;
 }
+static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
+    check_place(audit_t *a, const char *s, shell_source_span_t dir,
+                const sg_act_place_t *place, const shell_act_request_t *r) {
+  size_t n = place->root.length;
+  if (!dir.length || !n || !place->root.data ||
+      !valid_path_components(place->root.data, n, true))
+    return SHELL_DEP_EUNMODELED;
+  const char *v = s + dir.start;
+  if (dir.length < n || memcmp(v, place->root.data, n) ||
+      (dir.length != n && (!place->descendants || (n != 1 && v[n] != '/'))))
+    note(a, SG_ACT_DIRECTORY, r->site, r->ordinal);
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
@@ -2720,6 +2734,11 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   shell_dep_error_t st = sg_act_select(r, a->rule->forms, a->rule->count, &f);
   if (st != SHELL_DEP_OK)
     return st;
+  if (f.place) {
+    st = check_place(a, r->source, r->cwd, f.place, r);
+    if (st)
+      return st;
+  }
   sg_act_projection_t projected;
   if (a->rule->data) {
     sg_act_project(a->rule->data, r, &projected);
@@ -4800,6 +4819,8 @@ shell_dep_error_t sg_act_helper_select(const shell_act_request_t *parent,
     return st;
   sg_act_selection_t f;
   st = sg_act_select(&child, spec->forms, spec->count, &f);
+  if (st == SHELL_DEP_OK && f.place)
+    return SHELL_DEP_EUNMODELED;
   if (st != SHELL_DEP_OK)
     return st;
   if (f.helper || f.receipt || f.delivery || f.role != SG_ACT_OTHER)

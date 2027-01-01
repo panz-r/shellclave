@@ -815,6 +815,12 @@ typedef struct {
   unsigned width; /* Count distinct potential concurrent owners per key,
                      including the foreground. */
 } sg_act_parallel_t;
+/* A lexical location constraint; root is an immutable canonical
+ * absolute name. descendants includes the root itself. */
+typedef struct {
+  sg_effect_operand_bytes_t root;
+  bool descendants;
+} sg_act_place_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
   /* NULL declares no nested invocation; otherwise a single successful
@@ -849,7 +855,8 @@ typedef struct {
    * describe the new image, never an exec builtin return. An exec -a
    * contract must select both the actual argv and a nonzero executable. */
   bool handoff;
-  bool account;        /* Direct accounting event, not an exec. */
+  const sg_act_place_t *place; /* Borrowed direct launch constraint. */
+  bool account;                /* Direct accounting event, not an exec. */
   bool revoke_account; /* Invalidate on attempt. Match by bytes under a keyed
                           transfer contract. */
   bool collect; /* Foreground keyed completion handler. Requires rule.reap. */
@@ -941,7 +948,8 @@ typedef struct {
    * describe the new image, never an exec builtin return. An exec -a
    * contract must select both the actual argv and a nonzero executable. */
   bool handoff;
-  bool account;        /* Direct accounting event, not an exec. */
+  const sg_act_place_t *place; /* Borrowed direct launch constraint. */
+  bool account;                /* Direct accounting event, not an exec. */
   bool revoke_account; /* Invalidate on attempt. Match by bytes under a keyed
                           transfer contract. */
   bool collect; /* Foreground keyed completion handler. Requires rule.reap. */
@@ -1791,6 +1799,7 @@ typedef enum {
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
   SG_ACT_EXIT_FAILED,
+  SG_ACT_DIRECTORY,
   SG_ACT_TRANSFER_BUSY,
   SG_ACT_TRANSFER_STATE,
   SG_ACT_TRANSFER_FAILED,
