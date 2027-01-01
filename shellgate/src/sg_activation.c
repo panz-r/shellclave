@@ -154,6 +154,7 @@ typedef struct {
     sg_act_path_t key;
     unsigned users;
   } peer[SHELL_ACT_EVENTS];
+  const shell_act_stage_t *stage;
   unsigned peer_count;
   unsigned decisions;
   size_t *remaining;
@@ -310,6 +311,10 @@ static shell_dep_error_t peer_write(audit_t *a, const shell_act_stage_t *stage,
   ++a->peer_count;
   return SHELL_DEP_OK;
 }
+static void stage_scope(void *opaque, const shell_act_stage_t *stage) {
+  audit_t *a = opaque;
+  a->stage = stage;
+}
 static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
                                     bool ok) {
   audit_t *a = opaque;
@@ -342,16 +347,27 @@ static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
       ok && need && need->mode == q->mode &&
       (!need->site.length || (need->site.start == q->site.start &&
                               need->site.length == q->site.length));
+  bool peer =
+      a->stage && rule->pipeline->disjoint_writes && q->mode != SHELL_ACT_INPUT;
   bool budget = rule->bound_outputs && q->mode != SHELL_ACT_INPUT;
   if (!rule->check_access && !workspace && !track && !truncates && !budget &&
-      !candidate)
+      !candidate && !peer)
     return SHELL_DEP_OK;
   sg_act_path_t path;
   if (!sg_act_path_resolve(&view, 0, rule->cwd, &path)) {
-    if (rule->check_access || workspace || track || budget || candidate)
+    if (rule->check_access || workspace || track || budget || candidate || peer)
       return SHELL_DEP_EUNMODELED;
     a->unknown_truncation = true;
     return SHELL_DEP_OK;
+  }
+  if (peer) {
+    bool clear = a->result.finding == SG_ACT_CLEAR;
+    shell_dep_error_t st =
+        peer_write(a, a->stage, &path, q->site, q->next_request, 0);
+    if (st != SHELL_DEP_OK)
+      return st;
+    if (clear && a->result.finding == SG_ACT_PIPE_CONFLICT)
+      a->result.open_serial = q->serial;
   }
   if (candidate) {
     sg_act_path_t wanted = {.field = need->path, .length = need->path.length};
@@ -1714,6 +1730,7 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
           ? SHELL_DEP_EUNMODELED
           : act_prepare(source, length, entry, &p);
   if (st == SHELL_DEP_OK) {
+    p.stage_scope = stage_scope;
     p.before_pipeline = begin_pipeline;
     p.on_pipeline = close_pipeline;
     p.on_open = audit_open;
@@ -1778,6 +1795,7 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
       p.on_options = audit_options;
       audit_options(&a, (shell_source_span_t){0}, entry->glob_options, 0);
     }
+    p.stage_scope = stage_scope;
     p.before_pipeline = begin_pipeline;
     p.on_pipeline = close_pipeline;
     p.on_open = audit_open;

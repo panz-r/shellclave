@@ -374,8 +374,12 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         unsigned before = m->report.setup_failures;
         m->readers = m->writers = 0;
         m->stage = &stage;
+        if (p->stage_scope)
+          p->stage_scope(m->context, &stage);
         st = walk(m, body + j, body + j + 1,
                   context.tested || j + 1 < run.count, iterator, &leaf);
+        if (p->stage_scope)
+          p->stage_scope(m->context, NULL);
         m->stage = NULL;
         m->fds = caller;
         if (st != SHELL_DEP_OK)

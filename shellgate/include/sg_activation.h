@@ -435,7 +435,8 @@ typedef struct {
                            * require an eligible handler on the exact member's
                            * status case. */
   sg_act_outcomes_t handle_bytes;
-  bool disjoint_writes; /* Compare direct declared writes within each group. */
+  bool disjoint_writes; /* Compare direct declared writes and output opens
+                           within each group. */
   bool independent;
   unsigned preserve; /* Nonzero: one-based member whose failures must emerge
                         unchanged. */

@@ -167,6 +167,8 @@ typedef struct {
   /* Definition ranges precede the root entry point. */
   unsigned entry, definitions, root_end;
   bool extended_loops, case_dispatch, pipefail, foreground_pipes;
+  void (*stage_scope)(
+      void *, const shell_act_stage_t *); /* NULL stage ends the scope. */
   shell_dep_error_t (*before_pipeline)(void *, const shell_act_pipeline_t *);
   shell_dep_error_t (*on_pipeline)(void *, const shell_act_pipeline_t *);
   void (*on_case_end)(void *, const shell_act_case_t *, unsigned);

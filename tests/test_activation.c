@@ -9932,7 +9932,41 @@ static void pipeline_members_are_concurrent_even_on_raw_failure(void) {
   st_policy_free(c);
 }
 
+static void prelaunch_outputs_are_not_lost_on_setup_failure(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  e.foreground_pipes = true;
+  st_policy_t *a = shape("alpha *"), *b = shape("beta *"), *c = shape("gamma");
+  sg_act_form_t f[] = {{.shape = a, .raw = 7}, {.shape = b}, {.shape = c}};
+  sg_act_pipeline_rule_t pipes = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .pipeline = &pipes};
+  const char *s;
+  sg_act_result_t r;
+  pipes.disjoint_writes = true;
+  rule.cwd = (sg_effect_operand_bytes_t){"/work", 5};
+  f[0].writes_known = f[1].writes_known = true;
+  f[0].write_fields = f[1].write_fields = 1;
+  s = "alpha x | beta y >x";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_PIPE_CONFLICT && r.open_serial == 1);
+  s = "alpha y >x <bad | beta x";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_PIPE_CONFLICT && r.output_field == 1 &&
+        r.report.requests == 1);
+  s = "true >x 1>&2 | beta x";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_PIPE_CONFLICT);
+  s = "alpha x >x | beta y; : >y";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  st_policy_free(a);
+  st_policy_free(b);
+  st_policy_free(c);
+}
+
 int main(void) {
+  prelaunch_outputs_are_not_lost_on_setup_failure();
   pipeline_members_are_concurrent_even_on_raw_failure();
   failure_partition_requires_a_real_handler_per_group();
   recovery_payload_uses_the_original_stage_not_the_last_group();
