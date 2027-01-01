@@ -1927,6 +1927,8 @@ static shell_dep_error_t service_event(audit_t *a, const shell_act_request_t *r,
       if (!it)
         return SHELL_DEP_EUNMODELED;
       bound.set |= it->set;
+      bound.need |= it->need;
+      bound.forbid |= it->forbid;
       bound.clear |= it->clear;
     }
     x = &bound;

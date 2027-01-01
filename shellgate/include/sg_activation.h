@@ -230,6 +230,8 @@ typedef enum {
 typedef struct {
   sg_effect_operand_bytes_t name;
   uint64_t set, clear;
+  /* Checked before any operand commits. */
+  uint64_t need, forbid;
 } sg_act_item_t;
 /* Borrow immutable service declarations throughout analysis. Each bit
  * denotes one independent policy fact, not a shell or filesystem fact.
