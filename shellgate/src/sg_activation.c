@@ -125,6 +125,7 @@ typedef struct {
   shell_source_span_t site;
   unsigned activation;
   unsigned iteration;
+  bool delegated;
 } evidence_t;
 typedef struct {
   const sg_act_rule_t *rule;
@@ -556,7 +557,8 @@ static shell_dep_error_t record_attempt(audit_t *a,
   return SHELL_DEP_OK;
 }
 static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
-                                    const sg_act_selection_t *f) {
+                                    const sg_act_selection_t *f,
+                                    bool delegated) {
   const sg_act_flow_t *rule = a->rule->flow;
   if (!rule || f->flow_role == SG_ACT_NO_FLOW)
     return SHELL_DEP_OK;
@@ -605,12 +607,14 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
                              .key = key,
                              .ordinal = r->ordinal,
                              .raw = f->raw};
+    previous->delegated = delegated;
     previous->activation = r->activation;
     previous->iteration = r->iteration ? r->iteration->id : 0;
   } else if (!previous->known)
     note(a, SG_ACT_FLOW_MISSING, r->site, r->ordinal);
   else if (rule->dispatched &&
-           (!r->dispatch || !r->dispatch->status_subject ||
+           (previous->delegated || !r->dispatch ||
+            !r->dispatch->status_subject ||
             r->dispatch->producer != previous->ordinal + 1u))
     note(a, SG_ACT_FLOW_DISPATCH, r->site, r->ordinal);
   else if (rule->same_pass && (!r->iteration || !r->iteration->id ||
@@ -698,8 +702,16 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       if (st != SHELL_DEP_OK)
         return st;
     }
-    if (a->rule->flow && nested.flow_role != SG_ACT_NO_FLOW)
-      return SHELL_DEP_EUNMODELED;
+    if (a->rule->flow && nested.flow_role != SG_ACT_NO_FLOW) {
+      if (nested.alternative)
+        return SHELL_DEP_EUNMODELED;
+      bool clear = a->result.finding == SG_ACT_CLEAR;
+      st = flow_event(a, &child, &nested, true);
+      if (st != SHELL_DEP_OK)
+        return st;
+      if (clear && a->result.finding != SG_ACT_CLEAR)
+        a->result.helper = child.executable;
+    }
     if (a->rule->check_attempts && nested.attempt) {
       bool clear = a->result.finding == SG_ACT_CLEAR;
       st = record_attempt(a, &child, nested.attempt);
@@ -787,7 +799,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       note(a, SG_ACT_TOOL, r->site, r->ordinal);
     }
   }
-  st = flow_event(a, r, &f);
+  st = flow_event(a, r, &f, false);
   if (st != SHELL_DEP_OK)
     return st;
   st = pass_event(a, r, &f);
@@ -1350,6 +1362,7 @@ shell_dep_error_t sg_act_child(const shell_act_request_t *parent,
   *out = (shell_act_request_t){
       .command = head,
       .iteration = parent->iteration,
+      .dispatch = parent->dispatch,
       .source = parent->source,
       .site = parent->site,
       .ordinal = parent->ordinal,
