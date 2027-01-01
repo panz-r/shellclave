@@ -301,8 +301,35 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   shell_dep_error_t st = sg_act_select(r, a->rule->forms, a->rule->count, &f);
   if (st != SHELL_DEP_OK)
     return st;
-  if (f.helper)
-    return SHELL_DEP_EUNMODELED;
+  if (f.helper) {
+    if (!a->rule->check_helpers || !r->executable || r->worker ||
+        a->rule->check_access)
+      return SHELL_DEP_EUNMODELED;
+    if (a->rule->pair_count > SG_EFFECT_MAX_RULES)
+      return SHELL_DEP_ETRUNC;
+    if (a->remaining) {
+      if (*a->remaining < a->rule->pair_count ||
+          *a->remaining - a->rule->pair_count < f.helper->count)
+        return SHELL_DEP_ETRUNC;
+      *a->remaining -= a->rule->pair_count + f.helper->count;
+    }
+    shell_act_request_t child;
+    sg_act_selection_t nested;
+    st = sg_act_helper_select(r, f.helper, &child, &nested);
+    if (st != SHELL_DEP_OK)
+      return st;
+    size_t j = 0;
+    for (; j < a->rule->pair_count; ++j) {
+      const sg_act_pair_t *pair = a->rule->pairs + j;
+      if (pair->wrapper == r->executable && pair->helper == child.executable)
+        break;
+    }
+    if (j == a->rule->pair_count && a->result.finding == SG_ACT_CLEAR) {
+      note(a, SG_ACT_HELPER, r->site, r->ordinal);
+      a->result.executable = r->executable;
+      a->result.helper = child.executable;
+    }
+  }
   if (f.alternative) {
     if (!a->choices)
       return SHELL_DEP_EUNMODELED;

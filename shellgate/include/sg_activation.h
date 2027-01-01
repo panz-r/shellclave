@@ -117,6 +117,9 @@ typedef struct {
   unsigned operations;
   bool exact; /* Match only the root itself instead of descendants. */
 } sg_act_grant_t;
+typedef struct {
+  uint64_t wrapper, helper;
+} sg_act_pair_t;
 /* Exact pair, not independent sets of objects and versions. */
 typedef struct {
   uint64_t object, version;
@@ -134,6 +137,11 @@ typedef struct {
    * of nonzero approved identities through evaluation. Missing search
    * evidence is unknown. A matched command trie alone never suffices. */
   bool check_tools;
+  /* Closed set of allowed identity pairs for all declared helper forms.
+   * Borrow through evaluation. No field or grant is inferred from names. */
+  bool check_helpers;
+  const sg_act_pair_t *pairs;
+  size_t pair_count;
   /* Borrow exact definition name spans in this same immutable source.
    * A call-site spelling, even with equal bytes, cannot grant a body. */
   bool check_functions;
@@ -222,6 +230,7 @@ typedef enum {
   SG_ACT_CLEAR,
   SG_ACT_SOURCE_VERSION,
   SG_ACT_TOOL,
+  SG_ACT_HELPER,
   SG_ACT_FUNCTION,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
@@ -248,6 +257,7 @@ typedef struct {
   sg_effect_status_t status;
   shell_dep_error_t analysis;
   sg_act_finding_t finding;
+  uint64_t helper;     /* With executable, identifies a refused helper pair. */
   uint64_t executable; /* Disallowed external identity for SG_ACT_TOOL. */
   unsigned ordinal;
   shell_source_span_t site;

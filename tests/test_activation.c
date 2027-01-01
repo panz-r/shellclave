@@ -3036,7 +3036,47 @@ static void wrappers_cannot_supply_helper_identity(void) {
   st_policy_free(inner);
 }
 
+static void helper_pairs_cannot_cross_grant(void) {
+  st_policy_t *parent = shape("wrap * *"), *inner = shape("tool *");
+  shell_act_candidate_t table[] = {{"/a/wrap", 7, 11}, {"/b/tool", 7, 22}};
+  shell_act_search_t outer = {
+      .candidates = table, .count = 2, .path = "/a", .length = 2};
+  shell_act_search_t nested = outer;
+  nested.path = "/b";
+  shell_act_entry_t e = clean;
+  e.search = &outer;
+  sg_act_access_t empty = {0};
+  sg_act_form_t child = {.shape = inner,
+                         .executable = 22,
+                         .access = &empty,
+                         .writes_known = true,
+                         .write_fields = 1};
+  sg_act_helper_t spec = {
+      .field = 1, .forms = &child, .count = 1, .search = &nested};
+  sg_act_form_t f = {.shape = parent,
+                     .helper = &spec,
+                     .raw = 6,
+                     .access = &empty,
+                     .writes_known = true};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  const char *s = "wrap tool /a/x";
+  sg_act_pair_t pairs[] = {{11, 23}, {12, 22}};
+  rule.check_helpers = true;
+  rule.pairs = pairs;
+  rule.pair_count = 2;
+  sg_act_result_t r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.finding == SG_ACT_HELPER &&
+        r.executable == 11 && r.helper == 22 && r.report.status == 6);
+  pairs[1].wrapper = 11;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "wrap other /a/x";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(parent);
+  st_policy_free(inner);
+}
+
 int main(void) {
+  helper_pairs_cannot_cross_grant();
   wrappers_cannot_supply_helper_identity();
   helper_view_preserves_empty_and_spaced_fields();
   walk_writes_conflict_only_until_join();
