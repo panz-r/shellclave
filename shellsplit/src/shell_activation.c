@@ -4220,6 +4220,10 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
                            : 0u;
       if (r->count < first + 2u || op.override_path ||
           op.environment_name.length ||
+          r->words[first + 1u].role == ACT_VALUES ||
+          r->words[first + 1u].role == ACT_KEYS ||
+          r->words[first].role == ACT_VALUES ||
+          r->words[first].role == ACT_KEYS ||
           r->words[first + 1u].role == ACT_VECTOR ||
           r->words[first].role == ACT_VECTOR)
         return SHELL_DEP_EUNMODELED;
@@ -4468,9 +4472,10 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
     } else if (r->words[i].role == ACT_VALUES || r->words[i].role == ACT_KEYS) {
       if (!p->indexed_arrays ||
           (op.kind != ACT_REQUEST && op.kind != ACT_CALL &&
-           op.kind != ACT_REPLACE && op.kind != ACT_TEST &&
-           op.kind != ACT_PRINT_SET && op.kind != ACT_PRINT_STREAM &&
-           op.kind != ACT_CAPTURE_PRINT && op.kind != ACT_INCLUDE))
+           op.kind != ACT_OPTIONS && op.kind != ACT_REPLACE &&
+           op.kind != ACT_TEST && op.kind != ACT_PRINT_SET &&
+           op.kind != ACT_PRINT_STREAM && op.kind != ACT_CAPTURE_PRINT &&
+           op.kind != ACT_INCLUDE))
         return SHELL_DEP_EUNMODELED;
     } else if (r->words[i].role == ACT_MEMBER) {
       if (!p->foreground_pipes || !p->results ||

@@ -26525,7 +26525,26 @@ restoring_a_stored_index_restarts_at_an_argument_not_a_hidden_offset(void) {
         seen.arg[0] == n - 2u);
 }
 
+static void sparse_explicit_option_data_preserves_empty_arguments(void) {
+  const char *s = "a=([2]=-b [9]=\"\" [17]=-q); while getopts b:q x "
+                  "\"${a[@]}\"; do emit \"$x\" \"$OPTARG\"; doneOPTARG?";
+  unsigned n = 86;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.indexed_arrays = true;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(r.scans == 3 && r.scan_ends == 1 && r.cursor.index == 4 &&
+        seen.count == 2 && seen.fields[0] == 2 && seen.fields[1] == 2);
+}
+
 int main(void) {
+  sparse_explicit_option_data_preserves_empty_arguments();
   restoring_a_stored_index_restarts_at_an_argument_not_a_hidden_offset();
   empty_option_argument_and_unset_flag_expand_but_differ_in_presence();
   index_projection_distinguishes_held_clusters_saved_bytes_and_live_values();
