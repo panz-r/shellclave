@@ -147,6 +147,9 @@ struct sg_act_settings {
   /* Preserve the first explicit write on these axes, including
    * unknown writes. An explicit clear reopens only its own axes. */
   uint32_t first_option;
+  /* Incompatible writes make the invocation unmodeled, not a
+   * successful last-write override. Applies within the chosen layer. */
+  uint32_t reject_conflict;
   /* A nonempty grammar processes all dash-led fields except lone '-'.
    * Ordinary data does not stop scanning. No implicit options. */
   unsigned skip, footer; /* Non-option fields before and after the grammar. */

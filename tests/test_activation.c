@@ -3638,7 +3638,30 @@ static void first_write_is_not_a_global_freeze(void) {
   st_policy_free(p);
 }
 
+static void conflict_policy_sees_aliases(void) {
+  st_policy_t *p = shape("fetch * *");
+  sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
+  sg_act_form_t f = {.shape = p, .settings = &cfg, .raw = 18};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .check_settings = true};
+  sg_act_option_t options[] = {
+      {.word = {"--off", 5}, .delta = {.mask = 3}},
+      {.word = {"--on", 4}, .delta = {.mask = 3, .on = 3}}};
+  cfg.options = options;
+  cfg.option_count = 2;
+  cfg.reject_conflict = 3;
+  const char *s = "fetch --off --on";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  s = "fetch --on --on";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  s = "fetch --off --off";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).setting_bits == 3);
+  st_policy_free(p);
+}
+
 int main(void) {
+  conflict_policy_sees_aliases();
   first_write_is_not_a_global_freeze();
   replacing_a_profile_removes_prior_unknowns();
   fixed_footer_cannot_complete_a_dangling_option();

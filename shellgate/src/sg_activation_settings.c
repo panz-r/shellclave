@@ -88,6 +88,7 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
     dest->unknown &= ~hit->clear;
     uint32_t frozen =
         hit->configuration ? 0 : dest->written & spec->first_option;
+    sg_act_state_t prior = *dest;
     sg_act_delta_t update = hit->delta;
     update.mask &= ~frozen;
     sg_act_overlay(dest, update);
@@ -109,7 +110,13 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
         return st;
       d.mask &= ~frozen;
       sg_act_overlay(dest, d);
+      update.mask |= d.mask;
     }
+    uint32_t shared = spec->reject_conflict & prior.written & update.mask;
+    if (shared & ((prior.on ^ dest->on) | prior.unknown | dest->unknown))
+      return SHELL_DEP_EUNMODELED;
+    if (frozen & spec->reject_conflict)
+      return SHELL_DEP_EUNMODELED;
   }
   return SHELL_DEP_OK;
 }
