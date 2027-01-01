@@ -150,6 +150,7 @@ typedef struct {
   const shell_act_call_t *call;
   shell_act_fds_t fds;
   const shell_act_iteration_t *iteration;
+  const shell_act_decision_t *decision;
   unsigned readers, writers;
   const shell_act_stage_t *stage;
   const shell_act_case_t *dispatch;
@@ -208,6 +209,7 @@ static shell_dep_error_t dispatch(act_machine_t *m, shell_act_request_t *r,
   r->environment = &view;
   r->child = m->child;
   r->call = m->call;
+  r->decision = m->decision;
   r->iteration = m->iteration;
   r->dispatch = m->dispatch;
   r->stage = m->stage;
@@ -1001,7 +1003,15 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       unsigned from = branch.byte ? op->else_start : op->then_start,
                until = branch.byte ? op->end : op->else_start;
       if (from < until) {
+        shell_act_decision_t selected = {.outer = m->decision,
+                                         .site = op->site,
+                                         .identity = ++m->report.decisions,
+                                         .producer = branch.forwarded,
+                                         .status = branch.byte,
+                                         .positive = !branch.byte};
+        m->decision = &selected;
         st = walk(m, from, until, context.tested, iterator, &branch);
+        m->decision = selected.outer;
         if (st != SHELL_DEP_OK)
           return st;
         if (branch.reason != ACT_FALLTHROUGH) {

@@ -2847,6 +2847,7 @@ shell_dep_error_t sg_act_child(const shell_act_request_t *parent,
     return SHELL_DEP_EUNMODELED;
   *out = (shell_act_request_t){
       .command = head,
+      .decision = parent->decision,
       .iteration = parent->iteration,
       .dispatch = parent->dispatch,
       .source = parent->source,

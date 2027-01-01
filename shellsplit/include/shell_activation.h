@@ -186,6 +186,16 @@ typedef struct shell_act_call {
    * without IO. Borrow for the same lifetime as this call record. */
   const shell_act_fds_t *fds;
 } shell_act_call_t;
+/* Reached condition bodies. The decision keeps the actual guard's
+ * completion, not the current $? inside the body. Probe commands
+ * cannot claim a decision still in progress. Borrow during callback. */
+typedef struct shell_act_decision {
+  const struct shell_act_decision *outer;
+  shell_source_span_t site;
+  unsigned identity, producer; /* One plus forwarded request ordinal or zero. */
+  unsigned char status;
+  bool positive;
+} shell_act_decision_t;
 /* The provider receives only a reached request. The source and argv
  * borrow immutable storage for this callback. Supply a known raw byte
  * under an explicit invocation contract, or return EUNMODELED. This
@@ -201,6 +211,7 @@ typedef struct {
   const shell_act_call_t *call;     /* NULL without a live call. */
   const shell_act_stage_t *stage;   /* NULL outside a foreground pipeline. */
   const shell_act_case_t *dispatch; /* NULL outside case execution. */
+  const shell_act_decision_t *decision;   /* NULL outside selected bodies. */
   const shell_act_iteration_t *iteration; /* NULL outside active loops. */
   /* Borrowed trace of direct or positionally forwarded expansions,
    * never an inference from matching field text. */
@@ -276,6 +287,7 @@ typedef struct {
   /* Dynamic loop executions include reached zero-pass owners. Iterations
    * count actual body entries, even those ending in immediate transfer. */
   unsigned loops, iterations, guard_visits;
+  unsigned decisions; /* Reached guard completions with selected bodies. */
   unsigned
       fixed_used; /* Reached true, false and colon; not arbitrary builtins. */
   shell_source_span_t fixed_site[3]; /* First site indexed by bit number. */

@@ -105,6 +105,7 @@ static void canonical_call_fields_do_not_reparse_values(void) {
 typedef struct {
   unsigned count;
   unsigned saved_group[128], saved_member[128];
+  unsigned decision[128], guard_source[128], outer_guard[128];
   unsigned captured[128], saved_byte[128];
   unsigned workers[128], arm[128], producer[128], forwarded[128];
   bool forced[128];
@@ -127,6 +128,12 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
   seen_t *s = opaque;
   unsigned n = s->count++;
   CHECK(r->ordinal == n && n < 128);
+  if (r->decision) {
+    s->decision[n] = r->decision->identity;
+    s->guard_source[n] = r->decision->producer;
+    if (r->decision->outer)
+      s->outer_guard[n] = r->decision->outer->producer;
+  }
   s->workers[n] = r->worker;
   if (r->child) {
     s->child[n] = r->child->identity;
@@ -13120,7 +13127,25 @@ static void stage_return_bypasses_aggregate_and_preserves_ordinal(void) {
         r.explicit_exit);
 }
 
+static void decision_chain_inherits_negative_and_positive_guards(void) {
+  const char *s =
+      "f(){ gamma; }; if alpha; then wrong; elif beta; then f; fi; after";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.extended_loops = true;
+  seen.status[0] = 7;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.decisions == 2 && seen.count == 4 && !seen.decision[0] &&
+        seen.guard_source[1] == 1 && seen.guard_source[2] == 2 &&
+        seen.outer_guard[2] == 1 && !seen.decision[3]);
+}
+
 int main(void) {
+  decision_chain_inherits_negative_and_positive_guards();
   stage_return_bypasses_aggregate_and_preserves_ordinal();
   pipeline_comparison_reads_same_group_twice();
   stored_pipeline_handler_uses_original_key();
