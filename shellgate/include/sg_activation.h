@@ -263,6 +263,8 @@ typedef struct {
   uint64_t durable;
   const sg_act_relation_t *recovery; /* NULL for zero count. */
   size_t recovery_count;
+  /* On normal completion these bits must equal durable state. */
+  uint64_t synced;
 } sg_act_service_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -948,6 +950,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_SERVICE_DIRTY,
   SG_ACT_SERVICE_CRASH,
   SG_ACT_SERVICE_QUORUM,
   SG_ACT_SERVICE_TOTAL,

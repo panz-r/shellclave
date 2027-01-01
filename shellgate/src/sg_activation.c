@@ -2515,6 +2515,10 @@ static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
       ((a->result.state ^ service->initial) & service->restore))
     note(a, SG_ACT_SERVICE_RESTORE, (shell_source_span_t){0},
          a->result.report.requests);
+  if (service && !a->result.report.blocked && !a->result.report.aborted &&
+      ((a->result.state ^ a->result.durable) & service->synced))
+    note(a, SG_ACT_SERVICE_DIRTY, (shell_source_span_t){0},
+         a->result.report.requests);
   if (a->rule->input && a->rule->input->record_width && a->inputs &&
       a->inputs->count % a->rule->input->record_width)
     note(a, SG_ACT_INPUT_SHAPE, (shell_source_span_t){0},
