@@ -6427,6 +6427,17 @@ static shell_dep_error_t audit_position(void *opaque, const act_position_t *v) {
     frame_note(a, v->call, SG_ACT_FRAME_MUTATED, v->raw);
   return SHELL_DEP_OK;
 }
+static shell_dep_error_t trace_vector(audit_t *a, unsigned char tag,
+                                      shell_act_args_t args) {
+  for (unsigned j = 0; j < args.count; ++j) {
+    shell_source_span_t v = args.fields[j];
+    shell_dep_error_t st =
+        sg_trace_put(a->trace, tag, a->bank + v.start, v.length);
+    if (st)
+      return st;
+  }
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t start_call(void *opaque, const char *source,
                                     const shell_act_call_t *call) {
   audit_t *a = opaque;
@@ -6559,6 +6570,19 @@ static shell_dep_error_t start_call(void *opaque, const char *source,
       if (!ok)
         frame_note(a, call, SG_ACT_FRAME_DELEGATE, 0);
       a->frames[d].sealed = true;
+    }
+  }
+  if (a->trace &&
+      (a->trace->view->frame_steps || a->trace->view->frame_values)) {
+    unsigned stamp[] = {call->depth, call->tested, call->errexit,
+                        call->incoming, call->entry.count};
+    shell_dep_error_t st = sg_trace_put(a->trace, 77, stamp, sizeof stamp);
+    if (st)
+      return st;
+    if (a->trace->view->frame_values) {
+      st = trace_vector(a, 78, call->entry);
+      if (st)
+        return st;
     }
   }
   ++a->result.selected_calls;
@@ -7376,6 +7400,9 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
     return result;
   if (trace && (trace->view->counter_outcomes || trace->view->counter_keys) &&
       (!rule->counter || entry->fixed_jobs))
+    return result;
+  if (trace && (trace->view->frame_steps || trace->view->frame_values) &&
+      (!rule->frame || entry->fixed_jobs))
     return result;
   if (trace && (trace->view->fill_shapes || trace->view->input_values) &&
       !rule->queue)

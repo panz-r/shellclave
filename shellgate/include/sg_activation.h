@@ -2980,6 +2980,9 @@ typedef struct {
   /* Ordered pass-event outcomes (including delegated work) and
    * optional actual declared key bytes. Missing keys cannot compare equal. */
   bool counter_outcomes, counter_keys;
+  /* Selected call boundaries: depth, tested context, incoming
+   * status and arity. Values add exact field boundaries and bytes. */
+  bool frame_steps, frame_values;
 } sg_act_view_t;
 typedef struct {
   sg_effect_status_t status;
