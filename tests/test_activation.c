@@ -26004,7 +26004,34 @@ static void restoring_a_mask_cannot_hide_a_temporary_exposure(void) {
   st_policy_free(p);
 }
 
+static void
+hidden_context_is_not_an_observation_but_projected_creation_state_is(void) {
+  const char *s = "emit key";
+  shell_act_entry_t e = clean;
+  e.track_mask = true;
+  e.initial_mask = 022;
+  st_policy_t *p = shape("emit *");
+  sg_act_form_t f = {.shape = p, .key = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_mask_t limit = {.required = 077};
+  (void)limit;
+  sg_act_public_t pub = {.label = 1, .mask = true};
+  f.expose = &pub;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  shell_act_entry_t other = e;
+  other.initial_mask = 077;
+  sg_act_world_t a = {s, strlen(s), &e, &rule},
+                 b = {s, strlen(s), &other, &rule};
+  sg_act_view_t view = {0};
+  CHECK(sg_act_compare(&a, &b, &view).status == SG_EFFECT_MATCH);
+  pub.mask = false;
+  CHECK(sg_act_compare(&a, &b, &view).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+}
+
 int main(void) {
+  hidden_context_is_not_an_observation_but_projected_creation_state_is();
   restoring_a_mask_cannot_hide_a_temporary_exposure();
   mask_restore_compares_each_call_to_its_dynamic_entry();
   late_mask_tightening_does_not_change_an_earlier_open();

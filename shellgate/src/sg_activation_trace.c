@@ -150,6 +150,13 @@ shell_dep_error_t sg_trace_request(sg_trace_t *t, const shell_act_request_t *r,
     if (st)
       return st;
   }
+  if (q->mask) {
+    if (!r->mask_known)
+      return SHELL_DEP_EUNMODELED;
+    st = sg_trace_put(t, 43, &r->mask, sizeof r->mask);
+    if (st)
+      return st;
+  }
   if (q->directory) {
     if (!r->cwd.length)
       return SHELL_DEP_EUNMODELED;
