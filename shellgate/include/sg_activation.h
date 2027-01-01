@@ -577,6 +577,10 @@ typedef struct {
   /* Match actual source coordinates, not bytes alone. payload omits
    * one terminal queue delimiter. physical includes it. */
   bool payload, physical;
+  /* Optional stride repeats this delivery through the actual tail.
+   * Require complete records. Peer is absolute on the first record
+   * and advances in parallel. Incompatible with logging or seal. */
+  unsigned stride;
   unsigned peer, peer_column; /* Optional second field from this very read. */
   bool terminated; /* Require raw read success, not just a true guard. */
   bool latest;     /* Most recent read of this feed, including empty EOF. */
@@ -1780,6 +1784,7 @@ typedef enum {
   SG_ACT_CLEAR,
   SG_ACT_QUEUE_ARITY,
   SG_ACT_QUEUE_PAYLOAD,
+  SG_ACT_QUEUE_WIDTH,
   SG_ACT_QUEUE_UNSETTLED,
   SG_ACT_QUEUE_SEAL,
   SG_ACT_QUEUE_WINDOW,

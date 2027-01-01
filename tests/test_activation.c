@@ -29431,7 +29431,41 @@ static void trimmed_and_verbatim_deliveries_are_different_contracts(void) {
   st_policy_free(z);
 }
 
+static void batch_delivery_walks_the_entire_expanded_tail(void) {
+  const char *s = "mapfile -t a; emit \"${a[@]}\"x\nx\ny0123456789101112131415";
+  unsigned n = 28;
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = e.conditions = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.bank_size = n + 5 + 22;
+  shell_act_feed_t feed = {.bytes = FIELD(n, 5), .seekable = true};
+  shell_act_inputs_t input = {
+      .feeds = &feed, .count = 1, .array_indices = FIELD(n + 5, 22)};
+  shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+  e.io = &io;
+  st_policy_t *b = shape("emit * * *"), *z = shape("probe");
+  sg_act_queue_t queue = {
+      .delimiter = '\n', .require_reads = true, .aligned = true};
+  sg_act_consume_t take = {0};
+  sg_act_delivery_t delivery = {.field = 1};
+  sg_act_form_t f[] = {{.shape = b, .consume = &take, .delivery = &delivery},
+                       {.shape = z, .consume = &take}};
+  sg_act_rule_t rule = {.forms = f, .count = 2, .queue = &queue};
+  (void)delivery;
+  delivery.stride = 1;
+  queue.complete = queue.unique = queue.ordered = true;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.delivered == 7);
+  delivery.stride = 2;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_QUEUE_WIDTH);
+  delivery.stride = 0;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_QUEUE_MISSING);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  batch_delivery_walks_the_entire_expanded_tail();
   trimmed_and_verbatim_deliveries_are_different_contracts();
   array_schema_counts_present_empty_but_not_omitted_columns();
   read_array_does_not_conflate_missing_with_empty();

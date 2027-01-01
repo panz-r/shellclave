@@ -2619,6 +2619,31 @@ static shell_dep_error_t delivery_event(audit_t *a,
   }
   return SHELL_DEP_OK;
 }
+static shell_dep_error_t delivery_window(audit_t *a,
+                                         const shell_act_request_t *r,
+                                         const sg_act_selection_t *form) {
+  const sg_act_delivery_t *d = form->delivery;
+  if (!d->stride)
+    return delivery_event(a, r, form);
+  if (d->logged || d->action == SG_ACT_ROW_SEAL || !d->field ||
+      d->peer > SHELL_ACT_ARGS)
+    return SHELL_DEP_EUNMODELED;
+  if (d->field > r->args.count || (r->args.count - d->field + 1u) % d->stride) {
+    note(a, SG_ACT_QUEUE_WIDTH, r->site, r->ordinal);
+    return SHELL_DEP_OK;
+  }
+  sg_act_delivery_t part = *d;
+  sg_act_selection_t item = *form;
+  item.delivery = &part;
+  for (; part.field <= r->args.count; part.field += d->stride) {
+    shell_dep_error_t st = delivery_event(a, r, &item);
+    if (st)
+      return st;
+    if (part.peer)
+      part.peer += d->stride;
+  }
+  return SHELL_DEP_OK;
+}
 static void audit_print(void *, const act_print_t *);
 static SHELL_NONNULL(1) bool put_span(shell_act_bytes_t *out,
                                       sg_effect_operand_bytes_t part) {
@@ -3940,7 +3965,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
                  f.delivery->action != SG_ACT_ROW_DELIVER))
     return SHELL_DEP_EUNMODELED;
   if (f.delivery) {
-    st = delivery_event(a, r, &f);
+    st = delivery_window(a, r, &f);
     if (st != SHELL_DEP_OK)
       return st;
   }
