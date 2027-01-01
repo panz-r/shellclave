@@ -26423,7 +26423,26 @@ failed_option_setup_does_not_assign_the_target_or_consume_a_field(void) {
         seen.arg[1] == (unsigned)(strstr(s, "-a >") - s) + 1u);
 }
 
+static void
+numeric_cursor_assignments_clear_partial_clusters_without_overreading(void) {
+  const char *s = "f(){ local OPTIND=2 o; getopts ab o; show \"$o\"; }; f -a "
+                  "-b; OPTIND=7; getopts a o -a || endOPTARG?";
+  unsigned n = 91;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(r.cursor.index == 2 && r.scan_ends == 1 && seen.count == 2 &&
+        seen.arg[0] == (unsigned)(strstr(s, "-b") - s) + 1u);
+}
+
 int main(void) {
+  numeric_cursor_assignments_clear_partial_clusters_without_overreading();
   failed_option_setup_does_not_assign_the_target_or_consume_a_field();
   source_operands_do_not_replace_the_root_positional_frame();
   worker_scans_do_not_consume_the_parents_unread_options();

@@ -1313,7 +1313,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           binding_event(m, name);
         }
       }
-      m->scanner = (option_cursor_t){.pos = {1, 1}};
+      m->scanner = (option_cursor_t){.pos = {op->definition, 1}};
       current = (act_completion_t){0};
       continue;
     }
@@ -3971,9 +3971,16 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
     op.kind = r->local ? ACT_LOCAL : ACT_ASSIGN;
   if ((r->assign || r->save) && spelling(p->source, r->head, "OPTIND")) {
     if (r->save || r->exporting || (!r->local && r->count != 1) ||
-        r->words[0].role != ACT_LITERAL ||
-        !spelling(p->source, r->words[0].bytes, "1"))
+        r->words[0].role != ACT_LITERAL || !r->words[0].bytes.length)
       return SHELL_DEP_EUNMODELED;
+    shell_source_span_t input = r->words[0].bytes;
+    unsigned cursor = 0, value;
+    if (p->source[input.start] == '0' ||
+        !slice_decimal(p->source + input.start, input.length, &cursor,
+                       &value) ||
+        cursor != input.length || !value || value > SHELL_ACT_ARGS + 1u)
+      return SHELL_DEP_EUNMODELED;
+    op.definition = value;
     op.kind = ACT_RESET_PARSER;
     op.value = r->local;
     p->uses_parser = true;
