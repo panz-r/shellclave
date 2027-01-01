@@ -6477,6 +6477,26 @@ static void forced_case_skips_an_incompatible_pattern(void) {
         report.aborted && report.status == 19 && seen.count == 1);
 }
 
+static void retest_miss_preserves_prior_failure(void) {
+  act_program_t p = {.source = "ABA)B)xy",
+                     .count = 5,
+                     .ops = {{.kind = ACT_CASE, .end = 5},
+                             {.kind = ACT_ARM, .head = FIELD(2, 2), .end = 3},
+                             {.head = FIELD(6, 1)},
+                             {.kind = ACT_ARM, .head = FIELD(4, 2), .end = 5},
+                             {.head = FIELD(7, 1)}},
+                     .words = {{.bytes = FIELD(0, 1)}}};
+  seen_t seen = {.status = {27, 63}};
+  shell_act_report_t report;
+  p.ops[1].value = ACT_ARM_RETEST;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 1 && report.status == 27);
+  p.ops[3].head = p.ops[1].head;
+  seen = (seen_t){.status = {17, 4}};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 2 && report.status == 4);
+}
+
 static void empty_arm_resets_result_but_not_incoming_status(void) {
   act_program_t p = {.source = "ABA)B)xy",
                      .count = 5,
@@ -6507,6 +6527,7 @@ static void empty_arm_resets_result_but_not_incoming_status(void) {
 
 int main(void) {
   empty_arm_resets_result_but_not_incoming_status();
+  retest_miss_preserves_prior_failure();
   forced_case_skips_an_incompatible_pattern();
   status_dispatch_sees_negation_after_raw_result();
   typed_case_has_one_selected_body();

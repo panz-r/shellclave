@@ -530,9 +530,14 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           return SHELL_DEP_OK;
         }
         raw = arm->end == at + 1u ? 0 : branch.byte;
-        if (arm->value != ACT_ARM_FORCE)
+        if (arm->value == ACT_ARM_STOP)
           break;
         at = arm->end;
+        if (arm->value == ACT_ARM_RETEST) {
+          st = act_next_arm(p, at, op->end, &selector, &at);
+          if (st != SHELL_DEP_OK)
+            return st;
+        }
       }
     } else if (op->kind == ACT_IF) {
       act_completion_t branch = current;

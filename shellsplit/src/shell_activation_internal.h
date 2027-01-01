@@ -133,7 +133,7 @@ typedef enum {
   ACT_TEST,
   ACT_RETURN_LAST
 } act_kind_t;
-enum { ACT_ARM_STOP, ACT_ARM_FORCE };
+enum { ACT_ARM_STOP, ACT_ARM_FORCE, ACT_ARM_RETEST };
 typedef struct {
   act_kind_t kind;
   act_link_t incoming;
