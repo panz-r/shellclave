@@ -12570,7 +12570,38 @@ static void root_input_membership_uses_bank_not_replacement(void) {
   st_policy_free(p);
 }
 
+static void repeated_input_obligations_require_distinct_occurrences(void) {
+  const char *base = "for x; do emit \"$x\"; done",
+             *s = "for x; do emit \"$x\"; doneAA";
+  unsigned n = (unsigned)strlen(base);
+  shell_source_span_t data[2] = {FIELD(n + 0, 1), FIELD(n + 1, 1)};
+  shell_act_args_t initial = {data, 2};
+  shell_act_entry_t e = clean;
+  e.positionals = &initial;
+  e.bank_size = strlen(s);
+  st_policy_t *p = shape("emit *");
+  sg_act_form_t form = {.shape = p, .input_event = true, .key = 1};
+  sg_act_input_t input = {0};
+  sg_act_rule_t rule = {.forms = &form, .count = 1, .input = &input};
+  input.same_origin = input.complete = true;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  base = "emit \"$1\"; emit \"$1\"";
+  s = "emit \"$1\"; emit \"$1\"AA";
+  n = (unsigned)strlen(base);
+  e.bank_size = strlen(s);
+  for (unsigned j = 0; j < initial.count; ++j)
+    data[j].start = n + j;
+
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_INPUT_REPEAT);
+  CHECK(got.input_mask == 1);
+  input.same_origin = false;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+}
+
 int main(void) {
+  repeated_input_obligations_require_distinct_occurrences();
   root_input_membership_uses_bank_not_replacement();
   indexed_length_respects_active_character_mode();
   positional_prefix_does_not_replace_inherited_value();

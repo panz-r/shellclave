@@ -1581,13 +1581,21 @@ static shell_dep_error_t input_event(audit_t *a, const shell_act_request_t *r,
   const sg_act_input_t *q = a->rule->input;
   if (!a->inputs || !form->keyed)
     return SHELL_DEP_EUNMODELED;
+  bool matched = false;
   for (unsigned j = 0; j < a->inputs->count; ++j) {
     shell_source_span_t x = a->inputs->fields[j];
     if (key_equal(r->source, x, form->key) &&
-        (!q->same_origin || x.start == form->key.start))
+        (!q->same_origin || x.start == form->key.start)) {
+      matched = true;
+      uint32_t bit = UINT32_C(1) << j;
+      if ((q->unique || q->complete) && (a->result.input_mask & bit))
+        continue;
+      a->result.input_mask |= bit;
       return SHELL_DEP_OK;
+    }
   }
-  note(a, SG_ACT_INPUT_KEY, r->site, r->ordinal);
+  note(a, matched ? SG_ACT_INPUT_REPEAT : SG_ACT_INPUT_KEY, r->site,
+       r->ordinal);
   return SHELL_DEP_OK;
 }
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
@@ -2117,6 +2125,15 @@ bool sg_act_sources(const shell_act_entry_t *entry, const sg_act_rule_t *rule,
   return true;
 }
 static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
+  if (a->rule->input && a->rule->input->complete && a->inputs &&
+      !a->result.report.blocked) {
+    for (unsigned j = 0; j < a->inputs->count; ++j)
+      if (!(a->result.input_mask & (UINT32_C(1) << j))) {
+        note(a, SG_ACT_INPUT_MISSING, a->inputs->fields[j],
+             a->result.report.requests);
+        break;
+      }
+  }
   if (a->rule->frame && !a->result.report.blocked &&
       a->result.selected_calls < a->rule->frame->minimum_calls)
     note(a, SG_ACT_FRAME_COUNT, a->rule->frame->definition,
@@ -2375,7 +2392,8 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
       .inputs = entry->positionals, .rule = rule, .result = {.id = rule->id}};
   act_program_t p;
   shell_dep_error_t st =
-      (rule->require_setup || rule->required_open) && !entry->io
+      ((rule->require_setup || rule->required_open) && !entry->io) ||
+              (rule->input && !entry->positionals)
           ? SHELL_DEP_EUNMODELED
           : act_prepare(source, length, entry, &p);
   if (st == SHELL_DEP_OK && rule->data)
@@ -2423,7 +2441,8 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
   sg_act_paths_t result = {.status = SG_EFFECT_UNKNOWN,
                            .analysis = SHELL_DEP_EUNMODELED};
   act_program_t p;
-  if ((rule->require_setup || rule->required_open) && !entry->io)
+  if (((rule->require_setup || rule->required_open) && !entry->io) ||
+      (rule->input && !entry->positionals))
     return result;
   result.analysis = act_prepare(source, length, entry, &p);
   if (result.analysis == SHELL_DEP_OK && rule->data)

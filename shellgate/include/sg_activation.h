@@ -632,6 +632,9 @@ typedef struct {
  * supplying span too with same_origin. Source ranges are not file IDs. */
 typedef struct {
   bool same_origin;
+  /* Consume one previously unspent occurrence per request. With
+   * complete, require a bijection on each completed route. */
+  bool unique, complete;
 } sg_act_input_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -848,6 +851,8 @@ typedef enum {
   SG_ACT_FUNCTION,
   SG_ACT_FRAME_RESULT,
   SG_ACT_INPUT_KEY,
+  SG_ACT_INPUT_REPEAT,
+  SG_ACT_INPUT_MISSING,
   SG_ACT_FRAME_OPTIONS,
   SG_ACT_FRAME_STORE,
   SG_ACT_FRAME_SETUP,
@@ -895,6 +900,7 @@ typedef struct {
   unsigned char prior_status; /* SG_ACT_FLOW_STATUS, with other_ordinal. */
   unsigned attempts, distinct_attempts;
   unsigned selected_calls;
+  uint32_t input_mask; /* Claimed entry positions, low bit first. */
   unsigned
       frame_id; /* One-based failing activation; ordinal is id minus one. */
   unsigned char frame_status;    /* Raw completion for result findings. */
