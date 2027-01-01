@@ -142,6 +142,11 @@ typedef struct {
  * on refusal. Only the reserved public entry point checks source syntax. */
 typedef struct {
   bool clean_entry, ordinary_bindings;
+  /* Optional trusted projection of ordinary entry scalars. Borrow the
+   * unique names and their bank storage through the query. A zero count
+   * needs no array. Unlisted names have no environment evidence. */
+  const shell_act_initial_t *initial;
+  unsigned initial_count;
   /* Optional stable search catalog. path is the initial PATH value;
    * an empty PATH cannot resolve a bare name. No implicit CWD search.
    * PATH must be ordinary and writable. Admitted writes take effect

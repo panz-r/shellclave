@@ -672,6 +672,12 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
                      .model = model,
                      .context = context,
                      .mode = p->character_mode};
+  for (unsigned i = 0; i < p->initial_count; ++i) {
+    const shell_act_initial_t *seed = p->initial + i;
+    if (!seed->absent)
+      m.jobs.saved[m.jobs.bindings++] = (act_binding_t){
+          .name = seed->name, .value = seed->value, .exported = seed->exported};
+  }
   act_completion_t result = {0};
   shell_dep_error_t st =
       walk(&m, p->entry, p->file_count ? p->root_end : p->count, false, NULL,
@@ -1751,6 +1757,16 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
   shell_dep_error_t st = act_compile(s, n, out);
   if (st != SHELL_DEP_OK)
     return st;
+  if (entry->initial_count) {
+    if (n > entry->bank_size || out->coprocess.length)
+      return SHELL_DEP_EUNMODELED;
+    st = act_initial_check(s, entry->bank_size, entry->initial,
+                           entry->initial_count);
+    if (st != SHELL_DEP_OK)
+      return st;
+    out->initial = entry->initial;
+    out->initial_count = entry->initial_count;
+  }
   if (out->uses_read) {
     if (!entry->file_count || n > entry->bank_size || out->coprocess.length)
       return SHELL_DEP_EUNMODELED;
