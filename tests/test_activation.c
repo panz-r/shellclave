@@ -3869,6 +3869,27 @@ static void an_exported_declaration_is_not_an_empty_string(void) {
         !jobs.saved[0].exported && jobs.saved[0].value.length == 3);
 }
 
+static void local_attribute_changes_unwind_with_the_frame(void) {
+  const char *s = "f(){ local MODE=no; mark MODE; op; }; f; op"
+                  "MODEyes";
+  unsigned n = 43;
+  shell_act_entry_t e = clean;
+  shell_act_initial_t init = {
+      .name = FIELD(n, 4), .value = FIELD(n + 4, 3), .exported = true};
+  e.initial = &init;
+  e.initial_count = 1;
+  e.bank_size = strlen(s);
+  act_program_t p;
+  CHECK(act_prepare(s, n, &e, &p) == SHELL_DEP_OK);
+  p.ops[1].kind = ACT_ATTRIBUTE;
+  p.ops[1].value = 0;
+  env_seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(act_analyze(&p, observe_env, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 2 && seen.present[0] && seen.start[0] == n + 4 &&
+        seen.present[1] && seen.length[1] == 3);
+}
+
 static void short_index_is_scoped_and_demand_driven(void) {
   st_policy_t *p = shape("fetch *");
   sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
@@ -3898,6 +3919,7 @@ static void short_index_is_scoped_and_demand_driven(void) {
 
 int main(void) {
   short_index_is_scoped_and_demand_driven();
+  local_attribute_changes_unwind_with_the_frame();
   an_exported_declaration_is_not_an_empty_string();
   launch_environment_reads_dynamic_bindings();
   inherited_values_feed_the_same_argument_store();

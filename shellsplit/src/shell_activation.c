@@ -287,6 +287,17 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       current = (act_completion_t){0};
       continue;
     }
+    if (op->kind == ACT_ATTRIBUTE) {
+      for (unsigned j = 0; j < op->count; ++j) {
+        shell_source_span_t name = p->words[op->words + j].bytes;
+        shell_dep_error_t st =
+            act_export(&m->jobs, p->source, name, op->value != 0);
+        if (st != SHELL_DEP_OK)
+          return st;
+      }
+      current = (act_completion_t){0};
+      continue;
+    }
     if (op->kind == ACT_ASSIGN || op->kind == ACT_LOCAL) {
       const act_word_t *rhs = p->words + op->words;
       act_binding_t b = {.name = op->head};
@@ -2280,8 +2291,18 @@ shell_dep_error_t shell_act_environment(const shell_act_request_t *r,
     shell_source_span_t n = m->program->initial[j].name;
     if (n.length != length || memcmp(r->source + n.start, name, length))
       continue;
-    const act_binding_t *b = act_lookup(&m->jobs, r->source, n);
-    if (!b || !b->exported || b->kind == ACT_BIND_UNSET) {
+    /* The shell reads the innermost binding; Bash builds the exported
+     * environment from visible exported candidates. Removing a local's
+     * export attribute can expose a still-exported outer binding. */
+    const act_binding_t *b = NULL;
+    for (unsigned k = m->jobs.bindings; k; --k) {
+      const act_binding_t *candidate = m->jobs.saved + k - 1u;
+      if (candidate->exported && same(r->source, n, candidate->name)) {
+        b = candidate;
+        break;
+      }
+    }
+    if (!b || b->kind == ACT_BIND_UNSET) {
       *present = false;
       return SHELL_DEP_OK;
     }
