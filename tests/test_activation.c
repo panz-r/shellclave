@@ -25910,7 +25910,33 @@ helper_mask_requires_a_transfer_contract_not_just_wrapper_success(void) {
   st_policy_free(b);
 }
 
+static void mask_checks_follow_only_the_protected_creation_operand(void) {
+  const char *s = "emit public secret/token";
+  shell_act_entry_t e = clean;
+  e.track_mask = true;
+  e.initial_mask = 022;
+  st_policy_t *p = shape("emit * *");
+  sg_act_place_t scope = {.root = {"/work/secret", 12}, .descendants = true};
+  sg_act_create_t spec = {.fields = 3,
+                          .requested = 0666,
+                          .required = 0600,
+                          .forbidden = 077,
+                          .where = &scope};
+  sg_act_form_t f = {
+      .shape = p, .create = &spec, .writes_known = true, .write_fields = 3};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .cwd = {"/work", 5}};
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_CREATE_MODE && got.output_field == 2 &&
+        got.projected_mode == 0644);
+  spec.requested = 0600;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  f.write_fields = 1;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  mask_checks_follow_only_the_protected_creation_operand();
   helper_mask_requires_a_transfer_contract_not_just_wrapper_success();
   only_protected_relative_opens_require_the_stricter_mask();
   an_earlier_open_counts_even_if_a_later_redirection_prevents_launch();

@@ -828,6 +828,14 @@ typedef struct {
 typedef struct {
   unsigned required, forbidden;
 } sg_act_mask_t;
+/* Under an authored ordinary new-file creation contract without default
+ * ACLs, later permission changes or internal mask changes. fields must
+ * be a nonempty subset of declared writes. NULL where selects all. */
+typedef struct {
+  uint16_t fields;
+  unsigned requested, required, forbidden;
+  const sg_act_place_t *where;
+} sg_act_create_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
   /* NULL declares no nested invocation; otherwise a single successful
@@ -862,9 +870,10 @@ typedef struct {
    * describe the new image, never an exec builtin return. An exec -a
    * contract must select both the actual argv and a nonzero executable. */
   bool handoff;
-  const sg_act_mask_t *mask;   /* Optional borrowed launch condition. */
-  const sg_act_place_t *place; /* Borrowed direct launch constraint. */
-  bool account;                /* Direct accounting event, not an exec. */
+  const sg_act_create_t *create; /* Borrowed direct creation guarantee. */
+  const sg_act_mask_t *mask;     /* Optional borrowed launch condition. */
+  const sg_act_place_t *place;   /* Borrowed direct launch constraint. */
+  bool account;                  /* Direct accounting event, not an exec. */
   bool revoke_account; /* Invalidate on attempt. Match by bytes under a keyed
                           transfer contract. */
   bool collect; /* Foreground keyed completion handler. Requires rule.reap. */
@@ -960,9 +969,10 @@ typedef struct {
    * describe the new image, never an exec builtin return. An exec -a
    * contract must select both the actual argv and a nonzero executable. */
   bool handoff;
-  const sg_act_mask_t *mask;   /* Optional borrowed launch condition. */
-  const sg_act_place_t *place; /* Borrowed direct launch constraint. */
-  bool account;                /* Direct accounting event, not an exec. */
+  const sg_act_create_t *create; /* Borrowed direct creation guarantee. */
+  const sg_act_mask_t *mask;     /* Optional borrowed launch condition. */
+  const sg_act_place_t *place;   /* Borrowed direct launch constraint. */
+  bool account;                  /* Direct accounting event, not an exec. */
   bool revoke_account; /* Invalidate on attempt. Match by bytes under a keyed
                           transfer contract. */
   bool collect; /* Foreground keyed completion handler. Requires rule.reap. */
@@ -1824,6 +1834,7 @@ typedef enum {
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
   SG_ACT_EXIT_FAILED,
+  SG_ACT_CREATE_MODE,
   SG_ACT_MASK,
   SG_ACT_DIRECTORY,
   SG_ACT_TRANSFER_BUSY,
@@ -1930,8 +1941,9 @@ typedef struct {
   unsigned payloads;
   unsigned target; /* One-based closure witness; zero for direct fields. */
   unsigned fd;     /* Final descriptor at a channel witness. */
-  unsigned observed_mask; /* At a mask violation. */
-  unsigned matched_opens; /* Successful required-open matches. */
+  unsigned projected_mode; /* Requested permissions less masked bits. */
+  unsigned observed_mask;  /* At a mask violation. */
+  unsigned matched_opens;  /* Successful required-open matches. */
   unsigned pipeline_id,
       member; /* One-based group and member at a pipeline witness. */
   uint64_t stream_classes;

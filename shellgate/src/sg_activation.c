@@ -47,9 +47,9 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
         f->key > request->args.count ||
         (selected &&
          (f->revoke_account != selected->revoke_account ||
-          f->mask != selected->mask || f->place != selected->place ||
-          f->account != selected->account || f->update != selected->update ||
-          f->collect != selected->collect ||
+          f->create != selected->create || f->mask != selected->mask ||
+          f->place != selected->place || f->account != selected->account ||
+          f->update != selected->update || f->collect != selected->collect ||
           f->resource != selected->resource || f->expose != selected->expose ||
           f->data != selected->data || f->stream != selected->stream ||
           f->channels != selected->channels ||
@@ -86,7 +86,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   }
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
-  sg_act_selection_t found = {.mask = selected->mask,
+  sg_act_selection_t found = {.create = selected->create,
+                              .mask = selected->mask,
                               .revoke_account = selected->revoke_account,
                               .place = selected->place,
                               .account = selected->account,
@@ -430,6 +431,41 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   for (size_t i = 0; *match && i < n; i++)
     if (path_byte(path, i) != (unsigned char)q->root.data[i])
       *match = false;
+  return SHELL_DEP_OK;
+}
+static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
+    check_create(audit_t *a, const shell_act_request_t *r,
+                 const sg_act_selection_t *form,
+                 sg_effect_operand_bytes_t cwd) {
+  const sg_act_create_t *q = form->create;
+  if (!q->fields || !form->writes_known || (q->fields & ~form->write_fields) ||
+      ((q->requested | q->required | q->forbidden) & ~0777u) ||
+      (q->required & q->forbidden))
+    return SHELL_DEP_EUNMODELED;
+  for (unsigned mask = q->fields; mask; mask &= mask - 1u) {
+    unsigned j = shell_ctz64(mask);
+    if (q->where) {
+      sg_act_path_t path;
+      bool match;
+      if (!sg_act_path_resolve(r, j, cwd, &path))
+        return SHELL_DEP_EUNMODELED;
+      shell_dep_error_t st = place_match(q->where, &path, &match);
+      if (st)
+        return st;
+      if (!match)
+        continue;
+    }
+    if (!r->mask_known)
+      return SHELL_DEP_EUNMODELED;
+    unsigned mode = q->requested & ~r->mask;
+    if (((mode & q->forbidden) || (q->required & ~mode)) &&
+        a->result.finding == SG_ACT_CLEAR) {
+      note(a, SG_ACT_CREATE_MODE, r->site, r->ordinal);
+      a->result.output_field = j + 1;
+      a->result.observed_mask = r->mask;
+      a->result.projected_mode = mode;
+    }
+  }
   return SHELL_DEP_OK;
 }
 static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
@@ -2814,6 +2850,11 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   shell_dep_error_t st = sg_act_select(r, a->rule->forms, a->rule->count, &f);
   if (st != SHELL_DEP_OK)
     return st;
+  if (f.create) {
+    st = check_create(a, r, &f, a->rule->cwd);
+    if (st)
+      return st;
+  }
   if (f.mask) {
     st = check_mask(a, f.mask, r->mask_known, r->mask, r->site, r->ordinal);
     if (st)
@@ -2951,6 +2992,15 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     sg_act_selection_t nested;
 
     st = sg_act_helper_select(r, f.helper, &child, &nested);
+    if (st == SHELL_DEP_OK && nested.create) {
+      bool clear = a->result.finding == SG_ACT_CLEAR;
+      st = check_create(
+          a, &child, &nested,
+          (sg_effect_operand_bytes_t){f.helper->search->directory,
+                                      f.helper->search->directory_length});
+      if (clear && a->result.finding == SG_ACT_CREATE_MODE)
+        a->result.helper = child.executable;
+    }
     if (st == SHELL_DEP_OK && nested.mask) {
       bool clear = a->result.finding == SG_ACT_CLEAR;
       st = check_mask(a, nested.mask, child.mask_known, child.mask, r->site,
