@@ -84,8 +84,8 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
                               const sg_act_settings_t *spec, sg_act_layers_t *l,
                               uint32_t *bad) {
   sg_act_layers_t initial = *l;
-  unsigned first = spec->skip;
-  bool indexed = false;
+  unsigned first = spec->skip, data = 0;
+  bool stopped = false, indexed = false;
   uint16_t slots[256] = {0};
   if (spec->option_count > SG_EFFECT_MAX_RULES)
     return SHELL_DEP_ETRUNC;
@@ -95,9 +95,11 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
   for (unsigned i = spec->skip; i < end; ++i) {
     shell_source_span_t arg = r->args.fields[i];
     const char *word = r->source + arg.start;
-    if (spec->segment.length && arg.length == spec->segment.length &&
+    if (!stopped && spec->segment.length &&
+        arg.length == spec->segment.length &&
         !memcmp(word, spec->segment.data, arg.length)) {
-      if (i == first || i + 1 == end)
+      if ((spec->data_profile && data < spec->data_index) || i == first ||
+          i + 1 == end)
         return SHELL_DEP_EUNMODELED;
       sg_act_state_t v = sg_act_effective(l, spec->env_above_config,
                                           spec->config_above_options);
@@ -109,14 +111,26 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
       restart(&l->explicit_values, initial.explicit_values,
               spec->global_options);
       first = i + 1;
+      data = 0;
       continue;
     }
-    if (spec->stop.length && spec->stop.length == arg.length &&
-        !memcmp(word, spec->stop.data, arg.length))
-      break;
-    if (arg.length < 2 || word[0] != '-') {
+    if (!stopped && spec->stop.length && spec->stop.length == arg.length &&
+        !memcmp(word, spec->stop.data, arg.length)) {
+      stopped = true;
+      continue;
+    }
+    if (stopped || arg.length < 2 || word[0] != '-') {
       if (spec->stop_at_data)
-        break;
+        stopped = true;
+      ++data;
+      if (spec->data_profile && data == spec->data_index) {
+        sg_act_delta_t d;
+        shell_dep_error_t st =
+            sg_act_decode(spec->data_profile, word, arg.length, &d);
+        if (st != SHELL_DEP_OK)
+          return st;
+        sg_act_overlay(&l->config, d);
+      }
       continue;
     }
     bool cluster = spec->cluster && word[1] != '-';
@@ -196,6 +210,8 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
         return SHELL_DEP_EUNMODELED;
     } while (cluster && ++member < arg.length);
   }
+  if (spec->data_profile && (!spec->data_index || data < spec->data_index))
+    return SHELL_DEP_EUNMODELED;
   return SHELL_DEP_OK;
 }
 shell_dep_error_t sg_act_settings_eval(const shell_act_request_t *r,
@@ -243,7 +259,7 @@ shell_dep_error_t sg_act_settings_eval(const shell_act_request_t *r,
     sg_act_overlay(&l.config, d);
   }
   uint32_t prior = 0;
-  if (spec->option_count || spec->segment.length) {
+  if (spec->option_count || spec->segment.length || spec->data_profile) {
     shell_dep_error_t st = scan(r, spec, &l, &prior);
     if (st != SHELL_DEP_OK)
       return st;

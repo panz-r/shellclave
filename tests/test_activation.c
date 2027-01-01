@@ -4307,6 +4307,42 @@ static void effective_mode_may_activate_the_requirement(void) {
   st_policy_free(p);
 }
 
+static void profile_selected_by_actual_destination(void) {
+  st_policy_t *p = shape("fetch * * *");
+  sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
+  sg_act_form_t f = {.shape = p, .settings = &cfg, .raw = 18};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .check_settings = true};
+  sg_act_choice_t choices[] = {{{"yes", 3}, {.mask = 3, .on = 3}},
+                               {{"no", 2}, {.mask = 3}}};
+  sg_act_values_t map = {.choices = choices, .count = 2, .footprint = 3};
+  sg_act_option_t options[] = {
+      {.word = {"--off", 5}, .delta = {.mask = 3}},
+      {.word = {"--on", 4}, .delta = {.mask = 3, .on = 3}}};
+  cfg.options = options;
+  cfg.option_count = 2;
+  cfg.data_profile = &map;
+  cfg.data_index = 1;
+  const char *s = "fetch --on no dst";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  s = "fetch dst yes --on";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  cfg.config_above_options = 3;
+  s = "fetch --on no dst";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).setting_bits == 3);
+  s = "fetch --on --on --on";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  cfg.stop = (sg_effect_operand_bytes_t){"--", 2};
+  s = "fetch -- --on dst";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  s = "fetch -- no --on";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).setting_bits == 3);
+  st_policy_free(p);
+}
+
 static void short_index_is_scoped_and_demand_driven(void) {
   st_policy_t *p = shape("fetch *");
   sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
@@ -4336,6 +4372,7 @@ static void short_index_is_scoped_and_demand_driven(void) {
 
 int main(void) {
   short_index_is_scoped_and_demand_driven();
+  profile_selected_by_actual_destination();
   effective_mode_may_activate_the_requirement();
   segment_reset_preserves_only_global_options();
   later_segments_do_not_repair_a_failure();

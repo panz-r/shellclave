@@ -193,6 +193,11 @@ struct sg_act_settings {
   /* Optional map for a required one-based profile operand. */
   const sg_act_values_t *profile;
   unsigned profile_field;
+  /* Select the nth data operand in each option window (one-based),
+   * excluding switches, their consumed values and the hard marker.
+   * Its mapped config overlays earlier config before precedence. */
+  const sg_act_values_t *data_profile;
+  unsigned data_index;
   uint32_t env_above_config, config_above_options;
   /* Implication: if all guard bits have the stated polarity, apply
    * the requirements. Unknown guard and failed consequent is unknown. */
