@@ -1967,7 +1967,25 @@ static void only_canonical_file_spelling_supplies_identity(void) {
   }
 }
 
+static void relative_and_absolute_write_keys_share_identity(void) {
+  const char *s = "/out/a a out/a ../a /out/b";
+  shell_source_span_t args[] = {FIELD(0, 6), FIELD(7, 1), FIELD(9, 5),
+                                FIELD(15, 4), FIELD(20, 6)};
+  shell_act_request_t r = {.source = s, .args = {args, 5}};
+  sg_act_path_t a, b;
+  sg_effect_operand_bytes_t cwd = {"/out", 4};
+  CHECK(sg_act_path_resolve(&r, 0, cwd, &a) &&
+        sg_act_path_resolve(&r, 1, cwd, &b) && !sg_act_path_compare(&a, &b));
+  CHECK(sg_act_path_resolve(&r, 2, (sg_effect_operand_bytes_t){"/", 1}, &b) &&
+        !sg_act_path_compare(&a, &b));
+  CHECK(!sg_act_path_resolve(&r, 3, cwd, &b) &&
+        !sg_act_path_resolve(&r, 1, (sg_effect_operand_bytes_t){0}, &b));
+  CHECK(sg_act_path_resolve(&r, 4, cwd, &b) &&
+        sg_act_path_compare(&a, &b) < 0 && sg_act_path_compare(&b, &a) > 0);
+}
+
 int main(void) {
+  relative_and_absolute_write_keys_share_identity();
   only_canonical_file_spelling_supplies_identity();
   actual_write_slots_must_exist_and_agree();
   unjoined_is_distinct_from_blocked();

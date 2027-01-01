@@ -431,3 +431,54 @@ bool sg_act_output_path(const shell_act_request_t *r, unsigned index,
   *out = v;
   return true;
 }
+
+bool sg_act_path_resolve(const shell_act_request_t *r, unsigned index,
+                         sg_effect_operand_bytes_t cwd, sg_act_path_t *out) {
+  if (index >= r->args.count)
+    return false;
+  shell_source_span_t field = r->args.fields[index];
+  const char *path = r->source + field.start;
+  if (!field.length || field.length > SG_EFFECT_MAX_PATH)
+    return false;
+  sg_act_path_t view = {.field = {path, field.length}, .length = field.length};
+  if (path[0] == '/') {
+    if (!sg_act_output_path(r, index, &field))
+      return false;
+  } else {
+    if (!cwd.data || !valid_path_components(cwd.data, cwd.length, true) ||
+        memchr(path, 0, field.length) ||
+        !valid_path_suffix(path, field.length, 0, true))
+      return false;
+    view.base = cwd;
+    view.length += cwd.length + (cwd.length != 1u);
+    if (view.length > SG_EFFECT_MAX_PATH)
+      return false;
+  }
+  *out = view;
+  return true;
+}
+static unsigned char path_byte(const sg_act_path_t *path, size_t i) {
+  if (!path->base.data)
+    return (unsigned char)path->field.data[i];
+  if (i < path->base.length)
+    return (unsigned char)path->base.data[i];
+  i -= path->base.length;
+  if (path->base.length > 1u) {
+    if (!i)
+      return '/';
+    --i;
+  }
+  return (unsigned char)path->field.data[i];
+}
+int sg_act_path_compare(const sg_act_path_t *a, const sg_act_path_t *b) {
+  if (a->length != b->length)
+    return a->length < b->length ? -1 : 1;
+  if (a->base.data == b->base.data && a->base.length == b->base.length)
+    return memcmp(a->field.data, b->field.data, a->field.length);
+  for (size_t j = 0; j < a->length; ++j) {
+    int cmp = (int)path_byte(a, j) - (int)path_byte(b, j);
+    if (cmp)
+      return cmp;
+  }
+  return 0;
+}

@@ -32,4 +32,15 @@ bool sg_act_closes_cycle(const sg_act_order_t *order, uint32_t live,
  * with resolution of filesystem aliases. */
 bool sg_act_output_path(const shell_act_request_t *r, unsigned index,
                         shell_source_span_t *out) SHELL_NONNULL(1, 3);
+/* Canonical path views borrow the original field and an optional
+ * normalized absolute working directory. No filesystem resolution. */
+typedef struct {
+  sg_effect_operand_bytes_t base, field;
+  size_t length;
+} sg_act_path_t;
+bool sg_act_path_resolve(const shell_act_request_t *r, unsigned index,
+                         sg_effect_operand_bytes_t cwd, sg_act_path_t *out)
+    SHELL_NONNULL(1, 4);
+int sg_act_path_compare(const sg_act_path_t *left, const sg_act_path_t *right)
+    SHELL_NONNULL(1, 2);
 #endif
