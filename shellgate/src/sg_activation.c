@@ -2974,6 +2974,16 @@ static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
       }
     }
   }
+  if (a->rule->queue && a->rule->queue->complete && !a->result.report.blocked &&
+      a->result.finding == SG_ACT_CLEAR) {
+    for (unsigned j = 0; j < a->domain->count; ++j)
+      if (!(a->result.delivered & (UINT64_C(1) << j))) {
+        a->result.row = j + 1u;
+        note(a, SG_ACT_QUEUE_MISSING, (shell_source_span_t){0},
+             a->result.report.requests);
+        break;
+      }
+  }
   const sg_act_service_t *service = a->rule->service;
   if (service && !a->result.report.blocked &&
       ((a->result.state & service->required) != service->required ||
