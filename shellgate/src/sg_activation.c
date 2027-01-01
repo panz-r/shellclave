@@ -1099,6 +1099,15 @@ static void close_pass(void *opaque, const shell_act_iteration_t *visit,
       ((a->counter_entry_state[visit->owner] ^ a->result.state) &
        counter->restore_state))
     counter_note(a, visit, ordinal, visit->pass, SG_ACT_COUNTER_STATE);
+  if (counter && visit->counted && counter_site(counter, visit) && a->trace &&
+      !a->trace->error) {
+    const sg_act_view_t *view = a->trace->view;
+    if (view->counter_exits) {
+      unsigned stamp[] = {(unsigned)completion.reason, completion.levels,
+                          completion.byte};
+      a->trace->error = sg_trace_put(a->trace, 73, stamp, sizeof stamp);
+    }
+  }
   if (counter && counter->preserve_body && visit->counted &&
       counter_site(counter, visit) && visit->counter_touched)
     counter_note(a, visit, ordinal, visit->pass, SG_ACT_COUNTER_OVERWRITE);
@@ -6874,6 +6883,9 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       (!rule->exit_rule || !rule->exit_rule->protect))
     return result;
   if (trace && (trace->view->counter_steps || trace->view->counter_values) &&
+      (!rule->counter || entry->fixed_jobs))
+    return result;
+  if (trace && trace->view->counter_exits &&
       (!rule->counter || entry->fixed_jobs))
     return result;
   if (trace && (trace->view->fill_shapes || trace->view->input_values) &&
