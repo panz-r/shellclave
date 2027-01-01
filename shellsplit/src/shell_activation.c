@@ -1751,7 +1751,7 @@ static bool pipeline_word(const char *s, shell_source_span_t selector,
   }
   return false;
 }
-static shell_dep_error_t read_request(bool patterns, bool choices,
+static shell_dep_error_t read_request(bool results, bool patterns, bool choices,
                                       act_program_t *plan, const char *s,
                                       unsigned start, unsigned end,
                                       shell_source_span_t iterator,
@@ -1833,7 +1833,12 @@ static shell_dep_error_t read_request(bool patterns, bool choices,
           return SHELL_DEP_EUNMODELED;
         shell_source_span_t rhs = {w.start + width + 1u, w.length - width - 1u},
                             ref;
-        if (job_ref(s, rhs, true, &ref)) {
+        if (results &&
+            (spelling(s, rhs, "$?") || spelling(s, rhs, "\"$?\"") ||
+             spelling(s, rhs, "${?}") || spelling(s, rhs, "\"${?}\""))) {
+          r.assign = true;
+          r.words[0] = (act_word_t){.role = ACT_RESULT, .bytes = rhs};
+        } else if (job_ref(s, rhs, true, &ref)) {
           if (!ref.length)
             r.save = true;
           else {
@@ -1917,7 +1922,7 @@ static shell_dep_error_t read_request(bool patterns, bool choices,
 shell_dep_error_t act_request(const char *s, unsigned start, unsigned end,
                               shell_source_span_t iterator,
                               act_request_t *out) {
-  return read_request(false, false, NULL, s, start, end, iterator, out);
+  return read_request(false, false, false, NULL, s, start, end, iterator, out);
 }
 static bool identifier(const char *s, shell_source_span_t n) {
   if (!n.length || shell_ascii_digit((unsigned char)s[n.start]))
@@ -2022,7 +2027,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       break;
     }
   if (r->override_path || r->environment_name.length) {
-    if (op.kind != ACT_REQUEST || r->prefix.role == ACT_VECTOR ||
+    if (op.kind != ACT_REQUEST || r->prefix.role == ACT_RESULT ||
+        r->prefix.role == ACT_VECTOR ||
         (!function && !p->positionals && r->prefix.role != ACT_LITERAL &&
          r->prefix.role != ACT_NAMED && r->prefix.role != ACT_CHOICE))
       return SHELL_DEP_EUNMODELED;
@@ -2303,7 +2309,10 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       return SHELL_DEP_EUNMODELED;
   }
   for (unsigned i = 0; i < r->count; ++i) {
-    if (r->words[i].role == ACT_CHOICE) {
+    if (r->words[i].role == ACT_RESULT) {
+      if (!p->results || (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL))
+        return SHELL_DEP_EUNMODELED;
+    } else if (r->words[i].role == ACT_CHOICE) {
       if (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL &&
           op.kind != ACT_REQUEST && op.kind != ACT_CALL &&
           op.kind != ACT_REPLACE && op.kind != ACT_TEST &&
@@ -2672,8 +2681,9 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
     unsigned first_leaf = p->count;
     for (;;) {
       unsigned action_start = p->redirects;
-      shell_dep_error_t st = read_request(true, p->choices, p->io ? p : NULL, s,
-                                          at, end, iterator, &request);
+      shell_dep_error_t st =
+          read_request(p->results, true, p->choices, p->io ? p : NULL, s, at,
+                       end, iterator, &request);
       if (st != SHELL_DEP_OK)
         return st;
       if (request.background && (depth || function || link != ACT_ALWAYS))
@@ -2721,17 +2731,17 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
 }
 static bool drain_reserved(const char *s, shell_source_span_t n,
                            shell_source_span_t owner);
-static shell_dep_error_t compile_profile(const shell_act_args_t *positionals,
-                                         bool children, bool braces,
-                                         bool extended, bool cases, bool pipes,
-                                         bool choices, const shell_act_io_t *io,
-                                         const char *s, size_t length,
-                                         act_program_t *out) {
+static shell_dep_error_t
+compile_profile(bool results, const shell_act_args_t *positionals,
+                bool children, bool braces, bool extended, bool cases,
+                bool pipes, bool choices, const shell_act_io_t *io,
+                const char *s, size_t length, act_program_t *out) {
   act_inventory_t inv;
   shell_dep_error_t st = inventory(children, braces, s, length, &inv);
   if (st != SHELL_DEP_OK)
     return st;
   act_program_t p = {.source = s,
+                     .results = results,
                      .positionals = positionals,
                      .subshells = children,
                      .braces = braces,
@@ -3072,9 +3082,9 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
     }
   }
   shell_dep_error_t st = compile_profile(
-      entry->positionals, entry->subshells, entry->brace_groups,
-      entry->extended_loops, entry->case_dispatch, entry->foreground_pipes,
-      entry->parameter_choices, entry->io, s, n, out);
+      entry->saved_results, entry->positionals, entry->subshells,
+      entry->brace_groups, entry->extended_loops, entry->case_dispatch,
+      entry->foreground_pipes, entry->parameter_choices, entry->io, s, n, out);
   if (st != SHELL_DEP_OK)
     return st;
   if (entry->initial_count) {
@@ -3718,8 +3728,8 @@ shell_dep_error_t act_list_words(act_program_t *p, unsigned at, unsigned end,
 
 shell_dep_error_t act_compile(const char *s, size_t length,
                               act_program_t *out) {
-  return compile_profile(NULL, false, false, false, false, false, false, NULL,
-                         s, length, out);
+  return compile_profile(false, NULL, false, false, false, false, false, false,
+                         NULL, s, length, out);
 }
 
 shell_dep_error_t act_predicate(const char *s, const shell_source_span_t *v,

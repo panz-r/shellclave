@@ -179,7 +179,8 @@ typedef struct {
   bool subshells, has_children, braces;
   const shell_act_args_t *positionals;
   void (*on_remaining)(void *, const char *, shell_act_args_t, unsigned);
-  bool extended_loops, case_dispatch, pipefail, foreground_pipes, choices;
+  bool extended_loops, case_dispatch, pipefail, foreground_pipes, choices,
+      results;
   void (*stage_scope)(
       void *, const shell_act_stage_t *); /* NULL stage ends the scope. */
   shell_dep_error_t (*before_pipeline)(void *, const shell_act_pipeline_t *);

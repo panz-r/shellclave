@@ -377,6 +377,10 @@ typedef struct {
    * missing. Fallback is a single literal or simple reference, never shell
    * code. */
   bool parameter_choices;
+  /* Opt in to typed saved result operands. Ordinary scalar storage
+   * only. Unsupported conversions (including unbacked argv bytes)
+   * refuse the route rather than synthesizing a source span. */
+  bool saved_results;
   /* Optional borrowed initial positional vector (excluding $0), not
    * source syntax. Each field must address the immutable source bank;
    * count zero admits NULL fields. Nounset off. No implicit function

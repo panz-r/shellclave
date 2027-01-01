@@ -12737,7 +12737,28 @@ saved_case_projects_decimal_without_relabeling_current_status(void) {
         !seen.producer[1] && s[seen.head[1]] == 'a');
 }
 
+static void status_copy_survives_nested_shadow_and_later_commands(void) {
+  const char *s = "f(){ local X=\"$?\"; Y=$X; beta; return \"$Y\"; }; X=outer; "
+                  "alpha; f; case $? in 17) gamma \"$X\";; esac";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.extended_loops = true;
+  seen.status[0] = 17;
+  seen.status[1] = 7;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 3 && seen.forwarded[2] == 1 &&
+        !memcmp(s + seen.arg[2], "outer", 5));
+  e.saved_results = false;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &(seen_t){0}, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  status_copy_survives_nested_shadow_and_later_commands();
   saved_case_projects_decimal_without_relabeling_current_status();
   typed_status_is_not_an_empty_source_span();
   input_progress_requires_corresponding_shift();
