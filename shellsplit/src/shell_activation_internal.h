@@ -631,4 +631,8 @@ shell_dep_error_t act_pipe_shape(const act_program_t *p, unsigned begin,
 
 bool act_pipe_link(const char *s, unsigned pos, unsigned end, bool *both,
                    unsigned *after) SHELL_NONNULL(1, 4, 5);
+
+shell_dep_error_t act_pipe_group(act_program_t *p, unsigned first,
+                                 act_link_t incoming, bool negated)
+    SHELL_NONNULL(1);
 #endif

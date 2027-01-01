@@ -8883,7 +8883,22 @@ static void single_pipe_and_logical_or_are_distinct(void) {
   CHECK(!act_pipe_link("| ;x", 0, 4, &both, &next));
 }
 
+static void stage_group_owns_the_outer_connector(void) {
+  act_program_t p = {.count = 3};
+  p.ops[1].site = FIELD(4, 2);
+  p.ops[2].site = FIELD(10, 3);
+  p.ops[1].pipe_both = true;
+  CHECK(act_pipe_group(&p, 1, ACT_OR, true) == SHELL_DEP_OK && p.count == 4 &&
+        p.ops[1].end == 4 && p.ops[1].site.length == 9 && p.ops[1].negated &&
+        p.ops[1].incoming == ACT_OR);
+  CHECK(p.ops[2].incoming == ACT_ALWAYS && p.ops[2].pipe_both &&
+        p.ops[3].site.start == 10);
+  p.count = ACT_OPS;
+  CHECK(act_pipe_group(&p, ACT_OPS - 2, ACT_AND, false) == SHELL_DEP_ETRUNC);
+}
+
 int main(void) {
+  stage_group_owns_the_outer_connector();
   single_pipe_and_logical_or_are_distinct();
   pipefail_is_read_at_each_reached_group();
   pipe_both_copies_the_final_stdout();

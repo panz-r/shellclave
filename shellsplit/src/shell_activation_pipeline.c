@@ -74,4 +74,24 @@ bool act_pipe_link(const char *s, unsigned pos, unsigned end, bool *both,
   *after = pos;
   return true;
 }
+shell_dep_error_t act_pipe_group(act_program_t *p, unsigned first,
+                                 act_link_t incoming, bool negated) {
+  if (p->count == ACT_OPS)
+    return SHELL_DEP_ETRUNC;
+  shell_dep_error_t st = act_pipe_shape(p, first, p->count);
+  if (st != SHELL_DEP_OK)
+    return st;
+  shell_source_span_t site = p->ops[first].site,
+                      last = p->ops[p->count - 1].site;
+  site.length = last.start + last.length - site.start;
+  memmove(p->ops + first + 1, p->ops + first,
+          (p->count - first) * sizeof *p->ops);
+  ++p->count;
+  p->ops[first] = (act_op_t){.kind = ACT_PIPELINE,
+                             .site = site,
+                             .incoming = incoming,
+                             .negated = negated,
+                             .end = p->count};
+  return SHELL_DEP_OK;
+}
 /* Pipeline lowering. */
