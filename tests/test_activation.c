@@ -1271,7 +1271,25 @@ static void length_guard_preserves_raw_and_errexit(void) {
         seen.count == 1);
 }
 
+static void all_queries_share_entry_character_contract(void) {
+  shell_act_entry_t e = clean;
+  e.character_mode = 99;
+  shell_act_report_t report;
+  seen_t seen = {0};
+  sg_act_rule_t rule = {0};
+  CHECK(shell_act_analyze("true", 4, &e, observe, &seen, &report) ==
+        SHELL_DEP_EUNMODELED);
+  CHECK(sg_act_paths("true", 4, &e, &rule).status == SG_EFFECT_UNKNOWN);
+  CHECK(sg_act_evaluate("true", 4, &e, &rule).status == SG_EFFECT_UNKNOWN);
+  act_program_t p;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+  CHECK(act_prepare("true", 4, &e, &p) == SHELL_DEP_OK &&
+        p.character_mode == e.character_mode);
+  CHECK(act_prepare("alpha & wait", 12, &e, &p) == SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  all_queries_share_entry_character_contract();
   length_guard_preserves_raw_and_errexit();
   length_agreement_is_relation_specific();
   local_source_changes_dynamic_not_caller_storage();

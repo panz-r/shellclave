@@ -30,6 +30,7 @@ typedef struct {
   shell_source_span_t site, command;
   shell_act_args_t args;
   unsigned ordinal, depth;
+  unsigned character_mode; /* Effective at this request. */
   /* Worker is zero in the parent. Bit worker-1 identifies a launch in
    * the live set. Source order is a submission order, not scheduling. */
   unsigned worker;
@@ -76,6 +77,9 @@ typedef struct {
    * identities remain stable without recycling and joins complete
    * uninterrupted. Credits represent unjoined work, not wall time. */
   bool fixed_jobs;
+  /* SHELL_DEP_ENTRY_CHARACTERS_*; zero means both interpretations
+   * must agree on each reached test. */
+  unsigned character_mode;
 } shell_act_entry_t;
 shell_dep_error_t shell_act_analyze(const char *source, size_t length,
                                     const shell_act_entry_t *entry,

@@ -382,6 +382,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                .command = op->head,
                                .args = {expanded.fields, expanded.count},
                                .ordinal = m->report.requests,
+                               .character_mode = p->character_mode,
                                .worker = m->worker,
                                .launch = m->worker
                                              ? m->jobs.sites[m->worker - 1u]
@@ -1196,12 +1197,14 @@ shell_dep_error_t act_length_test(const act_jobs_t *state, const char *s,
 shell_dep_error_t act_prepare(const char *s, size_t n,
                               const shell_act_entry_t *entry,
                               act_program_t *out) {
-  if (!entry->clean_entry || !entry->ordinary_bindings)
+  if (!entry->clean_entry || !entry->ordinary_bindings ||
+      entry->character_mode > SHELL_DEP_ENTRY_CHARACTERS_UTF8)
     return SHELL_DEP_EUNMODELED;
   shell_dep_error_t st = act_compile(s, n, out);
   if (st != SHELL_DEP_OK)
     return st;
   if (out->uses_jobs && !entry->fixed_jobs)
     return SHELL_DEP_EUNMODELED;
+  out->character_mode = entry->character_mode;
   return SHELL_DEP_OK;
 }
