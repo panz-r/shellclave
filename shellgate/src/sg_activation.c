@@ -1076,6 +1076,29 @@ static shell_dep_error_t begin_pipeline(void *opaque,
   if (!a->rule->pipeline)
     return SHELL_DEP_EUNMODELED;
   a->joint = a->rule->pipeline->joint;
+  const sg_act_pipeline_rule_t *policy = a->rule->pipeline;
+  if (policy->table_count) {
+    if (a->joint)
+      return SHELL_DEP_EUNMODELED;
+    if (policy->table_count > SG_EFFECT_MAX_RULES)
+      return SHELL_DEP_ETRUNC;
+    if (a->remaining) {
+      if (*a->remaining < policy->table_count)
+        return SHELL_DEP_ETRUNC;
+      *a->remaining -= policy->table_count;
+    }
+    for (size_t i = 0; i < policy->table_count; i++) {
+      const sg_act_joint_t *t = policy->tables + i;
+      if (t->site.start == run->site.start &&
+          t->site.length == run->site.length) {
+        if (a->joint)
+          return SHELL_DEP_EUNMODELED;
+        a->joint = t;
+      }
+    }
+    if (!a->joint)
+      return SHELL_DEP_EUNMODELED;
+  }
   a->row = 0;
   if (a->joint) {
     if (!a->joint->rows || a->joint->width != run->count ||

@@ -408,6 +408,7 @@ typedef struct {
 typedef struct {
   const unsigned char *bytes;
   unsigned rows, width;
+  shell_source_span_t site; /* Exact owner when used in tables. */
 } sg_act_joint_t;
 /* A reached pipeline requires this borrowed contract. External stage
  * forms describe the actual plumbing. Normal completion, no unmodeled
@@ -422,6 +423,9 @@ typedef struct {
                           stage. */
   const sg_act_joint_t
       *joint; /* Optional complete tuples instead of independence. */
+  const sg_act_joint_t
+      *tables; /* Nonempty closed site map, instead of joint. */
+  size_t table_count;
   bool independent;
   unsigned preserve; /* Nonzero: one-based member whose failures must emerge
                         unchanged. */
