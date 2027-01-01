@@ -2784,7 +2784,34 @@ static void workspace_covers_read_and_mutation_roles(void) {
   st_policy_free(p);
 }
 
+static void grants_must_cover_all_operations_on_a_field(void) {
+  st_policy_t *p = shape("plan * *");
+  sg_act_access_t access = {.reads = 1};
+  sg_act_form_t f = {
+      .shape = p, .writes_known = true, .write_fields = 2, .access = &access};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_grant_t grants[] = {{{"/in", 3}, SG_ACT_READ},
+                             {{"/out", 4}, SG_ACT_WRITE}};
+  rule.check_access = true;
+  rule.grants = grants;
+  rule.grant_count = 2;
+  const char *s = "plan /in/a /out/b";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  access.metadata = 2;
+  sg_act_result_t r = sg_act_evaluate(s, strlen(s), &clean, &rule);
+  CHECK(r.finding == SG_ACT_ACCESS && r.output_field == 2 &&
+        r.denied == SG_ACT_METADATA);
+  grants[1].operations |= SG_ACT_METADATA;
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  s = "plan /inbox/a /out/b";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status == SG_EFFECT_MATCH);
+  st_policy_free(p);
+}
+
 int main(void) {
+  grants_must_cover_all_operations_on_a_field();
   workspace_covers_read_and_mutation_roles();
   access_roles_require_complete_consistent_forms();
   relative_command_never_searches_path();

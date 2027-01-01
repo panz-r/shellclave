@@ -72,6 +72,18 @@ typedef struct {
   sg_effect_operand_bytes_t root;
 } sg_act_workspace_t;
 
+enum {
+  SG_ACT_READ = 1,
+  SG_ACT_WRITE = 2,
+  SG_ACT_METADATA = 4,
+  SG_ACT_REMOVE = 8
+};
+/* Borrow canonical absolute roots through the query. A permission
+ * applies only to strict descendants. Independent grants may combine. */
+typedef struct {
+  sg_effect_operand_bytes_t root;
+  unsigned operations;
+} sg_act_grant_t;
 /* Exact pair, not independent sets of objects and versions. */
 typedef struct {
   uint64_t object, version;
@@ -120,6 +132,11 @@ typedef struct {
    * checking read, write, removal and metadata fields against the same
    * owner. Strict lexical descendants only, not physical containment. */
   bool workspace_access;
+  /* Closed direct-file footprint for every external form, including
+   * failed invocations. Empty grants allow no declared access. */
+  bool check_access;
+  const sg_act_grant_t *grants;
+  size_t grant_count;
   const sg_act_workspace_t *workspaces;
   size_t workspace_count;
   /* A DRAIN form requires the dedicated coprocess owner and supplies
@@ -182,6 +199,7 @@ typedef enum {
   SG_ACT_UNJOINED_DRAIN,
   SG_ACT_RETAINED_WRITER,
   SG_ACT_WORKSPACE_ESCAPE,
+  SG_ACT_ACCESS,
   SG_ACT_OUTPUT_CONFLICT,
   SG_ACT_UNDERFLOW,
   SG_ACT_ORDER,
@@ -203,6 +221,7 @@ typedef struct {
   unsigned peak_saved, peak_selected;
   size_t largest_payload;
   unsigned payloads;
+  unsigned denied; /* Missing operation bits at the first access witness. */
   unsigned other_ordinal; /* Earlier lock edge or conflicting write. */
   unsigned output_count,
       output_field; /* Distinct keys and one-based witness. */

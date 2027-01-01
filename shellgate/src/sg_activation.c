@@ -136,16 +136,49 @@ static shell_dep_error_t workspace_output(const sg_act_rule_t *rule,
       *inside = false;
   return SHELL_DEP_OK;
 }
+static shell_dep_error_t access_grants(audit_t *a, const shell_act_request_t *r,
+                                       const sg_act_path_t *path,
+                                       unsigned field, unsigned required,
+                                       const sg_act_grant_t *grants,
+                                       size_t count) {
+  if (count > SG_EFFECT_MAX_RULES)
+    return SHELL_DEP_ETRUNC;
+  for (size_t j = 0; j < count && required; ++j) {
+    const sg_act_grant_t *g = grants + j;
+    size_t n = g->root.length;
+    if (a->remaining) {
+      if (*a->remaining <= n)
+        return SHELL_DEP_ETRUNC;
+      *a->remaining -= n + 1;
+    }
+    if (!valid_path_components(g->root.data, n, true))
+      return SHELL_DEP_EUNMODELED;
+    if (path->length <= n || (n != 1 && path_byte(path, n) != '/'))
+      continue;
+    size_t i = 0;
+    while (i < n && path_byte(path, i) == (unsigned char)g->root.data[i])
+      ++i;
+    if (i == n)
+      required &= ~g->operations;
+  }
+  if (required && a->result.finding == SG_ACT_CLEAR) {
+    note(a, SG_ACT_ACCESS, r->site, r->ordinal);
+    a->result.output_field = field;
+    a->result.denied = required;
+  }
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t footprint(audit_t *a, const shell_act_request_t *r,
                                    sg_act_selection_t f,
                                    const sg_act_rule_t *scope) {
   shell_dep_error_t st;
-  if (r->worker && (scope->disjoint_outputs || scope->workspace_outputs ||
-                    scope->workspace_access)) {
+  bool workspace = r->worker && scope->workspace_access;
+  if (scope->check_access || workspace ||
+      (r->worker && (scope->disjoint_outputs || scope->workspace_outputs))) {
     if (!f.writes_known)
       return SHELL_DEP_EUNMODELED;
     uint32_t selected_fields = f.write_fields;
-    if (scope->workspace_access) {
+    if (workspace || scope->check_access) {
       if (!f.access)
         return SHELL_DEP_EUNMODELED;
       selected_fields |=
@@ -161,7 +194,20 @@ static shell_dep_error_t footprint(audit_t *a, const shell_act_request_t *r,
           return SHELL_DEP_ETRUNC;
         *a->remaining -= path.length;
       }
-      if (scope->workspace_outputs || scope->workspace_access) {
+      unsigned mask = 1u << index;
+      if (scope->check_access) {
+        unsigned ops = ((f.access->reads & mask) ? SG_ACT_READ : 0) |
+                       ((f.write_fields & mask) ? SG_ACT_WRITE : 0) |
+                       ((f.access->metadata & mask) ? SG_ACT_METADATA : 0) |
+                       ((f.access->removals & mask) ? SG_ACT_REMOVE : 0);
+        st = access_grants(a, r, &path, index + 1u, ops, scope->grants,
+                           scope->grant_count);
+        if (st != SHELL_DEP_OK)
+          return st;
+      }
+      if (!r->worker)
+        continue;
+      if (workspace || (scope->workspace_outputs && (f.write_fields & mask))) {
         bool inside;
         st = workspace_output(scope, r, &path, &inside);
         if (st != SHELL_DEP_OK)
