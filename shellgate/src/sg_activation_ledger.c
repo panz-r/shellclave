@@ -153,6 +153,23 @@ void sg_ledger_expire(sg_ledger_t *l, unsigned call, unsigned pass,
   retain(l, &boundary, result);
 }
 
+shell_dep_error_t sg_ledger_project(const sg_ledger_t *l, const char *s,
+                                    sg_trace_t *trace) {
+  for (unsigned j = 0; j < l->count; ++j) {
+    const sg_resource_slot_t *row = l->rows + l->order[j];
+    uint64_t visible = row->facts & trace->view->resource_facts;
+    if (!visible)
+      continue;
+    shell_dep_error_t st =
+        sg_trace_put(trace, 31, s + row->key.start, row->key.length);
+    if (st)
+      return st;
+    st = sg_trace_put(trace, 32, &visible, sizeof visible);
+    if (st)
+      return st;
+  }
+  return SHELL_DEP_OK;
+}
 void sg_ledger_finish(const sg_ledger_t *l, const sg_act_ledger_t *q,
                       sg_act_result_t *result) {
   const shell_act_request_t end = {.ordinal = result->report.requests};

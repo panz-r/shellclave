@@ -4044,6 +4044,11 @@ sg_act_paths_t sg_trace_walk(const char *source, size_t length,
       return result;
     }
     if (trace) {
+      if (trace->view->resource_facts) {
+        result.analysis = sg_ledger_project(&a.ledger, source, trace);
+        if (result.analysis)
+          return result;
+      }
       result.analysis = sg_trace_close(trace, &a.result);
       if (result.analysis)
         return result;

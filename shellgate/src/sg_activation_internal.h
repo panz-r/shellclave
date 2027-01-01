@@ -197,4 +197,6 @@ void sg_ledger_expire(sg_ledger_t *, unsigned, unsigned, shell_source_span_t,
                       sg_act_result_t *) SHELL_NONNULL(1, 5);
 void sg_ledger_rewrite(sg_ledger_t *, const shell_act_open_t *,
                        sg_act_result_t *) SHELL_NONNULL(1, 2, 3);
+shell_dep_error_t sg_ledger_project(const sg_ledger_t *, const char *,
+                                    sg_trace_t *) SHELL_NONNULL(1, 2, 3);
 #endif

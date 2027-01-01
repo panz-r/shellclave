@@ -22404,7 +22404,44 @@ static void partial_walks_publish_no_resource_extrema(void) {
   st_policy_free(z);
 }
 
+static void paired_ledger_ignores_hidden_and_reordered_state(void) {
+  const char *s = "issue a; issue b; drop c";
+  shell_act_entry_t e = clean;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  e.brace_groups = true;
+  st_policy_t *p = shape("issue *"), *b = shape("use *"), *z = shape("drop *");
+  sg_act_resource_t issue = {.set = 1}, use = {.need = 1}, drop = {.clear = 1};
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .resource = &issue},
+                       {.shape = b, .key = 1, .resource = &use},
+                       {.shape = z, .key = 1, .resource = &drop}};
+  sg_act_ledger_t ledger = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .ledger = &ledger};
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  const char *v = "issue b; issue a";
+  sg_act_world_t left = {s, strlen(s), &e, &rule},
+                 right = {v, strlen(v), &e, &rule};
+  sg_act_view_t view = {.resource_facts = 1};
+  sg_act_difference_t d = sg_act_compare(&left, &right, &view);
+  CHECK(d.status == SG_EFFECT_NO_MATCH);
+  right.source = "issue b; issue c";
+  right.length = strlen(right.source);
+  d = sg_act_compare(&left, &right, &view);
+  CHECK(d.status == SG_EFFECT_MATCH);
+  view.budget = 3;
+  d = sg_act_compare(&left, &right, &view);
+  CHECK(d.status == SG_EFFECT_UNKNOWN && d.analysis == SHELL_DEP_ETRUNC);
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  paired_ledger_ignores_hidden_and_reordered_state();
   partial_walks_publish_no_resource_extrema();
   retention_observes_intermediate_ancestor_loss();
   multi_stage_derivation_requires_every_live_ancestor();

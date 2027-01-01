@@ -1810,6 +1810,8 @@ typedef struct {
   bool
       reads; /* Compare queue feed read positions, descriptor and raw status. */
   uint64_t queue_rows; /* Selected final delivery and acknowledgement bits. */
+  uint64_t resource_facts; /* Project the sparse, byte-sorted map of nonzero
+                              selected ledger facts at exit. */
 } sg_act_view_t;
 typedef struct {
   sg_effect_status_t status;
