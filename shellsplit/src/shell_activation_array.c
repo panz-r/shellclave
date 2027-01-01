@@ -153,7 +153,8 @@ shell_dep_error_t act_array_build(act_jobs_t *state, const act_program_t *p,
   for (unsigned j = 0; j < op->count; ++j) {
     const act_word_t *key = p->words + op->words + 2u * j;
     if (key->role == ACT_AUTO_KEY && !frame &&
-        (key[1].role == ACT_INDEX || key[1].role == ACT_VECTOR))
+        (key[1].role == ACT_INDEX || key[1].role == ACT_VECTOR ||
+         (key[1].role == ACT_WINDOW && key[1].other == ACT_VECTOR)))
       return SHELL_DEP_EUNMODELED;
     act_globs_t value;
     shell_dep_error_t err = act_glob_args(p->source, state, key + 1, 1, args,
@@ -300,7 +301,10 @@ shell_dep_error_t act_array_compile(act_program_t *p, unsigned start,
         pair[1] = (act_word_t){.role = ACT_PRODUCT,
                                .bytes = rhs,
                                .index = (int)(product - p->products->items)};
-      else if (act_match_word(s, rhs, true, pair + 1))
+      else if (p->numbers && (act_window_word(s, rhs, pair + 1) ||
+                              act_number_word(s, rhs, false, pair + 1))) {
+        /* Auto-index the expanded members, not source words. */
+      } else if (act_match_word(s, rhs, true, pair + 1))
         p->uses_matches = true;
       else if (p->choices && act_choice_decode(s, rhs, pair + 1)) {
         if (pair[1].other == ACT_INDEX && !p->positionals)
