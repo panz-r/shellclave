@@ -47,6 +47,32 @@ shell_dep_error_t sg_act_decode(const sg_act_values_t *map, const char *key,
                                   .unknown = map->footprint};
   return SHELL_DEP_OK;
 }
+static shell_dep_error_t scan(const shell_act_request_t *r,
+                              const sg_act_settings_t *spec,
+                              sg_act_layers_t *l) {
+  if (spec->option_count > SG_EFFECT_MAX_RULES)
+    return SHELL_DEP_ETRUNC;
+  for (unsigned i = 0; i < r->args.count; ++i) {
+    shell_source_span_t arg = r->args.fields[i];
+    const char *word = r->source + arg.start;
+    if (arg.length < 2 || word[0] != '-')
+      continue;
+    const sg_act_option_t *hit = NULL;
+    for (size_t k = 0; k < spec->option_count; ++k) {
+      const sg_act_option_t *opt = spec->options + k;
+      if (opt->word.length != arg.length ||
+          memcmp(word, opt->word.data, arg.length))
+        continue;
+      if (hit)
+        return SHELL_DEP_EUNMODELED;
+      hit = opt;
+    }
+    if (!hit)
+      return SHELL_DEP_EUNMODELED;
+    sg_act_overlay(&l->explicit_values, hit->delta);
+  }
+  return SHELL_DEP_OK;
+}
 shell_dep_error_t sg_act_settings_eval(const shell_act_request_t *r,
                                        const sg_act_settings_t *spec,
                                        uint32_t *bad) {
@@ -64,6 +90,11 @@ shell_dep_error_t sg_act_settings_eval(const shell_act_request_t *r,
     if (st != SHELL_DEP_OK)
       return st;
     sg_act_overlay(&l.config, d);
+  }
+  if (spec->option_count) {
+    shell_dep_error_t st = scan(r, spec, &l);
+    if (st != SHELL_DEP_OK)
+      return st;
   }
   sg_act_state_t v =
       sg_act_effective(&l, spec->env_above_config, spec->config_above_options);

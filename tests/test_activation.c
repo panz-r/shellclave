@@ -3376,7 +3376,33 @@ static void profile_field_uses_actual_vector(void) {
   st_policy_free(p);
 }
 
+static void switches_follow_occurrence_order(void) {
+  st_policy_t *p = shape("fetch * *");
+  sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
+  sg_act_form_t f = {.shape = p, .settings = &cfg, .raw = 18};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .check_settings = true};
+  sg_act_option_t options[] = {
+      {.word = {"--off", 5}, .delta = {.mask = 3}},
+      {.word = {"--on", 4}, .delta = {.mask = 3, .on = 3}}};
+  cfg.options = options;
+  cfg.option_count = 2;
+  const char *s = "fetch --on --off";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).setting_bits == 3);
+  s = "fetch --off --on";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  s = "fetch --bad --on";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  options[0].word = options[1].word;
+  s = "fetch --on dst";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  switches_follow_occurrence_order();
   profile_field_uses_actual_vector();
   configuration_precedence_is_not_whole_record_replacement();
   settings_need_a_declared_effective_state();

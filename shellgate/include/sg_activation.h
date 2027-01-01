@@ -121,11 +121,21 @@ typedef struct {
   size_t count;
   uint32_t footprint;
 } sg_act_values_t;
+/* One exact option spelling (including dash). Its delta is written
+ * into the explicit layer when the option occurs. */
+typedef struct {
+  sg_effect_operand_bytes_t word;
+  sg_act_delta_t delta;
+} sg_act_option_t;
 /* A complete per-invocation model for the matched trie. Only axes
  * selected by the requirements matter. Absence of a needed value
  * is not a known disabled setting. No live service guarantee. */
 struct sg_act_settings {
   sg_act_delta_t defaults;
+  /* A nonempty grammar processes all dash-led fields except lone '-'.
+   * Ordinary data does not stop scanning. No implicit options. */
+  const sg_act_option_t *options;
+  size_t option_count;
   /* Trusted projections at this invocation. Default order, low to
    * high: defaults, inherited, config, options. First mask swaps the
    * middle two; second puts config above everything on selected axes. */
