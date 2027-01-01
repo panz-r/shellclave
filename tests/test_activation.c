@@ -14442,7 +14442,33 @@ static void service_exit_debts_follow_raw_results(void) {
   st_policy_free(p2);
 }
 
+static void restore_compares_only_selected_observables(void) {
+  shell_act_entry_t e = clean;
+  st_policy_t *p0 = shape("put");
+  st_policy_t *p1 = shape("drop");
+  st_policy_t *p2 = shape("check");
+  sg_act_change_t x[3] = {{.set = 1}, {.clear = 1}, {.need = 1}};
+  sg_act_form_t f[] = {{.shape = p0, .change = &x[0]},
+                       {.shape = p1, .change = &x[1]},
+                       {.shape = p2, .change = &x[2]}};
+  sg_act_service_t q = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .service = &q};
+  q.initial = 1;
+  q.restore = 1;
+  x[0].set = 3;
+  const char *s = "drop; put; false";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "drop; false";
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_SERVICE_RESTORE);
+  CHECK(got.report.status == 1);
+  st_policy_free(p0);
+  st_policy_free(p1);
+  st_policy_free(p2);
+}
+
 int main(void) {
+  restore_compares_only_selected_observables();
   service_exit_debts_follow_raw_results();
   service_preconditions_follow_actual_function_calls();
   prefix_coverage_is_not_merged_into_impossible_witnesses();
