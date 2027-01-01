@@ -905,7 +905,30 @@ static void explicit_release_is_keyed_and_status_sensitive(void) {
   st_policy_free(rel);
 }
 
+static void sibling_workers_cannot_spend_each_others_credits(void) {
+  st_policy_t *save = shape("save *"), *pop = shape("undo *"),
+              *prepare = shape("prepare"), *use = shape("use");
+  sg_act_form_t f[] = {{.shape = save, .role = SG_ACT_SAVE, .key = 1},
+                       {.shape = pop, .role = SG_ACT_RESTORE, .key = 1},
+                       {.shape = prepare, .role = SG_ACT_PREPARE},
+                       {.shape = use, .role = SG_ACT_USE}};
+  sg_act_rule_t rule = {.forms = f, .count = 4, .lifo = true, .prepared = true};
+  CHECK(job_proof("save A & undo A & wait", &rule).finding == SG_ACT_UNDERFLOW);
+  CHECK(job_proof("prepare & use & wait", &rule).finding == SG_ACT_UNPREPARED);
+  CHECK(job_proof("prepare; use & wait", &rule).finding == SG_ACT_UNPREPARED);
+  const char *s = "f(){ save \"$1\"; prepare; use; undo \"$1\"; }; save A; f B "
+                  "& f C & wait; undo A";
+  sg_act_result_t r = job_proof(s, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.peak_saved == 1 &&
+        r.report.launches == 2);
+  st_policy_free(save);
+  st_policy_free(pop);
+  st_policy_free(prepare);
+  st_policy_free(use);
+}
+
 int main(void) {
+  sibling_workers_cannot_spend_each_others_credits();
   explicit_release_is_keyed_and_status_sensitive();
   concurrent_function_lock_order_uses_actual_arguments();
   order_cycles_cannot_borrow_a_joined_worker();

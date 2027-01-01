@@ -51,12 +51,13 @@ typedef struct {
   uint64_t id;
   const sg_act_form_t *forms;
   size_t count;
+  /* Restoration is local to each worker and its synchronous calls. */
   bool lifo;
   /* Blocking exclusive lock requests in background workers. Successful
    * acquisitions remain held until successful release or worker exit.
-   * Jobs without a
-   * proved intervening join may overlap. Cycles indicate potential
-   * conflicting order, not proof of deadlock or scheduler behavior. */
+   * Jobs without a proved intervening join may overlap. Cycles indicate
+   * potential conflicting order, not proof of deadlock or scheduler behavior.
+   */
   bool lock_order;
   /* A matched job counts its enclosing asynchronous submission once,
    * not each request and not each lexical source site. */

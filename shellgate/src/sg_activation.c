@@ -52,7 +52,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
 
 typedef struct {
   shell_source_span_t key, site;
-  unsigned ordinal;
+  unsigned ordinal, previous;
 } saved_t;
 typedef struct {
   const sg_act_rule_t *rule;
@@ -61,7 +61,9 @@ typedef struct {
   size_t *remaining;
   sg_act_result_t result;
   saved_t stack[SHELL_ACT_EVENTS];
-  unsigned depth;
+  /* One pool for reached save occurrences, one head per submission.
+   * Recursive calls in a worker share its stack, not the parent's. */
+  unsigned used, top[ACT_JOBS + 1], depth[ACT_JOBS + 1];
   uint32_t jobs;
   sg_act_order_t order;
   struct {
@@ -72,7 +74,7 @@ typedef struct {
     unsigned activation;
     bool prepared;
     shell_source_span_t key;
-  } credit[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
+  } credit[ACT_JOBS + SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
 } audit_t;
 static void note(audit_t *a, sg_act_finding_t finding, shell_source_span_t site,
                  unsigned ordinal) {
@@ -91,8 +93,6 @@ static unsigned lock_index(const sg_act_order_t *o, const char *s,
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
-  if (r->worker && (a->rule->lifo || a->rule->prepared))
-    return SHELL_DEP_EUNMODELED;
   if (a->remaining) {
     if (*a->remaining < a->rule->count)
       return SHELL_DEP_ETRUNC;
@@ -151,7 +151,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       note(a, SG_ACT_JOB_LIMIT, r->site, r->ordinal);
   }
   if (a->rule->prepared) {
-    unsigned d = r->depth;
+    unsigned d = r->depth ? ACT_JOBS + r->depth : r->worker;
     if (a->credit[d].activation != r->activation) {
       a->credit[d].activation = r->activation;
       a->credit[d].prepared = false;
@@ -180,14 +180,21 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                               : a->rule->successful_restore;
     if (success_only && f.raw)
       return SHELL_DEP_OK;
+    unsigned w = r->worker;
     if (f.role == SG_ACT_SAVE) {
-      a->stack[a->depth++] = (saved_t){f.key, r->site, r->ordinal};
-      if (a->depth > a->result.peak_saved)
-        a->result.peak_saved = a->depth;
-    } else if (!a->depth)
+      a->stack[a->used] = (saved_t){f.key, r->site, r->ordinal, a->top[w]};
+      a->top[w] = ++a->used;
+      if (++a->depth[w] > a->result.peak_saved)
+        a->result.peak_saved = a->depth[w];
+    } else if (!a->top[w])
       note(a, SG_ACT_UNDERFLOW, r->site, r->ordinal);
-    else if (!key_equal(r->source, f.key, a->stack[--a->depth].key))
-      note(a, SG_ACT_ORDER, r->site, r->ordinal);
+    else {
+      const saved_t *top = &a->stack[a->top[w] - 1u];
+      if (!key_equal(r->source, f.key, top->key))
+        note(a, SG_ACT_ORDER, r->site, r->ordinal);
+      a->top[w] = top->previous;
+      --a->depth[w];
+    }
   }
   return SHELL_DEP_OK;
 }
@@ -199,10 +206,11 @@ static void finish_audit(audit_t *a) {
       ++i;
     note(a, SG_ACT_MISSING_JOIN, a->launches[i].site, a->launches[i].ordinal);
   }
-  if (a->depth) {
-    const saved_t *top = &a->stack[a->depth - 1u];
-    note(a, SG_ACT_UNBALANCED, top->site, top->ordinal);
-  }
+  for (unsigned w = 0; w <= a->result.report.launches; ++w)
+    if (a->top[w]) {
+      const saved_t *top = &a->stack[a->top[w] - 1u];
+      note(a, SG_ACT_UNBALANCED, top->site, top->ordinal);
+    }
   a->result.status =
       a->result.finding == SG_ACT_CLEAR ? SG_EFFECT_NO_MATCH : SG_EFFECT_MATCH;
 }
