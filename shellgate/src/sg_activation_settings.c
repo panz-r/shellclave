@@ -231,8 +231,11 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
             return SHELL_DEP_EUNMODELED;
           value = r->args.fields[i];
         }
-        if (positions && hit->code_value) {
-          positions->code |= 1u << i;
+        if (positions) {
+          if (attached)
+            positions->attached |= 1u << i;
+          if (hit->code_value)
+            positions->code |= 1u << i;
           positions->values[i] = value;
         }
         sg_act_delta_t d;

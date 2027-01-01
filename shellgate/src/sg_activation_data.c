@@ -52,8 +52,10 @@ void sg_act_project(const sg_act_data_t *data, const shell_act_request_t *r,
     for (unsigned j = 0; j < r->glob_count; j++) {
       const shell_act_glob_t *event = r->globs + j;
       uint64_t classes = sg_act_classes(data, event->pattern);
-      for (unsigned i = 0; i < event->count; i++)
+      for (unsigned i = 0; i < event->count; i++) {
         v.fields[event->first + i] |= classes;
+        v.patterns[event->first + i] |= classes;
+      }
     }
   *out = v;
 }

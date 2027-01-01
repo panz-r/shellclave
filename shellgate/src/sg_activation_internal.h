@@ -107,12 +107,12 @@ uint64_t sg_act_classes(const sg_act_data_t *data, shell_source_span_t value)
 shell_dep_error_t sg_act_marks_check(const sg_act_data_t *data, size_t size)
     SHELL_NONNULL(1);
 typedef struct {
-  uint64_t head, fields[SHELL_ACT_ARGS];
+  uint64_t head, fields[SHELL_ACT_ARGS], patterns[SHELL_ACT_ARGS];
 } sg_act_projection_t;
 void sg_act_project(const sg_act_data_t *data, const shell_act_request_t *r,
                     sg_act_projection_t *out) SHELL_NONNULL(1, 2, 3);
 typedef struct {
-  unsigned controls, operands, code;
+  unsigned controls, operands, code, attached;
   shell_source_span_t values[SHELL_ACT_ARGS];
 } sg_act_scan_t;
 /* Optional positions and work budget. Positions valid only on success. */

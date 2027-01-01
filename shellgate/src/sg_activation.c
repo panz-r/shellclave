@@ -1274,13 +1274,21 @@ static shell_dep_error_t data_event(audit_t *a, const shell_act_request_t *r,
     }
     for (unsigned bits = scan.controls; bits; bits &= bits - 1u) {
       unsigned j = shell_ctz64(bits);
-      data_note(a, r, SG_ACT_DATA_CONTROL, j + 1, r->args.fields[j],
-                v->fields[j] & spec->roles->deny_control);
+      shell_source_span_t prefix = r->args.fields[j];
+      uint64_t tags = v->fields[j];
+      if (scan.attached & (1u << j)) {
+        prefix.length = scan.values[j].start - prefix.start;
+        tags = v->patterns[j] | sg_act_classes(a->rule->data, prefix);
+      }
+      data_note(a, r, SG_ACT_DATA_CONTROL, j + 1, prefix,
+                tags & spec->roles->deny_control);
     }
     for (unsigned bits = scan.code; bits; bits &= bits - 1u) {
       unsigned j = shell_ctz64(bits);
+      uint64_t tags =
+          v->patterns[j] | sg_act_classes(a->rule->data, scan.values[j]);
       data_note(a, r, SG_ACT_DATA_CODE, j + 1, scan.values[j],
-                v->fields[j] & spec->deny_code);
+                tags & spec->deny_code);
     }
     /* Scanned role checks. */
   }
@@ -1434,6 +1442,8 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       sg_act_projection_t delegated = {.head = projected.fields[offset - 1]};
       memcpy(delegated.fields, projected.fields + offset,
              child.args.count * sizeof *delegated.fields);
+      memcpy(delegated.patterns, projected.patterns + offset,
+             child.args.count * sizeof *delegated.patterns);
       bool clear = a->result.finding == SG_ACT_CLEAR;
       st = data_event(a, &child, &nested, &delegated);
       if (st != SHELL_DEP_OK)
