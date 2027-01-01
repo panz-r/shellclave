@@ -27392,7 +27392,41 @@ static void required_options_cannot_be_assembled_from_two_invocations(void) {
   st_policy_free(z);
 }
 
+static void return_with_a_different_cluster_is_not_a_restored_cursor(void) {
+  const char *s = "f(){ getopts q o; }; f -qqOPTARG?";
+  unsigned n = 26;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.scalar_output = true;
+  e.case_dispatch = true;
+  e.bank_size = strlen(s);
+  st_policy_t *p = shape("quiet"), *b = shape("emit *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = p}, {.shape = b, .key = 1}, {.shape = z}};
+  sg_act_parser_rule_t policy = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .parser = &policy};
+  sg_act_frame_t frame = {.definition = FIELD(0, 1), .restore_parser = true};
+  rule.frame = &frame;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_FRAME_PARSER && got.report.cursor.index == 1 &&
+        got.report.cursor.offset == 2);
+  s = "f(){ local OPTIND=1 o; getopts q o; }; f -qqOPTARG?";
+  n = 44;
+  parser.optarg.start = n;
+  parser.question.start = n + 6;
+  e.bank_size = strlen(s);
+  CHECK(sg_act_paths(s, n, &e, &rule).complete);
+  e.parser = NULL;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  return_with_a_different_cluster_is_not_a_restored_cursor();
   required_options_cannot_be_assembled_from_two_invocations();
   forwarded_suffix_must_keep_order_empty_fields_and_provenance();
   only_a_matching_shift_of_the_original_vector_discharges_the_prefix();

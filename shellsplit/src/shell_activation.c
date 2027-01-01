@@ -2994,6 +2994,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       }
       unsigned setup_base = m->report.setup_failures;
       unsigned entry_options = m->options, entry_mode = m->mode;
+      option_cursor_t incoming_parser = m->jobs.scanner;
       bool entry_execfail = m->execfail;
       bool entry_pipefail = m->pipefail;
       m->call = &active;
@@ -3039,6 +3040,14 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         const act_frame_t *done = &m->stack.frames[level - 1u];
         shell_act_args_t remaining = {done->values.fields + done->offset,
                                       done->values.count - done->offset};
+        const option_cursor_t *now = &m->jobs.scanner;
+        child.cursor_preserved =
+            now->pos.index == incoming_parser.pos.index &&
+            now->pos.offset == incoming_parser.pos.offset &&
+            (now->pos.offset == 1u ||
+             (now->owner == incoming_parser.owner &&
+              now->cluster.start == incoming_parser.cluster.start &&
+              now->cluster.length == incoming_parser.cluster.length));
         st = p->on_unwind(
             m->context, p->source, &active, child, remaining, m->jobs.cwd,
             m->jobs.creation, m->report.setup_failures - setup_base,

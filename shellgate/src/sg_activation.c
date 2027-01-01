@@ -4495,6 +4495,11 @@ close_call(void *opaque, const char *source, const shell_act_call_t *call,
       !completion.byte &&
       (completion.reason == ACT_RETURN || completion.reason == ACT_FALLTHROUGH))
     frame_note(a, call, SG_ACT_FRAME_SETUP, 0);
+  if (selected_frame(frame, call) && frame->restore_parser &&
+      (completion.reason == ACT_RETURN ||
+       completion.reason == ACT_FALLTHROUGH) &&
+      !completion.cursor_preserved)
+    frame_note(a, call, SG_ACT_FRAME_PARSER, completion.byte);
   if (selected_frame(frame, call) && frame->restore_mask &&
       (completion.reason == ACT_RETURN ||
        completion.reason == ACT_FALLTHROUGH)) {
@@ -4708,7 +4713,9 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
                           .state = rule->service ? rule->service->initial : 0}};
   act_program_t p;
   shell_dep_error_t st =
-      missing_ledger(rule) || (rule->parser && !entry->parser) ||
+      missing_ledger(rule) ||
+              (rule->frame && rule->frame->restore_parser && !entry->parser) ||
+              (rule->parser && !entry->parser) ||
               (rule->protected_open && !rule->open_mask) ||
               ((rule->changes || rule->workspace_changes) &&
                !entry->location) ||
@@ -4808,7 +4815,9 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
   sg_act_paths_t result = {.status = SG_EFFECT_UNKNOWN,
                            .analysis = SHELL_DEP_EUNMODELED};
   act_program_t p;
-  if (missing_ledger(rule) || (rule->parser && !entry->parser) ||
+  if (missing_ledger(rule) ||
+      (rule->frame && rule->frame->restore_parser && !entry->parser) ||
+      (rule->parser && !entry->parser) ||
       (rule->protected_open && !rule->open_mask) ||
       ((rule->changes || rule->workspace_changes) && !entry->location) ||
       (rule->persistent && (!entry->io || !entry->io->persist)) ||
