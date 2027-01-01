@@ -1018,6 +1018,12 @@ static shell_dep_error_t close_pipeline(void *opaque,
       pipe_note(a, run, SG_ACT_PIPE_DIAGNOSTIC, j + 1);
       a->result.fd = 2;
     }
+    if (rule->unique_ends && ((writes & ~2u) || (reads & ~1u)) &&
+        a->result.finding == SG_ACT_CLEAR) {
+      bool writer = (writes & ~2u) != 0;
+      pipe_note(a, run, SG_ACT_PIPE_ALIAS, j + (writer ? 1u : 2u));
+      a->result.fd = shell_ctz64(writer ? writes & ~2u : reads & ~1u);
+    }
     /* Stream obligations. */
   }
   /* Stage outcome rules. */

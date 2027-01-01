@@ -393,6 +393,7 @@ typedef struct {
   bool wired; /* Require stdout and stdin on every link, including fixed stages.
                */
   bool no_diagnostics; /* No retained stderr to an open reader. */
+  bool unique_ends;    /* Only standard input and output may hold link ends. */
   bool independent;
   unsigned preserve; /* Nonzero: one-based member whose failures must emerge
                         unchanged. */
@@ -554,6 +555,7 @@ typedef enum {
   SG_ACT_PIPE_OPTION,
   SG_ACT_PIPE_MASK,
   SG_ACT_PIPE_BYTE,
+  SG_ACT_PIPE_ALIAS,
   SG_ACT_PIPE_DIAGNOSTIC,
   SG_ACT_PIPE_WIRING,
   SG_ACT_SETUP,

@@ -9375,7 +9375,7 @@ static void wire_proofs_require_both_standard_ends(void) {
   st_policy_free(c);
 }
 
-static void diagnostics_follow_the_open_reader(void) {
+static void stderr_merges_and_extra_endpoints_have_distinct_witnesses(void) {
   shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
   shell_act_entry_t e = clean;
   e.io = &io;
@@ -9399,13 +9399,20 @@ static void diagnostics_follow_the_open_reader(void) {
   s = "alpha | beta <ok";
   r = sg_act_evaluate(s, strlen(s), &e, &rule);
   CHECK(r.status == SG_EFFECT_NO_MATCH);
+  pipes.unique_ends = true;
+  s = "alpha 3>&1 | beta";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_PIPE_ALIAS && r.member == 1 && r.fd == 3);
+  s = "alpha | beta 5<&0";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_PIPE_ALIAS && r.member == 2 && r.fd == 5);
   st_policy_free(a);
   st_policy_free(b);
   st_policy_free(c);
 }
 
 int main(void) {
-  diagnostics_follow_the_open_reader();
+  stderr_merges_and_extra_endpoints_have_distinct_witnesses();
   wire_proofs_require_both_standard_ends();
   rightmost_error_does_not_preserve_a_different_byte();
   masked_failure_is_checked_at_group_completion();
