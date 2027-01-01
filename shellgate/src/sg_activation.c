@@ -2234,6 +2234,16 @@ static shell_dep_error_t delivery_event(audit_t *a,
   shell_act_row_ref_t ref =
       r->rows ? r->rows[d->field - 1u] : (shell_act_row_ref_t){0};
   unsigned number = r->rows ? a->row_number[ref.identity] : 0u;
+  if (d->peer > r->args.count)
+    return SHELL_DEP_EUNMODELED;
+  if (d->peer && number) {
+    shell_act_row_ref_t other = r->rows[d->peer - 1u];
+    if (other.identity != ref.identity ||
+        (d->peer_column && d->peer_column != other.column)) {
+      note(a, SG_ACT_QUEUE_PAIR, r->site, r->ordinal);
+      return SHELL_DEP_OK;
+    }
+  }
   if (!number)
     note(a, SG_ACT_QUEUE_SOURCE, r->site, r->ordinal);
   else if (d->column && d->column != ref.column)
