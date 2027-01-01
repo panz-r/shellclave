@@ -424,7 +424,7 @@ static SHELL_NONNULL(1) bool condition_join_prefix(const char *s, size_t n,
 
 static SHELL_NONNULL(1, 5) shell_conditional_primary_t
     parse_primary(const char *s, size_t n, size_t p, bool inside_group,
-                  size_t *classified_end) {
+                  size_t *classified_end, bool effects) {
   shell_conditional_primary_t r = {0};
   r.content = p;
   r.end = r.after = n;
@@ -625,7 +625,7 @@ static SHELL_NONNULL(1, 5) shell_conditional_primary_t
         r.operands[1] = p;
         r.operand_lengths[1] = end - p;
         size_t first, after;
-        if (portable_capture && !inside_group &&
+        if (portable_capture && (effects || !inside_group) &&
             conditional_decimal_subject_span(
                 s + r.operands[0], r.operand_lengths[0], &first, &after)) {
           r.predicate = SHELL_CONDITIONAL_DECIMAL_CAPTURE;
@@ -695,7 +695,7 @@ typedef struct {
   size_t length, position;
   shell_conditional_t *result;
   unsigned depth;
-  bool compound, unsupported, capture;
+  bool compound, unsupported, capture, effects;
 } condition_parser_t;
 
 /* The public single-primary summary follows parsing, including unfinished
@@ -884,8 +884,8 @@ static SHELL_NONNULL(1) uint16_t condition_expression(condition_parser_t *p) {
           goto exhausted;
         continue;
       }
-      shell_conditional_primary_t primary =
-          parse_primary(s, n, start, frame->inside_group, &p->position);
+      shell_conditional_primary_t primary = parse_primary(
+          s, n, start, frame->inside_group, &p->position, p->effects);
       if (primary.frame == SHELL_CONDITIONAL_COMPLETE)
         p->position = primary.after;
       else
@@ -951,7 +951,7 @@ exhausted:
  * unreported. */
 static SHELL_NONNULL(1, 5) void conditional_parse_prefix_into(
     const char *s, size_t n, size_t start, size_t *classified_end,
-    shell_conditional_t *r) {
+    shell_conditional_t *r, bool effects) {
   *r = (shell_conditional_t){0};
   if (classified_end)
     *classified_end = start;
@@ -972,11 +972,11 @@ static SHELL_NONNULL(1, 5) void conditional_parse_prefix_into(
   r->frame = SHELL_CONDITIONAL_COMPLETE;
   r->features = SHELL_FEAT_CONDITIONALS;
   condition_parser_t parser = {
-      .source = s, .length = n, .position = p, .result = r};
+      .source = s, .length = n, .position = p, .result = r, .effects = effects};
   r->root = condition_expression(&parser);
   /* Capture writes require one execution occurrence. The aggregate Boolean
    * result alone cannot describe which member changed the match register. */
-  parser.unsupported |= parser.capture && parser.compound;
+  parser.unsupported |= !effects && parser.capture && parser.compound;
   if (classified_end)
     *classified_end = parser.position;
   if (shell_source_resource_error() != SHELL_OK)
@@ -1029,7 +1029,7 @@ shell_conditional_t shell_conditional_parse_prefix(const char *s, size_t n,
                                                    size_t start,
                                                    size_t *classified_end) {
   shell_conditional_t result;
-  conditional_parse_prefix_into(s, n, start, classified_end, &result);
+  conditional_parse_prefix_into(s, n, start, classified_end, &result, false);
   return result;
 }
 
@@ -1046,9 +1046,13 @@ __attribute__((noinline))
 #endif
 void shell_conditional_parse_into(const char *source, size_t length,
                                   size_t start, shell_conditional_t *result) {
-  conditional_parse_prefix_into(source, length, start, NULL, result);
+  conditional_parse_prefix_into(source, length, start, NULL, result, false);
 }
 
+void shell_conditional_effect_tree(const char *s, size_t n, size_t start,
+                                   shell_conditional_t *out) {
+  conditional_parse_prefix_into(s, n, start, NULL, out, true);
+}
 /* The complete fixed-capacity tree is needed only during this projection.
  * Do not inline it into callers that retain other fixed-capacity parser
  * state. */
@@ -1059,7 +1063,7 @@ void shell_conditional_project(const char *source, size_t length, size_t start,
                                shell_conditional_projection_t *projection) {
   shell_conditional_t condition;
   conditional_parse_prefix_into(source, length, start,
-                                &projection->classified_end, &condition);
+                                &projection->classified_end, &condition, false);
   projection->summary = (shell_conditional_primary_t){
       .frame = condition.frame,
       .content = condition.content,

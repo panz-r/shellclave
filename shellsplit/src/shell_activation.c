@@ -4788,7 +4788,7 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t
     condition(act_program_t *p, unsigned at, unsigned end, bool negate,
               act_link_t link, act_request_t *tail) {
   shell_conditional_t tree;
-  shell_conditional_parse_into(p->source, end, at, &tree);
+  shell_conditional_effect_tree(p->source, end, at, &tree);
   if (tree.frame == SHELL_CONDITIONAL_LIMIT || p->count == ACT_OPS ||
       tree.count > ACT_OPS - p->nodes)
     return SHELL_DEP_ETRUNC;

@@ -520,6 +520,10 @@ shell_conditional_t shell_conditional_parse_prefix(const char *source,
     SHELL_NONNULL(1);
 shell_conditional_t shell_conditional_parse(const char *source, size_t length,
                                             size_t start) SHELL_NONNULL(1);
+/* For consumers implementing per-primary writes only; never use
+ * this tree to infer capture ownership from aggregate truth. */
+void shell_conditional_effect_tree(const char *, size_t, size_t,
+                                   shell_conditional_t *) SHELL_NONNULL(1, 4);
 void shell_conditional_parse_into(const char *source, size_t length,
                                   size_t start, shell_conditional_t *result)
     SHELL_NONNULL(1, 4);

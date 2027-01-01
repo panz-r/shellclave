@@ -27642,7 +27642,22 @@ static void worker_match_cannot_replace_parent(void) {
         seen.match[1].identity == 1);
 }
 
+static void boolean_capture_writes_follow_reached_primaries(void) {
+  const char *s = "[[ ( inv42 =~ inv([0-9]+) || z8 =~ z([0-9]+) ) && -n yes "
+                  "]]; bill \"${BASH_REMATCH[1]}\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = e.decimal_matches = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && seen.match[0].identity == 1 &&
+        r.match_attempts == 1 && seen.width[0] == 2);
+}
+
 int main(void) {
+  boolean_capture_writes_follow_reached_primaries();
   worker_match_cannot_replace_parent();
   loop_matches_belong_to_list_not_current_register();
   match_vector_preserves_field_membership();
