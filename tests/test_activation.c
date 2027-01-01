@@ -34793,6 +34793,25 @@ static void counter_snapshot_lists(void) {
     CHECK(seen.count == 2 && bank[seen.arg[0]] == '2' &&
           bank[seen.arg[1]] == '3');
   }
+  {
+    char bank[4096] =
+        "f(){ set -- \"$(($#+1))\" \"$(( $1*2 ))\"; hit \"$@\"; }; f 3 x";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    st_policy_t *a = shape("hit 3 6");
+    sg_act_form_t f = {.shape = a};
+    sg_act_rule_t rule = {.forms = &f, .count = 1};
+    sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
+    CHECK(got.status == SG_EFFECT_NO_MATCH);
+    st_policy_free(a);
+  }
 }
 
 int main(void) {
