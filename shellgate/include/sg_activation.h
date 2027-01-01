@@ -131,6 +131,8 @@ typedef struct {
   /* Also admit name=value, preserving an empty tail as an actual
    * value. Never match a prefix without its delimiter. */
   bool equals;
+  bool bare; /* Exact bare spelling uses only delta; never consume the next
+                field. */
   bool configuration; /* Select config instead of the explicit layer. */
   sg_act_delta_t delta;
 } sg_act_option_t;
