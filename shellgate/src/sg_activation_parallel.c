@@ -43,6 +43,30 @@ static SHELL_NONNULL(1, 3) bool integer(const char *s, shell_source_span_t word,
   *value = (int32_t)(neg ? -(int64_t)x : (int64_t)x);
   return true;
 }
+static SHELL_NONNULL(1, 2) const sg_act_update_t *variant(
+    const shell_act_request_t *r, const sg_act_update_t *x) {
+  if (x->selector > r->args.count || x->family || x->scale || x->offset ||
+      x->map || x->flags || x->value || x->partition || x->otherwise ||
+      x->commits)
+    return NULL;
+  shell_source_span_t key = r->args.fields[x->selector - 1];
+  size_t lo = 0, hi = x->count;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    const sg_act_variant_t *v = x->variants + mid;
+    size_t n = key.length < v->key.length ? key.length : v->key.length;
+    int c = n ? memcmp(r->source + key.start, v->key.data, n) : 0;
+    if (!c)
+      c = (key.length > v->key.length) - (key.length < v->key.length);
+    if (!c)
+      return v->update;
+    if (c < 0)
+      hi = mid;
+    else
+      lo = mid + 1;
+  }
+  return NULL;
+}
 shell_dep_error_t sg_parallel_apply(sg_parallel_t *p,
                                     const sg_act_parallel_t *q,
                                     const shell_act_request_t *r,
@@ -51,6 +75,13 @@ shell_dep_error_t sg_parallel_apply(sg_parallel_t *p,
   const sg_act_update_t *x = f->update;
   if (!x || r->stage || f->helper)
     return SHELL_DEP_EUNMODELED;
+  if (x->selector) {
+    if (x->count > SG_EFFECT_MAX_RULES)
+      return SHELL_DEP_ETRUNC;
+    x = variant(r, x);
+    if (!x || x->selector)
+      return SHELL_DEP_EUNMODELED;
+  }
   if (!x->family)
     return SHELL_DEP_OK;
   if (!f->keyed || !f->key.length)
@@ -61,7 +92,8 @@ shell_dep_error_t sg_parallel_apply(sg_parallel_t *p,
     if (!x->otherwise)
       return SHELL_DEP_OK;
     const sg_act_update_t *alt = x->otherwise;
-    if (alt->family != x->family || alt->otherwise || alt->commits)
+    if (alt->family != x->family || alt->otherwise || alt->commits ||
+        alt->selector)
       return SHELL_DEP_EUNMODELED;
     x = alt;
   }

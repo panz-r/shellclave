@@ -761,6 +761,12 @@ replace disjoint set and clear masks. */
 typedef struct {
   uint64_t set, clear, read;
 } sg_act_flags_t;
+/* Immutable strictly increasing bytewise keys. Each row selects a
+complete direct update; nested value selection is unsupported. */
+typedef struct {
+  sg_effect_operand_bytes_t key;
+  const struct sg_act_update *update;
+} sg_act_variant_t;
 typedef struct sg_act_update {
   uint64_t family;
   int32_t scale, offset;
@@ -776,6 +782,10 @@ typedef struct sg_act_update {
   const sg_act_flags_t *flags; /* Alternative to both map and affine. */
   unsigned partition; /* Optional nonempty second key field. Use the same key
                          arity across a family. */
+  unsigned selector;
+  const sg_act_variant_t *variants;
+  size_t count; /* Optional one-based data field and borrowed sorted table.
+                   Select before the raw outcome. */
 } sg_act_update_t;
 /* Check possible overlap until a proved join. The comparison covers
 final state under both serializations, not return values, intermediate
