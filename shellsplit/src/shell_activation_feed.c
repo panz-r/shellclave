@@ -1,4 +1,5 @@
 #include "shell_activation_internal.h"
+#include "shell_record_array_internal.h"
 #include <string.h>
 
 shell_dep_error_t shell_act_feed(const char *bank, size_t size,
@@ -87,6 +88,33 @@ shell_dep_error_t shell_act_scan(const char *bank, size_t size,
     row.fields[j] = (shell_source_span_t){input.start + offset + field.offset,
                                           field.length};
   }
+  *out = row;
+  return SHELL_DEP_OK;
+}
+shell_dep_error_t shell_act_scan_array(const char *bank, size_t size,
+                                       shell_source_span_t input,
+                                       unsigned offset,
+                                       const shell_record_reader_t *reader,
+                                       shell_act_record_t *out) {
+  if (!reader->raw || reader->exact ||
+      reader->ifs.length > SHELL_RECORD_INPUT_LIMIT)
+    return SHELL_DEP_EUNMODELED;
+  shell_record_reader_t raw = *reader;
+  raw.target_count = 0;
+  raw.ifs = (shell_record_bytes_t){0};
+  shell_act_record_t row;
+  shell_dep_error_t st = shell_act_scan(bank, size, input, offset, &raw, &row);
+  if (st)
+    return st;
+  shell_source_span_t full = row.fields[0];
+  st = shell_dep_array_fields(bank + full.start, full.length,
+                              reader->ifs.length ? reader->ifs.data : "",
+                              reader->ifs.length, reader->character_mode,
+                              SHELL_ACT_ARGS, row.fields, &row.count);
+  if (st)
+    return st;
+  for (unsigned j = 0; j < row.count; ++j)
+    row.fields[j].start += full.start;
   *out = row;
   return SHELL_DEP_OK;
 }

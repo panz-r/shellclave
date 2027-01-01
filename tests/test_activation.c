@@ -29261,7 +29261,31 @@ static void batch_options_borrow_preclear_array(void) {
         seen.arg[1] == n + 2);
 }
 
+static void array_scan_distinguishes_omission_from_empty_and_eof(void) {
+  shell_record_reader_t reader = {.raw = true,
+                                  .delimiter = '\n',
+                                  .character_mode =
+                                      SHELL_DEP_ENTRY_CHARACTERS_C_POSIX,
+                                  .ifs = {" :", 2}};
+  shell_act_record_t row = {0};
+  const char *s = "  a : :c: \n  \nx:y";
+  CHECK(shell_act_scan_array(s, strlen(s), FIELD(0, strlen(s)), 0, &reader,
+                             &row) == SHELL_DEP_OK &&
+        row.count == 3 && !row.status && row.fields[0].start == 2 &&
+        !row.fields[1].length && row.fields[2].length == 1);
+  CHECK(shell_act_scan_array(s, strlen(s), FIELD(0, strlen(s)), row.next,
+                             &reader, &row) == SHELL_DEP_OK &&
+        !row.count && !row.status);
+  CHECK(shell_act_scan_array(s, strlen(s), FIELD(0, strlen(s)), row.next,
+                             &reader, &row) == SHELL_DEP_OK &&
+        row.status == 1 && row.count == 2 && row.next == strlen(s));
+  CHECK(shell_act_scan_array(":::::::::::::::::", 17, FIELD(0, 17), 0, &reader,
+                             &row) == SHELL_DEP_ETRUNC &&
+        row.count == 2);
+}
+
 int main(void) {
+  array_scan_distinguishes_omission_from_empty_and_eof();
   batch_options_borrow_preclear_array();
   bulk_cell_subject_matches_its_delivered_row();
   saved_array_match_outlives_the_register();

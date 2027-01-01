@@ -935,6 +935,16 @@ shell_dep_error_t shell_act_batch(const char *bank, size_t size,
                                   const shell_act_batch_plan_t *plan,
                                   shell_act_batch_t *out)
     SHELL_NONNULL(1, 5, 6);
+
+/* One bounded read -r -a, with explicit IFS and ordinary input as
+ * for shell_act_scan. Ignore reader.target_count. Exact-count -N is
+ * not admitted. Keep raw EOF status even with nonempty assignments.
+ * The bank and reader are borrowed; out is disjoint and unchanged
+ * on refusal. Zero fields and one empty field are distinct. */
+shell_dep_error_t
+shell_act_scan_array(const char *bank, size_t size, shell_source_span_t input,
+                     unsigned offset, const shell_record_reader_t *reader,
+                     shell_act_record_t *out) SHELL_NONNULL(1, 5, 6);
 #ifdef __cplusplus
 }
 #endif

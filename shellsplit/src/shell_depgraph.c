@@ -44,6 +44,7 @@
 #include "shell_pmap_internal.h"
 #include "shell_processor.h"
 #include "shell_processor_internal.h"
+#include "shell_record_array_internal.h"
 #include "shell_scalar_pattern_internal.h"
 #include "shell_semantics_internal.h"
 #include "shell_sort_internal.h"
@@ -15981,6 +15982,32 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_read_split_fields(
   }
 }
 
+shell_dep_error_t shell_dep_array_fields(const char *text, size_t n,
+                                         const char *seps, size_t width,
+                                         uint8_t mode, unsigned capacity,
+                                         shell_source_span_t *fields,
+                                         unsigned *count) {
+  dep_read_ifs_t ifs = {0};
+  if (!shell_source_work_charge(width) ||
+      !dep_read_ifs_actual(seps, width, &ifs, mode) ||
+      (ifs.high_count && !shell_scalar_valid_literal_utf8(text, n)))
+    return SHELL_DEP_EUNMODELED;
+  uint8_t raw[SHELL_DEP_READ_LITERAL_BYTES / 8u] = {0};
+  unsigned used = 0;
+  size_t pos = 0;
+  while (pos < n) {
+    dep_read_field_t field = dep_read_ifs_first(&ifs, raw, text, pos, n);
+    if (field.begin == n)
+      break;
+    if (used == capacity)
+      return SHELL_DEP_ETRUNC;
+    fields[used++] = (shell_source_span_t){(unsigned)field.begin,
+                                           (unsigned)(field.end - field.begin)};
+    pos = field.next;
+  }
+  *count = used;
+  return SHELL_DEP_OK;
+}
 bool shell_dep_literal_read_counted_fields_step(
     const char *input, size_t length, size_t offset,
     const shell_dep_literal_read_request_t *request, const char *ifs_bytes,
