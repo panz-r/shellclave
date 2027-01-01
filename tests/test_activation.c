@@ -29577,7 +29577,43 @@ static void skip_cannot_hide_a_fragment_or_repeated_read(void) {
   }
 }
 
+static void input_must_fill_the_approved_array_at_the_actual_fd(void) {
+  const char *s = "target=jobs; mapfile -tu3 \"$target\" 3<&0; readarray -tu3 "
+                  "jobs 3<&0A\n0123456789101112131415";
+  unsigned n = 66;
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = e.conditions = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.bank_size = n + 2 + 22;
+  shell_act_feed_t feed = {.bytes = FIELD(n, 2), .seekable = true};
+  shell_act_inputs_t input = {
+      .feeds = &feed, .count = 1, .array_indices = FIELD(n + 2, 22)};
+  shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+  e.io = &io;
+  st_policy_t *b = shape("emit *"), *z = shape("probe");
+  sg_act_queue_t queue = {
+      .delimiter = '\n', .require_reads = true, .aligned = true};
+  sg_act_consume_t take = {0};
+  sg_act_delivery_t delivery = {.field = 1};
+  sg_act_form_t f[] = {{.shape = b, .consume = &take, .delivery = &delivery},
+                       {.shape = z, .consume = &take}};
+  sg_act_rule_t rule = {.forms = f, .count = 2, .queue = &queue};
+  (void)delivery;
+  queue.destination = (sg_effect_operand_bytes_t){"jobs", 4};
+  queue.input_descriptor = 4;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.report.batches == 2);
+  queue.input_descriptor = 1;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_QUEUE_TARGET);
+  queue.input_descriptor = 0;
+  queue.destination.data = "else";
+  CHECK(sg_act_evaluate(s, n, &e, &rule).origin.start == 7);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  input_must_fill_the_approved_array_at_the_actual_fd();
   skip_cannot_hide_a_fragment_or_repeated_read();
   skipped_mapfile_prefix_is_distinct_from_a_read();
   mapfile_delimiter_is_not_a_substring();

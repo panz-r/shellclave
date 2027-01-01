@@ -4991,6 +4991,16 @@ static void audit_record(void *opaque, const act_record_event_t *event) {
     else if (q->single_open && a->queue_origin != event->origin)
       note(a, SG_ACT_QUEUE_REOPEN, event->site, event->ordinal);
   }
+  if ((q->destination.length &&
+       (event->target.length != q->destination.length ||
+        memcmp(a->bank + event->target.start, q->destination.data,
+               event->target.length))) ||
+      (q->input_descriptor && q->input_descriptor != event->fd + 1u)) {
+    if (a->result.finding == SG_ACT_CLEAR) {
+      note(a, SG_ACT_QUEUE_TARGET, event->site, event->ordinal);
+      a->result.origin = event->target;
+    }
+  }
   if (event->discarded) {
     size_t cursor = r->start;
     for (unsigned j = 0; j < a->domain->count; ++j) {

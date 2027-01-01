@@ -1322,7 +1322,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         if (p->on_record) {
           if (view.skipped) {
             shell_act_record_t skip = {.start = *cursor, .next = view.first};
-            act_record_event_t event = {.discarded = true,
+            act_record_event_t event = {.target = batch.head,
+                                        .discarded = true,
                                         .record = &skip,
                                         .site = op->site,
                                         .iteration = m->iteration,
@@ -1344,6 +1345,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
             if (view.count)
               item.fields[0] = view.values[j];
             act_record_event_t event = {
+                .target = batch.head,
                 .record = &item,
                 .partial =
                     view.count && !(view.terminated & (UINT32_C(1) << j)),
@@ -1401,7 +1403,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       ++m->report.input_events;
       ++m->report.record_reads;
       if (p->on_record) {
-        act_record_event_t event = {.split_array = op->kind == ACT_READ_ARRAY,
+        act_record_event_t event = {.target = op->kind == ACT_READ_ARRAY
+                                                  ? op->head
+                                                  : (shell_source_span_t){0},
+                                    .split_array = op->kind == ACT_READ_ARRAY,
                                     .iteration = m->iteration,
                                     .record = &row,
                                     .site = op->site,

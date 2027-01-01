@@ -540,6 +540,10 @@ typedef struct {
                          * including EOF tails. Named assignments with padded
                          * slots do not suffice. */
   bool forbid_skip; /* Disallow actual -s consumption, not unused options. */
+  sg_effect_operand_bytes_t destination; /* Nonempty: require bulk
+                                          * assignment to this exact ordinary
+                                          * array, including empty fills. */
+  unsigned input_descriptor; /* Optional one plus the effective -u fd. */
   bool require_reads;
   bool aligned;      /* Forbid a nonempty interval not equal to one record. */
   bool unique_reads; /* Include reopens and rewinds of this feed. */
@@ -1787,6 +1791,7 @@ typedef enum {
   SG_ACT_QUEUE_PAYLOAD,
   SG_ACT_QUEUE_WIDTH,
   SG_ACT_QUEUE_DISCARD,
+  SG_ACT_QUEUE_TARGET,
   SG_ACT_QUEUE_UNSETTLED,
   SG_ACT_QUEUE_SEAL,
   SG_ACT_QUEUE_WINDOW,
