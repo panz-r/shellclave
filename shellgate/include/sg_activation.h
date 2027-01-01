@@ -544,6 +544,8 @@ typedef struct {
                                           * assignment to this exact ordinary
                                           * array, including empty fills. */
   unsigned input_descriptor; /* Optional one plus the effective -u fd. */
+  bool settle_before_fill;   /* Prior selected rows due at a new bulk read, not
+                                between its members. */
   bool require_reads;
   bool aligned;      /* Forbid a nonempty interval not equal to one record. */
   bool unique_reads; /* Include reopens and rewinds of this feed. */
@@ -1794,6 +1796,7 @@ typedef enum {
   SG_ACT_QUEUE_DISCARD,
   SG_ACT_QUEUE_TARGET,
   SG_ACT_QUEUE_FILL,
+  SG_ACT_QUEUE_REFILL,
   SG_ACT_QUEUE_UNSETTLED,
   SG_ACT_QUEUE_SEAL,
   SG_ACT_QUEUE_WINDOW,

@@ -5004,6 +5004,14 @@ static void audit_record(void *opaque, const act_record_event_t *event) {
       a->result.origin = event->target;
     }
   }
+  if (q->settle_before_fill && event->bulk && event->bulk != a->active_fill &&
+      a->result.finding == SG_ACT_CLEAR) {
+    uint64_t pending = a->result.read_rows & ~a->result.delivered;
+    if (pending) {
+      note(a, SG_ACT_QUEUE_REFILL, event->site, event->ordinal);
+      a->result.row = shell_ctz64(pending) + 1u;
+    }
+  }
   a->active_fill = event->bulk;
   if (event->discarded) {
     size_t cursor = r->start;

@@ -29643,7 +29643,41 @@ static void active_batch_allows_siblings_but_not_retained_cells(void) {
   st_policy_free(z);
 }
 
+static void last_batch_must_settle_before_new_read_even_at_eof(void) {
+  const char *s = "mapfile -t a; emit \"${a[0]}\"; mapfile -t b; emit "
+                  "\"${a[1]}\"a\nb\n0123456789101112131415";
+  unsigned n = 58;
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = e.conditions = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.bank_size = n + 4 + 22;
+  shell_act_feed_t feed = {.bytes = FIELD(n, 4), .seekable = true};
+  shell_act_inputs_t input = {
+      .feeds = &feed, .count = 1, .array_indices = FIELD(n + 4, 22)};
+  shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+  e.io = &io;
+  st_policy_t *b = shape("emit *"), *z = shape("probe");
+  sg_act_queue_t queue = {
+      .delimiter = '\n', .require_reads = true, .aligned = true};
+  sg_act_consume_t take = {0};
+  sg_act_delivery_t delivery = {.field = 1};
+  sg_act_form_t f[] = {{.shape = b, .consume = &take, .delivery = &delivery},
+                       {.shape = z, .consume = &take}};
+  sg_act_rule_t rule = {.forms = f, .count = 2, .queue = &queue};
+  (void)delivery;
+  queue.complete = true;
+  queue.settle_before_fill = true;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_QUEUE_REFILL && got.row == 2 &&
+        got.delivered == 3);
+  queue.settle_before_fill = false;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  last_batch_must_settle_before_new_read_even_at_eof();
   active_batch_allows_siblings_but_not_retained_cells();
   input_must_fill_the_approved_array_at_the_actual_fd();
   skip_cannot_hide_a_fragment_or_repeated_read();
