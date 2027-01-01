@@ -5972,7 +5972,26 @@ static void guard_visits_are_not_phantom_iterations(void) {
         seen.parent[2] == 1 && seen.parent[3] == 3);
 }
 
+static void per_pass_attempt_caps_reset_between_items(void) {
+  const char *s = "for x in A B; do op \"$x\"; op \"$x\"; done";
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  st_policy_t *p = shape("op *");
+  sg_act_form_t f = {.shape = p, .key = 1, .pass_event = true};
+  sg_act_pass_t scope = {
+      .site = FIELD(0, strlen(s)), .bounded = true, .maximum = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .pass = &scope};
+  sg_act_result_t r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_PASS_LIMIT && r.ordinal == 1 && r.pass_id == 1);
+  scope.maximum = 2;
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.peak_events == 2 &&
+        r.report.requests == 4);
+  st_policy_free(p);
+}
+
 int main(void) {
+  per_pass_attempt_caps_reset_between_items();
   guard_visits_are_not_phantom_iterations();
   item_identity_outlives_iterator_rebinding();
   empty_and_skipped_loops_are_distinct();

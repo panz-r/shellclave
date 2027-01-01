@@ -40,7 +40,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
         ((uint32_t)f->write_fields >> request->args.count) ||
         f->key > request->args.count ||
         (selected &&
-         (f->footer != selected->footer || f->marker != selected->marker ||
+         (f->pass_event != selected->pass_event ||
+          f->footer != selected->footer || f->marker != selected->marker ||
           f->dash_sensitive != selected->dash_sensitive ||
           f->pattern_limit != selected->pattern_limit ||
           f->require_pattern != selected->require_pattern ||
@@ -58,7 +59,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   }
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
-  sg_act_selection_t found = {.footer = selected->footer,
+  sg_act_selection_t found = {.pass_event = selected->pass_event,
+                              .footer = selected->footer,
                               .marker = selected->marker,
                               .dash_sensitive = selected->dash_sensitive,
                               .pattern_limit = selected->pattern_limit,
@@ -92,6 +94,7 @@ typedef struct {
   unsigned decisions;
   size_t *remaining;
   sg_act_result_t result;
+  uint16_t events[ACT_STEPS + 1];
   saved_t stack[SHELL_ACT_EVENTS];
   /* One pool for reached save occurrences, one head per submission.
    * Recursive calls in a worker share its stack, not the parent's. */
@@ -374,6 +377,28 @@ static shell_dep_error_t check_patterns(audit_t *a,
   }
   return SHELL_DEP_OK;
 }
+static bool same_owner(const sg_act_pass_t *rule,
+                       const shell_act_iteration_t *visit) {
+  return visit->site.start == rule->site.start &&
+         visit->site.length == rule->site.length;
+}
+static shell_dep_error_t pass_event(audit_t *a, const shell_act_request_t *r,
+                                    const sg_act_selection_t *form) {
+  const sg_act_pass_t *rule = a->rule->pass;
+  const shell_act_iteration_t *visit = r->iteration;
+  if (!rule || !form->pass_event || !visit || visit->guard ||
+      !same_owner(rule, visit))
+    return SHELL_DEP_OK;
+  unsigned total = ++a->events[visit->id];
+  if (total > a->result.peak_events)
+    a->result.peak_events = total;
+  if (rule->bounded && total > rule->maximum &&
+      a->result.finding == SG_ACT_CLEAR) {
+    note(a, SG_ACT_PASS_LIMIT, r->site, r->ordinal);
+    a->result.pass_id = visit->id;
+  }
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
@@ -493,6 +518,9 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       note(a, SG_ACT_TOOL, r->site, r->ordinal);
     }
   }
+  st = pass_event(a, r, &f);
+  if (st != SHELL_DEP_OK)
+    return st;
   *raw = f.raw;
   st = footprint(a, r, f, a->rule);
   if (st != SHELL_DEP_OK)

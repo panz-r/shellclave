@@ -70,6 +70,7 @@ typedef struct {
   unsigned footer; /* Final actual fields reserved for non-pattern data. */
   unsigned pattern_limit; /* Optional nonzero cap per word. */
   bool require_pattern;   /* A direct expansion occurrence, even if omitted. */
+  bool pass_event; /* Select an actual occurrence for pass-local policy. */
   const st_policy_t *shape;
   /* Optional identity restriction; zero means this contract applies
    * to every resolution of these precise arguments. */
@@ -119,6 +120,7 @@ typedef struct {
   unsigned footer; /* Final actual fields reserved for non-pattern data. */
   unsigned pattern_limit; /* Optional nonzero cap per word. */
   bool require_pattern;   /* A direct expansion occurrence, even if omitted. */
+  bool pass_event;
 } sg_act_selection_t;
 /* On success the key span borrows the reached request's source. */
 shell_dep_error_t sg_act_select(const shell_act_request_t *request,
@@ -264,6 +266,14 @@ typedef struct {
 typedef struct {
   uint64_t object, version;
 } sg_act_version_t;
+/* One exact loop site in the same immutable source bank. A dynamic
+ * body entry starts fresh evidence. Guard probes are not body entries.
+ * Synchronous callees in the same active body inherit that identity. */
+typedef struct {
+  shell_source_span_t site;
+  bool bounded;
+  unsigned maximum;
+} sg_act_pass_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
  * Form array, tries, source and entry remain immutable during the call.
@@ -277,6 +287,7 @@ typedef struct {
    * of nonzero approved identities through evaluation. Missing search
    * evidence is unknown. A matched command trie alone never suffices. */
   bool check_tools;
+  const sg_act_pass_t *pass; /* Optional borrowed iteration rule. */
   /* Require every destructive pathname word to have real matches.
    * Only a matched empty_safe form may
    * accept omissions. A proved expansion failure does not launch a tool. */
@@ -387,6 +398,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_PASS_LIMIT,
   SG_ACT_SOURCE_VERSION,
   SG_ACT_TOOL,
   SG_ACT_SETTINGS,
@@ -423,8 +435,9 @@ typedef struct {
   sg_effect_status_t status;
   shell_dep_error_t analysis;
   sg_act_finding_t finding;
-  shell_source_span_t pattern; /* Offending pathname word. */
-  uint32_t setting_bits;       /* Known violated axes at the witness. */
+  unsigned pass_id, peak_events; /* One-based violation id and observed peak. */
+  shell_source_span_t pattern;   /* Offending pathname word. */
+  uint32_t setting_bits;         /* Known violated axes at the witness. */
   uint64_t helper;     /* With executable, identifies a refused helper pair. */
   uint64_t executable; /* Disallowed external identity for SG_ACT_TOOL. */
   unsigned ordinal;
