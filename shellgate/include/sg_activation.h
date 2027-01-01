@@ -1013,6 +1013,8 @@ typedef struct {
   /* One-based axis selected independently in each tuple field.
    * Require equal alternative ordinals even if the bytes repeat. */
   unsigned zip_axis;
+  bool revise; /* Invalidate the selected claim on attempt, including
+                * failure. Retired ranks are never revisable. */
   unsigned first, width, footer;
   const st_policy_t *allowed;
   /* With claim, test earlier settlement instead of adding credit.
@@ -2151,6 +2153,7 @@ typedef enum {
   SG_ACT_PRODUCT_RETIRED,
   SG_ACT_PRODUCT_OPEN,
   SG_ACT_PRODUCT_FANOUT,
+  SG_ACT_PRODUCT_REVISION,
   SG_ACT_TUPLE_WIDTH,
   SG_ACT_TUPLE_DENIED,
   SG_ACT_TUPLE_AXES,

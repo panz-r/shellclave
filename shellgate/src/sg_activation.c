@@ -3567,6 +3567,13 @@ static void product_claim(audit_t *a, const shell_act_request_t *r,
     tuple_note(a, r, SG_ACT_PRODUCT_RETIRED, field);
     return;
   }
+  if (contract->revise) {
+    if (a->result.retired_ranks & bit)
+      tuple_note(a, r, SG_ACT_PRODUCT_REVISION, field);
+    else
+      a->result.claimed_ranks &= ~bit;
+    return;
+  }
   if (contract->acknowledge) {
     uint64_t prefix = (bit | (bit - 1u)) & a->result.required_ranks;
     uint64_t gap = prefix & ~a->result.claimed_ranks;
@@ -3654,6 +3661,8 @@ static shell_dep_error_t tuple_event(audit_t *a, const shell_act_request_t *r,
                                      const sg_act_tuples_t *q,
                                      unsigned char raw) {
   if ((q->dependent && !q->claim) || (q->claim && (r->worker || r->stage)))
+    return SHELL_DEP_EUNMODELED;
+  if (q->revise && (!q->claim || q->dependent || q->acknowledge))
     return SHELL_DEP_EUNMODELED;
   if (q->acknowledge && (!q->claim || q->dependent))
     return SHELL_DEP_EUNMODELED;
