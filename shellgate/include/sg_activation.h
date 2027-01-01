@@ -692,6 +692,9 @@ typedef struct {
   /* With ordered: require the actual root vector at completion to
    * equal the unprocessed suffix. Includes explicit exit and errexit. */
   bool resume_suffix;
+  /* Require each ACK to move past the preceding successful frontier.
+   * A failed attempt may be retried at the same target. */
+  bool advancing;
 } sg_act_input_t;
 /* Restrict each selected request to a reached if/elif or while/until
  * body. Optional exact owner span; zero length selects innermost.
@@ -944,6 +947,7 @@ typedef enum {
   SG_ACT_FRAME_RESULT,
   SG_ACT_INPUT_KEY,
   SG_ACT_INPUT_GAP,
+  SG_ACT_INPUT_ROLLBACK,
   SG_ACT_BRANCH_SCOPE,
   SG_ACT_BRANCH_LIMIT,
   SG_ACT_BRANCH_KEY,

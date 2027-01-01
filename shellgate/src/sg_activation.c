@@ -1742,6 +1742,10 @@ static shell_dep_error_t checkpoint(audit_t *a, const shell_act_request_t *r,
     return SHELL_DEP_OK;
   }
   uint32_t mask = (UINT32_C(1) << end) - 1u;
+  if (q->advancing && !(mask & ~a->result.retired_mask)) {
+    note(a, SG_ACT_INPUT_ROLLBACK, r->site, r->ordinal);
+    return SHELL_DEP_OK;
+  }
   uint32_t missing = mask & ~a->result.input_mask;
   if (missing) {
     if (a->result.finding == SG_ACT_CLEAR)
