@@ -865,6 +865,44 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   p->ops[p->count++] = op;
   return SHELL_DEP_OK;
 }
+static bool length_predicate(const char *s, unsigned pos, unsigned end,
+                             act_op_t *op) {
+  if (end - pos < 6u || memcmp(s + pos, "${#", 3u))
+    return false;
+  unsigned begin = pos + 3u;
+  pos = begin;
+  while (pos < end && s[pos] != '}')
+    ++pos;
+  shell_source_span_t name = {begin, pos - begin};
+  if (pos == end || !identifier(s, name) ||
+      !shell_builtin_plain_scalar_name(s + begin, name.length))
+    return false;
+  pos = blanks(s, pos + 1u, end);
+  if (pos == end)
+    return false;
+  char c = s[pos++];
+  bool eq = pos < end && s[pos] == '=';
+  act_compare_t compare;
+  if (c == '<')
+    compare = eq ? ACT_LE : ACT_LT;
+  else if (c == '>')
+    compare = eq ? ACT_GE : ACT_GT;
+  else if (c == '=' && eq)
+    compare = ACT_EQ;
+  else if (c == '!' && eq)
+    compare = ACT_NE;
+  else
+    return false;
+  pos = blanks(s, pos + eq, end);
+  unsigned limit;
+  if (!slice_decimal(s, end, &pos, &limit) || blanks(s, pos, end) != end)
+    return false;
+  op->kind = ACT_LENGTH;
+  op->value = (unsigned char)compare;
+  op->head = name;
+  op->count = limit;
+  return true;
+}
 static shell_dep_error_t
 compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
              unsigned end, bool function, shell_source_span_t iterator,
@@ -950,19 +988,20 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
     act_request_t request;
     if (s[at] == '(') {
       size_t start_expr, end_expr, after;
-      if (!function || shell_source_arithmetic_command(s, end, at, &start_expr,
-                                                       &end_expr, &after) !=
-                           SHELL_ARITHMETIC_FRAME_COMPLETE)
+      if (shell_source_arithmetic_command(s, end, at, &start_expr, &end_expr,
+                                          &after) !=
+          SHELL_ARITHMETIC_FRAME_COMPLETE)
         return SHELL_DEP_EUNMODELED;
       unsigned q = blanks(s, (unsigned)start_expr, (unsigned)end_expr);
-      if (end_expr - q < 2u || s[q] != '$' || s[q + 1] != '#' ||
-          blanks(s, q + 2u, (unsigned)end_expr) != end_expr)
-        return SHELL_DEP_EUNMODELED;
       if (p->count == ACT_OPS)
         return SHELL_DEP_ETRUNC;
-      p->ops[p->count++] = (act_op_t){.kind = ACT_ARITY,
-                                      .incoming = link,
-                                      .site = {at, (unsigned)after - at}};
+      act_op_t item = {.incoming = link, .site = {at, (unsigned)after - at}};
+      if (function && end_expr - q >= 2u && s[q] == '$' && s[q + 1] == '#' &&
+          blanks(s, q + 2u, (unsigned)end_expr) == end_expr)
+        item.kind = ACT_ARITY;
+      else if (!length_predicate(s, q, (unsigned)end_expr, &item))
+        return SHELL_DEP_EUNMODELED;
+      p->ops[p->count++] = item;
       shell_dep_error_t err = connector(s, (unsigned)after, end, &request);
       if (err != SHELL_DEP_OK)
         return err;

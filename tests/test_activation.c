@@ -1354,7 +1354,31 @@ static void locale_setup_is_explicit_and_scoped(void) {
                             &report) != SHELL_DEP_OK);
 }
 
+static void locale_guard_qualifies_actual_request_count(void) {
+  shell_act_entry_t e = clean;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+  e.mutable_locale = true;
+  const char *s = "s=éé; LC_ALL=C; (( ${#s} <= 3 )) && label \"$s\"";
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        !seen.count && report.status == 1);
+  s = "s=éé; (( ${#s} <= 3 )) && label \"$s\"";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && !report.status);
+  CHECK(shell_act_analyze(s, strlen(s), &clean, observe, &seen, &report) ==
+        SHELL_DEP_EUNMODELED);
+  const char *bad[] = {"s=A; (( ${#s} <= i++ ))", "s=A; (( ${#s} <= 03 ))",
+                       "(( ${#missing} == 0 ))", "s=A; (( ${#s} <= 1 + 1 ))"};
+  for (unsigned j = 0; j < sizeof bad / sizeof *bad; ++j)
+    CHECK(shell_act_analyze(bad[j], strlen(bad[j]), &e, observe, &seen,
+                            &report) != SHELL_DEP_OK);
+}
+
 int main(void) {
+  locale_guard_qualifies_actual_request_count();
   locale_setup_is_explicit_and_scoped();
   multibyte_assignment_is_one_exact_field();
   effective_locale_is_scope_sensitive();
