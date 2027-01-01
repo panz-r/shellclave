@@ -9653,7 +9653,53 @@ static void stream_settings_do_not_bleed_across_siblings(void) {
   st_policy_free(c);
 }
 
+static void equal_stage_marginals_can_have_different_success_routes(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  e.foreground_pipes = true;
+  st_policy_t *a = shape("alpha"), *b = shape("beta"), *c = shape("gamma");
+  sg_act_form_t f[] = {{.shape = a, .raw = 7}, {.shape = b}, {.shape = c}};
+  sg_act_pipeline_rule_t pipes = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .pipeline = &pipes};
+  const char *s;
+  sg_act_result_t r;
+  e.pipefail = true;
+  f[0].alternative = true;
+  f[0].other = 0;
+  f[1].alternative = true;
+  f[1].other = 9;
+  unsigned char matrix[] = {7, 0, 0, 9};
+  sg_act_joint_t joint = {.bytes = matrix, .rows = 2, .width = 2};
+  pipes.joint = &joint;
+  (void)r;
+  sg_act_paths_t paths;
+  s = "alpha | beta && gamma";
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.routes == 2 && paths.max_requests == 2 &&
+        paths.normal[0] == 640);
+  matrix[1] = 9;
+  matrix[3] = 0;
+  s = "alpha | beta && gamma";
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.routes == 2 && paths.max_requests == 3 &&
+        paths.normal[0] == 513);
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_UNKNOWN);
+  matrix[2] = 8;
+  s = "alpha | beta";
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_UNKNOWN && !paths.complete);
+  joint.rows = 1;
+  s = "alpha | beta";
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.routes == 1 && paths.normal[0] == 512);
+  st_policy_free(a);
+  st_policy_free(b);
+  st_policy_free(c);
+}
+
 int main(void) {
+  equal_stage_marginals_can_have_different_success_routes();
   stream_settings_do_not_bleed_across_siblings();
   collation_keys_are_actual_link_operands();
   only_declared_passthrough_relays_flow_classes();

@@ -135,12 +135,14 @@ typedef struct {
 typedef struct {
   const sg_act_rule_t *rule;
   const unsigned char *choices;
-  unsigned short widths[2 * SHELL_ACT_EVENTS + ACT_STEPS];
+  unsigned short widths[2 * SHELL_ACT_EVENTS + 2 * ACT_STEPS];
   const sg_act_stream_t *streams[SHELL_ACT_STAGES];
   struct {
     const char *bytes;
     size_t length;
   } stream_keys[SHELL_ACT_STAGES];
+  const sg_act_joint_t *joint;
+  unsigned row;
   unsigned decisions;
   size_t *remaining;
   sg_act_result_t result;
@@ -1060,6 +1062,10 @@ static shell_dep_error_t close_pipeline(void *opaque,
   }
   if (a->streams[0] && a->streams[0]->require)
     pipe_note(a, run, SG_ACT_PIPE_SUPPLIER, 1);
+  if (a->joint)
+    for (unsigned j = 0; j < run->count; j++)
+      if (!run->requests[j])
+        return SHELL_DEP_EUNMODELED;
   /* Stage outcome rules. */
   return SHELL_DEP_OK;
 }
@@ -1069,6 +1075,22 @@ static shell_dep_error_t begin_pipeline(void *opaque,
   memset(a->streams, 0, sizeof a->streams);
   if (!a->rule->pipeline)
     return SHELL_DEP_EUNMODELED;
+  a->joint = a->rule->pipeline->joint;
+  a->row = 0;
+  if (a->joint) {
+    if (!a->joint->rows || a->joint->width != run->count ||
+        a->rule->pipeline->independent)
+      return SHELL_DEP_EUNMODELED;
+    if (a->joint->rows > 256)
+      return SHELL_DEP_ETRUNC;
+    if (a->joint->rows > 1) {
+      if (!a->choices)
+        return SHELL_DEP_EUNMODELED;
+      unsigned slot = a->decisions++;
+      a->widths[slot] = (unsigned short)a->joint->rows;
+      a->row = a->choices[slot];
+    }
+  }
   if (a->rule->pipeline->require_pipefail && !run->pipefail)
     pipe_note(a, run, SG_ACT_PIPE_OPTION, 0);
   return SHELL_DEP_OK;
@@ -1104,6 +1126,18 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
         a->stream_keys[pos].bytes = present ? r->source + value.start : NULL;
         a->stream_keys[pos].length = present ? value.length : 0;
       }
+    }
+    if (a->joint) {
+      unsigned column = r->stage->number - 1;
+      for (unsigned j = 0; j < a->joint->rows; j++) {
+        unsigned char byte = a->joint->bytes[j * a->joint->width + column];
+        if (f.outcomes ? !(f.outcomes->bits[byte / 64u] &
+                           (UINT64_C(1) << (byte % 64u)))
+                       : byte != f.raw && (!f.alternative || byte != f.other))
+          return SHELL_DEP_EUNMODELED;
+      }
+      f.raw = a->joint->bytes[a->row * a->joint->width + column];
+      f.alternative = false;
     }
     if (f.role != SG_ACT_OTHER || f.helper || f.flow_role != SG_ACT_NO_FLOW ||
         f.pass_event || f.attempt ||
@@ -1595,7 +1629,7 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
   unsigned minimum = SHELL_ACT_EVENTS, maximum = 0, peak = 0;
   unsigned min_dispatches = UINT32_MAX, max_dispatches = 0,
            min_arms = UINT32_MAX, max_arms = 0, max_forced = 0;
-  unsigned char choices[2 * SHELL_ACT_EVENTS + ACT_STEPS] = {0};
+  unsigned char choices[2 * SHELL_ACT_EVENTS + 2 * ACT_STEPS] = {0};
   size_t remaining = 1u << 22;
   for (;;) {
     audit_t a = {.rule = rule,

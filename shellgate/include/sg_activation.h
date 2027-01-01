@@ -401,6 +401,14 @@ typedef struct {
   shell_act_access_t mode;
   shell_source_span_t site;
 } sg_act_required_open_t;
+/* Borrow rows*width bytes, packed row-major. Exact feasible external
+ * status vectors for each reached invocation, independent across
+ * invocations. Each member must belong to its own form's domain.
+ * No setup failures or missing stages may be filled from the table. */
+typedef struct {
+  const unsigned char *bytes;
+  unsigned rows, width;
+} sg_act_joint_t;
 /* A reached pipeline requires this borrowed contract. External stage
  * forms describe the actual plumbing. Normal completion, no unmodeled
  * concurrent effects. No sequential policy credit between siblings.
@@ -412,6 +420,8 @@ typedef struct {
   bool unique_ends;    /* Only standard input and output may hold link ends. */
   bool check_streams;  /* Demand explicit flow declarations for every external
                           stage. */
+  const sg_act_joint_t
+      *joint; /* Optional complete tuples instead of independence. */
   bool independent;
   unsigned preserve; /* Nonzero: one-based member whose failures must emerge
                         unchanged. */
