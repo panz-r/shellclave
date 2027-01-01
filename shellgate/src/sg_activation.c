@@ -6622,6 +6622,13 @@ close_call(void *opaque, const char *source, const shell_act_call_t *call,
                     !permits_byte(allowed, completion.byte)))
       frame_note(a, call, SG_ACT_FRAME_PARTITION, completion.byte);
   }
+  if (selected_frame(frame, call)) {
+    unsigned d = call->depth;
+    (void)d;
+    if (frame->cursor && frame->cursor->settle &&
+        a->frames[d].retired != a->frames[d].acknowledged)
+      frame_note(a, call, SG_ACT_FRAME_BACKLOG, completion.byte);
+  }
   if (selected_frame(frame, call) && frame->ordered_sweep &&
       a->frames[call->depth].events != call->entry.count)
     frame_note(a, call, SG_ACT_FRAME_ORDER, completion.byte);
@@ -6943,7 +6950,8 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
   if (rule->frame && rule->frame->cursor &&
-      rule->frame->cursor->pending_limit && !rule->frame->cursor->acknowledged)
+      ((rule->frame->cursor->pending_limit || rule->frame->cursor->settle) &&
+       !rule->frame->cursor->acknowledged))
     return true;
   if (rule->frame && (rule->frame->elapsed_limit || rule->frame->work_limit) &&
       !rule->window)

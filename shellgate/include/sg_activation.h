@@ -1707,8 +1707,10 @@ typedef struct {
    * suffix_only with replacements. same_origin checks ranges too. */
   bool acknowledged;
   const sg_act_outcomes_t *credit;
-  /* With acknowledged: cap outstanding credits (zero disables). */
+  /* With acknowledged: cap outstanding credits (zero disables)
+   * and optionally settle every credit even on nonzero returns. */
   unsigned pending_limit;
+  bool settle;
 } sg_act_cursor_t;
 /* Per actual activation of the exact definition name span in this
  * immutable source. Setup failures do not enter a function. */
