@@ -2834,12 +2834,20 @@ static void single_file_grant_does_not_authorize_descendants(void) {
 }
 
 static void traversal_cannot_borrow_a_nearby_closure(void) {
+  st_policy_t *p = shape("walk *");
   sg_effect_operand_bytes_t targets[] = {{"/a/y", 4}, {"/a/z", 4}};
   sg_act_tree_t tree = {
       .start = {"/a/x", 4}, .complete = true, .targets = targets, .count = 2};
   sg_act_walk_t walk = {
       .field = 1, .operations = SG_ACT_REMOVE, .trees = &tree, .count = 1};
-  sg_act_rule_t rule = {0};
+  sg_act_access_t access = {.walk = &walk};
+  sg_act_form_t f = {.shape = p, .writes_known = true, .access = &access};
+  sg_act_grant_t grant = {.root = {"/a", 2}, .operations = SG_ACT_REMOVE};
+  sg_act_rule_t rule = {.forms = &f,
+                        .count = 1,
+                        .check_access = true,
+                        .grants = &grant,
+                        .grant_count = 1};
   shell_source_span_t field = FIELD(5, 1);
   shell_act_request_t r = {
       .source = "walk x", .command = FIELD(0, 4), .args = {&field, 1}};
@@ -2860,9 +2868,46 @@ static void traversal_cannot_borrow_a_nearby_closure(void) {
   rule.cwd.data = "/b";
   CHECK(sg_act_tree_select(&r, &walk, rule.cwd, &found) ==
         SHELL_DEP_EUNMODELED);
+  CHECK(sg_act_evaluate("walk x", 6, &clean, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
+static void contained_start_does_not_prove_contained_walk(void) {
+  st_policy_t *p = shape("walk *");
+  sg_effect_operand_bytes_t targets[] = {{"/a/y", 4}, {"/a/z", 4}};
+  sg_act_tree_t tree = {
+      .start = {"/a/x", 4}, .complete = true, .targets = targets, .count = 2};
+  sg_act_walk_t walk = {
+      .field = 1, .operations = SG_ACT_REMOVE, .trees = &tree, .count = 1};
+  sg_act_access_t access = {.walk = &walk};
+  sg_act_form_t f = {.shape = p, .writes_known = true, .access = &access};
+  sg_act_grant_t grant = {.root = {"/a", 2}, .operations = SG_ACT_REMOVE};
+  sg_act_rule_t rule = {.forms = &f,
+                        .count = 1,
+                        .check_access = true,
+                        .grants = &grant,
+                        .grant_count = 1};
+  f.raw = 17;
+  const char *s = "walk /a/x";
+  sg_act_result_t r = sg_act_evaluate(s, strlen(s), &clean, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.report.status == 17);
+  targets[1].data = "/b/z";
+  r = sg_act_evaluate(s, strlen(s), &clean, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.finding == SG_ACT_ACCESS &&
+        r.target == 2 && r.denied == SG_ACT_REMOVE);
+  tree.complete = false;
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  tree.complete = true;
+  tree.count = 0;
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
 }
 
 int main(void) {
+  contained_start_does_not_prove_contained_walk();
   traversal_cannot_borrow_a_nearby_closure();
   single_file_grant_does_not_authorize_descendants();
   grants_must_cover_all_operations_on_a_field();

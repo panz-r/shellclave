@@ -174,6 +174,33 @@ static shell_dep_error_t footprint(audit_t *a, const shell_act_request_t *r,
                                    const sg_act_rule_t *scope) {
   shell_dep_error_t st;
   bool workspace = r->worker && scope->workspace_access;
+  if (f.access && f.access->walk) {
+    if (!scope->check_access || r->worker)
+      return SHELL_DEP_EUNMODELED;
+    const sg_act_walk_t *walk = f.access->walk;
+    const sg_act_tree_t *tree;
+    st = sg_act_tree_select(r, walk, scope->cwd, &tree);
+    if (st != SHELL_DEP_OK)
+      return st;
+    for (size_t i = 0; i < tree->count; ++i) {
+      sg_effect_operand_bytes_t key = tree->targets[i];
+      if (key.length <= 1 || !valid_path_components(key.data, key.length, true))
+        return SHELL_DEP_EUNMODELED;
+      sg_act_path_t path = {.field = key, .length = key.length};
+      bool clear = a->result.finding == SG_ACT_CLEAR;
+      if (a->remaining) {
+        if (*a->remaining < key.length)
+          return SHELL_DEP_ETRUNC;
+        *a->remaining -= key.length;
+      }
+      st = access_grants(a, r, &path, walk->field, walk->operations,
+                         scope->grants, scope->grant_count);
+      if (st != SHELL_DEP_OK)
+        return st;
+      if (clear && a->result.finding != SG_ACT_CLEAR)
+        a->result.target = (unsigned)i + 1u;
+    }
+  }
   if (scope->check_access || workspace ||
       (r->worker && (scope->disjoint_outputs || scope->workspace_outputs))) {
     if (!f.writes_known)

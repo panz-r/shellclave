@@ -45,6 +45,7 @@ typedef struct {
  * between overlapping matches; NULL makes no completeness claim. */
 typedef struct {
   uint16_t reads, metadata, removals;
+  const sg_act_walk_t *walk; /* NULL for no traversal. */
 } sg_act_access_t;
 typedef struct {
   const sg_act_access_t *access;
@@ -238,6 +239,7 @@ typedef struct {
   unsigned peak_saved, peak_selected;
   size_t largest_payload;
   unsigned payloads;
+  unsigned target; /* One-based closure witness; zero for direct fields. */
   unsigned denied; /* Missing operation bits at the first access witness. */
   unsigned other_ordinal; /* Earlier lock edge or conflicting write. */
   unsigned output_count,
