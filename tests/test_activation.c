@@ -10565,7 +10565,29 @@ static void equal_literal_cannot_inherit_a_secret_label(void) {
   st_policy_free(p);
 }
 
+static void executable_marks_select_field_zero(void) {
+  shell_act_entry_t e = clean;
+  e.parameter_choices = true;
+  e.extended_loops = true;
+  st_policy_t *p = shape("send * *");
+  sg_act_mark_t mark = {FIELD(2, 3), 1};
+  sg_act_data_t data = {.marks = &mark, .count = 1};
+  sg_act_data_form_t spec = {.deny_argv = 1};
+  sg_act_form_t f = {.shape = p, .data = &spec};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .data = &data};
+  const char *s;
+  sg_act_result_t r;
+  spec.deny_argv = 0;
+  spec.deny_head = 1;
+  mark.span = FIELD(0, 4);
+  s = "send x y";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DATA_HEAD && !r.data_field);
+  st_policy_free(p);
+}
+
 int main(void) {
+  executable_marks_select_field_zero();
   equal_literal_cannot_inherit_a_secret_label();
   omitted_globs_do_not_mark_the_next_field();
   empty_origin_is_not_a_neighboring_nonempty_label();

@@ -1251,6 +1251,7 @@ static shell_dep_error_t data_event(audit_t *a, const shell_act_request_t *r,
   for (unsigned j = 0; j < r->args.count; j++)
     data_note(a, r, SG_ACT_DATA_ARGV, j + 1, r->args.fields[j],
               v->fields[j] & spec->deny_argv);
+  data_note(a, r, SG_ACT_DATA_HEAD, 0, r->command, v->head & spec->deny_head);
   /* Selected sinks. */
   return SHELL_DEP_OK;
 }
