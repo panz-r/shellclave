@@ -133,12 +133,17 @@ bool act_fd_parse(const char *s, unsigned start, unsigned end, act_redir_t *out,
   if (!act_fd_prefix(s, start, end, &pos, &r.dst))
     return false;
   bool input = s[pos++] == '<';
+  bool duplicate = pos < end && s[pos] == '&';
+  if (duplicate)
+    ++pos;
   r.mode = input ? SHELL_ACT_INPUT : SHELL_ACT_TRUNCATE;
-  if (pos < end && s[pos] == '>') {
-    r.mode = input ? SHELL_ACT_UPDATE : SHELL_ACT_APPEND;
-    ++pos;
-  } else if (!input && pos < end && s[pos] == '|')
-    ++pos;
+  if (!duplicate) {
+    if (pos < end && s[pos] == '>') {
+      r.mode = input ? SHELL_ACT_UPDATE : SHELL_ACT_APPEND;
+      ++pos;
+    } else if (!input && pos < end && s[pos] == '|')
+      ++pos;
+  }
   while (pos < end && (s[pos] == ' ' || s[pos] == '\t'))
     ++pos;
   size_t stop;
@@ -146,8 +151,20 @@ bool act_fd_parse(const char *s, unsigned start, unsigned end, act_redir_t *out,
       stop <= pos)
     return false;
   shell_source_span_t word = {pos, (unsigned)stop - pos};
-  if (!act_operand(s, word, (shell_source_span_t){0}, &r.target) ||
-      r.target.role == ACT_VECTOR)
+  if (duplicate) {
+    if (word.length == 1 && s[pos] == '-')
+      r.kind = ACT_CLOSE;
+    else {
+      if (!shell_ascii_digit((unsigned char)s[pos]) ||
+          !(word.length == 1 || (word.length == 2 && s[pos + 1] == '-')))
+        return false;
+      r.src = (unsigned)(s[pos] - '0');
+      r.kind = word.length == 1 ? ACT_DUP : ACT_MOVE;
+      if (r.kind == ACT_MOVE && r.src == r.dst)
+        return false;
+    }
+  } else if (!act_operand(s, word, (shell_source_span_t){0}, &r.target) ||
+             r.target.role == ACT_VECTOR)
     return false;
   r.site = (shell_source_span_t){start, (unsigned)stop - start};
   *out = r;

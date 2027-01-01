@@ -7724,7 +7724,22 @@ static void file_actions_retain_access_and_exact_target(void) {
   CHECK(!act_fd_parse(">\"$@\"", 0, 5, &a, &end));
 }
 
+static void descriptor_operands_are_not_filenames(void) {
+  act_redir_t a;
+  unsigned end;
+  CHECK(act_fd_parse("2>&1", 0, 4, &a, &end) && a.kind == ACT_DUP &&
+        a.src == 1 && a.dst == 2);
+  CHECK(act_fd_parse("<& 4-", 0, 5, &a, &end) && a.kind == ACT_MOVE && !a.dst &&
+        a.src == 4);
+  CHECK(act_fd_parse("7>&-", 0, 4, &a, &end) && a.kind == ACT_CLOSE &&
+        a.dst == 7);
+  CHECK(!act_fd_parse("1>&1-", 0, 5, &a, &end));
+  CHECK(!act_fd_parse(">&file", 0, 6, &a, &end));
+  CHECK(!act_fd_parse(">&$x", 0, 4, &a, &end));
+}
+
 int main(void) {
+  descriptor_operands_are_not_filenames();
   file_actions_retain_access_and_exact_target();
   detached_numbers_are_arguments();
   overwritten_opens_remain_observable();
