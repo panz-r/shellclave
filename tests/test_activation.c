@@ -25514,7 +25514,30 @@ static void directory_restore_is_per_activation_not_per_definition(void) {
   st_policy_free(p);
 }
 
+static void
+directory_boundary_detects_temporary_escape_and_ignores_failed_cd(void) {
+  const char *s = "cd /bad; cd /out; cd /work/work";
+  unsigned n = 26;
+  shell_act_navigation_t loc = {.cwd = FIELD(n, 5)};
+  shell_act_entry_t e = clean;
+  e.location = &loc;
+  e.bank_size = strlen(s);
+  loc.change = nav_answer;
+  st_policy_t *p = shape("clean *");
+  sg_act_form_t f = {.shape = p, .key = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_place_t safe = {.root = {"/work", 5}};
+  rule.changes = &safe;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_DIRECTORY && got.site.start == 9 &&
+        got.report.directory_changes == 2 &&
+        got.report.directory_failures == 1 && !got.report.requests);
+  CHECK(sg_act_paths(s, n, &e, &rule).witness.site.start == 9);
+  st_policy_free(p);
+}
+
 int main(void) {
+  directory_boundary_detects_temporary_escape_and_ignores_failed_cd();
   directory_restore_is_per_activation_not_per_definition();
   cleanup_requires_a_real_entry_location_not_a_lexical_fallback();
   same_named_output_in_another_directory_cannot_extend_a_receipt();

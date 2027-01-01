@@ -2722,6 +2722,11 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
     note(a, SG_ACT_DIRECTORY, r->site, r->ordinal);
   return SHELL_DEP_OK;
 }
+static shell_dep_error_t directory_visit(void *opaque,
+                                         const shell_act_request_t *r) {
+  audit_t *a = opaque;
+  return check_place(a, r->source, r->cwd, a->rule->changes, r);
+}
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
@@ -4202,7 +4207,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
                           .state = rule->service ? rule->service->initial : 0}};
   act_program_t p;
   shell_dep_error_t st =
-      missing_ledger(rule) ||
+      missing_ledger(rule) || (rule->changes && !entry->location) ||
               (rule->persistent && (!entry->io || !entry->io->persist)) ||
               (rule->ledger && rule->ledger->revoke_opens && !entry->io) ||
               (rule->stream && (!entry->io || !entry->io->print_stream)) ||
@@ -4235,6 +4240,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
       p.on_persist = audit_persist;
     if (rule->terminal)
       p.on_terminal = audit_terminal;
+    if (rule->changes)
+      p.on_directory = directory_visit;
     p.on_open = audit_open;
     if (rule->stream)
       p.on_print = audit_print;
@@ -4287,7 +4294,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
   sg_act_paths_t result = {.status = SG_EFFECT_UNKNOWN,
                            .analysis = SHELL_DEP_EUNMODELED};
   act_program_t p;
-  if (missing_ledger(rule) ||
+  if (missing_ledger(rule) || (rule->changes && !entry->location) ||
       (rule->persistent && (!entry->io || !entry->io->persist)) ||
       (rule->ledger && rule->ledger->revoke_opens && !entry->io) ||
       (rule->stream && (!entry->io || !entry->io->print_stream)) ||
@@ -4383,6 +4390,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       p.on_persist = audit_persist;
     if (rule->terminal)
       p.on_terminal = audit_terminal;
+    if (rule->changes)
+      p.on_directory = directory_visit;
     p.on_open = audit_open;
     if (rule->stream)
       p.on_print = audit_print;

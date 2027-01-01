@@ -246,6 +246,7 @@ typedef struct {
   shell_act_image_fn image_outcomes;
   void *image_context;
   unsigned (*choose_directory)(void *, unsigned);
+  shell_dep_error_t (*on_directory)(void *, const shell_act_request_t *);
   bool uses_cd;
   bool uses_next;
   bool conditions;

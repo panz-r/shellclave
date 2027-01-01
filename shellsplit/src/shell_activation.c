@@ -1309,6 +1309,22 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           if (line)
             return line;
         }
+        if (p->on_directory) {
+          shell_act_request_t visit = {
+              .site = op->site,
+              .source = p->source,
+              .cwd = next_dir,
+              .ordinal = m->report.requests,
+              .child = m->child,
+              .stage = m->stage,
+              .worker = m->worker,
+              .call = m->call,
+              .launch = m->worker ? m->jobs.sites[m->worker - 1u]
+                                  : (shell_source_span_t){0}};
+          shell_dep_error_t checked = p->on_directory(m->context, &visit);
+          if (checked)
+            return checked;
+        }
         ++m->report.directory_changes;
         raw = 0;
       } else if (domain == SHELL_ACT_CD_FAIL) {
