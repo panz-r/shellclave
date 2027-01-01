@@ -2322,7 +2322,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           act_array_release(&m->jobs, b->token);
         m->jobs.saved[b - m->jobs.saved] =
             (act_binding_t){.name = op->head, .kind = ACT_BIND_UNSET};
-      } else if (p->choices) {
+      } else if (p->choices || p->numbers) {
         if (m->jobs.pipe.child)
           return SHELL_DEP_EUNMODELED;
         shell_dep_error_t st = act_store(

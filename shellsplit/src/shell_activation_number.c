@@ -72,7 +72,27 @@ static bool number_read(const char *name, size_t n, int64_t *out,
     return false;
   shell_source_span_t key = {(unsigned)(name - s), (unsigned)n};
   const act_binding_t *b = act_lookup(ctx->jobs, s, key);
-  if (!b || b->kind != ACT_BIND_BYTES)
+  if (!b || b->latent) {
+    for (unsigned j = 0; j < ctx->p->initial_count; ++j) {
+      const shell_act_initial_t *x = ctx->p->initial + j;
+      if (x->absent && x->name.length == n &&
+          !memcmp(s + x->name.start, name, n)) {
+        *out = 0;
+        return true;
+      }
+    }
+    return false;
+  }
+  if (b->kind == ACT_BIND_RESULT) {
+    *out = b->result.byte;
+    return true;
+  }
+  if (b->kind == ACT_BIND_UNSET ||
+      (b->kind == ACT_BIND_BYTES && !b->value.length)) {
+    *out = 0;
+    return true;
+  }
+  if (b->kind != ACT_BIND_BYTES)
     return false;
   return decimal_value(s + b->value.start, b->value.length, out);
 }

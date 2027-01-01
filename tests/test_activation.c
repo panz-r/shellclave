@@ -34215,7 +34215,45 @@ static void counter_live_writes(void) {
   }
 }
 
+static void counter_operand_states(void) {
+  char bank[4096] = "false; saved=$?; x=; unset -v y; (( x=saved+y )); (( ++y "
+                    ")); hit \"$x\" \"$y\"";
+  unsigned n = (unsigned)strlen(bank);
+  shell_source_span_t storage[1024];
+  shell_act_numbers_t numbers;
+  CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                  &numbers) == SHELL_DEP_OK);
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  e.numbers = &numbers;
+  e.bank_size = numbers.used;
+  e.saved_results = true;
+  seen_t seen = {0};
+  shell_act_report_t report = {0};
+  CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && seen.fields[0] == 2 && bank[seen.arg[0]] == '1');
+  {
+    char bank[4096] = "(( missing++ ))";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    seen_t seen = {0};
+    shell_act_report_t report = {0};
+    CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+          SHELL_DEP_EUNMODELED);
+    CHECK(!seen.count);
+  }
+}
+
 int main(void) {
+  counter_operand_states();
   counter_live_writes();
   counter_pure_commands();
   counter_bank_extremes();
