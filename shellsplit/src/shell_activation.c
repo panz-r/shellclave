@@ -265,6 +265,12 @@ static void binding_event(act_machine_t *m, shell_source_span_t name) {
   m->program->on_binding(m->context, s, m->call, m->child, name,
                          b ? b->scope : 0);
 }
+typedef struct {
+  const char *data;
+  size_t length;
+} act_field_t;
+static shell_dep_error_t test_fields(const act_field_t *, unsigned,
+                                     unsigned char *);
 static shell_dep_error_t
 control_count(const act_machine_t *m, const act_op_t *op, shell_act_args_t args,
               const shell_source_span_t *iterator, unsigned *amount) {
@@ -3766,39 +3772,43 @@ shell_dep_error_t act_compile(const char *s, size_t length,
                          NULL, s, length, out);
 }
 
-shell_dep_error_t act_predicate(const char *s, const shell_source_span_t *v,
-                                unsigned count, unsigned char *raw) {
+static bool test_is(act_field_t v, const char *q) {
+  return strlen(q) == v.length && !memcmp(v.data, q, v.length);
+}
+static shell_dep_error_t test_fields(const act_field_t *v, unsigned count,
+                                     unsigned char *raw) {
   bool truth;
   if (count < 2)
     truth = count && v[0].length;
   else if (count == 2) {
-    if (spelling(s, v[0], "-n"))
+    if (test_is(v[0], "-n"))
       truth = v[1].length != 0;
-    else if (spelling(s, v[0], "-z") || spelling(s, v[0], "!"))
+    else if (test_is(v[0], "-z") || test_is(v[0], "!"))
       truth = !v[1].length;
     else
       return SHELL_DEP_EUNMODELED;
-  } else if (count == 3 && (spelling(s, v[1], "=") || spelling(s, v[1], "==") ||
-                            spelling(s, v[1], "!="))) {
-    truth = same(s, v[0], v[2]) != spelling(s, v[1], "!=");
-  } else if ((count == 4 || (count == 3 && shell_numeric_comparison(
-                                               s + v[1].start, v[1].length) ==
-                                               SHELL_NUMERIC_NONE)) &&
-             spelling(s, v[0], "!")) {
+  } else if (count == 3 && (test_is(v[1], "=") || test_is(v[1], "==") ||
+                            test_is(v[1], "!="))) {
+    truth = (v[0].length == v[2].length &&
+             !memcmp(v[0].data, v[2].data, v[0].length)) != test_is(v[1], "!=");
+  } else if ((count == 4 ||
+              (count == 3 && shell_numeric_comparison(v[1].data, v[1].length) ==
+                                 SHELL_NUMERIC_NONE)) &&
+             test_is(v[0], "!")) {
     unsigned char inner;
-    shell_dep_error_t st = act_predicate(s, v + 1, count - 1, &inner);
+    shell_dep_error_t st = test_fields(v + 1, count - 1, &inner);
     if (st != SHELL_DEP_OK)
       return st;
     *raw = inner == 2 ? 2u : !inner;
     return SHELL_DEP_OK;
   } else if (count == 3) {
     shell_numeric_comparison_t comparison =
-        shell_numeric_comparison(s + v[1].start, v[1].length);
+        shell_numeric_comparison(v[1].data, v[1].length);
     if (comparison == SHELL_NUMERIC_NONE)
       return SHELL_DEP_EUNMODELED;
     shell_test_value_t a = {0}, b = {0};
-    if (!shell_test_set_value(&a, s + v[0].start, v[0].length) ||
-        !shell_test_set_value(&b, s + v[2].start, v[2].length))
+    if (!shell_test_set_value(&a, v[0].data, v[0].length) ||
+        !shell_test_set_value(&b, v[2].data, v[2].length))
       return SHELL_DEP_ETRUNC;
     if (!a.number || !b.number) {
       *raw = 2;
@@ -3811,6 +3821,15 @@ shell_dep_error_t act_predicate(const char *s, const shell_source_span_t *v,
   return SHELL_DEP_OK;
 }
 
+shell_dep_error_t act_predicate(const char *s, const shell_source_span_t *v,
+                                unsigned count, unsigned char *raw) {
+  if (count > SHELL_ACT_ARGS)
+    return SHELL_DEP_ETRUNC;
+  act_field_t fields[SHELL_ACT_ARGS] = {0};
+  for (unsigned j = 0; j < count; ++j)
+    fields[j] = (act_field_t){s + v[j].start, v[j].length};
+  return test_fields(fields, count, raw);
+}
 shell_dep_error_t act_status_operand(const char *s, shell_source_span_t span,
                                      unsigned char *out) {
   shell_test_value_t value = {0};
