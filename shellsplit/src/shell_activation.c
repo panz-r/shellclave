@@ -543,6 +543,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       unsigned at;
       selector.bindings = &m->jobs;
       selector.positional = args;
+      selector.live_status = current.byte;
       selector.mode = m->mode;
       st = act_next_arm(p, body, op->end, &selector, &at);
       if (st != SHELL_DEP_OK)
@@ -579,6 +580,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           if (m->reading && m->read_depth == m->stack.depth &&
               (m->temporary || !m->inherited_frame))
             selector.positional = m->read_args;
+          selector.live_status = branch.byte;
           st = act_next_arm(p, at, op->end, &selector, &at);
           if (st != SHELL_DEP_OK)
             return st;

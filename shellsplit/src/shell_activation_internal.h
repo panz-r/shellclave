@@ -521,6 +521,7 @@ typedef struct {
   char decimal[3];
   const act_jobs_t *bindings;
   shell_act_args_t positional;
+  unsigned char live_status;
   unsigned mode;
 } act_subject_t;
 shell_dep_error_t act_subject(const char *s, const act_jobs_t *state,
