@@ -209,7 +209,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       context.tested = true;
     unsigned char raw = op->value;
     if (op->kind == ACT_TRAP) {
-      if (m->worker || m->stack.depth)
+      if (m->worker)
         return SHELL_DEP_EUNMODELED;
       act_action_t action = {.kind = (act_action_kind_t)op->value,
                              .name = p->words[op->words].bytes,
@@ -858,8 +858,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   if (op.kind == ACT_REQUEST) {
     const char *s = p->source;
     if (spelling(s, r->head, "trap")) {
-      if (function || r->count != 2 ||
-          !spelling(s, r->words[1].bytes, "EXIT") || r->background)
+      if (r->count != 2 || !spelling(s, r->words[1].bytes, "EXIT") ||
+          r->background)
         return SHELL_DEP_EUNMODELED;
       act_action_t action = {0};
       shell_source_span_t word = r->words[0].bytes;

@@ -1568,7 +1568,32 @@ action_raw_failure_does_not_replace_a_normal_exit_unconditionally(void) {
         r.status == 1 && !r.aborted && r.action_raw == 7);
 }
 
+static void deferred_action_uses_ordinary_post_unwind_scope(void) {
+  const char *s = "f(){ local id=B; trap 'receipt \"$id\"' EXIT; }; id=A; f";
+  seen_t seen = {0};
+  shell_act_report_t r;
+  CHECK(shell_act_analyze(s, strlen(s), &exit_entry, observe, &seen, &r) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && s[seen.arg[0]] == 'A' && r.action_ran);
+  s = "f(){ local id=B; trap \"receipt $id\" EXIT; return 3; }; id=A; f";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &exit_entry, observe, &seen, &r) ==
+            SHELL_DEP_OK &&
+        s[seen.arg[0]] == 'B' && r.status == 3);
+  s = "set -e; f(){ local id=B; trap 'receipt \"$id\"' EXIT; false; }; id=A; f";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &exit_entry, observe, &seen, &r) ==
+            SHELL_DEP_OK &&
+        s[seen.arg[0]] == 'A' && r.aborted);
+  s = "f(){ local id=B; trap 'receipt \"$id\"' EXIT; }; f";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &exit_entry, observe, &seen, &r) ==
+            SHELL_DEP_EUNMODELED &&
+        !seen.count);
+}
+
 int main(void) {
+  deferred_action_uses_ordinary_post_unwind_scope();
   action_raw_failure_does_not_replace_a_normal_exit_unconditionally();
   only_the_final_reached_exit_disposition_runs();
   receipt_policy_checks_registration_time_not_value_equality();
