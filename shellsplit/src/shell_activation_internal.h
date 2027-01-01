@@ -601,6 +601,9 @@ shell_dep_error_t act_setup(const act_program_t *p, const act_op_t *op,
 bool act_fd_prefix(const char *s, unsigned at, unsigned end, unsigned *pos,
                    unsigned *dst) SHELL_NONNULL(1, 4, 5);
 
+bool act_fd_parse(const char *s, unsigned start, unsigned end, act_redir_t *out,
+                  unsigned *after) SHELL_NONNULL(1, 4, 5);
+
 bool act_input_redirect(const act_program_t *p, const act_op_t *op)
     SHELL_NONNULL(1, 2);
 #endif

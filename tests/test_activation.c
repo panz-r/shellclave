@@ -7711,7 +7711,21 @@ static void detached_numbers_are_arguments(void) {
   CHECK(!act_fd_prefix("99999999999>x", 0, 13, &pos, &dst));
 }
 
+static void file_actions_retain_access_and_exact_target(void) {
+  act_redir_t a;
+  unsigned end;
+  CHECK(act_fd_parse("3>> 'a b';", 0, 10, &a, &end) && end == 9 &&
+        a.mode == SHELL_ACT_APPEND && a.dst == 3 && a.target.bytes.length == 3);
+  CHECK(act_fd_parse("<>x", 0, 3, &a, &end) && a.mode == SHELL_ACT_UPDATE &&
+        a.dst == 0);
+  CHECK(act_fd_parse(">|x", 0, 3, &a, &end) && a.mode == SHELL_ACT_TRUNCATE);
+  CHECK(!act_fd_parse("<<x", 0, 3, &a, &end));
+  CHECK(!act_fd_parse(">*.c", 0, 4, &a, &end));
+  CHECK(!act_fd_parse(">\"$@\"", 0, 5, &a, &end));
+}
+
 int main(void) {
+  file_actions_retain_access_and_exact_target();
   detached_numbers_are_arguments();
   overwritten_opens_remain_observable();
   worker_null_input_is_not_parent_stdin();

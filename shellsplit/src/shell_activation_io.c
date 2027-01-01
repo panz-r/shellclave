@@ -126,6 +126,34 @@ bool act_fd_prefix(const char *s, unsigned at, unsigned end, unsigned *pos,
   *dst = type == SHELL_SOURCE_IO_NUMBER_VALID ? n : (unsigned)(s[after] == '>');
   return true;
 }
+bool act_fd_parse(const char *s, unsigned start, unsigned end, act_redir_t *out,
+                  unsigned *after) {
+  act_redir_t r = {0};
+  unsigned pos;
+  if (!act_fd_prefix(s, start, end, &pos, &r.dst))
+    return false;
+  bool input = s[pos++] == '<';
+  r.mode = input ? SHELL_ACT_INPUT : SHELL_ACT_TRUNCATE;
+  if (pos < end && s[pos] == '>') {
+    r.mode = input ? SHELL_ACT_UPDATE : SHELL_ACT_APPEND;
+    ++pos;
+  } else if (!input && pos < end && s[pos] == '|')
+    ++pos;
+  while (pos < end && (s[pos] == ' ' || s[pos] == '\t'))
+    ++pos;
+  size_t stop;
+  if (pos == end || !shell_source_skip_shell_word(s, end, pos, &stop) ||
+      stop <= pos)
+    return false;
+  shell_source_span_t word = {pos, (unsigned)stop - pos};
+  if (!act_operand(s, word, (shell_source_span_t){0}, &r.target) ||
+      r.target.role == ACT_VECTOR)
+    return false;
+  r.site = (shell_source_span_t){start, (unsigned)stop - start};
+  *out = r;
+  *after = (unsigned)stop;
+  return true;
+}
 /* Bash classifies the whole simple command before the fork's
  * null-input step. File input and update count even on another fd.
  * For descriptor actions a close of zero or <&n on zero counts;
