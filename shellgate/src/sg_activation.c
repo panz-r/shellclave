@@ -3528,6 +3528,11 @@ static void product_claim(audit_t *a, const shell_act_request_t *r,
   a->result.attempted_ranks |= bit;
   if (!permits_byte(a->rule->product->accepted, raw))
     return;
+  if (a->rule->product->once && (a->result.claimed_ranks & bit) &&
+      a->result.finding == SG_ACT_CLEAR) {
+    tuple_note(a, r, SG_ACT_PRODUCT_REPEAT, field);
+    a->result.product_rank = ref.rank + 1u;
+  }
   a->result.claimed_ranks |= bit;
 }
 static shell_dep_error_t tuple_event(audit_t *a, const shell_act_request_t *r,

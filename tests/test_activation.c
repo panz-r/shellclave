@@ -30830,7 +30830,37 @@ static void failed_and_negated_claims_preserve_raw_outcome(void) {
   st_policy_free(z);
 }
 
+static void reject_repeated_successful_claims(void) {
+  char bank[4096] = "f(){ send \"$1\"; send \"$1\"; send \"$2\"; }; f {a,a}";
+  unsigned n = strlen(bank);
+  shell_source_span_t words[] = {FIELD(43, 5)};
+  shell_product_t records[1];
+  shell_product_table_t table = {0};
+  CHECK(shell_product_prepare(bank, n, sizeof bank, words, 1, records,
+                              &table) == SHELL_DEP_OK);
+  shell_act_entry_t e = clean;
+  e.products = &table;
+  e.bank_size = table.used;
+  st_policy_t *b = shape("send *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = b}, {.shape = z}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  st_policy_t *allow = shape("a");
+  sg_act_tuples_t tuples = {.first = 1, .width = 1, .allowed = allow};
+  f[0].tuples = &tuples;
+  sg_act_product_rule_t product = {.word = words[0], .complete = true};
+  rule.product = &product;
+  tuples.claim = 1;
+  e.extended_loops = true;
+  product.once = true;
+  sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_PRODUCT_REPEAT && got.product_rank == 1);
+  st_policy_free(allow);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  reject_repeated_successful_claims();
   failed_and_negated_claims_preserve_raw_outcome();
   equal_byte_replay_cannot_pay_for_a_missing_occurrence();
   empty_alternatives_disappear_only_after_composition();
