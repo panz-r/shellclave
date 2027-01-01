@@ -888,6 +888,12 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
     if (a->result.finding == SG_ACT_CLEAR)
       a->result.other_ordinal = previous->ordinal;
     note(a, SG_ACT_FLOW_DISPATCH, r->site, r->ordinal);
+  } else if (rule->guarded &&
+             (previous->delegated || !r->decision ||
+              r->decision->producer != previous->ordinal + 1u)) {
+    if (a->result.finding == SG_ACT_CLEAR)
+      a->result.other_ordinal = previous->ordinal;
+    note(a, SG_ACT_FLOW_DISPATCH, r->site, r->ordinal);
   } else if (rule->forwarded_dispatch &&
              (previous->delegated || !r->dispatch ||
               !r->dispatch->status_subject ||

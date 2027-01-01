@@ -13161,7 +13161,28 @@ static void each_iteration_gets_a_fresh_guard_owner(void) {
         !seen.decision[5]);
 }
 
+static void guard_source_cannot_be_substituted_by_constant_success(void) {
+  const char *s = "f(){ lookup A; }; if f; then create A; fi";
+  shell_act_entry_t e = clean;
+  st_policy_t *a = shape("lookup *"), *b = shape("create *");
+  sg_act_form_t forms[] = {{.shape = a, .flow_role = SG_ACT_PRODUCE, .key = 1},
+                           {.shape = b, .flow_role = SG_ACT_CONSUME, .key = 1}};
+  sg_act_flow_t flow = {.accepted = {{1}}, .keyed = true};
+  sg_act_rule_t rule = {.forms = forms, .count = 2, .flow = &flow};
+  flow.guarded = true;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "lookup A; if true; then create A; fi";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_FLOW_DISPATCH);
+  s = "lookup A; if lookup B; then create A; fi";
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).witness.finding ==
+        SG_ACT_FLOW_DISPATCH);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  guard_source_cannot_be_substituted_by_constant_success();
   each_iteration_gets_a_fresh_guard_owner();
   decision_chain_inherits_negative_and_positive_guards();
   stage_return_bypasses_aggregate_and_preserves_ordinal();
