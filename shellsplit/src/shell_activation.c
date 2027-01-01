@@ -779,6 +779,14 @@ static SHELL_NONNULL(1, 2, 5, 6) shell_dep_error_t
         continue;
       }
     }
+    act_word_t reg;
+    if (act_match_word(s, x, false, &reg)) {
+      if (!p->uses_matches)
+        return SHELL_DEP_EUNMODELED;
+      shell_source_span_t hit = m->jobs.rematch.group[reg.index];
+      values[j] = (shell_conditional_value_t){s + hit.start, hit.length, true};
+      continue;
+    }
     act_word_t chosen;
     if (p->choices && act_choice_decode(s, x, &chosen)) {
       act_values_t v;
@@ -4877,6 +4885,14 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t
          pred != SHELL_CONDITIONAL_STRING_EQUAL &&
          pred != SHELL_CONDITIONAL_STRING_NOT_EQUAL))
       return SHELL_DEP_EUNMODELED;
+    if (node.operation == SHELL_CONDITION_PRIMARY)
+      for (unsigned k = 0; k < node.primary.operand_count; k++) {
+        act_word_t reg;
+        shell_source_span_t field = {(unsigned)node.primary.operands[k],
+                                     (unsigned)node.primary.operand_lengths[k]};
+        if (act_match_word(p->source, field, false, &reg))
+          p->uses_matches = true;
+      }
     p->predicates[p->nodes + j] = node;
   }
   p->ops[p->count++] = (act_op_t){.kind = ACT_CONDITION,

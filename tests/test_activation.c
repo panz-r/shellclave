@@ -27725,7 +27725,21 @@ static void array_match_chooses_present_or_fallback(void) {
   }
 }
 
+static void match_rhs_cannot_invent_a_second_attempt(void) {
+  const char *s = "[[ inv42 =~ inv([0-9]+) && ${BASH_REMATCH[1]} == 42 ]] && "
+                  "ok; [[ -z \"${BASH_REMATCH[1]}\" ]] || good";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = e.decimal_matches = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && r.match_attempts == 1 && !r.status);
+}
+
 int main(void) {
+  match_rhs_cannot_invent_a_second_attempt();
   array_match_chooses_present_or_fallback();
   secondary_validation_reads_prior_match();
   function_match_sees_shift_and_missing_operand();
