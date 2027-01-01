@@ -3002,6 +3002,7 @@ static shell_dep_error_t parser_visit(void *opaque, const char *s,
         (a->parsed_bytes[depth].bits[j] & one))
       note(a, SG_ACT_OPTION_REPEATED, v->site, v->ordinal);
     a->parsed_bytes[depth].bits[j] |= one;
+    a->result.option_bytes.bits[j] |= one;
   }
   if (a->due_option[depth].id)
     note(a, SG_ACT_OPTION_OMITTED, a->due_option[depth].site,
@@ -4862,6 +4863,11 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
   uint64_t terminal_masks[3][8] = {{0}};
   unsigned min_moves = UINT32_MAX, max_moves = 0, max_failures = 0;
   shell_source_span_t consensus = {0};
+  sg_act_outcomes_t may_options = {0},
+                    must_options = {.bits = {UINT64_MAX, UINT64_MAX, UINT64_MAX,
+                                             UINT64_MAX}};
+  unsigned min_scans = UINT32_MAX, max_scans = 0, min_handled = UINT32_MAX,
+           max_handled = 0;
   bool first_dir = true;
   unsigned min_groups = UINT32_MAX, max_groups = 0, min_masked = UINT32_MAX,
            max_masked = 0;
@@ -5044,6 +5050,18 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       terminal_masks[kind][report->mask / 64u] |= UINT64_C(1)
                                                   << (report->mask % 64u);
     }
+    for (unsigned j = 0; j < 4; j++) {
+      may_options.bits[j] |= a.result.option_bytes.bits[j];
+      must_options.bits[j] &= a.result.option_bytes.bits[j];
+    }
+    if (a.result.selected_scans < min_scans)
+      min_scans = a.result.selected_scans;
+    if (a.result.selected_scans > max_scans)
+      max_scans = a.result.selected_scans;
+    if (a.result.handled_options < min_handled)
+      min_handled = a.result.handled_options;
+    if (a.result.handled_options > max_handled)
+      max_handled = a.result.handled_options;
     if (report->directory_changes < min_moves)
       min_moves = report->directory_changes;
     if (report->directory_changes > max_moves)
@@ -5143,6 +5161,12 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       memcpy(result.nonzero_masks, terminal_masks[1],
              sizeof result.nonzero_masks);
       memcpy(result.abort_masks, terminal_masks[2], sizeof result.abort_masks);
+      result.may_options = may_options;
+      result.must_options = must_options;
+      result.min_scans = min_scans;
+      result.max_scans = max_scans;
+      result.min_handled = min_handled;
+      result.max_handled = max_handled;
       result.min_moves = min_moves;
       result.max_moves = max_moves;
       result.max_move_failures = max_failures;

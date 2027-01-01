@@ -2049,6 +2049,8 @@ typedef struct {
   shell_source_span_t
       offending_option;     /* Actual byte, not the diagnostic marker. */
   unsigned handled_options; /* Distinct demanded scans handled. */
+  sg_act_outcomes_t
+      option_bytes; /* Selected option results, excluding end probes. */
   unsigned selected_scans,
       parser_batches;     /* Actual probes and distinct activations. */
   unsigned matched_opens; /* Successful required-open matches. */
@@ -2123,6 +2125,10 @@ typedef struct {
    * on complete walks with tracked creation masks. */
   bool masks_known;
   uint64_t zero_masks[8], nonzero_masks[8], abort_masks[8];
+  /* Valid on complete route sets. These are byte projections, not
+   * an assurance about visit order or per-call multiplicity. */
+  sg_act_outcomes_t may_options, must_options;
+  unsigned min_scans, max_scans, min_handled, max_handled;
   unsigned min_moves, max_moves, max_move_failures; /* All shells. */
   shell_source_span_t final_cwd; /* Canonical root spelling when all complete
                                     paths agree, otherwise empty. */

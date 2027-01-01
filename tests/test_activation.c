@@ -27425,7 +27425,40 @@ static void return_with_a_different_cluster_is_not_a_restored_cursor(void) {
   st_policy_free(z);
 }
 
+static void conditional_scans_keep_may_and_must_bytes_separate(void) {
+  const char *s = "getopts a o -a; OPTIND=1; probe && getopts b o -bOPTARG?";
+  unsigned n = 49;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.scalar_output = true;
+  e.case_dispatch = true;
+  e.bank_size = strlen(s);
+  st_policy_t *p = shape("quiet"), *b = shape("emit *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = p}, {.shape = b, .key = 1}, {.shape = z}};
+  sg_act_parser_rule_t policy = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .parser = &policy};
+  f[2].alternative = true;
+  f[2].other = 7;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_UNKNOWN);
+  sg_act_paths_t paths = sg_act_paths(s, n, &e, &rule);
+  CHECK(paths.complete && paths.routes == 2 && paths.min_scans == 1 &&
+        paths.max_scans == 2 &&
+        paths.may_options.bits[1] == (UINT64_C(3) << 33) &&
+        paths.must_options.bits[1] == (UINT64_C(1) << 33));
+  policy.exhaust = true;
+  paths = sg_act_paths(s, n, &e, &rule);
+  CHECK(!paths.complete && !paths.may_options.bits[1] && !paths.min_scans);
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  conditional_scans_keep_may_and_must_bytes_separate();
   return_with_a_different_cluster_is_not_a_restored_cursor();
   required_options_cannot_be_assembled_from_two_invocations();
   forwarded_suffix_must_keep_order_empty_fields_and_provenance();
