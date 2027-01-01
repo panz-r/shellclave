@@ -13972,7 +13972,23 @@ static void local_array_shadows_for_descendants_and_unwinds_on_return(void) {
         !memcmp(s + seen.arg[1], "outer", 5));
 }
 
+static void arithmetic_array_guard_reloads_after_each_removal(void) {
+  const char *s =
+      "A=([2]=a [9]=b); while (( ${#A[@]} )); do alpha \"${A[-1]}\"; unset -v "
+      "'A[-1]'; done; (( ${#A[@]} == 0 )) && beta";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.indexed_arrays = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 3 && r.guard_visits == 3 && s[seen.arg[0]] == 'b' &&
+        s[seen.arg[1]] == 'a' && !r.status);
+}
+
 int main(void) {
+  arithmetic_array_guard_reloads_after_each_removal();
   local_array_shadows_for_descendants_and_unwinds_on_return();
   stale_equal_cell_cannot_authorize_dispatch();
   array_generation_is_per_cell_not_per_name();

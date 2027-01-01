@@ -1327,6 +1327,13 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     } else if (op->kind == ACT_LOCALE) {
       m->mode = op->value;
       raw = 0;
+    } else if (op->kind == ACT_LENGTH && op->prefix.role == ACT_SIZE) {
+      const act_array_t *map =
+          act_array_get(&m->jobs, p->source, op->prefix.bytes);
+      if (!map)
+        return SHELL_DEP_EUNMODELED;
+      raw = length_compare(map->count, (act_compare_t)op->value, op->count) ? 0
+                                                                            : 1;
     } else if (op->kind == ACT_LENGTH || op->kind == ACT_ARG_LENGTH) {
       act_length_t q = {
           .name = op->head, .op = (act_compare_t)op->value, .limit = op->count};
@@ -2690,7 +2697,7 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   return SHELL_DEP_OK;
 }
 static bool length_predicate(const char *s, unsigned pos, unsigned end,
-                             act_op_t *op, bool function) {
+                             act_op_t *op, bool function, bool arrays) {
   bool arity = function && end - pos >= 2 && !memcmp(s + pos, "$#", 2);
   shell_source_span_t name = {0};
   if (arity)
@@ -2705,7 +2712,14 @@ static bool length_predicate(const char *s, unsigned pos, unsigned end,
     name = (shell_source_span_t){begin, pos - begin};
     if (pos == end)
       return false;
-    if (function && name.length && s[begin] >= '1' && s[begin] <= '9') {
+    if (arrays && name.length > 3 && (s[pos - 2] == '@' || s[pos - 2] == '*') &&
+        s[pos - 3] == '[' && s[pos - 1] == ']') {
+      name.length -= 3;
+      if (!identifier(s, name) ||
+          !shell_builtin_plain_scalar_name(s + begin, name.length))
+        return false;
+      op->prefix = (act_word_t){.role = ACT_SIZE, .bytes = name};
+    } else if (function && name.length && s[begin] >= '1' && s[begin] <= '9') {
       unsigned at = begin;
       if (name.length > 2 || !slice_decimal(s, pos, &at, &op->definition) ||
           at != pos)
@@ -2714,6 +2728,11 @@ static bool length_predicate(const char *s, unsigned pos, unsigned end,
                !shell_builtin_plain_scalar_name(s + begin, name.length))
       return false;
     pos = blanks(s, pos + 1u, end);
+  }
+  if (pos == end && op->prefix.role == ACT_SIZE) {
+    op->kind = ACT_LENGTH;
+    op->value = ACT_NE;
+    return true;
   }
   if (pos == end)
     return false;
@@ -3055,7 +3074,7 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
           s[q + 1] == '#' && blanks(s, q + 2u, (unsigned)end_expr) == end_expr)
         item.kind = ACT_ARITY;
       else if (!length_predicate(s, q, (unsigned)end_expr, &item,
-                                 function || p->positionals))
+                                 function || p->positionals, p->indexed_arrays))
         return SHELL_DEP_EUNMODELED;
       p->ops[p->count++] = item;
       shell_dep_error_t err = connector(s, (unsigned)after, end, &request);
