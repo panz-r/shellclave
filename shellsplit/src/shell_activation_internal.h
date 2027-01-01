@@ -99,4 +99,16 @@ shell_dep_error_t act_analyze(const act_program_t *program,
 bool act_operand(const char *source, shell_source_span_t word,
                  shell_source_span_t iterator, act_word_t *out)
     SHELL_NONNULL(1, 4);
+
+/* Decode a single lexical request and its right connector. The
+ * enclosing owner remains responsible for complete list coverage. */
+typedef struct {
+  shell_source_span_t head, site;
+  act_word_t words[SHELL_ACT_ARGS];
+  unsigned count, after;
+  act_link_t next;
+} act_request_t;
+shell_dep_error_t act_request(const char *source, unsigned start, unsigned end,
+                              shell_source_span_t iterator, act_request_t *out)
+    SHELL_NONNULL(1, 5);
 #endif

@@ -390,3 +390,61 @@ bool act_operand(const char *s, shell_source_span_t w,
   *out = result;
   return true;
 }
+
+static unsigned blanks(const char *s, unsigned at, unsigned end) {
+  while (at < end && (s[at] == ' ' || s[at] == '\t'))
+    ++at;
+  return at;
+}
+static shell_dep_error_t connector(const char *s, unsigned at, unsigned end,
+                                   act_request_t *r) {
+  at = blanks(s, at, end);
+  r->next = ACT_ALWAYS;
+  if (at < end) {
+    if (s[at] == ';' || s[at] == '\n')
+      ++at;
+    else if (at + 1 < end && (s[at] == '|' || s[at] == '&') &&
+             s[at + 1] == s[at]) {
+      r->next = s[at] == '|' ? ACT_OR : ACT_AND;
+      at += 2;
+    } else
+      return SHELL_DEP_EUNMODELED;
+  }
+  r->after = blanks(s, at, end);
+  if (r->after == end && r->next != ACT_ALWAYS)
+    return SHELL_DEP_EUNMODELED;
+  return SHELL_DEP_OK;
+}
+shell_dep_error_t act_request(const char *s, unsigned start, unsigned end,
+                              shell_source_span_t iterator,
+                              act_request_t *out) {
+  act_request_t r = {0};
+  unsigned at = blanks(s, start, end);
+  r.site.start = at;
+  while (at < end && !shell_ascii_in(";&|\n", s[at])) {
+    size_t after;
+    if (!shell_source_skip_shell_word(s, end, at, &after) || after <= at ||
+        after > end)
+      return SHELL_DEP_EUNMODELED;
+    shell_source_span_t w = {at, (unsigned)after - at};
+    if (!r.head.length) {
+      if (!atom(s, w))
+        return SHELL_DEP_EUNMODELED;
+      r.head = w;
+    } else {
+      if (r.count == SHELL_ACT_ARGS)
+        return SHELL_DEP_ETRUNC;
+      if (!act_operand(s, w, iterator, &r.words[r.count]))
+        return SHELL_DEP_EUNMODELED;
+      ++r.count;
+    }
+    r.site.length = (unsigned)after - r.site.start;
+    at = blanks(s, (unsigned)after, end);
+  }
+  if (!r.head.length)
+    return SHELL_DEP_EUNMODELED;
+  shell_dep_error_t e = connector(s, at, end, &r);
+  if (e == SHELL_DEP_OK)
+    *out = r;
+  return e;
+}

@@ -303,7 +303,21 @@ static void slice_role_not_default_operator(void) {
     CHECK(!act_operand(bad[i], FIELD(0, strlen(bad[i])), FIELD(0, 0), &w));
 }
 
+static void tokenized_connector_ownership(void) {
+  const char *s = "  dispatch 'x; y' \"$1\" && finish";
+  act_request_t q;
+  CHECK(act_request(s, 0, strlen(s), FIELD(0, 0), &q) == SHELL_DEP_OK &&
+        q.count == 2 && q.next == ACT_AND && q.words[0].bytes.length == 4 &&
+        !strcmp(s + q.after, "finish"));
+  const char *bad[] = {"a | b", "a >out",  "a $1", "a $(b)",
+                       "a &&",  "$name x", "a *"};
+  for (unsigned j = 0; j < sizeof bad / sizeof *bad; ++j)
+    CHECK(act_request(bad[j], 0, strlen(bad[j]), FIELD(0, 0), &q) !=
+          SHELL_DEP_OK);
+}
+
 int main(void) {
+  tokenized_connector_ownership();
   slice_role_not_default_operator();
   whole_operands_reject_partial_evaluation();
   tested_call_does_not_suppress_then_branch();
