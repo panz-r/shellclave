@@ -296,6 +296,7 @@ typedef struct shell_act_decision {
                        * with one externally attributed operand. Not a raw
                        * forwarded result. */
   bool positive;      /* True when the guard returned zero. */
+  unsigned matched;   /* Direct regex guard, not inferred from equal status. */
   unsigned parsed;    /* Direct parser guard, even when negated. */
   unsigned iteration; /* Body ID for while or until; zero for if. */
 } shell_act_decision_t;

@@ -96,6 +96,7 @@ typedef struct {
   unsigned char byte;
   act_exit_t reason;
   unsigned levels, producer, forwarded, compared;
+  unsigned matched; /* Direct reached match only, not compound truth. */
   unsigned parsed;
   bool cursor_preserved; /* At call unwind only. */
   unsigned joined;       /* Token supplying this exact byte, zero for none. */

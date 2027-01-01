@@ -107,6 +107,7 @@ typedef struct {
   shell_act_match_ref_t match[128], last_match[128];
   unsigned width[128];
   unsigned case_match[128];
+  unsigned match_guard[128];
   unsigned wait_guard[128];
   unsigned input_supplier[128], guard_scan[128];
   unsigned scan[128], scan_field[128], case_scan[128], case_arg[128];
@@ -154,6 +155,7 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
   s->joined[n] = r->join ? r->join->owner : 0;
   CHECK(r->ordinal == n && n < 128);
   if (r->decision) {
+    s->match_guard[n] = r->decision->matched;
     s->guard_scan[n] = r->decision->parsed;
     s->wait_guard[n] = r->decision->joined;
     s->decision[n] = r->decision->identity;
@@ -27770,7 +27772,23 @@ static void match_driven_return_and_exit_are_not_raw_match_success(void) {
   CHECK(!seen.count && r.status == 42);
 }
 
+static void negated_else_guard_tracks_actual_match_event(void) {
+  const char *s = "if [[ ! inv42 =~ inv([0-9]+) ]]; then bad; else [[ zone7 =~ "
+                  "zone([0-9]+) ]]; bill \"${BASH_REMATCH[1]}\"; fi";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = e.decimal_matches = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && seen.match_guard[0] == 1 &&
+        seen.match[0].identity == 2);
+}
+
 int main(void) {
+  negated_else_guard_tracks_actual_match_event();
   match_driven_return_and_exit_are_not_raw_match_success();
   case_selects_original_capture_after_clobber();
   match_rhs_cannot_invent_a_second_attempt();

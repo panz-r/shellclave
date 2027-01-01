@@ -2583,6 +2583,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       shell_act_decision_t selected = {.outer = m->decision,
                                        .site = op->site,
                                        .identity = ++m->report.decisions,
+                                       .matched = branch.matched,
                                        .parsed = branch.parsed,
                                        .joined = branch.joined,
                                        .producer = branch.forwarded,
@@ -2638,6 +2639,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         shell_act_decision_t selected = {.outer = m->decision,
                                          .site = op->site,
                                          .identity = ++m->report.decisions,
+                                         .matched = edge.matched,
                                          .parsed = edge.parsed,
                                          .joined = edge.joined,
                                          .producer = edge.forwarded,
@@ -3461,6 +3463,14 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     if (!op->negated)
       current.joined = joined_token;
     current.compared = compared;
+    if (op->kind == ACT_CONDITION && !setup_failed) {
+      const shell_condition_node_t *node = p->predicates + op->definition;
+      while (node->operation == SHELL_CONDITION_NOT)
+        node = p->predicates + node->left;
+      if (node->operation == SHELL_CONDITION_PRIMARY &&
+          node->primary.predicate == SHELL_CONDITIONAL_DECIMAL_CAPTURE)
+        current.matched = m->jobs.rematch.identity;
+    }
     if (op->kind == ACT_OPTIONS && !setup_failed)
       current.parsed = m->report.scans;
     if (op->kind == ACT_REQUEST && !op->negated && !setup_failed &&
