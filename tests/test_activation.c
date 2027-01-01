@@ -2422,7 +2422,19 @@ static void source_trap_keeps_early_payload(void) {
         !report.status);
 }
 
+static void executable_miss_is_not_an_unknown_slot(void) {
+  shell_act_candidate_t keys[] = {
+      {"/a/op", 5, 0}, {"/a/opt", 6, 4}, {"/b/op", 5, 7}};
+  shell_act_search_t search = {keys, 3, "/a", 2};
+  const shell_act_candidate_t *hit = act_candidate(&search, "/a/op", 5);
+  CHECK(hit && !hit->identity &&
+        act_candidate(&search, "/a/opt", 6)->identity == 4);
+  CHECK(!act_candidate(&search, "/a/o", 4) &&
+        !act_candidate(&search, "/b/opp", 6));
+}
+
 int main(void) {
+  executable_miss_is_not_an_unknown_slot();
   source_trap_keeps_early_payload();
   source_set_replaces_only_the_effective_frame();
   source_without_arguments_shifts_function();

@@ -2028,3 +2028,20 @@ shell_dep_error_t act_bank_compile(act_program_t *p,
   }
   return SHELL_DEP_OK;
 }
+
+const shell_act_candidate_t *act_candidate(const shell_act_search_t *search,
+                                           const char *name, size_t n) {
+  size_t lo = 0, hi = search->count;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    const shell_act_candidate_t *f = search->candidates + mid;
+    int cmp = memcmp(name, f->name, n < f->length ? n : f->length);
+    if (!cmp && n == f->length)
+      return f;
+    if (cmp < 0 || (!cmp && n < f->length))
+      hi = mid;
+    else
+      lo = mid + 1;
+  }
+  return NULL;
+}

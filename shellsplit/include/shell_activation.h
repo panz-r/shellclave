@@ -90,6 +90,24 @@ typedef struct {
   shell_source_span_t path, body;
   uint64_t object, version;
 } shell_act_file_t;
+/* Strictly increasing, bytewise ordered absolute names, unique and
+ * immutable through analysis. A zero identity attests a definite miss;
+ * missing entries are unknown. Nonzero identifies a stable successful
+ * executable resolution, not merely a basename. No aliases, hashing
+ * overrides, ignored executables, fallback interpreters or changes to
+ * these facts, including changes by concurrent jobs. All byte strings
+ * are NUL-free; candidate storage may be NULL for an empty table. */
+typedef struct {
+  const char *name;
+  size_t length;
+  uint64_t identity;
+} shell_act_candidate_t;
+typedef struct {
+  const shell_act_candidate_t *candidates;
+  size_t count;
+  const char *path;
+  size_t length;
+} shell_act_search_t;
 /* Opt-in static evaluation of bounded activation sources, not execution
  * permission or general graph admission. Start in the documented clean
  * noninteractive Bash profile, errexit off unless the source prefix sets
