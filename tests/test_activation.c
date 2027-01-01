@@ -999,7 +999,39 @@ static void set_replacement_does_not_mutate_iterator_snapshot(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void only_complete_routes_supply_normal_and_exit_sets(void) {
+  st_policy_t *a = shape("alpha"), *b = shape("beta");
+  sg_act_form_t f[] = {
+      {.shape = a, .raw = 0, .alternative = true, .other = 255},
+      {.shape = b, .raw = 129}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  const char *s = "set -e; alpha; beta";
+  sg_act_paths_t r = sg_act_paths(s, strlen(s), &clean, &rule);
+  CHECK(r.complete && r.routes == 2 && r.min_requests == 1 &&
+        r.max_requests == 2 && r.aborted[3] == (UINT64_C(1) << 63) &&
+        r.aborted[2] == 2 && !r.normal[2]);
+  s = "set -e; alpha && beta";
+  r = sg_act_paths(s, strlen(s), &clean, &rule);
+  CHECK(r.complete && !r.aborted[3] && r.normal[3] == (UINT64_C(1) << 63) &&
+        r.aborted[2] == 2);
+  s = "alpha && missing";
+  r = sg_act_paths(s, strlen(s), &clean, &rule);
+  CHECK(!r.complete && r.status == SG_EFFECT_UNKNOWN && !r.normal[3]);
+  s = "alpha & beta & wait";
+  r = sg_act_paths(s, strlen(s), &job_entry, &rule);
+  CHECK(r.complete && r.peak_pending == 2 && r.normal[0] == 1 && r.routes == 2);
+  rule.bound_pending = true;
+  rule.pending_limit = 0;
+  f[0].role = SG_ACT_JOB;
+  r = sg_act_paths(s, strlen(s), &job_entry, &rule);
+  CHECK(!r.complete && r.status == SG_EFFECT_MATCH && !r.normal[0] &&
+        r.witness.finding == SG_ACT_JOB_LIMIT);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  only_complete_routes_supply_normal_and_exit_sets();
   set_replacement_does_not_mutate_iterator_snapshot();
   shifted_recursion_keeps_entry_and_restore_separate();
   negated_activation_observes_the_raw_request();

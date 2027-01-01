@@ -110,6 +110,13 @@ typedef struct {
   sg_effect_status_t status;
   shell_dep_error_t analysis;
   unsigned routes;
+  /* Valid only when complete. Bit b%64 of plane b/64 records byte b.
+   * Normal completion with a nonzero status is not automatic exit.
+   * A truncated route tree or an early witness publishes no partial
+   * sets as a complete result. Bounds count actual requests per route. */
+  bool complete;
+  uint64_t normal[4], aborted[4];
+  unsigned min_requests, max_requests, peak_pending;
   sg_act_result_t witness;
 } sg_act_paths_t;
 sg_act_paths_t sg_act_paths(const char *source, size_t length,

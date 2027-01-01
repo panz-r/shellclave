@@ -236,6 +236,8 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
   result.analysis = act_prepare(source, length, entry, &p);
   if (result.analysis != SHELL_DEP_OK)
     return result;
+  uint64_t normal[4] = {0}, aborted[4] = {0};
+  unsigned minimum = SHELL_ACT_EVENTS, maximum = 0, peak = 0;
   bool choices[SHELL_ACT_EVENTS] = {0};
   size_t remaining = 1u << 22;
   for (;;) {
@@ -247,6 +249,15 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
     if (result.analysis != SHELL_DEP_OK)
       return result;
     ++result.routes;
+    const shell_act_report_t *report = &a.result.report;
+    uint64_t *plane = report->aborted ? aborted : normal;
+    plane[report->status / 64u] |= UINT64_C(1) << (report->status % 64u);
+    if (report->requests < minimum)
+      minimum = report->requests;
+    if (report->requests > maximum)
+      maximum = report->requests;
+    if (report->peak_pending > peak)
+      peak = report->peak_pending;
     finish_audit(&a);
     if (a.result.status == SG_EFFECT_MATCH) {
       result.status = SG_EFFECT_MATCH;
@@ -260,6 +271,12 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
       choices[--n] = false;
     if (!n) {
       result.status = SG_EFFECT_NO_MATCH;
+      result.complete = true;
+      memcpy(result.normal, normal, sizeof normal);
+      memcpy(result.aborted, aborted, sizeof aborted);
+      result.min_requests = minimum;
+      result.max_requests = maximum;
+      result.peak_pending = peak;
       return result;
     }
     if (result.routes == 256u) {
