@@ -26337,7 +26337,34 @@ option_grammar_comes_from_the_current_call_not_the_first_definition(void) {
         seen.arg[1] == n + 6u && r.scans == 2);
 }
 
+static void
+getopts_writes_to_the_selected_dynamic_scope_and_rejects_special_names(void) {
+  const char *s = "g(){ getopts q \"$1\" -q; }; f(){ local OPTIND=1 a; g a; "
+                  "show \"$a\"; }; a=outer; f; show \"$a\"OPTARG?";
+  unsigned n = 90;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(seen.count == 2 &&
+        seen.arg[0] == (unsigned)(strstr(s, "-q") - s) + 1u &&
+        seen.arg[1] == (unsigned)(strstr(s, "outer") - s));
+  s = "x=OPTIND; getopts q \"$x\" -qOPTARG?";
+  n = (unsigned)strlen(s) - 7;
+  e.bank_size = strlen(s);
+  parser.optarg.start = n;
+  parser.question.start = n + 6;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  getopts_writes_to_the_selected_dynamic_scope_and_rejects_special_names();
   option_grammar_comes_from_the_current_call_not_the_first_definition();
   empty_explicit_vector_reverts_to_positionals_but_empty_field_does_not();
   each_function_batch_owns_its_local_cursor_and_companion();
