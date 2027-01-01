@@ -271,6 +271,7 @@ typedef struct {
   const char *data;
   size_t length;
 } act_field_t;
+static bool test_is(act_field_t, const char *);
 static shell_dep_error_t test_fields(const act_field_t *, unsigned,
                                      unsigned char *);
 /* Allocate only bounded decimal scratch. Ordinary words borrow their
@@ -278,9 +279,10 @@ static shell_dep_error_t test_fields(const act_field_t *, unsigned,
 static shell_dep_error_t test_words(const act_machine_t *m, const act_op_t *op,
                                     shell_act_args_t args,
                                     const shell_source_span_t *iterator,
-                                    unsigned char prior, bool fresh,
-                                    unsigned char *raw) {
+                                    act_completion_t prior, bool fresh,
+                                    unsigned *compared, unsigned char *raw) {
   const act_program_t *p = m->program;
+  unsigned ordinal[SHELL_ACT_ARGS] = {0};
   act_field_t fields[SHELL_ACT_ARGS] = {0};
   act_subject_t numbers[SHELL_ACT_ARGS];
   unsigned n = 0;
@@ -305,6 +307,7 @@ static shell_dep_error_t test_words(const act_machine_t *m, const act_op_t *op,
                                               idx < 0, word.limited, &v);
       if (resolved != SHELL_DEP_OK)
         return resolved;
+      ordinal[n] = v.source;
       act_status_subject(v.byte, numbers + n);
       fields[n] = (act_field_t){numbers[n].bytes, numbers[n].length};
       ++n;
@@ -314,8 +317,11 @@ static shell_dep_error_t test_words(const act_machine_t *m, const act_op_t *op,
         (b && b->kind == ACT_BIND_RESULT)) {
       if (n == SHELL_ACT_ARGS)
         return SHELL_DEP_ETRUNC;
+      ordinal[n] = word.role == ACT_RESULT  ? prior.forwarded
+                   : word.role == ACT_COUNT ? 0
+                                            : b->result.source;
       act_status_subject(word.role == ACT_COUNT    ? (unsigned char)args.count
-                         : word.role == ACT_RESULT ? prior
+                         : word.role == ACT_RESULT ? prior.byte
                                                    : b->result.byte,
                          numbers + n);
       fields[n] = (act_field_t){numbers[n].bytes, numbers[n].length};
@@ -334,7 +340,15 @@ static shell_dep_error_t test_words(const act_machine_t *m, const act_op_t *op,
       fields[n++] = (act_field_t){p->source + x.start, x.length};
     }
   }
-  return test_fields(fields, n, raw);
+  shell_dep_error_t status = test_fields(fields, n, raw);
+  if (status == SHELL_DEP_OK && *raw != 2 && n == 3 && !ordinal[1] &&
+      (!!ordinal[0] != !!ordinal[2]) &&
+      (test_is(fields[1], "=") || test_is(fields[1], "==") ||
+       test_is(fields[1], "!=") ||
+       shell_numeric_comparison(fields[1].data, fields[1].length) !=
+           SHELL_NUMERIC_NONE))
+    *compared = ordinal[0] ? ordinal[0] : ordinal[2];
+  return status;
 }
 static shell_dep_error_t
 control_count(const act_machine_t *m, const act_op_t *op, shell_act_args_t args,
@@ -440,7 +454,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     }
     if (op->negated)
       context.tested = true;
-    unsigned forwarded = 0;
+    unsigned forwarded = 0, compared = 0;
     bool setup_failed = false;
     unsigned char raw = op->value;
     if (op->kind == ACT_GROUP) {
@@ -1007,6 +1021,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                          .site = op->site,
                                          .identity = ++m->report.decisions,
                                          .producer = branch.forwarded,
+                                         .compared = branch.compared,
                                          .status = branch.byte,
                                          .positive = !branch.byte};
         m->decision = &selected;
@@ -1051,6 +1066,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                          .site = op->site,
                                          .identity = ++m->report.decisions,
                                          .producer = edge.forwarded,
+                                         .compared = edge.compared,
                                          .status = edge.byte,
                                          .positive = !edge.byte,
                                          .iteration = visit.id};
@@ -1248,9 +1264,9 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     } else if (op->kind == ACT_GLOB_TEST) {
       raw = (m->options & op->value) == op->value ? 0u : 1u;
     } else if (op->kind == ACT_TEST) {
-      shell_dep_error_t st =
-          test_words(m, op, args, iterator, current.byte,
-                     previous_end && previous_end == body - 1u, &raw);
+      shell_dep_error_t st = test_words(
+          m, op, args, iterator, current,
+          previous_end && previous_end == body - 1u, &compared, &raw);
       if (st != SHELL_DEP_OK)
         return st;
     } else if (op->kind == ACT_ARITY_COMPARE) {
@@ -1564,6 +1580,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                     op->kind == ACT_UNTIL;
     current = act_complete(raw, p->errexit,
                            context.tested || compound || m->stage, false);
+    current.compared = compared;
     if (op->kind == ACT_REQUEST && !op->negated && !setup_failed)
       current.producer = m->report.requests;
     if (!op->negated)

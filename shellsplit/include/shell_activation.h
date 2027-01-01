@@ -194,6 +194,9 @@ typedef struct shell_act_decision {
   shell_source_span_t site;
   unsigned identity, producer; /* One plus forwarded request ordinal or zero. */
   unsigned char status;
+  unsigned compared;  /* One plus external ordinal in a valid binary test
+                       * with one externally attributed operand. Not a raw
+                       * forwarded result. */
   bool positive;      /* True when the guard returned zero. */
   unsigned iteration; /* Body ID for while or until; zero for if. */
 } shell_act_decision_t;

@@ -105,6 +105,7 @@ static void canonical_call_fields_do_not_reparse_values(void) {
 typedef struct {
   unsigned count;
   unsigned saved_group[128], saved_member[128];
+  unsigned compared[128];
   unsigned decision[128], guard_source[128], outer_guard[128];
   unsigned captured[128], saved_byte[128];
   unsigned workers[128], arm[128], producer[128], forwarded[128];
@@ -130,6 +131,7 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
   CHECK(r->ordinal == n && n < 128);
   if (r->decision) {
     s->decision[n] = r->decision->identity;
+    s->compared[n] = r->decision->compared;
     s->guard_source[n] = r->decision->producer;
     if (r->decision->outer)
       s->outer_guard[n] = r->decision->outer->producer;
@@ -13203,7 +13205,24 @@ static void targeted_guard_is_not_implicitly_the_innermost(void) {
   st_policy_free(b);
 }
 
+static void comparison_identity_is_not_the_boolean_status(void) {
+  const char *s = "alpha; X=$?; true; if test \"$X\" -eq 7; then beta; fi; if "
+                  "test \"$X\" -eq bad; then wrong; else gamma; fi";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.extended_loops = true;
+  seen.status[0] = 7;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 3 && seen.compared[1] == 1 && !seen.guard_source[1] &&
+        !seen.compared[2]);
+}
+
 int main(void) {
+  comparison_identity_is_not_the_boolean_status();
   targeted_guard_is_not_implicitly_the_innermost();
   guard_source_cannot_be_substituted_by_constant_success();
   each_iteration_gets_a_fresh_guard_owner();
