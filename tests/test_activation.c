@@ -8873,6 +8873,30 @@ static void pipefail_is_read_at_each_reached_group(void) {
         !report.status && !report.last_pipeline.pipefail);
 }
 
+static void pipefail_query_can_drive_short_circuiting(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  act_program_t p = {.source = "okbad", .io = &io, .count = 4};
+  seen_t seen = {.status = {7, 1, 0}};
+  shell_act_report_t report;
+  p.ops[0] = (act_op_t){.kind = ACT_PIPELINE, .end = 4};
+  for (unsigned i = 1; i < 4; i++)
+    p.ops[i].kind = ACT_REQUEST;
+  p.ops[0] = (act_op_t){.kind = ACT_PIPE_QUERY};
+  p.count = 2;
+  p.ops[1].incoming = ACT_OR;
+  p.errexit = true;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 1 && report.status == 7);
+  seen = (seen_t){0};
+  p.pipefail = true;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        !seen.count && !report.status);
+  p.pipefail = false;
+  p.ops[1].incoming = ACT_ALWAYS;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        report.aborted && report.status == 1 && !seen.count);
+}
+
 static void single_pipe_and_logical_or_are_distinct(void) {
   bool both = false;
   unsigned next;
@@ -9015,6 +9039,7 @@ int main(void) {
   pipeline_syntax_is_opt_in_and_all_or_unknown();
   stage_group_owns_the_outer_connector();
   single_pipe_and_logical_or_are_distinct();
+  pipefail_query_can_drive_short_circuiting();
   pipefail_is_read_at_each_reached_group();
   pipe_both_copies_the_final_stdout();
   setup_failure_is_a_stage_not_an_external_result();

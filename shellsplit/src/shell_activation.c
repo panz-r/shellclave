@@ -326,6 +326,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       context.tested = true;
     bool setup_failed = false;
     unsigned char raw = op->value;
+    if (op->kind == ACT_PIPE_QUERY) {
+      raw = (unsigned char)!m->pipefail;
+      goto complete_command;
+    }
     if (op->kind == ACT_PIPE_OPTION) {
       m->pipefail = op->value != 0;
       current = (act_completion_t){0};
