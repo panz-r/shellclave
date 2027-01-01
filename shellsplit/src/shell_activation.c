@@ -2269,7 +2269,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           t->vectors |= 1u << j;
       }
       if (p->on_install) {
-        st = p->on_install(m->context, t);
+        st = p->on_install(m->context, t, m->registration.slots);
         if (st)
           return st;
       }

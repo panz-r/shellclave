@@ -5231,7 +5231,8 @@ static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
       a->result.finding == SG_ACT_CLEAR ? SG_EFFECT_NO_MATCH : SG_EFFECT_MATCH;
 }
 static shell_dep_error_t audit_install(void *opaque,
-                                       const shell_act_install_t *t) {
+                                       const shell_act_install_t *t,
+                                       const act_registration_t *slots) {
   audit_t *a = opaque;
   const sg_act_exit_rule_t *q = a->rule->exit_rule;
   if ((q->forbid_reset && t->kind == SHELL_ACT_TRAP_RESET) ||
@@ -5239,6 +5240,36 @@ static shell_dep_error_t audit_install(void *opaque,
       (q->forbid_replace && a->armed && t->kind == SHELL_ACT_TRAP_INSTALL) ||
       (q->write_limit && t->serial > q->write_limit))
     note(a, SG_ACT_EXIT_WRITE, t->site, t->requests);
+  if (t->kind == SHELL_ACT_TRAP_INSTALL) {
+    shell_source_span_t fields[SHELL_ACT_ARGS];
+    for (unsigned full = 0; full <= 1; ++full) {
+      const st_policy_t *trie = full ? q->frozen : q->heads;
+      if (!trie)
+        continue;
+      if (full && t->late) {
+        note(a, SG_ACT_EXIT_BINDING, t->site, t->requests);
+        break;
+      }
+      if (full)
+        for (unsigned j = 0; j < t->words; ++j)
+          fields[j] = slots[j].registered;
+      shell_act_request_t r = {.source = a->bank,
+                               .command = t->command,
+                               .args = {fields, full ? t->words : 0}};
+      char net[SG_EFFECT_MAX_PATH];
+      size_t n;
+      bool hit;
+      shell_dep_error_t st = shell_act_netargv(&r, net, sizeof net, &n);
+      if (st)
+        return st;
+      st_error_t err =
+          st_policy_match_view(trie, (st_netargv_view_t){net, n}, &hit);
+      if (err != ST_OK)
+        return err == ST_ERR_LIMIT ? SHELL_DEP_ETRUNC : SHELL_DEP_EUNMODELED;
+      if (!hit)
+        note(a, SG_ACT_EXIT_VALUE, t->site, t->requests);
+    }
+  }
   a->armed = t->kind == SHELL_ACT_TRAP_INSTALL;
   return SHELL_DEP_OK;
 }

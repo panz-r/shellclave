@@ -276,6 +276,7 @@ typedef struct {
   shell_act_match_ref_t parent;
   unsigned identity, activation, iteration, child, worker, ordinal;
 } act_match_event_t;
+struct act_registration;
 typedef struct {
   const char *source;
   /* Definition ranges precede the root entry point. */
@@ -287,7 +288,8 @@ typedef struct {
   shell_dep_error_t (*on_terminal)(void *, const shell_act_request_t *);
   shell_dep_error_t (*on_persist)(void *, const shell_act_request_t *);
   void (*on_print)(void *, const act_print_t *);
-  shell_dep_error_t (*on_install)(void *, const shell_act_install_t *);
+  shell_dep_error_t (*on_install)(void *, const shell_act_install_t *,
+                                  const struct act_registration *);
   void (*on_write)(void *, const char *, const act_write_t *);
   const shell_source_span_t *exit_pool;
   unsigned exit_pool_count;
@@ -610,7 +612,7 @@ typedef struct {
 bool act_action_decode(const char *source, shell_source_span_t word,
                        act_action_t *out) SHELL_NONNULL(1, 3);
 
-typedef struct {
+typedef struct act_registration {
   act_action_t action;
   shell_source_span_t registered;
   shell_act_glob_t origin;

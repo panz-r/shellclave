@@ -1772,6 +1772,10 @@ typedef struct {
 typedef struct {
   bool forbid_reset, forbid_ignore, forbid_replace;
   unsigned write_limit; /* Optional nonzero cap, includes reset and ignore. */
+  /* Optional separately borrowed tries. heads sees only argv[0].
+   * frozen sees the complete registration-time vector; requiring this
+   * view excludes every deferred operand, even one of equal value. */
+  const st_policy_t *heads, *frozen;
 } sg_act_exit_rule_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
