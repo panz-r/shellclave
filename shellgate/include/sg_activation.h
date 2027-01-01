@@ -2594,6 +2594,12 @@ typedef struct {
   unsigned min_moves, max_moves, max_move_failures; /* All shells. */
   shell_source_span_t final_cwd; /* Canonical root spelling when all complete
                                     paths agree, otherwise empty. */
+  /* Valid only on complete enumeration. Status sets are separate
+   * projections of routes with actual actions, never a Cartesian proof. */
+  sg_act_outcomes_t before_exit, exit_returns;
+  unsigned min_action_writes, max_action_writes, min_cleanup_peak,
+      max_cleanup_peak;
+  bool any_exit_action, all_exit_action;
   unsigned min_dispatches, max_dispatches, min_arms, max_arms, max_forced;
   /* Unions and intersections of final entry-position masks. Valid
    * only when complete; correlations still require a single route. */

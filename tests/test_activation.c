@@ -34036,7 +34036,42 @@ static void exit_protection_views(void) {
   st_policy_free(z);
 }
 
+static void exit_route_domains(void) {
+  const char *s = "make A && trap 'ack A' EXIT; exit 255";
+  shell_act_entry_t e = exit_entry;
+  st_policy_t *a = shape("make *"), *b = shape("ack *"), *z = shape("use *");
+  sg_act_resource_t create = {.set = 4}, cleaner = {.clear = 4}, other = {0};
+  sg_act_form_t f[] = {{.shape = a, .key = 1, .resource = &create},
+                       {.shape = b, .key = 1, .resource = &cleaner},
+                       {.shape = z, .key = 1, .resource = &other}};
+  sg_act_ledger_t ledger = {0};
+  sg_act_exit_rule_t policy = {.protect = 4};
+  sg_act_rule_t rule = {
+      .forms = f, .count = 3, .ledger = &ledger, .exit_rule = &policy};
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  f[0].alternative = true;
+  f[0].other = 3;
+  f[1].alternative = true;
+  f[1].other = 71;
+  cleaner.failure_clear = 4;
+  sg_act_paths_t paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.routes == 3 && paths.any_exit_action &&
+        !paths.all_exit_action && !paths.min_action_writes &&
+        paths.max_action_writes == 1 && !paths.min_cleanup_peak &&
+        paths.max_cleanup_peak == 1 &&
+        paths.before_exit.bits[3] == (UINT64_C(1) << 63) &&
+        paths.exit_returns.bits[0] == 1 && paths.exit_returns.bits[1] == 128);
+  f[0].alternative = false;
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.all_exit_action && paths.min_cleanup_peak == 1);
+  st_policy_free(a);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  exit_route_domains();
   exit_protection_views();
   exit_dispatch_views();
   exit_write_views();

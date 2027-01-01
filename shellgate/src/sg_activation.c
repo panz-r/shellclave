@@ -6694,6 +6694,10 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
   bool first_dir = true;
   unsigned min_groups = UINT32_MAX, max_groups = 0, min_masked = UINT32_MAX,
            max_masked = 0;
+  sg_act_outcomes_t before_exit = {{0}}, exit_returns = {{0}};
+  unsigned min_action_writes = UINT32_MAX, max_action_writes = 0,
+           min_cleanup_peak = UINT32_MAX, max_cleanup_peak = 0;
+  bool any_action = false, all_action = true;
   unsigned min_dispatches = UINT32_MAX, max_dispatches = 0,
            min_arms = UINT32_MAX, max_arms = 0, max_forced = 0;
   unsigned char choices[2 * SHELL_ACT_EVENTS + 4 * ACT_STEPS + 2] = {0};
@@ -6959,6 +6963,22 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       min_masked = report->masked_pipelines;
     if (report->masked_pipelines > max_masked)
       max_masked = report->masked_pipelines;
+    if (report->action_ran) {
+      any_action = true;
+      unsigned byte = report->before_action;
+      before_exit.bits[byte / 64u] |= UINT64_C(1) << (byte % 64u);
+      byte = report->action_raw;
+      exit_returns.bits[byte / 64u] |= UINT64_C(1) << (byte % 64u);
+    } else
+      all_action = false;
+    if (report->action_writes < min_action_writes)
+      min_action_writes = report->action_writes;
+    if (report->action_writes > max_action_writes)
+      max_action_writes = report->action_writes;
+    if (a.result.peak_cleanup < min_cleanup_peak)
+      min_cleanup_peak = a.result.peak_cleanup;
+    if (a.result.peak_cleanup > max_cleanup_peak)
+      max_cleanup_peak = a.result.peak_cleanup;
     if (report->dispatches < min_dispatches)
       min_dispatches = report->dispatches;
     if (report->dispatches > max_dispatches)
@@ -7055,6 +7075,14 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       memcpy(result.replaced, replaced, sizeof replaced);
       memcpy(result.normal, normal, sizeof normal);
       memcpy(result.aborted, aborted, sizeof aborted);
+      result.before_exit = before_exit;
+      result.exit_returns = exit_returns;
+      result.any_exit_action = any_action;
+      result.all_exit_action = all_action;
+      result.min_action_writes = min_action_writes;
+      result.max_action_writes = max_action_writes;
+      result.min_cleanup_peak = min_cleanup_peak;
+      result.max_cleanup_peak = max_cleanup_peak;
       result.min_dispatches = min_dispatches;
       result.masks_known = entry->track_mask;
       memcpy(result.zero_masks, terminal_masks[0], sizeof result.zero_masks);
