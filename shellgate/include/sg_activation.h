@@ -447,6 +447,7 @@ typedef struct {
   /* Count physical records, including a nonempty unterminated tail. */
   bool records;
   unsigned char delimiter;
+  bool require_full; /* Insufficient bytes or records are a violation. */
 } sg_act_consume_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1142,6 +1143,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_CONSUME_SHORT,
   SG_ACT_RECEIPT_CALL,
   SG_ACT_RECEIPT_PASS,
   SG_ACT_RECEIPT_STALE,
