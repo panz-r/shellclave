@@ -2988,6 +2988,15 @@ static shell_dep_error_t companion_event(audit_t *a,
       return SHELL_DEP_OK;
     }
   }
+  if (f->companion->guarded) {
+    const shell_act_decision_t *d = r->decision;
+    while (d && d->parsed != v->identity)
+      d = d->outer;
+    if (!d) {
+      note(a, SG_ACT_OPTION_GUARD, r->site, r->ordinal);
+      return SHELL_DEP_OK;
+    }
+  }
   if (!permits_byte(f->companion->accepted, f->raw))
     return SHELL_DEP_OK;
   unsigned k = (v->identity - 1u) / 64u;
