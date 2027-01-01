@@ -3616,7 +3616,30 @@ static void replacing_a_profile_removes_prior_unknowns(void) {
   st_policy_free(p);
 }
 
+static void first_write_is_not_a_global_freeze(void) {
+  st_policy_t *p = shape("fetch * *");
+  sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
+  sg_act_form_t f = {.shape = p, .settings = &cfg, .raw = 18};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .check_settings = true};
+  sg_act_option_t options[] = {
+      {.word = {"--off", 5}, .delta = {.mask = 3}},
+      {.word = {"--on", 4}, .delta = {.mask = 3, .on = 3}}};
+  cfg.options = options;
+  cfg.option_count = 2;
+  cfg.first_option = 1;
+  const char *s = "fetch --off --on";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).setting_bits == 1);
+  s = "fetch --on --off";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).setting_bits == 2);
+  options[0].delta.unknown = 1;
+  s = "fetch --off --on";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  first_write_is_not_a_global_freeze();
   replacing_a_profile_removes_prior_unknowns();
   fixed_footer_cannot_complete_a_dangling_option();
   operand_boundary_respects_consumed_payloads();

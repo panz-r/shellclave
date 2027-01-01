@@ -86,7 +86,11 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
     dest->written &= ~hit->clear;
     dest->on &= ~hit->clear;
     dest->unknown &= ~hit->clear;
-    sg_act_overlay(dest, hit->delta);
+    uint32_t frozen =
+        hit->configuration ? 0 : dest->written & spec->first_option;
+    sg_act_delta_t update = hit->delta;
+    update.mask &= ~frozen;
+    sg_act_overlay(dest, update);
     if (hit->values && (!hit->bare || hit->word.length != arg.length)) {
       shell_source_span_t value = arg;
       if (hit->word.length < arg.length) {
@@ -103,6 +107,7 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
           sg_act_decode(hit->values, r->source + value.start, value.length, &d);
       if (st != SHELL_DEP_OK)
         return st;
+      d.mask &= ~frozen;
       sg_act_overlay(dest, d);
     }
   }
