@@ -620,6 +620,10 @@ typedef struct {
    * this invocation must stay local to it or a descendant. A separate
    * synchronous child cannot write back to the parent. */
   sg_effect_operand_bytes_t local_name;
+  /* On normal return compare modeled glob flags, pipefail and
+   * character mode after local restoration. This does not forbid
+   * temporary changes and does not compare unmodeled shell state. */
+  bool restore_options;
 } sg_act_frame_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -834,6 +838,7 @@ typedef enum {
   SG_ACT_HELPER,
   SG_ACT_FUNCTION,
   SG_ACT_FRAME_RESULT,
+  SG_ACT_FRAME_OPTIONS,
   SG_ACT_FRAME_STORE,
   SG_ACT_FRAME_SETUP,
   SG_ACT_FRAME_HANDLE,

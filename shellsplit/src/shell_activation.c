@@ -1201,6 +1201,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           return st;
       }
       unsigned setup_base = m->report.setup_failures;
+      unsigned entry_options = m->options, entry_mode = m->mode;
+      bool entry_pipefail = m->pipefail;
       m->call = &active;
       m->activations[m->stack.depth] = m->report.calls;
       if (m->stack.depth > m->report.peak_depth)
@@ -1233,8 +1235,11 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         const act_frame_t *done = &m->stack.frames[level - 1u];
         shell_act_args_t remaining = {done->values.fields + done->offset,
                                       done->values.count - done->offset};
-        st = p->on_unwind(m->context, p->source, &active, child, remaining,
-                          m->report.setup_failures - setup_base);
+        st =
+            p->on_unwind(m->context, p->source, &active, child, remaining,
+                         m->report.setup_failures - setup_base,
+                         entry_options == m->options && entry_mode == m->mode &&
+                             entry_pipefail == m->pipefail);
       }
       m->call = active.caller;
       act_leave(&m->stack);

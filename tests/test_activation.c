@@ -12389,7 +12389,29 @@ static void dynamic_scope_requires_a_real_local_owner(void) {
   CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
 }
 
+static void option_contract_distinguishes_local_flags_from_shopt_leaks(void) {
+  const char *s = "f(){ local -; set -f; return 7; }; f";
+  shell_act_entry_t e = clean;
+  sg_act_frame_t frame = {.definition = FIELD(0, 1)};
+  sg_act_rule_t rule = {.frame = &frame};
+  frame.restore_options = true;
+  shell_act_directory_t dir = {0};
+  e.directory = &dir;
+  e.bank_size = strlen(s);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "f(){ local -; shopt -s nullglob; }; f";
+  e.bank_size = strlen(s);
+  sg_act_result_t result = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(result.finding == SG_ACT_FRAME_OPTIONS);
+  s = "f(){ ( shopt -s nullglob ); }; f";
+  e.subshells = true;
+  e.bank_size = strlen(s);
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+}
+
 int main(void) {
+  option_contract_distinguishes_local_flags_from_shopt_leaks();
   dynamic_scope_requires_a_real_local_owner();
   failed_setup_is_not_an_absent_or_successful_command();
   reopening_the_same_path_does_not_preserve_a_function_handle();
