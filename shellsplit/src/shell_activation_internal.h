@@ -55,7 +55,12 @@ typedef struct {
  * positions are tested regardless of which suffix later executes. */
 act_context_t act_context(act_link_t incoming, act_link_t following,
                           bool inherited, unsigned char previous);
-typedef enum { ACT_FALLTHROUGH, ACT_RETURN, ACT_ABORT } act_exit_t;
+typedef enum {
+  ACT_FALLTHROUGH,
+  ACT_RETURN,
+  ACT_ABORT,
+  ACT_TERMINATE
+} act_exit_t;
 typedef struct {
   unsigned char byte;
   act_exit_t reason;
@@ -76,6 +81,8 @@ typedef enum {
   ACT_LOCAL,
   ACT_SAVE_JOB,
   ACT_WAIT,
+  ACT_TERMINATE_LAST,
+  ACT_TERMINATE_BYTE,
   ACT_RETURN_BYTE,
   ACT_IF,
   ACT_FOR,

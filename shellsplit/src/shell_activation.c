@@ -142,6 +142,7 @@ typedef struct {
   act_stack_t stack;
   act_jobs_t jobs;
   act_registration_t registration;
+  unsigned exit_depth, exit_activation;
   unsigned mode;
   /* One reusable save area. Nested asynchronous submissions are not
    * admitted; synchronous nested frames see the same worker state. */
@@ -273,6 +274,16 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         break;
       continue;
     }
+    if (op->kind == ACT_TERMINATE_LAST || op->kind == ACT_TERMINATE_BYTE) {
+      if (!m->worker) {
+        m->exit_depth = m->stack.depth;
+        m->exit_activation = m->activations[m->exit_depth];
+      }
+      current = (act_completion_t){
+          .byte = op->kind == ACT_TERMINATE_LAST ? current.byte : op->value,
+          .reason = ACT_TERMINATE};
+      break;
+    }
     if (op->kind == ACT_RETURN_BYTE || op->kind == ACT_RETURN_LAST) {
       if (!m->stack.depth)
         return SHELL_DEP_EUNMODELED;
@@ -381,11 +392,14 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       act_completion_t child = current;
       st = walk(m, p->defs[d].begin, p->defs[d].end, context.tested, NULL,
                 &child);
-      act_unbind(&m->jobs, m->stack.depth);
+      /* Bash unwinds functions before an ordinary shell exit, but an
+       * explicit exit runs EXIT with its active dynamic environment. */
+      if (child.reason != ACT_TERMINATE)
+        act_unbind(&m->jobs, m->stack.depth);
       act_leave(&m->stack);
       if (st != SHELL_DEP_OK)
         return st;
-      if (child.reason == ACT_ABORT) {
+      if (child.reason == ACT_ABORT || child.reason == ACT_TERMINATE) {
         current = child;
         break;
       }
@@ -443,6 +457,7 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
   shell_dep_error_t st = walk(&m, p->entry, p->count, false, NULL, &result);
   if (st != SHELL_DEP_OK)
     return st;
+  m.report.explicit_exit = result.reason == ACT_TERMINATE;
   m.report.launches = m.jobs.issued;
   m.report.pending = m.jobs.live;
   m.report.peak_pending = m.jobs.peak;
@@ -464,6 +479,8 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
                                    .character_mode = m.mode,
                                    .live = m.jobs.live,
                                    .exit_action = true,
+                                   .depth = m.exit_depth,
+                                   .activation = m.exit_activation,
                                    .captured =
                                        reg->action.kind == ACT_EXIT_CAPTURE,
                                    .registered_known = reg->known,
@@ -905,10 +922,11 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
         return SHELL_DEP_EUNMODELED;
       op.kind = ACT_WAIT;
       p->uses_jobs = true;
-    } else if (spelling(s, r->head, "return")) {
-      if (!function || r->count > 1)
+    } else if (spelling(s, r->head, "exit") || spelling(s, r->head, "return")) {
+      bool terminate = spelling(s, r->head, "exit");
+      if ((!terminate && !function) || r->count > 1)
         return SHELL_DEP_EUNMODELED;
-      op.kind = ACT_RETURN_LAST;
+      op.kind = terminate ? ACT_TERMINATE_LAST : ACT_RETURN_LAST;
       if (r->count) {
         const act_word_t *w = r->words;
         unsigned cursor = 0, value;
@@ -917,7 +935,7 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
                            &value) ||
             cursor != w->bytes.length || value > 255u)
           return SHELL_DEP_EUNMODELED;
-        op.kind = ACT_RETURN_BYTE;
+        op.kind = terminate ? ACT_TERMINATE_BYTE : ACT_RETURN_BYTE;
         op.value = (unsigned char)value;
       }
     } else if (spelling(s, r->head, "true") || spelling(s, r->head, "false") ||

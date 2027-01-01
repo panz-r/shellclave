@@ -1592,7 +1592,29 @@ static void deferred_action_uses_ordinary_post_unwind_scope(void) {
         !seen.count);
 }
 
+static void explicit_exit_sees_the_exiting_function(void) {
+  const char *s =
+      "f(){ local id=B; exit 7; }; id=A; trap 'receipt \"$id\"' EXIT; f; id=C";
+  shell_act_report_t report;
+  seen_t seen = {.status = {9}};
+  CHECK(shell_act_analyze(s, strlen(s), &exit_entry, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        s[seen.arg[0]] == 'B' && seen.depth[0] == 1 && report.explicit_exit &&
+        report.status == 7 && report.action_raw == 9);
+  s = "id=A; trap \"receipt $id\" EXIT; false; exit; id=C";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &exit_entry, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        report.explicit_exit && report.status == 1);
+  s = "f(){ exit 19; }; f & wait \"$!\"";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &job_entry, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        !report.explicit_exit && report.status == 19);
+}
+
 int main(void) {
+  explicit_exit_sees_the_exiting_function();
   deferred_action_uses_ordinary_post_unwind_scope();
   action_raw_failure_does_not_replace_a_normal_exit_unconditionally();
   only_the_final_reached_exit_disposition_runs();
