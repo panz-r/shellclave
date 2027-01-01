@@ -1520,7 +1520,9 @@ typedef struct {
   /* Independent service projections, valid only when complete. */
   uint64_t may_live, must_live, may_durable, must_durable;
   uint64_t min_elapsed,
-      max_elapsed;            /* Extrema of route bounds, not actual times. */
+      max_elapsed; /* Extrema of route bounds, not actual times. */
+  uint64_t min_bytes, max_bytes, min_records,
+      max_records;            /* Selected transcript, complete walks only. */
   uint64_t may_ack, must_ack; /* Only on complete walks. */
   uint64_t may_deliver,
       must_deliver;             /* Credited physical rows on complete walks. */

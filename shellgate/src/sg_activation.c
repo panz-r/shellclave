@@ -3740,6 +3740,8 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
   uint64_t may_live = 0, must_live = UINT64_MAX, may_durable = 0,
            must_durable = UINT64_MAX;
   uint64_t min_elapsed = UINT64_MAX, max_elapsed = 0;
+  uint64_t min_bytes = UINT64_MAX, max_bytes = 0, min_records = UINT64_MAX,
+           max_records = 0;
   uint64_t may_ack = 0, must_ack = UINT64_MAX;
   uint64_t may_deliver = 0, must_deliver = UINT64_MAX;
   uint64_t may_read = 0, must_read = UINT64_MAX;
@@ -3803,6 +3805,14 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
       min_elapsed = a.result.elapsed;
     if (a.result.elapsed > max_elapsed)
       max_elapsed = a.result.elapsed;
+    if (a.result.emitted < min_bytes)
+      min_bytes = a.result.emitted;
+    if (a.result.emitted > max_bytes)
+      max_bytes = a.result.emitted;
+    if (a.result.records < min_records)
+      min_records = a.result.records;
+    if (a.result.records > max_records)
+      max_records = a.result.records;
     may_ack |= a.result.acknowledged;
     must_ack &= a.result.acknowledged;
     may_deliver |= a.result.delivered;
@@ -3864,6 +3874,10 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
       result.must_durable = must_durable;
       result.min_elapsed = min_elapsed;
       result.max_elapsed = max_elapsed;
+      result.min_bytes = min_bytes;
+      result.max_bytes = max_bytes;
+      result.min_records = min_records;
+      result.max_records = max_records;
       result.may_ack = may_ack;
       result.must_ack = must_ack;
       result.may_deliver = may_deliver;

@@ -18967,7 +18967,32 @@ static void cancellation_limits_source_demands(void) {
   CHECK(got.finding == SG_ACT_STREAM_OPERAND);
 }
 
+static void failed_opens_are_separate_transcripts(void) {
+  const char *s = "printf 'ok\\n' >log || printf recovery";
+  shell_act_entry_t e = clean;
+  shell_act_io_t io = {.print_stream = true,
+                       .read_mask = 1,
+                       .write_mask = 6,
+                       .resolve = io_answer};
+  e.io = &io;
+  e.scalar_output = true;
+  e.extended_loops = true;
+  e.brace_groups = true;
+  sg_act_transcript_t stream = {.delimiter = '\n'};
+  sg_act_rule_t rule = {.stream = &stream};
+  io.either = both_open;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_UNKNOWN);
+  sg_act_paths_t paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.routes == 2 && paths.min_records == 0 &&
+        paths.max_records == 1 && paths.min_bytes == 3 && paths.max_bytes == 8);
+  stream.one_record = true;
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(!paths.complete && paths.witness.finding == SG_ACT_STREAM_FRAME);
+}
+
 int main(void) {
+  failed_opens_are_separate_transcripts();
   cancellation_limits_source_demands();
   transcript_follows_format_origin();
   empty_number_writes_zero_but_fails();
