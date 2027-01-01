@@ -59,4 +59,19 @@ shell_dep_error_t act_pipe_shape(const act_program_t *p, unsigned begin,
   }
   return SHELL_DEP_OK;
 }
+bool act_pipe_link(const char *s, unsigned pos, unsigned end, bool *both,
+                   unsigned *after) {
+  if (pos == end || s[pos++] != '|' || (pos < end && s[pos] == '|'))
+    return false;
+  bool merge = pos < end && s[pos] == '&';
+  if (merge)
+    ++pos;
+  while (pos < end && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\n'))
+    ++pos;
+  if (pos == end || s[pos] == ';' || s[pos] == '|' || s[pos] == '&')
+    return false;
+  *both = merge;
+  *after = pos;
+  return true;
+}
 /* Pipeline lowering. */

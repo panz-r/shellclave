@@ -8873,7 +8873,18 @@ static void pipefail_is_read_at_each_reached_group(void) {
         !report.status && !report.last_pipeline.pipefail);
 }
 
+static void single_pipe_and_logical_or_are_distinct(void) {
+  bool both = false;
+  unsigned next;
+  CHECK(act_pipe_link("|& \n b", 0, 6, &both, &next) && both && next == 5);
+  CHECK(act_pipe_link("| b", 0, 3, &both, &next) && !both && next == 2);
+  CHECK(!act_pipe_link("|| b", 0, 4, &both, &next));
+  CHECK(!act_pipe_link("|\n", 0, 2, &both, &next));
+  CHECK(!act_pipe_link("| ;x", 0, 4, &both, &next));
+}
+
 int main(void) {
+  single_pipe_and_logical_or_are_distinct();
   pipefail_is_read_at_each_reached_group();
   pipe_both_copies_the_final_stdout();
   setup_failure_is_a_stage_not_an_external_result();
