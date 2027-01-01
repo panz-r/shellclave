@@ -172,6 +172,7 @@ typedef struct {
 typedef struct {
   sg_trace_t *trace;
   const sg_act_rule_t *rule;
+  const char *bank;
   size_t bank_size;
   const shell_act_args_t *inputs;
   sg_parallel_t *parallel;
@@ -3524,6 +3525,16 @@ static void audit_remaining(void *opaque, const char *s, shell_act_args_t left,
          requests);
 }
 static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
+  if (a->rule->final_directory && !a->result.report.blocked) {
+    shell_act_request_t terminal = {.ordinal = a->result.report.requests};
+    shell_dep_error_t st = check_place(a, a->bank, a->result.report.cwd,
+                                       a->rule->final_directory, &terminal);
+    if (st) {
+      a->result.status = SG_EFFECT_UNKNOWN;
+      a->result.analysis = st;
+      return;
+    }
+  }
   if (a->rule->transfer && a->rule->transfer->require_launch &&
       a->result.report.image_failures)
     note(a, SG_ACT_TRANSFER_FAILED, a->result.report.failed_image,
@@ -4242,6 +4253,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
       p.on_terminal = audit_terminal;
     if (rule->changes)
       p.on_directory = directory_visit;
+    a.bank = source;
     p.on_open = audit_open;
     if (rule->stream)
       p.on_print = audit_print;
@@ -4392,6 +4404,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       p.on_terminal = audit_terminal;
     if (rule->changes)
       p.on_directory = directory_visit;
+    a.bank = source;
     p.on_open = audit_open;
     if (rule->stream)
       p.on_print = audit_print;

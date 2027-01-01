@@ -1418,8 +1418,9 @@ typedef struct {
 typedef struct {
   uint64_t id;
   /* Borrow through evaluation. Empty grants forbid every source read. */
-  const sg_act_place_t *changes; /* Borrow a constraint on each reached
-                                    successful cd, including child changes. */
+  const sg_act_place_t *changes;         /* Borrow a constraint on each reached
+                                            successful cd, including child changes. */
+  const sg_act_place_t *final_directory; /* Root at exit or handoff. */
   bool check_sources;
   const sg_act_transfer_t *transfer; /* Optional root handoff contract. */
   /* Optional external-tool scope. Borrow a strictly increasing set

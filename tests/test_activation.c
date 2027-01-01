@@ -25536,7 +25536,32 @@ directory_boundary_detects_temporary_escape_and_ignores_failed_cd(void) {
   st_policy_free(p);
 }
 
+static void
+root_location_obligation_sees_early_replacement_and_no_later_restoration(void) {
+  const char *s = "( cd /work ); cd /out; exec clean file; cd /work/work";
+  unsigned n = 48;
+  shell_act_navigation_t loc = {.cwd = FIELD(n, 5)};
+  shell_act_entry_t e = clean;
+  e.location = &loc;
+  e.bank_size = strlen(s);
+  loc.change = nav_answer;
+  st_policy_t *p = shape("clean *");
+  sg_act_form_t f = {.shape = p, .key = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  e.subshells = true;
+  e.handoffs = true;
+  f.handoff = true;
+  sg_act_place_t place = {.root = {"/work", 5}};
+  rule.final_directory = &place;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_DIRECTORY && got.report.replaced);
+  place.root = (sg_effect_operand_bytes_t){"/out", 4};
+  CHECK(sg_act_paths(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+}
+
 int main(void) {
+  root_location_obligation_sees_early_replacement_and_no_later_restoration();
   directory_boundary_detects_temporary_escape_and_ignores_failed_cd();
   directory_restore_is_per_activation_not_per_definition();
   cleanup_requires_a_real_entry_location_not_a_lexical_fallback();
