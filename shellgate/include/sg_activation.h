@@ -2299,7 +2299,11 @@ typedef struct {
       max_records;            /* Selected transcript, complete walks only. */
   uint64_t may_ack, must_ack; /* Only on complete walks. */
   uint64_t may_deliver,
-      must_deliver;             /* Credited physical rows on complete walks. */
+      must_deliver; /* Credited physical rows on complete walks. */
+  /* Valid only for complete route sets. Peak resident size includes
+   * retained siblings at the moment of each reached bulk write. */
+  unsigned min_fills, max_fills, min_peak_population, max_peak_population;
+  uint64_t may_render, must_render, may_skip, must_skip;
   uint64_t may_read, must_read; /* Physical queue rows, only when complete. */
   uint32_t may_process, must_process, may_retire, must_retire;
   sg_act_result_t witness;

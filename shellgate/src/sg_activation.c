@@ -5492,6 +5492,10 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
            max_records = 0;
   uint64_t may_ack = 0, must_ack = UINT64_MAX;
   uint64_t may_deliver = 0, must_deliver = UINT64_MAX;
+  unsigned min_fills = UINT32_MAX, max_fills = 0, min_population = UINT32_MAX,
+           max_population = 0;
+  uint64_t may_render = 0, must_render = UINT64_MAX, may_skip = 0,
+           must_skip = UINT64_MAX;
   uint64_t may_read = 0, must_read = UINT64_MAX;
   uint32_t may_process = 0, must_process = UINT32_MAX, may_retire = 0,
            must_retire = UINT32_MAX;
@@ -5635,6 +5639,18 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
     must_ack &= a.result.acknowledged;
     may_deliver |= a.result.delivered;
     must_deliver &= a.result.delivered;
+    if (a.result.fills < min_fills)
+      min_fills = a.result.fills;
+    if (a.result.fills > max_fills)
+      max_fills = a.result.fills;
+    if (a.result.peak_population < min_population)
+      min_population = a.result.peak_population;
+    if (a.result.peak_population > max_population)
+      max_population = a.result.peak_population;
+    may_render |= a.result.rendered_rows;
+    must_render &= a.result.rendered_rows;
+    may_skip |= a.result.skipped_rows;
+    must_skip &= a.result.skipped_rows;
     may_read |= a.result.read_rows;
     must_read &= a.result.read_rows;
     may_process |= a.result.input_mask;
@@ -5765,6 +5781,14 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       result.must_ack = must_ack;
       result.may_deliver = may_deliver;
       result.must_deliver = must_deliver;
+      result.min_fills = min_fills;
+      result.max_fills = max_fills;
+      result.min_peak_population = min_population;
+      result.max_peak_population = max_population;
+      result.may_render = may_render;
+      result.must_render = must_render;
+      result.may_skip = may_skip;
+      result.must_skip = must_skip;
       result.may_read = may_read;
       result.must_read = must_read;
       result.may_process = may_process;
