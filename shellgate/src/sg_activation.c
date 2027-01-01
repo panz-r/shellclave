@@ -3270,10 +3270,14 @@ static void audit_print(void *opaque, const act_print_t *event) {
   audit_t *a = opaque;
   const sg_act_transcript_t *q = a->rule->stream;
   shell_source_span_t path = event->output->path;
-  if (q->path.length &&
-      (path.length != q->path.length ||
-       memcmp(q->path.data, event->source + path.start, path.length)))
-    return;
+  if (q->path.length || q->inherited) {
+    bool selected =
+        q->path.length && path.length == q->path.length &&
+        !memcmp(q->path.data, event->source + path.start, path.length);
+    if (!selected && (event->output->mode != SHELL_ACT_INHERITED ||
+                      !(q->inherited & (1u << (event->output->origin - 1u)))))
+      return;
+  }
   const shell_act_bytes_t *bytes = event->bytes;
   uint64_t offset = a->result.emitted;
   a->result.emitted += bytes->length;
