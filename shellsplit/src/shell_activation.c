@@ -617,6 +617,13 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
     }
     if (job_ref(s, x, true, &name) && name.length) {
       const act_binding_t *b = act_lookup(&m->jobs, s, name);
+      if (b && b->kind == ACT_BIND_RESULT) {
+        act_status_subject(b->result.byte, numbers + j);
+        values[j] = (shell_conditional_value_t){numbers[j].bytes,
+                                                numbers[j].length, true};
+        sources[j] = b->result.source;
+        continue;
+      }
       if (known_unset(m, name)) {
         values[j] = (shell_conditional_value_t){s, 0, true};
         continue;
