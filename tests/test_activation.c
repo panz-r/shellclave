@@ -10412,7 +10412,57 @@ static void conditional_open_preserves_failed_prefix_semantics(void) {
         SHELL_DEP_OK);
 }
 
+static void shift_defaults_do_not_consume_on_failure(void) {
+  shell_act_entry_t e = clean;
+  e.parameter_choices = true;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  const char *s;
+  e.extended_loops = true;
+  s = "f(){ shift \"${1:-1}\"; alpha \"$@\"; }; f \"\" hi; f 2 hi";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 2 && seen.fields[0] == 1 && !seen.fields[1]);
+  s = "f(){ shift \"${1:-1}\" || alpha \"$@\"; }; f 3 hi";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.fields[0] == 2);
+  s = "f(){ shift \"${1:-x}\"; }; f";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) !=
+        SHELL_DEP_OK);
+}
+
+static void conditional_transfer_reaches_the_intended_loop(void) {
+  shell_act_entry_t e = clean;
+  e.parameter_choices = true;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  const char *s;
+  e.extended_loops = true;
+  s = "N=; for x in a b; do for y in c d; do alpha; break \"${N:-2}\"; done; "
+      "beta; done";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1);
+  s = "N=2; for x in a b; do for y in c d; do alpha; continue \"${N:-1}\"; "
+      "done; beta; done";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 2);
+  s = "N=; for x in a; do break \"${N:-0}\"; done";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) !=
+        SHELL_DEP_OK);
+}
+
 int main(void) {
+  conditional_transfer_reaches_the_intended_loop();
+  shift_defaults_do_not_consume_on_failure();
   conditional_open_preserves_failed_prefix_semantics();
   case_choice_is_not_recomputed_after_a_write();
   loop_choices_are_resolved_once_per_owner();
