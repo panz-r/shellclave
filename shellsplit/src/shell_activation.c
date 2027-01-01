@@ -1314,13 +1314,24 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         unsigned events = view.count ? view.count : 1u;
         if (events > ACT_STEPS - m->report.input_events)
           return SHELL_DEP_ETRUNC;
-        if (view.skipped && p->on_record)
-          return SHELL_DEP_EUNMODELED;
+
         batch.prior_events = m->report.input_events;
         st = act_batch_store(&m->jobs, p, &batch, &view);
         if (st)
           return st;
         if (p->on_record) {
+          if (view.skipped) {
+            shell_act_record_t skip = {.start = *cursor, .next = view.first};
+            act_record_event_t event = {.discarded = true,
+                                        .record = &skip,
+                                        .site = op->site,
+                                        .iteration = m->iteration,
+                                        .feed = key,
+                                        .origin = handle->origin,
+                                        .ordinal = m->report.requests,
+                                        .fd = input_fd};
+            p->on_record(m->context, &event);
+          }
           shell_source_span_t bytes = inputs->feeds[key].bytes;
           for (unsigned j = 0; j < events; j++) {
             shell_act_record_t item = {

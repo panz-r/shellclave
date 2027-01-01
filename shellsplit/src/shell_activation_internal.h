@@ -240,6 +240,7 @@ typedef struct {
   unsigned ordinal;
 } act_print_t;
 typedef struct {
+  bool discarded;   /* One skipped interval; carries no field provenance. */
   bool split_array; /* Actual read -a fields, not fixed target slots. */
   bool partial; /* Unterminated bulk item, independent of builtin success. */
   const shell_act_record_t *record;

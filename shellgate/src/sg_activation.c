@@ -4985,6 +4985,16 @@ static void audit_record(void *opaque, const act_record_event_t *event) {
   const shell_act_record_t *r = event->record;
   if (q->feed != event->feed)
     return;
+  if (event->discarded) {
+    a->result.discarded_bytes += r->next - r->start;
+    if (q->forbid_skip)
+      note(a, SG_ACT_QUEUE_DISCARD, event->site, event->ordinal);
+    if (a->trace && a->trace->view->reads && !a->trace->error) {
+      unsigned skip[] = {event->fd, r->start, r->next};
+      a->trace->error = sg_trace_put(a->trace, 51, skip, sizeof skip);
+    }
+    return;
+  }
   if (a->trace && a->trace->view->reads && !a->trace->error) {
     unsigned row[] = {event->fd, r->start, r->next, r->status};
     a->trace->error = sg_trace_put(a->trace, 29, row, sizeof row);
