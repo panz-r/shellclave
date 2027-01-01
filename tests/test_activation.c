@@ -25752,7 +25752,25 @@ forked_masks_are_not_parent_state_and_bad_stage_modes_still_fail(void) {
         r.status == 1 && r.mask == 022 && r.last_pipeline.bytes[0] == 1);
 }
 
+static void mask_queries_emit_exact_octal_and_symbolic_permission_lines(void) {
+  const char *s = "umask; umask -p; umask 077; umask -Sp; umask -S >&2";
+  shell_act_entry_t e = clean;
+  e.track_mask = true;
+  e.initial_mask = 022;
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  io.print_stream = true;
+  sg_act_transcript_t stream = {
+      .inherited = 2,
+      .exact = {"0022\numask 0022\numask -S u=rwx,g=,o=\n", 37}};
+  sg_act_rule_t rule = {.stream = &stream};
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.report.prints == 4 &&
+        got.emissions == 3 && got.report.mask == 077);
+}
+
 int main(void) {
+  mask_queries_emit_exact_octal_and_symbolic_permission_lines();
   forked_masks_are_not_parent_state_and_bad_stage_modes_still_fail();
   setter_own_redirections_use_the_previous_mask();
   mode_selection_uses_current_positional_and_scalar_values();

@@ -937,6 +937,57 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   m->report.printed_bytes += bytes.length;
   return SHELL_DEP_OK;
 }
+/* One four-digit octal word or three symbolic clauses. Even the
+ * longest reusable line is bounded independently of source length. */
+static SHELL_NONNULL(4) void mask_line(unsigned mask, bool symbolic,
+                                       bool reusable, shell_act_bytes_t *out) {
+  char *q = out->bytes;
+  if (reusable) {
+    memcpy(q, "umask ", 6);
+    q += 6;
+    if (symbolic) {
+      memcpy(q, "-S ", 3);
+      q += 3;
+    }
+  }
+  if (!symbolic) {
+    *q++ = '0';
+    for (unsigned i = 3; i; i--)
+      *q++ = (char)('0' + ((mask >> (3u * (i - 1u))) & 7u));
+  } else
+    for (unsigned j = 0; j < 3; j++) {
+      if (j)
+        *q++ = ',';
+      *q++ = "ugo"[j];
+      *q++ = '=';
+      for (unsigned bit = 0; bit < 3; bit++)
+        if (!(mask & (0400u >> (3u * j + bit))))
+          *q++ = "rwx"[bit];
+    }
+  *q++ = '\n';
+  out->length = (unsigned)(q - out->bytes);
+}
+static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
+    mask_output(act_machine_t *m, const act_op_t *op,
+                const shell_act_fds_t *fds, unsigned mask, bool symbolic,
+                bool reusable) {
+  const act_program_t *p = m->program;
+  if (!p->io || !p->io->print_stream || !fds->slot[1].writable || m->stage ||
+      m->worker)
+    return SHELL_DEP_EUNMODELED;
+  shell_act_bytes_t bytes = {0};
+  mask_line(mask, symbolic, reusable, &bytes);
+  if (p->on_print)
+    p->on_print(m->context, &(act_print_t){p->source,
+                                           op->site,
+                                           &fds->slot[1],
+                                           &bytes,
+                                           {0},
+                                           m->report.requests});
+  ++m->report.prints;
+  m->report.printed_bytes += bytes.length;
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                               bool tested, const shell_source_span_t *iterator,
                               act_completion_t *out) {
@@ -1233,8 +1284,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       goto complete_command;
     }
     if (op->kind == ACT_MASK) {
+      shell_act_fds_t local = m->fds;
       if (op->actions || op->pipe_both) {
-        shell_act_fds_t local = m->fds;
         bool ok;
         shell_dep_error_t setup = act_setup(p, op, &m->jobs, args, &m->report,
                                             &local, m->worker, &ok);
@@ -1256,12 +1307,39 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                            args, iterator, &values);
       if (expanded)
         return expanded;
-      unsigned first =
-          values.count && spelling(p->source, values.fields[0], "--") ? 1u : 0u;
-      if (first >= values.count)
+      unsigned first = 0;
+      bool symbolic = false, reusable = false, ended = false;
+      while (first < values.count) {
+        shell_source_span_t word = values.fields[first];
+        if (word.length < 2 || p->source[word.start] != '-')
+          break;
+        ++first;
+        if (spelling(p->source, word, "--")) {
+          ended = true;
+          break;
+        }
+        for (unsigned j = 1; j < word.length; j++) {
+          char flag = p->source[word.start + j];
+          if (flag == 'S')
+            symbolic = true;
+          else if (flag == 'p')
+            reusable = true;
+          else
+            return SHELL_DEP_EUNMODELED;
+        }
+      }
+      if (first == values.count) {
+        shell_dep_error_t output = mask_output(
+            m, op, &local, m->jobs.creation - 1u, symbolic, reusable);
+        if (output)
+          return output;
+        raw = 0;
+        goto complete_command;
+      }
+      if (symbolic || reusable)
         return SHELL_DEP_EUNMODELED;
       shell_source_span_t value = values.fields[first];
-      if (!value.length || (!first && p->source[value.start] == '-'))
+      if (!value.length || (!ended && p->source[value.start] == '-'))
         return SHELL_DEP_EUNMODELED;
       unsigned after;
       shell_dep_error_t st =
@@ -3871,7 +3949,7 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
                !r->count) {
       op.kind = ACT_PWD;
     } else if (spelling(s, r->head, "umask")) {
-      if (!r->count || op.override_path || op.environment_name.length)
+      if (op.override_path || op.environment_name.length)
         return SHELL_DEP_EUNMODELED;
       op.kind = ACT_MASK;
       p->uses_mask = true;
