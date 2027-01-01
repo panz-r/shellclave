@@ -14495,7 +14495,37 @@ static void rolling_upgrades_cannot_ignore_stragglers(void) {
   st_policy_free(p2);
 }
 
+static void weight_rebalance_is_never_split_at_a_single_commit(void) {
+  shell_act_entry_t e = clean;
+  st_policy_t *p0 = shape("switch");
+  st_policy_t *p1 = shape("partial");
+  st_policy_t *p2 = shape("finish");
+  sg_act_change_t x[3] = {{.set = 1}, {.clear = 1}, {.need = 1}};
+  sg_act_form_t f[] = {{.shape = p0, .change = &x[0]},
+                       {.shape = p1, .change = &x[1]},
+                       {.shape = p2, .change = &x[2]}};
+  sg_act_service_t q = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .service = &q};
+  uint32_t weights[64] = {100, 80, 20};
+  q.weights = weights;
+  q.total = 100;
+  q.initial = 1;
+  x[0] = (sg_act_change_t){.set = 6, .clear = 1};
+  x[1].set = 2;
+  x[2] = (sg_act_change_t){.set = 4};
+  const char *s = "switch";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "partial; finish";
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_SERVICE_TOTAL);
+  CHECK(got.ordinal == 0 && got.state == 6);
+  st_policy_free(p0);
+  st_policy_free(p1);
+  st_policy_free(p2);
+}
+
 int main(void) {
+  weight_rebalance_is_never_split_at_a_single_commit();
   rolling_upgrades_cannot_ignore_stragglers();
   restore_compares_only_selected_observables();
   service_exit_debts_follow_raw_results();

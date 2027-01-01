@@ -1850,6 +1850,13 @@ static shell_dep_error_t service_check(audit_t *a,
       return SHELL_DEP_ETRUNC;
     *a->remaining -= q->relation_count;
   }
+  if (q->weights) {
+    uint64_t sum = 0;
+    for (uint64_t m = a->result.state; m; m &= m - 1u)
+      sum += q->weights[shell_ctz64(m)];
+    if (sum != q->total)
+      note(a, SG_ACT_SERVICE_TOTAL, r->site, r->ordinal);
+  }
   if (q->relation_count > SG_EFFECT_MAX_RULES)
     return SHELL_DEP_ETRUNC;
   for (size_t j = 0; j < q->relation_count; ++j) {
