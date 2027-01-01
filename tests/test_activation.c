@@ -24769,6 +24769,12 @@ static void handoff_credit_cannot_cross_sibling_calls_or_loop_passes(void) {
   s = "f(){ account A; }; g(){ exec worker A; }; f; g";
   sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
   CHECK(got.status == SG_EFFECT_MATCH && got.finding == SG_ACT_TRANSFER_SCOPE);
+  policy.same_call = false;
+  policy.same_pass = true;
+  s = "for x in A B; do if test \"$x\" = A; then account A; else exec worker "
+      "A; fi; done";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_TRANSFER_SCOPE);
   st_policy_free(p);
   st_policy_free(q);
   st_policy_free(z);
