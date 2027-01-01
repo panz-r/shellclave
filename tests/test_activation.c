@@ -24356,7 +24356,24 @@ cleared_image_keeps_prior_argument_bytes_but_no_launch_binding(void) {
         seen.arg[0] == n + 4);
 }
 
+static void
+dynamic_image_comes_from_the_current_call_and_skips_function_lookup(void) {
+  const char *s = "f(){ exec \"$1\" \"$2\"; }; work(){ wrong; }; f work data";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.handoffs = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.calls == 1 && seen.count == 1 && r.replaced &&
+        seen.head[0] == (unsigned)(strrchr(s, 'w') - s) && seen.fields[0] == 1);
+  s = "x=-c; exec \"$x\" op";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  dynamic_image_comes_from_the_current_call_and_skips_function_lookup();
   cleared_image_keeps_prior_argument_bytes_but_no_launch_binding();
   exec_prefix_and_argument_use_different_binding_times();
   exec_path_override_resolves_actual_external_not_the_builtin();

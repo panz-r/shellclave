@@ -139,6 +139,7 @@ shell_dep_error_t shell_act_netargv(const shell_act_request_t *r, char *bytes,
   return SHELL_DEP_OK;
 }
 
+static bool atom(const char *, shell_source_span_t) SHELL_NONNULL(1);
 static unsigned active_count(uint32_t bits);
 static bool slice_decimal(const char *s, unsigned n, unsigned *cursor,
                           unsigned *out);
@@ -2365,6 +2366,24 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         return st;
       if (projected.failed)
         return expansion_failure(m, &projected, out);
+      shell_source_span_t image = op->head;
+      if (op->expand_image) {
+        act_globs_t head;
+        st = act_glob_args(p->source, &m->jobs, p->words + op->words - 1u, 1,
+                           args, iterator, p->directory, m->options, frame,
+                           &head);
+        if (st)
+          return st;
+        /* No silently discarded pattern, read or capture evidence at the head.
+         */
+        if (head.values.count != 1 || head.used || head.suppliers[0] ||
+            head.rows[0].identity)
+          return SHELL_DEP_EUNMODELED;
+        image = head.values.fields[0];
+        if (!atom(p->source, image) ||
+            (!op->end_options && p->source[image.start] == '-'))
+          return SHELL_DEP_EUNMODELED;
+      }
       shell_act_fds_t local_fds;
       if (op->actions || op->pipe_both) {
         local_fds = m->fds;
@@ -2390,7 +2409,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           .globs = projected.events,
           .glob_count = projected.used,
           .site = op->site,
-          .command = op->head,
+          .command = image,
           .rows = projected.rows,
           .suppliers = projected.suppliers,
           .args = {projected.values.fields, projected.values.count},
@@ -3391,10 +3410,18 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
                     spelling(s, r->words[first].bytes, "--");
       if (marker)
         ++first;
-      if (first == r->count || r->words[first].role != ACT_LITERAL)
+      if (first == r->count)
         return SHELL_DEP_EUNMODELED;
-      shell_source_span_t target = r->words[first].bytes;
-      if (!atom(s, target) || (!marker && s[target.start] == '-'))
+      const act_word_t *image = r->words + first;
+      op.expand_image = image->role != ACT_LITERAL;
+      op.end_options = marker;
+      if (op.expand_image && image->role != ACT_INDEX &&
+          image->role != ACT_NAMED && image->role != ACT_CHOICE &&
+          image->role != ACT_ELEMENT)
+        return SHELL_DEP_EUNMODELED;
+      shell_source_span_t target = image->bytes;
+      if (!op.expand_image &&
+          (!atom(s, target) || (!marker && s[target.start] == '-')))
         return SHELL_DEP_EUNMODELED;
       op.handoff = true;
       op.head = target;

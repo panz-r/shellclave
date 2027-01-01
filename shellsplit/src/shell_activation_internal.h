@@ -185,7 +185,7 @@ typedef struct {
   shell_source_span_t wait_name;
   bool next_job;
   shell_source_span_t site, head;
-  bool handoff, empty_environment;
+  bool handoff, empty_environment, expand_image, end_options;
   bool declare_capture;
   shell_source_span_t capture;
   bool stage_count, stage_reverse;
