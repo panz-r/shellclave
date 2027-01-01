@@ -130,7 +130,7 @@ typedef struct {
   shell_source_span_t key;
   bool pending;
   shell_source_span_t site;
-  unsigned activation;
+  unsigned activation, owner;
   unsigned iteration;
   bool delegated;
 } evidence_t;
@@ -828,6 +828,19 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
     ++a->evidence_count;
     *previous = (evidence_t){0};
   }
+  unsigned owner = 0;
+  if (rule->owner_name.length && f->flow_role != SG_ACT_INVALIDATE) {
+    const shell_act_call_t *frame = r->call;
+    while (frame && (frame->name.length != rule->owner_name.length ||
+                     memcmp(r->source + frame->name.start,
+                            rule->owner_name.data, frame->name.length)))
+      frame = frame->caller;
+    if (!frame ||
+        (f->flow_role == SG_ACT_CONSUME && previous->owner != frame->identity))
+      note(a, SG_ACT_FLOW_SCOPE, r->site, r->ordinal);
+    if (frame)
+      owner = frame->identity;
+  }
   if (f->flow_role != SG_ACT_CONSUME && previous->pending)
     note(a, SG_ACT_FLOW_UNHANDLED, previous->site, previous->ordinal);
   if (f->flow_role == SG_ACT_INVALIDATE) {
@@ -845,6 +858,7 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
                              .ordinal = r->ordinal,
                              .raw = f->raw};
     previous->delegated = delegated;
+    previous->owner = owner;
     previous->activation = r->activation;
     previous->iteration = r->iteration ? r->iteration->id : 0;
   } else if (!previous->known)

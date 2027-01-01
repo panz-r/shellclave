@@ -11590,7 +11590,26 @@ static void live_function_must_still_own_authority(void) {
   st_policy_free(b);
 }
 
+static void sibling_helpers_share_only_the_selected_scope(void) {
+  const char *s = "a(){ lookup A; }; b(){ create A; }; run(){ a; b; }; run";
+  shell_act_entry_t e = clean;
+  st_policy_t *a = shape("lookup *"), *b = shape("create *");
+  sg_act_form_t forms[] = {{.shape = a, .flow_role = SG_ACT_PRODUCE, .key = 1},
+                           {.shape = b, .flow_role = SG_ACT_CONSUME, .key = 1}};
+  sg_act_flow_t flow = {.accepted = {{1}}, .keyed = true};
+  sg_act_rule_t rule = {.forms = forms, .count = 2, .flow = &flow};
+  e.extended_loops = true;
+  flow.owner_name = (sg_effect_operand_bytes_t){"run", 3};
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "run(){ if test \"$1\" = a; then lookup A; else create A; fi; }; run a; "
+      "run b";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding == SG_ACT_FLOW_SCOPE);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  sibling_helpers_share_only_the_selected_scope();
   live_function_must_still_own_authority();
   activation_lineage_tracks_real_parents();
   each_segment_needs_exactly_one_code_source();
