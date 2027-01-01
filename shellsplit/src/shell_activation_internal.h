@@ -50,6 +50,7 @@ typedef struct {
   shell_act_glob_t events[SHELL_ACT_ARGS];
   unsigned count;
   unsigned char suppliers[SHELL_ACT_ARGS];
+  shell_act_match_ref_t matches[SHELL_ACT_ARGS];
   shell_act_row_ref_t rows[SHELL_ACT_ARGS];
 } act_trace_t;
 typedef struct {
@@ -408,6 +409,7 @@ typedef struct {
   uint16_t parsed; /* Event identity, zero without parser evidence. */
   bool argument;
   bool latent; /* A bare export does not establish absence at entry. */
+  shell_act_match_ref_t match;
   shell_act_row_ref_t row;
   unsigned char supplier;  /* One plus external capture ordinal. */
   shell_act_glob_t origin; /* Zero pattern length for ordinary bytes. */
@@ -685,6 +687,7 @@ typedef struct {
   shell_act_glob_t events[SHELL_ACT_ARGS];
   unsigned used;
   bool failed;
+  shell_act_match_ref_t matches[SHELL_ACT_ARGS];
   shell_act_row_ref_t rows[SHELL_ACT_ARGS];
 } act_globs_t;
 shell_dep_error_t act_glob_args(const char *source, const act_jobs_t *state,
@@ -910,4 +913,12 @@ shell_dep_error_t act_match_decimal(act_jobs_t *, shell_act_report_t *,
 
 bool act_match_word(const char *, shell_source_span_t, bool, act_word_t *)
     SHELL_NONNULL(1, 4);
+
+static inline SHELL_NONNULL(1) shell_act_match_ref_t
+    act_match_origin(const act_jobs_t *state, unsigned group) {
+  if (!state->rematch.group[group].length)
+    return (shell_act_match_ref_t){0};
+  return (shell_act_match_ref_t){state->rematch.identity, group,
+                                 state->rematch.pattern};
+}
 #endif

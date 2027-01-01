@@ -104,6 +104,8 @@ static void canonical_call_fields_do_not_reparse_values(void) {
 
 typedef struct {
   unsigned count;
+  shell_act_match_ref_t match[128], last_match[128];
+  unsigned width[128];
   unsigned wait_guard[128];
   unsigned input_supplier[128], guard_scan[128];
   unsigned scan[128], scan_field[128], case_scan[128], case_arg[128];
@@ -135,6 +137,13 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
                                  unsigned char *raw, void *opaque) {
   seen_t *s = opaque;
   unsigned n = s->count++;
+  if (r->args.count) {
+    s->width[n] = r->args.fields[0].length;
+    if (r->matches) {
+      s->match[n] = r->matches[0];
+      s->last_match[n] = r->matches[r->args.count - 1];
+    }
+  }
   if (r->parsed) {
     s->scan[n] = r->parsed->identity;
     s->scan_field[n] = r->parsed->step.argument_field;
@@ -27528,7 +27537,38 @@ static void saved_invoice_survives_another_pattern(void) {
         r.match_hits == 2);
 }
 
+static void capture_identity_is_not_byte_equality(void) {
+  {
+    const char *s =
+        "[[ inv42 =~ inv([0-9]+) ]]; n=${BASH_REMATCH[1]}; [[ inv42 =~ "
+        "inv([0-9]+) ]]; bill \"$n\" \"${BASH_REMATCH[1]}\"; bill 42";
+    shell_act_entry_t e = clean;
+    seen_t seen = {0};
+    shell_act_report_t r = {0};
+    e.conditions = e.decimal_matches = true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+          SHELL_DEP_OK);
+    CHECK(seen.count == 2 && seen.match[0].identity == 1 &&
+          seen.last_match[0].identity == 2 && seen.match[0].group == 1 &&
+          !seen.match[1].identity);
+  }
+  {
+    const char *s = "[[ inv42 =~ inv([0-9]+) ]]; [[ no =~ inv([0-9]+) ]]; bill "
+                    "\"${BASH_REMATCH[1]}\"";
+    shell_act_entry_t e = clean;
+    seen_t seen = {0};
+    shell_act_report_t r = {0};
+    e.conditions = e.decimal_matches = true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+          SHELL_DEP_OK);
+    CHECK(seen.count == 1 && !seen.match[0].identity && !seen.width[0]);
+  }
+}
+
 int main(void) {
+  capture_identity_is_not_byte_equality();
   saved_invoice_survives_another_pattern();
   decimal_match_status_and_locale_are_distinct();
   paired_parser_views_keep_same_counts_but_distinguish_order_and_payload();

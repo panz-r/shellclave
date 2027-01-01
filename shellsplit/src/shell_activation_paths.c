@@ -160,10 +160,16 @@ shell_dep_error_t act_glob_args(const char *s, const act_jobs_t *state,
           act_expand_bound(state, s, w, 1, args, iterator, &part);
       if (st != SHELL_DEP_OK)
         return st;
+      if (w->role == ACT_MATCH) {
+        if (v.values.count == SHELL_ACT_ARGS)
+          return SHELL_DEP_ETRUNC;
+        v.matches[v.values.count] = act_match_origin(state, (unsigned)w->index);
+      }
       if (w->role == ACT_NAMED) {
         const act_binding_t *b = act_lookup(state, s, w->bytes);
         if (v.values.count == SHELL_ACT_ARGS)
           return SHELL_DEP_ETRUNC;
+        v.matches[v.values.count] = b->match;
         v.rows[v.values.count] = b->row;
         v.suppliers[v.values.count] = b->supplier;
         if (b->origin.pattern.length) {

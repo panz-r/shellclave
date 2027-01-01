@@ -2162,6 +2162,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           b.supplier = frame->trace.suppliers[slot];
           b.row = frame->trace.rows[slot];
         }
+        if (rhs->role == ACT_MATCH)
+          b.match = act_match_origin(&m->jobs, (unsigned)rhs->index);
         b.value = expanded.fields[0];
         if (rhs->role == ACT_INDEX && frame && frame->trace.count) {
           act_globs_t projected = {0};
@@ -3227,6 +3229,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           .site = op->site,
           .image = op->argv_zero.length ? image : (shell_source_span_t){0},
           .command = op->argv_zero.length ? op->argv_zero : image,
+          .matches = projected.matches,
           .rows = projected.rows,
           .suppliers = projected.suppliers,
           .args = {projected.values.fields, projected.values.count},
@@ -3999,6 +4002,8 @@ read_request(bool arrays, bool results, bool patterns, bool choices,
                   spelling(s, w, "\"$((OPTIND - 1))\"") ||
                   spelling(s, w, "$((OPTIND-1))"))) {
         r.words[r.count] = (act_word_t){.bytes = w, .limited = true};
+      } else if (act_match_word(s, w, true,
+                                &r.words[r.count])) { /* Checked in lowering. */
       } else if (arrays && act_array_word(s, w, &r.words[r.count])) {
         /* Roles checked before lowering. */
       } else if (!act_operand(s, w, iterator, &r.words[r.count]) &&
@@ -4591,7 +4596,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
         return SHELL_DEP_EUNMODELED;
     }
     if (r->words[i].role == ACT_MATCH) {
-      if (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL)
+      if (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL &&
+          op.kind != ACT_REQUEST)
         return SHELL_DEP_EUNMODELED;
       p->uses_matches = true;
     } else if (r->words[i].role == ACT_SCAN_INDEX) {

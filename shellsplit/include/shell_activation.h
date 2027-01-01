@@ -373,6 +373,13 @@ typedef struct {
    * for exact index expansion. Not input provenance. */
   shell_source_span_t indices;
 } shell_act_parser_t;
+/* Exact, untransformed match origin. Identity is one-based in this
+ * route, including missed attempts. Group 0 denotes the whole match.
+ * Pattern borrows the submitted source bank. Zero identity is no proof. */
+typedef struct {
+  unsigned identity, group;
+  shell_source_span_t pattern;
+} shell_act_match_ref_t;
 /* The provider receives only a reached request. The source and argv
  * borrow immutable storage for this callback. Supply a known raw byte
  * under an explicit invocation contract, or return EUNMODELED. This
@@ -386,6 +393,8 @@ typedef struct {
   /* Optional callback-lifetime array parallel to args. One plus
    * supplying external ordinal for proven capture forwarding only.
    * Zero or no array is no evidence, not proof of unrelatedness. */
+  const shell_act_match_ref_t
+      *matches; /* Parallel to args or NULL; borrow only during callback. */
   const shell_act_row_ref_t *rows; /* Borrowed parallel to args or NULL. */
   const unsigned char *suppliers;
   shell_act_cursor_t *cursor; /* Borrow only for this direct model call. */
