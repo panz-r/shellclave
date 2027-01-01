@@ -1697,6 +1697,8 @@ typedef struct {
   /* Borrow a trie over function name and each new vector committed
    * by a successful transaction, not just the remaining vector at exit. */
   const st_policy_t *checkpoint;
+  /* Cap attempted transactions per call. Zero disables the cap. */
+  unsigned transactions;
 } sg_act_cursor_t;
 /* Per actual activation of the exact definition name span in this
  * immutable source. Setup failures do not enter a function. */
@@ -2498,6 +2500,7 @@ typedef enum {
   SG_ACT_FRAME_SPLICE,
   SG_ACT_FRAME_BATCH,
   SG_ACT_FRAME_CHECKPOINT,
+  SG_ACT_FRAME_CHURN,
   SG_ACT_FRAME_ESCAPE,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
