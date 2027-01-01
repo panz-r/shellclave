@@ -1339,6 +1339,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       current = (act_completion_t){0};
       continue;
     }
+    m->jobs.numeric_status = current.byte;
+    m->jobs.numeric_mode = m->mode;
     if (op->negated)
       context.tested = true;
     unsigned forwarded = 0, compared = 0, joined_token = 0;
@@ -4037,6 +4039,7 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
     if (init != SHELL_DEP_OK)
       return init;
   }
+  m.jobs.numeric_program = p;
   m.jobs.products = p->products;
   if (p->positionals && p->positionals->count) {
     m.root.values.count = p->positionals->count;
@@ -4946,6 +4949,10 @@ read_request(bool arithmetic, bool arrays, bool results, bool patterns,
           r.words[r.count].bytes = w;
         else if (!act_operand(s, w, iterator, &r.words[r.count]))
           return SHELL_DEP_EUNMODELED;
+      } else if (arithmetic &&
+                 number_word(s, w, false,
+                             &r.words[r.count])) { /* Pure value required by
+                                                      field projection. */
       } else if (act_match_word(s, w, true,
                                 &r.words[r.count])) { /* Checked in lowering. */
       } else if (arrays && act_array_word(s, w, &r.words[r.count])) {
@@ -5753,7 +5760,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       continue;
     }
     if (r->words[i].role == ACT_CALC) {
-      if (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL)
+      if (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL &&
+          op.kind != ACT_REQUEST && op.kind != ACT_CALL)
         return SHELL_DEP_EUNMODELED;
     } else if (r->words[i].role == ACT_MATCH) {
       if (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL &&
@@ -6952,6 +6960,15 @@ shell_dep_error_t act_expand_bound(const act_jobs_t *state, const char *s,
       unsigned start = index < 10 ? index - 1u : 9u + 2u * (index - 10u);
       plan[i] = (act_word_t){.bytes = {state->parser->indices.start + start,
                                        index < 10 ? 1u : 2u}};
+      continue;
+    }
+    if (plan[i].role == ACT_CALC) {
+      shell_source_span_t field;
+      shell_dep_error_t st =
+          act_number_field(state, args, plan[i].bytes, &field);
+      if (st)
+        return st;
+      plan[i] = (act_word_t){.bytes = field};
       continue;
     }
     if (plan[i].role == ACT_CHOICE) {

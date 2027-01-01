@@ -34732,7 +34732,49 @@ static void counter_assignment_result(void) {
   }
 }
 
+static void counter_argv_projection(void) {
+  {
+    char bank[4096] = "f(){ hit \"$@\" \"$(( $#+i ))\"; }; i=4; false; f "
+                      "\"$((i-6))\" \"$(( $?+1 ))\"";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    st_policy_t *a = shape("hit -2 2 6");
+    sg_act_form_t f = {.shape = a};
+    sg_act_rule_t rule = {.forms = &f, .count = 1};
+    sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
+    CHECK(got.status == SG_EFFECT_NO_MATCH);
+    st_policy_free(a);
+  }
+  {
+    {
+      char bank[4096] = "i=1; hit \"$((i++))\"";
+      unsigned n = (unsigned)strlen(bank);
+      shell_source_span_t storage[1024];
+      shell_act_numbers_t numbers;
+      CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                      &numbers) == SHELL_DEP_OK);
+      shell_act_entry_t e = clean;
+      e.extended_loops = true;
+      e.numbers = &numbers;
+      e.bank_size = numbers.used;
+      seen_t seen = {0};
+      shell_act_report_t report = {0};
+      CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+            SHELL_DEP_EUNMODELED);
+      CHECK(!seen.count);
+    }
+  }
+}
+
 int main(void) {
+  counter_argv_projection();
   counter_assignment_result();
   counter_postfix_predicates();
   counter_ordered_phases();

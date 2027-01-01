@@ -317,11 +317,10 @@ shell_dep_error_t act_number_span(const shell_act_numbers_t *n, int64_t value,
   *out = n->values[rank];
   return SHELL_DEP_OK;
 }
-shell_dep_error_t act_number_eval(const act_program_t *p, act_jobs_t *jobs,
-                                  shell_source_span_t span,
-                                  shell_arithmetic_for_phase_t phase,
-                                  act_number_frame_t frame,
-                                  shell_arithmetic_for_result_t *out) {
+static shell_dep_error_t
+resolve_number(const act_program_t *p, const act_jobs_t *jobs,
+               shell_source_span_t span, shell_arithmetic_for_phase_t phase,
+               act_number_frame_t frame, shell_arithmetic_for_result_t *out) {
   const char *text = p->source + span.start;
   number_context_t ctx = {.p = p, .jobs = jobs};
   unsigned size = span.length;
@@ -344,6 +343,34 @@ shell_dep_error_t act_number_eval(const act_program_t *p, act_jobs_t *jobs,
     out->update.rhs = NULL;
     out->update.rhs_length = 0;
   }
+  return SHELL_DEP_OK;
+}
+shell_dep_error_t act_number_field(const act_jobs_t *jobs,
+                                   shell_act_args_t args,
+                                   shell_source_span_t span,
+                                   shell_source_span_t *out) {
+  shell_arithmetic_for_result_t value;
+  const act_program_t *p = jobs->numeric_program;
+  shell_dep_error_t st =
+      resolve_number(p, jobs, span, SHELL_ARITH_FOR_INITIALIZE,
+                     (act_number_frame_t){.args = args,
+                                          .byte = jobs->numeric_status,
+                                          .mode = jobs->numeric_mode},
+                     &value);
+  if (st)
+    return st;
+  if (value.store)
+    return SHELL_DEP_EUNMODELED;
+  return act_number_span(p->numbers, value.value, out);
+}
+shell_dep_error_t act_number_eval(const act_program_t *p, act_jobs_t *jobs,
+                                  shell_source_span_t span,
+                                  shell_arithmetic_for_phase_t phase,
+                                  act_number_frame_t frame,
+                                  shell_arithmetic_for_result_t *out) {
+  shell_dep_error_t st = resolve_number(p, jobs, span, phase, frame, out);
+  if (st)
+    return st;
   if (!out->store)
     return SHELL_DEP_OK;
   const shell_arithmetic_scalar_update_t *u = &out->update;

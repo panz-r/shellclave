@@ -511,6 +511,9 @@ typedef struct {
   shell_source_span_t cwd;
   unsigned creation; /* Mask + 1; zero if untracked. */
   const shell_product_table_t *products;
+  const act_program_t *numeric_program; /* Live arithmetic operand context. */
+  unsigned numeric_mode;
+  unsigned char numeric_status;
   act_match_state_t rematch;
   option_cursor_t scanner;
   const shell_act_parser_t *parser;
@@ -1078,4 +1081,9 @@ act_number_eval(const act_program_t *, act_jobs_t *, shell_source_span_t,
 
 shell_dep_error_t act_number_span(const shell_act_numbers_t *, int64_t,
                                   shell_source_span_t *) SHELL_NONNULL(1, 3);
+
+/* Pure arithmetic as a single quote-protected actual field. */
+shell_dep_error_t act_number_field(const act_jobs_t *, shell_act_args_t,
+                                   shell_source_span_t, shell_source_span_t *)
+    SHELL_NONNULL(1, 4);
 #endif
