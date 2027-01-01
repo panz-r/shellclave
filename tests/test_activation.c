@@ -24697,7 +24697,7 @@ accounting_after_exec_is_unreachable_and_cannot_supply_credit(void) {
   st_policy_free(z);
 }
 
-static void handoff_uses_the_latest_account_key(void) {
+static void same_text_does_not_prove_the_same_handoff_argument(void) {
   shell_act_entry_t e = clean;
   e.handoffs = true;
   e.extended_loops = true;
@@ -24714,13 +24714,19 @@ static void handoff_uses_the_latest_account_key(void) {
   s = "account A; account B; exec worker A";
   sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
   CHECK(got.status == SG_EFFECT_MATCH && got.finding == SG_ACT_TRANSFER_KEY);
+  policy.same_source = true;
+  s = "account A; exec worker A";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_TRANSFER_KEY);
+  s = "f(){ account \"$1\"; exec worker \"$1\"; }; f A";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
   st_policy_free(p);
   st_policy_free(q);
   st_policy_free(z);
 }
 
 int main(void) {
-  handoff_uses_the_latest_account_key();
+  same_text_does_not_prove_the_same_handoff_argument();
   accounting_after_exec_is_unreachable_and_cannot_supply_credit();
   root_terminal_channels_use_image_setup_not_restored_call_state();
   temporary_descriptor_exposure_is_not_erased_by_later_close();

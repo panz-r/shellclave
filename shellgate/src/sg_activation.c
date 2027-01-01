@@ -2658,7 +2658,7 @@ static shell_dep_error_t transfer_event(audit_t *a,
   const sg_act_transfer_t *q = a->rule->transfer;
   if (r->worker || r->stage || r->output || r->child || r->exit_action)
     return SHELL_DEP_OK;
-  if (q->same_key && (f->account || r->handoff) &&
+  if ((q->same_key || q->same_source) && (f->account || r->handoff) &&
       (!f->keyed || !f->key.length))
     return SHELL_DEP_EUNMODELED;
   if (f->account) {
@@ -2669,9 +2669,11 @@ static shell_dep_error_t transfer_event(audit_t *a,
   }
   if (!r->handoff)
     return SHELL_DEP_OK;
-  if ((q->accounted || q->same_key) && !a->account)
+  if ((q->accounted || q->same_key || q->same_source) && !a->account)
     note(a, SG_ACT_TRANSFER_ACCOUNT, r->site, r->ordinal);
-  else if (q->same_key && !key_equal(r->source, f->key, a->account_key))
+  else if ((q->same_key || q->same_source) &&
+           (!key_equal(r->source, f->key, a->account_key) ||
+            (q->same_source && f->key.start != a->account_key.start)))
     note(a, SG_ACT_TRANSFER_KEY, r->site, r->ordinal);
   return SHELL_DEP_OK;
 }
