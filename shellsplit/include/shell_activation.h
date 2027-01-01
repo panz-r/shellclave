@@ -325,6 +325,8 @@ typedef struct {
   unsigned character_mode; /* Effective at this request. */
   /* Worker is zero in the parent. Bit worker-1 identifies a launch in
    * the live set. Source order is a submission order, not scheduling. */
+  const shell_act_join_t *join; /* Latest completed parent wait. NULL before a
+                                   wait or inside a worker. */
   unsigned worker;
   shell_source_span_t launch; /* Parent submission site for a worker request. */
   uint32_t live;

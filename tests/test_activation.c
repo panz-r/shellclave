@@ -104,6 +104,7 @@ static void canonical_call_fields_do_not_reparse_values(void) {
 
 typedef struct {
   unsigned count;
+  unsigned joined[128];
   unsigned saved_group[128], saved_member[128];
   unsigned compared[128];
   unsigned decision[128], guard_source[128], outer_guard[128];
@@ -130,6 +131,7 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
                                  unsigned char *raw, void *opaque) {
   seen_t *s = opaque;
   unsigned n = s->count++;
+  s->joined[n] = r->join ? r->join->owner : 0;
   CHECK(r->ordinal == n && n < 128);
   if (r->decision) {
     s->decision[n] = r->decision->identity;
@@ -22542,7 +22544,25 @@ static void ordered_wait_identifies_only_the_final_supplier(void) {
         !r.last_join.owner && r.last_join.retired == 3 && !r.status);
 }
 
+static void post_wait_view_is_borrowed_only_in_the_joining_shell(void) {
+  const char *s =
+      "alpha & a=$!; wait \"$a\"; beta; gamma & after; wait; done_now";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.fixed_jobs = true;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 5 && !seen.joined[0] && seen.joined[1] == 1 &&
+        !seen.joined[2] && seen.joined[3] == 1 && !seen.joined[4]);
+}
+
 int main(void) {
+  post_wait_view_is_borrowed_only_in_the_joining_shell();
   ordered_wait_identifies_only_the_final_supplier();
   reused_ledger_does_not_inherit_alternative_receipts();
   paired_postings_distinguish_equal_totals_and_sets();

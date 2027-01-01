@@ -211,6 +211,8 @@ static shell_dep_error_t dispatch(act_machine_t *m, shell_act_request_t *r,
     if (st != SHELL_DEP_OK)
       return st;
   }
+  if (!m->worker && m->report.joins)
+    r->join = &m->report.last_join;
   r->cursor = m->cursor;
   shell_act_environment_t view = {.machine = m};
   r->environment = &view;
