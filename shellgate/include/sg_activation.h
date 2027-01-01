@@ -299,6 +299,7 @@ typedef struct {
   sg_effect_operand_bytes_t path; /* Nonempty: only this exact open name. */
   unsigned
       inherited; /* Optional union with path. Bit i selects inherited fd i. */
+  bool append_only; /* Demand append mode on every selected event. */
 } sg_act_transcript_t;
 /* Policy over successfully materialized scalar outputs, not arbitrary
  * shell assignments. Names and values borrow the source bank. */
@@ -1240,6 +1241,7 @@ typedef enum {
   SG_ACT_RECEIPT_KEY,
   SG_ACT_RECEIPT_STATUS,
   SG_ACT_RECEIPT_ORIGIN,
+  SG_ACT_STREAM_MODE,
   SG_ACT_TRANSCRIPT,
   SG_ACT_WRITE_ARGUMENT,
   SG_ACT_WRITE_BUDGET,

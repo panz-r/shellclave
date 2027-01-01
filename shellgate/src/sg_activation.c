@@ -3279,6 +3279,8 @@ static void audit_print(void *opaque, const act_print_t *event) {
       return;
   }
   const shell_act_bytes_t *bytes = event->bytes;
+  if (q->append_only && event->output->mode != SHELL_ACT_APPEND)
+    note(a, SG_ACT_STREAM_MODE, event->site, event->ordinal);
   uint64_t offset = a->result.emitted;
   a->result.emitted += bytes->length;
   if (q->exact.data &&

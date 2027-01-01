@@ -18686,6 +18686,26 @@ static void stream_filters_inherited_channels(void) {
   CHECK(got.finding == SG_ACT_TRANSCRIPT);
 }
 
+static void append_requires_the_selected_handle(void) {
+  const char *s = "printf x 3>>audit >&3";
+  shell_act_entry_t e = clean;
+  shell_act_io_t io = {.print_stream = true,
+                       .read_mask = 1,
+                       .write_mask = 6,
+                       .resolve = io_answer};
+  e.io = &io;
+  e.scalar_output = true;
+  e.extended_loops = true;
+  e.brace_groups = true;
+  sg_act_transcript_t stream = {.path = {"audit", 5}, .append_only = true};
+  sg_act_rule_t rule = {.stream = &stream};
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "printf y 3>>audit >audit";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_STREAM_MODE);
+}
+
 static void empty_number_writes_zero_but_fails(void) {
   const char *s = "printf '%d' '' || printf failed";
   shell_act_entry_t e = clean;
@@ -18710,6 +18730,7 @@ static void empty_number_writes_zero_but_fails(void) {
 
 int main(void) {
   empty_number_writes_zero_but_fails();
+  append_requires_the_selected_handle();
   stream_filters_inherited_channels();
   transcript_follows_open_handles();
   capture_loss_changes_the_transcript();
