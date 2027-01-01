@@ -11875,7 +11875,22 @@ static void preparation_survives_but_does_not_enter_child(void) {
   st_policy_free(b);
 }
 
+static void negated_children_suppress_inner_errexit(void) {
+  const char *s = "set -e; ! ( alpha; beta ); case $? in 1) gamma;; esac";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.subshells = true;
+  e.case_dispatch = true;
+  seen.status[0] = 7;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 3 && seen.tested[0] && seen.tested[1] &&
+        !seen.tested[2] && !seen.forwarded[2] && !r.aborted);
+}
+
 int main(void) {
+  negated_children_suppress_inner_errexit();
   preparation_survives_but_does_not_enter_child();
   scope_flow_does_not_confuse_siblings();
   child_profile_is_opt_in_and_lowers_entire_source();

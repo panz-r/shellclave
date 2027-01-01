@@ -2256,12 +2256,24 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
         continue;
       }
     }
+    bool invert_group = false;
+    unsigned marker = at;
+    if (p->subshells && s[at] == '!' && at + 1u < end &&
+        (s[at + 1] == ' ' || s[at + 1] == '\t')) {
+      unsigned pos = blanks(s, at + 1, end);
+      if (pos < end && s[pos] == '(') {
+        at = pos;
+        invert_group = true;
+      }
+    }
     const shell_loop_span_t *span = NULL;
     for (size_t j = 0; j < inv->count; ++j)
       if (inv->spans[j].start == at) {
         span = inv->spans + j;
         break;
       }
+    if (invert_group && (!span || span->kind != SHELL_LOOP_CHILD))
+      return SHELL_DEP_EUNMODELED;
     if (span) {
       bool guarded =
           span->kind == SHELL_LOOP_WHILE || span->kind == SHELL_LOOP_UNTIL;
@@ -2280,6 +2292,9 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       shell_dep_error_t err;
       if (span->kind == SHELL_LOOP_CHILD) {
         p->has_children = true;
+        owner->negated = invert_group;
+        owner->site =
+            (shell_source_span_t){marker, (unsigned)span->end - marker};
         owner->kind = ACT_CHILD;
         unsigned enclosing = p->lexical_loops;
         p->lexical_loops = 0;
