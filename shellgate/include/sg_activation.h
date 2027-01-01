@@ -324,6 +324,9 @@ typedef struct {
   const sg_act_copy_t *copy;
   /* Optional source-origin obligation at attempt, even on failure. */
   const sg_act_slice_t *read_slice;
+  /* Committing non-copy replacements after any ordered move.
+   * These blocks no longer carry an entry token. */
+  uint64_t overwrite;
 } sg_act_change_t;
 /* Each active trigger requires every dependency and excludes each
  * conflict. Checked on the committed map with no intermediate state. */

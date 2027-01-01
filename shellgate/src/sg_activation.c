@@ -2042,6 +2042,8 @@ static shell_dep_error_t service_event(audit_t *a, const shell_act_request_t *r,
       if (st != SHELL_DEP_OK)
         return st;
     }
+    for (uint64_t m = x->overwrite; m; m &= m - 1u)
+      a->blocks[shell_ctz64(m)] = 64;
     a->result.state = (old & ~x->clear) | x->set;
     a->result.state =
         (a->result.state & ~x->reset) | (a->result.entry_state & x->reset);
