@@ -234,6 +234,32 @@ static shell_dep_error_t access_grants(audit_t *a, const shell_act_request_t *r,
   }
   return SHELL_DEP_OK;
 }
+static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
+                                    bool ok) {
+  audit_t *a = opaque;
+  const sg_act_rule_t *rule = a->rule;
+  (void)ok;
+  if (!rule->check_access)
+    return SHELL_DEP_OK;
+  /* Reuse the lexical operand resolver, without dispatching a request
+   * or treating the redirection target as part of the command argv. */
+  shell_act_request_t view = {.source = q->source,
+                              .site = q->site,
+                              .ordinal = q->next_request,
+                              .args = {&q->path, 1}};
+  sg_act_path_t path;
+  if (!sg_act_path_resolve(&view, 0, rule->cwd, &path))
+    return SHELL_DEP_EUNMODELED;
+  unsigned ops = q->mode == SHELL_ACT_INPUT    ? SG_ACT_READ
+                 : q->mode == SHELL_ACT_UPDATE ? SG_ACT_READ | SG_ACT_WRITE
+                                               : SG_ACT_WRITE;
+  bool clear = a->result.finding == SG_ACT_CLEAR;
+  shell_dep_error_t st =
+      access_grants(a, &view, &path, 0, ops, rule->grants, rule->grant_count);
+  if (clear && a->result.finding != SG_ACT_CLEAR)
+    a->result.open_serial = q->serial;
+  return st;
+}
 static shell_dep_error_t footprint(audit_t *a, const shell_act_request_t *r,
                                    sg_act_selection_t f,
                                    const sg_act_rule_t *scope) {
@@ -1120,6 +1146,8 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
   act_program_t p;
   shell_dep_error_t st = act_prepare(source, length, entry, &p);
   if (st == SHELL_DEP_OK) {
+    p.on_open = audit_open;
+    p.observer = &a;
     if (rule->pass)
       p.on_pass = close_pass;
     if (rule->check_handlers && rule->required_case.length)
@@ -1178,6 +1206,8 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
       p.on_options = audit_options;
       audit_options(&a, (shell_source_span_t){0}, entry->glob_options, 0);
     }
+    p.on_open = audit_open;
+    p.observer = &a;
     result.analysis = act_analyze(&p, apply_request, &a, &a.result.report);
     if (result.analysis != SHELL_DEP_OK)
       return result;

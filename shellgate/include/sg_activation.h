@@ -431,6 +431,8 @@ typedef struct {
   bool workspace_access;
   /* Closed direct-file footprint for every external form, including
    * failed invocations. Empty grants allow no declared access. */
+  /* Under the IO profile this includes requested file opens, even
+   * when setup fails or the descriptor is replaced before launch. */
   bool check_access;
   const sg_act_grant_t *grants;
   size_t grant_count;
@@ -560,7 +562,8 @@ typedef struct {
   unsigned peak_saved, peak_selected;
   size_t largest_payload;
   unsigned payloads;
-  unsigned target; /* One-based closure witness; zero for direct fields. */
+  unsigned target;      /* One-based closure witness; zero for direct fields. */
+  unsigned open_serial; /* One-based setup witness; output_field is zero. */
   unsigned denied; /* Missing operation bits at the first access witness. */
   unsigned other_ordinal; /* Earlier lock edge or conflicting write. */
   unsigned output_count,

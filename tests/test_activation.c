@@ -7943,7 +7943,41 @@ static void async_redirection_failure_is_a_wait_result(void) {
         seen.out_fd[0] == 11);
 }
 
+static void open_permissions_cover_displaced_destinations(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  sg_act_grant_t grant = {.root = {"/tmp", 4}, .operations = SG_ACT_WRITE};
+  sg_act_rule_t rule = {.check_access = true,
+                        .grants = &grant,
+                        .grant_count = 1,
+                        .cwd = {"/tmp", 4}};
+  sg_act_result_t r;
+  const char *s;
+  s = ": >a 1>&2";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = ": >/private/a 1>&2";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.finding == SG_ACT_ACCESS &&
+        r.open_serial == 1 && r.denied == SG_ACT_WRITE && !r.output_field);
+  s = ": <>a";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.denied == SG_ACT_READ);
+  s = ": >ok <bad";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.open_serial == 2 &&
+        r.denied == SG_ACT_READ);
+  s = ": >../x";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_UNKNOWN);
+  s = ": >ok <bad";
+  sg_act_paths_t paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_MATCH && paths.witness.open_serial == 2);
+}
+
 int main(void) {
+  open_permissions_cover_displaced_destinations();
   async_redirection_failure_is_a_wait_result();
   leading_opens_preserve_command_coordinates();
   interleaved_actions_do_not_occupy_fields();

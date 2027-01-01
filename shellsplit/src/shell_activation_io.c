@@ -88,6 +88,7 @@ shell_dep_error_t act_setup(const act_program_t *p, const act_op_t *op,
                             .site = a->site,
                             .dst = a->dst,
                             .mode = a->mode,
+                            .next_request = report->requests,
                             .serial = ++report->opens};
       shell_dep_error_t st =
           act_fd_target(jobs, p->source, a->target, args, &q.path);
