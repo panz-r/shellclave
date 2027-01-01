@@ -5169,7 +5169,9 @@ static bool selected_case(const sg_act_arm_rule_t *q,
   unsigned kind = v->forced     ? SG_ACT_FORCED_ENTRY
                   : v->retested ? SG_ACT_RETEST_HIT
                                 : SG_ACT_FIRST_HIT;
-  if (q->kinds && !(q->kinds & kind))
+  if ((q->kinds && !(q->kinds & kind)) ||
+      (q->header.length && (q->header.start != v->current_header.start ||
+                            q->header.length != v->current_header.length)))
     return false;
   return !q->owner.length ||
          (q->owner.start == v->site.start && q->owner.length == v->site.length);

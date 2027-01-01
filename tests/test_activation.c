@@ -32566,6 +32566,9 @@ static void case_arm_entry_partition(void) {
   arms.kinds = SG_ACT_RETEST_HIT;
   CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
         SG_ACT_MISSING_HANDLER);
+  arms.kinds = 0;
+  arms.header = FIELD((unsigned)(strstr(s, "B)") - s), 2);
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
   st_policy_free(a);
   st_policy_free(b);
 }

@@ -78,7 +78,9 @@ typedef struct {
    * accepted handler attempts in this arm only. Zero maximum is unbounded. */
   shell_source_span_t owner;
   unsigned minimum, maximum;
-  /* Zero selects every entry kind. */
+  /* Optional exact running header and entry mask. Zero selects
+   * all kinds. Matched retests are distinct from initial hits. */
+  shell_source_span_t header;
   unsigned kinds;
 } sg_act_arm_rule_t;
 /* A selected handler requires an active case and an exact subject
