@@ -30639,7 +30639,32 @@ static void record_must_not_borrow_the_next_products_first_field(void) {
   st_policy_free(z);
 }
 
+static void
+numeric_axes_emit_canonical_values_and_keep_expression_ownership(void) {
+  char bank[4096] = "show v{11..9}{x,y}";
+  unsigned n = strlen(bank);
+  shell_source_span_t words[] = {FIELD(5, 13)};
+  shell_product_t records[1];
+  shell_product_table_t table = {0};
+  CHECK(shell_product_prepare(bank, n, sizeof bank, words, 1, records,
+                              &table) == SHELL_DEP_OK);
+  shell_act_entry_t e = clean;
+  e.products = &table;
+  e.bank_size = table.used;
+  seen_t seen = {0};
+  shell_act_report_t report = {0};
+  CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+        SHELL_DEP_OK);
+  CHECK(seen.fields[0] == 6 && !memcmp(bank + n, "v11xv11yv10xv10yv9xv9y", 22));
+  shell_product_source_t pieces[SHELL_PRODUCT_PIECES];
+  CHECK(shell_product_project(&table, FIELD(n + 1, 1), pieces) == 1 &&
+        pieces[0].bytes.length == 7 && pieces[0].value.length == 1);
+  shell_product_plan_t p;
+  CHECK(shell_product_plan("{1..3}", 6, &p) == SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  numeric_axes_emit_canonical_values_and_keep_expression_ownership();
   record_must_not_borrow_the_next_products_first_field();
   same_bytes_cannot_fill_a_missing_product_rank();
   duplicate_tuples_use_fieldwise_identity();

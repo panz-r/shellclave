@@ -16,6 +16,9 @@ enum {
 };
 typedef struct {
   uint16_t start, length;
+  int32_t number; /* Synthetic numeric alternatives retain their full source
+                     spelling. */
+  uint8_t generated, padding;
 } shell_product_atom_t;
 typedef struct {
   uint8_t first, count, stride;
@@ -54,6 +57,8 @@ typedef struct {
  * ranges inside the original used bytes, recipe limits and capacity.
  * Supply count scratch records disjoint from bank, words and out.
  * Failure leaves bank and out unchanged; scratch is unspecified.
+ * The prepared profile additionally accepts bounded decimal sequences.
+ * Each generated number depends on its entire range expression.
  * On success use out->used as the new immutable bank size. */
 shell_dep_error_t
 shell_product_prepare(char *bank, size_t used, size_t capacity,
@@ -77,7 +82,9 @@ bool shell_product_find(const shell_product_table_t *, shell_source_span_t,
  * Return zero for an absent or cross-field interval. Provide room
  * for SHELL_PRODUCT_PIECES results. No storage is retained. */
 typedef struct {
-  shell_source_span_t bytes;
+  shell_source_span_t
+      bytes; /* Contributing source; full expression for generated axes. */
+  shell_source_span_t value; /* Actual slice inside the field bank. */
   unsigned axis, choice;
 } shell_product_source_t;
 unsigned shell_product_project(const shell_product_table_t *,

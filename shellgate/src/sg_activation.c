@@ -3496,7 +3496,7 @@ static shell_dep_error_t tuple_axes(const shell_act_request_t *r, unsigned at,
       if (pieces[k].axis) {
         if (count == SHELL_ACT_ARGS)
           return SHELL_DEP_ETRUNC;
-        fields[count++] = pieces[k].bytes;
+        fields[count++] = pieces[k].value;
       }
   }
   if (!count)
