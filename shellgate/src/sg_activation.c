@@ -94,6 +94,8 @@ typedef struct {
   uint64_t family;
   shell_source_span_t key;
   unsigned ordinal;
+  uint64_t domain;
+  shell_source_span_t token;
 } attempt_t;
 typedef struct {
   const sg_act_rule_t *rule;
@@ -476,12 +478,24 @@ static shell_dep_error_t record_attempt(audit_t *a,
                     .ordinal = r->ordinal};
   if (!item.key.length)
     return SHELL_DEP_EUNMODELED;
+  if (form->domain || form->token) {
+    if (!form->domain || !form->token || form->token > r->args.count)
+      return SHELL_DEP_EUNMODELED;
+    item.domain = form->domain;
+    item.token = r->args.fields[form->token - 1];
+    if (!item.token.length)
+      return SHELL_DEP_EUNMODELED;
+  }
   ++a->result.attempts;
   unsigned lo = 0, hi = a->result.distinct_attempts;
   while (lo < hi) {
     unsigned mid = lo + (hi - lo) / 2;
     int cmp = attempt_order(r->source, item, a->inventory[mid]);
     if (!cmp) {
+      const attempt_t *prior = a->inventory + mid;
+      if (item.domain && item.domain == prior->domain &&
+          key_equal(r->source, item.token, prior->token))
+        return SHELL_DEP_OK;
       if (a->result.finding == SG_ACT_CLEAR) {
         note(a, SG_ACT_RETRY, r->site, r->ordinal);
         a->result.other_ordinal = a->inventory[mid].ordinal;

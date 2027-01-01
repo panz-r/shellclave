@@ -6235,7 +6235,28 @@ static void failed_attempts_still_count_on_each_route(void) {
   st_policy_free(p);
 }
 
+static void retry_tokens_must_be_stable_and_nonempty(void) {
+  const char *s = "for x in A A; do submit \"$x\" ticket; done";
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  st_policy_t *p = shape("submit * *");
+  sg_act_attempt_t contract = {.family = 1, .field = 1};
+  sg_act_form_t f = {.shape = p, .attempt = &contract, .raw = 17};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .check_attempts = true};
+  contract.domain = 9;
+  contract.token = 2;
+  sg_act_result_t r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.attempts == 2 &&
+        r.distinct_attempts == 1);
+  s = "submit A one; submit A two";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding == SG_ACT_RETRY);
+  s = "submit A ''";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  retry_tokens_must_be_stable_and_nonempty();
   failed_attempts_still_count_on_each_route();
   body_balance_cannot_be_repaired_after_break();
   a_matching_key_cannot_pop_an_outer_frame();

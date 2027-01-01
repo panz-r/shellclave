@@ -53,6 +53,10 @@ typedef struct {
 typedef struct {
   uint64_t family;
   unsigned field;
+  /* Optional stable domain and one-based deduplication token. Specify
+   * both or neither. An empty field is not a deduplication guarantee. */
+  uint64_t domain;
+  unsigned token;
 } sg_act_attempt_t;
 typedef struct sg_act_settings sg_act_settings_t;
 typedef struct sg_act_helper sg_act_helper_t;
