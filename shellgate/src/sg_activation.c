@@ -157,6 +157,7 @@ typedef struct {
   unsigned char blocks[64];
   struct {
     uint64_t family;
+    unsigned char raw;
   } receipts[SHELL_ACT_EVENTS];
   uint64_t stage_units;
   uint64_t stage_end;
@@ -2170,6 +2171,15 @@ static shell_dep_error_t use_receipt(audit_t *a, const shell_act_request_t *r,
   unsigned id = r->suppliers ? r->suppliers[need->field - 1u] : 0;
   if (!id || a->receipts[id - 1u].family != need->family)
     note(a, SG_ACT_RECEIPT_ORIGIN, r->site, r->ordinal);
+  else if (need->accepted) {
+    unsigned char byte = a->receipts[id - 1u].raw;
+    if (!(need->accepted->bits[byte / 64u] & (UINT64_C(1) << (byte % 64u))) &&
+        a->result.finding == SG_ACT_CLEAR) {
+      a->result.prior_status = byte;
+      a->result.other_ordinal = id - 1u;
+      note(a, SG_ACT_RECEIPT_STATUS, r->site, r->ordinal);
+    }
+  }
   return SHELL_DEP_OK;
 }
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
@@ -2598,8 +2608,10 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     if (st != SHELL_DEP_OK)
       return st;
   }
-  if (r->output && f.output)
+  if (r->output && f.output) {
     a->receipts[r->ordinal].family = f.output->family;
+    a->receipts[r->ordinal].raw = f.raw;
+  }
   if (r->output) {
     if (a->rule->write && a->rule->write->forbid_masking &&
         r->masks_output_status && f.raw && a->result.finding == SG_ACT_CLEAR) {

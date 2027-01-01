@@ -433,6 +433,7 @@ typedef struct {
 typedef struct {
   uint64_t family;
   unsigned field;
+  const sg_act_outcomes_t *accepted; /* Optional producer result set. */
 } sg_act_receipt_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1126,6 +1127,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_RECEIPT_STATUS,
   SG_ACT_RECEIPT_ORIGIN,
   SG_ACT_WRITE_ARGUMENT,
   SG_ACT_WRITE_BUDGET,
