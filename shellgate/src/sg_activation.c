@@ -279,6 +279,7 @@ typedef struct {
   shell_source_span_t account_key;
   unsigned account_call, account_pass;
   uint64_t parsed_calls[ACT_STEPS / 64 + 1]; /* Root is zero. */
+  uint64_t partial_scans[ACT_STEPS / 64 + 1];
 } audit_t;
 static void note(audit_t *a, sg_act_finding_t finding, shell_source_span_t site,
                  unsigned ordinal) {
@@ -2937,6 +2938,10 @@ static shell_dep_error_t parser_visit(void *opaque, const char *s,
   }
   if (q->delimited && v->step.remaining && !v->step.marker)
     note(a, SG_ACT_PARSER_BOUNDARY, v->site, v->ordinal);
+  if (v->step.raw)
+    a->partial_scans[k] &= ~bit;
+  else
+    a->partial_scans[k] |= bit;
   ++a->result.selected_scans;
   if (!(a->parsed_calls[k] & bit)) {
     a->parsed_calls[k] |= bit;
@@ -3787,6 +3792,9 @@ static void parser_close(audit_t *a, const shell_act_call_t *call,
   if (!q || (call && (call->worker || call->shell)) || !parser_owner(q, call))
     return;
   unsigned id = call ? call->identity : 0;
+  if (q->exhaust && (a->partial_scans[id / 64u] & (UINT64_C(1) << (id % 64u))))
+    note(a, SG_ACT_PARSER_INCOMPLETE,
+         call ? call->site : (shell_source_span_t){0}, ordinal);
   bool seen = (a->parsed_calls[id / 64u] & (UINT64_C(1) << (id % 64u))) != 0;
   if (q->require_visit && !seen && (!!call == !!q->definition.length))
     note(a, SG_ACT_PARSER_SKIPPED, call ? call->site : (shell_source_span_t){0},

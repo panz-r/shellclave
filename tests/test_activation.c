@@ -26882,7 +26882,38 @@ static void each_required_call_must_visit_its_own_parser(void) {
   st_policy_free(z);
 }
 
+static void breaking_an_option_loop_is_not_proof_of_exhaustion(void) {
+  const char *s = "f(){ local OPTIND=1 o; while getopts q o; do probe && "
+                  "break; done; }; f -qOPTARG?";
+  unsigned n = 74;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.scalar_output = true;
+  e.case_dispatch = true;
+  e.bank_size = strlen(s);
+  st_policy_t *p = shape("quiet"), *b = shape("emit *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = p}, {.shape = b, .key = 1}, {.shape = z}};
+  sg_act_parser_rule_t policy = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .parser = &policy};
+  policy.exhaust = true;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_PARSER_INCOMPLETE);
+  f[2].raw = 7;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  f[2].alternative = true;
+  f[2].other = 0;
+  CHECK(sg_act_paths(s, n, &e, &rule).witness.finding ==
+        SG_ACT_PARSER_INCOMPLETE);
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  breaking_an_option_loop_is_not_proof_of_exhaustion();
   each_required_call_must_visit_its_own_parser();
   a_dash_leading_suffix_needs_a_consumed_end_marker();
   silent_missing_and_unknown_options_produce_separate_policy_witnesses();
