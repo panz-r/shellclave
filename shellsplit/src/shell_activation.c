@@ -1338,11 +1338,13 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (!p->parser || m->stage)
         return SHELL_DEP_EUNMODELED;
       shell_act_args_t data = args;
+      act_globs_t actual = {0};
       act_values_t explicit_data = {0};
       if (op->count > 2) {
-        shell_dep_error_t ex =
-            act_expand_bound(&m->jobs, p->source, p->words + op->words + 2,
-                             op->count - 2u, args, iterator, &explicit_data);
+        shell_dep_error_t ex = act_glob_args(
+            p->source, &m->jobs, p->words + op->words + 2, op->count - 2u, args,
+            iterator, p->directory, m->options, frame, &actual);
+        explicit_data = actual.values;
         if (ex)
           return ex;
         if (explicit_data.count)
@@ -1403,6 +1405,17 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                            .value = scan.argument,
                            .kind =
                                scan.present ? ACT_BIND_BYTES : ACT_BIND_UNSET};
+      if (scan.kind == SHELL_ACT_SEPARATE) {
+        unsigned index = scan.argument_field - 1u;
+        if (explicit_data.count) {
+          arg.supplier = actual.suppliers[index];
+          arg.row = actual.rows[index];
+        } else if (frame &&
+                   data.fields == frame->values.fields + frame->offset) {
+          arg.supplier = frame->trace.suppliers[frame->offset + index];
+          arg.row = frame->trace.rows[frame->offset + index];
+        }
+      }
       st = act_store(&m->jobs, p->source,
                      (act_binding_t){.name = name, .value = value});
       if (!st)

@@ -105,6 +105,7 @@ static void canonical_call_fields_do_not_reparse_values(void) {
 typedef struct {
   unsigned count;
   unsigned wait_guard[128];
+  unsigned input_supplier[128];
   unsigned scan[128], scan_field[128];
   unsigned wait_case[128];
   unsigned joined[128];
@@ -138,6 +139,8 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
     s->scan[n] = r->parsed->identity;
     s->scan_field[n] = r->parsed->step.argument_field;
   }
+  if (r->args.count && r->suppliers)
+    s->input_supplier[n] = r->suppliers[0];
   s->joined[n] = r->join ? r->join->owner : 0;
   CHECK(r->ordinal == n && n < 128);
   if (r->decision) {
@@ -26201,6 +26204,14 @@ wrapper_and_helper_do_not_share_an_implicit_working_directory(void) {
   st_policy_free(u);
 }
 
+static shell_dep_error_t capture_for_parser(const shell_act_request_t *r,
+                                            unsigned char *raw, void *opaque) {
+  if (r->output) {
+    r->output->known = true;
+    r->output->bytes = FIELD(0, 4);
+  }
+  return observe(r, raw, opaque);
+}
 static void option_steps_preserve_cluster_offset_and_argument_occurrence(void) {
   const char *s = ":ab:o-abVALUE-a--";
   shell_source_span_t fields[] = {FIELD(5, 8), FIELD(13, 2), FIELD(15, 2)};
@@ -26587,7 +26598,26 @@ nested_calls_and_child_shells_do_not_inherit_parser_authority(void) {
         !seen.scan[4]);
 }
 
+static void an_attached_slice_does_not_claim_whole_capture_provenance(void) {
+  const char *s = "data=$(fetch); getopts b: o -b \"$data\"; show \"$OPTARG\"; "
+                  "OPTIND=1; getopts a: o -aVALUE; show \"$OPTARG\"OPTARG?";
+  unsigned n = (unsigned)strlen(s) - 7;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.scalar_output = true;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, n, &e, capture_for_parser, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 3 && seen.input_supplier[1] == 1 &&
+        !seen.input_supplier[2] && report.captures == 1);
+}
+
 int main(void) {
+  an_attached_slice_does_not_claim_whole_capture_provenance();
   nested_calls_and_child_shells_do_not_inherit_parser_authority();
   parser_diagnostics_retain_the_offending_byte_and_argument_kind();
   sparse_explicit_option_data_preserves_empty_arguments();
