@@ -6214,7 +6214,29 @@ static void body_balance_cannot_be_repaired_after_break(void) {
   st_policy_free(pop);
 }
 
+static void failed_attempts_still_count_on_each_route(void) {
+  const char *s = "for x in A B A; do submit \"$x\"; done";
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  st_policy_t *p = shape("submit *");
+  sg_act_attempt_t contract = {.family = 1, .field = 1};
+  sg_act_form_t f = {.shape = p, .attempt = &contract, .raw = 17};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .check_attempts = true};
+  sg_act_result_t r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.finding == SG_ACT_RETRY &&
+        r.ordinal == 2 && !r.other_ordinal && r.attempts == 3 &&
+        r.distinct_attempts == 2);
+  s = "submit A || submit A";
+  f.alternative = true;
+  f.other = 0;
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).status == SG_EFFECT_MATCH);
+  s = "submit A && submit B || submit C";
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).complete);
+  st_policy_free(p);
+}
+
 int main(void) {
+  failed_attempts_still_count_on_each_route();
   body_balance_cannot_be_repaired_after_break();
   a_matching_key_cannot_pop_an_outer_frame();
   preparation_cannot_cross_the_back_edge();

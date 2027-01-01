@@ -40,7 +40,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
         ((uint32_t)f->write_fields >> request->args.count) ||
         f->key > request->args.count ||
         (selected &&
-         (f->pass_event != selected->pass_event ||
+         (f->attempt != selected->attempt ||
+          f->pass_event != selected->pass_event ||
           f->footer != selected->footer || f->marker != selected->marker ||
           f->dash_sensitive != selected->dash_sensitive ||
           f->pattern_limit != selected->pattern_limit ||
@@ -59,7 +60,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   }
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
-  sg_act_selection_t found = {.pass_event = selected->pass_event,
+  sg_act_selection_t found = {.attempt = selected->attempt,
+                              .pass_event = selected->pass_event,
                               .footer = selected->footer,
                               .marker = selected->marker,
                               .dash_sensitive = selected->dash_sensitive,
@@ -89,6 +91,11 @@ typedef struct {
   unsigned ordinal, previous, pass;
 } saved_t;
 typedef struct {
+  uint64_t family;
+  shell_source_span_t key;
+  unsigned ordinal;
+} attempt_t;
+typedef struct {
   const sg_act_rule_t *rule;
   const bool *choices;
   unsigned decisions;
@@ -96,6 +103,7 @@ typedef struct {
   sg_act_result_t result;
   uint16_t events[ACT_STEPS + 1], successes[ACT_STEPS + 1];
   saved_t stack[SHELL_ACT_EVENTS];
+  attempt_t inventory[2 * SHELL_ACT_EVENTS];
   /* One pool for reached save occurrences, one head per submission.
    * Recursive calls in a worker share its stack, not the parent's. */
   unsigned used, top[ACT_JOBS + 1], depth[ACT_JOBS + 1];
@@ -449,6 +457,48 @@ static shell_dep_error_t pass_event(audit_t *a, const shell_act_request_t *r,
   }
   return SHELL_DEP_OK;
 }
+static int attempt_order(const char *s, attempt_t left, attempt_t right) {
+  if (left.family != right.family)
+    return left.family < right.family ? -1 : 1;
+  if (left.key.length != right.key.length)
+    return left.key.length < right.key.length ? -1 : 1;
+  return memcmp(s + left.key.start, s + right.key.start, left.key.length);
+}
+static shell_dep_error_t record_attempt(audit_t *a,
+                                        const shell_act_request_t *r,
+                                        const sg_act_attempt_t *form) {
+  if (!a->rule->check_attempts || !form)
+    return SHELL_DEP_OK;
+  if (!form->family || !form->field || form->field > r->args.count)
+    return SHELL_DEP_EUNMODELED;
+  attempt_t item = {.family = form->family,
+                    .key = r->args.fields[form->field - 1],
+                    .ordinal = r->ordinal};
+  if (!item.key.length)
+    return SHELL_DEP_EUNMODELED;
+  ++a->result.attempts;
+  unsigned lo = 0, hi = a->result.distinct_attempts;
+  while (lo < hi) {
+    unsigned mid = lo + (hi - lo) / 2;
+    int cmp = attempt_order(r->source, item, a->inventory[mid]);
+    if (!cmp) {
+      if (a->result.finding == SG_ACT_CLEAR) {
+        note(a, SG_ACT_RETRY, r->site, r->ordinal);
+        a->result.other_ordinal = a->inventory[mid].ordinal;
+      }
+      return SHELL_DEP_OK;
+    }
+    if (cmp < 0)
+      hi = mid;
+    else
+      lo = mid + 1;
+  }
+  memmove(a->inventory + lo + 1, a->inventory + lo,
+          (a->result.distinct_attempts - lo) * sizeof item);
+  a->inventory[lo] = item;
+  ++a->result.distinct_attempts;
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
@@ -459,6 +509,9 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   }
   sg_act_selection_t f;
   shell_dep_error_t st = sg_act_select(r, a->rule->forms, a->rule->count, &f);
+  if (st != SHELL_DEP_OK)
+    return st;
+  st = record_attempt(a, r, f.attempt);
   if (st != SHELL_DEP_OK)
     return st;
   st = check_patterns(a, r, &f, 0,

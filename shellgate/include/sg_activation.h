@@ -47,6 +47,13 @@ typedef struct {
   uint16_t reads, metadata, removals;
   const sg_act_walk_t *walk; /* NULL for no traversal. */
 } sg_act_access_t;
+/* A nonzero author-defined effect family and one-based actual field
+ * together identify an attempt key. The field must be nonempty.
+ * Overlapping forms must share the same immutable declaration. */
+typedef struct {
+  uint64_t family;
+  unsigned field;
+} sg_act_attempt_t;
 typedef struct sg_act_settings sg_act_settings_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -70,6 +77,7 @@ typedef struct {
   unsigned footer; /* Final actual fields reserved for non-pattern data. */
   unsigned pattern_limit; /* Optional nonzero cap per word. */
   bool require_pattern;   /* A direct expansion occurrence, even if omitted. */
+  const sg_act_attempt_t *attempt; /* NULL declares no selected effect. */
   bool pass_event; /* Select an actual occurrence for pass-local policy. */
   const st_policy_t *shape;
   /* Optional identity restriction; zero means this contract applies
@@ -120,6 +128,7 @@ typedef struct {
   unsigned footer; /* Final actual fields reserved for non-pattern data. */
   unsigned pattern_limit; /* Optional nonzero cap per word. */
   bool require_pattern;   /* A direct expansion occurrence, even if omitted. */
+  const sg_act_attempt_t *attempt; /* NULL declares no selected effect. */
   bool pass_event;
 } sg_act_selection_t;
 /* On success the key span borrows the reached request's source. */
@@ -299,6 +308,9 @@ typedef struct {
    * of nonzero approved identities through evaluation. Missing search
    * evidence is unknown. A matched command trie alone never suffices. */
   bool check_tools;
+  /* Count attempts, not raw successes, across this one reached route.
+   * Worker requests count in submission order, not scheduling order. */
+  bool check_attempts;
   const sg_act_pass_t *pass; /* Optional borrowed iteration rule. */
   /* Require every destructive pathname word to have real matches.
    * Only a matched empty_safe form may
@@ -410,6 +422,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_RETRY,
   SG_ACT_PASS_LIMIT,
   SG_ACT_PASS_ABSENT,
   SG_ACT_PASS_STACK,
@@ -453,6 +466,7 @@ typedef struct {
   sg_effect_status_t status;
   shell_dep_error_t analysis;
   sg_act_finding_t finding;
+  unsigned attempts, distinct_attempts;
   unsigned completed_passes;     /* Only at the selected site. */
   unsigned pass_id, peak_events; /* One-based violation id and observed peak. */
   shell_source_span_t pattern;   /* Offending pathname word. */
