@@ -114,7 +114,7 @@ typedef struct {
   shell_source_span_t site, head;
   unsigned words, count, definition, end, then_start, else_start;
   shell_source_span_t descriptor_source;
-  bool background, negated, override_path;
+  bool background, negated, override_path, exporting;
   act_word_t prefix;
   unsigned char value;
 } act_op_t;
@@ -161,7 +161,7 @@ typedef struct {
   shell_source_span_t head, site;
   act_word_t words[SHELL_ACT_ARGS];
   unsigned count, after;
-  bool save, assign, local, override_path;
+  bool save, assign, local, override_path, exporting;
   act_word_t prefix;
   act_link_t next;
   bool background;

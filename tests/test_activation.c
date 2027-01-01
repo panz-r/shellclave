@@ -3913,6 +3913,25 @@ static void export_lists_affect_only_reached_bindings(void) {
                           &report) == SHELL_DEP_EUNMODELED);
 }
 
+static void export_assignment_uses_expanded_rhs(void) {
+  const char *s = "f(){ export MODE=\"$1\"; }; f no; op; export MODE=; op"
+                  "MODEyes";
+  unsigned n = 52;
+  shell_act_entry_t e = clean;
+  shell_act_initial_t init = {
+      .name = FIELD(n, 4), .value = FIELD(n + 4, 3), .exported = true};
+  e.initial = &init;
+  e.initial_count = 1;
+  e.bank_size = strlen(s);
+  init.absent = true;
+  env_seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, n, &e, observe_env, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 2 && seen.present[0] && seen.length[0] == 2 &&
+        seen.present[1] && !seen.length[1]);
+}
+
 static void short_index_is_scoped_and_demand_driven(void) {
   st_policy_t *p = shape("fetch *");
   sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
@@ -3942,6 +3961,7 @@ static void short_index_is_scoped_and_demand_driven(void) {
 
 int main(void) {
   short_index_is_scoped_and_demand_driven();
+  export_assignment_uses_expanded_rhs();
   export_lists_affect_only_reached_bindings();
   local_attribute_changes_unwind_with_the_frame();
   an_exported_declaration_is_not_an_empty_string();
