@@ -150,6 +150,7 @@ typedef struct {
   act_values_t *read_storage;
   bool temporary, inherited_frame;
   unsigned mode, options;
+  unsigned local_flags[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
   shell_source_span_t path;
   shell_source_span_t prefix_name, prefix_value;
   bool path_set;
@@ -250,6 +251,14 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     if (op->negated)
       context.tested = true;
     unsigned char raw = op->value;
+    if (op->kind == ACT_LOCAL_FLAGS) {
+      unsigned d = m->stack.depth;
+      if (!d || m->local_flags[d])
+        return SHELL_DEP_EUNMODELED;
+      m->local_flags[d] = 1u | (m->options & SHELL_ACT_OFF);
+      current = (act_completion_t){0};
+      continue;
+    }
     if (op->kind == ACT_TRAP) {
       if (m->worker)
         return SHELL_DEP_EUNMODELED;
@@ -610,6 +619,12 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (child.reason != ACT_TERMINATE)
         act_unbind(&m->jobs, m->stack.depth);
       unsigned level = m->stack.depth;
+      if (m->local_flags[level]) {
+        if (child.reason != ACT_TERMINATE || m->worker)
+          m->options = (m->options & ~(unsigned)SHELL_ACT_OFF) |
+                       (m->local_flags[level] & SHELL_ACT_OFF);
+        m->local_flags[level] = 0;
+      }
       if (m->saved_path[level].declared) {
         if (child.reason != ACT_TERMINATE || m->worker) {
           m->path = m->saved_path[level].value;
@@ -1005,8 +1020,11 @@ static shell_dep_error_t read_request(bool patterns, const char *s,
         after > end)
       return SHELL_DEP_EUNMODELED;
     shell_source_span_t w = {at, (unsigned)after - at};
-    if (r.head.length && !r.assign && !r.count &&
-        spelling(s, r.head, "local") && spelling(s, w, "-x")) {
+    if (!r.count && !r.assign && !r.exporting && spelling(s, r.head, "local") &&
+        spelling(s, w, "-")) {
+      r.words[r.count++].bytes = w;
+    } else if (r.head.length && !r.assign && !r.count &&
+               spelling(s, r.head, "local") && spelling(s, w, "-x")) {
       if (r.exporting)
         return SHELL_DEP_EUNMODELED;
       r.exporting = true;
@@ -1245,7 +1263,12 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   }
   if (op.kind == ACT_REQUEST) {
     const char *s = p->source;
-    if (spelling(s, r->head, "unset")) {
+    if (spelling(s, r->head, "local")) {
+      if (!function || r->count != 1 || !spelling(s, r->words[0].bytes, "-"))
+        return SHELL_DEP_EUNMODELED;
+      op.kind = ACT_LOCAL_FLAGS;
+      p->uses_patterns = true;
+    } else if (spelling(s, r->head, "unset")) {
       if (r->count != 2 || r->words[0].role != ACT_LITERAL ||
           !spelling(s, r->words[0].bytes, "-v") ||
           r->words[1].role != ACT_LITERAL)

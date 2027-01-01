@@ -4804,7 +4804,26 @@ static void named_noglob_control_uses_set_state(void) {
         !report.glob_options);
 }
 
+static void local_dash_restores_only_set_flags(void) {
+  const char *s = "f(){ local -; set -f; shopt -s nullglob; op *.x; return 3; "
+                  "}; f; op *.x; op *.z"
+                  "a.xb.x";
+  unsigned n = 79;
+  shell_source_span_t names[] = {FIELD(79, 3), FIELD(82, 3)};
+  shell_act_directory_t dir = {.names = names, .count = 2};
+  shell_act_entry_t e = clean;
+  e.directory = &dir;
+  e.bank_size = strlen(s);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 3 && seen.fields[0] == 1 && seen.fields[1] == 2 &&
+        !seen.fields[2] && report.glob_options == SHELL_ACT_NULL);
+}
+
 int main(void) {
+  local_dash_restores_only_set_flags();
   named_noglob_control_uses_set_state();
   noglob_disables_even_failglob();
   quiet_option_tests_control_reachability();
