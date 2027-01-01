@@ -555,6 +555,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         m->iteration = visit.outer;
         if (st != SHELL_DEP_OK)
           return st;
+        if (p->on_pass && edge.reason != ACT_BLOCKED)
+          p->on_pass(m->context, &visit, m->worker, m->report.requests, edge);
         if (loop_done(&edge)) {
           raw = edge.byte;
           break;
@@ -626,6 +628,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         m->iteration = visit.outer;
         if (st != SHELL_DEP_OK)
           return st;
+        if (p->on_pass && last.reason != ACT_BLOCKED)
+          p->on_pass(m->context, &visit, m->worker, m->report.requests, last);
         if (loop_done(&last))
           break;
         if (last.reason != ACT_FALLTHROUGH) {

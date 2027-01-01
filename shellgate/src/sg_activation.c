@@ -382,6 +382,19 @@ static bool same_owner(const sg_act_pass_t *rule,
   return visit->site.start == rule->site.start &&
          visit->site.length == rule->site.length;
 }
+static void close_pass(void *opaque, const shell_act_iteration_t *visit,
+                       unsigned worker, unsigned ordinal,
+                       act_completion_t completion) {
+  (void)worker;
+  (void)completion;
+  audit_t *a = opaque;
+  const sg_act_pass_t *rule = a->rule->pass;
+  if (same_owner(rule, visit) && a->events[visit->id] < rule->minimum &&
+      a->result.finding == SG_ACT_CLEAR) {
+    note(a, SG_ACT_PASS_MISSING, visit->site, ordinal);
+    a->result.pass_id = visit->id;
+  }
+}
 static shell_dep_error_t pass_event(audit_t *a, const shell_act_request_t *r,
                                     const sg_act_selection_t *form) {
   const sg_act_pass_t *rule = a->rule->pass;
@@ -733,6 +746,8 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
   act_program_t p;
   shell_dep_error_t st = act_prepare(source, length, entry, &p);
   if (st == SHELL_DEP_OK) {
+    if (rule->pass)
+      p.on_pass = close_pass;
     if (rule->check_functions)
       p.on_call = audit_function;
     if (rule->forbidden_glob_options) {
@@ -762,6 +777,8 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
   result.analysis = act_prepare(source, length, entry, &p);
   if (result.analysis != SHELL_DEP_OK)
     return result;
+  if (rule->pass)
+    p.on_pass = close_pass;
   if (rule->check_functions)
     p.on_call = audit_function;
   uint64_t normal[4] = {0}, aborted[4] = {0};
