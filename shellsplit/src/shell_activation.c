@@ -3046,7 +3046,8 @@ static shell_dep_error_t capture_word(act_program_t *p, unsigned at,
   unsigned eq = at;
   while (eq < end && (shell_ascii_alnum((unsigned char)s[eq]) || s[eq] == '_'))
     eq++;
-  if (end - eq < 4 || memcmp(s + eq, "=$(", 3))
+  bool quoted = end - eq >= 6 && !memcmp(s + eq, "=\"$(", 4);
+  if (!quoted && (end - eq < 4 || memcmp(s + eq, "=$(", 3)))
     return SHELL_DEP_OK;
   *found = true;
   shell_source_span_t name = {at, eq - at};
@@ -3055,13 +3056,14 @@ static shell_dep_error_t capture_word(act_program_t *p, unsigned at,
     return SHELL_DEP_EUNMODELED;
   size_t after;
   if (!shell_source_skip_shell_word(s, end, at, &after) || after <= eq + 3u ||
-      after > end || s[after - 1u] != ')')
+      after > end || (quoted && s[after - 1u] != '"') ||
+      s[after - 1u - (unsigned)quoted] != ')')
     return SHELL_DEP_EUNMODELED;
-  unsigned stop = (unsigned)after - 1u;
+  unsigned stop = (unsigned)after - 1u - (unsigned)quoted;
   act_request_t inner;
   shell_dep_error_t st =
       read_request(p->indexed_arrays, false, false, p->choices, NULL, s,
-                   eq + 3u, stop, iterator, &inner);
+                   eq + 3u + (unsigned)quoted, stop, iterator, &inner);
   if (st != SHELL_DEP_OK)
     return st;
   if (inner.after != stop || inner.site.start + inner.site.length > stop ||

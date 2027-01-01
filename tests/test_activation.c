@@ -16192,7 +16192,29 @@ static void significant_newlines_are_checked_before_later_writes(void) {
   CHECK(got.report.trimmed == 1);
 }
 
+static void quoted_capture_preserves_spaces_and_interior_lines(void) {
+  const char *s = "x=\"$(printf '%s\\n' 'a b\nc')\"; emit \"$x\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.scalar_output = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.captures == 1 && r.trimmed == 1 && seen.fields[0] == 1 &&
+        !memcmp(s + seen.arg[0], "a b\nc", 5));
+  s = "x=\"$(printf one)\"tail";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+  s = "x=\"$(printf a)$(printf b)\"";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  quoted_capture_preserves_spaces_and_interior_lines();
   significant_newlines_are_checked_before_later_writes();
   format_escape_loss_is_added_to_actual_argument_newlines();
   capture_trims_the_entire_final_run_not_the_interior();
