@@ -1468,6 +1468,12 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           *out = joined;
           return SHELL_DEP_OK;
         }
+        ++m->report.joins;
+        m->report.last_join =
+            (shell_act_join_t){.site = op->site,
+                               .owner = joined.joined,
+                               .raw = joined.byte,
+                               .retired = prior & ~m->jobs.live};
         if (p->on_join)
           p->on_join(m->context, prior & ~m->jobs.live, op->site,
                      m->report.requests);
@@ -4315,6 +4321,7 @@ shell_dep_error_t act_wait_boundary(act_jobs_t *jobs, const char *s,
   if (count > ACT_JOBS)
     return SHELL_DEP_ETRUNC;
   uint32_t retired = 0;
+  unsigned owner = 0;
   uint32_t drain =
       jobs->pipe.child ? UINT32_C(1) << (jobs->pipe.child - 1u) : 0u;
   unsigned char byte = 0;
@@ -4335,6 +4342,7 @@ shell_dep_error_t act_wait_boundary(act_jobs_t *jobs, const char *s,
       *out = (act_completion_t){.reason = ACT_BLOCKED};
       return SHELL_DEP_OK;
     }
+    owner = token;
     retired |= bit;
     byte = bit == drain ? jobs->pipe.completion : jobs->status[token - 1u];
   }
@@ -4352,7 +4360,7 @@ shell_dep_error_t act_wait_boundary(act_jobs_t *jobs, const char *s,
     jobs->completed |= drain;
   }
   jobs->live &= ~retired;
-  *out = (act_completion_t){.byte = byte};
+  *out = (act_completion_t){.byte = byte, .joined = owner};
   return SHELL_DEP_OK;
 }
 shell_dep_error_t act_join(act_jobs_t *jobs, const char *s,

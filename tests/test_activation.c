@@ -22519,7 +22519,31 @@ static void reused_ledger_does_not_inherit_alternative_receipts(void) {
   st_policy_free(z);
 }
 
+static void ordered_wait_identifies_only_the_final_supplier(void) {
+  const char *s = "alpha & a=$!; beta & b=$!; wait \"$b\" \"$a\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.fixed_jobs = true;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  seen.status[0] = 7;
+  seen.status[1] = 19;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.joins == 1 && r.last_join.retired == 3 && r.last_join.owner == 1 &&
+        r.status == 7 && r.last_join.raw == 7);
+  s = "alpha & beta & wait";
+  seen = (seen_t){.status = {7, 19}};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_OK &&
+        !r.last_join.owner && r.last_join.retired == 3 && !r.status);
+}
+
 int main(void) {
+  ordered_wait_identifies_only_the_final_supplier();
   reused_ledger_does_not_inherit_alternative_receipts();
   paired_postings_distinguish_equal_totals_and_sets();
   paired_ledger_ignores_hidden_and_reordered_state();

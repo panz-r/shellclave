@@ -90,6 +90,7 @@ typedef struct {
   unsigned char byte;
   act_exit_t reason;
   unsigned levels, producer, forwarded, compared;
+  unsigned joined; /* Token supplying this exact byte, zero for none. */
 } act_completion_t;
 act_completion_t act_complete(unsigned char raw, bool errexit, bool tested,
                               bool returning);

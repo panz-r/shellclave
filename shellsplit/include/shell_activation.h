@@ -282,6 +282,15 @@ typedef struct {
   bool known;
   shell_source_span_t bytes;
 } shell_act_output_t;
+/* A completed foreground wait. Tokens are one-based submission identities,
+never process numbers. Bit i denotes token i+1. A bare wait retires
+the set but supplies no particular worker's status. */
+typedef struct {
+  shell_source_span_t site;
+  uint32_t retired;
+  unsigned owner;
+  unsigned char raw;
+} shell_act_join_t;
 /* The provider receives only a reached request. The source and argv
  * borrow immutable storage for this callback. Supply a known raw byte
  * under an explicit invocation contract, or return EUNMODELED. This
@@ -418,6 +427,8 @@ typedef struct {
   uint32_t read_set;
   shell_source_span_t first_read[SHELL_ACT_FILES];
   unsigned reads; /* Successful source bindings, not external requests. */
+  unsigned joins;
+  shell_act_join_t last_join; /* Valid when joins is nonzero. */
   unsigned launches, peak_pending;
   uint32_t pending;
   unsigned char status;
