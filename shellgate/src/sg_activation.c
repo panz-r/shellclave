@@ -1891,11 +1891,44 @@ static shell_dep_error_t service_check(audit_t *a,
   }
   return SHELL_DEP_OK;
 }
+static const sg_act_item_t *service_item(const sg_act_change_t *x,
+                                         const char *s,
+                                         shell_source_span_t field) {
+  size_t lo = 0, hi = x->item_count;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2u;
+    const sg_act_item_t *it = x->items + mid;
+    size_t n = field.length < it->name.length ? field.length : it->name.length;
+    int order = n ? memcmp(s + field.start, it->name.data, n) : 0;
+    if (!order && field.length == it->name.length)
+      return it;
+    if (order < 0 || (!order && field.length < it->name.length))
+      hi = mid;
+    else
+      lo = mid + 1u;
+  }
+  return NULL;
+}
 static shell_dep_error_t service_event(audit_t *a, const shell_act_request_t *r,
                                        const sg_act_selection_t *form) {
   const sg_act_change_t *x = form->change;
   if (!x)
     return SHELL_DEP_OK;
+  sg_act_change_t bound;
+  if (x->items) {
+    if (x->item_count > SG_EFFECT_MAX_RULES)
+      return SHELL_DEP_ETRUNC;
+    if (!x->field || x->field > r->args.count)
+      return SHELL_DEP_EUNMODELED;
+    const sg_act_item_t *it =
+        service_item(x, r->source, r->args.fields[x->field - 1u]);
+    if (!it)
+      return SHELL_DEP_EUNMODELED;
+    bound = *x;
+    bound.set |= it->set;
+    bound.clear |= it->clear;
+    x = &bound;
+  }
   if (r->worker || r->stage || form->helper || (x->set & x->clear) ||
       (x->failure_set & x->failure_clear))
     return SHELL_DEP_EUNMODELED;

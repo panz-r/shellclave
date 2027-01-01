@@ -226,6 +226,11 @@ typedef enum {
   SG_ACT_CHECK_ACK,
   SG_ACT_CHECK_SEAL
 } sg_act_checkpoint_t;
+/* One exact operand mapping into an atomic service change. */
+typedef struct {
+  sg_effect_operand_bytes_t name;
+  uint64_t set, clear;
+} sg_act_item_t;
 /* Borrow immutable service declarations throughout analysis. Each bit
  * denotes one independent policy fact, not a shell or filesystem fact.
  * Preconditions hold on entry even if the request fails. Disjoint set
@@ -244,6 +249,11 @@ typedef struct {
   uint64_t probe;
   /* Copy the indicated entry bits after ordinary commit, before flush. */
   uint64_t reset;
+  /* Optional strictly increasing bytewise table. field is one-based.
+   * A missing operand or unknown value gives no transition proof. */
+  const sg_act_item_t *items;
+  size_t item_count;
+  unsigned field;
 } sg_act_change_t;
 /* Each active trigger requires every dependency and excludes each
  * conflict. Checked on the committed map with no intermediate state. */
