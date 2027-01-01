@@ -1513,6 +1513,10 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
     }
   if (allowed && h->initial_only && visit->entry != 1)
     allowed = false;
+  if (allowed && h->predecessor.length &&
+      (visit->previous_arm.start != h->predecessor.start ||
+       visit->previous_arm.length != h->predecessor.length))
+    allowed = false;
   if (allowed && h->saved_external &&
       (!visit->saved_subject || !visit->saved_source))
     allowed = false;

@@ -92,8 +92,10 @@ typedef struct {
   bool saved_member;
   bool matched_only; /* Disallow entry by ;& even for an admissible subject. */
   bool same_key; /* Exact declared field, not the current selector binding. */
-  /* Require the first selected arm. */
+  /* First pattern selection only, not a later retest or fallthrough.
+   * A nonempty predecessor requires the exact preceding executed arm. */
   bool initial_only;
+  shell_source_span_t predecessor;
 } sg_act_handler_t;
 /* Bit i addresses final descriptor i (0..9). Unset bits impose no
  * condition. A grant describes a capability, never actual byte use. */

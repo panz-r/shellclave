@@ -2732,6 +2732,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       act_completion_t branch = current;
       while (at < op->end) {
         const act_op_t *arm = p->ops + at;
+        active.previous_arm = active.arm;
         active.arm = arm->site;
         ++active.entry;
         ++m->report.arms;

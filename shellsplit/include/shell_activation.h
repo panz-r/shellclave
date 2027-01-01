@@ -139,6 +139,7 @@ typedef struct shell_act_case {
                         * for an exact option or OPTARG subject respectively. */
   unsigned matched;    /* Exact match identity for a saved or direct subject. */
   bool status_subject, forced;
+  shell_source_span_t previous_arm; /* Empty on first entry. */
 } shell_act_case_t;
 typedef enum {
   SHELL_ACT_INHERITED,

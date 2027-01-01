@@ -32099,6 +32099,9 @@ static void case_first_match_contract(void) {
   s = "case A in A) probe ;;& A) hit ;; esac";
   got = sg_act_evaluate(s, strlen(s), &e, &rule);
   CHECK(got.finding == SG_ACT_HANDLER);
+  h.initial_only = false;
+  h.predecessor = FIELD(1, 2);
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding == SG_ACT_HANDLER);
   st_policy_free(a);
   st_policy_free(b);
 }
