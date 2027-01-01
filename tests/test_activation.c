@@ -6819,7 +6819,31 @@ static void sparse_status_domain_round_trips(void) {
     CHECK(sg_act_rank(&set, j) == j);
 }
 
+static void domain_selection_is_not_a_sample(void) {
+  sg_act_outcomes_t outcomes = {{7, 0, 0, 0}};
+  st_policy_t *p = shape("lookup");
+  sg_act_form_t f = {.shape = p, .outcomes = &outcomes};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  shell_act_entry_t e = clean;
+  e.case_dispatch = true;
+  shell_act_request_t r = {.source = "lookup", .command = FIELD(0, 6)};
+  sg_act_selection_t selection;
+  CHECK(sg_act_select(&r, &f, 1, &selection) == SHELL_DEP_OK &&
+        selection.width == 3 && selection.alternative);
+  CHECK(sg_act_evaluate("lookup", 6, &e, &rule).status == SG_EFFECT_UNKNOWN);
+  sg_act_form_t forms[] = {f, f};
+  sg_act_outcomes_t different = {{3, 0, 0, 0}};
+  forms[1].outcomes = &different;
+  CHECK(sg_act_select(&r, forms, 2, &selection) == SHELL_DEP_EUNMODELED);
+  outcomes.bits[0] = 0;
+  CHECK(sg_act_select(&r, &f, 1, &selection) == SHELL_DEP_EUNMODELED);
+  outcomes.bits[2] = 1;
+  CHECK(sg_act_evaluate("lookup", 6, &e, &rule).report.status == 128);
+  st_policy_free(p);
+}
+
 int main(void) {
+  domain_selection_is_not_a_sample();
   sparse_status_domain_round_trips();
   case_probe_budget_ignores_forced_entries();
   quoted_absence_is_a_real_empty_pattern();

@@ -36,7 +36,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
               ((uint32_t)(x->reads | x->metadata | x->removals) >>
                request->args.count)))
       return SHELL_DEP_EUNMODELED;
-    if ((!f->writes_known && f->write_fields) ||
+    if ((f->outcomes && f->alternative) ||
+        (!f->writes_known && f->write_fields) ||
         ((uint32_t)f->write_fields >> request->args.count) ||
         f->key > request->args.count ||
         (selected &&
@@ -53,8 +54,12 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
           f->writes_known != selected->writes_known ||
           f->write_fields != selected->write_fields ||
           f->role != selected->role || f->key != selected->key ||
-          f->raw != selected->raw || f->alternative != selected->alternative ||
-          (f->alternative && f->other != selected->other))))
+          !!f->outcomes != !!selected->outcomes ||
+          (f->outcomes ? memcmp(f->outcomes->bits, selected->outcomes->bits,
+                                sizeof f->outcomes->bits) != 0
+                       : (f->raw != selected->raw ||
+                          f->alternative != selected->alternative ||
+                          (f->alternative && f->other != selected->other))))))
       return SHELL_DEP_EUNMODELED;
     selected = f;
   }
@@ -80,6 +85,17 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
                                              selected->raw != selected->other,
                               .other = selected->other,
                               .keyed = selected->key != 0u};
+  found.outcomes = selected->outcomes;
+  found.width = found.alternative ? 2u : 1u;
+  if (found.outcomes) {
+    found.width = sg_act_cardinality(found.outcomes);
+    if (!found.width)
+      return SHELL_DEP_EUNMODELED;
+    found.raw = sg_act_rank(found.outcomes, 0);
+    found.alternative = found.width > 1;
+    if (found.alternative)
+      found.other = sg_act_rank(found.outcomes, 1);
+  }
   if (found.keyed)
     found.key = request->args.fields[selected->key - 1u];
   *out = found;
@@ -639,7 +655,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     }
   }
   if (f.alternative) {
-    if (!a->choices)
+    if (!a->choices || f.width > 2)
       return SHELL_DEP_EUNMODELED;
     if (a->choices[a->decisions++])
       f.raw = f.other;

@@ -105,6 +105,9 @@ typedef struct {
    * For a worker proof every reached form needs complete evidence. */
   bool writes_known;
   uint16_t write_fields;
+  /* Optional borrowed exact domain replaces raw/other. Do not mix
+   * with alternative. Overlapping forms must agree on every member. */
+  const sg_act_outcomes_t *outcomes;
 } sg_act_form_t;
 /* field is the one-based actual helper head. Borrow an independent
  * stable catalog and nonempty set of SG_ACT_OTHER contracts. Helper
@@ -140,6 +143,10 @@ typedef struct {
   bool require_pattern;   /* A direct expansion occurrence, even if omitted. */
   const sg_act_attempt_t *attempt; /* NULL declares no selected effect. */
   bool pass_event;
+  /* With a domain, raw and other are just the first two members.
+   * width is the number of possible results, never a status byte. */
+  const sg_act_outcomes_t *outcomes;
+  unsigned width;
 } sg_act_selection_t;
 /* On success the key span borrows the reached request's source. */
 shell_dep_error_t sg_act_select(const shell_act_request_t *request,
