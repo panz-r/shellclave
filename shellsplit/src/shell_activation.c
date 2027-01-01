@@ -1291,16 +1291,46 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       reader.character_mode = (unsigned char)m->mode;
       unsigned *cursor = m->cursor->offset + handle->origin;
       if (op->kind == ACT_BATCH) {
-        if (p->on_record)
-          return SHELL_DEP_EUNMODELED;
         shell_act_batch_t view;
         st = shell_act_batch(p->source, p->bank_size, inputs->feeds[key].bytes,
                              *cursor, &batch.batch, &view);
         if (st)
           return st;
+        unsigned events = view.count ? view.count : 1u;
+        if (events > ACT_STEPS - m->report.input_events)
+          return SHELL_DEP_ETRUNC;
+        if (view.skipped && p->on_record)
+          return SHELL_DEP_EUNMODELED;
         st = act_batch_store(&m->jobs, p, &batch, &view);
         if (st)
           return st;
+        if (p->on_record) {
+          shell_source_span_t bytes = inputs->feeds[key].bytes;
+          for (unsigned j = 0; j < events; j++) {
+            shell_act_record_t item = {
+                .start =
+                    view.count ? view.values[j].start - bytes.start : view.next,
+                .next = j + 1u < view.count
+                            ? view.values[j + 1u].start - bytes.start
+                            : view.next,
+                .count = view.count ? 1u : 0};
+            if (view.count)
+              item.fields[0] = view.values[j];
+            act_record_event_t event = {
+                .record = &item,
+                .partial =
+                    view.count && !(view.terminated & (UINT32_C(1) << j)),
+                .site = op->site,
+                .iteration = m->iteration,
+                .feed = key,
+                .origin = handle->origin,
+                .identity = m->report.input_events + j + 1u,
+                .ordinal = m->report.requests,
+                .fd = input_fd};
+            p->on_record(m->context, &event);
+          }
+        }
+        m->report.input_events += events;
         m->report.record_bytes += view.next - *cursor;
         *cursor = view.next;
         ++m->report.batches;
@@ -1309,6 +1339,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         raw = 0;
         goto complete_command;
       }
+      if (m->report.input_events == ACT_STEPS)
+        return SHELL_DEP_ETRUNC;
       shell_act_record_t row;
       st = shell_act_scan(p->source, p->bank_size, inputs->feeds[key].bytes,
                           *cursor, &reader, &row);
@@ -1320,13 +1352,14 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
             &m->jobs, p->source,
             (act_binding_t){.name = name,
                             .value = row.fields[j],
-                            .row = {(uint16_t)(m->report.record_reads + 1u),
+                            .row = {(uint16_t)(m->report.input_events + 1u),
                                     (unsigned char)(j + 1u)}});
         if (st != SHELL_DEP_OK)
           return st;
         binding_event(m, name);
       }
       *cursor = row.next;
+      ++m->report.input_events;
       ++m->report.record_reads;
       if (p->on_record) {
         act_record_event_t event = {.iteration = m->iteration,
@@ -1334,7 +1367,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                     .site = op->site,
                                     .feed = key,
                                     .origin = handle->origin,
-                                    .identity = m->report.record_reads,
+                                    .identity = m->report.input_events,
                                     .ordinal = m->report.requests,
                                     .fd = op->input_fd};
         p->on_record(m->context, &event);

@@ -28920,7 +28920,44 @@ static void default_mapfile_requires_attested_spelling(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void bulk_queue_proofs_observe_each_physical_record(void) {
+  const char *s = "mapfile -n2 -t a; IFS= read -r rest; emit "
+                  "\"$rest\"aa\n\nz\n0123456789101112131415";
+  unsigned n = 49;
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = e.conditions = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.bank_size = n + 6 + 22;
+  shell_act_feed_t feed = {.bytes = FIELD(n, 6), .seekable = true};
+  shell_act_inputs_t input = {
+      .feeds = &feed, .count = 1, .array_indices = FIELD(n + 6, 22)};
+  shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+  e.io = &io;
+  st_policy_t *b = shape("emit *"), *z = shape("probe");
+  sg_act_queue_t queue = {
+      .delimiter = '\n', .require_reads = true, .aligned = true};
+  sg_act_consume_t take = {0};
+  sg_act_delivery_t delivery = {.field = 1};
+  sg_act_form_t f[] = {{.shape = b, .consume = &take, .delivery = &delivery},
+                       {.shape = z, .consume = &take}};
+  sg_act_rule_t rule = {.forms = f, .count = 2, .queue = &queue};
+  (void)delivery;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.read_rows == 7 &&
+        got.delivered == 4 && got.report.input_events == 3 &&
+        got.report.record_reads == 1);
+  queue.settle_before_read = true;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_QUEUE_UNSETTLED);
+  queue.settle_before_read = false;
+  queue.bound_window = true;
+  queue.window = 2;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_QUEUE_WINDOW);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  bulk_queue_proofs_observe_each_physical_record();
   default_mapfile_requires_attested_spelling();
   positional_batch_reparses_after_shift();
   mapfile_cluster_stops_at_its_payload();

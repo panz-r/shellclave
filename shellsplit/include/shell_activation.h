@@ -517,6 +517,9 @@ typedef struct {
    * physical input consumed and raw failure count. */
   unsigned batches, batch_rows; /* Successful bulk reads and stored records. */
 
+  unsigned input_events; /* Monotone read identities shared with bulk rows.
+                          * Empty batches contribute one EOF boundary. Limit 512
+                          * per route. */
   unsigned record_reads, record_failures;
   uint64_t record_bytes;
   unsigned requests, steps, calls, peak_depth;

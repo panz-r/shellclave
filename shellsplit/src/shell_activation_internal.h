@@ -239,6 +239,7 @@ typedef struct {
   unsigned ordinal;
 } act_print_t;
 typedef struct {
+  bool partial; /* Unterminated bulk item, independent of builtin success. */
   const shell_act_record_t *record;
   shell_source_span_t site;
   unsigned feed, origin, identity, ordinal, fd;

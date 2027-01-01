@@ -4969,7 +4969,7 @@ static void audit_record(void *opaque, const act_record_event_t *event) {
       a->result.row = j + 1u;
       note(a, SG_ACT_QUEUE_REREAD, event->site, event->ordinal);
     }
-    a->read_failed[event->identity] = r->status != 0;
+    a->read_failed[event->identity] = event->partial || r->status != 0;
     if (event->iteration && event->iteration->guard) {
       a->guard_reads[event->identity].owner = (uint16_t)event->iteration->owner;
       a->guard_reads[event->identity].pass = (uint16_t)event->iteration->pass;
