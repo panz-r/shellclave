@@ -335,6 +335,7 @@ typedef struct {
     uint64_t installed;
     unsigned acknowledged, retired;
     unsigned cursor_attempts;
+    unsigned char cursor_raw;
     unsigned events, credit, last, failed, progress;
     unsigned char first_error;
   } frames[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
@@ -4968,9 +4969,12 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       a->frames[d].last_raw = f.raw;
       if (contract->cursor && contract->cursor->acknowledged) {
         const sg_act_cursor_t *cursor = contract->cursor;
-        if (cursor->attempts &&
-            a->frames[d].cursor_attempts >= cursor->attempts)
+        if ((cursor->attempts &&
+             a->frames[d].cursor_attempts >= cursor->attempts) ||
+            (a->frames[d].cursor_attempts &&
+             !permits_byte(cursor->retry, a->frames[d].cursor_raw)))
           frame_note(a, owner, SG_ACT_FRAME_RETRY, f.raw);
+        a->frames[d].cursor_raw = f.raw;
         if (cursor->credit ? permits_byte(cursor->credit, f.raw) : !f.raw)
           a->frames[d].cursor_attempts = 0;
         else
@@ -6970,7 +6974,8 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
   if (rule->frame && rule->frame->cursor &&
-      (rule->frame->cursor->attempts && !rule->frame->cursor->acknowledged))
+      ((rule->frame->cursor->attempts || rule->frame->cursor->retry) &&
+       !rule->frame->cursor->acknowledged))
     return true;
   if (rule->frame && rule->frame->cursor &&
       (rule->frame->cursor->finish_success &&

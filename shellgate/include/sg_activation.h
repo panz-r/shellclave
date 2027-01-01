@@ -1714,9 +1714,11 @@ typedef struct {
   /* With acknowledged: require the whole original vector
    * retired on normal zero return. A nonzero may retain a suffix. */
   bool finish_success;
-  /* With acknowledged, cap attempts per field. Equal fields count separately.
-   */
+  /* With acknowledged: nonzero attempt limit per field. A
+   * retry also needs an eligible preceding raw byte if supplied.
+   * Duplicate field bytes do not share counters. */
   unsigned attempts;
+  const sg_act_outcomes_t *retry;
 } sg_act_cursor_t;
 /* Per actual activation of the exact definition name span in this
  * immutable source. Setup failures do not enter a function. */
