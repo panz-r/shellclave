@@ -148,6 +148,27 @@ static bool number_parameter(const number_context_t *ctx,
     }
     return b->kind == ACT_BIND_BYTES && natural(s, b->value, out);
   }
+  if (ctx->p->indexed_arrays && key.start >= 2 && s[key.start - 1] == '{' &&
+      memchr(s + key.start, '[', key.length)) {
+    act_word_t word;
+    if (!act_array_subject(
+            s, (shell_source_span_t){key.start - 2, key.length + 3}, &word))
+      return false;
+    if (word.role == ACT_SIZE) {
+      const act_array_t *map = act_array_get(ctx->jobs, s, word.bytes);
+      if (!map)
+        return false;
+      *out = map->count;
+      return true;
+    }
+    if (word.role != ACT_ELEMENT)
+      return false;
+    const act_cell_t *cell;
+    shell_source_span_t value;
+    if (act_project_cell(ctx->jobs, s, word, frame.args, &value, &cell))
+      return false;
+    return natural(s, value, out);
+  }
   if (key.length > 1 && s[key.start] == '#') {
     ++key.start;
     --key.length;

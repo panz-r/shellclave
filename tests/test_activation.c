@@ -34531,7 +34531,50 @@ static void counter_length_mode(void) {
   }
 }
 
+static void counter_sparse_dimensions(void) {
+  {
+    char bank[4096] = "A[2]=3; A[9]=7; for ((i=0;i<${#A[@]};i++)); do "
+                      "((x=${A[2]}+i)); hit \"$x\"; unset -v 'A[9]'; done";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    e.indexed_arrays = true;
+    seen_t seen = {0};
+    shell_act_report_t report = {0};
+    CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+          SHELL_DEP_OK);
+    CHECK(seen.count == 1 && bank[seen.arg[0]] == '3');
+  }
+  {
+    {
+      char bank[4096] = "A[1]=7; (( n=${A[2]} ))";
+      unsigned n = (unsigned)strlen(bank);
+      shell_source_span_t storage[1024];
+      shell_act_numbers_t numbers;
+      CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                      &numbers) == SHELL_DEP_OK);
+      shell_act_entry_t e = clean;
+      e.extended_loops = true;
+      e.numbers = &numbers;
+      e.bank_size = numbers.used;
+      e.indexed_arrays = true;
+      seen_t seen = {0};
+      shell_act_report_t report = {0};
+      CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+            SHELL_DEP_EUNMODELED);
+      CHECK(!seen.count);
+    }
+  }
+}
+
 int main(void) {
+  counter_sparse_dimensions();
   counter_length_mode();
   counter_parameter_digits();
   counter_live_arity();
