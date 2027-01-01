@@ -72,6 +72,14 @@ shell_dep_error_t act_batch_parse(const char *s, const act_word_t *words,
       plan.delimiter = delim.length ? (unsigned char)s[delim.start] : 0;
       continue;
     }
+    if (batch_eq(s, option, "-O")) {
+      unsigned origin;
+      if (++pos == count || !act_array_number(s, words[pos++].bytes, &origin) ||
+          origin >= SHELL_ACT_ARGS)
+        return SHELL_DEP_EUNMODELED;
+      op->batch_origin = origin + 1u;
+      continue;
+    }
     if (batch_eq(s, option, "-t")) {
       plan.trim = true;
       ++pos;
@@ -103,15 +111,27 @@ shell_dep_error_t act_batch_store(act_jobs_t *state, const act_program_t *p,
                                   const shell_act_batch_t *view) {
   act_array_t next = {0};
   unsigned base = p->io->inputs->array_indices.start;
-  for (unsigned j = 0; j < view->count; ++j) {
-    shell_source_span_t key = {base + j + (j > 10 ? j - 10 : 0),
-                               j < 10 ? 1u : 2u};
-    next.cells[j] = (act_cell_t){.number = j,
-                                 .key = key,
-                                 .value = view->values[j],
-                                 .version = state->array_clock + j + 1u};
+  unsigned start = op->batch_origin ? op->batch_origin - 1u : 0;
+  if (view->count > SHELL_ACT_ARGS - start)
+    return SHELL_DEP_ETRUNC;
+  if (op->batch_origin) {
+    const act_array_t *old = act_array_get(state, p->source, op->head);
+    if (old)
+      next = *old;
   }
-  next.count = view->count;
+  for (unsigned j = 0; j < view->count; ++j) {
+    unsigned k = start + j;
+    shell_source_span_t key = {base + k + (k > 10 ? k - 10 : 0),
+                               k < 10 ? 1u : 2u};
+    shell_dep_error_t put =
+        act_array_put(&next, p->source, key, view->values[j]);
+    if (put)
+      return put;
+  }
+  unsigned version = state->array_clock;
+  for (unsigned j = 0; j < next.count; j++)
+    if (!next.cells[j].version)
+      next.cells[j].version = ++version;
   shell_dep_error_t st = act_array_install(state, p->source, op->head, &next);
   if (!st)
     state->array_clock += view->count;

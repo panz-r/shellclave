@@ -210,6 +210,7 @@ typedef struct {
   bool declare_capture;
   shell_source_span_t capture;
   bool stage_count, stage_reverse;
+  unsigned batch_origin; /* Explicit origin plus one; zero replaces the map. */
   shell_act_batch_plan_t batch;
   shell_record_reader_t reader; /* ACT_RECORD only. */
   unsigned input_fd;

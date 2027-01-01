@@ -28735,7 +28735,29 @@ static void nul_mapfile_and_custom_separator_keep_distinct_boundaries(void) {
   }
 }
 
+static void mapfile_origin_zero_differs_from_omission(void) {
+  const char *s = "a=([0]=old [9]=keep); mapfile -O 0 -n 1 -t a; show "
+                  "\"${a[@]}\"; readarray -t -O 12 a; show \"${!a[@]}\"; show "
+                  "\"${a[12]}\"x\ny0123456789101112131415";
+  unsigned n = 116;
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = e.conditions = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.bank_size = n + 3 + 22;
+  shell_act_feed_t feed = {.bytes = FIELD(n, 3), .seekable = true};
+  shell_act_inputs_t input = {
+      .feeds = &feed, .count = 1, .array_indices = FIELD(n + 3, 22)};
+  shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+  e.io = &io;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(seen.count == 3 && seen.fields[0] == 2 && seen.arg[0] == n &&
+        seen.fields[1] == 3 && seen.arg[2] == n + 2 && r.batch_rows == 2);
+}
+
 int main(void) {
+  mapfile_origin_zero_differs_from_omission();
   nul_mapfile_and_custom_separator_keep_distinct_boundaries();
   mapfile_limit_and_skip_share_read_cursor();
   mapfile_clears_and_installs_real_members();
