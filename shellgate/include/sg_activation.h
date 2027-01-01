@@ -1822,6 +1822,10 @@ typedef struct {
   /* On execution every selected cleanup operand must be due.
    * Requires pledge. An unneeded request is not an allowed no-op. */
   bool due_only;
+  /* With pledge, require the executed resource contract to use
+   * exactly these primary and optional peer positions. Repeated
+   * pledges for one key are not independent coverage. */
+  bool exact_pledge;
 } sg_act_exit_rule_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.

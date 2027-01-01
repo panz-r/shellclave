@@ -4492,6 +4492,19 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   } else if (f.update)
     return SHELL_DEP_EUNMODELED;
   if (a->rule->ledger) {
+    if (r->exit_action && a->rule->exit_rule &&
+        a->rule->exit_rule->exact_pledge) {
+      const sg_act_exit_rule_t *q = a->rule->exit_rule;
+      unsigned mask = f.keyed ? 1u << (f.key_field - 1) : 0u;
+      if (f.resource && f.resource->peer) {
+        unsigned peer = f.resource->peer->field;
+        if (!peer || peer > r->args.count || !q->cover_peer)
+          return SHELL_DEP_EUNMODELED;
+        mask |= 1u << (peer - 1);
+      }
+      if (mask != q->pledge)
+        note(a, SG_ACT_EXIT_BINDING, r->site, r->ordinal);
+    }
     if (r->exit_action && a->rule->exit_rule && a->rule->exit_rule->due_only) {
       for (unsigned k = 0; k < a->pledges; ++k) {
         unsigned j = 0;
@@ -5427,6 +5440,9 @@ static shell_dep_error_t audit_install(void *opaque,
           note(a, SG_ACT_EXIT_BINDING, t->site, t->requests);
           break;
         }
+        if (q->exact_pledge && a->pledges &&
+            key_equal(a->bank, a->pledged[0], slots[j].registered))
+          note(a, SG_ACT_EXIT_BINDING, t->site, t->requests);
         a->pledged[a->pledges++] = slots[j].registered;
       }
     }
@@ -6214,6 +6230,9 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->exit_rule && (rule->exit_rule->exact_pledge) &&
+      !rule->exit_rule->pledge)
+    return true;
   if (rule->exit_rule && rule->exit_rule->due_only && !rule->exit_rule->pledge)
     return true;
   if (rule->exit_rule && rule->exit_rule->prearmed && !rule->exit_rule->pledge)
