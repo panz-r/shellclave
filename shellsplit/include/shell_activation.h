@@ -132,6 +132,7 @@ typedef struct shell_act_iteration {
   /* Previous arithmetic body entry, not the value after the body. */
   int64_t previous_index;
   bool previous_measured;
+  unsigned guard_writes; /* Arithmetic stores in the entering guard. */
 } shell_act_iteration_t;
 /* Callback-lifetime dynamic case context. The same frozen subject
  * backs all arm visits for a dispatch. An unconditional fall-through
@@ -624,6 +625,8 @@ typedef struct {
   unsigned dispatches, arms, forced_arms, probes;
   /* Dynamic loop executions include reached zero-pass owners. Iterations
    * count actual body entries, even those ending in immediate transfer. */
+  unsigned number_writes; /* Reached arithmetic stores, not assignments of their
+                             results. */
   unsigned loops, iterations, guard_visits;
   unsigned decisions; /* Includes implicit empty else, excludes terminating loop
                          tests. */

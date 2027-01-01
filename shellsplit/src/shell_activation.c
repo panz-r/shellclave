@@ -1255,6 +1255,8 @@ static shell_dep_error_t number_sequence(act_machine_t *m,
     if (many && out->empty)
       return SHELL_DEP_EUNMODELED;
     if (out->store)
+      ++m->report.number_writes;
+    if (out->store)
       binding_event(m,
                     (shell_source_span_t){(unsigned)(out->update.name - s),
                                           (unsigned)out->update.name_length});
@@ -3088,6 +3090,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           else if (frame)
             args = (shell_act_args_t){frame->values.fields + frame->offset,
                                       frame->values.count - frame->offset};
+          unsigned before = m->report.number_writes;
           shell_dep_error_t st = number_sequence(
               m, p->words[op->words + phase].bytes, phase,
               (act_number_frame_t){
@@ -3095,6 +3098,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
               &value);
           if (st)
             return st;
+          if (phase == SHELL_ARITH_FOR_CONDITION)
+            visit.guard_writes = m->report.number_writes - before;
           visit.counted = true;
           if (phase == SHELL_ARITH_FOR_INITIALIZE && value.store) {
             shell_source_span_t init = p->words[op->words].bytes;

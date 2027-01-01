@@ -943,6 +943,8 @@ counter_event(void *opaque, const shell_act_iteration_t *v,
     if (v->index != q->finish)
       counter_note(a, v, ordinal, v->pass, SG_ACT_COUNTER_FINAL);
   }
+  if (phase == SHELL_ARITH_FOR_CONDITION && q->pure_guard && v->guard_writes)
+    counter_note(a, v, ordinal, v->pass + 1, SG_ACT_COUNTER_GUARD);
   if (phase != SHELL_ARITH_FOR_CONDITION || !value->value)
     return SHELL_DEP_OK;
   if (!v->measured)
