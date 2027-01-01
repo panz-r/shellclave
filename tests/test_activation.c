@@ -104,6 +104,7 @@ static void canonical_call_fields_do_not_reparse_values(void) {
 
 typedef struct {
   unsigned count;
+  unsigned wait_guard[128];
   unsigned joined[128];
   unsigned saved_group[128], saved_member[128];
   unsigned compared[128];
@@ -134,6 +135,7 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
   s->joined[n] = r->join ? r->join->owner : 0;
   CHECK(r->ordinal == n && n < 128);
   if (r->decision) {
+    s->wait_guard[n] = r->decision->joined;
     s->decision[n] = r->decision->identity;
     s->compared[n] = r->decision->compared;
     s->guard_source[n] = r->decision->producer;
@@ -22798,7 +22800,32 @@ static void function_local_wait_destination_restores_outer_handle(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void wait_guard_is_not_a_stale_join_snapshot(void) {
+  const char *s =
+      "alpha & if wait -n; then ok; else bad; fi; if true; then later; fi";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.fixed_jobs = true;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.next_jobs = true;
+  seen.status[0] = 7;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 3 && seen.wait_guard[1] == 1 && !seen.wait_guard[2] &&
+        seen.joined[2] == 1);
+  s = "alpha & while wait -n; do ok; done";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_OK &&
+        seen.wait_guard[1] == 1 && r.joins == 2);
+}
+
 int main(void) {
+  wait_guard_is_not_a_stale_join_snapshot();
   function_local_wait_destination_restores_outer_handle();
   negated_wait_retains_the_failing_child();
   retirement_sets_preserve_unselected_work();

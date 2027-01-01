@@ -1568,6 +1568,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         return st;
       current = act_complete(op->negated ? !raw : raw, p->errexit,
                              context.tested, false);
+      if (op->kind == ACT_WAIT && !op->negated)
+        current.joined = m->report.last_join.owner;
       if (current.reason == ACT_ABORT)
         break;
       continue;
@@ -1795,6 +1797,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       shell_act_decision_t selected = {.outer = m->decision,
                                        .site = op->site,
                                        .identity = ++m->report.decisions,
+                                       .joined = branch.joined,
                                        .producer = branch.forwarded,
                                        .compared = branch.compared,
                                        .status = branch.byte,
@@ -1847,6 +1850,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         shell_act_decision_t selected = {.outer = m->decision,
                                          .site = op->site,
                                          .identity = ++m->report.decisions,
+                                         .joined = edge.joined,
                                          .producer = edge.forwarded,
                                          .compared = edge.compared,
                                          .status = edge.byte,

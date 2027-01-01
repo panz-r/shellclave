@@ -268,6 +268,8 @@ typedef struct shell_act_decision {
   shell_source_span_t site;
   unsigned identity, producer; /* One plus forwarded request ordinal or zero. */
   unsigned char status;
+  unsigned
+      joined; /* Exact worker status that supplied this guard, else zero. */
   unsigned compared;  /* One plus external ordinal in a valid binary test
                        * with one externally attributed operand. Not a raw
                        * forwarded result. */
