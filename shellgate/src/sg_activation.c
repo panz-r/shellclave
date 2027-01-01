@@ -665,7 +665,7 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
                      visit->site.length != h->owner.length))
       visit = visit->outer;
   bool allowed = false;
-  if (visit)
+  if (visit && !(h->matched_only && visit->forced))
     for (size_t j = 0; j < h->count; ++j) {
       sg_effect_operand_bytes_t v = h->subjects[j];
       if (a->remaining) {

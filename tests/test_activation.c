@@ -7279,7 +7279,28 @@ static void handler_scope_follows_the_selected_case(void) {
   st_policy_free(b);
 }
 
+static void a_compatible_subject_is_not_a_tested_arm(void) {
+  const char *s = "case normal in n*) page_team ;& normal) enqueue ;; esac";
+  shell_act_entry_t e = clean;
+  e.case_dispatch = true;
+  st_policy_t *a = shape("page_team"), *b = shape("enqueue");
+  sg_effect_operand_bytes_t normal = {"normal", 6};
+  sg_act_handler_t handler = {.subjects = &normal, .count = 1};
+  sg_act_form_t forms[] = {{.shape = a}, {.shape = b, .handler = &handler}};
+  sg_act_rule_t rule = {.forms = forms, .count = 2, .check_handlers = true};
+  handler.matched_only = true;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding == SG_ACT_HANDLER);
+  s = "case normal in n*) page_team ;;& normal) enqueue ;; esac";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "case normal in n*) page_team ;& normal) enqueue ;; esac";
+  handler.matched_only = false;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  a_compatible_subject_is_not_a_tested_arm();
   handler_scope_follows_the_selected_case();
   urgent_dispatch_does_not_authorize_normal_queue();
   helper_authority_is_not_the_wrapper_status();

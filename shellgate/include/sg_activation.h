@@ -78,6 +78,7 @@ typedef struct {
   const sg_effect_operand_bytes_t *subjects;
   size_t count;
   shell_source_span_t owner; /* Optional nonempty exact case span. */
+  bool matched_only; /* Disallow entry by ;& even for an admissible subject. */
 } sg_act_handler_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
