@@ -2153,6 +2153,11 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         a.protected_value = w->limited;
         a.name = w->bytes;
         act_registration_t *slot = m->registration.slots + j;
+        if (w->role == ACT_VECTOR) {
+          a.kind = ACT_EXIT_LOOKUP;
+          *slot = (act_registration_t){.action = a, .window = w};
+          continue;
+        }
         if (w->other_index) {
           if (m->reading || (!frame && a.kind == ACT_EXIT_CAPTURE))
             return SHELL_DEP_EUNMODELED;
@@ -3887,8 +3892,46 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
     shell_act_exit_field_t evidence[SHELL_ACT_ARGS] = {0};
     shell_act_glob_t origins[SHELL_ACT_ARGS];
     unsigned used = 0;
-    for (unsigned j = 0; j < m.registration.count; ++j) {
-      const act_registration_t *slot = m.registration.slots + j;
+    unsigned total = 0;
+    for (unsigned k = 0; k < m.registration.count; ++k) {
+      const act_registration_t *slot = m.registration.slots + k;
+      if (slot->window) {
+        if (p->uses_read)
+          return SHELL_DEP_EUNMODELED;
+        const act_frame_t *last = m.terminal_args ? m.terminal_args : &m.root;
+        shell_act_args_t rest = {last->values.fields + last->offset,
+                                 last->values.count - last->offset},
+                         view;
+        const act_word_t *w = slot->window;
+        st = shell_act_slice(rest, w->index, w->limited, w->length, &view);
+        if (st)
+          return st;
+        if (view.count > SHELL_ACT_ARGS - total)
+          return SHELL_DEP_ETRUNC;
+        for (unsigned i = 0; i < view.count; ++i) {
+          unsigned pos = (unsigned)(view.fields - rest.fields) + i + 1;
+          act_registration_t live = {0};
+          st = exit_positional(last, pos, &live);
+          if (st)
+            return st;
+          unsigned j = total++;
+          fields[j] = live.registered;
+          evidence[j] = (shell_act_exit_field_t){.phase = SHELL_ACT_EXIT_LATE,
+                                                 .position = pos};
+          matches[j] = live.match;
+          rows[j] = live.row;
+          suppliers[j] = live.supplier;
+          if (live.origin.pattern.length) {
+            live.origin.first = j;
+            live.origin.word = k + 1;
+            origins[used++] = live.origin;
+          }
+        }
+        continue;
+      }
+      if (total == SHELL_ACT_ARGS)
+        return SHELL_DEP_ETRUNC;
+      unsigned j = total++;
       evidence[j] = (shell_act_exit_field_t){
           .phase =
               slot->action.kind == ACT_EXIT_LITERAL   ? SHELL_ACT_EXIT_LITERAL
@@ -3933,7 +3976,7 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
       }
       if (origin.pattern.length) {
         origin.first = j;
-        origin.word = j + 1;
+        origin.word = k + 1;
         origins[used++] = origin;
       }
     }
@@ -3941,7 +3984,7 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
     shell_act_request_t request = {.source = p->source,
                                    .site = action->site,
                                    .command = action->command,
-                                   .args = {fields, m.registration.count},
+                                   .args = {fields, total},
                                    .ordinal = m.report.requests,
                                    .character_mode = m.mode,
                                    .live = m.jobs.live,
@@ -4648,6 +4691,14 @@ static shell_dep_error_t exit_words(act_program_t *p, shell_source_span_t word,
     shell_source_span_t ref =
         protected_arg ? (shell_source_span_t){start + 1, part.length - 2}
                       : part;
+    act_word_t window;
+    if (s[word.start] == 39 &&
+        act_operand(s, part, (shell_source_span_t){0}, &window) &&
+        window.role == ACT_VECTOR) {
+      p->words[p->used++] = window;
+      ++op->count;
+      continue;
+    }
     unsigned pos = exit_position(s, ref);
     if (s[word.start] == 39 && part.length >= 4 && s[start] == '"' &&
         s[at - 1] == '"' &&

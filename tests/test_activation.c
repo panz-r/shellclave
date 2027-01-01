@@ -33073,7 +33073,22 @@ static void exit_terminal_position(void) {
         (s[seen.arg[0]] == 'Z' && r.status == 9));
 }
 
+static void exit_terminal_windows(void) {
+  const char *s = "f(){ trap 'ack before \"${@:2:2}\" after' EXIT; shift; exit "
+                  "3; }; f x a b c d";
+  shell_act_entry_t e = exit_entry;
+  st_policy_t *a = shape("ack before b c after");
+  sg_act_form_t f = {.shape = a, .role = SG_ACT_EXIT_FIELD, .key = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.report.status == 3);
+  s = "trap 'ack before \"$@\" b c after' EXIT";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(a);
+}
+
 int main(void) {
+  exit_terminal_windows();
   exit_terminal_position();
   exit_capture_position();
   exit_named_provenance();
