@@ -40,7 +40,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
         ((uint32_t)f->write_fields >> request->args.count) ||
         f->key > request->args.count ||
         (selected &&
-         (f->require_pattern != selected->require_pattern ||
+         (f->pattern_limit != selected->pattern_limit ||
+          f->require_pattern != selected->require_pattern ||
           f->empty_safe != selected->empty_safe ||
           f->destructive != selected->destructive ||
           f->settings != selected->settings || f->helper != selected->helper ||
@@ -55,7 +56,8 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   }
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
-  sg_act_selection_t found = {.require_pattern = selected->require_pattern,
+  sg_act_selection_t found = {.pattern_limit = selected->pattern_limit,
+                              .require_pattern = selected->require_pattern,
                               .empty_safe = selected->empty_safe,
                               .destructive = selected->destructive,
                               .settings = selected->settings,
@@ -312,6 +314,12 @@ static shell_dep_error_t check_patterns(audit_t *a,
     if (g->first < begin || g->first >= end || !form->destructive)
       continue;
     seen = true;
+    if (form->pattern_limit && g->matches > form->pattern_limit &&
+        a->result.finding == SG_ACT_CLEAR) {
+      note(a, SG_ACT_PATTERN_LIMIT, r->site, r->ordinal);
+      a->result.pattern = g->pattern;
+      a->result.helper = helper;
+    }
     if (g->action == SHELL_ACT_OMITTED && form->empty_safe)
       continue;
     if (g->action != SHELL_ACT_MATCHED && a->result.finding == SG_ACT_CLEAR) {

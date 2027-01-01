@@ -63,7 +63,8 @@ typedef struct {
    * owns later operands, including omissions immediately after its head.
    * Unmarked forms are explicitly outside this scope. */
   bool destructive, empty_safe;
-  bool require_pattern; /* A direct expansion occurrence, even if omitted. */
+  unsigned pattern_limit; /* Optional nonzero cap per word. */
+  bool require_pattern;   /* A direct expansion occurrence, even if omitted. */
   const st_policy_t *shape;
   /* Optional identity restriction; zero means this contract applies
    * to every resolution of these precise arguments. */
@@ -106,7 +107,8 @@ typedef struct {
   const sg_act_helper_t *helper;
   const sg_act_settings_t *settings;
   bool destructive, empty_safe;
-  bool require_pattern; /* A direct expansion occurrence, even if omitted. */
+  unsigned pattern_limit; /* Optional nonzero cap per word. */
+  bool require_pattern;   /* A direct expansion occurrence, even if omitted. */
 } sg_act_selection_t;
 /* On success the key span borrows the reached request's source. */
 shell_dep_error_t sg_act_select(const shell_act_request_t *request,
@@ -379,6 +381,7 @@ typedef enum {
   SG_ACT_SETTINGS,
   SG_ACT_UNMATCHED,
   SG_ACT_PATTERN_MISSING,
+  SG_ACT_PATTERN_LIMIT,
   SG_ACT_GLOB_MODE,
   SG_ACT_HELPER,
   SG_ACT_FUNCTION,
