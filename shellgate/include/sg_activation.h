@@ -640,7 +640,10 @@ typedef struct {
   bool finish_tokens;  /* At raw-zero shell completion require an accepted
                           attempt for every token. */
   bool limit_pending;
-  unsigned pending; /* Peak failed tokens without a committing retry. */
+  unsigned pending;  /* Peak failed tokens without a committing retry. */
+  bool revoke_opens; /* Requires IO. Unequivocal writable setup invalidates an
+                        equal key, even if a later setup fails. No alias
+                        inference. */
 } sg_act_ledger_t;
 /* A producer replaces the previous proof even on failure. Only a
 committing producer establishes a revision. Consumers compare a nonempty

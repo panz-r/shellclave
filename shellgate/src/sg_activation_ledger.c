@@ -84,6 +84,21 @@ shell_dep_error_t sg_ledger_begin(sg_ledger_t *l, const sg_act_ledger_t *q,
   result->resources = l->count;
   return SHELL_DEP_OK;
 }
+void sg_ledger_rewrite(sg_ledger_t *l, const shell_act_open_t *q,
+                       sg_act_result_t *result) {
+  for (unsigned j = 0; j < l->count; ++j) {
+    sg_resource_slot_t *row = l->rows + j;
+    if (!row->revision.length || compare(q->source, row->key, q->path))
+      continue;
+    if (row->pending) {
+      const shell_act_request_t at = {.site = q->site,
+                                      .ordinal = q->next_request};
+      witness(result, &at, row->key, SG_ACT_RESOURCE_UNUSED, 0);
+    }
+    row->revision = (shell_source_span_t){0};
+    return;
+  }
+}
 void sg_ledger_expire(sg_ledger_t *l, unsigned call, unsigned pass,
                       shell_source_span_t site, sg_act_result_t *result) {
   for (unsigned j = 0; j < l->count; ++j) {

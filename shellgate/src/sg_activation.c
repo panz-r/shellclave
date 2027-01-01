@@ -386,6 +386,12 @@ static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
                                     bool ok) {
   audit_t *a = opaque;
   const sg_act_rule_t *rule = a->rule;
+  if (rule->ledger && rule->ledger->revoke_opens && ok &&
+      q->mode != SHELL_ACT_INPUT) {
+    if (q->worker || a->stage)
+      return SHELL_DEP_EUNMODELED;
+    sg_ledger_rewrite(&a->ledger, q, &a->result);
+  }
   if (a->trace && (a->trace->view->opens & (1u << q->dst))) {
     unsigned state[] = {q->dst, q->mode, ok};
     shell_dep_error_t st = sg_trace_put(a->trace, 25, state, sizeof state);
@@ -3853,6 +3859,7 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
   act_program_t p;
   shell_dep_error_t st =
       missing_ledger(rule) ||
+              (rule->ledger && rule->ledger->revoke_opens && !entry->io) ||
               (rule->stream && (!entry->io || !entry->io->print_stream)) ||
               ((rule->require_setup || rule->required_open) && !entry->io) ||
               (rule->input &&
@@ -3928,6 +3935,7 @@ sg_act_paths_t sg_trace_walk(const char *source, size_t length,
                            .analysis = SHELL_DEP_EUNMODELED};
   act_program_t p;
   if (missing_ledger(rule) ||
+      (rule->ledger && rule->ledger->revoke_opens && !entry->io) ||
       (rule->stream && (!entry->io || !entry->io->print_stream)) ||
       ((rule->require_setup || rule->required_open) && !entry->io) ||
       (rule->input && (!entry->positionals || (rule->input->retire_prefix &&

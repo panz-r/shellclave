@@ -192,4 +192,6 @@ shell_dep_error_t sg_ledger_begin(sg_ledger_t *, const sg_act_ledger_t *,
     SHELL_NONNULL(1, 2, 3, 5);
 void sg_ledger_expire(sg_ledger_t *, unsigned, unsigned, shell_source_span_t,
                       sg_act_result_t *) SHELL_NONNULL(1, 5);
+void sg_ledger_rewrite(sg_ledger_t *, const shell_act_open_t *,
+                       sg_act_result_t *) SHELL_NONNULL(1, 2, 3);
 #endif
