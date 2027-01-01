@@ -10382,7 +10382,38 @@ static void case_choice_is_not_recomputed_after_a_write(void) {
         !seen.count);
 }
 
+static void conditional_open_preserves_failed_prefix_semantics(void) {
+  shell_act_entry_t e = clean;
+  e.parameter_choices = true;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  const char *s;
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  s = "X=; alpha >ok <\"${X:-bad}\" || beta";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && report.opens == 2 && report.setup_failures == 1);
+  s = "f(){ alpha >\"${1:-$X}\"; }; f ok";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && seen.out_fd[0] == 11);
+  s = "alpha <bad >\"${X:-unknown}\"";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        report.opens == 1 && !seen.count && report.status == 1);
+  e.parameter_choices = false;
+  s = "alpha >\"${1:-ok}\"";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) !=
+        SHELL_DEP_OK);
+}
+
 int main(void) {
+  conditional_open_preserves_failed_prefix_semantics();
   case_choice_is_not_recomputed_after_a_write();
   loop_choices_are_resolved_once_per_owner();
   choice_stores_restore_outer_values();

@@ -1556,6 +1556,9 @@ static shell_dep_error_t read_request(bool patterns, bool choices,
           return SHELL_DEP_ETRUNC;
         if (!act_fd_parse(s, at, end, &plan->redirect[plan->redirects], &at))
           return SHELL_DEP_EUNMODELED;
+        if (plan->redirect[plan->redirects].target.role == ACT_CHOICE &&
+            !choices)
+          return SHELL_DEP_EUNMODELED;
         ++plan->redirects;
         r.site.length = at - r.site.start;
         at = blanks(s, at, end);

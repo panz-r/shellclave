@@ -194,7 +194,8 @@ bool act_fd_parse(const char *s, unsigned start, unsigned end, act_redir_t *out,
       if (r.kind == ACT_MOVE && r.src == r.dst)
         return false;
     }
-  } else if (!act_operand(s, word, (shell_source_span_t){0}, &r.target) ||
+  } else if ((!act_operand(s, word, (shell_source_span_t){0}, &r.target) &&
+              !act_choice_decode(s, word, &r.target)) ||
              r.target.role == ACT_VECTOR)
     return false;
   r.site = (shell_source_span_t){start, (unsigned)stop - start};
