@@ -33697,7 +33697,56 @@ static void exit_pledge_contract(void) {
   st_policy_free(z);
 }
 
+static void exit_scope_deadlines(void) {
+  const char *s = "f(){ make A; trap 'ack A' EXIT; }; f";
+  shell_act_entry_t e = exit_entry;
+  e.extended_loops = true;
+  st_policy_t *a = shape("make *"), *b = shape("ack *"), *z = shape("use *");
+  sg_act_resource_t create = {.set = 4}, cleaner = {.clear = 4}, other = {0};
+  sg_act_form_t f[] = {{.shape = a, .key = 1, .resource = &create},
+                       {.shape = b, .key = 1, .resource = &cleaner},
+                       {.shape = z, .key = 1, .resource = &other}};
+  sg_act_ledger_t ledger = {0};
+  sg_act_exit_rule_t policy = {.protect = 4};
+  sg_act_rule_t rule = {
+      .forms = f, .count = 3, .ledger = &ledger, .exit_rule = &policy};
+  policy.pledge = 1;
+  policy.before_return = true;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "f(){ make A; }; f; trap 'ack A' EXIT";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_EXIT_UNCOVERED);
+  st_policy_free(a);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
+static void exit_request_boundary(void) {
+  shell_act_entry_t e = exit_entry;
+  st_policy_t *a = shape("make *"), *b = shape("ack *"), *z = shape("use *");
+  sg_act_resource_t create = {.set = 4}, cleaner = {.clear = 4}, other = {0};
+  sg_act_form_t f[] = {{.shape = a, .key = 1, .resource = &create},
+                       {.shape = b, .key = 1, .resource = &cleaner},
+                       {.shape = z, .key = 1, .resource = &other}};
+  sg_act_ledger_t ledger = {0};
+  sg_act_exit_rule_t policy = {.protect = 4};
+  sg_act_rule_t rule = {
+      .forms = f, .count = 3, .ledger = &ledger, .exit_rule = &policy};
+  policy.pledge = 1;
+  policy.before_return = true;
+  const char *s = "f(){ make A; }; use Z; f; trap 'ack A' EXIT";
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_EXIT_UNCOVERED);
+  CHECK(got.ordinal == 2);
+  st_policy_free(a);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  exit_request_boundary();
+  exit_scope_deadlines();
   exit_pledge_contract();
   exit_exact_target_set();
   exit_prearmed_acquisition();

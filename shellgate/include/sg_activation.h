@@ -1826,6 +1826,8 @@ typedef struct {
    * exactly these primary and optional peer positions. Repeated
    * pledges for one key are not independent coverage. */
   bool exact_pledge;
+  /* Require pledged coverage for outstanding keys on normal return. */
+  bool before_return;
 } sg_act_exit_rule_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.

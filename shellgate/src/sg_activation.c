@@ -290,6 +290,7 @@ typedef struct {
   uint32_t drain;
   shell_source_span_t pledged[2];
   unsigned pledges;
+  unsigned requests_seen; /* End ordinal at non-request boundaries. */
   bool armed;
   bool exit_selected;
   sg_act_order_t order;
@@ -4065,6 +4066,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     *a->remaining -= a->rule->count;
   }
   sg_act_selection_t f;
+  a->requests_seen = r->ordinal + 1;
   shell_dep_error_t st = sg_act_select(r, a->rule->forms, a->rule->count, &f);
   if (st != SHELL_DEP_OK)
     return st;
@@ -5978,6 +5980,9 @@ close_call(void *opaque, const char *source, const shell_act_call_t *call,
         return st;
     }
   }
+  if (a->rule->exit_rule && a->rule->exit_rule->before_return &&
+      (completion.reason == ACT_RETURN || completion.reason == ACT_FALLTHROUGH))
+    check_pledges(a, call->site, a->requests_seen);
   if (a->rule->ledger)
     sg_ledger_expire(a->ledger, call->identity, 0, call->site, &a->result);
   if (!flow || !flow->before_unwind)
@@ -6230,6 +6235,9 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->exit_rule && rule->exit_rule->before_return &&
+      !rule->exit_rule->pledge)
+    return true;
   if (rule->exit_rule && (rule->exit_rule->exact_pledge) &&
       !rule->exit_rule->pledge)
     return true;
