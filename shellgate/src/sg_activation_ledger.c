@@ -221,6 +221,21 @@ static SHELL_NONNULL(1, 2, 3, 5) shell_dep_error_t
   *out = pos;
   return SHELL_DEP_OK;
 }
+static SHELL_NONNULL(1, 2, 3, 4, 5) void target(const sg_ledger_t *l,
+                                                const sg_act_ledger_t *q,
+                                                const shell_act_request_t *r,
+                                                sg_resource_slot_t *row,
+                                                sg_act_result_t *result) {
+  if (q->closed && !row->expected && row >= l->rows + q->seed_count)
+    witness(result, r, row->key, SG_ACT_RESOURCE_DOMAIN, 0);
+  result->resources = l->count;
+  if (!row->touched) {
+    row->touched = true;
+    ++result->targeted;
+    if (q->limit_distinct && result->targeted > q->distinct)
+      witness(result, r, row->key, SG_ACT_RESOURCE_DISTINCT, 0);
+  }
+}
 shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
                                   const shell_act_request_t *r,
                                   const sg_act_selection_t *form,
@@ -253,6 +268,9 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
   if ((x->commit_only && !x->revoke) ||
       (x->revoke && (!form->keyed || (x->revision && x->revision->issue))))
     return SHELL_DEP_EUNMODELED;
+  if (x->peer &&
+      (!form->keyed || !x->peer->field || x->peer->field > r->args.count))
+    return SHELL_DEP_EUNMODELED;
   if (!form->keyed) {
     if (x->set || x->clear || x->commits || x->failure_set || x->failure_clear)
       return SHELL_DEP_EUNMODELED;
@@ -281,14 +299,20 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
     return st;
   if (x->failure_set & x->failure_clear)
     return SHELL_DEP_EUNMODELED;
-  if (q->closed && !row->expected && row >= l->rows + q->seed_count)
-    witness(result, r, row->key, SG_ACT_RESOURCE_DOMAIN, 0);
-  result->resources = l->count;
-  if (!row->touched) {
-    row->touched = true;
-    ++result->targeted;
-    if (q->limit_distinct && result->targeted > q->distinct)
-      witness(result, r, row->key, SG_ACT_RESOURCE_DISTINCT, 0);
+  target(l, q, r, row, result);
+  sg_resource_slot_t *peer = NULL;
+  if (x->peer) {
+    shell_source_span_t key = r->args.fields[x->peer->field - 1];
+    st = locate(l, r->source, key, q->initial, &peer);
+    if (st)
+      return st;
+    target(l, q, r, peer, result);
+    if (peer == row)
+      witness(result, r, key, SG_ACT_RESOURCE_ALIAS, 0);
+    uint64_t missing =
+        (x->peer->need & ~peer->facts) | (x->peer->forbid & peer->facts);
+    if (missing)
+      witness(result, r, peer->key, SG_ACT_RESOURCE_PEER, missing);
   }
   unsigned previous = l->token_count;
   sg_resource_token_t *token = NULL;

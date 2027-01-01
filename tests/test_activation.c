@@ -22151,7 +22151,50 @@ static void earlier_open_revokes_even_if_the_next_open_fails(void) {
   st_policy_free(z);
 }
 
+static void peer_requirement_binds_the_actual_second_operand(void) {
+  const char *s = "issue lock; use state lock";
+  shell_act_entry_t e = clean;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  e.brace_groups = true;
+  st_policy_t *p = shape("issue *"), *b = shape("use * *"),
+              *z = shape("drop *");
+  sg_act_resource_t issue = {.set = 1}, use = {.need = 1}, drop = {.clear = 1};
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .resource = &issue},
+                       {.shape = b, .key = 1, .resource = &use},
+                       {.shape = z, .key = 1, .resource = &drop}};
+  sg_act_ledger_t ledger = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .ledger = &ledger};
+  sg_act_peer_t partner = {.field = 2, .need = 1};
+  use.need = 0;
+  use.peer = &partner;
+  use.set = 2;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.targeted == 2);
+  s = "issue lock; use state other";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH && got.finding == SG_ACT_RESOURCE_PEER &&
+        (true));
+  s = "issue lock; use lock lock";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH && got.finding == SG_ACT_RESOURCE_ALIAS &&
+        (true));
+  s = "issue lock; use state lock";
+  ledger.limit_distinct = true;
+  ledger.distinct = 1;
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH &&
+        got.finding == SG_ACT_RESOURCE_DISTINCT && (true));
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  peer_requirement_binds_the_actual_second_operand();
   earlier_open_revokes_even_if_the_next_open_fails();
   wrong_guard_cannot_authorize_a_matching_revision();
   child_shell_receipts_are_not_parent_local();

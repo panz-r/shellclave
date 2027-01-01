@@ -645,6 +645,12 @@ typedef struct {
                         equal key, even if a later setup fails. No alias
                         inference. */
 } sg_act_ledger_t;
+/* Borrow a second resource contract. Use a one-based field that
+resolves to a distinct nonempty key. Both keys count as targeted. */
+typedef struct {
+  unsigned field;
+  uint64_t need, forbid;
+} sg_act_peer_t;
 /* A producer replaces the previous proof even on failure. Only a
 committing producer establishes a revision. Consumers compare a nonempty
 one-based field on attempt; equality is lexical, not a byte-content proof. */
@@ -690,6 +696,7 @@ typedef struct {
   bool revoke,
       commit_only; /* Invalidate the selected resource revision on attempt or
                       only on commit. Cannot issue in the same step. */
+  const sg_act_peer_t *peer; /* Optional second key read at the same attempt. */
 } sg_act_resource_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1537,6 +1544,8 @@ typedef enum {
   SG_ACT_RESOURCE_SCOPE,
   SG_ACT_RESOURCE_SHELL,
   SG_ACT_RESOURCE_GUARD,
+  SG_ACT_RESOURCE_PEER,
+  SG_ACT_RESOURCE_ALIAS,
   SG_ACT_RESOURCE_PRECONDITION,
   SG_ACT_FLOW_MISSING,
   SG_ACT_FLOW_DISPATCH,
