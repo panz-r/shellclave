@@ -5745,7 +5745,36 @@ static void source_loop_returns_last_guard_byte(void) {
         report.status == 19);
 }
 
+static void predicate_arity_matters_after_expansion(void) {
+  const char *s = "-n-z!A";
+  shell_source_span_t v[] = {FIELD(0, 2), FIELD(5, 0)};
+  unsigned char raw;
+  CHECK(act_predicate(s, v, 0, &raw) == SHELL_DEP_OK && raw == 1);
+  CHECK(act_predicate(s, v, 1, &raw) == SHELL_DEP_OK && !raw);
+  CHECK(act_predicate(s, v, 2, &raw) == SHELL_DEP_OK && raw == 1);
+  v[0] = FIELD(2, 2);
+  CHECK(act_predicate(s, v, 2, &raw) == SHELL_DEP_OK && !raw);
+  v[0] = FIELD(4, 1);
+  v[1].length = 1;
+  CHECK(act_predicate(s, v, 2, &raw) == SHELL_DEP_OK && raw == 1);
+}
+
+static void binary_test_is_not_pattern_matching(void) {
+  const char *s = "A==*!=A";
+  shell_source_span_t v[] = {FIELD(0, 1), FIELD(1, 2), FIELD(3, 1)};
+  unsigned char raw;
+  CHECK(act_predicate(s, v, 3, &raw) == SHELL_DEP_OK && raw == 1);
+  v[1] = FIELD(4, 2);
+  CHECK(act_predicate(s, v, 3, &raw) == SHELL_DEP_OK && !raw);
+  v[2] = FIELD(6, 1);
+  CHECK(act_predicate(s, v, 3, &raw) == SHELL_DEP_OK && raw == 1);
+  v[1] = FIELD(1, 1);
+  CHECK(act_predicate(s, v, 3, &raw) == SHELL_DEP_OK && !raw);
+}
+
 int main(void) {
+  binary_test_is_not_pattern_matching();
+  predicate_arity_matters_after_expansion();
   source_loop_returns_last_guard_byte();
   loops_guard_shift_and_recheck_current_arguments();
   guarded_transfer_uses_one_back_edge();

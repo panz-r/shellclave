@@ -492,4 +492,9 @@ shell_dep_error_t act_locate(const char *s, shell_source_span_t word,
 shell_dep_error_t act_list_words(act_program_t *program, unsigned at,
                                  unsigned end, bool positional, act_op_t *owner)
     SHELL_NONNULL(1, 5);
+
+/* The vector contains the actual fields, with no closing delimiter. */
+shell_dep_error_t act_predicate(const char *s, const shell_source_span_t *v,
+                                unsigned count, unsigned char *raw)
+    SHELL_NONNULL(1, 2, 4);
 #endif

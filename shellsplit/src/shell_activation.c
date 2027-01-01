@@ -2827,3 +2827,24 @@ shell_dep_error_t act_compile(const char *s, size_t length,
                               act_program_t *out) {
   return compile_profile(false, s, length, out);
 }
+
+shell_dep_error_t act_predicate(const char *s, const shell_source_span_t *v,
+                                unsigned count, unsigned char *raw) {
+  bool truth;
+  if (count < 2)
+    truth = count && v[0].length;
+  else if (count == 2) {
+    if (spelling(s, v[0], "-n"))
+      truth = v[1].length != 0;
+    else if (spelling(s, v[0], "-z") || spelling(s, v[0], "!"))
+      truth = !v[1].length;
+    else
+      return SHELL_DEP_EUNMODELED;
+  } else if (count == 3 && (spelling(s, v[1], "=") || spelling(s, v[1], "==") ||
+                            spelling(s, v[1], "!="))) {
+    truth = same(s, v[0], v[2]) != spelling(s, v[1], "!=");
+  } else
+    return SHELL_DEP_EUNMODELED;
+  *raw = truth ? 0u : 1u;
+  return SHELL_DEP_OK;
+}
