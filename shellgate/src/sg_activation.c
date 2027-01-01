@@ -2632,6 +2632,14 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   a->result.collected |= bit;
   return SHELL_DEP_OK;
 }
+static shell_dep_error_t audit_terminal(void *opaque,
+                                        const shell_act_request_t *snapshot) {
+  audit_t *a = opaque;
+  sg_act_selection_t f = {.channels = a->rule->terminal};
+  if (f.channels->call_entry)
+    return SHELL_DEP_EUNMODELED;
+  return check_channels(a, snapshot, &f);
+}
 static shell_dep_error_t audit_persist(void *opaque,
                                        const shell_act_request_t *snapshot) {
   audit_t *a = opaque;
@@ -4084,7 +4092,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
               (rule->persistent && (!entry->io || !entry->io->persist)) ||
               (rule->ledger && rule->ledger->revoke_opens && !entry->io) ||
               (rule->stream && (!entry->io || !entry->io->print_stream)) ||
-              ((rule->require_setup || rule->required_open) && !entry->io) ||
+              ((rule->terminal || rule->require_setup || rule->required_open) &&
+               !entry->io) ||
               (rule->input &&
                (!entry->positionals ||
                 (rule->input->retire_prefix && !rule->input->success_only)))
@@ -4110,6 +4119,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
     p.on_pipeline = close_pipeline;
     if (rule->persistent)
       p.on_persist = audit_persist;
+    if (rule->terminal)
+      p.on_terminal = audit_terminal;
     p.on_open = audit_open;
     if (rule->stream)
       p.on_print = audit_print;
@@ -4166,7 +4177,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       (rule->persistent && (!entry->io || !entry->io->persist)) ||
       (rule->ledger && rule->ledger->revoke_opens && !entry->io) ||
       (rule->stream && (!entry->io || !entry->io->print_stream)) ||
-      ((rule->require_setup || rule->required_open) && !entry->io) ||
+      ((rule->terminal || rule->require_setup || rule->required_open) &&
+       !entry->io) ||
       (rule->input && (!entry->positionals || (rule->input->retire_prefix &&
                                                !rule->input->success_only))))
     return result;
@@ -4254,6 +4266,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
     p.on_pipeline = close_pipeline;
     if (rule->persistent)
       p.on_persist = audit_persist;
+    if (rule->terminal)
+      p.on_terminal = audit_terminal;
     p.on_open = audit_open;
     if (rule->stream)
       p.on_print = audit_print;

@@ -24640,7 +24640,30 @@ static void temporary_descriptor_exposure_is_not_erased_by_later_close(void) {
   st_policy_free(p);
 }
 
+static void
+root_terminal_channels_use_image_setup_not_restored_call_state(void) {
+  shell_act_entry_t e = clean;
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  io.persist = true;
+  e.handoffs = true;
+  sg_act_channels_t channels = {.closed = 8};
+  st_policy_t *p = shape("worker");
+  sg_act_form_t f = {.shape = p, .handoff = true};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .terminal = &channels};
+  const char *s = "exec 3>log; exec worker 3>&-";
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "f(){ exec worker; }; f 3>log";
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH && got.finding == SG_ACT_CHANNEL);
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).status == SG_EFFECT_MATCH);
+  s = "exec 3>log; exit 7";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding == SG_ACT_CHANNEL);
+  st_policy_free(p);
+}
+
 int main(void) {
+  root_terminal_channels_use_image_setup_not_restored_call_state();
   temporary_descriptor_exposure_is_not_erased_by_later_close();
   stdout_must_be_restored_even_when_both_channels_are_writable();
   reopened_equal_path_is_not_the_function_entry_description();

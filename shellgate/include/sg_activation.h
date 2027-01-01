@@ -1388,6 +1388,10 @@ typedef struct {
    * exec redirection, including inside children. No argument selectors.
    * Requires io.persist. Failed setups create no committed snapshot. */
   const sg_act_channels_t *persistent;
+  /* Terminal root table: the image's launch view on replacement;
+   * otherwise the shell view after list evaluation. No argv predicates
+   * or active-call requirements. Not an observation of fd use. */
+  const sg_act_channels_t *terminal;
   bool check_channels; /* Demand explicit channels on every reached form. */
   const sg_act_data_t
       *data; /* Non-NULL demands a data contract for each reached form. */

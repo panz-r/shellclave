@@ -2570,6 +2570,11 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       }
       ++m->report.requests;
       if (op->handoff && !r.output) {
+        if (!m->worker && !m->child && !m->stage && p->on_terminal) {
+          st = p->on_terminal(m->context, &r);
+          if (st)
+            return st;
+        }
         *out = (act_completion_t){.byte = raw,
                                   .reason = ACT_HANDOFF,
                                   .producer = m->report.requests,
@@ -2693,6 +2698,13 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
   if (result.reason == ACT_HANDOFF) {
     m.report.replaced = true;
     m.report.replacement = result.producer;
+  }
+  if (!m.report.replaced && p->on_terminal) {
+    shell_act_request_t snapshot = {
+        .source = p->source, .fds = &m.fds, .ordinal = m.report.requests};
+    st = p->on_terminal(m.context, &snapshot);
+    if (st)
+      return st;
   }
   const act_registration_t *reg = &m.registration;
   m.report.action_ignored =
