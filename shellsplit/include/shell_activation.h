@@ -93,6 +93,7 @@ typedef enum {
   SHELL_ACT_TRUNCATE,
   SHELL_ACT_APPEND,
   SHELL_ACT_UPDATE,
+  SHELL_ACT_PIPE,
   SHELL_ACT_ASYNC_NULL /* Implicit stdin, no pathname open witness. */
 } shell_act_access_t;
 enum { SHELL_ACT_FDS = 10, SHELL_ACT_STAGES = 8 };
@@ -102,6 +103,8 @@ enum { SHELL_ACT_FDS = 10, SHELL_ACT_STAGES = 8 };
  * one route, not filesystem objects. */
 typedef struct {
   unsigned origin;
+  unsigned link; /* Nonzero for pipe ends only. Equal link does not mean equal
+                    handle. */
   shell_source_span_t path; /* Actual filename bytes, only for opens. */
   shell_act_access_t mode;
   bool readable, writable;

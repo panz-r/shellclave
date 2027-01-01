@@ -613,6 +613,13 @@ bool act_input_redirect(const act_program_t *p, const act_op_t *op)
 unsigned char act_pipe_result(const unsigned char *v, unsigned n, bool pipefail)
     SHELL_NONNULL(1);
 
+/* One-based dynamic run, zero-based stage in a bounded group. */
+void act_pipe_bind(shell_act_fds_t *fds, unsigned run, unsigned at,
+                   unsigned count) SHELL_NONNULL(1);
+
+unsigned act_pipe_mask(const shell_act_fds_t *fds, unsigned link, bool read)
+    SHELL_NONNULL(1);
+
 typedef struct {
   unsigned count, failures;
   unsigned char bytes[SHELL_ACT_STAGES], raw, exposed;

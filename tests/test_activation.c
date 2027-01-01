@@ -8669,6 +8669,34 @@ static void rightmost_failure_is_not_the_largest_byte(void) {
   CHECK(!act_pipe_result((unsigned char[]){0, 0}, 2, true));
 }
 
+static void each_link_has_two_ends_and_one_connection(void) {
+  shell_act_fds_t f;
+  CHECK(act_fd_seed(1, 6, &f) == SHELL_DEP_OK);
+  shell_act_fds_t g = f, h = f;
+  act_pipe_bind(&f, 1, 0, 3);
+  act_pipe_bind(&g, 1, 1, 3);
+  act_pipe_bind(&h, 1, 2, 3);
+  CHECK(f.slot[0].origin == 1 && h.slot[1].origin == 2 &&
+        g.slot[2].origin == 3);
+  CHECK(f.slot[1].link == g.slot[0].link &&
+        f.slot[1].origin != g.slot[0].origin && f.slot[1].writable &&
+        !f.slot[1].readable && g.slot[0].readable);
+  CHECK(g.slot[1].link == h.slot[0].link && g.slot[1].link != g.slot[0].link);
+  act_pipe_bind(&f, 2, 0, 3);
+  CHECK(f.slot[1].link != g.slot[0].link);
+}
+
+static void pipe_alias_masks_follow_live_copies(void) {
+  shell_act_fds_t f = {0};
+  act_pipe_bind(&f, 1, 1, 3);
+  CHECK(act_fd_dup(&f, 3, 1) && act_fd_move(&f, 4, 0));
+  act_fd_close(&f, 1);
+  CHECK(act_pipe_mask(&f, 1, true) == 16 && act_pipe_mask(&f, 2, false) == 8);
+  CHECK(!act_pipe_mask(&f, 2, true) && !act_pipe_mask(&f, 0, false));
+  act_fd_open(&f, 3, SHELL_ACT_APPEND, FIELD(0, 1), 1);
+  CHECK(!act_pipe_mask(&f, 2, false));
+}
+
 static void pipe_outcome_keeps_raw_and_exposed_status(void) {
   act_pipe_run_t p = {.count = 3, .bytes = {7, 1, 0}};
   act_pipe_finish(&p);
@@ -8686,6 +8714,8 @@ static void pipe_outcome_keeps_raw_and_exposed_status(void) {
 
 int main(void) {
   pipe_outcome_keeps_raw_and_exposed_status();
+  pipe_alias_masks_follow_live_copies();
+  each_link_has_two_ends_and_one_connection();
   rightmost_failure_is_not_the_largest_byte();
   append_obligation_cannot_be_vacuous();
   declared_outputs_cannot_reuse_protected_input();
