@@ -2581,10 +2581,16 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   if (r->output) {
     if (!f.output || f.helper)
       return SHELL_DEP_EUNMODELED;
-    *r->output = (shell_act_output_t){
-        .known = true,
-        .bytes = f.raw && f.output->separate_failure ? f.output->failure
-                                                     : f.output->bytes};
+    if (f.output->field) {
+      if (f.output->separate_failure || f.output->field > r->args.count)
+        return SHELL_DEP_EUNMODELED;
+      *r->output = (shell_act_output_t){
+          .known = true, .bytes = r->args.fields[f.output->field - 1u]};
+    } else
+      *r->output = (shell_act_output_t){
+          .known = true,
+          .bytes = f.raw && f.output->separate_failure ? f.output->failure
+                                                       : f.output->bytes};
   }
   *raw = f.raw;
   st = footprint(a, r, f, a->rule);

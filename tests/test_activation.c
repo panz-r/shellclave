@@ -16315,7 +16315,28 @@ static void capture_failure_never_borrows_success_bytes(void) {
   st_policy_free(b);
 }
 
+static void capture_output_can_retain_argument_origin(void) {
+  const char *s = "f(){ x=$(fetch \"$1\"); emit \"$x\"; }; f blue";
+  unsigned n = 42;
+  shell_act_entry_t e = clean;
+  e.scalar_output = true;
+  e.bank_size = strlen(s);
+  st_policy_t *p = shape("fetch *"), *b = shape("emit blue");
+  sg_act_output_t output = {.bytes = FIELD(n, 0)};
+  sg_act_form_t f[] = {{.shape = p, .output = &output}, {.shape = b}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  output.field = 1;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH &&
+        (got.report.calls == 1 && got.report.requests == 2));
+  output.field = 2;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+  st_policy_free(b);
+}
+
 int main(void) {
+  capture_output_can_retain_argument_origin();
   capture_failure_never_borrows_success_bytes();
   assignment_substitution_preserves_nonzero_output_and_status();
   capture_double_dash_keeps_dash_led_literal();

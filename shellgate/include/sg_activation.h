@@ -400,6 +400,9 @@ typedef struct {
   /* Optional independent stdout on every nonzero result. */
   bool separate_failure;
   shell_source_span_t failure;
+  /* Nonzero projects this one-based argument unchanged instead of
+   * bytes. Cannot combine with separate_failure. */
+  unsigned field;
 } sg_act_output_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
