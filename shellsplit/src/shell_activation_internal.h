@@ -193,7 +193,8 @@ typedef struct {
    * external model. Called only on an actual activation. */
   void (*on_call)(void *, shell_source_span_t, shell_source_span_t, unsigned);
   shell_dep_error_t (*on_enter)(void *, const char *, const shell_act_call_t *);
-  void (*on_unwind)(void *, const shell_act_call_t *, act_completion_t);
+  shell_dep_error_t (*on_unwind)(void *, const char *, const shell_act_call_t *,
+                                 act_completion_t, shell_act_args_t);
   /* Called after a completed body, including a nonlocal transfer.
    * A blocked or unproved body supplies no completion evidence. */
   void (*on_pass)(void *, const shell_act_iteration_t *, unsigned, unsigned,

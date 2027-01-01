@@ -2154,8 +2154,10 @@ static shell_dep_error_t start_call(void *opaque, const char *source,
   return frame_vector(a, source, call, call->entry, f->arguments,
                       SG_ACT_FRAME_INPUT);
 }
-static void close_call(void *opaque, const shell_act_call_t *call,
-                       act_completion_t completion) {
+static shell_dep_error_t close_call(void *opaque, const char *source,
+                                    const shell_act_call_t *call,
+                                    act_completion_t completion,
+                                    shell_act_args_t remaining) {
   audit_t *a = opaque;
   const sg_act_frame_t *frame = a->rule->frame;
   if (selected_frame(frame, call) && frame->returns) {
@@ -2166,14 +2168,25 @@ static void close_call(void *opaque, const shell_act_call_t *call,
       frame_note(a, call, SG_ACT_FRAME_RESULT, b);
   }
   const sg_act_flow_t *flow = a->rule->flow;
+  if (selected_frame(frame, call) && frame->remaining) {
+    if (completion.reason != ACT_RETURN && completion.reason != ACT_FALLTHROUGH)
+      frame_note(a, call, SG_ACT_FRAME_REMAINDER, completion.byte);
+    else {
+      shell_dep_error_t st = frame_vector(
+          a, source, call, remaining, frame->remaining, SG_ACT_FRAME_REMAINDER);
+      if (st != SHELL_DEP_OK)
+        return st;
+    }
+  }
   if (!flow || !flow->before_unwind)
-    return;
+    return SHELL_DEP_OK;
   for (unsigned i = 0; i < a->evidence_count; ++i) {
     evidence_t *v = a->evidence + i;
     if (v->pending &&
         (flow->owner_name.length ? v->owner : v->activation) == call->identity)
       note(a, SG_ACT_FLOW_UNHANDLED, v->site, v->ordinal);
   }
+  return SHELL_DEP_OK;
 }
 static void audit_function(void *opaque, shell_source_span_t site,
                            shell_source_span_t definition, unsigned ordinal) {

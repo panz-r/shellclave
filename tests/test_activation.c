@@ -12075,7 +12075,23 @@ static void caller_constraint_does_not_skip_intermediate_frames(void) {
   CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
 }
 
+static void remaining_fields_checked_before_pop(void) {
+  const char *s = "f(){ shift; return; }; f A B";
+  shell_act_entry_t e = clean;
+  sg_act_frame_t frame = {.definition = FIELD(0, 1)};
+  sg_act_rule_t rule = {.frame = &frame};
+  e.subshells = true;
+  st_policy_t *allow = shape("f B");
+  frame.remaining = allow;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "f(){ ( shift ); return; }; f A B";
+  sg_act_result_t result = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(result.finding == SG_ACT_FRAME_REMAINDER);
+  st_policy_free(allow);
+}
+
 int main(void) {
+  remaining_fields_checked_before_pop();
   caller_constraint_does_not_skip_intermediate_frames();
   function_input_shape_uses_expanded_call_not_body();
   function_contract_observes_unmodified_completion();

@@ -1205,8 +1205,12 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         }
         m->saved_path[level].declared = false;
       }
-      if (st == SHELL_DEP_OK && p->on_unwind && child.reason != ACT_BLOCKED)
-        p->on_unwind(m->context, &active, child);
+      if (st == SHELL_DEP_OK && p->on_unwind && child.reason != ACT_BLOCKED) {
+        const act_frame_t *done = &m->stack.frames[level - 1u];
+        shell_act_args_t remaining = {done->values.fields + done->offset,
+                                      done->values.count - done->offset};
+        st = p->on_unwind(m->context, p->source, &active, child, remaining);
+      }
       m->call = active.caller;
       act_leave(&m->stack);
       if (st != SHELL_DEP_OK)
