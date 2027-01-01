@@ -33,19 +33,30 @@ static shell_dep_error_t sequence(const char *word, shell_product_atom_t *atoms,
   shell_product_atom_t source = atoms[head];
   unsigned at = source.start, end = at + source.length;
   int32_t from, to;
-  if (!decimal_part(word, end, &at, &from) || end - at < 2u ||
-      memcmp(word + at, "..", 2))
-    return SHELL_DEP_EUNMODELED;
-  unsigned left = at - source.start;
-  at += 2u;
-  unsigned right = at;
-  if (!decimal_part(word, end, &at, &to))
-    return SHELL_DEP_EUNMODELED;
-  unsigned second = at - right;
-  unsigned pad =
-      padded(word + source.start, left) || padded(word + right, second)
-          ? (left > second ? left : second)
-          : 0;
+  unsigned pad = 0;
+  bool letters = shell_ascii_alpha((unsigned char)word[at]);
+  if (letters) {
+    if (end - at < 4u || memcmp(word + at + 1, "..", 2) ||
+        !shell_ascii_alpha((unsigned char)word[at + 3u]) ||
+        ((word[at] < 'a') != (word[at + 3u] < 'a')))
+      return SHELL_DEP_EUNMODELED;
+    from = word[at];
+    to = word[at + 3u];
+    at += 4u;
+  } else {
+    if (!decimal_part(word, end, &at, &from) || end - at < 2u ||
+        memcmp(word + at, "..", 2))
+      return SHELL_DEP_EUNMODELED;
+    unsigned left = at - source.start;
+    at += 2u;
+    unsigned right = at;
+    if (!decimal_part(word, end, &at, &to))
+      return SHELL_DEP_EUNMODELED;
+    unsigned second = at - right;
+    pad = padded(word + source.start, left) || padded(word + right, second)
+              ? (left > second ? left : second)
+              : 0;
+  }
   int32_t step = 1;
   if (at < end) {
     if (end - at < 3u || memcmp(word + at, "..", 2))
@@ -70,12 +81,14 @@ static shell_dep_error_t sequence(const char *word, shell_product_atom_t *atoms,
         (shell_product_atom_t){.start = (uint16_t)(source.start - 1u),
                                .length = (uint16_t)(source.length + 2u),
                                .number = from + (int32_t)j * delta,
-                               .generated = 1,
+                               .generated = letters ? 2u : 1u,
                                .padding = (uint8_t)pad};
   *used = head + count;
   return SHELL_DEP_OK;
 }
 static unsigned atom_size(shell_product_atom_t a) {
+  if (a.generated == 2)
+    return 1;
   if (!a.generated)
     return a.length;
   unsigned width = a.number < 0 ? 2u : 1u;
@@ -85,6 +98,10 @@ static unsigned atom_size(shell_product_atom_t a) {
   return width < a.padding ? a.padding : width;
 }
 static unsigned emit_atom(const char *word, shell_product_atom_t a, char *out) {
+  if (a.generated == 2) {
+    *out = (char)a.number;
+    return 1;
+  }
   unsigned width = atom_size(a);
   if (!a.generated)
     memcpy(out, word + a.start, width);

@@ -57,7 +57,7 @@ typedef struct {
  * ranges inside the original used bytes, recipe limits and capacity.
  * Supply count scratch records disjoint from bank, words and out.
  * Failure leaves bank and out unchanged; scratch is unspecified.
- * Preparation also supports signed decimal
+ * Preparation also supports decimal and same-case ASCII letter
  * sequences with optional signed step.
  * Each generated number depends on its entire range expression.
  * On success use out->used as the new immutable bank size. */

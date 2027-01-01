@@ -30706,7 +30706,33 @@ static void range_padding_includes_endpoint_sign_width(void) {
         !memcmp(bank + n, "-03-01001003135", 15));
 }
 
+static void
+letter_ranges_preserve_case_and_decline_punctuation_crossings(void) {
+  char bank[4096] = "show {f..a..2}{X..Z}";
+  unsigned n = strlen(bank);
+  shell_source_span_t words[] = {FIELD(5, 15)};
+  shell_product_t records[1];
+  shell_product_table_t table = {0};
+  CHECK(shell_product_prepare(bank, n, sizeof bank, words, 1, records,
+                              &table) == SHELL_DEP_OK);
+  shell_act_entry_t e = clean;
+  e.products = &table;
+  e.bank_size = table.used;
+  seen_t seen = {0};
+  shell_act_report_t report = {0};
+  CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+        SHELL_DEP_OK);
+  CHECK(seen.fields[0] == 9 && !memcmp(bank + n, "fXfYfZdXdYdZbXbYbZ", 18));
+  char mixed[80] = "{Z..a}";
+  shell_source_span_t word = FIELD(0, 6);
+  shell_product_t scratch;
+  shell_product_table_t tmp;
+  CHECK(shell_product_prepare(mixed, 6, sizeof mixed, &word, 1, &scratch,
+                              &tmp) == SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  letter_ranges_preserve_case_and_decline_punctuation_crossings();
   range_padding_includes_endpoint_sign_width();
   signed_range_steps_include_only_reachable_endpoints();
   numeric_axes_emit_canonical_values_and_keep_expression_ownership();
