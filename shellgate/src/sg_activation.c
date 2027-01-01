@@ -2717,12 +2717,15 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   if (r->cursor) {
     if (!f.consume || f.helper)
       return SHELL_DEP_EUNMODELED;
-    if (f.consume->count || f.consume->check_start) {
+    unsigned count = f.raw && f.consume->separate_failure
+                         ? f.consume->failure_count
+                         : f.consume->count;
+    if (count || f.consume->check_start) {
       shell_act_take_t used;
       st = f.consume->records
-               ? shell_act_take_records(r, f.consume->fd, f.consume->count,
+               ? shell_act_take_records(r, f.consume->fd, count,
                                         f.consume->delimiter, &used)
-               : shell_act_take(r, f.consume->fd, f.consume->count, &used);
+               : shell_act_take(r, f.consume->fd, count, &used);
       if (st != SHELL_DEP_OK)
         return st;
       if (f.consume->check_start && used.start != f.consume->start)
@@ -2731,7 +2734,8 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
         note(a, SG_ACT_CONSUME_SHORT, r->site, r->ordinal);
       a->result.consumed += used.next - used.start;
     }
-  } else if (f.consume && (f.consume->count || f.consume->check_start))
+  } else if (f.consume && (f.consume->count || f.consume->separate_failure ||
+                           f.consume->check_start))
     return SHELL_DEP_EUNMODELED;
   *raw = f.raw;
   st = footprint(a, r, f, a->rule);

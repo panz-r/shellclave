@@ -450,6 +450,8 @@ typedef struct {
   bool require_full; /* Insufficient bytes or records are a violation. */
   bool check_start;
   unsigned start; /* Required pre-consumption byte position. */
+  bool separate_failure;
+  unsigned failure_count; /* Nonzero result demand. */
 } sg_act_consume_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
