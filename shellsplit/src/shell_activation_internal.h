@@ -1025,4 +1025,8 @@ shell_dep_error_t act_case_parts(act_program_t *, shell_source_span_t, bool,
 shell_dep_error_t act_case_render(const act_program_t *, unsigned, unsigned,
                                   const act_subject_t *, char *, size_t *)
     SHELL_NONNULL(1, 4, 5, 6);
+
+/* Unwrapped braced choice inside a double-quoted word. */
+bool act_choice_part(const char *, shell_source_span_t, act_word_t *)
+    SHELL_NONNULL(1, 3);
 #endif

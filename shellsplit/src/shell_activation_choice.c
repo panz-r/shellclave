@@ -92,8 +92,15 @@ bool act_choice_decode(const char *s, shell_source_span_t word,
   if (word.length < 7 || s[at] != '"' || s[at + 1] != '$' || s[at + 2] != '{' ||
       s[end - 2] != '}' || s[end - 1] != '"')
     return false;
-  at += 3;
-  end -= 2;
+  return act_choice_part(s, (shell_source_span_t){at + 1, word.length - 2},
+                         out);
+}
+bool act_choice_part(const char *s, shell_source_span_t word, act_word_t *out) {
+  unsigned at = word.start, end = at + word.length;
+  if (word.length < 5 || s[at] != '$' || s[at + 1] != '{' || s[end - 1] != '}')
+    return false;
+  at += 2;
+  --end;
   unsigned begin = at;
   while (at < end && s[at] != ':' && s[at] != '-' && s[at] != '+')
     ++at;

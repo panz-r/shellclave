@@ -31877,7 +31877,21 @@ static void case_live_and_saved_results(void) {
         !r.status);
 }
 
+static void case_lazy_choice_parts(void) {
+  const char *s = "x=; y=eu; case \"${x:-$y}:${y:-$absent}:${x+ok}\" in "
+                  "eu:eu:ok) hit ;; *) miss ;; esac";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.case_dispatch = true;
+  e.parameter_choices = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && s[seen.head[0]] == 'h');
+}
+
 int main(void) {
+  case_lazy_choice_parts();
   case_live_and_saved_results();
   case_frame_coordinates();
   case_composition_freezes_scalar_parts();

@@ -50,6 +50,20 @@ shell_dep_error_t act_case_parts(act_program_t *p, shell_source_span_t span,
       bool braces = at < end && s[at] == '{';
       if (braces)
         ++at;
+      if (braces && p->choices) {
+        unsigned close = at;
+        while (close < end && s[close] != '}' && s[close] != '{')
+          ++close;
+        if (close < end && s[close] == '}' &&
+            act_choice_part(s, (shell_source_span_t){at - 2, close - at + 3},
+                            &w)) {
+          if (!positional && (w.index || w.other_index))
+            return SHELL_DEP_EUNMODELED;
+          p->words[p->used++] = w;
+          at = close + 1;
+          continue;
+        }
+      }
       unsigned key = at;
       if (at < end && (s[at] == '#' || s[at] == '?' ||
                        (!braces && shell_ascii_digit((unsigned char)s[at]))))
@@ -80,6 +94,12 @@ shell_dep_error_t act_case_parts(act_program_t *p, shell_source_span_t span,
 static shell_dep_error_t piece_value(const act_program_t *p, act_word_t w,
                                      const act_subject_t *frame,
                                      act_subject_t *out) {
+  if (w.role == ACT_CHOICE) {
+    shell_dep_error_t choice =
+        act_choose(frame->bindings, p->source, w, frame->positional, &w);
+    if (choice)
+      return choice;
+  }
   if (w.role == ACT_RESULT) {
     act_status_subject(frame->live_status, out);
     return SHELL_DEP_OK;
