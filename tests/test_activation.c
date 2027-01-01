@@ -13493,7 +13493,34 @@ static void dynamic_subscripts_are_checked_decimal_values(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void array_replacement_reads_old_values_and_commits_as_unit(void) {
+  const char *s = "A 9 2 B C i 5 0";
+  act_array_t map = {0};
+  act_jobs_t jobs = {0};
+  CHECK(act_array_put(&map, s, FIELD(2, 1), FIELD(6, 1)) == SHELL_DEP_OK &&
+        act_array_put(&map, s, FIELD(4, 1), FIELD(8, 1)) == SHELL_DEP_OK);
+  CHECK(act_array_install(&jobs, s, FIELD(0, 1), &map) == SHELL_DEP_OK);
+  act_program_t p = {
+      .source = s,
+      .words = {
+          {.bytes = FIELD(14, 1)},
+          {.role = ACT_ELEMENT, .bytes = FIELD(0, 1), .fallback = FIELD(4, 1)},
+          {.bytes = FIELD(12, 1)},
+          {.role = ACT_INDEX, .index = 1}}};
+  act_op_t op = {.kind = ACT_ARRAY_BUILD, .head = FIELD(0, 1), .count = 2};
+  CHECK(act_array_build(&jobs, &p, &op, (shell_act_args_t){0}, NULL) ==
+        SHELL_DEP_EUNMODELED);
+  CHECK(jobs.arrays[0].cells[0].number == 2);
+  shell_source_span_t arg = FIELD(6, 1);
+  CHECK(act_array_build(&jobs, &p, &op, (shell_act_args_t){&arg, 1}, NULL) ==
+        SHELL_DEP_OK);
+  CHECK(jobs.arrays[0].cells[0].number == 0 &&
+        jobs.arrays[0].cells[0].value.start == 8 &&
+        jobs.arrays[0].cells[1].number == 5);
+}
+
 int main(void) {
+  array_replacement_reads_old_values_and_commits_as_unit();
   dynamic_subscripts_are_checked_decimal_values();
   mixed_array_expansion_projects_populated_indices_only();
   indexed_storage_cannot_be_coerced_to_scalar();

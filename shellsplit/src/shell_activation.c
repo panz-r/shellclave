@@ -694,6 +694,14 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       current = (act_completion_t){0};
       continue;
     }
+    if (op->kind == ACT_ARRAY_BUILD) {
+      shell_dep_error_t st = act_array_build(&m->jobs, p, op, args, frame);
+      if (st != SHELL_DEP_OK)
+        return st;
+      binding_event(m, op->head);
+      current = (act_completion_t){0};
+      continue;
+    }
     if (op->kind == ACT_ASSIGN || op->kind == ACT_LOCAL) {
       const act_word_t *rhs = p->words + op->words;
       act_word_t selected;

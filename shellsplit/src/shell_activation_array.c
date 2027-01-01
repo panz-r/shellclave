@@ -129,3 +129,24 @@ shell_dep_error_t act_element(const act_jobs_t *state, const char *s,
     return st;
   return act_array_find(map, s, key, out);
 }
+
+shell_dep_error_t act_array_build(act_jobs_t *state, const act_program_t *p,
+                                  const act_op_t *op, shell_act_args_t args,
+                                  const act_frame_t *frame) {
+  act_array_t next = {0};
+  for (unsigned j = 0; j < op->count; ++j) {
+    const act_word_t *key = p->words + op->words + 2u * j;
+    act_globs_t value;
+    shell_dep_error_t err = act_glob_args(p->source, state, key + 1, 1, args,
+                                          NULL, p->directory, 0, frame, &value);
+    if (err != SHELL_DEP_OK)
+      return err;
+    /* A scalar assignment must not lose pathname witnesses. */
+    if (value.used || value.values.count != 1)
+      return SHELL_DEP_EUNMODELED;
+    err = act_array_put(&next, p->source, key->bytes, value.values.fields[0]);
+    if (err != SHELL_DEP_OK)
+      return err;
+  }
+  return act_array_install(state, p->source, op->head, &next);
+}
