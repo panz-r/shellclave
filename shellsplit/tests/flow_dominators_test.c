@@ -7065,6 +7065,33 @@ static void literal_printf_extent_keeps_the_final_newline_run(void) {
   }
 }
 
+static bool printf_input(const char *name, size_t width, const char **value,
+                         size_t *length, void *context) {
+  (void)context;
+  if (width != 4 || memcmp(name, "data", width))
+    return false;
+  *value = "a b";
+  *length = 3;
+  return true;
+}
+
+static void printf_scalar_bytes(void) {
+  static shell_dep_graph_t dep;
+  const char source[] = "printf -v dst '[%s]' \"$data\"";
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  const char *name;
+  size_t width;
+  CHECK(shell_dep_printf_assignment_scalar_reference(&dep, 0, &name, &width));
+  CHECK(width == 4 && !memcmp(name, "data", width));
+  shell_dep_printf_assignment_request_t request;
+  char bytes[5];
+  CHECK(shell_dep_printf_bound_assignment_bytes(
+      &dep, 0, &request, bytes, sizeof bytes, &width, printf_input, NULL));
+  CHECK(request.name_length == 3 && !memcmp(request.name, "dst", 3));
+  CHECK(width == 5 && !memcmp(bytes, "[a b]", width));
+}
+
 static void printf_assignment_can_bind_independent_scalar_values(void) {
   static shell_dep_graph_t dep;
   static const char source[] = "printf \"-v$name\" '%s:%s' \"$data\" \"$name\"";
@@ -24020,6 +24047,7 @@ int main(void) {
   read_literal_process_separates_setup_and_private_writer();
   literal_printf_extent_keeps_the_final_newline_run();
   literal_stdout_extent_recognizes_exact_echo_fields();
+  printf_scalar_bytes();
   printf_assignment_can_bind_independent_scalar_values();
   literal_stdout_bytes_share_printf_and_echo_materialization();
   literal_printf_assignment_preserves_exact_bytes();
