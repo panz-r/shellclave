@@ -286,6 +286,7 @@ typedef struct {
     unsigned id, ordinal;
     shell_source_span_t site;
   } due_option[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
+  uint64_t retired_scans[ACT_STEPS / 64];
 } audit_t;
 static void note(audit_t *a, sg_act_finding_t finding, shell_source_span_t site,
                  unsigned ordinal) {
@@ -2987,6 +2988,13 @@ static shell_dep_error_t companion_event(audit_t *a,
       return SHELL_DEP_OK;
     }
   }
+  if (!permits_byte(f->companion->accepted, f->raw))
+    return SHELL_DEP_OK;
+  unsigned k = (v->identity - 1u) / 64u;
+  uint64_t bit = UINT64_C(1) << ((v->identity - 1u) % 64u);
+  if (q->single && (a->retired_scans[k] & bit))
+    note(a, SG_ACT_OPTION_DUPLICATE, r->site, r->ordinal);
+  a->retired_scans[k] |= bit;
   if (a->due_option[r->depth].id == v->identity) {
     a->due_option[r->depth].id = 0;
     ++a->result.handled_options;

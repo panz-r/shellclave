@@ -862,8 +862,12 @@ typedef struct {
    * option, before another scan in this activation or its return.
    * Positions are unsigned option bytes; NULL demands none. */
   const sg_act_outcomes_t *demand;
+  bool single; /* At most one accepted handler per parser event. */
 } sg_act_parser_rule_t;
 struct sg_act_companion {
+  const sg_act_outcomes_t *accepted; /* NULL accepts any raw handler
+                                      * outcome. Other attempts leave the
+                                      * obligation available for retry. */
   unsigned char option;
   bool argument, same_source; /* Require actual OPTARG bytes at the
                                * declared key. same_source also requires its
@@ -1889,6 +1893,7 @@ typedef enum {
   SG_ACT_PARSER_MISSING,
   SG_ACT_PARSER_BOUNDARY,
   SG_ACT_OPTION_ARGUMENT,
+  SG_ACT_OPTION_DUPLICATE,
   SG_ACT_OPTION_HANDLER,
   SG_ACT_OPTION_OMITTED,
   SG_ACT_PARSER_INCOMPLETE,

@@ -26992,7 +26992,48 @@ handler_key_distinguishes_an_equal_literal_from_the_input_occurrence(void) {
   st_policy_free(z);
 }
 
+static void retry_after_failure_can_settle_but_two_commits_cannot(void) {
+  const char *s = "getopts q o -q; probe; quietOPTARG?";
+  unsigned n = 28;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.scalar_output = true;
+  e.case_dispatch = true;
+  e.bank_size = strlen(s);
+  st_policy_t *p = shape("quiet"), *b = shape("emit *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = p}, {.shape = b, .key = 1}, {.shape = z}};
+  sg_act_parser_rule_t policy = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .parser = &policy};
+  sg_act_companion_t action = {.option = 'q'};
+  f[0].companion = &action;
+  sg_act_outcomes_t demand = {{0}};
+  demand.bits[1] = UINT64_C(1) << ('q' - 64);
+  policy.demand = &demand;
+  sg_act_outcomes_t committed = {.bits = {1}};
+  action.accepted = &committed;
+  policy.single = true;
+  f[2].companion = &action;
+  f[2].raw = 7;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.handled_options == 1);
+  f[2].raw = 0;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_OPTION_DUPLICATE);
+  f[0].raw = 7;
+  f[2].raw = 7;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_OPTION_OMITTED);
+  f[0].alternative = true;
+  f[0].other = 0;
+  CHECK(sg_act_paths(s, n, &e, &rule).status == SG_EFFECT_MATCH);
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  retry_after_failure_can_settle_but_two_commits_cannot();
   handler_key_distinguishes_an_equal_literal_from_the_input_occurrence();
   each_q_requires_its_own_reached_quiet_action();
   breaking_an_option_loop_is_not_proof_of_exhaustion();
