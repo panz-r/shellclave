@@ -3982,6 +3982,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
   unsigned min_dispatches = UINT32_MAX, max_dispatches = 0,
            min_arms = UINT32_MAX, max_arms = 0, max_forced = 0;
   unsigned char choices[2 * SHELL_ACT_EVENTS + 2 * ACT_STEPS + 1] = {0};
+  uint32_t may_pending = 0, must_pending = UINT32_MAX;
   uint64_t may_live = 0, must_live = UINT64_MAX, may_durable = 0,
            must_durable = UINT64_MAX;
   uint64_t min_elapsed = UINT64_MAX, max_elapsed = 0;
@@ -4076,6 +4077,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       max_units = a.result.outstanding;
     if (a.result.peak_outstanding > max_exposure)
       max_exposure = a.result.peak_outstanding;
+    may_pending |= a.result.report.pending;
+    must_pending &= a.result.report.pending;
     may_live |= a.result.state;
     must_live &= a.result.state;
     may_durable |= a.result.durable;
@@ -4147,6 +4150,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
     if (!n) {
       result.status = SG_EFFECT_NO_MATCH;
       result.complete = true;
+      result.may_pending = may_pending;
+      result.must_pending = must_pending;
       result.may_live = may_live;
       result.must_live = must_live;
       result.may_durable = may_durable;

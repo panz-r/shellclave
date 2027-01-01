@@ -22719,7 +22719,42 @@ static void next_choice_preserves_status_and_identity(void) {
   st_policy_free(z);
 }
 
+static void retirement_sets_preserve_unselected_work(void) {
+  const char *s =
+      "render A & a=$!; render B & b=$!; render C & wait -n \"$a\" \"$b\"";
+  shell_act_entry_t e = job_entry;
+  e.next_jobs = true;
+  e.saved_results = true;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  st_policy_t *p = shape("render *"), *b = shape("inspect *"),
+              *z = shape("failjob *");
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .role = SG_ACT_JOB},
+                       {.shape = b, .key = 1},
+                       {.shape = z, .key = 1, .role = SG_ACT_JOB, .raw = 7}};
+  sg_act_rule_t rule = {.forms = f, .count = 3};
+  sg_act_paths_t paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.routes == 2 && paths.may_pending == 7 &&
+        paths.must_pending == 4);
+  s = "render A & a=$!; render B & b=$!; wait -n; wait -n";
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_NO_MATCH && paths.complete &&
+        (!paths.may_pending && !paths.must_pending && paths.routes == 2));
+  s = "render A & a=$!; render B & b=$!; wait -n";
+  rule.require_join = true;
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_MATCH &&
+        paths.witness.finding == SG_ACT_MISSING_JOIN &&
+        (!paths.complete && !paths.may_pending));
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  retirement_sets_preserve_unselected_work();
   next_choice_preserves_status_and_identity();
   wait_assignment_is_atomic_after_operand_expansion();
   next_wait_respects_the_actual_subset();

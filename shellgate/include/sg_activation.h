@@ -1753,6 +1753,8 @@ typedef struct {
   unsigned min_targeted, max_targeted, max_pending_tokens;
   uint64_t min_outstanding, max_outstanding,
       max_exposure; /* Independent ledger extrema over complete walks. */
+  uint32_t may_pending, must_pending; /* Dynamic submission positions, not PIDs.
+                                         Complete walks only. */
   unsigned min_requests, max_requests, peak_pending;
   unsigned min_dispatches, max_dispatches, min_arms, max_arms, max_forced;
   /* Unions and intersections of final entry-position masks. Valid
