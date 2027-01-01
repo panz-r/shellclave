@@ -1142,6 +1142,11 @@ static shell_dep_error_t check_channels(audit_t *a,
         c->protect_inputs | c->exclude_writes | c->share) >>
        SHELL_ACT_FDS))
     return SHELL_DEP_EUNMODELED;
+  if (c->restrict_inherited >> SHELL_ACT_FDS)
+    return SHELL_DEP_EUNMODELED;
+  for (unsigned mask = c->restrict_inherited; mask; mask &= mask - 1u)
+    if (c->allowed_slots[shell_ctz64(mask)] >> SHELL_ACT_FDS)
+      return SHELL_DEP_EUNMODELED;
   if (c->protect_reads) {
     if (!form->access || (form->access->reads && a->unknown_truncation))
       return SHELL_DEP_EUNMODELED;
@@ -1177,6 +1182,10 @@ static shell_dep_error_t check_channels(audit_t *a,
       bad = true;
     if (slot->origin && slot->origin <= SHELL_ACT_FDS &&
         (c->forbidden_origins & (1u << (slot->origin - 1u))))
+      bad = true;
+    if (slot->origin && slot->origin <= SHELL_ACT_FDS &&
+        (c->restrict_inherited & (1u << (slot->origin - 1))) &&
+        !(c->allowed_slots[slot->origin - 1] & bit))
       bad = true;
     if (c->separate & bit) {
       if (!slot->origin)

@@ -97,6 +97,10 @@ typedef struct {
  * condition. A grant describes a capability, never actual byte use. */
 typedef struct {
   unsigned readable, writable, closed;
+  /* For each selected inherited origin, allowed_slots[origin-1]
+   * bounds every alias, including copies through temporary handles.
+   * Zero permits no surviving slot. Does not require presence. */
+  unsigned restrict_inherited, allowed_slots[SHELL_ACT_FDS];
   /* Require one live description across selected slots. With exact_share
    * no other slot may alias it. Equal path bytes do not establish this. */
   unsigned share;

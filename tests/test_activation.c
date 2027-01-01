@@ -24529,7 +24529,31 @@ static void aliases_track_open_identity_through_duplication_and_closure(void) {
   st_policy_free(p);
 }
 
+static void inherited_channels_cannot_migrate_to_unapproved_slots(void) {
+  shell_act_entry_t e = clean;
+  e.handoffs = true;
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  io.persist = true;
+  st_policy_t *p = shape("worker");
+  sg_act_channels_t channels = {.restrict_inherited = 4,
+                                .allowed_slots = {[2] = 4}};
+  sg_act_form_t f = {.shape = p, .channels = &channels, .handoff = true};
+  sg_act_rule_t rule = {
+      .forms = &f, .count = 1, .check_channels = true, .cwd = {"/work", 5}};
+  const char *s = "exec 3>&2; exec worker 3>&-";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "exec 3>&2; exec worker 2>log";
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH && got.finding == SG_ACT_CHANNEL);
+  CHECK(got.fd == 3);
+  channels.allowed_slots[2] = 8;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+}
+
 int main(void) {
+  inherited_channels_cannot_migrate_to_unapproved_slots();
   aliases_track_open_identity_through_duplication_and_closure();
   bare_redirect_is_an_effect_not_an_exec_or_a_fixed_builtin();
   stage_local_persistence_keeps_pipe_and_failure_projections();
