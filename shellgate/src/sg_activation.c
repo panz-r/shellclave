@@ -3607,6 +3607,32 @@ static void product_claim(audit_t *a, const shell_act_request_t *r,
   }
   a->result.claimed_ranks |= bit;
 }
+static void axis_authority(audit_t *a, const shell_act_request_t *r,
+                           unsigned at, const sg_act_tuples_t *q) {
+  shell_product_source_t pieces[SHELL_PRODUCT_PIECES];
+  shell_source_span_t value = r->args.fields[at];
+  shell_product_ref_t ref;
+  if (r->products && shell_product_find(r->products, value, &ref) &&
+      ref.whole) {
+    unsigned n = shell_product_project(r->products, value, pieces);
+    for (unsigned i = 0; i < n; ++i)
+      if (pieces[i].axis == q->axis) {
+        shell_source_span_t src = pieces[i].bytes;
+        uint64_t bad = (sg_act_classes(a->rule->data, src) & q->deny_axis) |
+                       (q->require_axis & ~sg_act_covered(a->rule->data, src));
+        if (!bad)
+          return;
+        if (a->result.finding == SG_ACT_CLEAR) {
+          tuple_note(a, r, SG_ACT_TUPLE_AUTHORITY, at + 1u);
+          a->result.origin = src;
+          a->result.classes = bad;
+          a->result.product_rank = ref.rank + 1u;
+        }
+        return;
+      }
+  }
+  tuple_note(a, r, SG_ACT_TUPLE_AXES, at + 1u);
+}
 static shell_dep_error_t tuple_event(audit_t *a, const shell_act_request_t *r,
                                      const sg_act_tuples_t *q,
                                      unsigned char raw) {
@@ -3615,6 +3641,8 @@ static shell_dep_error_t tuple_event(audit_t *a, const shell_act_request_t *r,
   if (q->acknowledge && (!q->claim || q->dependent))
     return SHELL_DEP_EUNMODELED;
   if (q->claim && (!a->product_site || q->claim > q->width))
+    return SHELL_DEP_EUNMODELED;
+  if ((q->deny_axis || q->require_axis) && (!q->axis || !a->rule->data))
     return SHELL_DEP_EUNMODELED;
   if (!q->first || !q->width || !q->allowed)
     return SHELL_DEP_EUNMODELED;
@@ -3696,6 +3724,8 @@ static shell_dep_error_t tuple_event(audit_t *a, const shell_act_request_t *r,
     }
     if (ok && q->claim)
       product_claim(a, r, at + q->claim, raw, q);
+    if (ok && (q->deny_axis || q->require_axis))
+      axis_authority(a, r, at, q);
     ++a->result.checked_tuples;
     if (!ok)
       tuple_note(a, r, SG_ACT_TUPLE_DENIED, at + 1u);

@@ -31431,7 +31431,67 @@ static void nested_lists_and_ranges_form_one_ordered_axis(void) {
                               &tmp) == SHELL_DEP_EUNMODELED);
 }
 
+static void axis_authority_tracks_the_selected_alternative_only(void) {
+  char bank[4096] = "run {x,y}-{a,b}";
+  unsigned n = strlen(bank);
+  shell_source_span_t words[] = {FIELD(4, 11)};
+  shell_product_t records[1];
+  shell_product_table_t table = {0};
+  CHECK(shell_product_prepare(bank, n, sizeof bank, words, 1, records,
+                              &table) == SHELL_DEP_OK);
+  shell_act_entry_t e = clean;
+  e.products = &table;
+  e.bank_size = table.used;
+  st_policy_t *b = shape("run * * * *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = b}, {.shape = z}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  st_policy_t *allow = shape("x-a");
+  {
+    st_netpattern_t line = {0};
+    CHECK(st_netpattern_from_cpl_owned("x-b", &line) == ST_OK);
+    CHECK(st_policy_add_netpattern_view(
+              allow, (st_netpattern_view_t){line.data, line.length}) == ST_OK);
+    st_netpattern_free(&line);
+  }
+  {
+    st_netpattern_t line = {0};
+    CHECK(st_netpattern_from_cpl_owned("y-a", &line) == ST_OK);
+    CHECK(st_policy_add_netpattern_view(
+              allow, (st_netpattern_view_t){line.data, line.length}) == ST_OK);
+    st_netpattern_free(&line);
+  }
+  {
+    st_netpattern_t line = {0};
+    CHECK(st_netpattern_from_cpl_owned("y-b", &line) == ST_OK);
+    CHECK(st_policy_add_netpattern_view(
+              allow, (st_netpattern_view_t){line.data, line.length}) == ST_OK);
+    st_netpattern_free(&line);
+  }
+  sg_act_tuples_t tuples = {.first = 1, .width = 1, .allowed = allow};
+  f[0].tuples = &tuples;
+  sg_act_mark_t marks[] = {
+      {FIELD(5, 1), 2}, {FIELD(11, 1), 4}, {FIELD(13, 1), 2}};
+  sg_act_data_t data = {.products = &table, .marks = marks, .count = 3};
+  sg_act_data_form_t model = {0};
+  f[0].data = &model;
+  rule.data = &data;
+  tuples.axis = 2;
+  tuples.deny_axis = 2;
+  sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_TUPLE_AUTHORITY && got.origin.start == 13 &&
+        got.product_rank == 2);
+  tuples.deny_axis = 0;
+  tuples.require_axis = 4;
+  CHECK(sg_act_evaluate(bank, n, &e, &rule).tuple_field == 2);
+  marks[2].classes = 4;
+  CHECK(sg_act_evaluate(bank, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(allow);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  axis_authority_tracks_the_selected_alternative_only();
   nested_lists_and_ranges_form_one_ordered_axis();
   successful_exit_requires_an_acknowledged_frontier();
   product_prefix_is_checked_on_attempt_before_raw_credit();
