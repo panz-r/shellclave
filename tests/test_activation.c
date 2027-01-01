@@ -18439,7 +18439,25 @@ static void byte_conversions_preserve_explicit_empties(void) {
   CHECK(b.length == 3 && !memcmp(b.bytes, "a\000\000", 3) && (b.missing == 1));
 }
 
+static void byte_precision_does_not_count_delimiters(void) {
+  const char *s = "%.2s%5aa";
+  shell_source_span_t fields[] = {FIELD(0, 6), FIELD(6, 2)};
+  shell_act_bytes_t b = {.length = 42};
+  CHECK(shell_act_format(s, strlen(s), (shell_act_args_t){fields, 2}, &b) ==
+        SHELL_DEP_EUNMODELED);
+  CHECK(b.length == 42 && (true));
+  {
+    const char *s = "%.2s:%.sab\naa";
+    shell_source_span_t fields[] = {FIELD(0, 8), FIELD(8, 3), FIELD(11, 2)};
+    shell_act_bytes_t b = {.length = 42};
+    CHECK(shell_act_format(s, strlen(s), (shell_act_args_t){fields, 3}, &b) ==
+          SHELL_DEP_OK);
+    CHECK(b.length == 3 && !memcmp(b.bytes, "ab:", 3) && (true));
+  }
+}
+
 int main(void) {
+  byte_precision_does_not_count_delimiters();
   byte_conversions_preserve_explicit_empties();
   cancellation_drops_the_format_suffix();
   binary_operands_do_not_reparse_percent();

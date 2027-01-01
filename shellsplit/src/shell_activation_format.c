@@ -47,6 +47,17 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
   *at = i;
   return SHELL_DEP_OK;
 }
+static SHELL_NONNULL(1, 3, 4) bool amount(const char *s, unsigned n,
+                                          unsigned *i, unsigned *result) {
+  unsigned value = 0;
+  while (*i < n && s[*i] >= '0' && s[*i] <= '9') {
+    value = value * 10u + (unsigned)(s[(*i)++] - '0');
+    if (value > 65536)
+      return false;
+  }
+  *result = value;
+  return *i < n;
+}
 shell_dep_error_t shell_act_format(const char *bank, size_t size,
                                    shell_act_args_t args,
                                    shell_act_bytes_t *out) {
@@ -98,6 +109,12 @@ shell_dep_error_t shell_act_format(const char *bank, size_t size,
           return SHELL_DEP_ETRUNC;
         continue;
       }
+      unsigned precision = 65536;
+      if (s[i] == '.') {
+        ++i;
+        if (!amount(s, fmt.length, &i, &precision) || s[i] != 's')
+          return SHELL_DEP_EUNMODELED;
+      }
       if (s[i] != 's' && s[i] != 'b')
         return SHELL_DEP_EUNMODELED;
       if (next == args.count) {
@@ -119,7 +136,8 @@ shell_dep_error_t shell_act_format(const char *bank, size_t size,
           } else if (!append(&b, v + j, 1))
             return SHELL_DEP_ETRUNC;
         }
-      } else if (!append(&b, v, arg.length))
+      } else if (!append(&b, v,
+                         arg.length < precision ? arg.length : precision))
         return SHELL_DEP_ETRUNC;
     }
     if (next == begin)
