@@ -477,6 +477,7 @@ typedef struct {
   unsigned writers;
   /* Successful root process replacement. status then describes the
    * replacement's eventual byte, never a resumed shell status. */
+  unsigned directory_changes, directory_failures; /* Actual cd results. */
   unsigned failed_boundary; /* Requests preceding the first image error. */
   unsigned image_failures;  /* Attempts, not external requests. */
   shell_source_span_t failed_image; /* First failed site. */
@@ -551,7 +552,17 @@ typedef unsigned (*shell_act_image_fn)(const char *, shell_source_span_t,
  * except root. No physical alias or containment claim. */
 typedef struct {
   shell_source_span_t cwd;
+  /* Exact ordinary cd domain for this source, old cwd and expanded
+   * operand. Return SHELL_ACT_CD_OK or SHELL_ACT_CD_FAIL (or zero
+   * without a proof). Write a canonical bank span on success. No
+   * CDPATH search, cdspell, cdable_vars, symlink or logical/physical
+   * divergence, output, or side effects beyond directory bookkeeping.
+   * The answer must be stable; context is optional borrowed storage. */
+  unsigned (*change)(const char *, shell_source_span_t, shell_source_span_t,
+                     shell_source_span_t *, void *);
+  void *context;
 } shell_act_navigation_t;
+enum { SHELL_ACT_CD_OK = 1, SHELL_ACT_CD_FAIL = 2 };
 /* Opt-in static evaluation of bounded activation sources, not execution
  * permission or general graph admission. Start in the documented clean
  * noninteractive Bash profile, errexit off unless the source prefix sets

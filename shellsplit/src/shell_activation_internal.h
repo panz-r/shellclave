@@ -135,6 +135,7 @@ typedef enum {
   ACT_CAPTURE_PRINT,
   ACT_PRINT_STREAM,
   ACT_PERSIST,
+  ACT_CD,
   ACT_TRANSIENT,
   ACT_PRINT_SET,
   ACT_SHADOW,
@@ -242,6 +243,7 @@ typedef struct {
   const shell_act_navigation_t *location;
   shell_act_image_fn image_outcomes;
   void *image_context;
+  bool uses_cd;
   bool uses_next;
   bool conditions;
   bool scalar_output;

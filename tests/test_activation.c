@@ -24102,6 +24102,15 @@ static unsigned image_result(const char *s, shell_source_span_t site,
   CHECK(site.length && image.length);
   return *(const unsigned *)context;
 }
+static unsigned nav_answer(const char *s, shell_source_span_t cwd,
+                           shell_source_span_t target,
+                           shell_source_span_t *next, void *context) {
+  CHECK(cwd.length);
+  *next = context ? *(shell_source_span_t *)context : target;
+  if (target.length == 4 && !memcmp(s + target.start, "/bad", 4))
+    return SHELL_ACT_CD_FAIL;
+  return SHELL_ACT_CD_OK;
+}
 static void replacement_ignores_errexit_and_negation(void) {
   act_program_t p = {
       .source = "a b",
@@ -25182,7 +25191,27 @@ feed_identity_uses_open_base_and_rejects_an_ambiguous_relative_fact(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void directory_failure_keeps_the_last_successful_base(void) {
+  const char *s = "cd /next; cd /bad && wrong || recover/work";
+  unsigned n = 37;
+  shell_act_navigation_t loc = {.cwd = FIELD(n, 5)};
+  shell_act_entry_t e = clean;
+  e.location = &loc;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  loc.change = nav_answer;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(r.directory_changes == 1 && r.directory_failures == 1 &&
+        r.cwd.start == 3 && seen.count == 1 &&
+        seen.head[0] == (unsigned)(strstr(s, "recover") - s) && !r.status);
+  e.location = NULL;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  directory_failure_keeps_the_last_successful_base();
   feed_identity_uses_open_base_and_rejects_an_ambiguous_relative_fact();
   file_key_and_required_open_use_the_certified_base();
   relative_operands_do_not_inherit_the_wrong_static_grant();

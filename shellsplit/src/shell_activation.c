@@ -1197,6 +1197,36 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       }
       goto complete_command;
     }
+    if (op->kind == ACT_CD) {
+      if (m->worker || m->stage || !p->location || !p->location->change)
+        return SHELL_DEP_EUNMODELED;
+      const shell_act_navigation_t *nav = p->location;
+      shell_source_span_t target = p->words[op->words].bytes, next_dir = {0};
+      if (!act_directory_name(p->source, p->bank_size, target))
+        return SHELL_DEP_EUNMODELED;
+      unsigned domain =
+          nav->change(p->source, m->jobs.cwd, target, &next_dir, nav->context);
+      if (domain == SHELL_ACT_CD_OK) {
+        if (!act_directory_name(p->source, p->bank_size, next_dir) ||
+            !same(p->source, target, next_dir))
+          return SHELL_DEP_EUNMODELED;
+        for (unsigned j = 0; j < m->jobs.bindings; j++) {
+          shell_source_span_t name = m->jobs.saved[j].name;
+          if (spelling(p->source, name, "PWD") ||
+              spelling(p->source, name, "OLDPWD") ||
+              spelling(p->source, name, "CDPATH"))
+            return SHELL_DEP_EUNMODELED;
+        }
+        m->jobs.cwd = next_dir;
+        ++m->report.directory_changes;
+        raw = 0;
+      } else if (domain == SHELL_ACT_CD_FAIL) {
+        ++m->report.directory_failures;
+        raw = 1;
+      } else
+        return SHELL_DEP_EUNMODELED;
+      goto complete_command;
+    }
     if (op->kind == ACT_PIPE_QUERY) {
       raw = (unsigned char)!m->pipefail;
       goto complete_command;
@@ -3635,6 +3665,12 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       op.head = target;
       op.words += first + 1u;
       op.count -= first + 1u;
+    } else if (spelling(s, r->head, "cd")) {
+      if (r->count != 1 || r->words[0].role != ACT_LITERAL ||
+          op.override_path || op.environment_name.length)
+        return SHELL_DEP_EUNMODELED;
+      op.kind = ACT_CD;
+      p->uses_cd = true;
     } else if (spelling(s, r->head, "command")) {
       unsigned first = 0;
       if (r->count && r->words[0].role == ACT_LITERAL &&
@@ -5093,6 +5129,17 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
   out->pipefail = entry->foreground_pipes && entry->pipefail;
   out->image_outcomes = entry->image_outcomes;
   out->image_context = entry->image_context;
+  if (out->uses_cd) {
+    if (!entry->location || !entry->location->change || out->uses_patterns ||
+        out->coprocess.length)
+      return SHELL_DEP_EUNMODELED;
+    for (unsigned j = 0; j < out->initial_count; j++) {
+      shell_source_span_t name = out->initial[j].name;
+      if (spelling(s, name, "PWD") || spelling(s, name, "OLDPWD") ||
+          spelling(s, name, "CDPATH"))
+        return SHELL_DEP_EUNMODELED;
+    }
+  }
   if (entry->location) {
     if (out->bank_size > 65536u)
       return SHELL_DEP_ETRUNC;
