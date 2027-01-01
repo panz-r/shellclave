@@ -4956,6 +4956,11 @@ static void audit_record(void *opaque, const act_record_event_t *event) {
   a->latest_read = event->identity;
   if (r->start == r->next)
     return;
+  if (q->array_width && (!event->split_array || r->count != q->array_width) &&
+      a->result.finding == SG_ACT_CLEAR) {
+    note(a, SG_ACT_QUEUE_ARITY, event->site, event->ordinal);
+    a->result.supplied_columns = r->count;
+  }
   if (!a->queue_origin)
     a->queue_origin = event->origin;
   else if (q->single_open && a->queue_origin != event->origin)

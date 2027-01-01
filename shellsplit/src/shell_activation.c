@@ -1390,7 +1390,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       ++m->report.input_events;
       ++m->report.record_reads;
       if (p->on_record) {
-        act_record_event_t event = {.iteration = m->iteration,
+        act_record_event_t event = {.split_array = op->kind == ACT_READ_ARRAY,
+                                    .iteration = m->iteration,
                                     .record = &row,
                                     .site = op->site,
                                     .feed = key,

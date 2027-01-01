@@ -29340,7 +29340,68 @@ static void read_array_does_not_conflate_missing_with_empty(void) {
   }
 }
 
+static void array_schema_counts_present_empty_but_not_omitted_columns(void) {
+  {
+    const char *s =
+        "IFS=: read -ra a; IFS=: read -ra ak::z\nb:z0123456789101112131415";
+    unsigned n = 34;
+    shell_act_entry_t e = clean;
+    e.indexed_arrays = e.extended_loops = e.conditions = true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    e.bank_size = n + 8 + 22;
+    shell_act_feed_t feed = {.bytes = FIELD(n, 8), .seekable = true};
+    shell_act_inputs_t input = {
+        .feeds = &feed, .count = 1, .array_indices = FIELD(n + 8, 22)};
+    shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+    e.io = &io;
+    st_policy_t *b = shape("emit *"), *z = shape("probe");
+    sg_act_queue_t queue = {
+        .delimiter = '\n', .require_reads = true, .aligned = true};
+    sg_act_consume_t take = {0};
+    sg_act_delivery_t delivery = {.field = 1};
+    sg_act_form_t f[] = {{.shape = b, .consume = &take, .delivery = &delivery},
+                         {.shape = z, .consume = &take}};
+    sg_act_rule_t rule = {.forms = f, .count = 2, .queue = &queue};
+    (void)delivery;
+    queue.array_width = 3;
+    sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+    CHECK(got.finding == SG_ACT_QUEUE_ARITY && got.supplied_columns == 2 &&
+          got.report.record_failures == 1);
+    st_policy_free(b);
+    st_policy_free(z);
+  }
+  {
+    const char *s =
+        "IFS=: read -ra a; IFS=: read -ra ak::z\n0123456789101112131415";
+    unsigned n = 34;
+    shell_act_entry_t e = clean;
+    e.indexed_arrays = e.extended_loops = e.conditions = true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    e.bank_size = n + 5 + 22;
+    shell_act_feed_t feed = {.bytes = FIELD(n, 5), .seekable = true};
+    shell_act_inputs_t input = {
+        .feeds = &feed, .count = 1, .array_indices = FIELD(n + 5, 22)};
+    shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+    e.io = &io;
+    st_policy_t *b = shape("emit *"), *z = shape("probe");
+    sg_act_queue_t queue = {
+        .delimiter = '\n', .require_reads = true, .aligned = true};
+    sg_act_consume_t take = {0};
+    sg_act_delivery_t delivery = {.field = 1};
+    sg_act_form_t f[] = {{.shape = b, .consume = &take, .delivery = &delivery},
+                         {.shape = z, .consume = &take}};
+    sg_act_rule_t rule = {.forms = f, .count = 2, .queue = &queue};
+    (void)delivery;
+    queue.array_width = 3;
+    sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+    CHECK(got.status == SG_EFFECT_NO_MATCH && got.read_rows == 1);
+    st_policy_free(b);
+    st_policy_free(z);
+  }
+}
+
 int main(void) {
+  array_schema_counts_present_empty_but_not_omitted_columns();
   read_array_does_not_conflate_missing_with_empty();
   array_scan_distinguishes_omission_from_empty_and_eof();
   batch_options_borrow_preclear_array();

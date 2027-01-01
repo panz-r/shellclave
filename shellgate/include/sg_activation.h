@@ -535,6 +535,10 @@ typedef struct {
 typedef struct {
   unsigned feed;
   unsigned char delimiter;
+  unsigned array_width; /* Nonzero: require exactly this many supplied
+                         * fields from read -a on every nonempty read interval,
+                         * including EOF tails. Named assignments with padded
+                         * slots do not suffice. */
   bool require_reads;
   bool aligned;      /* Forbid a nonempty interval not equal to one record. */
   bool unique_reads; /* Include reopens and rewinds of this feed. */
@@ -1771,6 +1775,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_QUEUE_ARITY,
   SG_ACT_QUEUE_UNSETTLED,
   SG_ACT_QUEUE_SEAL,
   SG_ACT_QUEUE_WINDOW,
@@ -2078,7 +2083,8 @@ typedef struct {
   unsigned peak_rows;    /* Maximum outstanding rows with bound_window. */
   uint64_t acknowledged; /* Cumulative retired physical rows. */
   uint64_t delivered;    /* Physical queue rows sent to selected tools. */
-  uint64_t read_rows;    /* Bit i is a matching physical record read. */
+  unsigned supplied_columns; /* Offending width for QUEUE_ARITY. */
+  uint64_t read_rows;        /* Bit i is a matching physical record read. */
   unsigned row; /* One plus queue witness index, zero when unavailable. */
   uint64_t entry_state; /* Route-local volatile snapshot. */
   uint64_t durable;     /* Surviving service facts. */
