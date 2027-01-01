@@ -6058,6 +6058,15 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
         continue;
       }
     }
+    bool invert_number = false;
+    if (p->numbers && s[at] == '!' && at + 1 < end &&
+        (s[at + 1] == ' ' || s[at + 1] == '\t')) {
+      unsigned pos = blanks(s, at + 1, end);
+      if (end - pos >= 2 && s[pos] == '(' && s[pos + 1] == '(') {
+        at = pos;
+        invert_number = true;
+      }
+    }
     bool invert_group = false;
     unsigned marker = at;
     if ((p->subshells || p->braces) && s[at] == '!' && at + 1u < end &&
@@ -6079,6 +6088,8 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
         span = inv->spans + j;
         break;
       }
+    if (invert_number && span)
+      return SHELL_DEP_EUNMODELED;
     if (invert_group &&
         (!span || (!p->braces && span->kind != SHELL_LOOP_CHILD)))
       return SHELL_DEP_EUNMODELED;
@@ -6332,6 +6343,7 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
         item.head = (shell_source_span_t){(unsigned)start_expr,
                                           (unsigned)(end_expr - start_expr)};
       }
+      item.negated = invert_number;
       p->ops[p->count++] = item;
       shell_dep_error_t err = connector(s, (unsigned)after, end, &request);
       if (err != SHELL_DEP_OK)

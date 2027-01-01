@@ -34250,9 +34250,65 @@ static void counter_operand_states(void) {
           SHELL_DEP_EUNMODELED);
     CHECK(!seen.count);
   }
+  {
+    char bank[4096] = "set -e; i=0; (( i++ )); missed";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    seen_t seen = {0};
+    shell_act_report_t report = {0};
+    CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+          SHELL_DEP_OK);
+    CHECK(!seen.count && report.aborted && report.status == 1);
+  }
+}
+
+static void counter_test_context(void) {
+  char bank[4096] =
+      "set -e; i=1; ! (( i++ )) || hit \"$i\"; ! (( i-=2 )) && next \"$i\"";
+  unsigned n = (unsigned)strlen(bank);
+  shell_source_span_t storage[1024];
+  shell_act_numbers_t numbers;
+  CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                  &numbers) == SHELL_DEP_OK);
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  e.numbers = &numbers;
+  e.bank_size = numbers.used;
+  seen_t seen = {0};
+  shell_act_report_t report = {0};
+  CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && !report.aborted && bank[seen.arg[0]] == '2' &&
+        bank[seen.arg[1]] == '0');
+  {
+    char bank[4096] =
+        "set -e; f(){ (( i++ )); hit \"$i\"; }; i=0; if f; then ok; fi";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    seen_t seen = {0};
+    shell_act_report_t report = {0};
+    CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+          SHELL_DEP_OK);
+    CHECK(seen.count == 2 && seen.tested[0] && bank[seen.arg[0]] == '1');
+  }
 }
 
 int main(void) {
+  counter_test_context();
   counter_operand_states();
   counter_live_writes();
   counter_pure_commands();
