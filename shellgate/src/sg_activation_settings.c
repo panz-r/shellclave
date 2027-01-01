@@ -100,7 +100,7 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
             return SHELL_DEP_EUNMODELED;
           hit = opt;
         }
-      if (!hit || (cluster && hit->values))
+      if (!hit)
         return SHELL_DEP_EUNMODELED;
       sg_act_state_t *dest =
           hit->configuration ? &l->config : &l->explicit_values;
@@ -113,10 +113,13 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
       sg_act_delta_t update = hit->delta;
       update.mask &= ~frozen;
       sg_act_overlay(dest, update);
-      if (hit->values && (!hit->bare || hit->word.length != arg.length)) {
+      bool attached =
+          cluster ? member + 1u < arg.length : hit->word.length != arg.length;
+      if (hit->values && (!hit->bare || attached)) {
         shell_source_span_t value = arg;
-        if (hit->word.length < arg.length) {
-          unsigned width = (unsigned)hit->word.length + 1u;
+        if (attached) {
+          unsigned width =
+              cluster ? member + 1u : (unsigned)hit->word.length + 1u;
           value.start += width;
           value.length -= width;
         } else {
@@ -132,6 +135,8 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
         d.mask &= ~frozen;
         sg_act_overlay(dest, d);
         update.mask |= d.mask;
+        if (cluster)
+          member = arg.length;
       }
       uint32_t shared = spec->reject_conflict & prior.written & update.mask;
       if (shared & ((prior.on ^ dest->on) | prior.unknown | dest->unknown))
