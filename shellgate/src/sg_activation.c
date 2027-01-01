@@ -288,6 +288,8 @@ typedef struct {
   unsigned used, top[ACT_JOBS + 1], depth[ACT_JOBS + 1];
   uint32_t jobs;
   uint32_t drain;
+  shell_source_span_t pledged[2];
+  unsigned pledges;
   bool armed;
   bool exit_selected;
   sg_act_order_t order;
@@ -4011,6 +4013,22 @@ static void cleanup_gap(audit_t *a, const sg_resource_slot_t *row,
   a->result.resource_key = row->key;
   a->result.resource_bits = row->facts & a->rule->exit_rule->protect;
 }
+static void check_pledges(audit_t *a, shell_source_span_t site,
+                          unsigned ordinal) {
+  const sg_act_exit_rule_t *q = a->rule->exit_rule;
+  for (unsigned j = 0; j < a->ledger->count; ++j) {
+    const sg_resource_slot_t *row = a->ledger->rows + j;
+    if (!(row->facts & q->protect))
+      continue;
+    unsigned k = 0;
+    while (k < a->pledges && !key_equal(a->bank, a->pledged[k], row->key))
+      ++k;
+    if (k == a->pledges) {
+      cleanup_gap(a, row, site, ordinal);
+      return;
+    }
+  }
+}
 static void cleanup_due(audit_t *a, const shell_act_request_t *r,
                         const sg_act_selection_t *f) {
   const sg_act_exit_rule_t *q = a->rule->exit_rule;
@@ -5383,6 +5401,22 @@ static shell_dep_error_t audit_install(void *opaque,
        (q->root_only && t->activation) || (q->in_call && !t->activation) ||
        (q->in_pass && !t->pass) || (q->in_case && !t->dispatch)))
     note(a, SG_ACT_EXIT_WRITE, t->site, t->requests);
+  if (q->pledge) {
+    a->pledges = 0;
+    if (t->kind == SHELL_ACT_TRAP_INSTALL) {
+      for (unsigned bits = q->pledge; bits; bits &= bits - 1u) {
+        unsigned j = shell_ctz64(bits);
+        if (j >= t->words || (t->vectors & ((2u << j) - 1u)) ||
+            (t->late & (1u << j)) || !slots[j].registered.length ||
+            (q->frozen_cleanup && !(t->captured & (1u << j)))) {
+          note(a, SG_ACT_EXIT_BINDING, t->site, t->requests);
+          break;
+        }
+        a->pledged[a->pledges++] = slots[j].registered;
+      }
+    }
+    check_pledges(a, t->site, t->requests);
+  }
   a->armed = t->kind == SHELL_ACT_TRAP_INSTALL;
   return SHELL_DEP_OK;
 }
@@ -6165,6 +6199,10 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->exit_rule && shell_popcount64(rule->exit_rule->pledge) > 2)
+    return true;
+  if (rule->exit_rule && (rule->exit_rule->pledge) && !rule->exit_rule->protect)
+    return true;
   if (rule->exit_rule && (rule->exit_rule->frozen_cleanup) &&
       !rule->exit_rule->protect)
     return true;
