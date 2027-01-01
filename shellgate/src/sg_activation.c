@@ -148,6 +148,7 @@ typedef struct {
 typedef struct {
   const sg_act_rule_t *rule;
   const shell_act_args_t *inputs;
+  uint64_t stage_end;
   uint64_t clock, finish[ACT_JOBS];
   bool concurrent_inputs;
   unsigned char input_attempts[SHELL_ACT_ARGS];
@@ -1273,6 +1274,8 @@ static shell_dep_error_t close_pipeline(void *opaque,
                                         const shell_act_pipeline_t *run) {
   audit_t *a = opaque;
   const sg_act_pipeline_rule_t *rule = a->rule->pipeline;
+  if (a->rule->window)
+    a->clock = a->stage_end;
   a->pipeline_raw.bits[run->raw / 64u] |= UINT64_C(1) << (run->raw % 64u);
   a->pipeline_exposed.bits[run->exposed / 64u] |= UINT64_C(1)
                                                   << (run->exposed % 64u);
@@ -1362,6 +1365,11 @@ static shell_dep_error_t close_pipeline(void *opaque,
 static shell_dep_error_t begin_pipeline(void *opaque,
                                         const shell_act_pipeline_t *run) {
   audit_t *a = opaque;
+  if (a->rule->window) {
+    if (!a->rule->window->simultaneous)
+      return SHELL_DEP_EUNMODELED;
+    a->stage_end = a->clock;
+  }
   a->peer_count = 0;
   memset(a->emitted, 0, sizeof a->emitted);
   memset(a->streams, 0, sizeof a->streams);
@@ -2008,12 +2016,17 @@ static void join_clock(void *opaque, uint32_t retired) {
 static shell_dep_error_t measure(audit_t *a, const shell_act_request_t *r,
                                  const sg_act_selection_t *form) {
   const sg_act_cost_t *cost = form->cost;
-  if (!cost || r->stage || r->drain)
+  if (!cost || r->drain)
     return SHELL_DEP_EUNMODELED;
   uint64_t *at = r->worker ? &a->finish[r->worker - 1u] : &a->clock;
-  *at += cost->duration;
-  if (*at > a->result.elapsed)
-    a->result.elapsed = *at;
+  uint64_t end = *at + cost->duration;
+  if (r->stage) {
+    if (end > a->stage_end)
+      a->stage_end = end;
+  } else
+    *at = end;
+  if (end > a->result.elapsed)
+    a->result.elapsed = end;
   if (a->result.elapsed > a->rule->window->limit)
     note(a, SG_ACT_WINDOW, r->site, r->ordinal);
   return SHELL_DEP_OK;

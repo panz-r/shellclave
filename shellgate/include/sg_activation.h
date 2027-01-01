@@ -247,6 +247,9 @@ typedef struct {
   /* Dedicated workers launch immediately; waits retire only selected
    * workers. The bound includes pending work even without a wait. */
   uint64_t limit;
+  /* Opt into simultaneous stages with end-to-end bounds including
+   * any blocking. Otherwise pipeline timing is unmodeled. */
+  bool simultaneous;
 } sg_act_window_t;
 /* Borrow immutable service declarations throughout analysis. Each bit
  * denotes one independent policy fact, not a shell or filesystem fact.
