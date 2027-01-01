@@ -1642,7 +1642,26 @@ static void submitted_key_and_action_status_are_independent(void) {
   st_policy_free(p);
 }
 
+static void descriptor_spellings_are_not_descriptor_duplicates(void) {
+  act_jobs_t jobs = {.pipe = {.writers = 1, .issued = 1}};
+  unsigned token;
+  const char *s = "xy1";
+  CHECK(act_writer_bind(&jobs, s, FIELD(0, 1), 1) == SHELL_DEP_OK &&
+        act_writer_bind(&jobs, s, FIELD(1, 1), 1) == SHELL_DEP_OK &&
+        jobs.pipe.writers == 1);
+  CHECK(act_writer_select(&jobs, s, FIELD(1, 1), &token) == SHELL_DEP_OK &&
+        token == 1);
+  CHECK(act_store(&jobs, s,
+                  (act_binding_t){.name = FIELD(0, 1), .value = FIELD(2, 1)}) ==
+        SHELL_DEP_OK);
+  CHECK(act_writer_select(&jobs, s, FIELD(0, 1), &token) ==
+            SHELL_DEP_EUNMODELED &&
+        jobs.pipe.writers == 1);
+  CHECK(act_select_job(&jobs, s, FIELD(1, 1), &token) == SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  descriptor_spellings_are_not_descriptor_duplicates();
   submitted_key_and_action_status_are_independent();
   explicit_exit_sees_the_exiting_function();
   deferred_action_uses_ordinary_post_unwind_scope();

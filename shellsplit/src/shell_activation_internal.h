@@ -158,7 +158,11 @@ shell_dep_error_t act_compile(const char *source, size_t length,
 /* Job tokens are one-based submission identities, never PID values.
  * A completed worker can remain unjoined. Tokens are never recycled. */
 enum { ACT_JOBS = 32 };
-typedef enum { ACT_BIND_BYTES, ACT_BIND_JOB } act_binding_kind_t;
+typedef enum {
+  ACT_BIND_BYTES,
+  ACT_BIND_JOB,
+  ACT_BIND_WRITER
+} act_binding_kind_t;
 typedef struct {
   shell_source_span_t name, value;
   act_binding_kind_t kind;
@@ -166,6 +170,15 @@ typedef struct {
 } act_binding_t;
 typedef struct {
   uint32_t live, completed;
+  /* One named regular-input drain. Bits denote distinct parent writer
+   * descriptors, not variables which happen to contain their numbers.
+   * The initial writer always owns bit zero. */
+  struct {
+    shell_source_span_t name;
+    unsigned child, issued;
+    uint32_t writers;
+    unsigned char completion;
+  } pipe;
   act_binding_t saved[ACT_OPS];
   unsigned bindings;
   unsigned issued, peak;
@@ -267,4 +280,14 @@ shell_dep_error_t act_exit_field(const act_jobs_t *state, const char *s,
                                  const act_registration_t *registration,
                                  shell_source_span_t *out)
     SHELL_NONNULL(1, 2, 3, 4);
+
+/* Snapshots of a descriptor number do not duplicate the writer. Closing
+ * one endpoint invalidates every spelling for it, without closing aliases
+ * created by a real descriptor duplicate. */
+shell_dep_error_t act_writer_bind(act_jobs_t *state, const char *s,
+                                  shell_source_span_t name, unsigned token)
+    SHELL_NONNULL(1, 2);
+shell_dep_error_t act_writer_select(const act_jobs_t *state, const char *s,
+                                    shell_source_span_t name, unsigned *token)
+    SHELL_NONNULL(1, 2, 4);
 #endif

@@ -1455,3 +1455,24 @@ shell_dep_error_t act_exit_field(const act_jobs_t *state, const char *s,
   *out = b->value;
   return SHELL_DEP_OK;
 }
+
+static bool writer_live(const act_jobs_t *state, unsigned token) {
+  return token && token <= state->pipe.issued &&
+         (state->pipe.writers & (UINT32_C(1) << (token - 1u)));
+}
+shell_dep_error_t act_writer_bind(act_jobs_t *state, const char *s,
+                                  shell_source_span_t name, unsigned token) {
+  if (!writer_live(state, token))
+    return SHELL_DEP_EUNMODELED;
+  return act_store(
+      state, s,
+      (act_binding_t){.name = name, .kind = ACT_BIND_WRITER, .token = token});
+}
+shell_dep_error_t act_writer_select(const act_jobs_t *state, const char *s,
+                                    shell_source_span_t name, unsigned *token) {
+  const act_binding_t *b = act_lookup(state, s, name);
+  if (!b || b->kind != ACT_BIND_WRITER || !writer_live(state, b->token))
+    return SHELL_DEP_EUNMODELED;
+  *token = b->token;
+  return SHELL_DEP_OK;
+}
