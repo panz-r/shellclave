@@ -32990,7 +32990,29 @@ static void exit_mixed_binding_times(void) {
   st_policy_free(a);
 }
 
+static void exit_quoted_capture(void) {
+  const char *s = "x='a b;*'; trap \"ack '$x'\" EXIT; x=z";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.exit_actions = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && seen.width[0] == 5 && seen.fields[0] == 1);
+  s = "x=\"a'b\"; trap \"ack '$x'\" EXIT";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_EUNMODELED &&
+        (!seen.count));
+  s = "x=; trap \"ack '$x'\" EXIT";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_OK &&
+        (seen.count == 1 && !seen.width[0] && seen.fields[0] == 1));
+}
+
 int main(void) {
+  exit_quoted_capture();
   exit_mixed_binding_times();
   exit_live_vector();
   exit_named_coordinates();

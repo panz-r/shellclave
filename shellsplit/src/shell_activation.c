@@ -2118,6 +2118,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         const act_word_t *w = p->words + op->words + j;
         act_action_t a = m->registration.action;
         a.kind = kind == ACT_EXIT_LIST ? (act_action_kind_t)w->index : kind;
+        a.protected_value = w->limited;
         a.name = w->bytes;
         act_registration_t *slot = m->registration.slots + j;
         if (a.kind == ACT_EXIT_LITERAL) {
@@ -4551,7 +4552,15 @@ static shell_dep_error_t exit_words(act_program_t *p, shell_source_span_t word,
       ++at;
     shell_source_span_t part = {start, at - start};
     act_word_t field = {.index = ACT_EXIT_LITERAL, .bytes = part};
-    if (!atom(s, part)) {
+    if (s[word.start] == '"' && part.length >= 4 && s[start] == 39 &&
+        s[start + 1] == '$' && s[at - 1] == 39) {
+      if (!job_ref(s, (shell_source_span_t){start + 1, part.length - 2}, true,
+                   &field.bytes) ||
+          !field.bytes.length)
+        return SHELL_DEP_EUNMODELED;
+      field.index = ACT_EXIT_CAPTURE;
+      field.limited = true;
+    } else if (!atom(s, part)) {
       if (s[word.start] == '"' && part.length >= 7 && s[start] == 92 &&
           s[start + 1] == '"' && s[start + 2] == 92 && s[start + 3] == '$' &&
           s[at - 2] == 92 && s[at - 1] == '"') {
@@ -6572,9 +6581,13 @@ shell_dep_error_t act_register(const act_jobs_t *state, const char *s,
       next.origin = b->origin;
     }
     /* An early expansion becomes source on the second parse. Require
-     * one inert, nonempty atom. Quoted late values are already data. */
+     * an inert atom or a complete protected field with intact quotes.
+     * Quoted late values are already data. */
     if (action->kind == ACT_EXIT_CAPTURE &&
-        (!next.known || !atom(s, next.registered)))
+        (!next.known ||
+         (action->protected_value ? memchr(s + next.registered.start, 39,
+                                           next.registered.length) != NULL
+                                  : !atom(s, next.registered))))
       return SHELL_DEP_EUNMODELED;
   }
   *out = next;

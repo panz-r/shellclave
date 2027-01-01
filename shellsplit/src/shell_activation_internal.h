@@ -600,6 +600,7 @@ typedef enum {
 } act_action_kind_t;
 typedef struct {
   act_action_kind_t kind;
+  bool protected_value; /* Entire capture enclosed by literal single quotes. */
   shell_source_span_t command, name, site;
 } act_action_t;
 bool act_action_decode(const char *source, shell_source_span_t word,
