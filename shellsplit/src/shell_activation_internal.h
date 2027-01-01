@@ -214,6 +214,7 @@ typedef enum {
 typedef struct {
   shell_source_span_t name, value;
   act_binding_kind_t kind;
+  shell_act_glob_t origin; /* Zero pattern length for ordinary bytes. */
   bool exported; /* Attribute of the destination in this dynamic scope. */
   unsigned token, scope; /* zero is the parent shell */
 } act_binding_t;

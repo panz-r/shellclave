@@ -134,6 +134,17 @@ shell_dep_error_t act_glob_args(const char *s, const act_jobs_t *state,
           act_expand_bound(state, s, w, 1, args, iterator, &part);
       if (st != SHELL_DEP_OK)
         return st;
+      if (w->role == ACT_NAMED) {
+        const act_binding_t *b = act_lookup(state, s, w->bytes);
+        if (b->origin.pattern.length) {
+          if (v.used == SHELL_ACT_ARGS)
+            return SHELL_DEP_ETRUNC;
+          shell_act_glob_t e = b->origin;
+          e.first = v.values.count;
+          e.word = i + 1u;
+          v.events[v.used++] = e;
+        }
+      }
       if (frame && frame->trace.count) {
         st = act_forward(&frame->trace, frame->offset, *w, args, part.count,
                          i + 1u, &v);

@@ -229,9 +229,6 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     if (frame && frame->trace.count) {
       if (op->kind == ACT_INCLUDE || op->kind == ACT_FOR)
         return SHELL_DEP_EUNMODELED;
-      if ((op->kind == ACT_ASSIGN || op->kind == ACT_LOCAL) &&
-          p->words[op->words].role == ACT_INDEX)
-        return SHELL_DEP_EUNMODELED;
     }
     if (op->background && !m->worker) {
       /* Only single top-level submissions. Parent assignment and wait
@@ -369,6 +366,15 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         if (expanded.count != 1)
           return SHELL_DEP_EUNMODELED;
         b.value = expanded.fields[0];
+        if (rhs->role == ACT_INDEX && frame && frame->trace.count) {
+          act_globs_t projected = {0};
+          st = act_forward(&frame->trace, frame->offset, *rhs, args, 1, 1,
+                           &projected);
+          if (st != SHELL_DEP_OK)
+            return st;
+          if (projected.used)
+            b.origin = projected.events[0];
+        }
       }
       shell_dep_error_t st =
           op->kind == ACT_LOCAL
