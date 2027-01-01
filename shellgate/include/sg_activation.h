@@ -153,7 +153,10 @@ struct sg_act_settings {
   /* A nonempty grammar processes all dash-led fields except lone '-'.
    * Ordinary data does not stop scanning. No implicit options. */
   unsigned skip, footer; /* Non-option fields before and after the grammar. */
-  bool stop_at_data;     /* Includes empty operands and a lone dash. */
+  /* A single dash introduces one-byte members declared as -X;
+   * double-dash words still use whole-option matching. */
+  bool cluster;
+  bool stop_at_data;              /* Includes empty operands and a lone dash. */
   sg_effect_operand_bytes_t stop; /* Optional nonempty hard marker. */
   const sg_act_option_t *options;
   size_t option_count;

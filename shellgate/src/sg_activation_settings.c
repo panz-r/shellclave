@@ -50,6 +50,8 @@ shell_dep_error_t sg_act_decode(const sg_act_values_t *map, const char *key,
 static shell_dep_error_t scan(const shell_act_request_t *r,
                               const sg_act_settings_t *spec,
                               sg_act_layers_t *l) {
+  bool indexed = false;
+  uint16_t slots[256] = {0};
   if (spec->option_count > SG_EFFECT_MAX_RULES)
     return SHELL_DEP_ETRUNC;
   if (spec->skip > r->args.count || spec->footer > r->args.count - spec->skip)
@@ -66,57 +68,77 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
         break;
       continue;
     }
-    const sg_act_option_t *hit = NULL;
-    for (size_t k = 0; k < spec->option_count; ++k) {
-      const sg_act_option_t *opt = spec->options + k;
-      size_t n = opt->word.length;
-      if (n > arg.length ||
-          (n != arg.length &&
-           (!opt->values || !opt->equals || word[n] != '=')) ||
-          memcmp(word, opt->word.data, n))
-        continue;
-      if (hit)
-        return SHELL_DEP_EUNMODELED;
-      hit = opt;
-    }
-    if (!hit)
-      return SHELL_DEP_EUNMODELED;
-    sg_act_state_t *dest =
-        hit->configuration ? &l->config : &l->explicit_values;
-    dest->written &= ~hit->clear;
-    dest->on &= ~hit->clear;
-    dest->unknown &= ~hit->clear;
-    uint32_t frozen =
-        hit->configuration ? 0 : dest->written & spec->first_option;
-    sg_act_state_t prior = *dest;
-    sg_act_delta_t update = hit->delta;
-    update.mask &= ~frozen;
-    sg_act_overlay(dest, update);
-    if (hit->values && (!hit->bare || hit->word.length != arg.length)) {
-      shell_source_span_t value = arg;
-      if (hit->word.length < arg.length) {
-        unsigned width = (unsigned)hit->word.length + 1u;
-        value.start += width;
-        value.length -= width;
-      } else {
-        if (++i == end)
+    bool cluster = spec->cluster && word[1] != '-';
+    unsigned member = 1;
+    do {
+      const sg_act_option_t *hit = NULL;
+      if (cluster) {
+        if (!indexed) {
+          for (size_t k = 0; k < spec->option_count; ++k) {
+            sg_effect_operand_bytes_t name = spec->options[k].word;
+            if (name.length != 2 || name.data[0] != '-')
+              continue;
+            uint16_t *slot = slots + (unsigned char)name.data[1];
+            *slot = *slot ? UINT16_MAX : (uint16_t)(k + 1);
+          }
+          indexed = true;
+        }
+        uint16_t position = slots[(unsigned char)word[member]];
+        if (!position || position == UINT16_MAX)
           return SHELL_DEP_EUNMODELED;
-        value = r->args.fields[i];
+        hit = spec->options + position - 1u;
+      } else
+        for (size_t k = 0; k < spec->option_count; ++k) {
+          const sg_act_option_t *opt = spec->options + k;
+          size_t n = opt->word.length;
+          if (n > arg.length ||
+              (n != arg.length &&
+               (!opt->values || !opt->equals || word[n] != '=')) ||
+              memcmp(word, opt->word.data, n))
+            continue;
+          if (hit)
+            return SHELL_DEP_EUNMODELED;
+          hit = opt;
+        }
+      if (!hit || (cluster && hit->values))
+        return SHELL_DEP_EUNMODELED;
+      sg_act_state_t *dest =
+          hit->configuration ? &l->config : &l->explicit_values;
+      dest->written &= ~hit->clear;
+      dest->on &= ~hit->clear;
+      dest->unknown &= ~hit->clear;
+      uint32_t frozen =
+          hit->configuration ? 0 : dest->written & spec->first_option;
+      sg_act_state_t prior = *dest;
+      sg_act_delta_t update = hit->delta;
+      update.mask &= ~frozen;
+      sg_act_overlay(dest, update);
+      if (hit->values && (!hit->bare || hit->word.length != arg.length)) {
+        shell_source_span_t value = arg;
+        if (hit->word.length < arg.length) {
+          unsigned width = (unsigned)hit->word.length + 1u;
+          value.start += width;
+          value.length -= width;
+        } else {
+          if (++i == end)
+            return SHELL_DEP_EUNMODELED;
+          value = r->args.fields[i];
+        }
+        sg_act_delta_t d;
+        shell_dep_error_t st = sg_act_decode(
+            hit->values, r->source + value.start, value.length, &d);
+        if (st != SHELL_DEP_OK)
+          return st;
+        d.mask &= ~frozen;
+        sg_act_overlay(dest, d);
+        update.mask |= d.mask;
       }
-      sg_act_delta_t d;
-      shell_dep_error_t st =
-          sg_act_decode(hit->values, r->source + value.start, value.length, &d);
-      if (st != SHELL_DEP_OK)
-        return st;
-      d.mask &= ~frozen;
-      sg_act_overlay(dest, d);
-      update.mask |= d.mask;
-    }
-    uint32_t shared = spec->reject_conflict & prior.written & update.mask;
-    if (shared & ((prior.on ^ dest->on) | prior.unknown | dest->unknown))
-      return SHELL_DEP_EUNMODELED;
-    if (frozen & spec->reject_conflict)
-      return SHELL_DEP_EUNMODELED;
+      uint32_t shared = spec->reject_conflict & prior.written & update.mask;
+      if (shared & ((prior.on ^ dest->on) | prior.unknown | dest->unknown))
+        return SHELL_DEP_EUNMODELED;
+      if (frozen & spec->reject_conflict)
+        return SHELL_DEP_EUNMODELED;
+    } while (cluster && ++member < arg.length);
   }
   return SHELL_DEP_OK;
 }

@@ -3660,7 +3660,61 @@ static void conflict_policy_sees_aliases(void) {
   st_policy_free(p);
 }
 
+static void cluster_order_changes_effective_settings(void) {
+  st_policy_t *p = shape("fetch *");
+  sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
+  sg_act_form_t f = {.shape = p, .settings = &cfg, .raw = 18};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .check_settings = true};
+  sg_act_option_t opts[] = {{.word = {"-n", 2}, .delta = {.mask = 3}},
+                            {.word = {"-y", 2}, .delta = {.mask = 3, .on = 3}}};
+  cfg.cluster = true;
+  cfg.options = opts;
+  cfg.option_count = 2;
+  const char *s = "fetch -ny";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  s = "fetch -yn";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).setting_bits == 3);
+  s = "fetch -nzy";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  cfg.cluster = false;
+  s = "fetch -ny";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
+static void short_index_is_scoped_and_demand_driven(void) {
+  st_policy_t *p = shape("fetch *");
+  sg_act_settings_t cfg = {.defaults = {.mask = 3, .on = 3}, .require_on = 3};
+  sg_act_form_t f = {.shape = p, .settings = &cfg, .raw = 18};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .check_settings = true};
+  sg_act_option_t opts[] = {{.word = {"-n", 2}, .delta = {.mask = 3}},
+                            {.word = {"-y", 2}, .delta = {.mask = 3, .on = 3}}};
+  cfg.cluster = true;
+  cfg.options = opts;
+  cfg.option_count = 2;
+  sg_act_option_t table[] = {opts[0], opts[1], opts[0]};
+  cfg.options = table;
+  cfg.option_count = 3;
+  const char *s = "fetch -yyyy";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_NO_MATCH);
+  s = "fetch -yn";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).status ==
+        SG_EFFECT_UNKNOWN);
+  table[2].word = (sg_effect_operand_bytes_t){"-z", 2};
+  s = "fetch -yn";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).setting_bits == 3);
+  s = "fetch -yz";
+  CHECK(sg_act_evaluate(s, strlen(s), &clean, &rule).setting_bits == 3);
+  st_policy_free(p);
+}
+
 int main(void) {
+  short_index_is_scoped_and_demand_driven();
+  cluster_order_changes_effective_settings();
   conflict_policy_sees_aliases();
   first_write_is_not_a_global_freeze();
   replacing_a_profile_removes_prior_unknowns();
