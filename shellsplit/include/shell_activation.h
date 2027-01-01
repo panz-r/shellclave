@@ -117,6 +117,9 @@ enum {
  * manufacture successful completion. */
 typedef struct {
   unsigned requests, steps, calls, peak_depth;
+  /* Dynamic loop executions include reached zero-pass owners. Iterations
+   * count actual body entries, even those ending in immediate transfer. */
+  unsigned loops, iterations;
   unsigned
       fixed_used; /* Reached true, false and colon; not arbitrary builtins. */
   shell_source_span_t fixed_site[3]; /* First site indexed by bit number. */

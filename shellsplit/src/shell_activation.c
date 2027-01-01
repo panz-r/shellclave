@@ -525,6 +525,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       } else
         raw = 0;
     } else if (op->kind == ACT_WHILE || op->kind == ACT_UNTIL) {
+      ++m->report.loops;
       act_completion_t edge = current;
       raw = 0;
       for (;;) {
@@ -538,6 +539,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         }
         if ((edge.byte != 0) == (op->kind == ACT_WHILE))
           break;
+        ++m->report.iterations;
         st = walk(m, op->then_start, op->end, context.tested, iterator, &edge);
         if (st != SHELL_DEP_OK)
           return st;
@@ -581,8 +583,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         if (count)
           memcpy(snapshot, args.fields, count * sizeof *snapshot);
       }
+      ++m->report.loops;
       act_completion_t last = current;
       for (unsigned j = 0; j < count; ++j) {
+        ++m->report.iterations;
         if (op->head.length) {
           act_binding_t b = {.name = op->head, .value = snapshot[j]};
           if (origins.count) {

@@ -5924,7 +5924,21 @@ static void shift_uses_full_runtime_count(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void empty_and_skipped_loops_are_distinct(void) {
+  const char *s = "for x in A B; do for y in; do op; done; continue; done; "
+                  "false && while true; do op; done; until true; do op; done";
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  seen_t seen = {.status = {0}};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        report.loops == 4 && report.iterations == 2 && !seen.count &&
+        !report.status);
+}
+
 int main(void) {
+  empty_and_skipped_loops_are_distinct();
   shift_uses_full_runtime_count();
   dynamic_exit_is_not_ordinary_loop_completion();
   return_value_comes_from_the_selected_iteration();
