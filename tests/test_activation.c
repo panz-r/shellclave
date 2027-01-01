@@ -21743,7 +21743,45 @@ static void duplicate_receipts_do_not_double_post(void) {
   }
 }
 
+static void token_window_closes_on_accepted_retry(void) {
+  const char *s = "issue a xx; use a xx; issue b yy";
+  shell_act_entry_t e = clean;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  e.brace_groups = true;
+  st_policy_t *p = shape("issue * *"), *b = shape("use * *"),
+              *z = shape("drop *");
+  sg_act_resource_t issue = {.set = 1}, use = {.need = 1}, drop = {.clear = 1};
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .resource = &issue},
+                       {.shape = b, .key = 1, .resource = &use},
+                       {.shape = z, .key = 1, .resource = &drop}};
+  sg_act_ledger_t ledger = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .ledger = &ledger};
+  issue.counted = true;
+  issue.token = 2;
+  issue.family = 4;
+  use = issue;
+  f[0].raw = 7;
+  ledger.limit_pending = true;
+  ledger.pending = 1;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.peak_pending_tokens == 1 &&
+        got.pending_tokens == 1);
+  s = "issue a xx; issue b yy; use a xx; use b yy";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH &&
+        got.finding == SG_ACT_RESOURCE_PENDING &&
+        (got.peak_pending_tokens == 2 && !got.pending_tokens));
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  token_window_closes_on_accepted_retry();
   duplicate_receipts_do_not_double_post();
   retry_class_follows_token_not_last_command();
   masked_failure_cannot_discharge_a_different_token();

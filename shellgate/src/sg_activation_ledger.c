@@ -304,6 +304,15 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
     }
     if (q->stop_on_commit && token->committed)
       witness(result, r, row->key, SG_ACT_RESOURCE_REPLAY, 0);
+    if (l->token_count != previous) {
+      if (!commits)
+        ++result->pending_tokens;
+    } else if (commits && !token->committed)
+      --result->pending_tokens;
+    if (result->pending_tokens > result->peak_pending_tokens)
+      result->peak_pending_tokens = result->pending_tokens;
+    if (q->limit_pending && result->pending_tokens > q->pending)
+      witness(result, r, row->key, SG_ACT_RESOURCE_PENDING, 0);
     if (commits)
       token->committed = true;
   }

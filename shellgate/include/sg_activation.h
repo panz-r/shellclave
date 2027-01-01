@@ -639,6 +639,8 @@ typedef struct {
   bool stop_on_commit; /* Reject a further attempt with a committed token. */
   bool finish_tokens;  /* At raw-zero shell completion require an accepted
                           attempt for every token. */
+  bool limit_pending;
+  unsigned pending; /* Peak failed tokens without a committing retry. */
 } sg_act_ledger_t;
 typedef struct {
   uint64_t need, forbid; /* Checked on attempt. */
@@ -1504,6 +1506,7 @@ typedef enum {
   SG_ACT_RESOURCE_REPLAY,
   SG_ACT_RESOURCE_UNRESOLVED,
   SG_ACT_RESOURCE_RETRY_STATUS,
+  SG_ACT_RESOURCE_PENDING,
   SG_ACT_RESOURCE_PRECONDITION,
   SG_ACT_FLOW_MISSING,
   SG_ACT_FLOW_DISPATCH,
@@ -1646,6 +1649,7 @@ typedef struct {
   unsigned peak_attempts; /* Largest counted retry history for a key. */
   unsigned peak_operations;
   shell_source_span_t resource_token; /* First unsettled token. */
+  unsigned pending_tokens, peak_pending_tokens;
   unsigned peak_saved, peak_selected;
   size_t largest_payload;
   unsigned payloads;
