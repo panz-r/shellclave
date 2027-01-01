@@ -2106,7 +2106,26 @@ static void bank_bounds_and_version_consistency(void) {
   CHECK(act_bank_check(s, 8, f, 2) == SHELL_DEP_EUNMODELED);
 }
 
+static void bank_bodies_do_not_fall_through(void) {
+  const char *s = "f(){ true; }; false"
+                  "/i"
+                  "v=A; f; return 3";
+  act_program_t p;
+  unsigned n = (unsigned)(strstr(s, "/i") - s);
+  CHECK(act_compile(s, n, &p) == SHELL_DEP_OK);
+  unsigned end = p.count;
+  shell_act_file_t f = {FIELD(n, 2), FIELD(n + 2, (unsigned)strlen(s) - n - 2),
+                        3, 4};
+  CHECK(act_bank_compile(&p, &f, 1) == SHELL_DEP_OK && p.root_end == end &&
+        p.count == end + 3 && p.ops[end + 1].kind == ACT_CALL);
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        report.status == 1 && !seen.count);
+}
+
 int main(void) {
+  bank_bodies_do_not_fall_through();
   bank_bounds_and_version_consistency();
   read_binding_needs_exact_evidence();
   workspace_belongs_to_the_launch_not_the_callee();

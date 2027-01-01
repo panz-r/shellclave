@@ -513,7 +513,9 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
                      .context = context,
                      .mode = p->character_mode};
   act_completion_t result = {0};
-  shell_dep_error_t st = walk(&m, p->entry, p->count, false, NULL, &result);
+  shell_dep_error_t st =
+      walk(&m, p->entry, p->file_count ? p->root_end : p->count, false, NULL,
+           &result);
   if (st != SHELL_DEP_OK)
     return st;
   m.report.explicit_exit = result.reason == ACT_TERMINATE;
@@ -1888,6 +1890,36 @@ shell_dep_error_t act_bank_check(const char *s, size_t size,
       if (f->object == files[k].object &&
           (f->version != files[k].version || !same(s, f->body, files[k].body)))
         return SHELL_DEP_EUNMODELED;
+  }
+  return SHELL_DEP_OK;
+}
+
+shell_dep_error_t act_bank_compile(act_program_t *p,
+                                   const shell_act_file_t *files,
+                                   unsigned count) {
+  p->files = files;
+  p->file_count = count;
+  p->root_end = p->count;
+  for (unsigned j = 0; j < count; ++j) {
+    shell_source_span_t b = files[j].body;
+    act_inventory_t inv;
+    shell_dep_error_t st = act_inventory(p->source + b.start, b.length, &inv);
+    if (st != SHELL_DEP_OK)
+      return st;
+    if (inv.count || inv.errexit)
+      return SHELL_DEP_EUNMODELED;
+    p->ranges[j].begin = p->count;
+    st = compile_list(p, &inv, b.start + inv.root, b.start + b.length, true,
+                      (shell_source_span_t){0}, 0);
+    if (st != SHELL_DEP_OK)
+      return st;
+    for (unsigned k = p->ranges[j].begin; k < p->count; ++k) {
+      const act_op_t *op = p->ops + k;
+      if (op->kind == ACT_LOCAL || op->kind == ACT_REPLACE ||
+          op->kind == ACT_SHIFT || op->kind == ACT_TRAP)
+        return SHELL_DEP_EUNMODELED;
+    }
+    p->ranges[j].end = p->count;
   }
   return SHELL_DEP_OK;
 }

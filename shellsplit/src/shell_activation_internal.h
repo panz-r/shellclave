@@ -111,7 +111,12 @@ typedef struct {
 typedef struct {
   const char *source;
   /* Definition ranges precede the root entry point. */
-  unsigned entry, definitions;
+  unsigned entry, definitions, root_end;
+  const shell_act_file_t *files;
+  unsigned file_count;
+  struct {
+    unsigned begin, end;
+  } ranges[ACT_FILES];
   struct {
     shell_source_span_t name;
     unsigned begin, end;
@@ -356,4 +361,9 @@ shell_dep_error_t act_read_index(const char *source, shell_source_span_t path,
 shell_dep_error_t act_bank_check(const char *source, size_t size,
                                  const shell_act_file_t *files, unsigned count)
     SHELL_NONNULL(1);
+
+/* Takes a validated bank. Discard the whole program on refusal. */
+shell_dep_error_t act_bank_compile(act_program_t *program,
+                                   const shell_act_file_t *files,
+                                   unsigned count) SHELL_NONNULL(1);
 #endif
