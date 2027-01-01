@@ -328,7 +328,7 @@ typedef struct {
     unsigned restore_base;
     unsigned child_source;
     unsigned char child_error;
-    uint64_t initial_live;
+    uint64_t initial_live, initial_disk;
     unsigned events, credit, last, failed, progress;
     unsigned char first_error;
   } frames[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
@@ -6389,6 +6389,7 @@ static shell_dep_error_t start_call(void *opaque, const char *source,
   }
   check_delegation(a, call);
   a->frames[call->depth].initial_live = a->result.state;
+  a->frames[call->depth].initial_disk = a->result.durable;
   ++a->result.selected_calls;
   if (f->limit_calls && a->result.selected_calls > f->maximum_calls)
     frame_note(a, call, SG_ACT_FRAME_COUNT, 0);
@@ -6493,7 +6494,9 @@ close_call(void *opaque, const char *source, const shell_act_call_t *call,
     (void)d;
     if ((completion.byte || (completion.reason != ACT_RETURN &&
                              completion.reason != ACT_FALLTHROUGH)) &&
-        (((a->frames[d].initial_live ^ a->result.state) & frame->rollback)))
+        (((a->frames[d].initial_live ^ a->result.state) & frame->rollback) ||
+         ((a->frames[d].initial_disk ^ a->result.durable) &
+          frame->rollback_durable)))
       frame_note(a, call, SG_ACT_FRAME_ROLLBACK, completion.byte);
   }
   if (selected_frame(frame, call) && frame->ordered_sweep &&
@@ -6816,7 +6819,8 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
-  if (rule->frame && rule->frame->rollback && !rule->service)
+  if (rule->frame && (rule->frame->rollback || rule->frame->rollback_durable) &&
+      !rule->service)
     return true;
   if (rule->frame && rule->frame->protect_descent &&
       (!rule->ledger || !rule->frame->entry_field))

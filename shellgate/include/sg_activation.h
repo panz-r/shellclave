@@ -1797,8 +1797,8 @@ typedef struct {
    * Only boundary evidence, not continuous protection. */
   uint64_t protect_descent;
   /* On nonzero return or abrupt termination require entry bits
-   * restored in the committed state under the rollback mask. */
-  uint64_t rollback;
+   * restored in the indicated committed and persistent projections. */
+  uint64_t rollback, rollback_durable;
 } sg_act_frame_t;
 /* A selected direct effect must reference one original argument by
  * its declared key, including empty arguments. Require the exact
