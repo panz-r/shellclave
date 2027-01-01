@@ -167,6 +167,11 @@ shell_dep_error_t sg_trace_close(sg_trace_t *t, const sg_act_result_t *r) {
     if (st)
       return st;
   }
+  if (t->view->elapsed) {
+    shell_dep_error_t st = sg_trace_put(t, 21, &r->elapsed, sizeof r->elapsed);
+    if (st)
+      return st;
+  }
   t->end[t->count++] = t->used;
   return SHELL_DEP_OK;
 }
@@ -212,6 +217,10 @@ sg_act_difference_t sg_act_compare(const sg_act_world_t *left,
   unsigned count[2];
   for (unsigned j = 0; j < 2; ++j) {
     const sg_act_world_t *w = worlds[j];
+    if (view->elapsed && !w->rule->window) {
+      d.analysis = SHELL_DEP_EUNMODELED;
+      goto done;
+    }
     sg_act_paths_t paths =
         sg_trace_walk(w->source, w->length, w->entry, w->rule, traces + j);
     if (!paths.complete || paths.status != SG_EFFECT_NO_MATCH) {

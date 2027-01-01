@@ -1629,6 +1629,7 @@ typedef struct {
   bool multiplicity; /* Count enumerated outcome paths per projection. */
   bool result;       /* Include the final shell byte. */
   bool termination;  /* Abort, explicit exit and expansion failure flags. */
+  bool elapsed;      /* Compare upper bounds under a declared window. */
 } sg_act_view_t;
 typedef struct {
   sg_effect_status_t status;
