@@ -3286,7 +3286,7 @@ static shell_dep_error_t compile_record(act_program_t *p, unsigned at,
                                            : SHELL_DEP_EUNMODELED;
   shell_record_reader_t reader = plan.loop.reader;
   unsigned destinations = reader.target_count ? reader.target_count : 1u;
-  if (!reader.raw || (!reader.target_count && !p->io->inputs->reply.length))
+  if (!reader.target_count && !p->io->inputs->reply.length)
     return SHELL_DEP_EUNMODELED;
   if (p->count == ACT_OPS || destinations > SHELL_ACT_ARGS ||
       destinations > ACT_WORDS - p->used)

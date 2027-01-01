@@ -15,7 +15,7 @@ typedef struct {
   const shell_source_span_t *fields;
   unsigned count;
 } shell_act_args_t;
-/* One raw Bash read from a declared immutable bank span. start and
+/* One source-backed Bash read from a declared immutable bank span. start and
  * next are relative cursor offsets; assigned fields are absolute bank
  * spans in destination order. Failure at EOF still supplies values.
  * The bank and reader are borrowed, out is disjoint and unchanged on
@@ -209,7 +209,7 @@ typedef struct {
    * Only exhaustive policy exploration may choose between them;
    * false uses resolve. Neither callback may depend on replay order. */
   bool (*either)(const shell_act_open_t *, void *);
-  /* Also enables raw read in this profile. Ordinary writable explicit
+  /* Also enables source-backed read in this profile. Ordinary writable explicit
    * targets only; options are decoded by the finite record planner.
    * A failed setup performs no read. No builtin read errors other than EOF. */
   const shell_act_inputs_t *inputs; /* NULL disables finite input tracking. */

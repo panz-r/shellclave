@@ -43,7 +43,7 @@ shell_dep_error_t shell_act_scan(const char *bank, size_t size,
   if (size > SHELL_RECORD_INPUT_LIMIT || reader->target_count > SHELL_ACT_ARGS)
     return SHELL_DEP_ETRUNC;
   if (input.start > size || input.length > size - input.start ||
-      offset > input.length || !reader->raw)
+      offset > input.length)
     return SHELL_DEP_EUNMODELED;
   const char *base = bank + input.start;
   shell_record_table_t table = {
@@ -64,6 +64,8 @@ shell_dep_error_t shell_act_scan(const char *bank, size_t size,
   if (taken && !reader->exact &&
       base[decoded.end - 1u] == (char)reader->delimiter)
     --taken;
+  if (!reader->raw && memchr(base + offset, '\\', taken))
+    return SHELL_DEP_EUNMODELED;
   if (memchr(base + offset, 0, taken))
     return SHELL_DEP_EUNMODELED;
   for (unsigned j = 0; j < row.count; ++j) {
