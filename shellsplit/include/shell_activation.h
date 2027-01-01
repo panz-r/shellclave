@@ -375,6 +375,9 @@ typedef struct shell_act_child {
 typedef struct {
   shell_source_span_t definition;
   unsigned field;
+  /* Optional second one-based coordinate. May reset only on
+   * strict primary descent. Both fields must always be present. */
+  unsigned minor;
 } shell_act_descent_t;
 /* Synchronous dynamic call chain, innermost first. Borrowed only for
  * this callback. No synthetic root; unwound EXIT contexts have no chain. */
@@ -396,7 +399,8 @@ typedef struct shell_act_call {
    * without IO. Borrow for the same lifetime as this call record. */
   const shell_act_fds_t *fds;
   bool ranked;
-  unsigned rank; /* Valid with ranked, fixed at entry. */
+  unsigned rank;       /* Valid with ranked, fixed at entry. */
+  unsigned minor_rank; /* Zero without a secondary coordinate. */
 } shell_act_call_t;
 /* Reached condition bodies. The decision keeps the actual guard's
  * completion, not the current $? inside the body. Probe commands

@@ -36457,7 +36457,74 @@ static void numeric_activation_descent(void) {
   }
 }
 
+static void ranked_inner_restart(void) {
+  {
+    char bank[4096] =
+        "f(){ if (( $2 )); then f \"$1\" \"$(($2-1))\"; else if (( $1 )); then "
+        "f \"$(($1-1))\" 1; fi; fi; hit \"$2\"; }; f 1 1";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    e.descent = &(shell_act_descent_t){
+        .definition = FIELD(0, 1), .field = 1, .minor = 2};
+    seen_t seen = {0};
+    shell_act_report_t report = {0};
+    CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+          SHELL_DEP_OK);
+    CHECK(seen.count == 4 && report.peak_depth == 4 && bank[seen.arg[1]] == 49);
+  }
+  {
+    {
+      char bank[4096] = "f(){ f 1 1; }; f 1 1";
+      unsigned n = (unsigned)strlen(bank);
+      shell_source_span_t storage[1024];
+      shell_act_numbers_t numbers;
+      CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                      &numbers) == SHELL_DEP_OK);
+      shell_act_entry_t e = clean;
+      e.extended_loops = true;
+      e.numbers = &numbers;
+      e.bank_size = numbers.used;
+      e.descent = &(shell_act_descent_t){
+          .definition = FIELD(0, 1), .field = 1, .minor = 2};
+      seen_t seen = {0};
+      shell_act_report_t report = {0};
+      CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+            SHELL_DEP_EUNMODELED);
+      CHECK(!seen.count);
+    }
+  }
+  {
+    {
+      char bank[4096] = "f(){ f 2 0; }; f 1 1";
+      unsigned n = (unsigned)strlen(bank);
+      shell_source_span_t storage[1024];
+      shell_act_numbers_t numbers;
+      CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                      &numbers) == SHELL_DEP_OK);
+      shell_act_entry_t e = clean;
+      e.extended_loops = true;
+      e.numbers = &numbers;
+      e.bank_size = numbers.used;
+      e.descent = &(shell_act_descent_t){
+          .definition = FIELD(0, 1), .field = 1, .minor = 2};
+      seen_t seen = {0};
+      shell_act_report_t report = {0};
+      CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+            SHELL_DEP_EUNMODELED);
+      CHECK(!seen.count);
+    }
+  }
+}
+
 int main(void) {
+  ranked_inner_restart();
   numeric_activation_descent();
   counter_route_extrema();
   counter_attempt_projection();

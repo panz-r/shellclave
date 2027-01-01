@@ -3707,16 +3707,22 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       shell_source_span_t name = p->defs[d].name;
       bool ranked = plan && plan->definition.start == name.start &&
                     plan->definition.length == name.length;
-      unsigned rank = 0;
+      unsigned rank = 0, minor = 0;
       if (ranked) {
         if (!plan->field || plan->field > call.values.count ||
             !act_array_number(p->source, call.values.fields[plan->field - 1],
                               &rank))
           return SHELL_DEP_EUNMODELED;
+        if (plan->minor &&
+            (plan->minor > call.values.count ||
+             !act_array_number(p->source, call.values.fields[plan->minor - 1],
+                               &minor)))
+          return SHELL_DEP_EUNMODELED;
         for (const shell_act_call_t *parent = m->call; parent;
              parent = parent->caller)
           if (parent->ranked) {
-            if (rank >= parent->rank)
+            if (rank > parent->rank ||
+                (rank == parent->rank && minor >= parent->minor_rank))
               return SHELL_DEP_EUNMODELED;
             break;
           }
@@ -3744,6 +3750,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           .entry = {call.values.fields, call.values.count},
           .ranked = ranked,
           .rank = rank,
+          .minor_rank = minor,
           .caller = m->call,
           .site = op->site,
           .name = p->defs[d].name,
