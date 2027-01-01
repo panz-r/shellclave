@@ -476,6 +476,7 @@ typedef struct {
   unsigned field, column;
   const sg_act_outcomes_t *credit; /* NULL credits every attempt. */
   unsigned peer, peer_column; /* Optional second field from this very read. */
+  bool terminated; /* Require raw read success, not just a true guard. */
 } sg_act_delivery_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1174,6 +1175,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_QUEUE_PARTIAL,
   SG_ACT_QUEUE_PAIR,
   SG_ACT_QUEUE_ORDER,
   SG_ACT_QUEUE_DUPLICATE,

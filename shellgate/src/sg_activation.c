@@ -156,6 +156,7 @@ typedef struct {
   const sg_act_rule_t *rule;
   const shell_act_args_t *inputs;
   unsigned queue_origin;
+  bool read_failed[ACT_STEPS + 1];
   unsigned char row_number[ACT_STEPS + 1];
   const shell_record_domain_t *domain;
   uint32_t reserved[ACT_JOBS];
@@ -2246,6 +2247,8 @@ static shell_dep_error_t delivery_event(audit_t *a,
   }
   if (!number)
     note(a, SG_ACT_QUEUE_SOURCE, r->site, r->ordinal);
+  else if (d->terminated && a->read_failed[ref.identity])
+    note(a, SG_ACT_QUEUE_PARTIAL, r->site, r->ordinal);
   else if (d->column && d->column != ref.column)
     note(a, SG_ACT_QUEUE_COLUMN, r->site, r->ordinal);
   else {
@@ -3405,6 +3408,7 @@ static void audit_record(void *opaque, const act_record_event_t *event) {
       a->result.row = j + 1u;
       note(a, SG_ACT_QUEUE_REREAD, event->site, event->ordinal);
     }
+    a->read_failed[event->identity] = r->status != 0;
     a->row_number[event->identity] = (unsigned char)(j + 1u);
     a->result.read_rows |= UINT64_C(1) << j;
     return;
