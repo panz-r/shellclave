@@ -34773,7 +34773,30 @@ static void counter_argv_projection(void) {
   }
 }
 
+static void counter_snapshot_lists(void) {
+  {
+    char bank[4096] =
+        "i=1; for x in \"$((i+1))\" \"$((i+2))\"; do i=8; hit \"$x\"; done";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    seen_t seen = {0};
+    shell_act_report_t report = {0};
+    CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+          SHELL_DEP_OK);
+    CHECK(seen.count == 2 && bank[seen.arg[0]] == '2' &&
+          bank[seen.arg[1]] == '3');
+  }
+}
+
 int main(void) {
+  counter_snapshot_lists();
   counter_argv_projection();
   counter_assignment_result();
   counter_postfix_predicates();

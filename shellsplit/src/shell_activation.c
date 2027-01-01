@@ -7868,7 +7868,9 @@ shell_dep_error_t act_list_words(act_program_t *p, unsigned at, unsigned end,
       return SHELL_DEP_ETRUNC;
     shell_source_span_t word = {at, (unsigned)after - at};
     act_word_t *w = p->words + p->used + count;
-    if (act_match_word(s, word, true, w))
+    if (p->numbers &&
+        number_word(s, word, false, w)) { /* Frozen with the entire list. */
+    } else if (act_match_word(s, word, true, w))
       p->uses_matches = true;
     else if (!(p->indexed_arrays && act_array_word(s, word, w)) &&
              !act_operand(s, word, (shell_source_span_t){0}, w) &&
