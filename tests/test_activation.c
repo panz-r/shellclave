@@ -927,7 +927,30 @@ static void sibling_workers_cannot_spend_each_others_credits(void) {
   st_policy_free(use);
 }
 
+static void negated_activation_observes_the_raw_request(void) {
+  const char *s = "set -e; f(){ alpha; beta; }; ! f; gamma";
+  seen_t seen = {.status = {17, 0, 9}};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &clean, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 3 && seen.tested[0] && seen.tested[1] &&
+        !seen.tested[2] && report.aborted && report.status == 9);
+  s = "set -e; ! true";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &clean, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        !report.aborted && report.status == 1);
+  st_policy_t *prep = shape("prepare"), *use = shape("activate");
+  sg_act_form_t f[] = {{.shape = prep, .role = SG_ACT_PREPARE, .raw = 7},
+                       {.shape = use, .role = SG_ACT_USE}};
+  sg_act_rule_t rule = {.forms = f, .count = 2, .prepared = true};
+  CHECK(evaluate("! prepare && activate", &rule).finding == SG_ACT_UNPREPARED);
+  st_policy_free(prep);
+  st_policy_free(use);
+}
+
 int main(void) {
+  negated_activation_observes_the_raw_request();
   sibling_workers_cannot_spend_each_others_credits();
   explicit_release_is_keyed_and_status_sensitive();
   concurrent_function_lock_order_uses_actual_arguments();

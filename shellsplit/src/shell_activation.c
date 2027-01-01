@@ -191,6 +191,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       current = (act_completion_t){0};
       continue;
     }
+    if (op->negated)
+      context.tested = true;
     unsigned char raw = op->value;
     if (op->kind == ACT_WAIT || op->kind == ACT_SAVE_JOB) {
       if (m->worker || m->stack.depth)
@@ -326,6 +328,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
      * reached commands. A skipped AND/OR suffix can leave a nonzero
      * status without an exit. Do not retest it at a compound boundary.
      * A function invocation, in contrast, is a new simple command. */
+    if (op->negated)
+      raw = raw ? 0u : 1u;
     bool compound = op->kind == ACT_IF || op->kind == ACT_FOR;
     current = act_complete(raw, p->errexit, context.tested || compound, false);
     if (current.reason != ACT_FALLTHROUGH)
@@ -811,6 +815,10 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       at = newlines(s, request.after, end);
       continue;
     }
+    bool negate = s[at] == '!' && at + 1u < end &&
+                  (s[at + 1u] == ' ' || s[at + 1u] == '\t');
+    if (negate)
+      at = blanks(s, at + 1u, end);
     shell_dep_error_t st = act_request(s, at, end, iterator, &request);
     if (st != SHELL_DEP_OK)
       return st;
@@ -819,6 +827,14 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
     st = emit_request(p, &request, link, function);
     if (st != SHELL_DEP_OK)
       return st;
+    if (negate) {
+      act_op_t *item = &p->ops[p->count - 1u];
+      if (item->background ||
+          (item->kind != ACT_CALL && item->kind != ACT_REQUEST &&
+           item->kind != ACT_FIXED))
+        return SHELL_DEP_EUNMODELED;
+      item->negated = true;
+    }
     link = request.next;
     at = newlines(s, request.after, end);
   }

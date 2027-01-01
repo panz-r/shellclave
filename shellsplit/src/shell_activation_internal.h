@@ -77,7 +77,7 @@ typedef struct {
   act_link_t incoming;
   shell_source_span_t site, head;
   unsigned words, count, definition, end, then_start, else_start;
-  bool background;
+  bool background, negated;
   unsigned char value;
 } act_op_t;
 typedef struct {
