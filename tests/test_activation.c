@@ -32302,10 +32302,14 @@ static void case_source_locality(void) {
   f[0].raw = 1;
   f[0].key = f[1].key = 1;
   h.source_family = 77;
-  h.pass_source = h.stored_source = true;
+  h.pass_source = h.local_source = h.stored_source = true;
   sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
   CHECK(got.status == SG_EFFECT_NO_MATCH);
   s = "probe A; rc=$?; for i in A; do case $rc in 1) hit A ;; esac; done";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_HANDLER);
+  h.pass_source = false;
+  s = "f(){ probe A; rc=$?; }; f; case $rc in 1) hit A ;; esac";
   got = sg_act_evaluate(s, strlen(s), &e, &rule);
   CHECK(got.finding == SG_ACT_HANDLER);
   st_policy_free(a);

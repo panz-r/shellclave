@@ -241,7 +241,7 @@ typedef struct {
     unsigned char raw;
     uint64_t family;
     bool spent;
-    unsigned pass;
+    unsigned activation, pass;
   } stage_keys[SHELL_ACT_EVENTS];
   unsigned
       pending_stage[SHELL_ACT_EVENTS]; /* Producer ordinal -> dynamic group. */
@@ -1546,8 +1546,9 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
     else
       allowed = key_equal(r->source, form->key, v->item);
   }
-  if (((h->pass_source || h->consume_source || h->latest_source ||
-        h->source_key || h->stored_source || h->forwarded_source) &&
+  if (((h->local_source || h->pass_source || h->consume_source ||
+        h->latest_source || h->source_key || h->stored_source ||
+        h->forwarded_source) &&
        !h->source_family) ||
       (h->stored_source && h->forwarded_source))
     return SHELL_DEP_EUNMODELED;
@@ -1566,6 +1567,9 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
       allowed = form->key.length &&
                 key_equal(r->source, form->key, a->stage_keys[id - 1].key);
     }
+    if (allowed && h->local_source &&
+        a->stage_keys[id - 1].activation != visit->activation)
+      allowed = false;
     if (allowed && h->pass_source &&
         (!visit->iteration || !visit->iteration->id ||
          a->stage_keys[id - 1].pass != visit->iteration->id))
@@ -3939,6 +3943,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   if (a->rule->check_handlers || (a->rule->reap && f.role == SG_ACT_JOB) ||
       r->output || f.receipt || r->stage ||
       (a->rule->branch && a->rule->branch->producer_key)) {
+    a->stage_keys[r->ordinal].activation = r->activation;
     a->stage_keys[r->ordinal].pass =
         r->iteration && !r->iteration->guard ? r->iteration->id : 0;
     a->stage_keys[r->ordinal].family = f.result_family;
