@@ -24372,7 +24372,23 @@ dynamic_image_comes_from_the_current_call_and_skips_function_lookup(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void vector_image_rebases_empty_and_forwarded_arguments(void) {
+  const char *s = "f(){ shift; exec -- \"$@\"; }; f skip worker \"\" key";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.handoffs = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && r.replaced && seen.fields[0] == 2 &&
+        seen.head[0] == (unsigned)(strstr(s, "worker") - s));
+  s = "f(){ exec \"$@\"; }; f";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  vector_image_rebases_empty_and_forwarded_arguments();
   dynamic_image_comes_from_the_current_call_and_skips_function_lookup();
   cleared_image_keeps_prior_argument_bytes_but_no_launch_binding();
   exec_prefix_and_argument_use_different_binding_times();

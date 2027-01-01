@@ -2367,7 +2367,34 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (projected.failed)
         return expansion_failure(m, &projected, out);
       shell_source_span_t image = op->head;
-      if (op->expand_image) {
+      if (op->expand_image && p->words[op->words - 1u].role == ACT_VECTOR) {
+        if (op->count)
+          return SHELL_DEP_EUNMODELED;
+        st = act_glob_args(p->source, &m->jobs, p->words + op->words - 1u, 1,
+                           args, iterator, p->directory, m->options, frame,
+                           &projected);
+        if (st)
+          return st;
+        if (!projected.values.count || projected.suppliers[0] ||
+            projected.rows[0].identity)
+          return SHELL_DEP_EUNMODELED;
+        image = projected.values.fields[0];
+        if (!atom(p->source, image) ||
+            (!op->end_options && p->source[image.start] == '-'))
+          return SHELL_DEP_EUNMODELED;
+        for (unsigned j = 0; j < projected.used; ++j) {
+          if (!projected.events[j].first)
+            return SHELL_DEP_EUNMODELED;
+          --projected.events[j].first;
+        }
+        unsigned count = --projected.values.count;
+        memmove(projected.values.fields, projected.values.fields + 1,
+                count * sizeof *projected.values.fields);
+        memmove(projected.rows, projected.rows + 1,
+                count * sizeof *projected.rows);
+        memmove(projected.suppliers, projected.suppliers + 1,
+                count * sizeof *projected.suppliers);
+      } else if (op->expand_image) {
         act_globs_t head;
         st = act_glob_args(p->source, &m->jobs, p->words + op->words - 1u, 1,
                            args, iterator, p->directory, m->options, frame,
@@ -3415,9 +3442,9 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       const act_word_t *image = r->words + first;
       op.expand_image = image->role != ACT_LITERAL;
       op.end_options = marker;
-      if (op.expand_image && image->role != ACT_INDEX &&
-          image->role != ACT_NAMED && image->role != ACT_CHOICE &&
-          image->role != ACT_ELEMENT)
+      if (op.expand_image && image->role != ACT_VECTOR &&
+          image->role != ACT_INDEX && image->role != ACT_NAMED &&
+          image->role != ACT_CHOICE && image->role != ACT_ELEMENT)
         return SHELL_DEP_EUNMODELED;
       shell_source_span_t target = image->bytes;
       if (!op.expand_image &&
