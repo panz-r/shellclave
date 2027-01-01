@@ -1606,6 +1606,10 @@ typedef struct {
   sg_effect_status_t status;
   shell_dep_error_t analysis;
   unsigned left, right; /* Route counts. */
+  unsigned left_unique,
+      right_unique;     /* Distinct projections, not probabilities. */
+  unsigned side, route; /* First unmatched projection: 1 left or 2 right, and
+                           one-based walk ordinal. */
 } sg_act_difference_t;
 sg_act_difference_t sg_act_compare(const sg_act_world_t *left,
                                    const sg_act_world_t *right,

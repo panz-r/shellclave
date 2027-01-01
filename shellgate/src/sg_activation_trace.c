@@ -35,6 +35,7 @@ void sg_trace_close(sg_trace_t *t) { t->end[t->count++] = t->used; }
 typedef struct {
   const unsigned char *data;
   size_t n;
+  unsigned route;
 } line_t;
 static int order(const void *x, const void *y) {
   const line_t *a = x, *b = y;
@@ -46,7 +47,8 @@ static SHELL_NONNULL(1, 2) unsigned language(const sg_trace_t *t,
                                              line_t *rows) {
   size_t pos = 0;
   for (unsigned i = 0; i < t->count; ++i) {
-    rows[i] = (line_t){t->bytes ? t->bytes + pos : NULL, t->end[i] - pos};
+    rows[i] =
+        (line_t){t->bytes ? t->bytes + pos : NULL, t->end[i] - pos, i + 1};
     pos = t->end[i];
   }
   qsort(rows, t->count, sizeof *rows, order);
@@ -54,6 +56,8 @@ static SHELL_NONNULL(1, 2) unsigned language(const sg_trace_t *t,
   for (unsigned i = 0; i < t->count; ++i)
     if (!kept || order(rows + i, rows + kept - 1))
       rows[kept++] = rows[i];
+    else if (rows[i].route < rows[kept - 1].route)
+      rows[kept - 1].route = rows[i].route;
   return kept;
 }
 sg_act_difference_t sg_act_compare(const sg_act_world_t *left,
@@ -76,10 +80,23 @@ sg_act_difference_t sg_act_compare(const sg_act_world_t *left,
   }
   d.left = traces[0].count;
   d.right = traces[1].count;
-  d.status = count[0] == count[1] ? SG_EFFECT_NO_MATCH : SG_EFFECT_MATCH;
-  for (unsigned i = 0; d.status == SG_EFFECT_NO_MATCH && i < count[0]; ++i)
-    if (order(sets[0] + i, sets[1] + i))
-      d.status = SG_EFFECT_MATCH;
+  d.left_unique = count[0];
+  d.right_unique = count[1];
+  d.status = SG_EFFECT_NO_MATCH;
+  for (unsigned j = 0; j < 2 && !d.side; ++j) {
+    unsigned k = 0;
+    for (unsigned i = 0; i < count[j]; ++i) {
+      line_t *row = &sets[j][i];
+      while (k < count[1 - j] && order(sets[1 - j] + k, row) < 0)
+        ++k;
+      if (k == count[1 - j] || order(row, sets[1 - j] + k)) {
+        d.side = j + 1;
+        d.route = row->route;
+        d.status = SG_EFFECT_MATCH;
+        break;
+      }
+    }
+  }
 done:
   free(traces[0].bytes);
   free(traces[1].bytes);
