@@ -2019,7 +2019,9 @@ static shell_dep_error_t measure(audit_t *a, const shell_act_request_t *r,
   if (!cost || r->drain)
     return SHELL_DEP_EUNMODELED;
   uint64_t *at = r->worker ? &a->finish[r->worker - 1u] : &a->clock;
-  uint64_t end = *at + cost->duration;
+  uint32_t ticks = form->raw && cost->separate_failure ? cost->failure_duration
+                                                       : cost->duration;
+  uint64_t end = *at + ticks;
   if (r->stage) {
     if (end > a->stage_end)
       a->stage_end = end;

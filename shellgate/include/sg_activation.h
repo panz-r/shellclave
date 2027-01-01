@@ -242,6 +242,9 @@ typedef struct {
  * These are bounds under the declared model, not measured durations. */
 typedef struct {
   uint32_t duration;
+  /* Optional explicit duration when the raw result is nonzero. */
+  bool separate_failure;
+  uint32_t failure_duration;
 } sg_act_cost_t;
 typedef struct {
   /* Dedicated workers launch immediately; waits retire only selected
