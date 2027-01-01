@@ -24935,7 +24935,36 @@ fatal_exec_reaches_exit_with_the_inner_activation_still_visible(void) {
         seen.arg[0] == (unsigned)(strchr(s, 'B') - s));
 }
 
+static void
+execfail_controls_only_the_failed_attempt_not_the_successor_status(void) {
+  const char *s = "set -e; shopt -s execfail; exec missing || recover; shopt "
+                  "-q execfail && check; shopt -u execfail; exec gone || late";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.handoffs = true;
+  unsigned image_mode = SHELL_ACT_NOT_FOUND;
+  e.image_outcomes = image_result;
+  e.image_context = &image_mode;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.fatal_image && r.image_failures == 2 && seen.count == 2 &&
+        !r.aborted && r.status == 127);
+  seen = (seen_t){0};
+  s = "set -e; shopt -s execfail; exec missing; late";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_OK &&
+        r.aborted && !r.fatal_image && r.status == 127 && !seen.count);
+  e.exit_actions = true;
+  image_mode = SHELL_ACT_UNUSABLE;
+  s = "shopt -s execfail; id=A; trap \"receipt $id\" EXIT; exec / || true";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_OK &&
+        r.action_ran && !r.status && !r.fatal_image);
+}
+
 int main(void) {
+  execfail_controls_only_the_failed_attempt_not_the_successor_status();
   fatal_exec_reaches_exit_with_the_inner_activation_still_visible();
   failed_image_has_a_fatal_status_but_no_external_request();
   handoff_barrier_precedes_implicit_teardown_and_successor_restores();

@@ -174,6 +174,7 @@ typedef struct {
   shell_act_args_t read_args;
   act_values_t *read_storage;
   bool temporary, inherited_frame;
+  bool execfail;
   bool pipefail, local_pipefail[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
   unsigned mode, options;
   unsigned local_flags[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
@@ -928,6 +929,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (p->on_fork)
         p->on_fork(m->context, token, op->site, m->report.requests);
       act_completion_t child = current;
+      bool saved_execfail = m->execfail;
       unsigned parent_mode = m->mode, parent_options = m->options;
       shell_source_span_t parent_path = m->path;
       bool parent_set = m->path_set;
@@ -945,6 +947,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       m->fds = parent_fds;
       memcpy(m->jobs.saved, m->parent, saved * sizeof *m->parent);
       m->jobs.bindings = saved;
+      m->execfail = saved_execfail;
       m->mode = parent_mode;
       m->options = parent_options;
       m->path = parent_path;
@@ -1158,6 +1161,15 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       raw = edge.byte;
       joined_token = edge.joined;
       forwarded = edge.forwarded;
+      goto complete_command;
+    }
+    if (op->kind == ACT_EXEC_OPTION) {
+      if (op->value == 2u)
+        raw = (unsigned char)!m->execfail;
+      else {
+        m->execfail = op->value != 0;
+        raw = 0;
+      }
       goto complete_command;
     }
     if (op->kind == ACT_PIPE_QUERY) {
@@ -2337,6 +2349,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       }
       unsigned setup_base = m->report.setup_failures;
       unsigned entry_options = m->options, entry_mode = m->mode;
+      bool entry_execfail = m->execfail;
       bool entry_pipefail = m->pipefail;
       m->call = &active;
       m->activations[m->stack.depth] = m->report.calls;
@@ -2374,11 +2387,11 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         const act_frame_t *done = &m->stack.frames[level - 1u];
         shell_act_args_t remaining = {done->values.fields + done->offset,
                                       done->values.count - done->offset};
-        st =
-            p->on_unwind(m->context, p->source, &active, child, remaining,
-                         m->report.setup_failures - setup_base,
-                         entry_options == m->options && entry_mode == m->mode &&
-                             entry_pipefail == m->pipefail);
+        st = p->on_unwind(
+            m->context, p->source, &active, child, remaining,
+            m->report.setup_failures - setup_base,
+            entry_options == m->options && entry_mode == m->mode &&
+                entry_pipefail == m->pipefail && entry_execfail == m->execfail);
       }
       m->call = active.caller;
       act_leave(&m->stack);
@@ -2486,6 +2499,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
             return SHELL_DEP_EUNMODELED;
           ++m->report.image_failures;
           raw = mode == SHELL_ACT_UNUSABLE ? 126u : 127u;
+          if (m->execfail) {
+            setup_failed = true;
+            goto complete_command;
+          }
           m->exit_depth = m->stack.depth;
           m->exit_activation = m->activations[m->exit_depth];
           *out = (act_completion_t){.byte = raw, .reason = ACT_IMAGE_ERROR};
@@ -3627,6 +3644,18 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
         return SHELL_DEP_EUNMODELED;
       op.value = SHELL_ACT_OFF;
       p->uses_patterns = true;
+    } else if (p->handoffs && spelling(s, r->head, "shopt") && r->count == 2 &&
+               r->words[0].role == ACT_LITERAL &&
+               r->words[1].role == ACT_LITERAL &&
+               spelling(s, r->words[1].bytes, "execfail")) {
+      op.kind = ACT_EXEC_OPTION;
+      shell_source_span_t flag = r->words[0].bytes;
+      if (spelling(s, flag, "-s"))
+        op.value = 1;
+      else if (spelling(s, flag, "-q"))
+        op.value = 2;
+      else if (!spelling(s, flag, "-u"))
+        return SHELL_DEP_EUNMODELED;
     } else if (spelling(s, r->head, "shopt")) {
       if (r->count < 2 || r->words[0].role != ACT_LITERAL)
         return SHELL_DEP_EUNMODELED;
