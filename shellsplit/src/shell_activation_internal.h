@@ -517,6 +517,7 @@ typedef struct {
   const char *bytes;
   size_t length;
   char decimal[3];
+  unsigned mode;
 } act_subject_t;
 shell_dep_error_t act_subject(const char *s, const act_jobs_t *state,
                               const act_word_t *word, shell_act_args_t args,

@@ -6654,7 +6654,28 @@ static void absent_positional_selects_empty_not_missing_branch(void) {
         seen.count == 2 && s[seen.head[0]] == 'a' && s[seen.head[1]] == 'b');
 }
 
+static void case_question_mark_uses_effective_locale(void) {
+  const char *s = "x=é; case \"$x\" in ?) alpha ;; ?\?) beta ;; esac";
+  shell_act_entry_t e = clean;
+  e.case_dispatch = true;
+  seen_t seen = {.status = {0}};
+  shell_act_report_t report;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && s[seen.head[0]] == 'a');
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        s[seen.head[0]] == 'b');
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_EITHER;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  case_question_mark_uses_effective_locale();
   absent_positional_selects_empty_not_missing_branch();
   unquoted_selector_is_not_a_pathname_expansion();
   sourced_case_keeps_the_callers_scope();

@@ -44,6 +44,12 @@ typedef enum {
   SHELL_CASE_MATCH_LIMIT,
 } shell_case_match_t;
 
+/* Known subject, existing clause framing. Resolve a mode-sensitive
+ * comparison only when the caller supplied a specific interpretation. */
+shell_case_match_t shell_case_clause_profile(const char *source, size_t start,
+                                             size_t end, const char *subject,
+                                             size_t length, unsigned mode)
+    SHELL_NONNULL(1, 4);
 /* Test the alternatives of one preframed arm. The immutable source contains
  * the pattern list from start through its closing ')' at end - 1. NULL
  * subject means an unknown selector, with subject_length zero. Known-value

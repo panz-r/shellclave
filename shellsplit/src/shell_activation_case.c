@@ -26,9 +26,9 @@ void act_status_subject(unsigned char status, act_subject_t *out) {
 }
 shell_dep_error_t act_clause(const char *s, shell_source_span_t patterns,
                              const act_subject_t *subject, bool *hit) {
-  shell_case_match_t verdict = shell_case_clause_match(
+  shell_case_match_t verdict = shell_case_clause_profile(
       s, patterns.start, patterns.start + patterns.length, subject->bytes,
-      subject->length);
+      subject->length, subject->mode);
   if (verdict == SHELL_CASE_MATCH_LIMIT)
     return SHELL_DEP_ETRUNC;
   if (verdict != SHELL_CASE_MATCH && verdict != SHELL_CASE_NO_MATCH)

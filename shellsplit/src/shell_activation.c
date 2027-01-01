@@ -528,6 +528,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                  .incoming = current.byte,
                                  .status_subject = op->status_subject};
       unsigned at;
+      selector.mode = m->mode;
       st = act_next_arm(p, body, op->end, &selector, &at);
       if (st != SHELL_DEP_OK)
         return st;
@@ -555,6 +556,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         active.forced = arm->value == ACT_ARM_FORCE;
         at = arm->end;
         if (arm->value == ACT_ARM_RETEST) {
+          selector.mode = m->mode;
           st = act_next_arm(p, at, op->end, &selector, &at);
           if (st != SHELL_DEP_OK)
             return st;

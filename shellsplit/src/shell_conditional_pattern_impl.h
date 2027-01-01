@@ -2904,6 +2904,18 @@ static SHELL_NONNULL(1, 6) shell_case_match_t
   }
 }
 
+shell_case_match_t shell_case_clause_profile(const char *source, size_t start,
+                                             size_t end, const char *subject,
+                                             size_t length, unsigned mode) {
+  unsigned modes = 0;
+  shell_case_match_t m =
+      case_clause_match_modes(source, start, end, subject, length, &modes);
+  if (m != SHELL_CASE_MAY_MATCH || mode == SHELL_DEP_ENTRY_CHARACTERS_EITHER)
+    return m;
+  unsigned bit = mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8 ? CASE_MATCH_UTF8_MODE
+                                                         : CASE_MATCH_BYTE_MODE;
+  return (modes & bit) ? SHELL_CASE_MATCH : SHELL_CASE_NO_MATCH;
+}
 shell_case_match_t shell_case_clause_match(const char *source, size_t start,
                                            size_t end, const char *subject,
                                            size_t subject_length) {
