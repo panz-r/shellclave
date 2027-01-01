@@ -2995,10 +2995,11 @@ static shell_dep_error_t parser_visit(void *opaque, const char *s,
       a->shift_due[depth].amount = v->step.after.index - 1u;
     }
   }
-  if (!v->step.raw && q->once && permits_byte(q->once, v->step.option)) {
+  if (!v->step.raw) {
     unsigned j = v->step.option / 64u;
     uint64_t one = UINT64_C(1) << (v->step.option % 64u);
-    if (a->parsed_bytes[depth].bits[j] & one)
+    if (q->once && permits_byte(q->once, v->step.option) &&
+        (a->parsed_bytes[depth].bits[j] & one))
       note(a, SG_ACT_OPTION_REPEATED, v->site, v->ordinal);
     a->parsed_bytes[depth].bits[j] |= one;
   }
@@ -3963,7 +3964,7 @@ static void parser_close(audit_t *a, const shell_act_call_t *call,
          ordinal);
     a->shift_due[d].scan = 0;
   }
-  a->parsed_bytes[d] = (sg_act_outcomes_t){0};
+
   if (a->due_option[d].id) {
     note(a, SG_ACT_OPTION_OMITTED, a->due_option[d].site,
          a->due_option[d].ordinal);
@@ -3974,6 +3975,14 @@ static void parser_close(audit_t *a, const shell_act_call_t *call,
     note(a, SG_ACT_PARSER_INCOMPLETE,
          call ? call->site : (shell_source_span_t){0}, ordinal);
   bool seen = (a->parsed_calls[id / 64u] & (UINT64_C(1) << (id % 64u))) != 0;
+  if (q->required && seen)
+    for (unsigned j = 0; j < 4; j++)
+      if (q->required->bits[j] & ~a->parsed_bytes[d].bits[j]) {
+        note(a, SG_ACT_PARSER_REQUIRED,
+             call ? call->site : (shell_source_span_t){0}, ordinal);
+        break;
+      }
+  a->parsed_bytes[d] = (sg_act_outcomes_t){0};
   if (q->require_visit && !seen && (!!call == !!q->definition.length))
     note(a, SG_ACT_PARSER_SKIPPED, call ? call->site : (shell_source_span_t){0},
          ordinal);

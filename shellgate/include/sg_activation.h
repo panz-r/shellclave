@@ -877,6 +877,9 @@ typedef struct {
    * matching successful shift of its consumed prefix when nonempty.
    * Pair with exhaust to reject a missing terminal scan. */
   bool retire;
+  const sg_act_outcomes_t *required; /* All selected bytes must be
+                                      * returned in each visited activation, not
+                                      * just somewhere in the route. */
 } sg_act_parser_rule_t;
 struct sg_act_companion {
   bool dispatched, by_argument; /* Innermost case must match this option
@@ -1930,6 +1933,7 @@ typedef enum {
   SG_ACT_PARSER_CLASS,
   SG_ACT_PARSER_SHIFT,
   SG_ACT_PARSER_SUFFIX,
+  SG_ACT_PARSER_REQUIRED,
   SG_ACT_PARSER_FORM,
   SG_ACT_PARSER_STALE,
   SG_ACT_DIRECTORY,
