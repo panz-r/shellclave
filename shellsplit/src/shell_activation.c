@@ -4696,6 +4696,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
                            : 0u;
       if (r->count < first + 2u || op.override_path ||
           op.environment_name.length ||
+          r->words[first + 1u].role == ACT_PRODUCT ||
+          r->words[first].role == ACT_PRODUCT ||
           r->words[first + 1u].role == ACT_VALUES ||
           r->words[first + 1u].role == ACT_KEYS ||
           r->words[first].role == ACT_VALUES ||
@@ -5003,7 +5005,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
     } else if (r->words[i].role == ACT_PRODUCT) {
       if (!p->products ||
           (op.kind != ACT_REQUEST && op.kind != ACT_CALL &&
-           op.kind != ACT_REPLACE && op.kind != ACT_PRINT_STREAM))
+           op.kind != ACT_REPLACE && op.kind != ACT_PRINT_STREAM &&
+           op.kind != ACT_OPTIONS))
         return SHELL_DEP_EUNMODELED;
       const shell_product_t *site =
           shell_product_site(p->products, r->words[i].bytes);

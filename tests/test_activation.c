@@ -30431,7 +30431,31 @@ static void brace_printf_checks_each_pass_not_source_word_count(void) {
   CHECK(sg_act_evaluate(bank, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
 }
 
+static void getopts_consumes_expanded_data_and_keeps_source_offset(void) {
+  char bank[4096] = "while getopts i: opt -i{A,B}; do emit \"$OPTARG\"; done";
+  unsigned n = strlen(bank);
+  shell_source_span_t words[] = {FIELD(21, 7)};
+  shell_product_t records[1];
+  shell_product_table_t table = {0};
+  bank[n] = '?';
+  CHECK(shell_product_prepare(bank, n + 1, sizeof bank, words, 1, records,
+                              &table) == SHELL_DEP_OK);
+  shell_act_entry_t e = clean;
+  e.products = &table;
+  e.bank_size = table.used;
+  e.extended_loops = true;
+  shell_act_parser_t parser = {.optarg = FIELD(40, 6), .question = FIELD(n, 1)};
+  seen_t seen = {0};
+  shell_act_report_t report = {0};
+  e.parser = &parser;
+  CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 2 && seen.arg[0] == n + 3 && seen.arg[1] == n + 6 &&
+        report.scans == 3);
+}
+
 int main(void) {
+  getopts_consumes_expanded_data_and_keeps_source_offset();
   brace_printf_checks_each_pass_not_source_word_count();
   brace_loop_repeats_identical_bytes_at_distinct_ranks();
   product_argv_survives_shift_and_replacement();
