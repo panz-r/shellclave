@@ -508,4 +508,13 @@ shell_dep_error_t act_predicate(const char *s, const shell_source_span_t *v,
 shell_dep_error_t act_status_operand(const char *source,
                                      shell_source_span_t span,
                                      unsigned char *out) SHELL_NONNULL(1, 3);
+
+/* Borrow the selected value, not its mutable binding. */
+typedef struct {
+  const char *bytes;
+  size_t length;
+} act_subject_t;
+shell_dep_error_t act_subject(const char *s, const act_jobs_t *state,
+                              const act_word_t *word, shell_act_args_t args,
+                              act_subject_t *out) SHELL_NONNULL(1, 2, 3, 5);
 #endif

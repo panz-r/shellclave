@@ -6355,7 +6355,29 @@ static void distinct_effect_budget_is_path_local(void) {
   st_policy_free(p);
 }
 
+static void case_subject_is_stable_across_reassignment(void) {
+  const char *s = "xAB";
+  act_jobs_t jobs = {0};
+  act_binding_t b = {.name = FIELD(0, 1), .value = FIELD(1, 1)};
+  CHECK(act_store(&jobs, s, b) == SHELL_DEP_OK);
+  act_word_t word = {.role = ACT_NAMED, .bytes = FIELD(0, 1)};
+  act_subject_t value;
+  CHECK(act_subject(s, &jobs, &word, (shell_act_args_t){0}, &value) ==
+        SHELL_DEP_OK);
+  b.value = FIELD(2, 1);
+  CHECK(act_store(&jobs, s, b) == SHELL_DEP_OK && value.length == 1 &&
+        *value.bytes == 'A');
+  word.role = ACT_INDEX;
+  word.index = 1;
+  CHECK(act_subject(s, &jobs, &word, (shell_act_args_t){0}, &value) ==
+        SHELL_DEP_EUNMODELED);
+  CHECK(act_subject(s, &jobs, &word, (shell_act_args_t){&b.value, 1}, &value) ==
+            SHELL_DEP_OK &&
+        *value.bytes == 'B');
+}
+
 int main(void) {
+  case_subject_is_stable_across_reassignment();
   distinct_effect_budget_is_path_local();
   helper_retry_joins_the_direct_key_history();
   idempotent_forms_cannot_protect_an_unrelated_retry();
