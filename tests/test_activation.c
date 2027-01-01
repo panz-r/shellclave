@@ -16135,7 +16135,33 @@ static void capture_projection_preserves_interior_bytes_and_rejects_nul(void) {
         !lost && !value.length);
 }
 
+static void capture_trims_the_entire_final_run_not_the_interior(void) {
+  const char *s =
+      "x=$(printf '%s' 'a\nb\n\n'); test \"$x\" = 'a\nb' && emit yes";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.scalar_output = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.captures == 1 && r.trimmed == 2 && seen.count == 1 && !r.status);
+  s = "x=$(printf a; printf b)";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+  s = "x=$(printf -v x red)";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+  s = "x=$(printf a) cmd";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  capture_trims_the_entire_final_run_not_the_interior();
   capture_projection_preserves_interior_bytes_and_rejects_nul();
   precision_removes_only_unemitted_marked_bytes();
   format_origin_not_equal_format_text();

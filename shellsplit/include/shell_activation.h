@@ -285,6 +285,8 @@ typedef struct {
 typedef struct {
   shell_act_pipeline_t last_pipeline; /* Only if pipelines is nonzero. */
   unsigned masked_pipelines;
+  unsigned captures; /* Completed simple scalar substitutions. */
+  uint64_t trimmed;  /* Total terminal LFs removed, not characters. */
   unsigned requests, steps, calls, peak_depth;
   /* Synchronous child shells only. Counts exclude skipped groups. */
   unsigned children, peak_children;
@@ -416,6 +418,9 @@ typedef struct {
    * special attributes for declared names. */
   /* Also selects bounded printf -v. Only ordinary writable scalar
    * destinations; assume successful internal buffer allocation. */
+  /* Includes a single successful printf in an assignment substitution.
+   * Successful pipe, child creation and complete output delivery required.
+   * No general command language or shell mutation inside the substitution. */
   bool scalar_output;
   bool saved_results;
   /* Opt-in ordinary indexed arrays with initially absent, writable,

@@ -124,6 +124,7 @@ typedef enum {
   ACT_ARRAY_WRITE,
   ACT_ARRAY_ERASE,
   ACT_ASSIGN,
+  ACT_CAPTURE_PRINT,
   ACT_PRINT_SET,
   ACT_SHADOW,
   ACT_LOCAL,
@@ -174,6 +175,7 @@ typedef struct {
   act_kind_t kind;
   act_link_t incoming;
   shell_source_span_t site, head;
+  shell_source_span_t capture;
   bool stage_count, stage_reverse;
   unsigned stage_index; /* One plus direct PIPESTATUS subscript. */
   unsigned first_action, actions;
@@ -277,6 +279,7 @@ typedef struct {
   shell_source_span_t head, site;
   act_word_t words[SHELL_ACT_ARGS];
   unsigned count, after;
+  shell_source_span_t capture;
   bool save, assign, local, override_path, exporting;
   shell_source_span_t environment_name;
   act_word_t prefix;

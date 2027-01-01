@@ -802,6 +802,35 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       current = (act_completion_t){0};
       continue;
     }
+    if (op->kind == ACT_CAPTURE_PRINT) {
+      act_values_t values;
+      shell_dep_error_t st =
+          act_expand_bound(&m->jobs, p->source, p->words + op->words, op->count,
+                           args, iterator, &values);
+      if (st != SHELL_DEP_OK)
+        return st;
+      shell_source_span_t value;
+      if (!values.count || values.fields[0].length == 0 ||
+          p->source[values.fields[0].start] == '-' ||
+          !scalar_format(p->source, values.fields[0], values.fields + 1,
+                         values.count - 1, &value))
+        return SHELL_DEP_EUNMODELED;
+      unsigned lost;
+      st = shell_act_capture(p->source, (size_t)value.start + value.length,
+                             value, &value, &lost);
+      if (st != SHELL_DEP_OK)
+        return st;
+      st = act_store(&m->jobs, p->source,
+                     (act_binding_t){.name = op->capture, .value = value});
+      if (st != SHELL_DEP_OK)
+        return st;
+      m->report.captures++;
+      m->report.trimmed += lost;
+      write_event(m, op, op->capture, values.fields[0]);
+      binding_event(m, op->capture);
+      current = (act_completion_t){0};
+      continue;
+    }
     if (op->kind == ACT_PRINT_SET) {
       act_values_t values;
       shell_dep_error_t st =
@@ -2555,8 +2584,14 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   }
   if (op.kind == ACT_REQUEST) {
     const char *s = p->source;
-    if (p->scalar_output && spelling(s, r->head, "printf") && r->count >= 3 &&
-        r->words->role == ACT_LITERAL && spelling(s, r->words[0].bytes, "-v")) {
+    if (r->capture.length) {
+      if (!spelling(s, r->head, "printf") || !r->count)
+        return SHELL_DEP_EUNMODELED;
+      op.kind = ACT_CAPTURE_PRINT;
+      op.capture = r->capture;
+    } else if (p->scalar_output && spelling(s, r->head, "printf") &&
+               r->count >= 3 && r->words->role == ACT_LITERAL &&
+               spelling(s, r->words[0].bytes, "-v")) {
       op.kind = ACT_PRINT_SET;
     } else if (p->scalar_output && function && spelling(s, r->head, "local") &&
                r->count &&
@@ -2983,6 +3018,53 @@ static shell_dep_error_t compound_setup(act_program_t *p, act_op_t *op,
   }
   return SHELL_DEP_OK;
 }
+/* A capture is an entire assignment, not a component of a command
+ * prefix. Scan one complete word, then lower exactly one inner request. */
+static shell_dep_error_t capture_word(act_program_t *p, unsigned at,
+                                      unsigned end, bool function,
+                                      shell_source_span_t iterator,
+                                      act_link_t link, act_request_t *tail,
+                                      bool *found) {
+  *found = false;
+  const char *s = p->source;
+  unsigned eq = at;
+  while (eq < end && (shell_ascii_alnum((unsigned char)s[eq]) || s[eq] == '_'))
+    eq++;
+  if (end - eq < 4 || memcmp(s + eq, "=$(", 3))
+    return SHELL_DEP_OK;
+  *found = true;
+  shell_source_span_t name = {at, eq - at};
+  if (!identifier(s, name) ||
+      !shell_builtin_plain_scalar_name(s + at, name.length))
+    return SHELL_DEP_EUNMODELED;
+  size_t after;
+  if (!shell_source_skip_shell_word(s, end, at, &after) || after <= eq + 3u ||
+      after > end || s[after - 1u] != ')')
+    return SHELL_DEP_EUNMODELED;
+  unsigned stop = (unsigned)after - 1u;
+  act_request_t inner;
+  shell_dep_error_t st =
+      read_request(p->indexed_arrays, false, false, p->choices, NULL, s,
+                   eq + 3u, stop, iterator, &inner);
+  if (st != SHELL_DEP_OK)
+    return st;
+  if (inner.after != stop || inner.site.start + inner.site.length > stop ||
+      blanks(s, inner.site.start + inner.site.length, stop) != stop ||
+      inner.assign || inner.save || inner.local || inner.background ||
+      inner.override_path || inner.environment_name.length || inner.exporting ||
+      !spelling(s, inner.head, "printf"))
+    return SHELL_DEP_EUNMODELED;
+  inner.capture = name;
+  st = emit_request(p, &inner, link, function);
+  if (st != SHELL_DEP_OK)
+    return st;
+  if (p->ops[p->count - 1u].kind != ACT_CAPTURE_PRINT)
+    return SHELL_DEP_EUNMODELED;
+  st = connector(s, (unsigned)after, end, tail);
+  if (st != SHELL_DEP_OK || tail->background)
+    return SHELL_DEP_EUNMODELED;
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t
 compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
              unsigned end, bool function, shell_source_span_t iterator,
@@ -3284,6 +3366,18 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       link = request.next;
       at = newlines(s, request.after, end);
       continue;
+    }
+    if (p->scalar_output) {
+      bool found;
+      shell_dep_error_t capture =
+          capture_word(p, at, end, function, iterator, link, &request, &found);
+      if (capture != SHELL_DEP_OK)
+        return capture;
+      if (found) {
+        at = newlines(s, request.after, end);
+        link = request.next;
+        continue;
+      }
     }
     bool negate = s[at] == '!' && at + 1u < end &&
                   (s[at + 1u] == ' ' || s[at + 1u] == '\t');
