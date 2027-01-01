@@ -18,7 +18,8 @@ typedef enum {
   ACT_COUNT,
   ACT_MEMBER,
   ACT_KEYS,
-  ACT_VALUES
+  ACT_VALUES,
+  ACT_ELEMENT
 } act_role_t;
 typedef struct {
   act_role_t role;
@@ -735,4 +736,8 @@ shell_dep_error_t act_array_install(act_jobs_t *, const char *,
     SHELL_NONNULL(1, 2, 4);
 const act_array_t *act_array_get(const act_jobs_t *, const char *,
                                  shell_source_span_t) SHELL_NONNULL(1, 2);
+
+shell_dep_error_t act_element(const act_jobs_t *, const char *, act_word_t,
+                              shell_act_args_t, const act_cell_t **)
+    SHELL_NONNULL(1, 2, 5);
 #endif

@@ -98,3 +98,34 @@ const act_array_t *act_array_get(const act_jobs_t *state, const char *s,
   const act_binding_t *b = act_lookup(state, s, name);
   return b && b->kind == ACT_BIND_ARRAY ? state->arrays + b->token : NULL;
 }
+
+static shell_dep_error_t key_value(const act_jobs_t *state, const char *s,
+                                   act_word_t w, shell_act_args_t args,
+                                   shell_source_span_t *out) {
+  shell_source_span_t key = w.fallback;
+  if (w.other == ACT_NAMED) {
+    const act_binding_t *b = act_lookup(state, s, key);
+    if (!b || b->kind != ACT_BIND_BYTES)
+      return SHELL_DEP_EUNMODELED;
+    key = b->value;
+  } else if (w.other == ACT_INDEX) {
+    if (w.index < 1 || (unsigned)w.index > args.count)
+      return SHELL_DEP_EUNMODELED;
+    key = args.fields[w.index - 1];
+  } else if (w.other != ACT_LITERAL)
+    return SHELL_DEP_EUNMODELED;
+  *out = key;
+  return SHELL_DEP_OK;
+}
+shell_dep_error_t act_element(const act_jobs_t *state, const char *s,
+                              act_word_t w, shell_act_args_t args,
+                              const act_cell_t **out) {
+  const act_array_t *map = act_array_get(state, s, w.bytes);
+  if (!map)
+    return SHELL_DEP_EUNMODELED;
+  shell_source_span_t key;
+  shell_dep_error_t st = key_value(state, s, w, args, &key);
+  if (st != SHELL_DEP_OK)
+    return st;
+  return act_array_find(map, s, key, out);
+}
