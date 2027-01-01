@@ -72,7 +72,7 @@ act_completion_t act_complete(unsigned char raw, bool errexit, bool tested,
 /* A bounded, source-backed instruction arena. Child ranges are half-open;
  * incoming is the list connector owned by the current instruction. All
  * indices and field spans are established by lowering, not by the model. */
-enum { ACT_OPS = 96, ACT_WORDS = 192, ACT_STEPS = 512 };
+enum { ACT_FILES = 16, ACT_OPS = 96, ACT_WORDS = 192, ACT_STEPS = 512 };
 typedef enum {
   ACT_REQUEST,
   ACT_FIXED,
@@ -348,4 +348,8 @@ shell_dep_error_t act_writer_statement(const char *source, unsigned start,
                                        unsigned end, shell_source_span_t owner,
                                        act_op_t *op, unsigned *after)
     SHELL_NONNULL(1, 5, 6);
+
+shell_dep_error_t act_read_index(const char *source, shell_source_span_t path,
+                                 const shell_act_file_t *files, unsigned count,
+                                 unsigned *out) SHELL_NONNULL(1, 5);
 #endif

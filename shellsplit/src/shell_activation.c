@@ -1849,3 +1849,25 @@ shell_dep_error_t act_writer_statement(const char *s, unsigned start,
   *after = tail.after;
   return SHELL_DEP_OK;
 }
+
+shell_dep_error_t act_read_index(const char *s, shell_source_span_t path,
+                                 const shell_act_file_t *files, unsigned count,
+                                 unsigned *out) {
+  if (count > ACT_FILES)
+    return SHELL_DEP_ETRUNC;
+  if (!path.length || s[path.start] != '/')
+    return SHELL_DEP_EUNMODELED;
+  unsigned found = count;
+  for (unsigned j = 0; j < count; ++j) {
+    const shell_act_file_t *f = files + j;
+    if (!same(s, path, f->path))
+      continue;
+    if (found != count || !f->object || !f->version)
+      return SHELL_DEP_EUNMODELED;
+    found = j;
+  }
+  if (found == count)
+    return SHELL_DEP_EUNMODELED;
+  *out = found;
+  return SHELL_DEP_OK;
+}

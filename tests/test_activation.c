@@ -2075,7 +2075,25 @@ static void workspace_belongs_to_the_launch_not_the_callee(void) {
   st_policy_free(p);
 }
 
+static void read_binding_needs_exact_evidence(void) {
+  const char *s = "/a/b /a /a/b";
+  shell_act_file_t files[] = {{.path = FIELD(0, 4), .object = 9, .version = 7},
+                              {.path = FIELD(5, 2), .object = 4, .version = 2}};
+  unsigned index = 99;
+  CHECK(act_read_index(s, FIELD(8, 4), files, 2, &index) == SHELL_DEP_OK &&
+        index == 0);
+  files[1].path = FIELD(8, 4);
+  CHECK(act_read_index(s, FIELD(0, 4), files, 2, &index) ==
+        SHELL_DEP_EUNMODELED);
+  files[0].version = 0;
+  CHECK(act_read_index(s, FIELD(0, 4), files, 1, &index) ==
+        SHELL_DEP_EUNMODELED);
+  CHECK(act_read_index(s, FIELD(1, 3), files, 1, &index) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  read_binding_needs_exact_evidence();
   workspace_belongs_to_the_launch_not_the_callee();
   overlapping_workers_need_disjoint_complete_writes();
   write_index_reuses_joined_keys_not_live_ones();

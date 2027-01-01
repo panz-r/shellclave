@@ -77,6 +77,14 @@ typedef struct {
   unsigned char before_action, action_raw;
 } shell_act_report_t;
 
+/* Trusted, stable successful read of exactly body at absolute path.
+ * Both spans refer to the caller's immutable source bank. Nonzero opaque
+ * identities denote an object and its particular content version, not
+ * a pathname digest. No filesystem operation is performed. */
+typedef struct {
+  shell_source_span_t path, body;
+  uint64_t object, version;
+} shell_act_file_t;
 /* Opt-in static evaluation of bounded activation sources, not execution
  * permission or general graph admission. Start in the documented clean
  * noninteractive Bash profile, errexit off unless the source prefix sets
@@ -118,6 +126,7 @@ shell_dep_error_t shell_act_analyze(const char *source, size_t length,
                                     shell_act_model_fn model, void *context,
                                     shell_act_report_t *report)
     SHELL_NONNULL(1, 3, 4, 6);
+
 #ifdef __cplusplus
 }
 #endif
