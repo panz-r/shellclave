@@ -25,7 +25,31 @@ static void positional_windows_preserve_field_identity(void) {
         !out.count);
 }
 
+static void mixed_expansion_keeps_empty_members(void) {
+  shell_source_span_t data[] = {FIELD(1, 0), FIELD(2, 2), FIELD(5, 1)};
+  shell_act_args_t args = {data, 3};
+  act_word_t words[] = {{.role = ACT_INDEX, .index = 1},
+                        {.role = ACT_VECTOR, .index = 2},
+                        {.role = ACT_LITERAL, .bytes = FIELD(7, 1)},
+                        {.role = ACT_ITERATOR}};
+  act_values_t v;
+  CHECK(act_expand(words, 4, args, data + 2, &v) == SHELL_DEP_OK &&
+        v.count == 5 && !v.fields[0].length && v.fields[1].start == 2 &&
+        v.fields[3].start == 7 && v.fields[4].start == 5);
+  words[0].index = 4;
+  CHECK(act_expand(words, 2, args, NULL, &v) == SHELL_DEP_EUNMODELED &&
+        v.count == 5);
+  words[0].role = ACT_VECTOR;
+  CHECK(act_expand(words, 2, args, NULL, &v) == SHELL_DEP_OK && v.count == 2);
+  words[0].index = 1;
+  words[1].index = 1;
+  shell_source_span_t full[SHELL_ACT_ARGS] = {0};
+  CHECK(act_expand(words, 2, (shell_act_args_t){full, SHELL_ACT_ARGS}, NULL,
+                   &v) == SHELL_DEP_ETRUNC);
+}
+
 int main(void) {
+  mixed_expansion_keeps_empty_members();
   positional_windows_preserve_field_identity();
   return 0;
 }

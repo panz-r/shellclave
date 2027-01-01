@@ -23,3 +23,47 @@ shell_dep_error_t shell_act_slice(shell_act_args_t args, int offset,
                             limited && length < n ? length : n};
   return SHELL_DEP_OK;
 }
+
+shell_dep_error_t act_expand(const act_word_t *words, unsigned count,
+                             shell_act_args_t args,
+                             const shell_source_span_t *iterator,
+                             act_values_t *out) {
+  act_values_t v = {0};
+  if (count > SHELL_ACT_ARGS)
+    return SHELL_DEP_ETRUNC;
+  for (unsigned i = 0; i < count; ++i) {
+    const act_word_t *w = words + i;
+    shell_act_args_t part = {0};
+    switch (w->role) {
+    case ACT_LITERAL:
+      part = (shell_act_args_t){&w->bytes, 1};
+      break;
+    case ACT_ITERATOR:
+      if (!iterator)
+        return SHELL_DEP_EUNMODELED;
+      part = (shell_act_args_t){iterator, 1};
+      break;
+    case ACT_INDEX:
+      if (w->index < 1 || (unsigned)w->index > args.count)
+        return SHELL_DEP_EUNMODELED;
+      part = (shell_act_args_t){args.fields + w->index - 1, 1};
+      break;
+    case ACT_VECTOR: {
+      shell_dep_error_t e =
+          shell_act_slice(args, w->index, w->limited, w->length, &part);
+      if (e != SHELL_DEP_OK)
+        return e;
+      break;
+    }
+    default:
+      return SHELL_DEP_EUNMODELED;
+    }
+    if (part.count > SHELL_ACT_ARGS - v.count)
+      return SHELL_DEP_ETRUNC;
+    if (part.count)
+      memcpy(v.fields + v.count, part.fields, part.count * sizeof *part.fields);
+    v.count += part.count;
+  }
+  *out = v;
+  return SHELL_DEP_OK;
+}
