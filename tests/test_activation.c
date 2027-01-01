@@ -25292,7 +25292,29 @@ directory_choice_drives_path_grants_and_has_no_direct_default(void) {
   st_policy_free(p);
 }
 
+static void
+worker_directory_does_not_redirect_a_sibling_or_the_waiting_shell(void) {
+  const char *s = "f(){ cd /other; bin/x; }; f & bin/x; wait/work";
+  unsigned n = 41;
+  shell_act_navigation_t loc = {.cwd = FIELD(n, 5)};
+  shell_act_entry_t e = clean;
+  e.location = &loc;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  loc.change = nav_answer;
+  e.fixed_jobs = true;
+  shell_act_candidate_t table[] = {{"/other/bin/x", 12, 1},
+                                   {"/work/bin/x", 11, 2}};
+  shell_act_search_t search = {.candidates = table, .count = 2};
+  e.search = &search;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(r.launches == 1 && seen.count == 2 && seen.executables[0] == 1 &&
+        seen.executables[1] == 2 && r.cwd.start == n);
+}
+
 int main(void) {
+  worker_directory_does_not_redirect_a_sibling_or_the_waiting_shell();
   directory_choice_drives_path_grants_and_has_no_direct_default();
   relative_directory_change_retargets_binary_search();
   function_changes_parent_directory_unless_executed_in_a_child();

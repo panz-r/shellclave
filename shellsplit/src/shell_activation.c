@@ -954,6 +954,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (p->on_fork)
         p->on_fork(m->context, token, op->site, m->report.requests);
       act_completion_t child = current;
+      shell_source_span_t saved_cwd = m->jobs.cwd;
       bool saved_execfail = m->execfail;
       unsigned parent_mode = m->mode, parent_options = m->options;
       shell_source_span_t parent_path = m->path;
@@ -972,6 +973,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       m->fds = parent_fds;
       memcpy(m->jobs.saved, m->parent, saved * sizeof *m->parent);
       m->jobs.bindings = saved;
+      m->jobs.cwd = saved_cwd;
       m->execfail = saved_execfail;
       m->mode = parent_mode;
       m->options = parent_options;
@@ -1198,7 +1200,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       goto complete_command;
     }
     if (op->kind == ACT_CD) {
-      if (m->worker || m->stage || !p->location || !p->location->change)
+      if (m->stage || !p->location || !p->location->change)
         return SHELL_DEP_EUNMODELED;
       const shell_act_navigation_t *nav = p->location;
       act_values_t paths;
