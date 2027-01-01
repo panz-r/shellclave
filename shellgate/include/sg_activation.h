@@ -1632,6 +1632,7 @@ typedef struct {
   bool elapsed;      /* Compare upper bounds under a declared window. */
   uint64_t
       initial; /* Keep these service entry bits correlated with each trace. */
+  uint64_t live, durable; /* Selected final service fact masks. */
 } sg_act_view_t;
 typedef struct {
   sg_effect_status_t status;
