@@ -33130,7 +33130,23 @@ static void exit_latest_match(void) {
         seen.last_match[0].group == 1 && seen.width[0] == 4);
 }
 
+static void exit_lazy_branch(void) {
+  const char *s =
+      "x=; trap 'ack \"${x:-$missing}\" \"${x:+sent}\"' EXIT; x=late";
+  shell_act_entry_t e = exit_entry;
+  e.parameter_choices = true;
+  st_policy_t *a = shape("ack late sent");
+  sg_act_form_t f = {.shape = a, .role = SG_ACT_EXIT_FIELD, .key = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "x=; trap 'ack \"${x:-$missing}\" \"${x:+sent}\"' EXIT";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(a);
+}
+
 int main(void) {
+  exit_lazy_branch();
   exit_latest_match();
   exit_array_elements();
   exit_array_windows();

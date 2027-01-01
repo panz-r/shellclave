@@ -2153,9 +2153,9 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         a.protected_value = w->limited;
         a.name = w->bytes;
         act_registration_t *slot = m->registration.slots + j;
-        if (w->role == ACT_MATCH || w->role == ACT_VECTOR ||
-            w->role == ACT_VALUES || w->role == ACT_KEYS ||
-            w->role == ACT_ELEMENT) {
+        if (w->role == ACT_CHOICE || w->role == ACT_MATCH ||
+            w->role == ACT_VECTOR || w->role == ACT_VALUES ||
+            w->role == ACT_KEYS || w->role == ACT_ELEMENT) {
           a.name = (shell_source_span_t){0};
           a.kind = ACT_EXIT_LOOKUP;
           *slot = (act_registration_t){.action = a, .window = w};
@@ -3965,6 +3965,50 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
         }
         continue;
       }
+      if (slot->window && slot->window->role == ACT_CHOICE) {
+        if (total == SHELL_ACT_ARGS)
+          return SHELL_DEP_ETRUNC;
+        const act_frame_t *last = m.terminal_args ? m.terminal_args : &m.root;
+        if (p->uses_read && (slot->window->index || slot->window->other_index))
+          return SHELL_DEP_EUNMODELED;
+        act_word_t chosen;
+        st = act_choose(&m.jobs, p->source, *slot->window,
+                        (shell_act_args_t){last->values.fields + last->offset,
+                                           last->values.count - last->offset},
+                        &chosen);
+        if (st)
+          return st;
+        unsigned j = total++;
+        evidence[j].phase = SHELL_ACT_EXIT_LATE;
+        act_registration_t live = {0};
+        if (chosen.role == ACT_INDEX) {
+          st = exit_positional(last, (unsigned)chosen.index, &live);
+          if (st)
+            return st;
+          fields[j] = live.registered;
+          evidence[j].position = live.position;
+        } else if (chosen.role == ACT_NAMED) {
+          const act_binding_t *b = act_lookup(&m.jobs, p->source, chosen.bytes);
+          if (!b || b->kind != ACT_BIND_BYTES)
+            return SHELL_DEP_EUNMODELED;
+          fields[j] = b->value;
+          evidence[j].name = chosen.bytes;
+          live.origin = b->origin;
+          live.supplier = b->supplier;
+          live.match = b->match;
+          live.row = b->row;
+        } else
+          fields[j] = chosen.bytes;
+        matches[j] = live.match;
+        rows[j] = live.row;
+        suppliers[j] = live.supplier;
+        if (live.origin.pattern.length) {
+          live.origin.first = j;
+          live.origin.word = k + 1;
+          origins[used++] = live.origin;
+        }
+        continue;
+      }
       if (slot->window) {
         if (p->uses_read)
           return SHELL_DEP_EUNMODELED;
@@ -4779,6 +4823,12 @@ static shell_dep_error_t exit_words(act_program_t *p, shell_source_span_t word,
     }
     if (s[word.start] == 39 && act_match_word(s, part, true, &window)) {
       p->uses_matches = true;
+      p->words[p->used++] = window;
+      ++op->count;
+      continue;
+    }
+    if (s[word.start] == 39 && p->choices &&
+        act_choice_decode(s, part, &window)) {
       p->words[p->used++] = window;
       ++op->count;
       continue;
