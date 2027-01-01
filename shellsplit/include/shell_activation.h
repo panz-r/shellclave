@@ -141,6 +141,10 @@ typedef struct shell_act_iteration {
   /* Optional watched array cell at the nonnegative entry index.
    * A missing cell is distinct from a present empty value. */
   shell_source_span_t watched_array, watched_cell;
+  /* Sparse domain population at initialization and stability at guard
+   * probes. No index-sized bitmap or copy of the cell vector. */
+  unsigned watched_population;
+  bool domain_known, domain_stable;
   unsigned watched_version;
   bool present;
   /* Arithmetic body owner; zeros at submission root. */

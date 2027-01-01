@@ -3088,6 +3088,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       visit.invocation = m->call          ? m->call->entry
                          : p->positionals ? *p->positionals
                                           : (shell_act_args_t){0};
+      unsigned array_epoch = m->jobs.array_clock;
       while (ctl.phase != SHELL_ARITH_FOR_CONTROL_DONE) {
         if (ctl.phase != SHELL_ARITH_FOR_CONTROL_BODY) {
           if (m->report.steps == ACT_STEPS)
@@ -3133,6 +3134,24 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
             visit.counter = p->counter_name;
           if (phase == SHELL_ARITH_FOR_CONDITION || p->on_counter)
             act_counter_sample(&m->jobs, p->source, &visit);
+          if (p->counter_array.length && p->on_counter &&
+              phase != SHELL_ARITH_FOR_ADVANCE) {
+            const act_array_t *domain =
+                act_array_get(&m->jobs, p->source, p->counter_array);
+            if (phase == SHELL_ARITH_FOR_INITIALIZE && domain) {
+              visit.domain_known = true;
+              visit.watched_population = domain->count;
+              array_epoch = m->jobs.array_clock;
+            }
+            visit.domain_stable =
+                domain && domain->count == visit.watched_population;
+            if (visit.domain_stable && array_epoch != m->jobs.array_clock)
+              for (unsigned j = 0; j < domain->count; ++j)
+                if (domain->cells[j].version > array_epoch) {
+                  visit.domain_stable = false;
+                  break;
+                }
+          }
           if (p->on_counter) {
             st = p->on_counter(m->context, &visit, phase, &value,
                                m->report.requests);
