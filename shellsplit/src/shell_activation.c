@@ -194,6 +194,7 @@ typedef struct {
   struct {
     act_action_t action;
     unsigned count;
+    shell_act_install_t install;
     act_registration_t slots[SHELL_ACT_ARGS];
   } registration;
   /* First terminating call owns the positional view. No subsequent
@@ -2236,6 +2237,37 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           return st;
       }
       ++m->report.action_writes;
+      shell_act_install_t *t = &m->registration.install;
+      *t = (shell_act_install_t){
+          .kind = kind == ACT_EXIT_DEFAULT  ? SHELL_ACT_TRAP_RESET
+                  : kind == ACT_EXIT_IGNORE ? SHELL_ACT_TRAP_IGNORE
+                                            : SHELL_ACT_TRAP_INSTALL,
+          .site = op->site,
+          .command = op->head,
+          .serial = m->report.action_writes,
+          .step = m->report.steps,
+          .requests = m->report.requests,
+          .activation = m->activations[m->stack.depth],
+          .depth = m->stack.depth,
+          .pass = m->iteration ? m->iteration->id : 0,
+          .dispatch = m->dispatch ? m->dispatch->identity : 0,
+          .arm = m->dispatch ? m->dispatch->entry : 0,
+          .cwd = m->jobs.cwd,
+          .mask_known = m->jobs.creation != 0,
+          .mask = m->jobs.creation ? m->jobs.creation - 1u : 0,
+          .words = m->registration.count};
+      for (unsigned j = 0; j < t->words; ++j) {
+        const act_registration_t *b = m->registration.slots + j;
+        if (b->action.kind == ACT_EXIT_CAPTURE)
+          t->captured |= 1u << j;
+        if (b->action.kind == ACT_EXIT_LOOKUP)
+          t->late |= 1u << j;
+        if (b->window &&
+            (b->window->role == ACT_VECTOR || b->window->role == ACT_VALUES ||
+             b->window->role == ACT_KEYS ||
+             (b->window->role == ACT_MATCH && b->window->limited)))
+          t->vectors |= 1u << j;
+      }
       current = (act_completion_t){.byte = op->negated ? 1u : 0u};
       continue;
     }
@@ -4234,6 +4266,7 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
     request.matches = matches;
     request.rows = rows;
     request.suppliers = suppliers;
+    request.installation = &m.registration.install;
     request.exit_fields = evidence;
     if (m.registration.count && reg->action.name.length) {
       request.captured = reg->action.kind == ACT_EXIT_CAPTURE;

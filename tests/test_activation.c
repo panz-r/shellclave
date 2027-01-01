@@ -105,6 +105,7 @@ static void canonical_call_fields_do_not_reparse_values(void) {
 typedef struct {
   unsigned count;
   shell_act_match_ref_t match[128], last_match[128];
+  shell_act_install_t installed;
   unsigned width[128];
   unsigned case_match[128];
   unsigned match_guard[128];
@@ -152,6 +153,8 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
   }
   if (r->args.count && r->suppliers)
     s->input_supplier[n] = r->suppliers[0];
+  if (r->installation)
+    s->installed = *r->installation;
   s->joined[n] = r->join ? r->join->owner : 0;
   CHECK(r->ordinal == n && n < 128);
   if (r->decision) {
@@ -33264,7 +33267,24 @@ static void exit_composite_values(void) {
   st_policy_free(a);
 }
 
+static void exit_registration_identity(void) {
+  const char *s = "f(){ for x in A B; do case $x in *) trap \"ack -- $x\" EXIT "
+                  ";; esac; done; }; trap '' EXIT; f";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.exit_actions = true;
+  e.extended_loops = e.case_dispatch = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && seen.installed.serial == 3 &&
+        seen.installed.pass == 2 && seen.installed.activation == 1 &&
+        seen.installed.dispatch == 2 && seen.installed.captured == 2 &&
+        !seen.depth[0] && s[seen.arg[0]] == '-');
+}
+
 int main(void) {
+  exit_registration_identity();
   exit_composite_values();
   exit_live_counts();
   exit_status_time();

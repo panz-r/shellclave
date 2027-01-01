@@ -173,6 +173,23 @@ typedef struct {
   bool synthetic, status; /* Computed field; status marks an exact byte. */
 } shell_act_exit_field_t;
 typedef enum {
+  SHELL_ACT_TRAP_INSTALL,
+  SHELL_ACT_TRAP_IGNORE,
+  SHELL_ACT_TRAP_RESET
+} shell_act_trap_kind_t;
+/* The actual reached write. No borrowed pointers to an unwound frame.
+ * Word masks select source operands before vector expansion; bit zero
+ * is the first data word. Serial and step are one-based; requests
+ * counts prior requests, not a byte offset. */
+typedef struct {
+  shell_act_trap_kind_t kind;
+  shell_source_span_t site, command, cwd;
+  unsigned serial, step, requests, activation, depth, pass, dispatch, arm;
+  unsigned words, captured, late, vectors;
+  unsigned mask;
+  bool mask_known;
+} shell_act_install_t;
+typedef enum {
   SHELL_ACT_INHERITED,
   SHELL_ACT_INPUT,
   SHELL_ACT_TRUNCATE,
@@ -477,6 +494,8 @@ typedef struct {
   bool handoff; /* A successful exec; model supplies successor status. */
   bool drain;   /* Raw provider byte describes completion after EOF only. */
   /* Callback-lifetime evidence parallel to args on EXIT requests. */
+  const shell_act_install_t
+      *installation; /* Only at EXIT; callback lifetime. */
   const shell_act_exit_field_t *exit_fields;
   /* For a named first field only: separate registration snapshot and actual
    * execution argument. */
