@@ -7701,7 +7701,18 @@ static void overwritten_opens_remain_observable(void) {
         seen.out_fd[0] == 2);
 }
 
+static void detached_numbers_are_arguments(void) {
+  unsigned pos = 99, dst = 9;
+  CHECK(act_fd_prefix("02>log", 0, 6, &pos, &dst) && pos == 2 && dst == 2);
+  CHECK(!act_fd_prefix("2 >log", 0, 6, &pos, &dst));
+  CHECK(!act_fd_prefix("10>log", 0, 6, &pos, &dst));
+  CHECK(act_fd_prefix("<a", 0, 2, &pos, &dst) && !dst && !pos);
+  CHECK(act_fd_prefix(">a", 0, 2, &pos, &dst) && dst == 1 && !pos);
+  CHECK(!act_fd_prefix("99999999999>x", 0, 13, &pos, &dst));
+}
+
 int main(void) {
+  detached_numbers_are_arguments();
   overwritten_opens_remain_observable();
   worker_null_input_is_not_parent_stdin();
   failed_builtin_setup_never_credits_true();

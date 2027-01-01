@@ -1,4 +1,5 @@
 #include "shell_activation_internal.h"
+#include "shell_source_internal.h"
 #include <string.h>
 
 shell_dep_error_t act_fd_seed(unsigned read_mask, unsigned write_mask,
@@ -111,6 +112,19 @@ shell_dep_error_t act_setup(const act_program_t *p, const act_op_t *op,
     }
   }
   return SHELL_DEP_OK;
+}
+bool act_fd_prefix(const char *s, unsigned at, unsigned end, unsigned *pos,
+                   unsigned *dst) {
+  size_t after;
+  uint32_t n;
+  shell_source_io_number_t type =
+      shell_source_parse_io_number(s, at, end, &after, &n);
+  if (type == SHELL_SOURCE_IO_NUMBER_OVERFLOW || n >= SHELL_ACT_FDS ||
+      after == end || (s[after] != '<' && s[after] != '>'))
+    return false;
+  *pos = (unsigned)after;
+  *dst = type == SHELL_SOURCE_IO_NUMBER_VALID ? n : (unsigned)(s[after] == '>');
+  return true;
 }
 /* Bash classifies the whole simple command before the fork's
  * null-input step. File input and update count even on another fd.
