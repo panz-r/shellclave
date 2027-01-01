@@ -1480,6 +1480,11 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
             .extent = data.count,
             .explicit_data = explicit_data.count != 0,
             .step = scan};
+        if (!scan.raw || scan.marker) {
+          shell_source_span_t control = data.fields[pos.index - 1u];
+          control.length = scan.marker ? 2u : pos.offset + 1u;
+          m->jobs.scanner.event.control = control;
+        }
         if (p->on_scan) {
           st = p->on_scan(m->context, p->source, &m->jobs.scanner.event,
                           m->call);

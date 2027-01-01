@@ -2927,6 +2927,16 @@ static shell_dep_error_t parser_visit(void *opaque, const char *s,
   const sg_act_parser_rule_t *q = a->rule->parser;
   if (v->worker || v->child || !parser_owner(q, call))
     return SHELL_DEP_OK;
+  if (q->deny_control && v->control.length) {
+    if (!a->rule->data)
+      return SHELL_DEP_EUNMODELED;
+    uint64_t bad = sg_act_classes(a->rule->data, v->control) & q->deny_control;
+    if (bad && a->result.finding == SG_ACT_CLEAR) {
+      note(a, SG_ACT_PARSER_CLASS, v->site, v->ordinal);
+      a->result.origin = v->control;
+      a->result.classes = bad;
+    }
+  }
   unsigned k = v->activation / 64u;
   uint64_t bit = UINT64_C(1) << (v->activation % 64u);
   if ((q->grammar.length &&

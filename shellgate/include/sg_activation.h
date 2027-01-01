@@ -866,6 +866,8 @@ typedef struct {
   const sg_act_outcomes_t
       *once; /* Selected option bytes may occur once
               * per activation, including visits after a reset. */
+  /* Source classes require a complete rule.data projection. */
+  uint64_t deny_control; /* Dash, selected option prefix and -- only. */
 } sg_act_parser_rule_t;
 struct sg_act_companion {
   bool dispatched, by_argument; /* Innermost case must match this option
@@ -1908,6 +1910,7 @@ typedef enum {
   SG_ACT_OPTION_OMITTED,
   SG_ACT_PARSER_INCOMPLETE,
   SG_ACT_PARSER_SKIPPED,
+  SG_ACT_PARSER_CLASS,
   SG_ACT_PARSER_FORM,
   SG_ACT_PARSER_STALE,
   SG_ACT_DIRECTORY,
