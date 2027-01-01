@@ -19466,7 +19466,22 @@ static void unset_expands_empty_not_unknown(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void presence_observes_shadow_and_restoration(void) {
+  const char *s = "f(){ local x; [[ -v x ]] && wrong; x=; [[ -v x ]] && "
+                  "local_ok; }; x=outer; f; [[ $x == outer ]]";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = true;
+  e.extended_loops = true;
+  e.scalar_output = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(!r.status && seen.count == 1);
+}
+
 int main(void) {
+  presence_observes_shadow_and_restoration();
   unset_expands_empty_not_unknown();
   quoted_star_and_dynamic_rhs_are_literals();
   conditional_selects_one_exact_scalar();

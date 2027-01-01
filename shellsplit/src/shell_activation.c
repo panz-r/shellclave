@@ -583,6 +583,22 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
                   bool *truth) {
   const act_program_t *p = m->program;
   const char *s = p->source;
+  if (q->predicate == SHELL_CONDITIONAL_VARIABLE_SET) {
+    shell_source_span_t name = {(unsigned)q->operands[0],
+                                (unsigned)q->operand_lengths[0]};
+    if (!identifier(s, name) ||
+        !shell_builtin_plain_scalar_name(s + name.start, name.length))
+      return SHELL_DEP_EUNMODELED;
+    const act_binding_t *b = act_lookup(&m->jobs, s, name);
+    if (known_unset(m, name))
+      *truth = false;
+    else if (b && !b->latent &&
+             (b->kind == ACT_BIND_BYTES || b->kind == ACT_BIND_RESULT))
+      *truth = true;
+    else
+      return SHELL_DEP_EUNMODELED;
+    return SHELL_DEP_OK;
+  }
   shell_conditional_value_t values[2] = {{0}};
   for (unsigned j = 0; j < q->operand_count; ++j) {
     shell_source_span_t x = {(unsigned)q->operands[j],
@@ -3360,6 +3376,7 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t
     if (node.operation != SHELL_CONDITION_PRIMARY ||
         (pred != SHELL_CONDITIONAL_STRING_NONEMPTY &&
          pred != SHELL_CONDITIONAL_STRING_EMPTY &&
+         pred != SHELL_CONDITIONAL_VARIABLE_SET &&
          pred != SHELL_CONDITIONAL_STRING_EQUAL &&
          pred != SHELL_CONDITIONAL_STRING_NOT_EQUAL))
       return SHELL_DEP_EUNMODELED;
