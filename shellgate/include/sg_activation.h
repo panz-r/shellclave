@@ -868,6 +868,10 @@ typedef struct {
               * per activation, including visits after a reset. */
   /* Source classes require a complete rule.data projection. */
   uint64_t deny_control; /* Dash, selected option prefix and -- only. */
+  uint64_t require_grammar,
+      require_destination; /* Every byte must
+                            * have all required classes, not merely intersect
+                            * one mark. */
 } sg_act_parser_rule_t;
 struct sg_act_companion {
   bool dispatched, by_argument; /* Innermost case must match this option

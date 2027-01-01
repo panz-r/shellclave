@@ -27195,7 +27195,42 @@ parser_marks_separate_the_option_prefix_from_its_attached_payload(void) {
   st_policy_free(z);
 }
 
+static void
+parser_grammar_trust_requires_every_byte_of_the_actual_binding(void) {
+  const char *s = "spec=ab:; key=opt; getopts \"$spec\" \"$key\" -aOPTARG?";
+  unsigned n = 44;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.scalar_output = true;
+  e.case_dispatch = true;
+  e.bank_size = strlen(s);
+  st_policy_t *p = shape("quiet"), *b = shape("emit *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = p}, {.shape = b, .key = 1}, {.shape = z}};
+  sg_act_parser_rule_t policy = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .parser = &policy};
+  sg_act_mark_t marks[] = {{.span = FIELD(5, 2), .classes = 1},
+                           {.span = FIELD(14, 3), .classes = 2}};
+  sg_act_data_t data = {.marks = marks, .count = 2};
+  rule.data = &data;
+  policy.require_grammar = 1;
+  policy.require_destination = 2;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_PARSER_CLASS && got.origin.start == 5 &&
+        got.classes == 1);
+  marks[0].span.length = 3;
+  CHECK(sg_act_paths(s, n, &e, &rule).complete);
+  marks[1].span.length = 2;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).origin.start == 14);
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  parser_grammar_trust_requires_every_byte_of_the_actual_binding();
   parser_marks_separate_the_option_prefix_from_its_attached_payload();
   one_shot_option_is_not_rearmed_by_a_second_reset_in_the_same_call();
   forced_case_fallthrough_is_not_an_option_match();

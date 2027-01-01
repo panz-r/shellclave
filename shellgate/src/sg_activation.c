@@ -2927,6 +2927,21 @@ static shell_dep_error_t parser_visit(void *opaque, const char *s,
   const sg_act_parser_rule_t *q = a->rule->parser;
   if (v->worker || v->child || !parser_owner(q, call))
     return SHELL_DEP_OK;
+  if (q->require_grammar || q->require_destination) {
+    if (!a->rule->data)
+      return SHELL_DEP_EUNMODELED;
+    shell_source_span_t parts[] = {v->spec, v->target};
+    uint64_t need[] = {q->require_grammar, q->require_destination};
+    for (unsigned j = 0; j < 2; j++)
+      if (need[j]) {
+        uint64_t missing = need[j] & ~sg_act_covered(a->rule->data, parts[j]);
+        if (missing && a->result.finding == SG_ACT_CLEAR) {
+          note(a, SG_ACT_PARSER_CLASS, v->site, v->ordinal);
+          a->result.origin = parts[j];
+          a->result.classes = missing;
+        }
+      }
+  }
   if (q->deny_control && v->control.length) {
     if (!a->rule->data)
       return SHELL_DEP_EUNMODELED;
