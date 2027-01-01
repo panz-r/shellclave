@@ -5237,7 +5237,29 @@ static void loop_calls_may_rebind_the_current_item(void) {
         seen.arg[1] == seen.arg[3]);
 }
 
+static void arity_comparison_uses_remaining_fields(void) {
+  const char *s = "f(){ (( $# == 2 )) && op \"$@\"; shift; (( $# <= 1 )) && op "
+                  "\"$1\"; }; f *.x"
+                  "a.xb.x";
+  unsigned n = 72;
+  shell_source_span_t names[] = {FIELD(72, 3), FIELD(75, 3)};
+  shell_act_directory_t dir = {.names = names, .count = 2};
+  shell_act_entry_t e = clean;
+  e.directory = &dir;
+  e.bank_size = strlen(s);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 2 && seen.fields[0] == 2 && seen.fields[1] == 1 &&
+        seen.arg[1] == n + 3);
+  const char *bad = "f(){ (( $# == 01 )); }; f";
+  CHECK(shell_act_analyze(bad, strlen(bad), &clean, observe, &seen, &report) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  arity_comparison_uses_remaining_fields();
   loop_calls_may_rebind_the_current_item();
   loop_items_follow_the_original_expansion();
   scalar_copy_keeps_the_unmatched_origin();

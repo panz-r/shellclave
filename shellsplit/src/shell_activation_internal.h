@@ -117,6 +117,7 @@ typedef enum {
   ACT_LOCALE,
   ACT_LENGTH,
   ACT_ARITY,
+  ACT_ARITY_COMPARE,
   ACT_RETURN_LAST
 } act_kind_t;
 typedef struct {

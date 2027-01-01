@@ -136,6 +136,7 @@ shell_dep_error_t shell_act_netargv(const shell_act_request_t *r, char *bytes,
 }
 
 static unsigned active_count(uint32_t bits);
+static bool length_compare(size_t n, act_compare_t op, unsigned limit);
 typedef struct {
   const act_program_t *program;
   shell_act_model_fn model;
@@ -585,6 +586,12 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       raw = 0;
     } else if (op->kind == ACT_GLOB_TEST) {
       raw = (m->options & op->value) == op->value ? 0u : 1u;
+    } else if (op->kind == ACT_ARITY_COMPARE) {
+      if (!frame && !m->reading)
+        return SHELL_DEP_EUNMODELED;
+      raw = length_compare(args.count, (act_compare_t)op->value, op->count)
+                ? 0u
+                : 1u;
     } else if (op->kind == ACT_ARITY) {
       if (!m->stack.depth && !m->reading)
         return SHELL_DEP_EUNMODELED;
@@ -1514,18 +1521,24 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   return SHELL_DEP_OK;
 }
 static bool length_predicate(const char *s, unsigned pos, unsigned end,
-                             act_op_t *op) {
-  if (end - pos < 6u || memcmp(s + pos, "${#", 3u))
-    return false;
-  unsigned begin = pos + 3u;
-  pos = begin;
-  while (pos < end && s[pos] != '}')
-    ++pos;
-  shell_source_span_t name = {begin, pos - begin};
-  if (pos == end || !identifier(s, name) ||
-      !shell_builtin_plain_scalar_name(s + begin, name.length))
-    return false;
-  pos = blanks(s, pos + 1u, end);
+                             act_op_t *op, bool function) {
+  bool arity = function && end - pos >= 2 && !memcmp(s + pos, "$#", 2);
+  shell_source_span_t name = {0};
+  if (arity)
+    pos = blanks(s, pos + 2, end);
+  else {
+    if (end - pos < 6u || memcmp(s + pos, "${#", 3u))
+      return false;
+    unsigned begin = pos + 3u;
+    pos = begin;
+    while (pos < end && s[pos] != '}')
+      ++pos;
+    name = (shell_source_span_t){begin, pos - begin};
+    if (pos == end || !identifier(s, name) ||
+        !shell_builtin_plain_scalar_name(s + begin, name.length))
+      return false;
+    pos = blanks(s, pos + 1u, end);
+  }
   if (pos == end)
     return false;
   char c = s[pos++];
@@ -1545,7 +1558,7 @@ static bool length_predicate(const char *s, unsigned pos, unsigned end,
   unsigned limit;
   if (!slice_decimal(s, end, &pos, &limit) || blanks(s, pos, end) != end)
     return false;
-  op->kind = ACT_LENGTH;
+  op->kind = arity ? ACT_ARITY_COMPARE : ACT_LENGTH;
   op->value = (unsigned char)compare;
   op->head = name;
   op->count = limit;
@@ -1663,7 +1676,7 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       if (function && end_expr - q >= 2u && s[q] == '$' && s[q + 1] == '#' &&
           blanks(s, q + 2u, (unsigned)end_expr) == end_expr)
         item.kind = ACT_ARITY;
-      else if (!length_predicate(s, q, (unsigned)end_expr, &item))
+      else if (!length_predicate(s, q, (unsigned)end_expr, &item, function))
         return SHELL_DEP_EUNMODELED;
       p->ops[p->count++] = item;
       shell_dep_error_t err = connector(s, (unsigned)after, end, &request);
