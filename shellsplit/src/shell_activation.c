@@ -371,6 +371,9 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (edge.reason != ACT_FALLTHROUGH && edge.reason != ACT_ABORT &&
           edge.reason != ACT_TERMINATE && edge.reason != ACT_RETURN)
         return SHELL_DEP_EUNMODELED;
+      m->report.child_exits += edge.reason == ACT_TERMINATE;
+      m->report.child_aborts += edge.reason == ACT_ABORT;
+      m->report.child_returns += edge.reason == ACT_RETURN;
       raw = edge.byte;
       forwarded = edge.forwarded;
       goto complete_command;
@@ -635,6 +638,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       }
       current = (act_completion_t){
           .byte = op->kind == ACT_TERMINATE_LAST ? current.byte : raw,
+          .forwarded = op->kind == ACT_TERMINATE_LAST ? current.forwarded : 0,
           .reason = ACT_TERMINATE};
       break;
     }

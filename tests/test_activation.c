@@ -11889,7 +11889,23 @@ static void negated_children_suppress_inner_errexit(void) {
         !seen.tested[2] && !seen.forwarded[2] && !r.aborted);
 }
 
+static void child_exit_is_a_result_not_a_parent_termination(void) {
+  const char *s = "f(){ ( return 3 ); alpha; }; f; ( beta; exit ); case $? in "
+                  "7) gamma;; esac";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.subshells = true;
+  e.case_dispatch = true;
+  seen.status[1] = 7;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 3 && seen.forwarded[2] == 2 && !r.explicit_exit &&
+        r.child_returns == 1 && r.child_exits == 1);
+}
+
 int main(void) {
+  child_exit_is_a_result_not_a_parent_termination();
   negated_children_suppress_inner_errexit();
   preparation_survives_but_does_not_enter_child();
   scope_flow_does_not_confuse_siblings();

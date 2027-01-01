@@ -249,6 +249,8 @@ typedef struct {
   unsigned requests, steps, calls, peak_depth;
   /* Synchronous child shells only. Counts exclude skipped groups. */
   unsigned children, peak_children;
+  /* Child termination modes before caller negation or errexit. */
+  unsigned child_exits, child_aborts, child_returns;
   unsigned pipelines,
       stages; /* Reached foreground groups and attempted leaves. */
   unsigned actions;
