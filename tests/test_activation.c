@@ -949,7 +949,34 @@ static void negated_activation_observes_the_raw_request(void) {
   st_policy_free(use);
 }
 
+static void shifted_recursion_keeps_entry_and_restore_separate(void) {
+  const char *s =
+      "f(){ (( $# )) || return 0; alpha \"$1\"; shift; f \"$@\"; }; f A B C";
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &clean, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 3 && report.calls == 4 && s[seen.arg[0]] == 'A' &&
+        s[seen.arg[2]] == 'C');
+  s = "f(){ shift 2 || alpha \"$1\"; }; f A";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &clean, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && s[seen.arg[0]] == 'A');
+  s = "f(){ if shift; then alpha \"$1\"; fi; beta \"$1\"; }; f A B";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &clean, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 2 && s[seen.arg[0]] == 'B' && seen.arg[1] == seen.arg[0]);
+  s = "set -e; f(){ shift; alpha; }; f";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &clean, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        report.aborted && report.status == 1 && !seen.count);
+}
+
 int main(void) {
+  shifted_recursion_keeps_entry_and_restore_separate();
   negated_activation_observes_the_raw_request();
   sibling_workers_cannot_spend_each_others_credits();
   explicit_release_is_keyed_and_status_sensitive();

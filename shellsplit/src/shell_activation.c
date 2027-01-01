@@ -78,13 +78,15 @@ shell_dep_error_t act_enter(act_stack_t *s, unsigned definition,
     const act_frame_t *prior = &s->frames[k - 1u];
     if (prior->definition != definition)
       continue;
-    if (values->count >= prior->values.count)
+    if (values->count >= prior->entry_count)
       return SHELL_DEP_EUNMODELED;
     break;
   }
   act_frame_t *f = &s->frames[s->depth++];
   f->definition = definition;
   f->tested = tested;
+  f->offset = 0;
+  f->entry_count = values->count;
   f->values.count = values->count;
   memcpy(f->values.fields, values->fields,
          values->count * sizeof *values->fields);
@@ -149,12 +151,13 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                               act_completion_t *out) {
   const act_program_t *p = m->program;
   act_completion_t current = *out;
-  shell_act_args_t args = {0};
-  if (m->stack.depth) {
-    const act_values_t *v = &m->stack.frames[m->stack.depth - 1u].values;
-    args = (shell_act_args_t){v->fields, v->count};
-  }
   for (unsigned i = first; i < end; ++i) {
+    act_frame_t *frame =
+        m->stack.depth ? &m->stack.frames[m->stack.depth - 1u] : NULL;
+    shell_act_args_t args =
+        frame ? (shell_act_args_t){frame->values.fields + frame->offset,
+                                   frame->values.count - frame->offset}
+              : (shell_act_args_t){0};
     if (m->report.steps == ACT_STEPS)
       return SHELL_DEP_ETRUNC;
     ++m->report.steps;
@@ -268,6 +271,12 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         }
       }
       raw = args.count ? last.byte : 0;
+    } else if (op->kind == ACT_SHIFT) {
+      if (!frame)
+        return SHELL_DEP_EUNMODELED;
+      raw = op->value > args.count ? 1u : 0u;
+      if (!raw)
+        frame->offset += op->value;
     } else if (op->kind == ACT_ARITY) {
       if (!m->stack.depth)
         return SHELL_DEP_EUNMODELED;
@@ -663,7 +672,21 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   }
   if (op.kind == ACT_REQUEST) {
     const char *s = p->source;
-    if (spelling(s, r->head, "wait")) {
+    if (spelling(s, r->head, "shift")) {
+      if (!function || r->count > 1)
+        return SHELL_DEP_EUNMODELED;
+      unsigned value = 1, cursor = 0;
+      if (r->count) {
+        const act_word_t *arg = r->words;
+        if (arg->role != ACT_LITERAL ||
+            !slice_decimal(s + arg->bytes.start, arg->bytes.length, &cursor,
+                           &value) ||
+            cursor != arg->bytes.length || value > 255u)
+          return SHELL_DEP_EUNMODELED;
+      }
+      op.kind = ACT_SHIFT;
+      op.value = (unsigned char)value;
+    } else if (spelling(s, r->head, "wait")) {
       if (function)
         return SHELL_DEP_EUNMODELED;
       op.kind = ACT_WAIT;

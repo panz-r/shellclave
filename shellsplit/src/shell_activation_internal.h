@@ -26,6 +26,7 @@ shell_dep_error_t act_expand(const act_word_t *words, unsigned count,
 typedef struct {
   unsigned definition;
   act_values_t values;
+  unsigned offset, entry_count;
   bool tested;
 } act_frame_t;
 typedef struct {
@@ -69,6 +70,7 @@ typedef enum {
   ACT_RETURN_BYTE,
   ACT_IF,
   ACT_FOR,
+  ACT_SHIFT,
   ACT_ARITY,
   ACT_RETURN_LAST
 } act_kind_t;
