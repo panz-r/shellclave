@@ -481,10 +481,12 @@ typedef struct {
   /* Off: count requests. On: only raw success mutates the selected
    * side of the stack. Unsuccessful restores leave their credit live. */
   bool successful_save, successful_restore;
+  bool single_handler; /* With check_handlers, at most one per dispatch. */
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
   SG_ACT_HANDLER,
+  SG_ACT_EXTRA_HANDLER,
   SG_ACT_FLOW_MISSING,
   SG_ACT_FLOW_DISPATCH,
   SG_ACT_FLOW_SCOPE,
@@ -535,6 +537,8 @@ typedef struct {
   sg_effect_status_t status;
   shell_dep_error_t analysis;
   sg_act_finding_t finding;
+  unsigned
+      handlers; /* Number of eligible direct and delegated handler events. */
   unsigned dispatch_id; /* Zero for a handler outside a selected dispatch. */
   unsigned char prior_status; /* SG_ACT_FLOW_STATUS, with other_ordinal. */
   unsigned attempts, distinct_attempts;

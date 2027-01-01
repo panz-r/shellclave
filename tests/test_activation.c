@@ -7323,7 +7323,30 @@ static void handler_payload_uses_dispatch_snapshot(void) {
   st_policy_free(b);
 }
 
+static void fallthrough_spends_a_second_handler_slot(void) {
+  const char *s = "case normal in n*) enqueue ;& normal) enqueue ;; esac";
+  shell_act_entry_t e = clean;
+  e.case_dispatch = true;
+  st_policy_t *a = shape("page_team"), *b = shape("enqueue");
+  sg_effect_operand_bytes_t normal = {"normal", 6};
+  sg_act_handler_t handler = {.subjects = &normal, .count = 1};
+  sg_act_form_t forms[] = {{.shape = a}, {.shape = b, .handler = &handler}};
+  sg_act_rule_t rule = {.forms = forms, .count = 2, .check_handlers = true};
+  rule.single_handler = true;
+  sg_act_result_t r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_EXTRA_HANDLER && r.dispatch_id == 1 &&
+        r.ordinal == 1);
+  s = "for x in normal normal; do case $x in normal) enqueue ;; esac; done";
+  e.extended_loops = true;
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.handlers == 2 &&
+        r.report.dispatches == 2);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  fallthrough_spends_a_second_handler_slot();
   handler_payload_uses_dispatch_snapshot();
   a_compatible_subject_is_not_a_tested_arm();
   handler_scope_follows_the_selected_case();

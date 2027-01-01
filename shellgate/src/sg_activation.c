@@ -136,6 +136,7 @@ typedef struct {
   unsigned decisions;
   size_t *remaining;
   sg_act_result_t result;
+  uint16_t handled[ACT_STEPS + 1];
   evidence_t evidence[2 * SHELL_ACT_EVENTS];
   unsigned evidence_count;
   uint16_t events[ACT_STEPS + 1], successes[ACT_STEPS + 1];
@@ -686,6 +687,16 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
     allowed =
         visit->length == form->key.length &&
         !memcmp(visit->subject, r->source + form->key.start, visit->length);
+  }
+  if (allowed) {
+    ++a->result.handlers;
+    if (++a->handled[visit->identity] > 1 && a->rule->single_handler &&
+        a->result.finding == SG_ACT_CLEAR) {
+      note(a, SG_ACT_EXTRA_HANDLER, r->site, r->ordinal);
+      a->result.dispatch_id = visit->identity;
+      if (delegated)
+        a->result.helper = r->executable;
+    }
   }
   if (!allowed && a->result.finding == SG_ACT_CLEAR) {
     note(a, SG_ACT_HANDLER, r->site, r->ordinal);
