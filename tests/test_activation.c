@@ -246,7 +246,36 @@ static void implicit_for_takes_snapshot_and_last_completed_status(void) {
         r.steps == 3);
 }
 
+static void tested_call_does_not_suppress_then_branch(void) {
+  act_program_t p = {
+      .source = "a b c",
+      .entry = 2,
+      .count = 5,
+      .errexit = true,
+      .definitions = 1,
+      .defs = {{.end = 2}},
+      .ops = {{.head = FIELD(0, 1)},
+              {.head = FIELD(2, 1)},
+              {.kind = ACT_IF, .then_start = 4, .else_start = 5, .end = 5},
+              {.kind = ACT_CALL},
+              {.head = FIELD(4, 1)}}};
+  seen_t s = {.status = {3, 0, 9}};
+  shell_act_report_t r;
+  CHECK(act_analyze(&p, observe, &s, &r) == SHELL_DEP_OK && s.count == 3 &&
+        s.tested[0] && s.tested[1] && !s.tested[2] && r.aborted &&
+        r.status == 9);
+  p.ops[1].incoming = ACT_AND;
+  s = (seen_t){.status = {3}};
+  CHECK(act_analyze(&p, observe, &s, &r) == SHELL_DEP_OK && s.count == 1 &&
+        !r.aborted && !r.status);
+  p.ops[2].else_start = 4;
+  s = (seen_t){.status = {3, 7}};
+  CHECK(act_analyze(&p, observe, &s, &r) == SHELL_DEP_OK && s.count == 2 &&
+        r.aborted && r.status == 7);
+}
+
 int main(void) {
+  tested_call_does_not_suppress_then_branch();
   implicit_for_takes_snapshot_and_last_completed_status();
   recursive_base_stops_before_missing_argument();
   return_unwinds_one_frame_not_the_parent();

@@ -170,7 +170,30 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       current = act_complete(raw, p->errexit, context.tested, true);
       break;
     }
-    if (op->kind == ACT_FOR) {
+    if (op->kind == ACT_IF) {
+      act_completion_t branch = current;
+      shell_dep_error_t st =
+          walk(m, body, op->then_start, true, iterator, &branch);
+      if (st != SHELL_DEP_OK)
+        return st;
+      if (branch.reason != ACT_FALLTHROUGH) {
+        *out = branch;
+        return SHELL_DEP_OK;
+      }
+      unsigned from = branch.byte ? op->else_start : op->then_start,
+               until = branch.byte ? op->end : op->else_start;
+      if (from < until) {
+        st = walk(m, from, until, context.tested, iterator, &branch);
+        if (st != SHELL_DEP_OK)
+          return st;
+        if (branch.reason != ACT_FALLTHROUGH) {
+          *out = branch;
+          return SHELL_DEP_OK;
+        }
+        raw = branch.byte;
+      } else
+        raw = 0;
+    } else if (op->kind == ACT_FOR) {
       if (!m->stack.depth)
         return SHELL_DEP_EUNMODELED;
       act_completion_t last = current;
@@ -234,11 +257,11 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       ++m->report.requests;
     } else if (op->kind != ACT_FIXED)
       return SHELL_DEP_EUNMODELED;
-    /* An iteration already applied errexit at its
+    /* A selected arm or iteration already applied errexit at its
      * reached commands. A skipped AND/OR suffix can leave a nonzero
      * status without an exit. Do not retest it at a compound boundary.
      * A function invocation, in contrast, is a new simple command. */
-    bool compound = op->kind == ACT_FOR;
+    bool compound = op->kind == ACT_IF || op->kind == ACT_FOR;
     current = act_complete(raw, p->errexit, context.tested || compound, false);
     if (current.reason != ACT_FALLTHROUGH)
       break;

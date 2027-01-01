@@ -64,6 +64,7 @@ typedef enum {
   ACT_FIXED,
   ACT_CALL,
   ACT_RETURN_BYTE,
+  ACT_IF,
   ACT_FOR,
   ACT_ARITY,
   ACT_RETURN_LAST
@@ -72,7 +73,7 @@ typedef struct {
   act_kind_t kind;
   act_link_t incoming;
   shell_source_span_t site, head;
-  unsigned words, count, definition, end;
+  unsigned words, count, definition, end, then_start, else_start;
   unsigned char value;
 } act_op_t;
 typedef struct {
