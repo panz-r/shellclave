@@ -580,6 +580,7 @@ typedef struct {
       environment; /* Nonempty: one exact inherited or local launch name. */
   const sg_act_outcomes_t *visible; /* NULL observes all attempts, otherwise
                                        only matching results. */
+  bool executable; /* Needs a proved search identity, not a basename. */
 } sg_act_public_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {

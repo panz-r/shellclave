@@ -19994,7 +19994,41 @@ static void outcome_filter_controls_activity_count(void) {
   st_policy_free(b);
 }
 
+static void public_executable_separates_path_overrides(void) {
+  const char *x = "PATH=/a; tick", *y = "PATH=/b; tick";
+  shell_act_entry_t e = clean;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  st_policy_t *p = shape("tick"), *b = shape("private");
+  sg_act_public_t pub = {.label = 1}, second = {.label = 2};
+  (void)second;
+  sg_act_form_t f[] = {{.shape = p, .expose = &pub}, {.shape = b}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_world_t left = {x, strlen(x), &e, &rule},
+                 right = {y, strlen(y), &e, &rule};
+  sg_act_view_t view = {0};
+  shell_act_candidate_t table[] = {{"/a/tick", 7, 11}, {"/b/tick", 7, 22}};
+  shell_act_search_t search = {
+      .candidates = table, .count = 2, .path = "/a", .length = 2};
+  e.search = &search;
+  pub.executable = true;
+  sg_act_difference_t d = sg_act_compare(&left, &right, &view);
+  CHECK(d.status == SG_EFFECT_MATCH);
+  table[1].identity = 11;
+  d = sg_act_compare(&left, &right, &view);
+  CHECK(d.status == SG_EFFECT_NO_MATCH);
+  search.count = 1;
+  d = sg_act_compare(&left, &right, &view);
+  CHECK(d.status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+  st_policy_free(b);
+}
+
 int main(void) {
+  public_executable_separates_path_overrides();
   outcome_filter_controls_activity_count();
   launch_projection_distinguishes_empty_from_absent();
   distinct_failures_can_share_a_public_class();
