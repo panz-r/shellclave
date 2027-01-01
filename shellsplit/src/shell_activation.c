@@ -1065,6 +1065,18 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         raw = 0;
       }
     } else if (op->kind == ACT_FIXED) {
+      if (op->actions) {
+        shell_act_fds_t local = m->fds;
+        bool ok;
+        shell_dep_error_t st =
+            act_setup(p, op, &m->jobs, args, &m->report, &local, &ok);
+        if (st != SHELL_DEP_OK)
+          return st;
+        if (!ok) {
+          raw = 1;
+          goto complete_command;
+        }
+      }
       unsigned k = op->value ? 1u : op->head.length == 1 ? 2u : 0u;
       unsigned flag = 1u << k;
       if (!(m->report.fixed_used & flag))
