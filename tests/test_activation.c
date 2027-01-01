@@ -10358,7 +10358,32 @@ static void loop_choices_are_resolved_once_per_owner(void) {
         seen.count == 1 && seen.fields[0] == 1);
 }
 
+static void case_choice_is_not_recomputed_after_a_write(void) {
+  shell_act_entry_t e = clean;
+  e.parameter_choices = true;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  const char *s;
+  e.case_dispatch = true;
+  s = "X=; case \"${X:-a}\" in a) X=b ;;& a) alpha ;; b) beta ;; esac";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && report.arms == 2);
+  s = "case \"${1:+yes}\" in \"\") alpha ;; esac";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1);
+  s = "case \"${X:-a}\" in a) alpha ;; esac";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) !=
+            SHELL_DEP_OK &&
+        !seen.count);
+}
+
 int main(void) {
+  case_choice_is_not_recomputed_after_a_write();
   loop_choices_are_resolved_once_per_owner();
   choice_stores_restore_outer_values();
   quoted_choices_supply_only_the_reached_argument();
