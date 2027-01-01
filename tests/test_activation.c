@@ -22846,7 +22846,28 @@ static void saved_case_does_not_inherit_the_latest_join(void) {
         seen.joined[3] == 2);
 }
 
+static void function_return_propagates_only_proved_wait_bytes(void) {
+  const char *s =
+      "inner(){ wait -n; rc=$?; true; return \"$rc\"; }; outer(){ inner; }; "
+      "fake(){ wait -n; return 7; }; alpha & if outer; then ok; else bad; fi; "
+      "beta & if fake; then ok; else bad; fi";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.fixed_jobs = true;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.next_jobs = true;
+  seen.status[0] = seen.status[2] = 7;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 4 && seen.wait_guard[1] == 1 && !seen.wait_guard[3]);
+}
+
 int main(void) {
+  function_return_propagates_only_proved_wait_bytes();
   saved_case_does_not_inherit_the_latest_join();
   wait_guard_is_not_a_stale_join_snapshot();
   function_local_wait_destination_restores_outer_handle();

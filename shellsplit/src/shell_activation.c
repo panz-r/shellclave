@@ -944,7 +944,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     }
     if (op->negated)
       context.tested = true;
-    unsigned forwarded = 0, compared = 0;
+    unsigned forwarded = 0, compared = 0, joined_token = 0;
     bool setup_failed = false;
     unsigned char raw = op->value;
     if (op->kind == ACT_PRINT_STREAM) {
@@ -1600,9 +1600,11 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         forwarded = chosen_member.source;
       } else if (word->role == ACT_RESULT) {
         raw = current.byte;
+        joined_token = current.joined;
         forwarded = current.forwarded;
       } else if (saved && saved->kind == ACT_BIND_RESULT) {
         raw = saved->result.byte;
+        joined_token = saved->result.joined;
         forwarded = saved->result.source;
       } else {
         act_values_t values;
@@ -1637,8 +1639,11 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         return SHELL_DEP_EUNMODELED;
       if (op->kind == ACT_RETURN_LAST)
         raw = current.byte;
+      if (op->kind == ACT_RETURN_LAST)
+        joined_token = current.joined;
       unsigned origin = current.forwarded;
       current = act_complete(raw, p->errexit, context.tested, true);
+      current.joined = joined_token;
       current.forwarded = op->kind == ACT_RETURN_LAST ? origin : forwarded;
       break;
     }
@@ -2214,6 +2219,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         break;
       }
       raw = child.byte;
+      joined_token = child.joined;
       forwarded = child.forwarded;
     } else if (op->kind == ACT_CALL) {
       act_globs_t call;
@@ -2321,6 +2327,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         break;
       }
       raw = child.byte;
+      joined_token = child.joined;
       forwarded = child.forwarded;
     } else if (op->kind == ACT_REQUEST || op->kind == ACT_DRAIN) {
       if (op->kind == ACT_DRAIN) {
@@ -2493,6 +2500,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                     op->kind == ACT_UNTIL;
     current = act_complete(raw, p->errexit,
                            context.tested || compound || m->stage, false);
+    if (!op->negated)
+      current.joined = joined_token;
     current.compared = compared;
     if (op->kind == ACT_REQUEST && !op->negated && !setup_failed &&
         !op->declare_capture && !op->exporting)
