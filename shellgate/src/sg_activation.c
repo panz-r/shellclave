@@ -2500,6 +2500,12 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
     note(a, SG_ACT_REAP_PRODUCER, r->site, r->ordinal);
     return SHELL_DEP_OK;
   }
+  if (q->once && (a->result.collected & bit)) {
+    if (a->result.finding == SG_ACT_CLEAR)
+      a->result.joined_worker = token;
+    note(a, SG_ACT_REAP_REUSED, r->site, r->ordinal);
+    return SHELL_DEP_OK;
+  }
   a->result.collected |= bit;
   return SHELL_DEP_OK;
 }
