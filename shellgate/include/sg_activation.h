@@ -1951,6 +1951,9 @@ typedef struct {
   bool private_workers; /* Allow hidden worker requests when only the parent is
                            observable. No visible worker requests or worker open
                            projections. No wall-clock claim. */
+  bool completions;     /* Requires reap. Project each individually reported
+                           selected key and wait status together in parent
+                           observation order. Bare wait supplies no key. */
 } sg_act_view_t;
 typedef struct {
   sg_effect_status_t status;

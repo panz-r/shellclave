@@ -24059,7 +24059,45 @@ private_forks_never_serialize_worker_activity_as_public_events(void) {
   st_policy_free(z);
 }
 
+static void equal_join_key_and_status_sets_can_have_different_pairings(void) {
+  const char *s = "render A & a=$!; failjob B & b=$!; wait -n; wait -n";
+  shell_act_entry_t e = job_entry;
+  e.next_jobs = true;
+  e.saved_results = true;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  st_policy_t *p = shape("render *"), *b = shape("inspect *"),
+              *z = shape("failjob *");
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .role = SG_ACT_JOB},
+                       {.shape = b, .key = 1},
+                       {.shape = z, .key = 1, .role = SG_ACT_JOB, .raw = 7}};
+  sg_act_rule_t rule = {.forms = f, .count = 3};
+  sg_act_reap_t reap = {0};
+  rule.reap = &reap;
+  f[1].collect = true;
+  sg_act_paths_t paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.routes == 2);
+  const char *y = "failjob A & render B & wait -n; wait -n";
+  sg_act_world_t left = {s, strlen(s), &e, &rule},
+                 right = {y, strlen(y), &e, &rule};
+  sg_act_view_t view = {.private_workers = true, .result = true};
+  sg_act_difference_t d = sg_act_compare(&left, &right, &view);
+  CHECK(d.status == SG_EFFECT_NO_MATCH && d.left_unique == 2);
+  view.completions = true;
+  d = sg_act_compare(&left, &right, &view);
+  CHECK(d.status == SG_EFFECT_MATCH);
+  view.budget = 3;
+  d = sg_act_compare(&left, &right, &view);
+  CHECK(d.status == SG_EFFECT_UNKNOWN && d.analysis == SHELL_DEP_ETRUNC);
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  equal_join_key_and_status_sets_can_have_different_pairings();
   private_forks_never_serialize_worker_activity_as_public_events();
   wait_choice_changes_the_live_conflict_frontier();
   width_counts_workers_once_across_repeated_writes();

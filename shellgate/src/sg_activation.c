@@ -2465,8 +2465,8 @@ static SHELL_NONNULL(1, 2, 4) shell_dep_error_t
 static bool permits_byte(const sg_act_outcomes_t *set, unsigned char raw) {
   return !set || (set->bits[raw / 64u] & (UINT64_C(1) << (raw % 64u)));
 }
-static void audit_retire(void *opaque, const shell_act_join_t *join,
-                         unsigned ordinal) {
+static void audit_retire(void *opaque, const char *s,
+                         const shell_act_join_t *join, unsigned ordinal) {
   audit_t *a = opaque;
   const sg_act_reap_t *q = a->rule->reap;
   if (q->before_next && a->result.due && a->result.finding == SG_ACT_CLEAR) {
@@ -2487,6 +2487,13 @@ static void audit_retire(void *opaque, const shell_act_join_t *join,
   if (q->limit_backlog && pending > q->backlog)
     note(a, SG_ACT_REAP_BACKLOG, join->site, ordinal);
   if (selected & owner) {
+    if (a->trace && a->trace->view->completions && !a->trace->error) {
+      unsigned src = a->launches[join->owner - 1].ordinal;
+      shell_source_span_t key = a->stage_keys[src].key;
+      a->trace->error = sg_trace_put(a->trace, 34, s + key.start, key.length);
+      if (!a->trace->error)
+        a->trace->error = sg_trace_put(a->trace, 35, &join->raw, 1);
+    }
     a->launches[join->owner - 1].destination = join->destination;
     a->launches[join->owner - 1].status = join->raw;
     a->launches[join->owner - 1].next = join->next;

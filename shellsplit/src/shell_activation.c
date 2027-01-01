@@ -1563,7 +1563,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                .raw = joined.byte,
                                .retired = prior & ~m->jobs.live};
         if (p->on_retire)
-          p->on_retire(m->context, &m->report.last_join, m->report.requests);
+          p->on_retire(m->context, p->source, &m->report.last_join,
+                       m->report.requests);
         if (p->on_join)
           p->on_join(m->context, prior & ~m->jobs.live, op->site,
                      m->report.requests);
