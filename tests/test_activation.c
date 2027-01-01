@@ -9250,7 +9250,38 @@ static void stage_callbacks_are_not_a_sequential_proof(void) {
   st_policy_free(c);
 }
 
+static void a_late_option_change_cannot_authorize_an_earlier_pipe(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  e.foreground_pipes = true;
+  st_policy_t *a = shape("alpha"), *b = shape("beta"), *c = shape("gamma");
+  sg_act_form_t f[] = {{.shape = a, .raw = 7}, {.shape = b}, {.shape = c}};
+  sg_act_pipeline_rule_t pipes = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .pipeline = &pipes};
+  const char *s;
+  sg_act_result_t r;
+  f[0].raw = 0;
+  pipes.require_pipefail = true;
+  s = "alpha | beta; set -o pipefail";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_PIPE_OPTION && r.pipeline_id == 1);
+  s = "set -o pipefail; alpha | beta";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = "set -o pipefail; alpha | beta; set +o pipefail; alpha | beta";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_PIPE_OPTION && r.pipeline_id == 2);
+  s = "true || alpha | beta";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  st_policy_free(a);
+  st_policy_free(b);
+  st_policy_free(c);
+}
+
 int main(void) {
+  a_late_option_change_cannot_authorize_an_earlier_pipe();
   stage_callbacks_are_not_a_sequential_proof();
   endpoint_masks_distinguish_closed_displaced_and_duplicated();
   case_stage_producer_is_not_the_pipeline_tail();

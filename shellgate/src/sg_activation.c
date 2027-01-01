@@ -981,12 +981,24 @@ static shell_dep_error_t handler_event(audit_t *a, const shell_act_request_t *r,
   }
   return SHELL_DEP_OK;
 }
+static void pipe_note(audit_t *a, const shell_act_pipeline_t *run,
+                      sg_act_finding_t finding, unsigned member) {
+  if (a->result.finding != SG_ACT_CLEAR)
+    return;
+  note(a, finding, run->site,
+       member && run->requests[member - 1] ? run->requests[member - 1] - 1u
+                                           : 0);
+  a->result.pipeline_id = run->identity;
+  a->result.member = member;
+}
 static shell_dep_error_t begin_pipeline(void *opaque,
                                         const shell_act_pipeline_t *run) {
   audit_t *a = opaque;
   (void)run;
   if (!a->rule->pipeline)
     return SHELL_DEP_EUNMODELED;
+  if (a->rule->pipeline->require_pipefail && !run->pipefail)
+    pipe_note(a, run, SG_ACT_PIPE_OPTION, 0);
   return SHELL_DEP_OK;
 }
 static shell_dep_error_t apply_request(const shell_act_request_t *r,

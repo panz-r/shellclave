@@ -391,6 +391,7 @@ typedef struct {
  * Independent alternatives require explicit Cartesian feasibility. */
 typedef struct {
   bool independent;
+  bool require_pipefail; /* Check before any stage, even for an all-zero run. */
 } sg_act_pipeline_rule_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -544,6 +545,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_PIPE_OPTION,
   SG_ACT_SETUP,
   SG_ACT_OPEN_LIMIT,
   SG_ACT_MISSING_OPEN,
@@ -621,9 +623,11 @@ typedef struct {
   unsigned target; /* One-based closure witness; zero for direct fields. */
   unsigned fd;     /* Final descriptor at a channel witness. */
   unsigned matched_opens; /* Successful required-open matches. */
-  unsigned output_keys;   /* Only with bound_outputs. */
-  unsigned open_serial;   /* One-based setup witness; on clobber, identifies the
-                             prior open. */
+  unsigned pipeline_id,
+      member;           /* One-based group and member at a pipeline witness. */
+  unsigned output_keys; /* Only with bound_outputs. */
+  unsigned open_serial; /* One-based setup witness; on clobber, identifies the
+                           prior open. */
   unsigned denied; /* Missing operation bits at the first access witness. */
   unsigned other_ordinal; /* Earlier lock edge or conflicting write. */
   unsigned output_count,
