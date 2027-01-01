@@ -2721,6 +2721,10 @@ typedef struct {
       must_claim_ranks, may_retire_ranks, must_retire_ranks;
   /* Independent extrema across completed route enumeration, not
    * evidence that the high bounds occur together on a single path. */
+  /* Independent bounds across complete routes: dynamic owners,
+   * total taken guards and the largest single-owner trip count. */
+  unsigned min_counted_loops, max_counted_loops, min_counted_bodies,
+      max_counted_bodies, min_peak_trips, max_peak_trips;
   unsigned min_handlers, max_handlers, min_selected_arms, max_selected_arms,
       min_peak_results, max_peak_results;
   unsigned min_peak_ranks, max_peak_ranks;

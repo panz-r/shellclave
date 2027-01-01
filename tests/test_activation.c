@@ -36337,7 +36337,45 @@ static void counter_attempt_projection(void) {
   }
 }
 
+static void counter_route_extrema(void) {
+  {
+    char bank[4096] = "for ((i=0;i<3;i++)); do hit \"$i\" || break; done";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    st_policy_t *a = shape("hit *");
+    sg_act_form_t f = {.shape = a};
+    sg_act_rule_t rule = {.forms = &f, .count = 1};
+    sg_act_counter_t q = {0};
+    rule.counter = &q;
+    f.pass_event = true;
+    f.key = 1;
+    sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
+    CHECK(got.status == SG_EFFECT_NO_MATCH);
+    f.alternative = true;
+    f.other = 7;
+    sg_act_paths_t paths = sg_act_paths(bank, n, &e, &rule);
+    CHECK(paths.complete && paths.routes == 4 && paths.min_counted_loops == 1 &&
+          paths.max_counted_loops == 1 && paths.min_counted_bodies == 1 &&
+          paths.max_counted_bodies == 3 && paths.min_peak_trips == 1 &&
+          paths.max_peak_trips == 3);
+    q.trip_limit = 2;
+    paths = sg_act_paths(bank, n, &e, &rule);
+    CHECK(!paths.complete && paths.status == SG_EFFECT_MATCH &&
+          !paths.max_counted_loops && !paths.max_peak_trips &&
+          !paths.min_counted_bodies);
+    st_policy_free(a);
+  }
+}
+
 int main(void) {
+  counter_route_extrema();
   counter_attempt_projection();
   counter_exit_projection();
   counter_header_projection();
