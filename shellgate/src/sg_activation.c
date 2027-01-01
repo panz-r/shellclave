@@ -3534,6 +3534,20 @@ static shell_dep_error_t tuple_event(audit_t *a, const shell_act_request_t *r,
       if (!allowed)
         tuple_note(a, r, SG_ACT_TUPLE_AXES, at + 1u);
     }
+    if (q->unique)
+      for (unsigned prior = q->first - 1u; prior < at; prior += q->width) {
+        bool equal = true;
+        for (unsigned k = 0; k < q->width; ++k)
+          if (!key_equal(r->source, r->args.fields[prior + k],
+                         r->args.fields[at + k])) {
+            equal = false;
+            break;
+          }
+        if (equal) {
+          tuple_note(a, r, SG_ACT_TUPLE_DUPLICATE, at + 1u);
+          break;
+        }
+      }
     ++a->result.checked_tuples;
     if (!ok)
       tuple_note(a, r, SG_ACT_TUPLE_DENIED, at + 1u);

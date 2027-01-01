@@ -30541,7 +30541,36 @@ static void product_axes_use_declared_boundaries_not_dashes(void) {
   st_policy_free(z);
 }
 
+static void duplicate_tuples_use_fieldwise_identity(void) {
+  char bank[4096] = "run {ab,a,ab,a} {ab,a}";
+  unsigned n = strlen(bank);
+  shell_source_span_t words[] = {FIELD(4, 11), FIELD(16, 6)};
+  shell_product_t records[2];
+  shell_product_table_t table = {0};
+  CHECK(shell_product_prepare(bank, n, sizeof bank, words, 2, records,
+                              &table) == SHELL_DEP_OK);
+  shell_act_entry_t e = clean;
+  e.products = &table;
+  e.bank_size = table.used;
+  st_policy_t *b = shape("run * * * * * *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = b}, {.shape = z}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  st_policy_t *allow = shape("ab a");
+  sg_act_tuples_t tuples = {.first = 1, .width = 1, .allowed = allow};
+  f[0].tuples = &tuples;
+  tuples.width = 2;
+  tuples.unique = true;
+  sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_TUPLE_DUPLICATE && got.tuple_field == 3);
+  tuples.unique = false;
+  CHECK(sg_act_evaluate(bank, n, &e, &rule).checked_tuples == 3);
+  st_policy_free(allow);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  duplicate_tuples_use_fieldwise_identity();
   product_axes_use_declared_boundaries_not_dashes();
   region_policy_catches_unapproved_cross_product_members();
   getopts_consumes_expanded_data_and_keeps_source_offset();
