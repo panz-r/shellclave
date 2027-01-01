@@ -156,6 +156,7 @@ typedef struct {
   } peer[SHELL_ACT_EVENTS];
   const shell_act_stage_t *stage;
   unsigned peer_count;
+  sg_act_outcomes_t pipeline_raw, pipeline_exposed;
   unsigned decisions;
   size_t *remaining;
   sg_act_result_t result;
@@ -1094,6 +1095,9 @@ static shell_dep_error_t close_pipeline(void *opaque,
                                         const shell_act_pipeline_t *run) {
   audit_t *a = opaque;
   const sg_act_pipeline_rule_t *rule = a->rule->pipeline;
+  a->pipeline_raw.bits[run->raw / 64u] |= UINT64_C(1) << (run->raw % 64u);
+  a->pipeline_exposed.bits[run->exposed / 64u] |= UINT64_C(1)
+                                                  << (run->exposed % 64u);
   if (rule->no_mask && run->masked && a->result.finding == SG_ACT_CLEAR) {
     unsigned j = shell_ctz64(run->failures);
     pipe_note(a, run, SG_ACT_PIPE_MASK, j + 1);
@@ -1790,6 +1794,9 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
     p.on_call = audit_function;
   uint64_t normal[4] = {0}, aborted[4] = {0};
   unsigned minimum = SHELL_ACT_EVENTS, maximum = 0, peak = 0;
+  sg_act_outcomes_t pipe_raw = {0}, pipe_exposed = {0};
+  unsigned min_groups = UINT32_MAX, max_groups = 0, min_masked = UINT32_MAX,
+           max_masked = 0;
   unsigned min_dispatches = UINT32_MAX, max_dispatches = 0,
            min_arms = UINT32_MAX, max_arms = 0, max_forced = 0;
   unsigned char choices[2 * SHELL_ACT_EVENTS + 2 * ACT_STEPS] = {0};
@@ -1828,6 +1835,18 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
     const shell_act_report_t *report = &a.result.report;
     uint64_t *plane = report->aborted ? aborted : normal;
     plane[report->status / 64u] |= UINT64_C(1) << (report->status % 64u);
+    for (unsigned j = 0; j < 4; j++) {
+      pipe_raw.bits[j] |= a.pipeline_raw.bits[j];
+      pipe_exposed.bits[j] |= a.pipeline_exposed.bits[j];
+    }
+    if (report->pipelines < min_groups)
+      min_groups = report->pipelines;
+    if (report->pipelines > max_groups)
+      max_groups = report->pipelines;
+    if (report->masked_pipelines < min_masked)
+      min_masked = report->masked_pipelines;
+    if (report->masked_pipelines > max_masked)
+      max_masked = report->masked_pipelines;
     if (report->dispatches < min_dispatches)
       min_dispatches = report->dispatches;
     if (report->dispatches > max_dispatches)
@@ -1864,6 +1883,12 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
       result.max_dispatches = max_dispatches;
       result.min_arms = min_arms;
       result.max_arms = max_arms;
+      result.pipeline_raw = pipe_raw;
+      result.pipeline_exposed = pipe_exposed;
+      result.min_pipelines = min_groups;
+      result.max_pipelines = max_groups;
+      result.min_masked = min_masked;
+      result.max_masked = max_masked;
       result.max_forced = max_forced;
       result.min_requests = minimum;
       result.max_requests = maximum;

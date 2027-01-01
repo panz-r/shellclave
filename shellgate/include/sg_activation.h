@@ -721,6 +721,10 @@ typedef struct {
    * sets as a complete result. Bounds count actual requests per route. */
   bool complete;
   uint64_t normal[4], aborted[4];
+  /* All completed groups, independent of the final shell byte. Sets
+   * are projections, not a reconstruction of feasible status tuples. */
+  sg_act_outcomes_t pipeline_raw, pipeline_exposed;
+  unsigned min_pipelines, max_pipelines, min_masked, max_masked;
   unsigned min_requests, max_requests, peak_pending;
   unsigned min_dispatches, max_dispatches, min_arms, max_arms, max_forced;
   sg_act_result_t witness;

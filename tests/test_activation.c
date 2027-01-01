@@ -10013,7 +10013,51 @@ static void shared_reads_do_not_erase_a_later_write_conflict(void) {
   st_policy_free(c);
 }
 
+static void complete_paths_report_intermediate_group_outcomes(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  e.foreground_pipes = true;
+  st_policy_t *a = shape("alpha"), *b = shape("beta"), *c = shape("gamma");
+  sg_act_form_t f[] = {{.shape = a, .raw = 7}, {.shape = b}, {.shape = c}};
+  sg_act_pipeline_rule_t pipes = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .pipeline = &pipes};
+  const char *s;
+  sg_act_result_t r;
+  e.pipefail = true;
+  f[0].alternative = true;
+  f[0].other = 0;
+  f[1].alternative = true;
+  f[1].other = 9;
+  unsigned char matrix[] = {7, 0, 0, 9};
+  sg_act_joint_t joint = {.bytes = matrix, .rows = 2, .width = 2};
+  pipes.joint = &joint;
+  (void)r;
+  sg_act_paths_t paths;
+  pipes.joint = NULL;
+  pipes.independent = true;
+  e.pipefail = false;
+  s = "alpha | beta; true";
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.routes == 4 && paths.normal[0] == 1 &&
+        paths.pipeline_raw.bits[0] == 513 && paths.min_pipelines == 1 &&
+        paths.max_masked == 1 && !paths.min_masked);
+  s = "alpha && ! beta | alpha";
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.min_pipelines == 0 &&
+        paths.max_pipelines == 1 && paths.pipeline_exposed.bits[0] == 3);
+  pipes.no_mask = true;
+  s = "alpha | beta";
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(!paths.complete && paths.status == SG_EFFECT_MATCH &&
+        !paths.pipeline_raw.bits[0] && !paths.pipeline_exposed.bits[0]);
+  st_policy_free(a);
+  st_policy_free(b);
+  st_policy_free(c);
+}
+
 int main(void) {
+  complete_paths_report_intermediate_group_outcomes();
   shared_reads_do_not_erase_a_later_write_conflict();
   prelaunch_outputs_are_not_lost_on_setup_failure();
   pipeline_members_are_concurrent_even_on_raw_failure();
