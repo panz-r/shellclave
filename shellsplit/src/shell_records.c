@@ -3,6 +3,7 @@
 #include "shell_builtin_internal.h"
 #include "shell_depgraph_internal.h"
 #include "shell_netstring.h"
+#include "shell_record_array_internal.h"
 #include <string.h>
 
 shell_record_status_t shell_record_domain(shell_record_bytes_t input,
@@ -557,6 +558,13 @@ static bool selected_field(const shell_record_guard_plan_t *plan,
 shell_record_status_t shell_record_guard_plan(shell_record_bytes_t guard,
                                               const shell_record_entry_t *entry,
                                               shell_record_guard_plan_t *out) {
+  return shell_record_activation_guard(guard, entry, out, NULL);
+}
+shell_record_status_t
+shell_record_activation_guard(shell_record_bytes_t guard,
+                              const shell_record_entry_t *entry,
+                              shell_record_guard_plan_t *out, bool *array) {
+  bool vector = false;
   if (guard.length > SHELL_RECORD_INPUT_LIMIT)
     return SHELL_RECORD_LIMITED;
   shell_record_bytes_t word;
@@ -601,6 +609,12 @@ shell_record_status_t shell_record_guard_plan(shell_record_bytes_t guard,
   unsigned first = 0;
   while (first < n && options[first].data[0] == '-') {
     shell_record_bytes_t option = options[first++];
+    if (array && (is_word(option, "-a") || is_word(option, "-ra"))) {
+      if (recover || first + 1u != n)
+        return SHELL_RECORD_UNKNOWN;
+      vector = true;
+      break;
+    }
     if (is_word(option, "--"))
       break;
     if (is_word(option, "-u") || is_word(option, "-d") ||
@@ -628,6 +642,11 @@ shell_record_status_t shell_record_guard_plan(shell_record_bytes_t guard,
   n = 0;
   bool bound_fd = false;
   for (unsigned i = 0; i < first; ++i) {
+    if (vector && i + 1u == first) {
+      if (is_word(options[i], "-ra"))
+        options[n++] = (shell_record_bytes_t){"-r", 2};
+      continue;
+    }
     if (is_word(options[i], "-u")) {
       shell_record_bytes_t fd = options[++i];
       if (bound_fd || fd.length != 1u ||
@@ -696,6 +715,10 @@ shell_record_status_t shell_record_guard_plan(shell_record_bytes_t guard,
       return SHELL_RECORD_UNKNOWN;
     plan.loop.guard.recover = true;
   }
+  if (vector && (!q.raw || q.ignore_delimiter))
+    return SHELL_RECORD_UNKNOWN;
+  if (array)
+    *array = vector;
   plan.temporary_ifs = temporary;
   *out = plan;
   return SHELL_RECORD_OK;

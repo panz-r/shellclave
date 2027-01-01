@@ -144,8 +144,10 @@ shell_dep_error_t act_batch_store(act_jobs_t *state, const act_program_t *p,
   for (unsigned j = 0; j < next.count; j++)
     if (!next.cells[j].version) {
       next.cells[j].version = ++version;
+      unsigned item = next.cells[j].number - start;
       next.cells[j].row = (shell_act_row_ref_t){
-          (uint16_t)(op->prior_events + 1u + next.cells[j].number - start), 1};
+          (uint16_t)(op->prior_events + 1u + (op->columns ? 0 : item)),
+          (unsigned char)(op->columns ? item + 1u : 1u)};
     }
   shell_dep_error_t st = act_array_install(state, p->source, op->head, &next);
   if (!st)

@@ -139,6 +139,7 @@ typedef enum {
   ACT_ARRAY_ERASE,
   ACT_ASSIGN,
   ACT_BATCH,
+  ACT_READ_ARRAY,
   ACT_RECORD,
   ACT_CAPTURE_PRINT,
   ACT_CAPTURE_PWD,
@@ -962,6 +963,7 @@ static inline SHELL_NONNULL(1, 2) shell_act_match_ref_t
 typedef struct {
   shell_act_batch_plan_t batch;
   shell_source_span_t head;
+  bool columns; /* One read occurrence, one identity per physical row. */
   unsigned prior_events;
   unsigned batch_origin, input_fd;
 } act_batch_spec_t;

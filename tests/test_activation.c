@@ -29284,7 +29284,64 @@ static void array_scan_distinguishes_omission_from_empty_and_eof(void) {
         row.count == 2);
 }
 
+static void read_array_does_not_conflate_missing_with_empty(void) {
+  {
+    const char *s = "IFS=: read -r -a a; show \"${a[@]}\"; IFS=: read -ra a || "
+                    "show \"${a[@]}\"; IFS=: read -ra a || show "
+                    "\"${a[@]}\"x::b:\nz:q0123456789101112131415";
+    unsigned n = 106;
+    shell_act_entry_t e = clean;
+    e.indexed_arrays = e.extended_loops = e.conditions = true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    e.bank_size = n + 9 + 22;
+    shell_act_feed_t feed = {.bytes = FIELD(n, 9), .seekable = true};
+    shell_act_inputs_t input = {
+        .feeds = &feed, .count = 1, .array_indices = FIELD(n + 9, 22)};
+    shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+    e.io = &io;
+    seen_t seen = {0};
+    shell_act_report_t r = {0};
+    CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+    CHECK(seen.count == 3 && seen.fields[0] == 3 && seen.fields[1] == 2 &&
+          !seen.fields[2] && r.record_failures == 2);
+  }
+  {
+    const char *s = "IFS=: read -ra a || emit \"${a[0]}\" "
+                    "\"${a[1]}\"a:b0123456789101112131415";
+    unsigned n = 44;
+    shell_act_entry_t e = clean;
+    e.indexed_arrays = e.extended_loops = e.conditions = true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    e.bank_size = n + 3 + 22;
+    shell_act_feed_t feed = {.bytes = FIELD(n, 3), .seekable = true};
+    shell_act_inputs_t input = {
+        .feeds = &feed, .count = 1, .array_indices = FIELD(n + 3, 22)};
+    shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+    e.io = &io;
+    st_policy_t *b = shape("emit * *"), *z = shape("probe");
+    sg_act_queue_t queue = {
+        .delimiter = '\n', .require_reads = true, .aligned = true};
+    sg_act_consume_t take = {0};
+    sg_act_delivery_t delivery = {.field = 1};
+    sg_act_form_t f[] = {{.shape = b, .consume = &take, .delivery = &delivery},
+                         {.shape = z, .consume = &take}};
+    sg_act_rule_t rule = {.forms = f, .count = 2, .queue = &queue};
+    (void)delivery;
+    delivery.peer = 2;
+    delivery.peer_column = 2;
+    queue.complete = true;
+    sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+    CHECK(got.status == SG_EFFECT_NO_MATCH && got.delivered == 1 &&
+          got.report.record_failures == 1);
+    delivery.terminated = true;
+    CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_QUEUE_PARTIAL);
+    st_policy_free(b);
+    st_policy_free(z);
+  }
+}
+
 int main(void) {
+  read_array_does_not_conflate_missing_with_empty();
   array_scan_distinguishes_omission_from_empty_and_eof();
   batch_options_borrow_preclear_array();
   bulk_cell_subject_matches_its_delivered_row();

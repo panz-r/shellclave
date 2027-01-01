@@ -2,6 +2,7 @@
 #include "shell_ascii.h"
 #include "shell_builtin_internal.h"
 #include "shell_netstring.h"
+#include "shell_record_array_internal.h"
 #include "shell_test_internal.h"
 #include "shell_tokenizer_full_internal.h"
 #include "shell_umask_internal.h"
@@ -1265,7 +1266,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         return st;
       goto complete_command;
     }
-    if (op->kind == ACT_RECORD || op->kind == ACT_BATCH) {
+    if (op->kind == ACT_READ_ARRAY || op->kind == ACT_RECORD ||
+        op->kind == ACT_BATCH) {
       const shell_act_inputs_t *inputs = p->io->inputs;
       shell_act_fds_t local = m->fds;
       if (op->actions) {
@@ -1356,22 +1358,34 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (m->report.input_events == ACT_STEPS)
         return SHELL_DEP_ETRUNC;
       shell_act_record_t row;
-      st = shell_act_scan(p->source, p->bank_size, inputs->feeds[key].bytes,
-                          *cursor, &reader, &row);
+      st = (op->kind == ACT_READ_ARRAY ? shell_act_scan_array : shell_act_scan)(
+          p->source, p->bank_size, inputs->feeds[key].bytes, *cursor, &reader,
+          &row);
       if (st != SHELL_DEP_OK)
         return st;
-      for (unsigned j = 0; j < row.count; ++j) {
-        shell_source_span_t name = p->words[op->words + j].bytes;
-        st = act_store(
-            &m->jobs, p->source,
-            (act_binding_t){.name = name,
-                            .value = row.fields[j],
-                            .row = {(uint16_t)(m->report.input_events + 1u),
-                                    (unsigned char)(j + 1u)}});
-        if (st != SHELL_DEP_OK)
+      if (op->kind == ACT_READ_ARRAY) {
+        act_batch_spec_t spec = {.head = op->head,
+                                 .prior_events = m->report.input_events,
+                                 .columns = true};
+        shell_act_batch_t fields = {.count = row.count};
+        memcpy(fields.values, row.fields, row.count * sizeof *fields.values);
+        st = act_batch_store(&m->jobs, p, &spec, &fields);
+        if (st)
           return st;
-        binding_event(m, name);
-      }
+        binding_event(m, op->head);
+      } else
+        for (unsigned j = 0; j < row.count; ++j) {
+          shell_source_span_t name = p->words[op->words + j].bytes;
+          st = act_store(
+              &m->jobs, p->source,
+              (act_binding_t){.name = name,
+                              .value = row.fields[j],
+                              .row = {(uint16_t)(m->report.input_events + 1u),
+                                      (unsigned char)(j + 1u)}});
+          if (st != SHELL_DEP_OK)
+            return st;
+          binding_event(m, name);
+        }
       *cursor = row.next;
       ++m->report.input_events;
       ++m->report.record_reads;
@@ -5133,8 +5147,11 @@ static shell_dep_error_t compile_record(act_program_t *p, unsigned at,
   entry.known_ifs = p->io->inputs->known_ifs;
   entry.ifs = p->io->inputs->ifs;
   shell_record_guard_plan_t plan;
-  shell_record_status_t decoded = shell_record_guard_plan(
-      (shell_record_bytes_t){s + at, stop - at}, &entry, &plan);
+  bool vector = false;
+  shell_record_status_t decoded = shell_record_activation_guard(
+      (shell_record_bytes_t){s + at, stop - at}, &entry, &plan,
+      p->indexed_arrays && p->io->inputs->array_indices.length ? &vector
+                                                               : NULL);
   if (decoded != SHELL_RECORD_OK)
     return decoded == SHELL_RECORD_LIMITED ? SHELL_DEP_ETRUNC
                                            : SHELL_DEP_EUNMODELED;
@@ -5145,7 +5162,7 @@ static shell_dep_error_t compile_record(act_program_t *p, unsigned at,
   if (p->count == ACT_OPS || destinations > SHELL_ACT_ARGS ||
       destinations > ACT_WORDS - p->used)
     return SHELL_DEP_ETRUNC;
-  act_op_t op = {.kind = ACT_RECORD,
+  act_op_t op = {.kind = vector ? ACT_READ_ARRAY : ACT_RECORD,
                  .site = {at, stop - at},
                  .incoming = link,
                  .negated = negate,
@@ -5157,6 +5174,13 @@ static shell_dep_error_t compile_record(act_program_t *p, unsigned at,
     if (!reader.target_count) {
       p->words[p->used++] = (act_word_t){.bytes = p->io->inputs->reply};
       continue;
+    }
+    if (vector) {
+      shell_record_bytes_t t = plan.targets[j];
+      op.head =
+          (shell_source_span_t){(unsigned)(t.data - s), (unsigned)t.length};
+      if (!act_array_name(s, op.head))
+        return SHELL_DEP_EUNMODELED;
     }
     shell_record_bytes_t target = plan.targets[j];
     p->words[p->used++] = (act_word_t){
