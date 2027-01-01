@@ -1984,7 +1984,35 @@ static void relative_and_absolute_write_keys_share_identity(void) {
         sg_act_path_compare(&a, &b) < 0 && sg_act_path_compare(&b, &a) > 0);
 }
 
+static void write_index_reuses_joined_keys_not_live_ones(void) {
+  sg_act_writes_t set = {0};
+  sg_act_path_t path = {.field = {"/x", 2}, .length = 2};
+  shell_act_request_t r = {.worker = 1, .live = 1, .ordinal = 3};
+  bool conflict;
+  unsigned prior;
+  CHECK(sg_act_write(&set, &path, &r, &conflict, &prior) == SHELL_DEP_OK &&
+        !conflict);
+  r.ordinal = 4;
+  CHECK(sg_act_write(&set, &path, &r, &conflict, &prior) == SHELL_DEP_OK &&
+        !conflict && set.count == 1);
+  r.worker = 2;
+  r.live = 3;
+  r.ordinal = 6;
+  CHECK(sg_act_write(&set, &path, &r, &conflict, &prior) == SHELL_DEP_OK &&
+        conflict && prior == 3);
+  r.worker = 3;
+  r.live = 4;
+  r.ordinal = 9;
+  CHECK(sg_act_write(&set, &path, &r, &conflict, &prior) == SHELL_DEP_OK &&
+        !conflict && set.count == 1);
+  r.worker = 4;
+  r.live = 12;
+  CHECK(sg_act_write(&set, &path, &r, &conflict, &prior) == SHELL_DEP_OK &&
+        conflict && prior == 9);
+}
+
 int main(void) {
+  write_index_reuses_joined_keys_not_live_ones();
   relative_and_absolute_write_keys_share_identity();
   only_canonical_file_spelling_supplies_identity();
   actual_write_slots_must_exist_and_agree();

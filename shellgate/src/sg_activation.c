@@ -482,3 +482,38 @@ int sg_act_path_compare(const sg_act_path_t *a, const sg_act_path_t *b) {
   }
   return 0;
 }
+
+shell_dep_error_t sg_act_write(sg_act_writes_t *set, const sg_act_path_t *path,
+                               const shell_act_request_t *r, bool *conflict,
+                               unsigned *prior) {
+  if (!r->worker)
+    return SHELL_DEP_EUNMODELED;
+  unsigned lo = 0, hi = set->count;
+  while (lo < hi) {
+    unsigned mid = lo + (hi - lo) / 2u;
+    int cmp = sg_act_path_compare(path, &set->keys[mid].path);
+    if (cmp < 0)
+      hi = mid;
+    else if (cmp > 0)
+      lo = mid + 1u;
+    else {
+      sg_act_write_t *old = set->keys + mid;
+      *conflict = old->worker != r->worker &&
+                  (r->live & (UINT32_C(1) << (old->worker - 1u)));
+      *prior = old->ordinal;
+      if (!*conflict && old->worker != r->worker) {
+        old->worker = r->worker;
+        old->ordinal = r->ordinal;
+      }
+      return SHELL_DEP_OK;
+    }
+  }
+  if (set->count == SHELL_ACT_EVENTS)
+    return SHELL_DEP_ETRUNC;
+  memmove(set->keys + lo + 1u, set->keys + lo,
+          (set->count - lo) * sizeof *set->keys);
+  set->keys[lo] = (sg_act_write_t){*path, r->worker, r->ordinal};
+  ++set->count;
+  *conflict = false;
+  return SHELL_DEP_OK;
+}

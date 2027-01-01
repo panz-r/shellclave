@@ -43,4 +43,18 @@ bool sg_act_path_resolve(const shell_act_request_t *r, unsigned index,
     SHELL_NONNULL(1, 4);
 int sg_act_path_compare(const sg_act_path_t *left, const sg_act_path_t *right)
     SHELL_NONNULL(1, 2);
+/* Sorted sparse inventory. A second owner is a conflict only while
+ * the previous owner remains unjoined. Ordinals identify actual
+ * requests, including repeated function sites. */
+typedef struct {
+  sg_act_path_t path;
+  unsigned worker, ordinal;
+} sg_act_write_t;
+typedef struct {
+  sg_act_write_t keys[SHELL_ACT_EVENTS];
+  unsigned count;
+} sg_act_writes_t;
+shell_dep_error_t sg_act_write(sg_act_writes_t *set, const sg_act_path_t *path,
+                               const shell_act_request_t *r, bool *conflict,
+                               unsigned *prior) SHELL_NONNULL(1, 2, 3, 4, 5);
 #endif
