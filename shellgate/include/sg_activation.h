@@ -729,6 +729,8 @@ typedef struct {
   unsigned backlog; /* Maximum reported results awaiting credit. */
   bool by_guard; /* Use the immediate branch's exact wait result instead of the
                     latest wait. */
+  bool by_case;  /* Require an exact direct or saved wait result in the current
+                    case. Mutually exclusive with by_guard. */
 } sg_act_reap_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {

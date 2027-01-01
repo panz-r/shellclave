@@ -2500,8 +2500,12 @@ static SHELL_NONNULL(1, 2, 3) shell_dep_error_t
   if (!q || !f->keyed || !f->key.length || f->helper || r->stage || r->worker ||
       f->role == SG_ACT_JOB)
     return SHELL_DEP_EUNMODELED;
+  if (q->by_case && q->by_guard)
+    return SHELL_DEP_EUNMODELED;
   const shell_act_join_t *join = r->join;
   unsigned token = join ? join->owner : 0;
+  if (q->by_case)
+    token = r->dispatch ? r->dispatch->joined : 0;
   if (q->by_guard)
     token = r->decision ? r->decision->joined : 0;
   uint32_t bit = token ? UINT32_C(1) << (token - 1) : 0;
