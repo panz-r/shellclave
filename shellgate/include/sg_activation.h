@@ -237,6 +237,15 @@ typedef struct {
   uint64_t exclusive;
   uint64_t retain, release; /* Same commit as the other fields. */
 } sg_act_item_t;
+/* Time units are policy-defined. Supply a complete upper bound per
+ * direct request including any helper. Shell-only actions are free.
+ * These are bounds under the declared model, not measured durations. */
+typedef struct {
+  uint32_t duration;
+} sg_act_cost_t;
+typedef struct {
+  uint64_t limit;
+} sg_act_window_t;
 /* Borrow immutable service declarations throughout analysis. Each bit
  * denotes one independent policy fact, not a shell or filesystem fact.
  * Preconditions hold on entry even if the request fails. Disjoint set
@@ -336,7 +345,8 @@ typedef struct {
   /* NULL denotes an inert form. Direct foreground changes only;
    * no inferred ordering for concurrent or wrapped changes. */
   const sg_act_change_t *change;
-  bool decision_event; /* Direct request selected for branch checking. */
+  const sg_act_cost_t *cost; /* Required by a window, zero is explicit. */
+  bool decision_event;       /* Direct request selected for branch checking. */
   sg_act_checkpoint_t checkpoint; /* Mutually exclusive with input_event. */
   bool input_event; /* Direct request references submitted input. */
   bool frame_event; /* Select the direct command for call-local checks. */
@@ -409,7 +419,8 @@ typedef struct {
   /* NULL denotes an inert form. Direct foreground changes only;
    * no inferred ordering for concurrent or wrapped changes. */
   const sg_act_change_t *change;
-  bool decision_event; /* Direct request selected for branch checking. */
+  const sg_act_cost_t *cost; /* Required by a window, zero is explicit. */
+  bool decision_event;       /* Direct request selected for branch checking. */
   sg_act_checkpoint_t checkpoint; /* Mutually exclusive with input_event. */
   bool input_event; /* Direct request references submitted input. */
   bool frame_event; /* Select the direct command for call-local checks. */
@@ -887,6 +898,7 @@ typedef struct {
   /* Borrow exact definition name spans in this same immutable source.
    * A call-site spelling, even with equal bytes, cannot grant a body. */
   bool check_functions;
+  const sg_act_window_t *window;   /* NULL disables timing. */
   const sg_act_service_t *service; /* NULL disables state analysis. */
   const sg_act_branch_t *branch;   /* Optional borrowed branch rule. */
   const sg_act_input_t *input;     /* Optional borrowed root obligation. */
@@ -994,6 +1006,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_WINDOW,
   SG_ACT_SERVICE_UNFLUSHED,
   SG_ACT_SERVICE_ROLLBACK,
   SG_ACT_SERVICE_PUBLISH,
@@ -1124,6 +1137,7 @@ typedef struct {
   uint64_t id;
   sg_effect_status_t status;
   shell_dep_error_t analysis;
+  uint64_t elapsed;     /* Route makespan under declared upper bounds. */
   uint64_t entry_state; /* Route-local volatile snapshot. */
   uint64_t durable;     /* Surviving service facts. */
   uint64_t retained;    /* Current roots, not all available data. */

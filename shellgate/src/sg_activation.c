@@ -44,7 +44,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
          (f->data != selected->data || f->stream != selected->stream ||
           f->channels != selected->channels ||
           f->handler != selected->handler ||
-          f->flow_role != selected->flow_role ||
+          f->flow_role != selected->flow_role || f->cost != selected->cost ||
           f->change != selected->change || f->attempt != selected->attempt ||
           f->decision_event != selected->decision_event ||
           f->checkpoint != selected->checkpoint ||
@@ -78,6 +78,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
                               .channels = selected->channels,
                               .handler = selected->handler,
                               .flow_role = selected->flow_role,
+                              .cost = selected->cost,
                               .change = selected->change,
                               .attempt = selected->attempt,
                               .decision_event = selected->decision_event,
@@ -1990,6 +1991,16 @@ static shell_dep_error_t service_event(audit_t *a, const shell_act_request_t *r,
     a->result.state = (old & ~x->failure_clear) | x->failure_set;
   return service_check(a, r);
 }
+static shell_dep_error_t measure(audit_t *a, const shell_act_request_t *r,
+                                 const sg_act_selection_t *form) {
+  const sg_act_cost_t *cost = form->cost;
+  if (!cost || r->stage || r->worker || r->drain)
+    return SHELL_DEP_EUNMODELED;
+  a->result.elapsed += cost->duration;
+  if (a->result.elapsed > a->rule->window->limit)
+    note(a, SG_ACT_WINDOW, r->site, r->ordinal);
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
@@ -2278,6 +2289,11 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   }
   if (a->rule->branch && a->rule->branch->source_statuses)
     a->stage_keys[r->ordinal].raw = f.raw;
+  if (a->rule->window) {
+    st = measure(a, r, &f);
+    if (st != SHELL_DEP_OK)
+      return st;
+  }
   if (a->rule->service) {
     st = service_event(a, r, &f);
     if (st != SHELL_DEP_OK)
