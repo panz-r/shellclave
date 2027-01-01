@@ -7415,7 +7415,29 @@ static void descriptor_seed_is_a_capability_not_a_read(void) {
   CHECK(act_fd_seed(1025, 6, &f) == SHELL_DEP_EUNMODELED && f.slot[3].origin);
 }
 
+static void copies_preserve_the_old_handle(void) {
+  shell_act_fds_t f;
+  CHECK(act_fd_seed(1, 6, &f) == SHELL_DEP_OK);
+  CHECK(act_fd_dup(&f, 3, 1) && act_fd_dup(&f, 1, 2) && f.slot[3].origin == 2 &&
+        f.slot[1].origin == 3);
+  CHECK(!act_fd_dup(&f, 1, 9) && f.slot[1].origin == 3);
+  CHECK(act_fd_dup(&f, 1, 1) && f.slot[1].origin == 3);
+}
+
+static void moves_revoke_one_number_not_the_description(void) {
+  shell_act_fds_t f;
+  CHECK(act_fd_seed(1, 6, &f) == SHELL_DEP_OK);
+  CHECK(act_fd_dup(&f, 3, 2) && act_fd_move(&f, 4, 2) && !f.slot[2].origin &&
+        f.slot[3].origin == 3 && f.slot[4].origin == 3);
+  CHECK(!act_fd_move(&f, 4, 2) && f.slot[4].origin == 3);
+  act_fd_close(&f, 3);
+  act_fd_close(&f, 3);
+  CHECK(!f.slot[3].writable && f.slot[4].writable);
+}
+
 int main(void) {
+  moves_revoke_one_number_not_the_description();
+  copies_preserve_the_old_handle();
   descriptor_seed_is_a_capability_not_a_read();
   only_the_absence_partition_needs_a_handler();
   a_return_or_empty_arm_is_not_a_handler();

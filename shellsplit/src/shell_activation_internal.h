@@ -556,4 +556,13 @@ shell_dep_error_t act_selector(act_program_t *p, shell_source_span_t selector,
 
 shell_dep_error_t act_fd_seed(unsigned read_mask, unsigned write_mask,
                               shell_act_fds_t *out) SHELL_NONNULL(3);
+
+/* Internal descriptor indices have already been range checked. */
+bool act_fd_dup(shell_act_fds_t *f, unsigned dst, unsigned src)
+    SHELL_NONNULL(1);
+
+void act_fd_close(shell_act_fds_t *f, unsigned dst) SHELL_NONNULL(1);
+/* Move operands must be distinct. */
+bool act_fd_move(shell_act_fds_t *f, unsigned dst, unsigned src)
+    SHELL_NONNULL(1);
 #endif

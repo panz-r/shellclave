@@ -16,4 +16,19 @@ shell_dep_error_t act_fd_seed(unsigned read_mask, unsigned write_mask,
   *out = f;
   return SHELL_DEP_OK;
 }
+bool act_fd_dup(shell_act_fds_t *f, unsigned dst, unsigned src) {
+  if (!f->slot[src].origin)
+    return false;
+  f->slot[dst] = f->slot[src];
+  return true;
+}
+void act_fd_close(shell_act_fds_t *f, unsigned dst) {
+  f->slot[dst] = (shell_act_fd_t){0};
+}
+bool act_fd_move(shell_act_fds_t *f, unsigned dst, unsigned src) {
+  if (!act_fd_dup(f, dst, src))
+    return false;
+  act_fd_close(f, src);
+  return true;
+}
 /* IO lowering. */
