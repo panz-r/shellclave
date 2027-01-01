@@ -8875,6 +8875,13 @@ static void bound_word_origins(void) {
 }
 
 static void positional_word_boundaries(void) {
+  const char word[] = "\"$1\"abcde";
+  char suffix[3];
+  size_t written;
+  CHECK(shell_word_passive_literal_suffix(word, strlen(word), suffix,
+                                          sizeof suffix, &written));
+  CHECK(written == sizeof suffix && !memcmp(suffix, "cde", written));
+
   static const struct {
     const char *source;
     shell_positional_word_t kind;
