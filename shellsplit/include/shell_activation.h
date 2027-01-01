@@ -364,7 +364,8 @@ typedef struct {
    * Fallback is a single literal or simple reference, never shell code. */
   bool parameter_choices;
   /* Opt-in foreground ( list ) with successful child creation and
-   * normal wait. No asynchronous jobs, traps, bank reads or globs.
+   * normal wait. No asynchronous jobs, traps or globs.
+   * Source files may be read inside a child under the bank contract.
    * External effects remain in the same submission. Shell state does
    * not flow back. At most eight simultaneously live children. */
   bool subshells;

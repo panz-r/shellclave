@@ -11977,7 +11977,25 @@ static void negation_wraps_compound_setup_and_guards(void) {
         !r.aborted && r.status == 0);
 }
 
+static void source_effect_survives_child_but_assignment_does_not(void) {
+  const char *s = "X=A; ( . /i; alpha \"$X\" ); beta \"$X\"/iX=B; emit \"$X\"";
+  unsigned n = 36;
+  shell_act_file_t file = {FIELD(n, 2), FIELD(n + 2, 14), 23, 42};
+  shell_act_entry_t e = clean;
+  e.subshells = true;
+  e.files = &file;
+  e.file_count = 1;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(r.reads == 1 && r.read_set == 1 && seen.count == 3 &&
+        seen.arg[0] == seen.arg[1] && s[seen.arg[0]] == 'B' &&
+        s[seen.arg[2]] == 'A');
+}
+
 int main(void) {
+  source_effect_survives_child_but_assignment_does_not();
   negation_wraps_compound_setup_and_guards();
   compound_actions_cover_zero_and_repeated_bodies();
   braces_restore_fds_even_on_return();

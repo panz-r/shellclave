@@ -379,7 +379,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (m->child && m->child->depth >= ACT_CHILDREN)
         return SHELL_DEP_ETRUNC;
       if (m->worker || m->reading || m->stage || p->uses_jobs || p->uses_exit ||
-          p->uses_patterns || p->uses_read)
+          p->uses_patterns)
         return SHELL_DEP_EUNMODELED;
       act_machine_t *sub = malloc(sizeof *sub);
       if (!sub)
@@ -2960,8 +2960,8 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
     out->initial = entry->initial;
     out->initial_count = entry->initial_count;
   }
-  if (out->has_children && (out->uses_jobs || out->uses_exit ||
-                            out->uses_patterns || out->uses_read))
+  if (out->has_children &&
+      (out->uses_jobs || out->uses_exit || out->uses_patterns))
     return SHELL_DEP_EUNMODELED;
   if (out->uses_read) {
     if (!entry->file_count || n > entry->bank_size || out->coprocess.length)
