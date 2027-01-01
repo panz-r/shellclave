@@ -11574,7 +11574,24 @@ static void activation_lineage_tracks_real_parents(void) {
         !seen.caller[2] && !seen.call[3]);
 }
 
+static void live_function_must_still_own_authority(void) {
+  const char *s = "g(){ create A; }; f(){ lookup A; g; }; f";
+  shell_act_entry_t e = clean;
+  st_policy_t *a = shape("lookup *"), *b = shape("create *");
+  sg_act_form_t forms[] = {{.shape = a, .flow_role = SG_ACT_PRODUCE, .key = 1},
+                           {.shape = b, .flow_role = SG_ACT_CONSUME, .key = 1}};
+  sg_act_flow_t flow = {.accepted = {{1}}, .keyed = true};
+  sg_act_rule_t rule = {.forms = forms, .count = 2, .flow = &flow};
+  flow.live_owner = true;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "f(){ lookup A; }; g(){ create A; }; f; g";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding == SG_ACT_FLOW_SCOPE);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  live_function_must_still_own_authority();
   activation_lineage_tracks_real_parents();
   each_segment_needs_exactly_one_code_source();
   trusted_switch_cannot_vouch_for_unmarked_code();

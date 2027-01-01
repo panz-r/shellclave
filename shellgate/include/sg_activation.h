@@ -478,6 +478,8 @@ typedef struct {
   /* Every accepted producer needs a qualifying handler before another
    * write to its slot or route end. Does not require single_use. */
   bool require_handler;
+  /* A peer, returned function or the root cannot lend function authority. */
+  bool live_owner;
   bool same_activation; /* Check dynamic invocation, not definition. */
   bool same_pass; /* Both requests must be inside one innermost loop body. */
   bool invalidate_outputs; /* IO output attempts invalidate the current worker

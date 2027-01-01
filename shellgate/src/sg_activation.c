@@ -787,6 +787,12 @@ static shell_dep_error_t record_attempt(audit_t *a,
     note(a, SG_ACT_DISTINCT_LIMIT, r->site, r->ordinal);
   return SHELL_DEP_OK;
 }
+static bool owns_call(const shell_act_call_t *call, unsigned id) {
+  for (; call; call = call->caller)
+    if (call->identity == id)
+      return true;
+  return false;
+}
 static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
                                     const sg_act_selection_t *f,
                                     bool delegated) {
@@ -850,6 +856,8 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
     note(a, SG_ACT_FLOW_DISPATCH, r->site, r->ordinal);
   else if (rule->same_pass && (!r->iteration || !r->iteration->id ||
                                r->iteration->id != previous->iteration))
+    note(a, SG_ACT_FLOW_SCOPE, r->site, r->ordinal);
+  else if (rule->live_owner && !owns_call(r->call, previous->activation))
     note(a, SG_ACT_FLOW_SCOPE, r->site, r->ordinal);
   else if (rule->same_activation && previous->activation != r->activation)
     note(a, SG_ACT_FLOW_SCOPE, r->site, r->ordinal);
