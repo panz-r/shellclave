@@ -1555,10 +1555,12 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         unsigned index = scan.argument_field - 1u;
         if (explicit_data.count) {
           arg.supplier = actual.suppliers[index];
+          arg.match = actual.matches[index];
           arg.row = actual.rows[index];
         } else if (frame &&
                    data.fields == frame->values.fields + frame->offset) {
           arg.supplier = frame->trace.suppliers[frame->offset + index];
+          arg.match = frame->trace.matches[frame->offset + index];
           arg.row = frame->trace.rows[frame->offset + index];
         }
       }
@@ -4734,6 +4736,7 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
           op.kind != ACT_REQUEST && op.kind != ACT_CALL &&
           op.kind != ACT_PRINT_STREAM && op.kind != ACT_PRINT_SET &&
           op.kind != ACT_CAPTURE_PRINT && op.kind != ACT_REPLACE &&
+          op.kind != ACT_OPTIONS &&
           (r->words[i].limited ||
            (op.kind != ACT_RETURN_VALUE && op.kind != ACT_TERMINATE_VALUE)))
         return SHELL_DEP_EUNMODELED;

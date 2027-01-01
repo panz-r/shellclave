@@ -28369,7 +28369,27 @@ static void validation_through_rebuilt_shifted_vector(void) {
   st_policy_free(z);
 }
 
+static void optarg_requires_a_complete_captured_field(void) {
+  const char *s = "f(){ [[ inv42 =~ inv([0-9]+) ]]; getopts i: o -i "
+                  "\"${BASH_REMATCH[1]}\"; bill \"$OPTARG\"; OPTIND=1; getopts "
+                  "i: o -i42; bill \"$OPTARG\"; }; fOPTARG?";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = e.decimal_matches = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  unsigned n = strlen(s) - 7;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  e.parser = &parser;
+  e.bank_size = n + 7;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(seen.count == 2 && seen.match[0].identity == 1 &&
+        !seen.match[1].identity && r.scans == 2);
+}
+
 int main(void) {
+  optarg_requires_a_complete_captured_field();
   validation_through_rebuilt_shifted_vector();
   caller_cannot_retroactively_settle_returning_frame();
   later_validation_of_equal_digits_is_not_the_same_capture();
