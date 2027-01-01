@@ -46,6 +46,34 @@ static bool projection(const char *s, unsigned at, unsigned end,
   if (split == end ||
       !piece_ref(s, (shell_source_span_t){at, split - at}, positional, &w))
     return false;
+  if (s[split] == '/') {
+    unsigned i = split + 1;
+    shell_scalar_replace_mode_t mode = SHELL_SCALAR_REPLACE_FIRST;
+    if (i < end && shell_ascii_in("/#%", (unsigned char)s[i])) {
+      mode = s[i] == '/'   ? SHELL_SCALAR_REPLACE_ALL
+             : s[i] == '#' ? SHELL_SCALAR_REPLACE_PREFIX
+                           : SHELL_SCALAR_REPLACE_SUFFIX;
+      ++i;
+    }
+    unsigned start = i;
+    while (i < end && s[i] != '/')
+      ++i;
+    if (i == start || i - start > 64)
+      return false;
+    for (unsigned j = start; j < end; ++j)
+      if (!shell_ascii_alnum((unsigned char)s[j]) &&
+          !shell_ascii_in("_-./:", (unsigned char)s[j]))
+        return false;
+    w.fallback = (shell_source_span_t){start, i - start};
+    if (i < end)
+      ++i;
+    w.replacement = (shell_source_span_t){i, end - i};
+    w.other = w.role;
+    w.role = ACT_CASE_REPLACE;
+    w.other_index = (int)mode;
+    *out = w;
+    return true;
+  }
   if (s[split] == '#' || s[split] == '%') {
     unsigned first = split + 1;
     bool longest = first < end && s[first] == s[split];
@@ -105,6 +133,29 @@ static shell_dep_error_t trim_part(const char *s, act_word_t w, unsigned mode,
   }
   part->bytes = b;
   part->length = nb;
+  return SHELL_DEP_OK;
+}
+static shell_dep_error_t substitute_part(const char *s, act_word_t w,
+                                         const act_subject_t *part, char *buf,
+                                         size_t *used) {
+  size_t at = 0, n = w.fallback.length;
+  bool replaced = false;
+  while (at < part->length) {
+    bool hit = n <= part->length - at &&
+               (!replaced || w.other_index == SHELL_SCALAR_REPLACE_ALL) &&
+               (w.other_index != SHELL_SCALAR_REPLACE_PREFIX || !at) &&
+               (w.other_index != SHELL_SCALAR_REPLACE_SUFFIX ||
+                at + n == part->length) &&
+               !memcmp(part->bytes + at, s + w.fallback.start, n);
+    size_t width = hit ? w.replacement.length : 1;
+    if (width > ACT_CASE_BYTES - *used)
+      return SHELL_DEP_ETRUNC;
+    memcpy(buf + *used, hit ? s + w.replacement.start : part->bytes + at,
+           width);
+    *used += width;
+    at += hit ? n : 1;
+    replaced |= hit;
+  }
   return SHELL_DEP_OK;
 }
 static shell_dep_error_t slice_part(act_word_t w, unsigned mode,
@@ -230,7 +281,7 @@ shell_dep_error_t act_case_parts(act_program_t *p, shell_source_span_t span,
 static shell_dep_error_t piece_value(const act_program_t *p, act_word_t w,
                                      const act_subject_t *frame,
                                      act_subject_t *out) {
-  if (w.role >= ACT_CASE_LENGTH && w.role <= ACT_CASE_TRIM)
+  if (w.role >= ACT_CASE_LENGTH && w.role <= ACT_CASE_REPLACE)
     w.role = w.other;
   if (w.role == ACT_SIZE) {
     const act_array_t *map = act_array_get(frame->bindings, p->source, w.bytes);
@@ -294,6 +345,12 @@ shell_dep_error_t act_case_render(const act_program_t *p, unsigned start,
         return st;
     }
     act_word_t op = p->words[start + i];
+    if (op.role == ACT_CASE_REPLACE) {
+      st = substitute_part(p->source, op, &part, buf, &used);
+      if (st)
+        return st;
+      continue;
+    }
     if (op.role == ACT_CASE_TRIM) {
       st = trim_part(p->source, op, frame->mode, &part);
       if (st)
