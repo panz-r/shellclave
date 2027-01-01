@@ -23674,7 +23674,54 @@ static void read_before_write_may_expose_a_different_value(void) {
   st_policy_free(z);
 }
 
+static void unreachable_states_need_a_closed_domain(void) {
+  const char *s = "inc k & setval k & wait";
+  shell_act_entry_t e = job_entry;
+  e.next_jobs = true;
+  e.saved_results = true;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  st_policy_t *p = shape("inc *"), *b = shape("setval *"), *z = shape("skip *");
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .role = SG_ACT_JOB},
+                       {.shape = b, .key = 1},
+                       {.shape = z, .key = 1, .role = SG_ACT_JOB, .raw = 7}};
+  sg_act_rule_t rule = {.forms = f, .count = 3};
+  sg_act_update_t add = {.family = 1, .scale = 1, .offset = 1},
+                  assign = {.family = 1, .offset = 0}, inert = {0};
+  sg_act_parallel_t parallel = {0};
+  rule.parallel = &parallel;
+  f[0].role = f[2].role = SG_ACT_OTHER;
+  f[0].update = &add;
+  f[1].update = &assign;
+  f[2].update = &inert;
+  f[2].raw = 0;
+  unsigned char x[] = {0, 2, 1}, y[] = {0, 1, 1};
+  sg_act_map_t m = {.count = 3, .next = x, .domain = 1},
+               n = {.count = 3, .next = y, .domain = 1};
+  add = (sg_act_update_t){.family = 2, .map = &m};
+  assign = (sg_act_update_t){.family = 2, .map = &n};
+  sg_act_paths_t paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.status == SG_EFFECT_NO_MATCH);
+  m.domain = n.domain = 0;
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_MATCH &&
+        paths.witness.finding == SG_ACT_PARALLEL_ORDER && (true));
+  m.domain = n.domain = 2;
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_UNKNOWN && (true));
+  m.domain = 1;
+  n.domain = 7;
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_UNKNOWN && (true));
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  unreachable_states_need_a_closed_domain();
   read_before_write_may_expose_a_different_value();
   finite_order_checks_all_states_and_refuses_incomplete_models();
   nonzero_worker_outcome_may_still_commit();

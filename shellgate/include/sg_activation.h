@@ -747,6 +747,9 @@ typedef struct {
   const unsigned char
       *observe; /* Optional count labels observed by this operation on its entry
                    state. Require invariance to reordering. */
+  uint64_t domain; /* Zero denotes all states. Otherwise the author attests this
+                      invariant set, shared by interacting operations and closed
+                      under each. */
 } sg_act_map_t;
 /* A complete direct invocation model for one atomic operation on an
 exact nonempty form.key. A nonzero family selects an independent

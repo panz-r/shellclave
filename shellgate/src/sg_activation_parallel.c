@@ -7,9 +7,12 @@ static SHELL_NONNULL(1, 2) bool commute(const sg_parallel_event_t *a,
   if (a->map) {
     const unsigned char *x = a->map->next, *y = b->map->next;
     for (unsigned j = 0; j < a->map->count; ++j)
-      if (x[y[j]] != y[x[j]] ||
-          (a->map->observe && a->map->observe[j] != a->map->observe[y[j]]) ||
-          (b->map->observe && b->map->observe[j] != b->map->observe[x[j]]))
+      if (a->map->domain && !(a->map->domain & (UINT64_C(1) << j)))
+        continue;
+      else if (x[y[j]] != y[x[j]] ||
+               (a->map->observe &&
+                a->map->observe[j] != a->map->observe[y[j]]) ||
+               (b->map->observe && b->map->observe[j] != b->map->observe[x[j]]))
         return false;
     return true;
   }
@@ -65,6 +68,13 @@ shell_dep_error_t sg_parallel_apply(sg_parallel_t *p,
     for (unsigned j = 0; j < x->map->count; ++j)
       if (x->map->next[j] >= x->map->count)
         return SHELL_DEP_EUNMODELED;
+    uint64_t domain = x->map->domain;
+    if (domain && x->map->count < 64 && (domain >> x->map->count))
+      return SHELL_DEP_EUNMODELED;
+    for (unsigned j = 0; j < x->map->count; ++j)
+      if ((domain & (UINT64_C(1) << j)) &&
+          !(domain & (UINT64_C(1) << x->map->next[j])))
+        return SHELL_DEP_EUNMODELED;
     e.map = x->map;
   }
   if (x->value &&
@@ -79,7 +89,9 @@ shell_dep_error_t sg_parallel_apply(sg_parallel_t *p,
         memcmp(r->source + other->key.start, r->source + e.key.start,
                e.key.length))
       continue;
-    if (!!other->map != !!e.map || (e.map && e.map->count != other->map->count))
+    if (!!other->map != !!e.map ||
+        (e.map && (e.map->count != other->map->count ||
+                   e.map->domain != other->map->domain)))
       return SHELL_DEP_EUNMODELED;
     ++result->overlaps;
     if (result->finding == SG_ACT_CLEAR &&
