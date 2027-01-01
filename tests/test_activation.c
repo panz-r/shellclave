@@ -28856,7 +28856,49 @@ static void mapfile_cluster_stops_at_its_payload(void) {
   }
 }
 
+static void positional_batch_reparses_after_shift(void) {
+  {
+    const char *s =
+        "f(){ shift; mapfile \"$@\"; }; f drop -tn1 a; f drop -t b; show "
+        "\"${a[0]}\"; show \"${b[0]}\"one\ntwo0123456789101112131415";
+    unsigned n = 87;
+    shell_act_entry_t e = clean;
+    e.indexed_arrays = e.extended_loops = e.conditions = true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    e.bank_size = n + 7 + 22;
+    shell_act_feed_t feed = {.bytes = FIELD(n, 7), .seekable = true};
+    shell_act_inputs_t input = {
+        .feeds = &feed, .count = 1, .array_indices = FIELD(n + 7, 22)};
+    shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+    e.io = &io;
+    seen_t seen = {0};
+    shell_act_report_t r = {0};
+    CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+    CHECK(seen.count == 2 && seen.arg[0] == n && seen.arg[1] == n + 4 &&
+          r.batches == 2);
+  }
+  {
+    const char *s = "x=PATH; mapfile -t \"$x\"xx0123456789101112131415";
+    unsigned n = 23;
+    shell_act_entry_t e = clean;
+    e.indexed_arrays = e.extended_loops = e.conditions = true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    e.bank_size = n + 2 + 22;
+    shell_act_feed_t feed = {.bytes = FIELD(n, 2), .seekable = true};
+    shell_act_inputs_t input = {
+        .feeds = &feed, .count = 1, .array_indices = FIELD(n + 2, 22)};
+    shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+    e.io = &io;
+    seen_t seen = {0};
+    shell_act_report_t r = {0};
+    CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) ==
+          SHELL_DEP_EUNMODELED);
+    CHECK(!seen.count);
+  }
+}
+
 int main(void) {
+  positional_batch_reparses_after_shift();
   mapfile_cluster_stops_at_its_payload();
   mapfile_setup_and_descriptor_selection_precede_mutation();
   mapfile_origin_zero_differs_from_omission();

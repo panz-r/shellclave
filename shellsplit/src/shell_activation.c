@@ -1267,7 +1267,21 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           goto complete_command;
         }
       }
-      const shell_act_fd_t *handle = local.slot + op->input_fd;
+      act_batch_spec_t batch = {0};
+      unsigned input_fd = op->input_fd;
+      if (op->kind == ACT_BATCH) {
+        act_values_t values;
+        shell_dep_error_t st =
+            act_expand_bound(&m->jobs, p->source, p->words + op->words,
+                             op->count, args, iterator, &values);
+        if (st)
+          return st;
+        st = act_batch_parse(p->source, values.fields, values.count, &batch);
+        if (st)
+          return st;
+        input_fd = batch.input_fd;
+      }
+      const shell_act_fd_t *handle = local.slot + input_fd;
       unsigned key;
       shell_dep_error_t st = shell_act_feed(
           p->source, p->bank_size, inputs->feeds, inputs->count, handle, &key);
@@ -1281,17 +1295,17 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           return SHELL_DEP_EUNMODELED;
         shell_act_batch_t view;
         st = shell_act_batch(p->source, p->bank_size, inputs->feeds[key].bytes,
-                             *cursor, &op->batch, &view);
+                             *cursor, &batch.batch, &view);
         if (st)
           return st;
-        st = act_batch_store(&m->jobs, p, op, &view);
+        st = act_batch_store(&m->jobs, p, &batch, &view);
         if (st)
           return st;
         m->report.record_bytes += view.next - *cursor;
         *cursor = view.next;
         ++m->report.batches;
         m->report.batch_rows += view.count;
-        binding_event(m, op->head);
+        binding_event(m, batch.head);
         raw = 0;
         goto complete_command;
       }
@@ -4385,9 +4399,7 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
           !p->io->inputs->array_indices.length || op.override_path ||
           op.environment_name.length || r->background)
         return SHELL_DEP_EUNMODELED;
-      shell_dep_error_t parsed = act_batch_parse(s, r->words, r->count, &op);
-      if (parsed)
-        return parsed;
+      op.kind = ACT_BATCH;
     } else if (p->scalar_output && spelling(s, r->head, "printf") &&
                r->count >= 3 && r->words->role == ACT_LITERAL &&
                spelling(s, r->words[0].bytes, "-v")) {

@@ -210,8 +210,6 @@ typedef struct {
   bool declare_capture;
   shell_source_span_t capture;
   bool stage_count, stage_reverse;
-  unsigned batch_origin; /* Explicit origin plus one; zero replaces the map. */
-  shell_act_batch_plan_t batch;
   shell_record_reader_t reader; /* ACT_RECORD only. */
   unsigned input_fd;
   unsigned stage_index; /* One plus direct PIPESTATUS subscript. */
@@ -954,12 +952,20 @@ static inline SHELL_NONNULL(1, 2) shell_act_match_ref_t
   return act_match_origin(state, (unsigned)word->index + offset);
 }
 
-shell_dep_error_t act_batch_parse(const char *, const act_word_t *, unsigned,
-                                  act_op_t *) SHELL_NONNULL(1, 2, 4);
+/* A decoded, reached invocation. No dynamic payload is cached in the program.
+ */
+typedef struct {
+  shell_act_batch_plan_t batch;
+  shell_source_span_t head;
+  unsigned batch_origin, input_fd;
+} act_batch_spec_t;
+shell_dep_error_t act_batch_parse(const char *, const shell_source_span_t *,
+                                  unsigned, act_batch_spec_t *)
+    SHELL_NONNULL(1, 2, 4);
 shell_dep_error_t act_batch_store(act_jobs_t *, const act_program_t *,
-                                  const act_op_t *, const shell_act_batch_t *)
+                                  const act_batch_spec_t *,
+                                  const shell_act_batch_t *)
     SHELL_NONNULL(1, 2, 3, 4);
-
 /* Exact ordinary array identifiers and canonical unsigned decimal.
  * Both operate on a proposed bank span; neither evaluates expressions. */
 bool act_array_name(const char *, shell_source_span_t) SHELL_NONNULL(1);

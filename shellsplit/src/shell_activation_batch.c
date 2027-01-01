@@ -49,15 +49,13 @@ static bool batch_eq(const char *s, shell_source_span_t x,
                      const char *literal) {
   return x.length == strlen(literal) && !memcmp(s + x.start, literal, x.length);
 }
-shell_dep_error_t act_batch_parse(const char *s, const act_word_t *words,
-                                  unsigned count, act_op_t *op) {
-  for (unsigned k = 0; k < count; k++)
-    if (words[k].role != ACT_LITERAL)
-      return SHELL_DEP_EUNMODELED;
+shell_dep_error_t act_batch_parse(const char *s,
+                                  const shell_source_span_t *words,
+                                  unsigned count, act_batch_spec_t *op) {
   shell_act_batch_plan_t plan = {.delimiter = '\n'};
   unsigned pos = 0;
   while (pos < count) {
-    shell_source_span_t option = words[pos].bytes;
+    shell_source_span_t option = words[pos];
     if (batch_eq(s, option, "--")) {
       ++pos;
       break;
@@ -78,7 +76,7 @@ shell_dep_error_t act_batch_parse(const char *s, const act_word_t *words,
         arg = (shell_source_span_t){option.start + j + 1u,
                                     option.length - j - 1u};
       else if (pos < count)
-        arg = words[pos++].bytes;
+        arg = words[pos++];
       else
         return SHELL_DEP_EUNMODELED;
       if (kind == 'd') {
@@ -108,16 +106,16 @@ shell_dep_error_t act_batch_parse(const char *s, const act_word_t *words,
       break;
     }
   }
-  if (pos + 1u != count || !act_array_name(s, words[pos].bytes))
+  if (pos + 1u != count || !act_array_name(s, words[pos]))
     return SHELL_DEP_EUNMODELED;
-  shell_source_span_t name = words[pos].bytes;
-  op->kind = ACT_BATCH;
+  shell_source_span_t name = words[pos];
+
   op->batch = plan;
   op->head = name;
   return SHELL_DEP_OK;
 }
 shell_dep_error_t act_batch_store(act_jobs_t *state, const act_program_t *p,
-                                  const act_op_t *op,
+                                  const act_batch_spec_t *op,
                                   const shell_act_batch_t *view) {
   act_array_t next = {0};
   unsigned base = p->io->inputs->array_indices.start;
