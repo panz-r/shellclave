@@ -80,6 +80,7 @@ typedef enum {
   ACT_FOR,
   ACT_REPLACE,
   ACT_SHIFT,
+  ACT_LENGTH,
   ACT_ARITY,
   ACT_RETURN_LAST
 } act_kind_t;
@@ -104,6 +105,7 @@ typedef struct {
   act_word_t words[ACT_WORDS];
   unsigned used;
   bool errexit, uses_jobs;
+  unsigned character_mode;
 } act_program_t;
 shell_dep_error_t act_analyze(const act_program_t *program,
                               shell_act_model_fn model, void *context,

@@ -1244,7 +1244,35 @@ static void length_agreement_is_relation_specific(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void length_guard_preserves_raw_and_errexit(void) {
+  act_program_t p = {.source = "x\xc3\xa9\xc3\xa9q",
+                     .errexit = true,
+                     .character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX,
+                     .count = 3,
+                     .ops = {{.kind = ACT_ASSIGN, .head = FIELD(0, 1)},
+                             {.kind = ACT_LENGTH,
+                              .head = FIELD(0, 1),
+                              .count = 3,
+                              .value = ACT_LE},
+                             {.head = FIELD(5, 1), .incoming = ACT_AND}},
+                     .words = {{.bytes = FIELD(1, 4)}}};
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        !seen.count && report.status == 1 && !report.aborted);
+  p.ops[2].incoming = ACT_ALWAYS;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        report.aborted && report.status == 1);
+  p.character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 1 && !report.status);
+  p.character_mode = SHELL_DEP_ENTRY_CHARACTERS_EITHER;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_EUNMODELED &&
+        seen.count == 1);
+}
+
 int main(void) {
+  length_guard_preserves_raw_and_errexit();
   length_agreement_is_relation_specific();
   local_source_changes_dynamic_not_caller_storage();
   local_unwind_preserves_interleaved_global_writes();

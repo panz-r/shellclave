@@ -330,6 +330,13 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       raw = op->value > args.count ? 1u : 0u;
       if (!raw)
         frame->offset += op->value;
+    } else if (op->kind == ACT_LENGTH) {
+      act_length_t q = {
+          .name = op->head, .op = (act_compare_t)op->value, .limit = op->count};
+      shell_dep_error_t st =
+          act_length_test(&m->jobs, p->source, &q, p->character_mode, &raw);
+      if (st != SHELL_DEP_OK)
+        return st;
     } else if (op->kind == ACT_ARITY) {
       if (!m->stack.depth)
         return SHELL_DEP_EUNMODELED;
