@@ -730,6 +730,29 @@ static SHELL_NONNULL(1, 2, 5, 6) shell_dep_error_t
              ? SHELL_DEP_OK
              : SHELL_DEP_EUNMODELED;
 }
+/* The shared parser emits bounded postorder trees. A compound predicate
+is not itself a comparison of one producer. Retain the incoming byte
+across all reached primaries, including grouped tests. */
+static SHELL_NONNULL(1, 5, 6) shell_dep_error_t
+    condition_truth(const act_machine_t *m, unsigned index,
+                    act_completion_t prior, shell_act_args_t args,
+                    unsigned *compared, bool *truth) {
+  const shell_condition_node_t *node = m->program->predicates + index;
+  if (node->operation == SHELL_CONDITION_PRIMARY)
+    return primary_truth(m, &node->primary, prior, args, compared, truth);
+  unsigned discarded = 0;
+  shell_dep_error_t st =
+      condition_truth(m, node->left, prior, args, &discarded, truth);
+  if (st)
+    return st;
+  if (node->operation == SHELL_CONDITION_NOT) {
+    *truth = !*truth;
+    return SHELL_DEP_OK;
+  }
+  if (*truth != (node->operation == SHELL_CONDITION_AND))
+    return SHELL_DEP_OK;
+  return condition_truth(m, node->right, prior, args, &discarded, truth);
+}
 static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                               bool tested, const shell_source_span_t *iterator,
                               act_completion_t *out) {
@@ -1945,8 +1968,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     } else if (op->kind == ACT_CONDITION) {
       bool truth;
       shell_dep_error_t st =
-          primary_truth(m, &p->predicates[op->definition].primary, current,
-                        args, &compared, &truth);
+          condition_truth(m, op->definition, current, args, &compared, &truth);
       if (st)
         return st;
       raw = truth ? 0 : 1;
@@ -3477,12 +3499,16 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t
   if (tree.frame == SHELL_CONDITIONAL_LIMIT || p->count == ACT_OPS ||
       tree.count > ACT_OPS - p->nodes)
     return SHELL_DEP_ETRUNC;
-  if (tree.frame != SHELL_CONDITIONAL_COMPLETE || tree.count != 1)
+  if (tree.frame != SHELL_CONDITIONAL_COMPLETE || !tree.count)
     return SHELL_DEP_EUNMODELED;
   for (unsigned j = 0; j < tree.count; ++j) {
     shell_condition_node_t node = tree.nodes[j];
     shell_conditional_predicate_t pred = node.primary.predicate;
-    if (node.operation != SHELL_CONDITION_PRIMARY ||
+    if (node.operation != SHELL_CONDITION_PRIMARY) {
+      node.left += (uint16_t)p->nodes;
+      node.right += (uint16_t)p->nodes;
+    }
+    if (node.operation == SHELL_CONDITION_PRIMARY &&
         (pred != SHELL_CONDITIONAL_STRING_NONEMPTY &&
          pred != SHELL_CONDITIONAL_STRING_EMPTY &&
          pred != SHELL_CONDITIONAL_VARIABLE_SET &&

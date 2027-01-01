@@ -19595,7 +19595,25 @@ static void conditional_sparse_values_follow_mutation(void) {
         !r.status);
 }
 
+static void logical_guards_skip_unreached_unknowns(void) {
+  const char *s = "x=yes; [[ $x == yes || $unknown == no ]] && hit; false; [[ "
+                  "! ( $x == no && -n $unknown ) && $? == 1 ]]";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(!r.status && seen.count == 1);
+  s = "x=no; [[ $x == yes || $unknown == no ]]";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  logical_guards_skip_unreached_unknowns();
   conditional_sparse_values_follow_mutation();
   condition_fallback_does_not_read_unused_name();
   conditional_numbers_are_not_test_strings();
