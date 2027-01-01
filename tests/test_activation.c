@@ -13520,11 +13520,11 @@ static void array_replacement_reads_old_values_and_commits_as_unit(void) {
           {.bytes = FIELD(12, 1)},
           {.role = ACT_INDEX, .index = 1}}};
   act_op_t op = {.kind = ACT_ARRAY_BUILD, .head = FIELD(0, 1), .count = 2};
-  CHECK(act_array_build(&jobs, &p, &op, (shell_act_args_t){0}, NULL) ==
+  CHECK(act_array_build(&jobs, &p, &op, (shell_act_args_t){0}, NULL, 0) ==
         SHELL_DEP_EUNMODELED);
   CHECK(jobs.arrays[0].cells[0].number == 2);
   shell_source_span_t arg = FIELD(6, 1);
-  CHECK(act_array_build(&jobs, &p, &op, (shell_act_args_t){&arg, 1}, NULL) ==
+  CHECK(act_array_build(&jobs, &p, &op, (shell_act_args_t){&arg, 1}, NULL, 0) ==
         SHELL_DEP_OK);
   CHECK(jobs.arrays[0].cells[0].number == 0 &&
         jobs.arrays[0].cells[0].value.start == 8 &&
@@ -13958,7 +13958,22 @@ static void stale_equal_cell_cannot_authorize_dispatch(void) {
   st_policy_free(p);
 }
 
+static void local_array_shadows_for_descendants_and_unwinds_on_return(void) {
+  const char *s = "g(){ A[2]=inner; }; f(){ local -a A=([2]=x); g; alpha "
+                  "\"${A[2]}\"; return 7; }; A[2]=outer; f || beta \"${A[2]}\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.indexed_arrays = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && !memcmp(s + seen.arg[0], "inner", 5) &&
+        !memcmp(s + seen.arg[1], "outer", 5));
+}
+
 int main(void) {
+  local_array_shadows_for_descendants_and_unwinds_on_return();
   stale_equal_cell_cannot_authorize_dispatch();
   array_generation_is_per_cell_not_per_name();
   complete_array_policy_cannot_be_vacuous_on_omitted_slots();

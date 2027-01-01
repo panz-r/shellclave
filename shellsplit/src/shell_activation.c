@@ -716,8 +716,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       current = (act_completion_t){0};
       continue;
     }
-    if (op->kind == ACT_ARRAY_BUILD || op->kind == ACT_ARRAY_WRITE) {
-      shell_dep_error_t st = act_array_build(&m->jobs, p, op, args, frame);
+    if (op->kind == ACT_ARRAY_BUILD || op->kind == ACT_ARRAY_LOCAL ||
+        op->kind == ACT_ARRAY_WRITE) {
+      shell_dep_error_t st =
+          act_array_build(&m->jobs, p, op, args, frame, m->stack.depth);
       if (st != SHELL_DEP_OK)
         return st;
       binding_event(m, op->head);
@@ -3016,7 +3018,18 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
     act_request_t request;
     if (p->indexed_arrays) {
       unsigned after;
-      shell_dep_error_t st = act_array_compile(p, at, end, link, &after);
+      bool local = function && end - at > 9 && !memcmp(s + at, "local -a ", 9);
+      unsigned start = local ? blanks(s, at + 9u, end) : at;
+      if (start >= end)
+        return SHELL_DEP_EUNMODELED;
+      shell_dep_error_t st = act_array_compile(p, start, end, link, &after);
+      if (local && st == SHELL_DEP_OK) {
+        if (after == start || p->ops[p->count - 1u].kind != ACT_ARRAY_BUILD)
+          return SHELL_DEP_EUNMODELED;
+        act_op_t *array = p->ops + p->count - 1u;
+        array->kind = ACT_ARRAY_LOCAL;
+        array->site = (shell_source_span_t){at, after - at};
+      }
       if (st != SHELL_DEP_OK)
         return st;
       if (after != at) {
@@ -3426,6 +3439,13 @@ shell_dep_error_t act_declare(act_jobs_t *state, const char *s,
   return SHELL_DEP_OK;
 }
 void act_unbind(act_jobs_t *state, unsigned depth) {
+  for (unsigned j = 0; j < state->bindings && state->array_count; ++j) {
+    act_binding_t *b = state->saved + j;
+    if (b->scope == depth && b->kind == ACT_BIND_ARRAY) {
+      act_array_release(state, b->token);
+      b->kind = ACT_BIND_UNSET;
+    }
+  }
   unsigned keep = 0;
   for (unsigned i = 0; i < state->bindings; ++i)
     if (state->saved[i].scope != depth) {

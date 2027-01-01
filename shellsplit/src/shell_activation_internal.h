@@ -119,6 +119,7 @@ typedef enum {
   ACT_CALL,
   ACT_TRAP,
   ACT_ARRAY_BUILD,
+  ACT_ARRAY_LOCAL,
   ACT_ARRAY_WRITE,
   ACT_ARRAY_ERASE,
   ACT_ASSIGN,
@@ -753,7 +754,8 @@ shell_dep_error_t act_element(const act_jobs_t *, const char *, act_word_t,
 /* Each plan entry is a pair of words: explicit key, scalar value. */
 shell_dep_error_t act_array_build(act_jobs_t *, const act_program_t *,
                                   const act_op_t *, shell_act_args_t,
-                                  const act_frame_t *) SHELL_NONNULL(1, 2, 3);
+                                  const act_frame_t *, unsigned)
+    SHELL_NONNULL(1, 2, 3);
 
 /* after equals start for a non-array statement. No partial plan on error. */
 shell_dep_error_t act_array_compile(act_program_t *, unsigned, unsigned,

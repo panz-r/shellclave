@@ -133,7 +133,7 @@ shell_dep_error_t act_element(const act_jobs_t *state, const char *s,
 
 shell_dep_error_t act_array_build(act_jobs_t *state, const act_program_t *p,
                                   const act_op_t *op, shell_act_args_t args,
-                                  const act_frame_t *frame) {
+                                  const act_frame_t *frame, unsigned depth) {
   act_array_t next = {0};
   if (op->kind == ACT_ARRAY_WRITE) {
     const act_array_t *old = act_array_get(state, p->source, op->head);
@@ -172,6 +172,25 @@ shell_dep_error_t act_array_build(act_jobs_t *state, const act_program_t *p,
   for (unsigned j = 0; j < next.count; ++j)
     if (!next.cells[j].version)
       next.cells[j].version = ++state->array_clock;
+  if (op->kind == ACT_ARRAY_LOCAL) {
+    const act_binding_t *b = act_lookup(state, p->source, op->head);
+    if (!depth || (b && b->exported))
+      return SHELL_DEP_EUNMODELED;
+    if (!b || b->scope != depth) {
+      if (state->array_count == ACT_ARRAYS)
+        return SHELL_DEP_ETRUNC;
+      shell_dep_error_t st =
+          act_declare(state, p->source,
+                      (act_binding_t){.name = op->head,
+                                      .kind = ACT_BIND_ARRAY,
+                                      .token = state->array_count},
+                      depth);
+      if (st != SHELL_DEP_OK)
+        return st;
+      state->arrays[state->array_count++] = next;
+      return SHELL_DEP_OK;
+    }
+  }
   return act_array_install(state, p->source, op->head, &next);
 }
 
