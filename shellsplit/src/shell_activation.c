@@ -927,6 +927,16 @@ static SHELL_NONNULL(1, 5, 6) shell_dep_error_t
         if (z.length && s[z.start] != '0' &&
             slice_decimal(s + z.start, z.length, &at, &k) && at == z.length &&
             k) {
+          if (k <= args.count && m->stack.depth) {
+            const act_frame_t *frame = m->stack.frames + m->stack.depth - 1u;
+            /* A temporary sourced vector is not the enclosing function frame.
+             */
+            if (args.fields == frame->values.fields + frame->offset) {
+              unsigned slot = frame->offset + k - 1u;
+              parent = frame->trace.matches[slot];
+              row = frame->trace.rows[slot];
+            }
+          }
           value = k <= args.count ? args.fields[k - 1]
                                   : (shell_source_span_t){x.start, 0};
           resolved = true;
@@ -4723,7 +4733,7 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       if (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL &&
           op.kind != ACT_REQUEST && op.kind != ACT_CALL &&
           op.kind != ACT_PRINT_STREAM && op.kind != ACT_PRINT_SET &&
-          op.kind != ACT_CAPTURE_PRINT &&
+          op.kind != ACT_CAPTURE_PRINT && op.kind != ACT_REPLACE &&
           (r->words[i].limited ||
            (op.kind != ACT_RETURN_VALUE && op.kind != ACT_TERMINATE_VALUE)))
         return SHELL_DEP_EUNMODELED;

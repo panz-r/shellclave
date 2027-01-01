@@ -28341,7 +28341,36 @@ static void caller_cannot_retroactively_settle_returning_frame(void) {
   st_policy_free(z);
 }
 
+static void validation_through_rebuilt_shifted_vector(void) {
+  const char *s = "f(){ [[ inv42 =~ inv([0-9]+) ]]; n=${BASH_REMATCH[1]}; set "
+                  "-- ignored \"${BASH_REMATCH[@]}\"; shift 2; [[ \"$1\" =~ "
+                  "^([024]+)$ ]]; bill \"$n\"; }; f";
+  unsigned n = strlen(s);
+  shell_act_entry_t e = clean;
+  e.conditions = e.decimal_matches = e.extended_loops = e.case_dispatch = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  st_policy_t *b = shape("bill *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = b, .key = 1}, {.shape = z}};
+  sg_act_match_use_t use = {.field = 1, .group = 1};
+  f[0].match_use = &use;
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_matches_t spec = {.pattern = {"inv([0-9]+)", 11}};
+  rule.matches = &spec;
+  spec.pattern.length = 0;
+  use.validated = (sg_effect_operand_bytes_t){"^([024]+)$", 10};
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.capture_uses == 1 &&
+        got.selected_hits == 2);
+  s = "f(){ [[ inv42 =~ inv([0-9]+) ]]; n=${BASH_REMATCH[1]}; set -- 42; [[ "
+      "\"$1\" =~ ^([024]+)$ ]]; bill \"$n\"; }; f";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_CAPTURE_VALIDATION);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  validation_through_rebuilt_shifted_vector();
   caller_cannot_retroactively_settle_returning_frame();
   later_validation_of_equal_digits_is_not_the_same_capture();
   captured_column_requires_its_read_occurrence();
