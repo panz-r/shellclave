@@ -945,8 +945,14 @@ static SHELL_NONNULL(1, 5, 6) shell_dep_error_t
         resolved ? &value : NULL);
     if (matched || !m->program->on_match)
       return matched;
+    if (!resolved) {
+      unsigned quote = (unsigned)shell_conditional_decimal_subject_quote_width(
+          s + x.start, x.length);
+      value = (shell_source_span_t){x.start + quote, x.length - 2u * quote};
+    }
     const act_match_state_t *hit = &m->jobs.rematch;
     act_match_event_t event = {.pattern = hit->pattern,
+                               .subject = value,
                                .whole = hit->group[0],
                                .group = hit->group[1],
                                .identity = hit->identity,

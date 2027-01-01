@@ -247,7 +247,7 @@ typedef struct {
  * remain stable, including across nested calls. Group length zero
  * denotes a failed match, independent of Boolean negation. */
 typedef struct {
-  shell_source_span_t pattern, whole, group;
+  shell_source_span_t pattern, subject, whole, group;
   unsigned identity, activation, iteration, child, worker, ordinal;
 } act_match_event_t;
 typedef struct {

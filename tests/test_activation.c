@@ -28169,7 +28169,40 @@ static void eventual_use_cannot_repair_a_missed_frontier(void) {
   st_policy_free(z);
 }
 
+static void miss_still_reads_protected_subject_and_pattern(void) {
+  const char *s = "[[ \"bad\" =~ inv([0-9]+) ]]";
+  unsigned n = strlen(s);
+  shell_act_entry_t e = clean;
+  e.conditions = e.decimal_matches = e.extended_loops = e.case_dispatch = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  st_policy_t *b = shape("bill *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = b, .key = 1}, {.shape = z}};
+  sg_act_match_use_t use = {.field = 1, .group = 1};
+  f[0].match_use = &use;
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_matches_t spec = {.pattern = {"inv([0-9]+)", 11}};
+  rule.matches = &spec;
+  sg_act_mark_t marks[] = {{.span = FIELD(4, 3), .classes = 2},
+                           {.span = FIELD(12, 11), .classes = 4}};
+  sg_act_data_t data = {.marks = marks, .count = 2};
+  rule.data = &data;
+  spec.require_pattern = 4;
+  spec.require_subject = 2;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.selected_misses == 1);
+  marks[0].span.length = 2;
+  got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_CAPTURE_CLASS && got.origin.start == 4 &&
+        got.classes == 2);
+  marks[0].span.length = 3;
+  marks[1].span.length = 10;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).classes == 4);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  miss_still_reads_protected_subject_and_pattern();
   eventual_use_cannot_repair_a_missed_frontier();
   unsuccessful_billing_cannot_settle_capture();
   reverse_consumption_preserves_count_but_breaks_order();

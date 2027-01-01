@@ -3093,6 +3093,23 @@ static shell_dep_error_t match_visit(void *opaque, const char *s,
         break;
       }
   }
+  if (spec->require_pattern || spec->require_subject) {
+    if (!a->rule->data)
+      return SHELL_DEP_EUNMODELED;
+    shell_source_span_t parts[] = {v->pattern, v->subject};
+    uint64_t need[] = {spec->require_pattern, spec->require_subject};
+    for (unsigned j = 0; j < 2; j++)
+      if (need[j]) {
+        uint64_t missing =
+            need[j] &
+            ~(parts[j].length ? sg_act_covered(a->rule->data, parts[j]) : 0);
+        if (missing && a->result.finding == SG_ACT_CLEAR) {
+          note(a, SG_ACT_CAPTURE_CLASS, v->pattern, v->ordinal);
+          a->result.origin = parts[j];
+          a->result.classes = missing;
+        }
+      }
+  }
   if (!v->group.length) {
     ++a->result.selected_misses;
     return SHELL_DEP_OK;
