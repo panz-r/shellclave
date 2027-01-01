@@ -703,6 +703,16 @@ static unsigned selected_pass(const sg_act_pass_t *rule,
     v = v->outer;
   return v ? v->id : 0;
 }
+static bool pass_field(const shell_act_request_t *r, unsigned n,
+                       shell_source_span_t expected, bool origin) {
+  if (!n)
+    return true;
+  if (n > r->args.count)
+    return false;
+  shell_source_span_t actual = r->args.fields[n - 1];
+  return key_equal(r->source, expected, actual) &&
+         (!origin || actual.start == expected.start);
+}
 static shell_dep_error_t pass_event(audit_t *a, const shell_act_request_t *r,
                                     const sg_act_selection_t *form) {
   const sg_act_pass_t *rule = a->rule->pass;
@@ -717,10 +727,11 @@ static shell_dep_error_t pass_event(audit_t *a, const shell_act_request_t *r,
       note(a, SG_ACT_PASS_OUTSIDE, r->site, r->ordinal);
     return SHELL_DEP_OK;
   }
-  if (rule->element_field &&
-      (!visit->array.length || rule->element_field > r->args.count ||
-       !key_equal(r->source, visit->element,
-                  r->args.fields[rule->element_field - 1])) &&
+  if ((rule->element_field || rule->subscript_field) &&
+      (!visit->array.length ||
+       !pass_field(r, rule->element_field, visit->element, rule->cell_origin) ||
+       !pass_field(r, rule->subscript_field, visit->subscript,
+                   rule->cell_origin)) &&
       a->result.finding == SG_ACT_CLEAR) {
     note(a, SG_ACT_PASS_ELEMENT, r->site, r->ordinal);
     a->result.pass_id = visit->id;

@@ -13860,7 +13860,35 @@ static void dispatch_must_use_the_value_paired_with_the_visited_key(void) {
   st_policy_free(p);
 }
 
+static void same_bytes_cannot_exchange_array_owners(void) {
+  const char *s = "A=([2]=x [5]=x); for i in \"${!A[@]}\"; do emit \"$i\" "
+                  "\"${A[i]}\"; done";
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = true;
+  st_policy_t *p = shape("emit * *");
+  sg_act_form_t f = {.shape = p, .pass_event = true, .key = 1};
+  sg_act_pass_t pass = {.minimum = 1, .exclusive = true};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .pass = &pass};
+  unsigned at = (unsigned)(strstr(s, "for ") - s);
+  pass.site = FIELD(at, (unsigned)strlen(s) - at);
+  pass.subscript_field = 1;
+  pass.element_field = 2;
+  pass.cell_origin = true;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "A=([2]=x [5]=x); for i in \"${!A[@]}\"; do emit \"$i\" \"${A[2]}\"; "
+      "done";
+  at = (unsigned)(strstr(s, "for ") - s);
+  pass.site = FIELD(at, (unsigned)strlen(s) - at);
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_PASS_ELEMENT);
+  CHECK(got.pass_id == 2);
+  pass.cell_origin = false;
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+}
+
 int main(void) {
+  same_bytes_cannot_exchange_array_owners();
   dispatch_must_use_the_value_paired_with_the_visited_key();
   array_iteration_context_is_a_snapshot_not_a_live_lookup();
   indexed_choices_preserve_empty_versus_absent_branches();

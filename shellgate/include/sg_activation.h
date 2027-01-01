@@ -483,6 +483,10 @@ typedef struct {
   /* One-based actual command field, matched against the frozen
    * element paired with this array iteration. Zero disables. */
   unsigned element_field;
+  /* Optional paired subscript field. Require the exact supplying
+   * range on either selected field with cell_origin. */
+  unsigned subscript_field;
+  bool cell_origin;
 } sg_act_pass_t;
 /* One declared producer/consumer relation per rule. The most recent
  * reached producer in this worker must have returned an accepted raw
