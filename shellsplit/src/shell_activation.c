@@ -705,6 +705,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           return SHELL_DEP_OK;
         }
         raw = arm->end == at + 1u ? 0 : branch.byte;
+        forwarded = arm->end == at + 1u ? 0 : branch.forwarded;
         if (arm->value == ACT_ARM_STOP)
           break;
         active.forced = arm->value == ACT_ARM_FORCE;
@@ -747,6 +748,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           return SHELL_DEP_OK;
         }
         raw = branch.byte;
+        forwarded = branch.forwarded;
       } else
         raw = 0;
     } else if (op->kind == ACT_WHILE || op->kind == ACT_UNTIL) {
