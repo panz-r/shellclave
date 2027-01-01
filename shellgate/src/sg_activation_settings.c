@@ -83,6 +83,9 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
       return SHELL_DEP_EUNMODELED;
     sg_act_state_t *dest =
         hit->configuration ? &l->config : &l->explicit_values;
+    dest->written &= ~hit->clear;
+    dest->on &= ~hit->clear;
+    dest->unknown &= ~hit->clear;
     sg_act_overlay(dest, hit->delta);
     if (hit->values && (!hit->bare || hit->word.length != arg.length)) {
       shell_source_span_t value = arg;

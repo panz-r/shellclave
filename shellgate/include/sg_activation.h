@@ -133,6 +133,9 @@ typedef struct {
   bool equals;
   bool bare; /* Exact bare spelling uses only delta; never consume the next
                 field. */
+  /* Clear earlier writes in this layer before applying this option.
+   * Cleared axes fall through to the next effective layer. */
+  uint32_t clear;
   bool configuration; /* Select config instead of the explicit layer. */
   sg_act_delta_t delta;
 } sg_act_option_t;
