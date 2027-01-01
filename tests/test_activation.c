@@ -8103,7 +8103,36 @@ static void recovery_cannot_hide_a_failed_setup(void) {
   CHECK(r.status == SG_EFFECT_UNKNOWN);
 }
 
+static void redirection_can_invalidate_a_producer_before_launch(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  st_policy_t *a = shape("make *"), *b = shape("send *");
+  sg_act_form_t forms[] = {{.shape = a, .flow_role = SG_ACT_PRODUCE, .key = 1},
+                           {.shape = b, .flow_role = SG_ACT_CONSUME, .key = 1}};
+  sg_act_flow_t flow = {
+      .accepted = {{1}}, .keyed = true, .invalidate_outputs = true};
+  sg_act_rule_t rule = {.flow = &flow, .forms = forms, .count = 2};
+  const char *s;
+  sg_act_result_t r;
+  s = "make x; : >x <bad; send x";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_FLOW_MISSING);
+  s = "make x; : >y; send x";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = "make x; send x >>x";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_FLOW_MISSING);
+  s = "make x; send x <x";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  redirection_can_invalidate_a_producer_before_launch();
   recovery_cannot_hide_a_failed_setup();
   append_authority_is_not_general_write_access();
   disjointness_includes_caller_redirections();

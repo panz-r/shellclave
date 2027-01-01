@@ -237,6 +237,8 @@ static shell_dep_error_t access_grants(audit_t *a, const shell_act_request_t *r,
   }
   return SHELL_DEP_OK;
 }
+static shell_dep_error_t flow_event(audit_t *, const shell_act_request_t *,
+                                    const sg_act_selection_t *, bool);
 static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
                                     bool ok) {
   audit_t *a = opaque;
@@ -247,8 +249,6 @@ static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
                     (rule->workspace_outputs && q->mode != SHELL_ACT_INPUT));
   bool track =
       q->worker && rule->disjoint_outputs && q->mode != SHELL_ACT_INPUT;
-  if (!rule->check_access && !workspace && !track)
-    return SHELL_DEP_OK;
   /* Reuse the lexical operand resolver, without dispatching a request
    * or treating the redirection target as part of the command argv. */
   shell_act_request_t view = {.source = q->source,
@@ -258,6 +258,16 @@ static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
                               .launch = q->launch,
                               .ordinal = q->next_request,
                               .args = {&q->path, 1}};
+  if (rule->flow && rule->flow->invalidate_outputs &&
+      q->mode != SHELL_ACT_INPUT) {
+    sg_act_selection_t invalid = {
+        .flow_role = SG_ACT_INVALIDATE, .keyed = true, .key = q->path};
+    shell_dep_error_t st = flow_event(a, &view, &invalid, false);
+    if (st != SHELL_DEP_OK)
+      return st;
+  }
+  if (!rule->check_access && !workspace && !track)
+    return SHELL_DEP_OK;
   sg_act_path_t path;
   if (!sg_act_path_resolve(&view, 0, rule->cwd, &path))
     return SHELL_DEP_EUNMODELED;
