@@ -32407,7 +32407,36 @@ static void case_requery_fence(void) {
   st_policy_free(b);
 }
 
+static void case_unwind_fence(void) {
+  const char *s = "f(){ probe A; x=$?; case $x in 1) hit A ;; esac; }; f";
+  shell_act_entry_t e = clean;
+  e.case_dispatch = e.extended_loops = true;
+  e.saved_results = true;
+  st_policy_t *a = shape("probe *"), *b = shape("hit *");
+  sg_effect_operand_bytes_t subject = {"1", 1};
+  sg_act_handler_t h = {.subjects = &subject, .count = 1};
+  sg_act_form_t f[] = {{.shape = a}, {.shape = b, .handler = &h}};
+  sg_act_rule_t rule = {.forms = f, .count = 2, .check_handlers = true};
+  f[0].result_family = 77;
+  f[0].raw = 1;
+  f[0].key = f[1].key = 1;
+  h.source_family = 77;
+  rule.required_family = 77;
+  rule.settle_before_return = true;
+  h.stored_source = true;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "f(){ probe A; x=$?; return 0; }; f; case $x in 1) hit A ;; esac";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_MISSING_HANDLER);
+  CHECK(got.frame_id == 1);
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).witness.frame_id == 1);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  case_unwind_fence();
   case_requery_fence();
   case_outcome_credit();
   case_source_settlement();

@@ -5464,6 +5464,18 @@ close_call(void *opaque, const char *source, const shell_act_call_t *call,
            unsigned setup_failures, bool restored) {
   audit_t *a = opaque;
   const sg_act_frame_t *frame = a->rule->frame;
+  if (a->rule->settle_before_return && (completion.reason == ACT_RETURN ||
+                                        completion.reason == ACT_FALLTHROUGH)) {
+    for (unsigned j = 0; j < SHELL_ACT_EVENTS; ++j)
+      if (a->stage_keys[j].due &&
+          a->stage_keys[j].activation == call->identity &&
+          a->result.finding == SG_ACT_CLEAR) {
+        note(a, SG_ACT_MISSING_HANDLER, a->stage_keys[j].site, j);
+        a->result.frame_id = call->identity;
+        a->result.prior_status = a->stage_keys[j].raw;
+        break;
+      }
+  }
   if (a->rule->matches && a->rule->matches->before_return &&
       (completion.reason == ACT_FALLTHROUGH ||
        completion.reason == ACT_RETURN)) {
@@ -5805,6 +5817,8 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->settle_before_return && !rule->required_family)
+    return true;
   if (rule->settle_before_repeat && !rule->required_family)
     return true;
   if ((rule->required_family && !rule->check_handlers) ||
@@ -5939,7 +5953,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
       p.on_write = audit_write;
     if (rule->check_functions)
       p.on_call = audit_function;
-    if (rule->parser || rule->matches || rule->ledger || rule->frame ||
+    if (rule->settle_before_return || rule->parser || rule->matches ||
+        rule->ledger || rule->frame ||
         (rule->flow && rule->flow->before_unwind))
       p.on_unwind = close_call;
     if (rule->frame)
@@ -6021,8 +6036,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
     p.on_write = audit_write;
   if (rule->check_functions)
     p.on_call = audit_function;
-  if (rule->parser || rule->matches || rule->ledger || rule->frame ||
-      (rule->flow && rule->flow->before_unwind))
+  if (rule->settle_before_return || rule->parser || rule->matches ||
+      rule->ledger || rule->frame || (rule->flow && rule->flow->before_unwind))
     p.on_unwind = close_call;
   if (rule->frame)
     p.on_enter = start_call;

@@ -1930,6 +1930,9 @@ typedef struct {
    * must not overtake an outstanding result. Checked before any
    * handler credit from the new attempt. */
   bool settle_before_repeat;
+  /* Require all direct required_family results produced by a call
+   * to be settled before its normal return, including return N. */
+  bool settle_before_return;
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
