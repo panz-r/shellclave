@@ -154,6 +154,8 @@ struct sg_act_helper {
    * result domains are feasible. Otherwise no Cartesian product is assumed. */
   bool independent_outcomes;
   /* True only when the wrapper preserves the entire tracked projection. */
+  unsigned
+      close_channels; /* With same_channels: exact closures after copying. */
   bool same_channels; /* Explicit preservation of the complete low fd table. */
   bool same_environment;
   unsigned field;

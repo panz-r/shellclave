@@ -999,12 +999,22 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       *a->remaining -= a->rule->pair_count + f.helper->count;
     }
     shell_act_request_t child;
+    shell_act_fds_t forwarded;
     sg_act_selection_t nested;
     st = sg_act_helper_select(r, f.helper, &child, &nested);
     if (st != SHELL_DEP_OK)
       return st;
     if (a->rule->check_channels) {
       bool clear = a->result.finding == SG_ACT_CLEAR;
+      unsigned mask = f.helper->close_channels;
+      if (mask) {
+        if (!child.fds || (mask >> SHELL_ACT_FDS))
+          return SHELL_DEP_EUNMODELED;
+        forwarded = *child.fds;
+        for (; mask; mask &= mask - 1u)
+          act_fd_close(&forwarded, shell_ctz64(mask));
+        child.fds = &forwarded;
+      }
       st = check_channels(a, &child, &nested);
       if (st != SHELL_DEP_OK)
         return st;
