@@ -31838,7 +31838,20 @@ static void paired_effects_separate_rank_order_from_rendered_value(void) {
   st_policy_free(z);
 }
 
+static void case_composition_freezes_scalar_parts(void) {
+  const char *s = "x=eu; y=prod; case \"$x:$y\" in eu:prod) x=us ;;& eu:prod) "
+                  "hit ;; *) miss ;; esac";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.case_dispatch = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && s[seen.head[0]] == 'h' && r.arms == 2);
+}
+
 int main(void) {
+  case_composition_freezes_scalar_parts();
   paired_effects_separate_rank_order_from_rendered_value();
   alternative_product_work_does_not_create_must_claims();
   incremental_receipts_release_outstanding_capacity();

@@ -2623,7 +2623,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     }
     if (op->kind == ACT_CASE) {
       const act_binding_t *captured = NULL;
-      act_subject_t selector;
+      act_subject_t selector = {0};
+      char composite[ACT_CASE_BYTES];
       shell_dep_error_t st;
       if (op->stage_index) {
         const shell_act_pipeline_t *last = &m->report.last_pipeline;
@@ -2638,7 +2639,17 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         act_status_subject((unsigned char)args.count, &selector);
       else if (op->status_subject)
         act_status_subject(current.byte, &selector);
-      else {
+      else if (op->count) {
+        selector.bindings = &m->jobs;
+        selector.positional = args;
+        selector.live_status = current.byte;
+        selector.mode = m->mode;
+        st = act_case_render(p, op->words, op->count, &selector, composite,
+                             &selector.length);
+        if (st)
+          return st;
+        selector.bytes = composite;
+      } else {
         const act_word_t *input = p->words + op->words;
         act_word_t chosen;
         if (input->role == ACT_CHOICE) {
@@ -5467,6 +5478,8 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
             (unsigned)span->words_start,
             (unsigned)(span->words_end - span->words_start)};
         err = act_selector(p, word, function || p->positionals, owner);
+        if (err == SHELL_DEP_EUNMODELED)
+          err = act_case_parts(p, word, owner);
         if (err != SHELL_DEP_OK)
           return err;
         size_t parent = (size_t)(span - inv->spans) + 1u;

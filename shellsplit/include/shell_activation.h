@@ -784,6 +784,8 @@ typedef struct {
   /* Opt-in case statements over one resolved scalar or status byte.
    * Require default case options (nounset off, case-sensitive, extglob
    * disabled). Unsupported or ambiguous reached matches refuse the proof. */
+  /* Composed subjects use at most 256 bytes per active dispatch.
+   * Expanded bytes never become source or a direct status witness. */
   bool case_dispatch;
   unsigned case_probe_limit; /* Optional smaller per-route cap; default 512. */
   /* Optional complete fixed CWD inventory in the bank. LC_ALL=C,

@@ -1,6 +1,95 @@
 #include "shell_activation_internal.h"
+#include "shell_builtin_internal.h"
 #include "shell_case_pattern_internal.h"
 #include <string.h>
+static bool piece_ref(const char *s, shell_source_span_t key, act_word_t *out) {
+  if (!key.length || shell_ascii_digit((unsigned char)s[key.start]))
+    return false;
+  for (unsigned j = 0; j < key.length; ++j) {
+    unsigned char c = (unsigned char)s[key.start + j];
+    if (!shell_ascii_alnum(c) && c != '_')
+      return false;
+  }
+  if (!shell_builtin_plain_scalar_name(s + key.start, key.length))
+    return false;
+  *out = (act_word_t){.role = ACT_NAMED, .bytes = key};
+  return true;
+}
+shell_dep_error_t act_case_parts(act_program_t *p, shell_source_span_t span,
+                                 act_op_t *op) {
+  const char *s = p->source;
+  unsigned at = span.start, end = at + span.length, first = p->used;
+  if (span.length < 3 || s[at++] != '"' || s[--end] != '"')
+    return SHELL_DEP_EUNMODELED;
+  while (at < end) {
+    if (p->used == ACT_WORDS)
+      return SHELL_DEP_ETRUNC;
+    act_word_t w = {0};
+    if (s[at] == '$') {
+      ++at;
+      bool braces = at < end && s[at] == '{';
+      if (braces)
+        ++at;
+      unsigned key = at;
+      while (at < end &&
+             (s[at] == '_' || shell_ascii_alnum((unsigned char)s[at])))
+        ++at;
+      if (!piece_ref(s, (shell_source_span_t){key, at - key}, &w))
+        return SHELL_DEP_EUNMODELED;
+      if (braces && (at == end || s[at++] != '}'))
+        return SHELL_DEP_EUNMODELED;
+    } else {
+      unsigned start = at;
+      while (at < end && s[at] != '$') {
+        if (s[at] == '"' || s[at] == 92 || s[at] == 96)
+          return SHELL_DEP_EUNMODELED;
+        ++at;
+      }
+      w.bytes = (shell_source_span_t){start, at - start};
+    }
+    p->words[p->used++] = w;
+  }
+  op->words = first;
+  op->count = p->used - first;
+  return SHELL_DEP_OK;
+}
+static shell_dep_error_t piece_value(const act_program_t *p, act_word_t w,
+                                     const act_subject_t *frame,
+                                     act_subject_t *out) {
+  if (w.role == ACT_LITERAL) {
+    out->bytes = p->source + w.bytes.start;
+    out->length = w.bytes.length;
+    return SHELL_DEP_OK;
+  }
+  bool present;
+  shell_dep_error_t st = act_presence(frame->bindings, p->source, w,
+                                      frame->positional, false, &present);
+  if (st)
+    return st;
+  if (!present) {
+    out->bytes = "";
+    out->length = 0;
+    return SHELL_DEP_OK;
+  }
+  return act_subject(p->source, frame->bindings, &w, frame->positional, out);
+}
+shell_dep_error_t act_case_render(const act_program_t *p, unsigned start,
+                                  unsigned count, const act_subject_t *frame,
+                                  char *buf, size_t *length) {
+  size_t used = 0;
+  for (unsigned i = 0; i < count; ++i) {
+    act_subject_t part = {0};
+    shell_dep_error_t st = piece_value(p, p->words[start + i], frame, &part);
+    if (st)
+      return st;
+    if (part.length > ACT_CASE_BYTES - used)
+      return SHELL_DEP_ETRUNC;
+    memcpy(buf + used, part.bytes, part.length);
+    used += part.length;
+  }
+  *length = used;
+  return SHELL_DEP_OK;
+}
 shell_dep_error_t act_subject(const char *s, const act_jobs_t *state,
                               const act_word_t *word, shell_act_args_t args,
                               act_subject_t *out) {
