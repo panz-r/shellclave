@@ -22,6 +22,7 @@ typedef enum {
   ACT_CASE_ARITH,
   ACT_PATHNAME,
   ACT_INDEX,
+  ACT_WINDOW, /* Pure offset and optional length before vector expansion. */
   ACT_VECTOR,
   ACT_ITERATOR,
   ACT_MATCH,
@@ -1108,4 +1109,11 @@ shell_dep_error_t act_number_field(const act_jobs_t *, shell_act_args_t,
 
 void act_counter_sample(const act_jobs_t *, const char *,
                         shell_act_iteration_t *) SHELL_NONNULL(1, 2, 3);
+
+/* Whole, quoted vectors only. Resolve against the live frame. */
+bool act_window_word(const char *, shell_source_span_t, act_word_t *)
+    SHELL_NONNULL(1, 3);
+shell_dep_error_t act_number_window(const act_jobs_t *, shell_act_args_t,
+                                    const act_word_t *, act_word_t *)
+    SHELL_NONNULL(1, 3, 4);
 #endif

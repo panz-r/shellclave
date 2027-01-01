@@ -37920,7 +37920,86 @@ static void cursor_retry_budget(void) {
   }
 }
 
+static void computed_vector_bounds(void) {
+  {
+    char bank[4096] =
+        "f(){ i=2; n=2; hit \"${@:i:n}\"; shift; hit \"${@:i:n}\"; }; f a b c";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    seen_t seen = {0};
+    shell_act_report_t report = {0};
+    CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+          SHELL_DEP_OK);
+    CHECK(seen.count == 2 && seen.fields[0] == 2 && seen.fields[1] == 1 &&
+          bank[seen.arg[0]] == 98 && bank[seen.arg[1]] == 99);
+  }
+  {
+    char bank[4096] = "f(){ i=1; set -- \"${@:i+1:$#-1}\"; g \"$@\"; }; g(){ "
+                      "hit \"$1\"; }; f a b c";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    seen_t seen = {0};
+    shell_act_report_t report = {0};
+    CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+          SHELL_DEP_OK);
+    CHECK(seen.count == 1 && bank[seen.arg[0]] == 98);
+  }
+  {
+    {
+      char bank[4096] = "f(){ i=0; hit \"${@:i}\"; }; f a";
+      unsigned n = (unsigned)strlen(bank);
+      shell_source_span_t storage[1024];
+      shell_act_numbers_t numbers;
+      CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                      &numbers) == SHELL_DEP_OK);
+      shell_act_entry_t e = clean;
+      e.extended_loops = true;
+      e.numbers = &numbers;
+      e.bank_size = numbers.used;
+      seen_t seen = {0};
+      shell_act_report_t report = {0};
+      CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+            SHELL_DEP_EUNMODELED);
+      CHECK(!seen.count);
+    }
+  }
+  {
+    {
+      char bank[4096] = "f(){ i=1; hit \"${@:i++}\"; }; f a";
+      unsigned n = (unsigned)strlen(bank);
+      shell_source_span_t storage[1024];
+      shell_act_numbers_t numbers;
+      CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                      &numbers) == SHELL_DEP_OK);
+      shell_act_entry_t e = clean;
+      e.extended_loops = true;
+      e.numbers = &numbers;
+      e.bank_size = numbers.used;
+      seen_t seen = {0};
+      shell_act_report_t report = {0};
+      CHECK(shell_act_analyze(bank, n, &e, observe, &seen, &report) ==
+            SHELL_DEP_EUNMODELED);
+      CHECK(!seen.count);
+    }
+  }
+}
+
 int main(void) {
+  computed_vector_bounds();
   cursor_retry_budget();
   cursor_complete_success();
   credit_backpressure();

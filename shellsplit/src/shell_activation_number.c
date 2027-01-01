@@ -359,6 +359,33 @@ resolve_number(const act_program_t *p, const act_jobs_t *jobs,
   }
   return SHELL_DEP_OK;
 }
+/* Reuse the arithmetic evaluator, without publishing any store.
+ * Bound coordinates, not argument bytes: the count is not argv data. */
+shell_dep_error_t act_number_window(const act_jobs_t *state,
+                                    shell_act_args_t args, const act_word_t *w,
+                                    act_word_t *out) {
+  act_number_frame_t frame = {
+      .args = args, .byte = state->numeric_status, .mode = state->numeric_mode};
+  act_word_t plan = {
+      .role = w->other, .bytes = w->bytes, .limited = w->limited};
+  for (unsigned j = 0; j <= w->limited; ++j) {
+    shell_arithmetic_for_result_t x;
+    shell_dep_error_t st = resolve_number(
+        state->numeric_program, state, j ? w->replacement : w->fallback,
+        SHELL_ARITH_FOR_INITIALIZE, frame, &x);
+    if (st)
+      return st;
+    if (x.empty || x.store || x.value > INT32_MAX || x.value < INT32_MIN ||
+        (j && x.value < 0))
+      return SHELL_DEP_EUNMODELED;
+    if (j)
+      plan.length = (unsigned)x.value;
+    else
+      plan.index = (int)x.value;
+  }
+  *out = plan;
+  return SHELL_DEP_OK;
+}
 shell_dep_error_t act_number_field(const act_jobs_t *jobs,
                                    shell_act_args_t args,
                                    shell_source_span_t span,

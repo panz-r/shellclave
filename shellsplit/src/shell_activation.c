@@ -4692,6 +4692,42 @@ static bool vector_slice(const char *s, unsigned n, act_word_t *out) {
                       .length = length};
   return true;
 }
+/* Recognize only a complete quoted slice. In particular :- and
+ * :+ are parameter choices, never signed arithmetic offsets. */
+bool act_window_word(const char *s, shell_source_span_t word, act_word_t *out) {
+  unsigned start = word.start, end = start + word.length;
+  if (word.length < 8 ||
+      memcmp(s + start,
+             "\"$"
+             "{@:",
+             5) ||
+      memcmp(s + end - 2, "}\"", 2))
+    return false;
+  unsigned at = start + 5;
+  end -= 2;
+  if (shell_ascii_in("+-?=", s[at]))
+    return false;
+  unsigned split = at;
+  while (split < end && s[split] != ':')
+    ++split;
+  if (split == at || split + 1 == end)
+    return false;
+  for (unsigned j = at; j < end; ++j) {
+    unsigned char b = (unsigned char)s[j];
+    if (!shell_ascii_alnum(b) && !shell_ascii_in("_$#?+*/%()- :\t", b))
+      return false;
+  }
+  act_word_t literal;
+  if (vector_slice(s + start + 3, end - start - 3, &literal))
+    return false;
+  *out = (act_word_t){.role = ACT_WINDOW,
+                      .other = ACT_VECTOR,
+                      .fallback = {at, split - at},
+                      .limited = split < end};
+  if (split < end)
+    out->replacement = (shell_source_span_t){split + 1, end - split - 1};
+  return true;
+}
 bool act_operand(const char *s, shell_source_span_t w,
                  shell_source_span_t iterator, act_word_t *out) {
   if (!w.length)
@@ -5135,6 +5171,9 @@ read_request(bool arithmetic, bool arrays, bool results, bool patterns,
           r.words[r.count].bytes = w;
         else if (!act_operand(s, w, iterator, &r.words[r.count]))
           return SHELL_DEP_EUNMODELED;
+      } else if (arithmetic &&
+                 act_window_word(
+                     s, w, &r.words[r.count])) { /* Checked in lowering. */
       } else if (arithmetic &&
                  number_word(s, w, false,
                              &r.words[r.count])) { /* Pure value required by
@@ -5965,7 +6004,12 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       p->words[p->used++] = r->words[i];
       continue;
     }
-    if (r->words[i].role == ACT_CALC) {
+    if (r->words[i].role == ACT_WINDOW) {
+      if (!p->numbers || (!function && !p->positionals) ||
+          (op.kind != ACT_REQUEST && op.kind != ACT_CALL &&
+           op.kind != ACT_REPLACE))
+        return SHELL_DEP_EUNMODELED;
+    } else if (r->words[i].role == ACT_CALC) {
       if (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL &&
           op.kind != ACT_REQUEST && op.kind != ACT_CALL &&
           op.kind != ACT_TEST && op.kind != ACT_PRINT_STREAM &&
