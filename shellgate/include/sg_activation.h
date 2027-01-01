@@ -130,6 +130,7 @@ typedef struct {
  * Equal names merge their masks. No physical alias evidence. */
 typedef struct {
   sg_effect_operand_bytes_t path;
+  uint64_t supplies; /* Content classes on declared reads. */
   uint64_t deny;
 } sg_act_data_file_t;
 typedef struct {
@@ -145,6 +146,8 @@ typedef struct {
       deny_inherited[SHELL_ACT_FDS]; /* Indexed by the ORIGINAL descriptor. */
   const sg_act_data_file_t *files; /* Complete monitored set; NULL if empty. */
   size_t file_count;
+  uint64_t
+      supplies[SHELL_ACT_FDS]; /* Content by inherited origin, not access. */
   const sg_act_mark_t *marks;
   size_t count;
 } sg_act_data_t;
@@ -169,6 +172,7 @@ typedef struct {
  * descriptor. Fields are a bitmap of actual argument dependencies. */
 typedef struct {
   uint16_t fields;
+  unsigned inputs; /* Declared input fd mask contributing to this emission. */
   unsigned fd;
   uint64_t emits;
 } sg_act_data_output_t;

@@ -1257,11 +1257,11 @@ static void data_note(audit_t *a, const shell_act_request_t *r,
   a->result.data_field = field;
 }
 static shell_dep_error_t data_file(audit_t *a, const sg_act_path_t *path,
-                                   uint64_t *deny) {
+                                   uint64_t *deny, uint64_t *supplies) {
   const sg_act_data_t *data = a->rule->data;
   if (data->file_count > SG_EFFECT_MAX_RULES)
     return SHELL_DEP_ETRUNC;
-  *deny = 0;
+  *deny = *supplies = 0;
   for (size_t i = 0; i < data->file_count; i++) {
     const sg_act_data_file_t *f = data->files + i;
     if (a->remaining) {
@@ -1270,8 +1270,10 @@ static shell_dep_error_t data_file(audit_t *a, const sg_act_path_t *path,
       *a->remaining -= f->path.length + 1;
     }
     sg_act_path_t key = {.field = f->path, .length = f->path.length};
-    if (!sg_act_path_compare(path, &key))
+    if (!sg_act_path_compare(path, &key)) {
       *deny |= f->deny;
+      *supplies |= f->supplies;
+    }
   }
   return SHELL_DEP_OK;
 }
@@ -1290,10 +1292,10 @@ static shell_dep_error_t data_route(audit_t *a, const shell_act_request_t *r,
     bad = classes & data->deny_inherited[slot->origin - 1u];
   else if (data->file_count && slot->path.length) {
     sg_act_path_t path;
-    uint64_t denied;
+    uint64_t denied, unused;
     if (!fd_path(r, slot, a->rule->cwd, &path))
       return SHELL_DEP_EUNMODELED;
-    shell_dep_error_t st = data_file(a, &path, &denied);
+    shell_dep_error_t st = data_file(a, &path, &denied, &unused);
     if (st != SHELL_DEP_OK)
       return st;
     bad = denied & classes;
@@ -1417,6 +1419,31 @@ static shell_dep_error_t data_event(audit_t *a, const shell_act_request_t *r,
     for (unsigned mask = flow->fields; mask; mask &= mask - 1u) {
       unsigned j = shell_ctz64(mask);
       st = data_route(a, r, flow->fd, v->fields[j], j + 1, r->args.fields[j]);
+      if (st != SHELL_DEP_OK)
+        return st;
+    }
+    if (flow->inputs >> SHELL_ACT_FDS)
+      return SHELL_DEP_EUNMODELED;
+    for (unsigned mask = flow->inputs; mask; mask &= mask - 1u) {
+      unsigned j = shell_ctz64(mask);
+      const shell_act_fd_t *src = r->fds->slot + j;
+      if (!src->readable)
+        continue;
+      uint64_t classes = 0;
+      if (src->mode == SHELL_ACT_INHERITED)
+        classes = a->rule->data->supplies[src->origin - 1u];
+      else if (src->mode == SHELL_ACT_PIPE)
+        return SHELL_DEP_EUNMODELED;
+      else if (src->path.length && a->rule->data->file_count) {
+        sg_act_path_t path;
+        uint64_t unused;
+        if (!fd_path(r, src, a->rule->cwd, &path))
+          return SHELL_DEP_EUNMODELED;
+        st = data_file(a, &path, &unused, &classes);
+        if (st != SHELL_DEP_OK)
+          return st;
+      }
+      st = data_route(a, r, flow->fd, classes, 0, src->path);
       if (st != SHELL_DEP_OK)
         return st;
     }

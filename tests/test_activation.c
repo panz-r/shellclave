@@ -11145,7 +11145,55 @@ static void file_sink_uses_final_route_not_last_open_spelling(void) {
   st_policy_free(p);
 }
 
+static void only_declared_reads_supply_diagnostic_content(void) {
+  shell_act_entry_t e = clean;
+  e.parameter_choices = true;
+  e.extended_loops = true;
+  st_policy_t *p = shape("send *");
+  sg_act_mark_t mark = {FIELD(2, 3), 1};
+  sg_act_data_t data = {.marks = &mark, .count = 1};
+  sg_act_data_form_t spec = {.deny_argv = 1};
+  sg_act_form_t f = {.shape = p, .data = &spec};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .data = &data};
+  const char *s;
+  sg_act_result_t r;
+  spec.deny_argv = 0;
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  sg_act_data_output_t flow = {.fields = 1, .fd = 2};
+  spec.outputs = &flow;
+  spec.output_count = 1;
+  data.deny_inherited[2] = 1;
+  sg_act_data_file_t file = {.path = {"/work/log", 9}, .deny = 1};
+  data.files = &file;
+  data.file_count = 1;
+  rule.cwd = (sg_effect_operand_bytes_t){"/work", 5};
+  flow.fields = 0;
+  flow.inputs = 1;
+  file.supplies = 1;
+  file.deny = 0;
+  s = "send x <log";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DATA_OUTPUT);
+  s = "send x <log 0<other";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = "send x 3<log 0<&3 3<&-";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DATA_OUTPUT);
+  data.supplies[0] = 1;
+  s = "send x";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DATA_OUTPUT);
+  flow.inputs = 0;
+  s = "send x <log";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+}
+
 int main(void) {
+  only_declared_reads_supply_diagnostic_content();
   file_sink_uses_final_route_not_last_open_spelling();
   helper_diagnostics_need_actual_child_channels();
   exported_values_can_reach_a_diagnostic_without_an_argument();
