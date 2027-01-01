@@ -115,6 +115,7 @@ typedef enum {
   ACT_RETURN_BYTE,
   ACT_IF,
   ACT_FOR,
+  ACT_WHILE,
   ACT_LIST,
   ACT_BREAK,
   ACT_CONTINUE,

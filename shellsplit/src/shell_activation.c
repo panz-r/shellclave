@@ -497,6 +497,29 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         raw = branch.byte;
       } else
         raw = 0;
+    } else if (op->kind == ACT_WHILE) {
+      act_completion_t edge = current;
+      raw = 0;
+      for (;;) {
+        shell_dep_error_t st =
+            walk(m, body, op->then_start, true, iterator, &edge);
+        if (st != SHELL_DEP_OK)
+          return st;
+        if (edge.reason != ACT_FALLTHROUGH) {
+          *out = edge;
+          return SHELL_DEP_OK;
+        }
+        if (edge.byte)
+          break;
+        st = walk(m, op->then_start, op->end, context.tested, iterator, &edge);
+        if (st != SHELL_DEP_OK)
+          return st;
+        if (edge.reason != ACT_FALLTHROUGH) {
+          *out = edge;
+          return SHELL_DEP_OK;
+        }
+        raw = edge.byte;
+      }
     } else if (op->kind == ACT_FOR || op->kind == ACT_LIST) {
       if (op->kind == ACT_FOR && !m->stack.depth && !m->reading)
         return SHELL_DEP_EUNMODELED;
@@ -868,8 +891,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
      * A function invocation, in contrast, is a new simple command. */
     if (op->negated)
       raw = raw ? 0u : 1u;
-    bool compound =
-        op->kind == ACT_IF || op->kind == ACT_FOR || op->kind == ACT_LIST;
+    bool compound = op->kind == ACT_IF || op->kind == ACT_FOR ||
+                    op->kind == ACT_LIST || op->kind == ACT_WHILE;
     current = act_complete(raw, p->errexit, context.tested || compound, false);
     if (current.reason != ACT_FALLTHROUGH)
       break;

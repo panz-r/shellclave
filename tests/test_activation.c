@@ -5638,7 +5638,28 @@ static void transfer_depth_comes_from_live_binding(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void while_false_does_not_replace_body_status(void) {
+  act_program_t p = {.source = "abcdef",
+                     .count = 3,
+                     .ops = {{.kind = ACT_WHILE, .then_start = 2, .end = 3},
+                             {.head = FIELD(0, 1)},
+                             {.head = FIELD(1, 1)}}};
+  seen_t seen = {.status = {0, 7, 0, 39, 1}};
+  shell_act_report_t report;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 5 && report.status == 39 && seen.tested[0] &&
+        !seen.tested[1]);
+  p.errexit = true;
+  seen = (seen_t){.status = {5}};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        !report.aborted && seen.count == 1 && !report.status);
+  seen = (seen_t){.status = {0, 9}};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        report.aborted && report.status == 9);
+}
+
 int main(void) {
+  while_false_does_not_replace_body_status();
   transfer_depth_comes_from_live_binding();
   counted_break_and_continue_clamp_without_wrap();
   transfer_is_confined_to_its_lexical_owner();
