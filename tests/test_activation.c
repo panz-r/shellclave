@@ -32056,7 +32056,20 @@ static void case_mixed_alternatives(void) {
         !seen.count);
 }
 
+static void case_active_edges(void) {
+  const char *s = "key='*'; case 'eu*prod' in \"$key\"*) miss ;; *\"$key\") "
+                  "miss ;; *\"$key\"*) hit ;; esac";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.case_dispatch = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && s[seen.head[0]] == 'h');
+}
+
 int main(void) {
+  case_active_edges();
   case_mixed_alternatives();
   case_late_composite_probe();
   case_arithmetic_fragments();

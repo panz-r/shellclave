@@ -535,6 +535,16 @@ static shell_dep_error_t lower_choices(act_program_t *p,
     if (verdict == SHELL_CASE_UNSUPPORTED_PATTERN) {
       act_op_t key = {0};
       shell_source_span_t word = {(unsigned)at, (unsigned)(after - at)};
+      if (word.length && s[word.start] == '*') {
+        b->alternate = true;
+        ++word.start;
+        --word.length;
+      }
+      if (word.length >= 2 && s[word.start + word.length - 1] == '*' &&
+          s[word.start + word.length - 2] != 92) {
+        b->limited = true;
+        --word.length;
+      }
       shell_dep_error_t st = act_case_parts(p, word, positional, &key);
       if (st)
         return st;
@@ -561,7 +571,25 @@ static shell_dep_error_t test_choices(const act_program_t *p,
       st = act_case_render(p, j, b->length, subject, key, &n);
       if (st)
         return st;
-      *hit = n == subject->length && !memcmp(key, subject->bytes, n);
+      if (n <= subject->length) {
+        size_t last = subject->length - n;
+        if (b->alternate && b->limited) {
+          if (!shell_source_work_charge(subject->length))
+            return SHELL_DEP_ETRUNC;
+          for (size_t k = 0; k <= last; ++k)
+            if (!memcmp(subject->bytes + k, key, n)) {
+              *hit = true;
+              break;
+            }
+        } else if (b->alternate || b->limited || last == 0)
+          *hit = !memcmp(subject->bytes + (b->alternate ? last : 0), key, n);
+        if ((b->alternate || b->limited) &&
+            subject->mode != SHELL_DEP_ENTRY_CHARACTERS_C_POSIX &&
+            (!shell_scalar_valid_literal_utf8(subject->bytes,
+                                              subject->length) ||
+             !shell_scalar_valid_literal_utf8(key, n)))
+          return SHELL_DEP_EUNMODELED;
+      }
       j += b->length;
     } else {
       st = act_clause(p->source, b->bytes, subject, hit);
