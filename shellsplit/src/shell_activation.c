@@ -765,6 +765,39 @@ shell_dep_error_t act_finish(act_jobs_t *jobs, unsigned token,
   return SHELL_DEP_OK;
 }
 
+shell_dep_error_t act_select_job(const act_jobs_t *jobs, const char *s,
+                                 shell_source_span_t selector, unsigned *out) {
+  unsigned token = selector.length ? 0u : jobs->issued;
+  if (selector.length)
+    for (unsigned j = 0; j < jobs->bindings; ++j)
+      if (same(s, selector, jobs->saved[j].name)) {
+        token = jobs->saved[j].token;
+        break;
+      }
+  if (!token || !(jobs->live & (UINT32_C(1) << (token - 1u))))
+    return SHELL_DEP_EUNMODELED;
+  *out = token;
+  return SHELL_DEP_OK;
+}
+shell_dep_error_t act_save_job(act_jobs_t *jobs, const char *s,
+                               shell_source_span_t name,
+                               shell_source_span_t selector) {
+  unsigned token;
+  shell_dep_error_t st = act_select_job(jobs, s, selector, &token);
+  if (st != SHELL_DEP_OK)
+    return st;
+  unsigned j = 0;
+  while (j < jobs->bindings && !same(s, name, jobs->saved[j].name))
+    ++j;
+  if (j == ACT_OPS)
+    return SHELL_DEP_ETRUNC;
+  if (j == jobs->bindings)
+    ++jobs->bindings;
+  jobs->saved[j].name = name;
+  jobs->saved[j].token = token;
+  return SHELL_DEP_OK;
+}
+
 shell_dep_error_t act_prepare(const char *s, size_t n,
                               const shell_act_entry_t *entry,
                               act_program_t *out) {

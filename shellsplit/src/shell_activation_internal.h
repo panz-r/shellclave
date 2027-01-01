@@ -133,6 +133,11 @@ shell_dep_error_t act_compile(const char *source, size_t length,
 enum { ACT_JOBS = 32 };
 typedef struct {
   uint32_t live, completed;
+  struct {
+    shell_source_span_t name;
+    unsigned token;
+  } saved[ACT_OPS];
+  unsigned bindings;
   unsigned issued, peak;
   unsigned char status[ACT_JOBS];
   shell_source_span_t sites[ACT_JOBS];
@@ -141,6 +146,17 @@ shell_dep_error_t act_launch(act_jobs_t *jobs, shell_source_span_t site,
                              unsigned *token) SHELL_NONNULL(1, 3);
 shell_dep_error_t act_finish(act_jobs_t *jobs, unsigned token,
                              unsigned char raw) SHELL_NONNULL(1);
+
+/* Empty source selector denotes $!. Explicit names are ordinary
+ * mutable scalars certified by the entry profile. Saving an alias copies
+ * the token, not a reference to the source variable. */
+shell_dep_error_t act_select_job(const act_jobs_t *jobs, const char *source,
+                                 shell_source_span_t selector, unsigned *out)
+    SHELL_NONNULL(1, 2, 4);
+shell_dep_error_t act_save_job(act_jobs_t *jobs, const char *source,
+                               shell_source_span_t name,
+                               shell_source_span_t selector)
+    SHELL_NONNULL(1, 2);
 
 /* Shared entry checks for deterministic and alternative-outcome runs. */
 shell_dep_error_t act_prepare(const char *source, size_t length,

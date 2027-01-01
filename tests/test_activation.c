@@ -649,7 +649,26 @@ static void completion_is_not_a_join(void) {
         jobs.issued == ACT_JOBS);
 }
 
+static void saved_handles_are_values_not_live_names(void) {
+  act_jobs_t jobs = {0};
+  unsigned token;
+  const char *s = "aba";
+  CHECK(act_save_job(&jobs, s, FIELD(0, 1), FIELD(0, 0)) ==
+        SHELL_DEP_EUNMODELED);
+  CHECK(act_launch(&jobs, FIELD(0, 1), &token) == SHELL_DEP_OK);
+  CHECK(act_save_job(&jobs, s, FIELD(0, 1), FIELD(0, 0)) == SHELL_DEP_OK);
+  CHECK(act_save_job(&jobs, s, FIELD(1, 1), FIELD(2, 1)) == SHELL_DEP_OK);
+  CHECK(act_launch(&jobs, FIELD(0, 1), &token) == SHELL_DEP_OK);
+  CHECK(act_save_job(&jobs, s, FIELD(2, 1), FIELD(0, 0)) == SHELL_DEP_OK &&
+        jobs.bindings == 2);
+  CHECK(act_select_job(&jobs, s, FIELD(0, 1), &token) == SHELL_DEP_OK &&
+        token == 2);
+  CHECK(act_select_job(&jobs, s, FIELD(1, 1), &token) == SHELL_DEP_OK &&
+        token == 1);
+}
+
 int main(void) {
+  saved_handles_are_values_not_live_names();
   completion_is_not_a_join();
   all_reached_failure_routes_not_a_body_cache();
   keyed_preparation_cannot_be_borrowed_or_spent_twice();
