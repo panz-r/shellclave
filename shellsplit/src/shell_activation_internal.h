@@ -249,6 +249,7 @@ typedef struct {
 typedef struct {
   shell_source_span_t pattern, subject, whole, group;
   shell_act_row_ref_t row;
+  shell_act_match_ref_t parent;
   unsigned identity, activation, iteration, child, worker, ordinal;
 } act_match_event_t;
 typedef struct {

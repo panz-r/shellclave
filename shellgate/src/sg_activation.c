@@ -3261,6 +3261,28 @@ static shell_dep_error_t require_capture(audit_t *a,
       return SHELL_DEP_OK;
     }
   }
+  if (use->validated.length) {
+    if (!a->rule->matches)
+      return SHELL_DEP_EUNMODELED;
+    bool found = false;
+    for (unsigned i = a->result.selected_hits; i;) {
+      const act_match_event_t *v = &a->hits[--i];
+      if (v->identity <= ref->identity)
+        break;
+      if (v->parent.identity == ref->identity &&
+          v->parent.group == ref->group &&
+          v->pattern.length == use->validated.length &&
+          !memcmp(a->bank + v->pattern.start, use->validated.data,
+                  v->pattern.length)) {
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      note(a, SG_ACT_CAPTURE_VALIDATION, r->site, r->ordinal);
+      return SHELL_DEP_OK;
+    }
+  }
   if (!permits_byte(use->accepted, raw)) {
     ++a->result.rejected_uses;
     return SHELL_DEP_OK;

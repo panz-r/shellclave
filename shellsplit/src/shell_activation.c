@@ -884,6 +884,7 @@ static SHELL_NONNULL(1, 5, 6) shell_dep_error_t
                              (unsigned)q->operand_lengths[0]},
                         name, value;
     shell_act_row_ref_t row = {0};
+    shell_act_match_ref_t parent = {0};
     bool resolved = false;
     act_word_t subject;
     if ((m->program->indexed_arrays && act_array_word(s, x, &subject)) ||
@@ -902,6 +903,7 @@ static SHELL_NONNULL(1, 5, 6) shell_dep_error_t
     }
     act_word_t reg;
     if (act_match_word(s, x, false, &reg)) {
+      parent = act_match_origin(&m->jobs, (unsigned)reg.index);
       value = m->jobs.rematch.group[reg.index];
       resolved = true;
     }
@@ -936,6 +938,7 @@ static SHELL_NONNULL(1, 5, 6) shell_dep_error_t
       if (!b || b->latent ||
           (b->kind != ACT_BIND_BYTES && b->kind != ACT_BIND_UNSET))
         return SHELL_DEP_EUNMODELED;
+      parent = b->match;
       row = b->row;
       value = b->kind == ACT_BIND_BYTES ? b->value
                                         : (shell_source_span_t){x.start, 0};
@@ -953,7 +956,8 @@ static SHELL_NONNULL(1, 5, 6) shell_dep_error_t
       value = (shell_source_span_t){x.start + quote, x.length - 2u * quote};
     }
     const act_match_state_t *hit = &m->jobs.rematch;
-    act_match_event_t event = {.row = row,
+    act_match_event_t event = {.parent = parent,
+                               .row = row,
                                .pattern = hit->pattern,
                                .subject = value,
                                .whole = hit->group[0],

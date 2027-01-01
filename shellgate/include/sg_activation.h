@@ -928,6 +928,9 @@ typedef struct {
                              match input, not just its matching part. */
   unsigned column, row_peer; /* Optional required subject read column and
                                 one-based peer field from the same read. */
+  sg_effect_operand_bytes_t validated; /* If nonempty, require a
+                                        * later selected successful ERE on this
+                                        * exact producer and group. */
   unsigned field, group;
 } sg_act_match_use_t;
 struct sg_act_companion {
@@ -1998,6 +2001,7 @@ typedef enum {
   SG_ACT_CAPTURE_CLASS,
   SG_ACT_CAPTURE_SUBJECT,
   SG_ACT_CAPTURE_ROW,
+  SG_ACT_CAPTURE_VALIDATION,
   SG_ACT_CAPTURE_PRODUCER,
   SG_ACT_CAPTURE_REQUIRED,
   SG_ACT_PARSER_CLASS,

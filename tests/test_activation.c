@@ -28291,7 +28291,34 @@ static void captured_column_requires_its_read_occurrence(void) {
   st_policy_free(z);
 }
 
+static void later_validation_of_equal_digits_is_not_the_same_capture(void) {
+  const char *s = "[[ inv42 =~ inv([0-9]+) ]]; n=${BASH_REMATCH[1]}; [[ \"$n\" "
+                  "=~ ^([024]+)$ ]]; bill \"$n\"";
+  unsigned n = strlen(s);
+  shell_act_entry_t e = clean;
+  e.conditions = e.decimal_matches = e.extended_loops = e.case_dispatch = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  st_policy_t *b = shape("bill *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = b, .key = 1}, {.shape = z}};
+  sg_act_match_use_t use = {.field = 1, .group = 1};
+  f[0].match_use = &use;
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_matches_t spec = {.pattern = {"inv([0-9]+)", 11}};
+  rule.matches = &spec;
+  spec.pattern.length = 0;
+  use.validated = (sg_effect_operand_bytes_t){"^([024]+)$", 10};
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "[[ inv42 =~ inv([0-9]+) ]]; n=${BASH_REMATCH[1]}; [[ 42 =~ ^([024]+)$ "
+      "]]; bill \"$n\"";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_CAPTURE_VALIDATION);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  later_validation_of_equal_digits_is_not_the_same_capture();
   captured_column_requires_its_read_occurrence();
   same_subject_is_not_an_equal_retyped_word();
   marked_affix_does_not_taint_the_disjoint_invoice_number();
