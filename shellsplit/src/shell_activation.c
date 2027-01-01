@@ -2160,6 +2160,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
             args.fields == frame->values.fields + frame->offset) {
           unsigned slot = frame->offset + (unsigned)rhs->index - 1u;
           b.supplier = frame->trace.suppliers[slot];
+          b.match = frame->trace.matches[slot];
           b.row = frame->trace.rows[slot];
         }
         if (rhs->role == ACT_MATCH)
@@ -2737,6 +2738,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         frame->replaced = true;
         frame->values = values;
         frame->offset = 0;
+        memcpy(frame->trace.matches, replaced.matches,
+               sizeof frame->trace.matches);
         memcpy(frame->trace.rows, replaced.rows, sizeof frame->trace.rows);
         memcpy(frame->trace.suppliers, replaced.suppliers,
                sizeof frame->trace.suppliers);
@@ -2972,6 +2975,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (st != SHELL_DEP_OK)
         return st;
       act_trace_t *trace = &m->stack.frames[m->stack.depth - 1u].trace;
+      memcpy(trace->matches, call.matches, sizeof trace->matches);
       memcpy(trace->rows, call.rows, sizeof trace->rows);
       memcpy(trace->suppliers, call.suppliers, sizeof trace->suppliers);
       trace->count = call.used;
@@ -3108,7 +3112,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         if (st)
           return st;
         if (!projected.values.count || projected.suppliers[0] ||
-            projected.rows[0].identity)
+            projected.rows[0].identity || projected.matches[0].identity)
           return SHELL_DEP_EUNMODELED;
         image = projected.values.fields[0];
         if (!atom(p->source, image) ||
@@ -3122,6 +3126,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         unsigned count = --projected.values.count;
         memmove(projected.values.fields, projected.values.fields + 1,
                 count * sizeof *projected.values.fields);
+        memmove(projected.matches, projected.matches + 1,
+                count * sizeof *projected.matches);
         memmove(projected.rows, projected.rows + 1,
                 count * sizeof *projected.rows);
         memmove(projected.suppliers, projected.suppliers + 1,
@@ -3136,7 +3142,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         /* No silently discarded pattern, read or capture evidence at the head.
          */
         if (head.values.count != 1 || head.used || head.suppliers[0] ||
-            head.rows[0].identity)
+            head.rows[0].identity || head.matches[0].identity)
           return SHELL_DEP_EUNMODELED;
         image = head.values.fields[0];
         if (!atom(p->source, image) ||
@@ -4597,7 +4603,7 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
     }
     if (r->words[i].role == ACT_MATCH) {
       if (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL &&
-          op.kind != ACT_REQUEST)
+          op.kind != ACT_REQUEST && op.kind != ACT_CALL)
         return SHELL_DEP_EUNMODELED;
       p->uses_matches = true;
     } else if (r->words[i].role == ACT_SCAN_INDEX) {

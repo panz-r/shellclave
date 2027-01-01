@@ -27567,7 +27567,23 @@ static void capture_identity_is_not_byte_equality(void) {
   }
 }
 
+static void callee_keeps_entry_capture_after_global_clobber(void) {
+  const char *s =
+      "f(){ shift; [[ zone7 =~ zone([0-9]+) ]]; local n=\"$1\"; bill \"$@\" "
+      "\"$n\"; }; [[ inv42 =~ inv([0-9]+) ]]; f x \"${BASH_REMATCH[1]}\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = e.decimal_matches = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && seen.match[0].identity == 1 &&
+        seen.last_match[0].identity == 1 && r.match_hits == 2);
+}
+
 int main(void) {
+  callee_keeps_entry_capture_after_global_clobber();
   capture_identity_is_not_byte_equality();
   saved_invoice_survives_another_pattern();
   decimal_match_status_and_locale_are_distinct();
