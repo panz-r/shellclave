@@ -1174,6 +1174,10 @@ static shell_dep_error_t check_channels(audit_t *a,
     if (((c->append_file & bit) && slot->mode != SHELL_ACT_APPEND) ||
         ((c->input_file & bit) && slot->mode != SHELL_ACT_INPUT))
       bad = true;
+    if (c->inherited[i] > SHELL_ACT_FDS)
+      return SHELL_DEP_EUNMODELED;
+    if (c->inherited[i] && slot->origin != c->inherited[i])
+      bad = true;
     if (c->call_entry & bit) {
       if (!r->call || !r->call->fds)
         return SHELL_DEP_EUNMODELED;

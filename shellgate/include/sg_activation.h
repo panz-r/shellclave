@@ -107,6 +107,9 @@ typedef struct {
   /* Require the exact same live description as on entry to the
    * innermost active function. No entry snapshot gives UNKNOWN. */
   unsigned call_entry;
+  /* Nonzero entry j requires the original inherited descriptor
+   * numbered entry[j]-1 to occupy final slot j. */
+  unsigned inherited[SHELL_ACT_FDS];
   /* Require one live description across selected slots. With exact_share
    * no other slot may alias it. Equal path bytes do not establish this. */
   unsigned share;
