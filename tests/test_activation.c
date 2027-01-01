@@ -10654,7 +10654,29 @@ static void delegated_data_uses_child_coordinates(void) {
   st_policy_free(inner);
 }
 
+static void role_scan_does_not_promote_consumed_delimiters(void) {
+  sg_act_values_t map = {0};
+  sg_act_option_t options[] = {{.word = {"-o", 2}, .values = &map},
+                               {.word = {"-v", 2}}};
+  sg_act_settings_t cfg = {
+      .options = options, .option_count = 2, .stop = {"--", 2}};
+  shell_source_span_t fields[] = {FIELD(0, 2), FIELD(3, 2), FIELD(6, 2),
+                                  FIELD(9, 1)};
+  shell_act_request_t r = {.source = "-o -- -v x", .args = {fields, 4}};
+  sg_act_scan_t positions;
+  uint32_t bad;
+  CHECK(sg_act_settings_project(&r, &cfg, &bad, NULL, &positions) ==
+            SHELL_DEP_OK &&
+        positions.controls == 5 && positions.operands == 8);
+  r.args.fields++;
+  r.args.count--;
+  CHECK(sg_act_settings_project(&r, &cfg, &bad, NULL, &positions) ==
+            SHELL_DEP_OK &&
+        positions.controls == 1 && positions.operands == 6);
+}
+
 int main(void) {
+  role_scan_does_not_promote_consumed_delimiters();
   delegated_data_uses_child_coordinates();
   code_sinks_use_actual_fields_after_shift();
   equal_literal_cannot_inherit_a_secret_label();

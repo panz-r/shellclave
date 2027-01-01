@@ -110,7 +110,8 @@ static shell_dep_error_t lookup(size_t *remaining, const sg_act_values_t *map,
 }
 static shell_dep_error_t scan(const shell_act_request_t *r,
                               const sg_act_settings_t *spec, sg_act_layers_t *l,
-                              uint32_t *bad, size_t *remaining) {
+                              uint32_t *bad, size_t *remaining,
+                              sg_act_scan_t *positions) {
   sg_act_layers_t initial = *l;
   unsigned first = spec->skip, data = 0;
   bool stopped = false, indexed = false;
@@ -138,18 +139,24 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
       restart(&l->config, initial.config, spec->global_config);
       restart(&l->explicit_values, initial.explicit_values,
               spec->global_options);
+      if (positions)
+        positions->controls |= 1u << i;
       first = i + 1;
       data = 0;
       continue;
     }
     if (!stopped && spec->stop.length && spec->stop.length == arg.length &&
         !memcmp(word, spec->stop.data, arg.length)) {
+      if (positions)
+        positions->controls |= 1u << i;
       stopped = true;
       continue;
     }
     if (stopped || arg.length < 2 || word[0] != '-') {
       if (spec->stop_at_data)
         stopped = true;
+      if (positions)
+        positions->operands |= 1u << i;
       ++data;
       if (spec->data_profile && data == spec->data_index) {
         sg_act_delta_t d;
@@ -161,6 +168,8 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
       }
       continue;
     }
+    if (positions)
+      positions->controls |= 1u << i;
     bool cluster = spec->cluster && word[1] != '-';
     unsigned member = 1;
     do {
@@ -247,6 +256,14 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
 shell_dep_error_t sg_act_settings_eval(const shell_act_request_t *r,
                                        const sg_act_settings_t *spec,
                                        uint32_t *bad, size_t *remaining) {
+  return sg_act_settings_project(r, spec, bad, remaining, NULL);
+}
+shell_dep_error_t sg_act_settings_project(const shell_act_request_t *r,
+                                          const sg_act_settings_t *spec,
+                                          uint32_t *bad, size_t *remaining,
+                                          sg_act_scan_t *positions) {
+  if (positions)
+    *positions = (sg_act_scan_t){0};
   size_t local = 1u << 22;
   if (!remaining)
     remaining = &local;
@@ -295,8 +312,9 @@ shell_dep_error_t sg_act_settings_eval(const shell_act_request_t *r,
     sg_act_overlay(&l.config, d);
   }
   uint32_t prior = 0;
-  if (spec->option_count || spec->segment.length || spec->data_profile) {
-    shell_dep_error_t st = scan(r, spec, &l, &prior, remaining);
+  if (positions || spec->option_count || spec->segment.length ||
+      spec->data_profile) {
+    shell_dep_error_t st = scan(r, spec, &l, &prior, remaining, positions);
     if (st != SHELL_DEP_OK)
       return st;
   }
