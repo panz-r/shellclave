@@ -18512,6 +18512,24 @@ static void signed_conversion_refuses_overflow(void) {
   }
 }
 
+static void numeric_bases_are_not_decimal_text(void) {
+  const char *s = "%o:%x:%X:%d0x10077255-011";
+  shell_source_span_t fields[] = {FIELD(0, 11), FIELD(11, 4), FIELD(15, 3),
+                                  FIELD(18, 3), FIELD(21, 4)};
+  shell_act_bytes_t b = {.length = 42};
+  CHECK(shell_act_format(s, strlen(s), (shell_act_args_t){fields, 5}, &b) ==
+        SHELL_DEP_OK);
+  CHECK(b.length == 11 && !memcmp(b.bytes, "20:3f:FF:-9", 11) && (true));
+  {
+    const char *s = "%d08";
+    shell_source_span_t fields[] = {FIELD(0, 2), FIELD(2, 2)};
+    shell_act_bytes_t b = {.length = 42};
+    CHECK(shell_act_format(s, strlen(s), (shell_act_args_t){fields, 2}, &b) ==
+          SHELL_DEP_EUNMODELED);
+    CHECK(b.length == 42 && (true));
+  }
+}
+
 static void negative_stars_keep_unclipped_text(void) {
   const char *s = "%*.*s!-6-1text";
   shell_source_span_t fields[] = {FIELD(0, 6), FIELD(6, 2), FIELD(8, 2),
@@ -18524,6 +18542,7 @@ static void negative_stars_keep_unclipped_text(void) {
 
 int main(void) {
   negative_stars_keep_unclipped_text();
+  numeric_bases_are_not_decimal_text();
   signed_conversion_refuses_overflow();
   star_fields_are_consumed_each_pass();
   field_width_handles_implicit_values();

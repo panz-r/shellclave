@@ -102,22 +102,38 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
     number(const char *s, unsigned n, shell_act_bytes_t *out, char spec) {
   bool negative = n && s[0] == '-';
   unsigned j = negative || (n && s[0] == '+');
-  if (n && (j == n || (n - j > 1 && s[j] == '0')))
+  if (negative && spec != 'd' && spec != 'i')
+    return SHELL_DEP_EUNMODELED;
+  unsigned radix = 10;
+  if (j < n && s[j] == '0') {
+    radix = 8;
+    if (n - j >= 2 && (s[j + 1] == 'x' || s[j + 1] == 'X')) {
+      j += 2;
+      radix = 16;
+    }
+  }
+  if (n && j == n)
     return SHELL_DEP_EUNMODELED;
   unsigned value = 0;
   for (; j < n; ++j) {
-    if (s[j] < '0' || s[j] > '9')
+    char c = s[j];
+    unsigned d = c >= '0' && c <= '9'   ? c - '0'
+                 : c >= 'a' && c <= 'f' ? c - 'a' + 10
+                 : c >= 'A' && c <= 'F' ? c - 'A' + 10
+                                        : 16;
+    if (d >= radix)
       return SHELL_DEP_EUNMODELED;
-    unsigned d = (unsigned)(s[j] - '0');
-    if (value > (2147483647u - d) / 10u)
+    if (value > (2147483647u - d) / radix)
       return SHELL_DEP_EUNMODELED;
-    value = value * 10u + d;
+    value = value * radix + d;
   }
   char buf[34];
   unsigned at = sizeof buf;
   do {
-    buf[--at] = (char)('0' + value % 10);
-    value /= 10;
+    unsigned base = spec == 'o' ? 8 : (spec == 'x' || spec == 'X') ? 16 : 10;
+    buf[--at] =
+        (spec == 'X' ? "0123456789ABCDEF" : "0123456789abcdef")[value % base];
+    value /= base;
   } while (value);
   if (negative && at < sizeof buf && buf[at] != '0' &&
       (spec == 'd' || spec == 'i'))
@@ -164,7 +180,7 @@ shell_dep_error_t shell_act_format(const char *bank, size_t size,
           return SHELL_DEP_ETRUNC;
         continue;
       }
-      if (s[i] == 'd' || s[i] == 'i') {
+      if (strchr("diuoxX", s[i])) {
         shell_source_span_t x = {0};
         if (next == args.count)
           ++b.missing;
