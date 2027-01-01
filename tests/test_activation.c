@@ -33360,7 +33360,45 @@ static void exit_action_word_layout(void) {
   st_policy_free(a);
 }
 
+static void exit_capture_classes(void) {
+  const char *s = "x=key; trap \"ack $x\" EXIT; trap - EXIT";
+  shell_act_entry_t e = exit_entry;
+  st_policy_t *a = shape("ack *");
+  sg_act_form_t f = {.shape = a, .role = SG_ACT_EXIT_FIELD, .key = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1};
+  sg_act_exit_rule_t policy = {0};
+  rule.exit_rule = &policy;
+  sg_act_mark_t mark = {.span = FIELD(2, 3), .classes = 4};
+  sg_act_data_t data = {.marks = &mark, .count = 1};
+  rule.data = &data;
+  policy.deny_capture = 4;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_EXIT_BINDING && got.classes == 4 &&
+        got.origin.start == 2);
+  policy.deny_capture = 2;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(a);
+  {
+    const char *s = "trap 'ack \"$?\"' EXIT0";
+    unsigned n = 20;
+    shell_act_entry_t e = exit_entry;
+    shell_source_span_t pool[] = {FIELD(20, 1)};
+    e.bank_size = 21;
+    e.exit_pool = pool;
+    e.exit_pool_count = 1;
+    st_policy_t *a = shape("ack 0");
+    sg_act_form_t f = {.shape = a};
+    sg_act_rule_t rule = {.forms = &f, .count = 1};
+    sg_act_data_t info = {0};
+    rule.data = &info;
+    sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+    CHECK(got.status == SG_EFFECT_UNKNOWN);
+    st_policy_free(a);
+  }
+}
+
 int main(void) {
+  exit_capture_classes();
   exit_action_word_layout();
   exit_registration_trie();
   exit_action_history();

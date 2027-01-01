@@ -4035,6 +4035,11 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   }
   sg_act_projection_t projected;
   if (a->rule->data) {
+    /* A computed spelling is not an interval of original input. */
+    if (r->exit_action)
+      for (unsigned j = 0; j < r->args.count; ++j)
+        if (r->exit_fields[j].synthetic)
+          return SHELL_DEP_EUNMODELED;
     sg_act_project(a->rule->data, r, &projected);
     st = data_event(a, r, &f, &projected);
     if (st != SHELL_DEP_OK)
@@ -5277,6 +5282,21 @@ static shell_dep_error_t audit_install(void *opaque,
         (q->must_defer & ~t->late) || (q->must_literal & ~fixed))
       note(a, SG_ACT_EXIT_BINDING, t->site, t->requests);
   }
+  if (q->deny_capture)
+    for (unsigned j = 0; j < t->words; ++j)
+      if (t->captured & (1u << j)) {
+        const act_registration_t *x = slots + j;
+        if (x->status)
+          return SHELL_DEP_EUNMODELED;
+        uint64_t mask = sg_act_classes(a->rule->data, x->registered);
+        if (a->rule->data->include_patterns && x->origin.pattern.length)
+          mask |= sg_act_classes(a->rule->data, x->origin.pattern);
+        if ((mask & q->deny_capture) && a->result.finding == SG_ACT_CLEAR) {
+          note(a, SG_ACT_EXIT_BINDING, t->site, t->requests);
+          a->result.origin = x->registered;
+          a->result.classes = mask & q->deny_capture;
+        }
+      }
   a->armed = t->kind == SHELL_ACT_TRAP_INSTALL;
   return SHELL_DEP_OK;
 }
@@ -6059,6 +6079,8 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->exit_rule && rule->exit_rule->deny_capture && !rule->data)
+    return true;
   if (rule->arms && rule->arms->most_visits &&
       rule->arms->least_visits > rule->arms->most_visits)
     return true;

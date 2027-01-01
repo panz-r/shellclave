@@ -1781,6 +1781,9 @@ typedef struct {
   uint16_t must_capture, must_defer, must_literal;
   unsigned declared_width;
   bool scalar_words;
+  /* With rule.data, forbid marked input at early interpolation
+   * even if a later registration overwrites the command. */
+  uint64_t deny_capture;
 } sg_act_exit_rule_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
