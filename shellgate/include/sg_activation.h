@@ -316,6 +316,10 @@ typedef struct {
   /* Count attempts, not raw successes, across this one reached route.
    * Worker requests count in submission order, not scheduling order. */
   bool check_attempts;
+  /* With check_attempts, budget distinct family/key pairs, including
+   * idempotent ones. Explicit zero permits no selected target. */
+  bool bound_distinct;
+  unsigned distinct_limit;
   const sg_act_pass_t *pass; /* Optional borrowed iteration rule. */
   /* Require every destructive pathname word to have real matches.
    * Only a matched empty_safe form may
@@ -428,6 +432,7 @@ typedef struct {
 typedef enum {
   SG_ACT_CLEAR,
   SG_ACT_RETRY,
+  SG_ACT_DISTINCT_LIMIT,
   SG_ACT_PASS_LIMIT,
   SG_ACT_PASS_ABSENT,
   SG_ACT_PASS_STACK,

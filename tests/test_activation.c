@@ -6327,7 +6327,36 @@ static void helper_retry_joins_the_direct_key_history(void) {
   st_policy_free(inner);
 }
 
+static void distinct_effect_budget_is_path_local(void) {
+  const char *s = "for x in A A B; do submit \"$x\"; done";
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  st_policy_t *p = shape("submit *");
+  sg_act_attempt_t contract = {.family = 1, .field = 1};
+  sg_act_form_t f = {.shape = p, .attempt = &contract, .raw = 17};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .check_attempts = true};
+  contract.idempotent = true;
+  rule.bound_distinct = true;
+  rule.distinct_limit = 2;
+  sg_act_result_t r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.attempts == 3 &&
+        r.distinct_attempts == 2);
+  rule.distinct_limit = 1;
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_DISTINCT_LIMIT && r.ordinal == 2);
+  st_policy_t *q = shape("probe");
+  sg_act_form_t forms[] = {f, {.shape = q, .alternative = true, .other = 1}};
+  rule.forms = forms;
+  rule.count = 2;
+  s = "if probe; then submit A; else submit B; fi";
+  sg_act_paths_t paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.routes == 2);
+  st_policy_free(q);
+  st_policy_free(p);
+}
+
 int main(void) {
+  distinct_effect_budget_is_path_local();
   helper_retry_joins_the_direct_key_history();
   idempotent_forms_cannot_protect_an_unrelated_retry();
   retry_tokens_must_be_stable_and_nonempty();

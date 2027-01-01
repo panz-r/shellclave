@@ -518,6 +518,9 @@ static shell_dep_error_t record_attempt(audit_t *a,
           (a->result.distinct_attempts - lo) * sizeof item);
   a->inventory[lo] = item;
   ++a->result.distinct_attempts;
+  if (a->rule->bound_distinct &&
+      a->result.distinct_attempts > a->rule->distinct_limit)
+    note(a, SG_ACT_DISTINCT_LIMIT, r->site, r->ordinal);
   return SHELL_DEP_OK;
 }
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
