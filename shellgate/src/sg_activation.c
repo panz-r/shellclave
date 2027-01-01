@@ -156,6 +156,7 @@ typedef struct {
   const sg_act_rule_t *rule;
   size_t bank_size;
   const shell_act_args_t *inputs;
+  uint64_t separators;
   unsigned latest_read;
   struct {
     uint16_t owner, pass;
@@ -3132,7 +3133,8 @@ static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
       a->result.records != a->rule->stream->records)
     note(a, SG_ACT_STREAM_ROWS, (shell_source_span_t){0},
          a->result.report.requests);
-  if (a->rule->stream && a->rule->stream->whole_records &&
+  if (a->rule->stream &&
+      (a->rule->stream->whole_records || a->rule->stream->columns) &&
       a->result.partial_record)
     note(a, SG_ACT_STREAM_TAIL, (shell_source_span_t){0},
          a->result.report.requests);
@@ -3386,6 +3388,16 @@ static void audit_print(void *opaque, const act_print_t *event) {
   if (bytes->length)
     a->result.partial_record =
         (unsigned char)bytes->bytes[bytes->length - 1] != q->delimiter;
+  if (q->columns)
+    for (unsigned j = 0; j < bytes->length; ++j) {
+      unsigned char c = (unsigned char)bytes->bytes[j];
+      if (c == q->delimiter) {
+        if (a->separators != q->columns - 1u)
+          note(a, SG_ACT_STREAM_COLUMNS, event->site, event->ordinal);
+        a->separators = 0;
+      } else if (c == q->separator)
+        ++a->separators;
+    }
   for (unsigned j = 0; j < bytes->length; ++j)
     if ((unsigned char)bytes->bytes[j] == q->delimiter) {
       if (q->nonempty && !a->result.tail_bytes)
@@ -3684,6 +3696,9 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
   return SHELL_DEP_OK;
 }
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->stream && rule->stream->columns &&
+      rule->stream->separator == rule->stream->delimiter)
+    return true;
   if (rule->stream &&
       (rule->stream->deny_format || rule->stream->deny_operand) && !rule->data)
     return true;

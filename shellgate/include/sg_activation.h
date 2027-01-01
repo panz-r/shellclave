@@ -321,6 +321,9 @@ typedef struct {
   bool external; /* Include synchronous direct tool stdout. Every reached form
                     requires exact output, including explicit silence. Format,
                     operand and arity constraints remain builtin-only. */
+  unsigned columns;
+  unsigned char separator; /* Nonzero columns: exact delimited width, require a
+                              terminated final row and a distinct separator. */
 } sg_act_transcript_t;
 /* Policy over successfully materialized scalar outputs, not arbitrary
  * shell assignments. Names and values borrow the source bank. */
@@ -1290,6 +1293,7 @@ typedef enum {
   SG_ACT_STREAM_ARITY,
   SG_ACT_STREAM_FORMAT,
   SG_ACT_STREAM_OPERAND,
+  SG_ACT_STREAM_COLUMNS,
   SG_ACT_TRANSCRIPT,
   SG_ACT_WRITE_ARGUMENT,
   SG_ACT_WRITE_BUDGET,

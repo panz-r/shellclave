@@ -19142,7 +19142,35 @@ static void encoder_groups_need_complete_tuples(void) {
   st_policy_free(p);
 }
 
+static void separator_in_an_operand_creates_an_extra_column(void) {
+  const char *s = "printf k; printf '=%s\\n' data";
+  shell_act_entry_t e = clean;
+  shell_act_io_t io = {.print_stream = true,
+                       .read_mask = 1,
+                       .write_mask = 6,
+                       .resolve = io_answer};
+  e.io = &io;
+  e.scalar_output = true;
+  e.extended_loops = true;
+  e.brace_groups = true;
+  sg_act_transcript_t stream = {
+      .columns = 2, .separator = '=', .delimiter = '\n'};
+  sg_act_rule_t rule = {.stream = &stream};
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "printf 'k=%s\\n' 'a=b'";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_STREAM_COLUMNS);
+  s = "printf 'x='";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_STREAM_TAIL);
+  stream.separator = '\n';
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_UNKNOWN);
+}
+
 int main(void) {
+  separator_in_an_operand_creates_an_extra_column();
   encoder_groups_need_complete_tuples();
   column_join_preserves_explicit_empties();
   escaped_lines_are_one_record_but_raw_lines_are_two();
