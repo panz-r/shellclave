@@ -469,6 +469,8 @@ typedef struct {
   bool complete;    /* Demand dispatch credit for every physical row. */
   bool unique;      /* One credited dispatch per row. */
   bool ordered;     /* No earlier uncredited row at dispatch. */
+  bool bound_attempts;
+  unsigned attempts; /* Per physical record. */
 } sg_act_queue_t;
 /* One-based actual field and optional one-based source column.
  * A delivery needs a whole physical read from rule.queue. */
@@ -1177,6 +1179,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_QUEUE_ATTEMPTS,
   SG_ACT_QUEUE_PASS,
   SG_ACT_QUEUE_STALE,
   SG_ACT_QUEUE_PARTIAL,

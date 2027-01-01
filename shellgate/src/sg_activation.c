@@ -159,6 +159,7 @@ typedef struct {
   struct {
     uint16_t owner, pass;
   } guard_reads[ACT_STEPS + 1];
+  unsigned char row_attempts[SHELL_RECORD_LIMIT];
   unsigned queue_origin;
   bool read_failed[ACT_STEPS + 1];
   unsigned char row_number[ACT_STEPS + 1];
@@ -2263,6 +2264,12 @@ static shell_dep_error_t delivery_event(audit_t *a,
   else if (d->column && d->column != ref.column)
     note(a, SG_ACT_QUEUE_COLUMN, r->site, r->ordinal);
   else {
+    if (a->rule->queue->bound_attempts &&
+        ++a->row_attempts[number - 1u] > a->rule->queue->attempts &&
+        a->result.finding == SG_ACT_CLEAR) {
+      a->result.row = number;
+      note(a, SG_ACT_QUEUE_ATTEMPTS, r->site, r->ordinal);
+    }
     if (d->credit && !(d->credit->bits[form->raw / 64u] &
                        (UINT64_C(1) << (form->raw % 64u))))
       return SHELL_DEP_OK;

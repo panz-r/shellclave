@@ -17920,7 +17920,48 @@ static void sibling_pass_cannot_use_an_old_guard_value(void) {
   st_policy_free(b);
 }
 
+static void physical_retry_budget_includes_failed_results(void) {
+  const char *s = "IFS= read -r x; emit \"$x\"A\n";
+  unsigned n = 25;
+  shell_act_entry_t e = clean;
+  shell_act_feed_t feed = {.bytes = FIELD(n, 2)};
+  shell_act_inputs_t inputs = {.feeds = &feed, .count = 1};
+  shell_act_io_t io = {
+      .resolve = io_answer, .read_mask = 1, .write_mask = 6, .inputs = &inputs};
+  e.io = &io;
+  e.extended_loops = true;
+  e.brace_groups = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.bank_size = sizeof("IFS= read -r x; emit \"$x\"A\n") - 1u;
+  st_policy_t *p = shape("scan"), *b = shape("emit *");
+  sg_act_consume_t take = {.count = 1}, none = {0};
+  sg_act_form_t f[] = {{.shape = p, .consume = &take},
+                       {.shape = b, .consume = &none}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_queue_t queue = {.delimiter = '\n'};
+  rule.queue = &queue;
+  sg_act_delivery_t delivery = {.field = 1};
+  f[1].delivery = &delivery;
+  sg_act_outcomes_t credit = {{1}};
+  delivery.credit = &credit;
+  f[1].raw = 7;
+  queue.bound_attempts = true;
+  queue.attempts = 1;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && (true));
+  s = "IFS= read -r x; emit \"$x\" || emit \"$x\"A\n";
+  n = 38;
+  e.bank_size = strlen(s);
+  feed.bytes.start = n;
+  got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_QUEUE_ATTEMPTS);
+  CHECK(!got.delivered && got.row == 1);
+  st_policy_free(p);
+  st_policy_free(b);
+}
+
 int main(void) {
+  physical_retry_budget_includes_failed_results();
   sibling_pass_cannot_use_an_old_guard_value();
   old_alias_loses_freshness_after_a_terminal_probe();
   raw_eof_failure_survives_a_successful_recovery_branch();
