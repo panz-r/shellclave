@@ -13987,7 +13987,25 @@ static void arithmetic_array_guard_reloads_after_each_removal(void) {
         s[seen.arg[1]] == 'a' && !r.status);
 }
 
+static void element_length_preserves_locale_uncertainty(void) {
+  const char *s =
+      "A[2]=\"å\"; i=2; (( ${#A[i]} == 1 )) && alpha; (( ${#A[3]} )) || beta";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.indexed_arrays = true;
+  e.extended_loops = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && !r.status);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_EITHER;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &(seen_t){0}, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  element_length_preserves_locale_uncertainty();
   arithmetic_array_guard_reloads_after_each_removal();
   local_array_shadows_for_descendants_and_unwinds_on_return();
   stale_equal_cell_cannot_authorize_dispatch();

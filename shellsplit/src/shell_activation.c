@@ -1334,6 +1334,17 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         return SHELL_DEP_EUNMODELED;
       raw = length_compare(map->count, (act_compare_t)op->value, op->count) ? 0
                                                                             : 1;
+    } else if (op->kind == ACT_LENGTH && op->prefix.role == ACT_ELEMENT) {
+      const act_cell_t *hit;
+      shell_dep_error_t st =
+          act_element(&m->jobs, p->source, op->prefix, args, &hit);
+      if (st != SHELL_DEP_OK)
+        return st;
+      act_length_t q = {.op = (act_compare_t)op->value, .limit = op->count};
+      st = measured(p->source, hit ? hit->value : (shell_source_span_t){0}, &q,
+                    m->mode, &raw);
+      if (st != SHELL_DEP_OK)
+        return st;
     } else if (op->kind == ACT_LENGTH || op->kind == ACT_ARG_LENGTH) {
       act_length_t q = {
           .name = op->head, .op = (act_compare_t)op->value, .limit = op->count};
@@ -2719,6 +2730,9 @@ static bool length_predicate(const char *s, unsigned pos, unsigned end,
           !shell_builtin_plain_scalar_name(s + begin, name.length))
         return false;
       op->prefix = (act_word_t){.role = ACT_SIZE, .bytes = name};
+    } else if (arrays && act_array_target(s, name, &op->prefix)) {
+      if (!function && op->prefix.other == ACT_INDEX)
+        return false;
     } else if (function && name.length && s[begin] >= '1' && s[begin] <= '9') {
       unsigned at = begin;
       if (name.length > 2 || !slice_decimal(s, pos, &at, &op->definition) ||
@@ -2729,7 +2743,8 @@ static bool length_predicate(const char *s, unsigned pos, unsigned end,
       return false;
     pos = blanks(s, pos + 1u, end);
   }
-  if (pos == end && op->prefix.role == ACT_SIZE) {
+  if (pos == end &&
+      (op->prefix.role == ACT_SIZE || op->prefix.role == ACT_ELEMENT)) {
     op->kind = ACT_LENGTH;
     op->value = ACT_NE;
     return true;
