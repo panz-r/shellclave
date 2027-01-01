@@ -509,6 +509,70 @@ shell_dep_error_t act_clause(const char *s, shell_source_span_t patterns,
   *hit = verdict == SHELL_CASE_MATCH;
   return SHELL_DEP_OK;
 }
+/* An arm with dynamic alternatives uses consecutive blocks in the
+ * word arena. One header owns the framed source and the following
+ * expression pieces. Static alternatives keep their original spelling. */
+static shell_dep_error_t lower_choices(act_program_t *p,
+                                       const shell_loop_span_t *span,
+                                       bool positional, act_op_t *op) {
+  const char *s = p->source;
+  size_t at = span->words_start, end = span->body_start;
+  op->words = p->used;
+  while (at < end) {
+    size_t after, sep;
+    if (!shell_source_skip_shell_word(s, end, at, &after) || after == at ||
+        !shell_source_scan_inline_continuations(s, end, after, &sep) ||
+        sep >= end || (s[sep] != '|' && s[sep] != ')'))
+      return SHELL_DEP_EUNMODELED;
+    if (p->used == ACT_WORDS)
+      return SHELL_DEP_ETRUNC;
+    act_word_t *b = p->words + p->used++;
+    *b = (act_word_t){.bytes = {(unsigned)at, (unsigned)(sep + 1 - at)}};
+    shell_case_match_t verdict =
+        shell_case_clause_match(s, at, sep + 1, NULL, 0);
+    if (verdict == SHELL_CASE_MATCH_LIMIT)
+      return SHELL_DEP_ETRUNC;
+    if (verdict == SHELL_CASE_UNSUPPORTED_PATTERN) {
+      act_op_t key = {0};
+      shell_source_span_t word = {(unsigned)at, (unsigned)(after - at)};
+      shell_dep_error_t st = act_case_parts(p, word, positional, &key);
+      if (st)
+        return st;
+      b->length = key.count;
+    }
+    if (s[sep] == ')')
+      break;
+    if (!shell_source_scan_inline_continuations(s, end, sep + 1, &at))
+      return SHELL_DEP_ETRUNC;
+  }
+  op->count = p->used - op->words;
+  return op->count ? SHELL_DEP_OK : SHELL_DEP_EUNMODELED;
+}
+static shell_dep_error_t test_choices(const act_program_t *p,
+                                      const act_op_t *arm,
+                                      const act_subject_t *subject, bool *hit) {
+  *hit = false;
+  for (unsigned j = arm->words; j < arm->words + arm->count;) {
+    const act_word_t *b = p->words + j++;
+    shell_dep_error_t st;
+    if (b->length) {
+      char key[ACT_CASE_BYTES];
+      size_t n;
+      st = act_case_render(p, j, b->length, subject, key, &n);
+      if (st)
+        return st;
+      *hit = n == subject->length && !memcmp(key, subject->bytes, n);
+      j += b->length;
+    } else {
+      st = act_clause(p->source, b->bytes, subject, hit);
+      if (st)
+        return st;
+    }
+    if (*hit)
+      break;
+  }
+  return SHELL_DEP_OK;
+}
 shell_dep_error_t act_next_arm(const act_program_t *p, unsigned at,
                                unsigned end, const act_subject_t *subject,
                                unsigned *out) {
@@ -523,12 +587,7 @@ shell_dep_error_t act_next_arm(const act_program_t *p, unsigned at,
     bool hit;
     shell_dep_error_t st = SHELL_DEP_OK;
     if (arm->count) {
-      char key[ACT_CASE_BYTES];
-      size_t n;
-      st = act_case_render(p, arm->words, arm->count, subject, key, &n);
-      if (st)
-        return st;
-      hit = n == subject->length && !memcmp(key, subject->bytes, n);
+      st = test_choices(p, arm, subject, &hit);
     } else if (arm->status_subject) {
       act_subject_t status;
       act_status_subject(subject->live_status, &status);
@@ -621,7 +680,7 @@ static shell_dep_error_t lower_header(const char *s,
                (dynamic.role != ACT_NAMED && dynamic.role != ACT_INDEX)) {
       if (!program)
         return SHELL_DEP_EUNMODELED;
-      shell_dep_error_t st = act_case_parts(program, w, positional, &expr);
+      shell_dep_error_t st = lower_choices(program, span, positional, &expr);
       if (st)
         return st;
       dynamic = (act_word_t){0};

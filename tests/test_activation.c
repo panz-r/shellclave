@@ -32039,7 +32039,25 @@ static void case_late_composite_probe(void) {
         r.probes == 3);
 }
 
+static void case_mixed_alternatives(void) {
+  const char *s =
+      "key=A; case A in (Z* | \"$key\" | \"$unknown\") hit ;; *) miss ;; esac";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.case_dispatch = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && s[seen.head[0]] == 'h');
+  s = "case A in \"$unknown\"|A) miss ;; esac";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_EUNMODELED &&
+        !seen.count);
+}
+
 int main(void) {
+  case_mixed_alternatives();
   case_late_composite_probe();
   case_arithmetic_fragments();
   case_protected_escapes();

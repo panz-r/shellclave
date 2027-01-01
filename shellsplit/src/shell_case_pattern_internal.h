@@ -51,13 +51,14 @@ shell_case_match_t shell_case_clause_profile(const char *source, size_t start,
                                              size_t length, unsigned mode)
     SHELL_NONNULL(1, 4);
 /* Test the alternatives of one preframed arm. The immutable source contains
- * the pattern list from start through its closing ')' at end - 1. NULL
- * subject means an unknown selector, with subject_length zero. Known-value
- * matching uses scratch for one alternative at a time. Separated stars and
- * active question marks use bounded patterns with valid UTF-8 literal runs; an
- * evaluated known subject must be valid UTF-8. The whole arm's alternatives can
- * establish a match in both C/POSIX and UTF-8 modes; a mode-dependent arm
- * yields MAY_MATCH. Every alternative is admitted, even after a match. */
+ * the pattern list from start through its closing ')' at end - 1, or one
+ * complete alternative through its terminating '|'. NULL subject means an
+ * unknown selector, with subject_length zero. Known-value matching uses scratch
+ * for one alternative at a time. Separated stars and active question marks use
+ * bounded patterns with valid UTF-8 literal runs; an evaluated known subject
+ * must be valid UTF-8. The whole arm's alternatives can establish a match in
+ * both C/POSIX and UTF-8 modes; a mode-dependent arm yields MAY_MATCH. Every
+ * alternative is admitted, even after a match. */
 shell_case_match_t shell_case_clause_match(const char *source, size_t start,
                                            size_t end, const char *subject,
                                            size_t subject_length)

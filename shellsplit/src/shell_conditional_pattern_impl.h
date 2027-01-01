@@ -2892,7 +2892,7 @@ static SHELL_NONNULL(1, 6) shell_case_match_t
     if (!shell_source_scan_inline_continuations(source, end, word_end,
                                                 &separator))
       return SHELL_CASE_MATCH_LIMIT;
-    if (source[separator] == ')') {
+    if (source[separator] == ')' || separator + 1 == end) {
       *matched_modes = modes;
       return modes == CASE_MATCH_BOTH_MODES ? SHELL_CASE_MATCH
              : modes || !subject            ? SHELL_CASE_MAY_MATCH
