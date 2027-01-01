@@ -24406,7 +24406,25 @@ static void renamed_exec_cannot_borrow_a_name_only_contract(void) {
   st_policy_free(p);
 }
 
+static void
+persistent_setup_failure_restores_handles_but_not_open_effects(void) {
+  const char *s =
+      "exec 3>before; exec 3>after 4<bad || recover >&3; inspect >&3";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.handoffs = true;
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  io.persist = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(!r.replaced && seen.count == 2 && seen.out_fd[0] == 11 &&
+        seen.out_fd[1] == 11 && r.opens == 3 && r.setup_failures == 1);
+}
+
 int main(void) {
+  persistent_setup_failure_restores_handles_but_not_open_effects();
   renamed_exec_cannot_borrow_a_name_only_contract();
   vector_image_rebases_empty_and_forwarded_arguments();
   dynamic_image_comes_from_the_current_call_and_skips_function_lookup();
