@@ -19577,7 +19577,26 @@ static void condition_fallback_does_not_read_unused_name(void) {
   CHECK(!r.status && seen.count == 1);
 }
 
+static void conditional_sparse_values_follow_mutation(void) {
+  const char *s =
+      "A=([2]=a [9]=b); [[ \"${#A[@]}\" == 2 ]] && hit; [[ \"${A[9]}\" == b ]]";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = true;
+  e.extended_loops = true;
+  e.indexed_arrays = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(!r.status && seen.count == 1);
+  s = "A=([2]=a); A[2]=z; [[ \"${A[2]}\" == z ]]";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_OK &&
+        !r.status);
+}
+
 int main(void) {
+  conditional_sparse_values_follow_mutation();
   condition_fallback_does_not_read_unused_name();
   conditional_numbers_are_not_test_strings();
   present_empty_is_not_past_end();

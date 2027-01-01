@@ -670,6 +670,29 @@ static SHELL_NONNULL(1, 2, 5, 6) shell_dep_error_t
                                               v.fields[0].length, true};
       continue;
     }
+    act_word_t cell;
+    if (p->indexed_arrays && act_array_word(s, x, &cell)) {
+      if (cell.role == ACT_SIZE) {
+        const act_array_t *a = act_array_get(&m->jobs, s, cell.bytes);
+        if (!a)
+          return SHELL_DEP_EUNMODELED;
+        act_status_subject((unsigned char)a->count, numbers + j);
+        values[j] = (shell_conditional_value_t){numbers[j].bytes,
+                                                numbers[j].length, true};
+      } else if (cell.role == ACT_ELEMENT) {
+        act_values_t v;
+        shell_dep_error_t st =
+            act_expand_bound(&m->jobs, s, &cell, 1, args, NULL, &v);
+        if (st)
+          return st;
+        if (v.count != 1)
+          return SHELL_DEP_EUNMODELED;
+        values[j] = (shell_conditional_value_t){s + v.fields[0].start,
+                                                v.fields[0].length, true};
+      } else
+        return SHELL_DEP_EUNMODELED;
+      continue;
+    }
     if (job_ref(s, x, true, &name) && name.length) {
       const act_binding_t *b = act_lookup(&m->jobs, s, name);
       if (b && b->kind == ACT_BIND_RESULT) {
