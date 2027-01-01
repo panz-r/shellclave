@@ -199,9 +199,10 @@ typedef struct {
  * on refusal. Only the reserved public entry point checks source syntax. */
 typedef struct {
   bool clean_entry, ordinary_bindings;
-  /* Opt in to bounded loop lowering. Explicit for lists are expanded
-   * once before iteration. The default profile remains unchanged.
-   * Unsupported transfers and exhausted budgets never imply success. */
+  /* Opt in to bounded loop lowering. While and until guards are tested.
+   * Explicit for lists are expanded once before iteration. The default profile
+   * remains unchanged. Unsupported transfers and exhausted budgets never imply
+   * success. */
   bool extended_loops;
   /* Optional complete fixed CWD inventory in the bank. LC_ALL=C,
    * ordinary byte ordering, globskipdots, no GLOBIGNORE, GLOBSORT

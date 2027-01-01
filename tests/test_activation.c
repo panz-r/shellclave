@@ -5693,7 +5693,31 @@ static void guarded_transfer_uses_one_back_edge(void) {
   CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_EUNMODELED);
 }
 
+static void loops_guard_shift_and_recheck_current_arguments(void) {
+  const char *s = "f(){ while (( $# )); do op \"$1\"; shift; done; }; f A B C";
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  seen_t seen = {.status = {0}};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 3 && s[seen.arg[2]] == 'C' && !report.status);
+  s = "until probe; do op; done";
+  seen = (seen_t){.status = {9, 27, 0}};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 3 && report.status == 27);
+  s = "while true; do continue; done";
+  report.status = 123;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_ETRUNC &&
+        report.status == 123);
+  CHECK(shell_act_analyze(s, strlen(s), &clean, observe, &seen, &report) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  loops_guard_shift_and_recheck_current_arguments();
   guarded_transfer_uses_one_back_edge();
   until_retains_non_boolean_guard_status();
   while_false_does_not_replace_body_status();

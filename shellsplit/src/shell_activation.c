@@ -1336,7 +1336,8 @@ shell_dep_error_t act_inventory(const char *s, size_t length,
         !memcmp(s + at, "coproc", 6))
       continue;
     if (f->kind != SHELL_LOOP_FUNCTION) {
-      if (f->kind != SHELL_LOOP_IF && f->kind != SHELL_LOOP_FOR_LIST)
+      if (f->kind != SHELL_LOOP_IF && f->kind != SHELL_LOOP_FOR_LIST &&
+          f->kind != SHELL_LOOP_WHILE && f->kind != SHELL_LOOP_UNTIL)
         return SHELL_DEP_EUNMODELED;
       continue;
     }
@@ -1732,8 +1733,12 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
         break;
       }
     if (span) {
+      bool guarded =
+          span->kind == SHELL_LOOP_WHILE || span->kind == SHELL_LOOP_UNTIL;
       if (span->end > end || span->has_elif ||
-          (span->kind != SHELL_LOOP_FOR_LIST && span->kind != SHELL_LOOP_IF))
+          (guarded ? !p->extended_loops
+                   : (span->kind != SHELL_LOOP_FOR_LIST &&
+                      span->kind != SHELL_LOOP_IF)))
         return SHELL_DEP_EUNMODELED;
       if (p->count == ACT_OPS)
         return SHELL_DEP_ETRUNC;
@@ -1741,7 +1746,24 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       *owner =
           (act_op_t){.incoming = link, .site = {at, (unsigned)span->end - at}};
       shell_dep_error_t err;
-      if (span->kind == SHELL_LOOP_IF) {
+      if (guarded) {
+        owner->kind = span->kind == SHELL_LOOP_WHILE ? ACT_WHILE : ACT_UNTIL;
+        unsigned enclosing = p->lexical_loops;
+        p->lexical_loops = 0;
+        err = compile_list(p, inv, (unsigned)span->guard_start,
+                           (unsigned)span->guard_end, function, iterator,
+                           depth + 1u);
+        if (err != SHELL_DEP_OK)
+          return err;
+        owner->then_start = p->count;
+        p->lexical_loops = enclosing + 1u;
+        err = compile_list(p, inv, (unsigned)span->body_start,
+                           (unsigned)span->body_end, function, iterator,
+                           depth + 1u);
+        p->lexical_loops = enclosing;
+        if (err != SHELL_DEP_OK)
+          return err;
+      } else if (span->kind == SHELL_LOOP_IF) {
         owner->kind = ACT_IF;
         err = compile_list(p, inv, (unsigned)span->guard_start,
                            (unsigned)span->guard_end, function, iterator,
