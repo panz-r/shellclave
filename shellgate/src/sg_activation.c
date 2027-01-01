@@ -2960,6 +2960,12 @@ static void audit_write(void *opaque, const char *s, const act_write_t *event) {
     note(a, SG_ACT_WRITE_SIZE, event->site, event->ordinal);
     return;
   }
+  if (q->deny_format &&
+      (sg_act_classes(a->rule->data, event->format) & q->deny_format)) {
+    a->result.write_name = event->name;
+    note(a, SG_ACT_WRITE_FORMAT, event->site, event->ordinal);
+    return;
+  }
   if (q->local_only && (!event->depth || event->owner != event->depth)) {
     a->result.write_name = event->name;
     note(a, SG_ACT_WRITE_ESCAPE, event->site, event->ordinal);
@@ -3112,6 +3118,8 @@ static shell_dep_error_t service_start(audit_t *a) {
   return SHELL_DEP_OK;
 }
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->write && rule->write->deny_format && !rule->data)
+    return true;
   return rule->pass && rule->pass->settle_prefix &&
          (!rule->input || !rule->input->success_only);
 }

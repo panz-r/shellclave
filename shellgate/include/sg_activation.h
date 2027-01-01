@@ -300,6 +300,8 @@ typedef struct {
   bool private_only; /* Destination must not be exported at write time. */
   bool limited;
   size_t max_bytes; /* Per materialized value. */
+  /* Reuse rule data marks; nonzero requires data. */
+  uint64_t deny_format;
 } sg_act_scalar_write_t;
 /* Borrow immutable service declarations throughout analysis. Each bit
  * denotes one independent policy fact, not a shell or filesystem fact.
@@ -1077,6 +1079,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_WRITE_FORMAT,
   SG_ACT_WRITE_SIZE,
   SG_ACT_WRITE_EXPORTED,
   SG_ACT_WRITE_NAME,

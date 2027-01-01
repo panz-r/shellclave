@@ -16084,7 +16084,24 @@ static void output_budget_counts_actual_bytes_not_characters(void) {
   CHECK(got.finding == SG_ACT_WRITE_SIZE);
 }
 
+static void format_origin_not_equal_format_text(void) {
+  const char *s = "x='%s'; printf -v y '%s' \"$x\"";
+  shell_act_entry_t e = clean;
+  e.scalar_output = true;
+  sg_act_scalar_write_t policy = {0};
+  sg_act_rule_t rule = {.write = &policy};
+  sg_act_mark_t mark = {FIELD(3, 2), 1};
+  sg_act_data_t data = {.marks = &mark, .count = 1};
+  rule.data = &data;
+  policy.deny_format = 1;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "x='%s'; printf -v y \"$x\" ok";
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_WRITE_FORMAT);
+}
+
 int main(void) {
+  format_origin_not_equal_format_text();
   output_budget_counts_actual_bytes_not_characters();
   exported_shadow_is_not_private_output();
   output_policy_requires_the_resolved_name();
