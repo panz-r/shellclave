@@ -1009,6 +1009,12 @@ static shell_dep_error_t close_pipeline(void *opaque,
       a->result.prior_status = status;
     }
   }
+  for (unsigned j = 0; j + 1 < run->count; j++) {
+    unsigned writes = run->writers[j], reads = run->readers[j + 1];
+    if (rule->wired && (!(writes & 2u) || !(reads & 1u)))
+      pipe_note(a, run, SG_ACT_PIPE_WIRING, j + 1);
+    /* Stream obligations. */
+  }
   /* Stage outcome rules. */
   return SHELL_DEP_OK;
 }
