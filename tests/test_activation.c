@@ -12757,7 +12757,26 @@ static void status_copy_survives_nested_shadow_and_later_commands(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void status_zero_is_present_and_nonempty_in_choices(void) {
+  const char *s =
+      "f(){ X=$?; Y=\"${X:+ok}\"; case \"${X:-$unknown}\" in 0) beta \"$Y\";; "
+      "esac; return \"${X:-7}\"; }; alpha; f; case $? in 0) gamma;; esac";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.extended_loops = true;
+  e.parameter_choices = true;
+  seen.status[1] = 7;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 3 && seen.captured[1] == 1 && seen.forwarded[2] == 1 &&
+        !memcmp(s + seen.arg[1], "ok", 2));
+}
+
 int main(void) {
+  status_zero_is_present_and_nonempty_in_choices();
   status_copy_survives_nested_shadow_and_later_commands();
   saved_case_projects_decimal_without_relabeling_current_status();
   typed_status_is_not_an_empty_source_span();

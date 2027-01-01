@@ -15,6 +15,10 @@ shell_dep_error_t act_presence(const act_jobs_t *jobs, const char *s,
     return SHELL_DEP_EUNMODELED;
   const act_binding_t *b = act_lookup(jobs, s, ref.bytes);
   if (b && !b->latent) {
+    if (b->kind == ACT_BIND_RESULT) {
+      *present = true;
+      return SHELL_DEP_OK;
+    }
     if (b->kind != ACT_BIND_BYTES && b->kind != ACT_BIND_UNSET)
       return SHELL_DEP_EUNMODELED;
     *present = b->kind == ACT_BIND_BYTES && (!nonempty || b->value.length);

@@ -694,6 +694,14 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     }
     if (op->kind == ACT_TERMINATE_VALUE || op->kind == ACT_RETURN_VALUE) {
       const act_word_t *word = p->words + op->words;
+      act_word_t chosen;
+      if (word->role == ACT_CHOICE) {
+        shell_dep_error_t pick =
+            act_choose(&m->jobs, p->source, *word, args, &chosen);
+        if (pick != SHELL_DEP_OK)
+          return pick;
+        word = &chosen;
+      }
       const act_binding_t *saved =
           word->role == ACT_NAMED ? act_lookup(&m->jobs, p->source, word->bytes)
                                   : NULL;
@@ -777,6 +785,13 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         act_status_subject(current.byte, &selector);
       else {
         const act_word_t *input = p->words + op->words;
+        act_word_t chosen;
+        if (input->role == ACT_CHOICE) {
+          st = act_choose(&m->jobs, p->source, *input, args, &chosen);
+          if (st != SHELL_DEP_OK)
+            return st;
+          input = &chosen;
+        }
         if (input->role == ACT_NAMED)
           captured = act_lookup(&m->jobs, p->source, input->bytes);
         if (captured && captured->kind == ACT_BIND_RESULT) {
