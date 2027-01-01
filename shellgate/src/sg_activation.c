@@ -4739,6 +4739,20 @@ static void audit_print(void *opaque, const act_print_t *event) {
         a->result.rendered_rows |= bit;
       } else if (q->sweep)
         note(a, SG_ACT_STREAM_SWEEP, event->site, event->ordinal);
+      if (valid && q->exact_row_bytes) {
+        unsigned index = a->row_number[id] - 1u;
+        size_t from = index ? a->domain->end[index - 1u] : 0,
+               to = a->domain->end[index];
+        unsigned begin = j ? bytes->end[j - 1u] : 0, end = bytes->end[j];
+        if ((to - from != end - begin ||
+             memcmp(a->domain->input.data + from, bytes->bytes + begin,
+                    to - from)) &&
+            a->result.finding == SG_ACT_CLEAR) {
+          note(a, SG_ACT_STREAM_ROW_BYTES, event->site, event->ordinal);
+          a->result.row = index + 1u;
+          a->result.cycle = j + 1u;
+        }
+      }
       at += width;
     }
   }
@@ -5221,6 +5235,9 @@ static bool missing_ledger(const sg_act_rule_t *rule) {
   if (rule->stream && rule->stream->source_columns && !rule->stream->row_cycles)
     return true;
   if (rule->stream && rule->stream->sweep && !rule->stream->row_cycles)
+    return true;
+  if (rule->stream && rule->stream->exact_row_bytes &&
+      !rule->stream->row_cycles)
     return true;
   if (rule->stream && rule->stream->row_cycles && !rule->queue)
     return true;

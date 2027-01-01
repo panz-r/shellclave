@@ -30083,7 +30083,35 @@ static void output_byte_equality_does_not_prove_exactly_once_order(void) {
   }
 }
 
+static void per_row_transcript_detects_framing_drift(void) {
+  const char *s =
+      "mapfile -t a; printf '%s\\n' \"${a[@]}\"X\nY0123456789101112131415";
+  unsigned n = 37;
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = e.conditions = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.bank_size = n + 3 + 22;
+  shell_act_feed_t feed = {.bytes = FIELD(n, 3), .seekable = true};
+  shell_act_inputs_t input = {
+      .feeds = &feed, .count = 1, .array_indices = FIELD(n + 3, 22)};
+  shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+  e.io = &io;
+  io.print_stream = true;
+  sg_act_queue_t queue = {
+      .delimiter = '\n', .require_reads = true, .aligned = true};
+  sg_act_transcript_t stream = {.delimiter = '\n'};
+  sg_act_rule_t rule = {.queue = &queue, .stream = &stream};
+  stream.row_cycles = stream.exact_row_bytes = true;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_STREAM_ROW_BYTES && got.row == 2 &&
+        got.cycle == 2);
+  stream.exact_row_bytes = false;
+  stream.sweep = true;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+}
+
 int main(void) {
+  per_row_transcript_detects_framing_drift();
   output_byte_equality_does_not_prove_exactly_once_order();
   row_width_does_not_authorize_swapped_columns();
   printf_cycle_needs_one_read_identity_not_equal_bytes();
