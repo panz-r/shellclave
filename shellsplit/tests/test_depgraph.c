@@ -23831,6 +23831,19 @@ TEST(lowered_loop_nullglob_query) {
   pass_count++;
 }
 
+TEST(read_later_targets_exclude_first_field) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("read -r first 'second' third", &graph) == SHELL_DEP_OK);
+  int owner = find_first_cmd(&graph);
+  ASSERT(owner >= 0);
+  const shell_dep_cmd_t *cmd = &graph.nodes[owner].cmd;
+  ASSERT(!shell_dep_read_later_target(cmd, "first", 5));
+  ASSERT(shell_dep_read_later_target(cmd, "second", 6));
+  ASSERT(shell_dep_read_later_target(cmd, "third", 5));
+  ASSERT(!shell_dep_read_later_target(cmd, "other", 5));
+  pass_count++;
+}
+
 TEST(lowered_loop_readonly_hash_listing) {
   shell_dep_graph_t graph;
   ASSERT(parse("for i in x; do hash -l >out; done", &graph) == SHELL_DEP_OK);
@@ -49265,6 +49278,7 @@ int main(int argc, char **argv) {
   RUN(lowered_loop_hexadecimal_float_output);
   RUN(lowered_loop_open_file_limit_query_with_selection);
   RUN(lowered_loop_nullglob_query);
+  RUN(read_later_targets_exclude_first_field);
   RUN(lowered_loop_readonly_hash_listing);
   RUN(lowered_loop_readonly_history_count);
   RUN(lowered_loop_readonly_history);
