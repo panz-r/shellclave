@@ -136,6 +136,8 @@ shell_dep_error_t shell_act_netargv(const shell_act_request_t *r, char *bytes,
 }
 
 static unsigned active_count(uint32_t bits);
+static bool slice_decimal(const char *s, unsigned n, unsigned *cursor,
+                          unsigned *out);
 static bool length_compare(size_t n, act_compare_t op, unsigned limit);
 typedef struct {
   const act_program_t *program;
@@ -200,6 +202,24 @@ static shell_dep_error_t expansion_failure(act_machine_t *m,
     m->report.failed_glob = projection->events[projection->used - 1u].pattern;
   }
   *out = (act_completion_t){.byte = 1, .reason = ACT_ABORT};
+  return SHELL_DEP_OK;
+}
+static shell_dep_error_t
+control_count(const act_machine_t *m, const act_op_t *op, shell_act_args_t args,
+              const shell_source_span_t *iterator, unsigned *amount) {
+  const act_program_t *p = m->program;
+  act_word_t word = p->words[op->words];
+  act_values_t values;
+  unsigned cursor = 0;
+  shell_dep_error_t st =
+      act_expand_bound(&m->jobs, p->source, &word, 1, args, iterator, &values);
+  if (st != SHELL_DEP_OK)
+    return st;
+  if (values.count != 1 ||
+      !slice_decimal(p->source + values.fields[0].start,
+                     values.fields[0].length, &cursor, amount) ||
+      cursor != values.fields[0].length)
+    return SHELL_DEP_EUNMODELED;
   return SHELL_DEP_OK;
 }
 static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
@@ -438,9 +458,20 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       break;
     }
     if (op->kind == ACT_BREAK || op->kind == ACT_CONTINUE) {
+      unsigned level = op->value;
+      if (op->count && p->words[op->words].role != ACT_LITERAL) {
+        unsigned requested;
+        shell_dep_error_t st = control_count(m, op, args, iterator, &requested);
+        if (st != SHELL_DEP_OK)
+          return st;
+        if (!requested)
+          return SHELL_DEP_EUNMODELED;
+        if (requested < level)
+          level = requested;
+      }
       current = (act_completion_t){
           .reason = op->kind == ACT_BREAK ? ACT_BREAKING : ACT_CONTINUING,
-          .levels = op->value};
+          .levels = level};
       break;
     }
     if (op->kind == ACT_IF) {
@@ -1374,7 +1405,10 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
         return SHELL_DEP_EUNMODELED;
       op.kind = spelling(s, r->head, "break") ? ACT_BREAK : ACT_CONTINUE;
       op.value = 1;
-      if (r->count) {
+      if (r->count &&
+          (r->words->role == ACT_INDEX || r->words->role == ACT_NAMED))
+        op.value = (unsigned char)p->lexical_loops;
+      else if (r->count) {
         const act_word_t *word = r->words;
         unsigned level, cursor = 0;
         if (word->role != ACT_LITERAL ||

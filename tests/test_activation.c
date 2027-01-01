@@ -5623,7 +5623,23 @@ static void counted_break_and_continue_clamp_without_wrap(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void transfer_depth_comes_from_live_binding(void) {
+  const char *s = "for x in 1 2; do for y in C D; do op \"$x\"; break \"$x\"; "
+                  "done; next; done; end";
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  seen_t seen = {.status = {0}};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 4 && s[seen.arg[0]] == '1' && s[seen.arg[2]] == '2');
+  s = "for x in 0; do continue \"$x\"; done";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  transfer_depth_comes_from_live_binding();
   counted_break_and_continue_clamp_without_wrap();
   transfer_is_confined_to_its_lexical_owner();
   for_globs_transfer_individual_origins();
