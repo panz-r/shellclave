@@ -898,6 +898,8 @@ typedef struct {
   uint64_t require_pattern,
       require_subject; /* Entire reached inputs must carry these data classes,
                           even on failure. */
+  bool before_return;  /* On a normal function return, all successes produced by
+                          that activation must already be paid. */
   unsigned minimum, maximum;
 } sg_act_matches_t;
 /* A borrowed direct-form constraint. Field is one-based after
@@ -2002,6 +2004,7 @@ typedef enum {
   SG_ACT_CAPTURE_SUBJECT,
   SG_ACT_CAPTURE_ROW,
   SG_ACT_CAPTURE_VALIDATION,
+  SG_ACT_CAPTURE_RETURN,
   SG_ACT_CAPTURE_PRODUCER,
   SG_ACT_CAPTURE_REQUIRED,
   SG_ACT_PARSER_CLASS,

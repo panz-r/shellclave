@@ -4733,6 +4733,20 @@ close_call(void *opaque, const char *source, const shell_act_call_t *call,
            unsigned setup_failures, bool restored) {
   audit_t *a = opaque;
   const sg_act_frame_t *frame = a->rule->frame;
+  if (a->rule->matches && a->rule->matches->before_return &&
+      (completion.reason == ACT_FALLTHROUGH ||
+       completion.reason == ACT_RETURN)) {
+    for (unsigned i = 0; i < a->result.selected_hits; i++)
+      if (!a->used_hit[i] && a->hits[i].activation == call->identity &&
+          a->hits[i].worker == call->worker &&
+          a->hits[i].child == (call->shell ? call->shell->identity : 0)) {
+        if (a->result.finding == SG_ACT_CLEAR) {
+          note(a, SG_ACT_CAPTURE_RETURN, call->site, a->hits[i].ordinal);
+          a->result.origin = a->hits[i].group;
+        }
+        break;
+      }
+  }
   parser_close(a, call, 0);
   if (selected_frame(frame, call) &&
       a->frames[call->depth].credit < frame->minimum_events)
@@ -5057,7 +5071,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
       p.on_write = audit_write;
     if (rule->check_functions)
       p.on_call = audit_function;
-    if (rule->parser || rule->ledger || rule->frame ||
+    if (rule->parser || rule->matches || rule->ledger || rule->frame ||
         (rule->flow && rule->flow->before_unwind))
       p.on_unwind = close_call;
     if (rule->frame)
@@ -5126,7 +5140,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
     p.on_write = audit_write;
   if (rule->check_functions)
     p.on_call = audit_function;
-  if (rule->parser || rule->ledger || rule->frame ||
+  if (rule->parser || rule->matches || rule->ledger || rule->frame ||
       (rule->flow && rule->flow->before_unwind))
     p.on_unwind = close_call;
   if (rule->frame)
