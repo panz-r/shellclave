@@ -145,6 +145,8 @@ typedef struct {
 typedef struct {
   sg_effect_operand_bytes_t name;
   const sg_act_values_t *values;
+  sg_act_delta_t absent; /* Optional explicit update on known absence. */
+  bool empty_skips;      /* Empty is inert, not the absent branch. */
 } sg_act_env_setting_t;
 /* A complete per-invocation model for the matched trie. Only axes
  * selected by the requirements matter. Absence of a needed value

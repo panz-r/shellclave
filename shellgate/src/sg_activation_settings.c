@@ -161,14 +161,19 @@ shell_dep_error_t sg_act_settings_eval(const shell_act_request_t *r,
     shell_source_span_t key;
     shell_dep_error_t st =
         shell_act_environment(r, b->name.data, b->name.length, &present, &key);
-    sg_act_delta_t value = {.mask = b->values->footprint,
-                            .unknown = b->values->footprint};
+    uint32_t possible = b->values->footprint | b->absent.mask;
+    sg_act_delta_t value = {.mask = possible, .unknown = possible};
     if (st == SHELL_DEP_OK) {
       if (!present)
-        continue;
-      st = sg_act_decode(b->values, r->source + key.start, key.length, &value);
-      if (st != SHELL_DEP_OK)
-        return st;
+        value = b->absent;
+      else {
+        if (!key.length && b->empty_skips)
+          continue;
+        st =
+            sg_act_decode(b->values, r->source + key.start, key.length, &value);
+        if (st != SHELL_DEP_OK)
+          return st;
+      }
     } else if (st != SHELL_DEP_EUNMODELED)
       return st;
     sg_act_overlay(&l.inherited, value);
