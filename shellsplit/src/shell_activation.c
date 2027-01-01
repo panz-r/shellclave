@@ -271,6 +271,49 @@ typedef struct {
 } act_field_t;
 static shell_dep_error_t test_fields(const act_field_t *, unsigned,
                                      unsigned char *);
+/* Allocate only bounded decimal scratch. Ordinary words borrow their
+ * actual source bytes. Never expose a scratch offset as a field. */
+static shell_dep_error_t test_words(const act_machine_t *m, const act_op_t *op,
+                                    shell_act_args_t args,
+                                    const shell_source_span_t *iterator,
+                                    unsigned char *raw) {
+  const act_program_t *p = m->program;
+  act_field_t fields[SHELL_ACT_ARGS] = {0};
+  act_subject_t numbers[SHELL_ACT_ARGS];
+  unsigned n = 0;
+  for (unsigned j = 0; j < op->count; j++) {
+    act_word_t word = p->words[op->words + j];
+    if (word.role == ACT_CHOICE) {
+      shell_dep_error_t pick =
+          act_choose(&m->jobs, p->source, word, args, &word);
+      if (pick != SHELL_DEP_OK)
+        return pick;
+    }
+    const act_binding_t *b = word.role == ACT_NAMED
+                                 ? act_lookup(&m->jobs, p->source, word.bytes)
+                                 : NULL;
+    if (b && b->kind == ACT_BIND_RESULT) {
+      if (n == SHELL_ACT_ARGS)
+        return SHELL_DEP_ETRUNC;
+      act_status_subject(b->result.byte, numbers + n);
+      fields[n] = (act_field_t){numbers[n].bytes, numbers[n].length};
+      ++n;
+      continue;
+    }
+    act_values_t values;
+    shell_dep_error_t st = act_expand_bound(&m->jobs, p->source, &word, 1, args,
+                                            iterator, &values);
+    if (st != SHELL_DEP_OK)
+      return st;
+    if (values.count > SHELL_ACT_ARGS - n)
+      return SHELL_DEP_ETRUNC;
+    for (unsigned k = 0; k < values.count; k++) {
+      shell_source_span_t x = values.fields[k];
+      fields[n++] = (act_field_t){p->source + x.start, x.length};
+    }
+  }
+  return test_fields(fields, n, raw);
+}
 static shell_dep_error_t
 control_count(const act_machine_t *m, const act_op_t *op, shell_act_args_t args,
               const shell_source_span_t *iterator, unsigned *amount) {
@@ -1139,13 +1182,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     } else if (op->kind == ACT_GLOB_TEST) {
       raw = (m->options & op->value) == op->value ? 0u : 1u;
     } else if (op->kind == ACT_TEST) {
-      act_values_t values;
-      shell_dep_error_t st =
-          act_expand_bound(&m->jobs, p->source, p->words + op->words, op->count,
-                           args, iterator, &values);
-      if (st != SHELL_DEP_OK)
-        return st;
-      st = act_predicate(p->source, values.fields, values.count, &raw);
+      shell_dep_error_t st = test_words(m, op, args, iterator, &raw);
       if (st != SHELL_DEP_OK)
         return st;
     } else if (op->kind == ACT_ARITY_COMPARE) {

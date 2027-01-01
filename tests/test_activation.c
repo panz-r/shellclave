@@ -12905,7 +12905,24 @@ static void saved_transfer_traverses_two_loop_owners(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void saved_predicates_preserve_numeric_string_and_error_results(void) {
+  const char *s = "alpha; X=$?; beta; Y=$?; [ \"$X\" -gt \"$Y\" ] && gamma; "
+                  "test \"$X\" != 012 && after; test \"$Y\" -eq bad";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.extended_loops = true;
+  seen.status[0] = 12;
+  seen.status[1] = 7;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 4 && r.status == 2);
+}
+
 int main(void) {
+  saved_predicates_preserve_numeric_string_and_error_results();
   saved_transfer_traverses_two_loop_owners();
   status_shift_handles_zero_and_failure_atomically();
   decimal_lengths_use_canonical_unsigned_bytes();
