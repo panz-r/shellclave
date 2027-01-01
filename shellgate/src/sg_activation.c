@@ -3085,6 +3085,19 @@ static shell_dep_error_t require_capture(audit_t *a,
     note(a, SG_ACT_CAPTURE_REQUIRED, r->site, r->ordinal);
     return SHELL_DEP_OK;
   }
+  if ((use->pattern.length &&
+       (ref->pattern.length != use->pattern.length ||
+        memcmp(r->source + ref->pattern.start, use->pattern.data,
+               ref->pattern.length))) ||
+      (use->occurrence.length &&
+       (use->occurrence.start != ref->pattern.start ||
+        use->occurrence.length != ref->pattern.length))) {
+    if (a->result.finding == SG_ACT_CLEAR) {
+      note(a, SG_ACT_CAPTURE_PRODUCER, r->site, r->ordinal);
+      a->result.origin = ref->pattern;
+    }
+    return SHELL_DEP_OK;
+  }
   ++a->result.capture_uses;
   return SHELL_DEP_OK;
 }

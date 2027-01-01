@@ -27842,7 +27842,32 @@ static void capture_sink_rejects_literal_lookalikes(void) {
   }
 }
 
+static void invoice_pattern_not_equal_region_digits(void) {
+  const char *s =
+      "[[ inv42 =~ inv([0-9]+) ]]; n=${BASH_REMATCH[1]}; [[ zone42 =~ "
+      "zone([0-9]+) ]]; bill \"$n\"; bill \"${BASH_REMATCH[1]}\"";
+  unsigned n = strlen(s);
+  shell_act_entry_t e = clean;
+  e.conditions = e.decimal_matches = e.extended_loops = e.case_dispatch = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  st_policy_t *b = shape("bill *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = b, .key = 1}, {.shape = z}};
+  sg_act_match_use_t use = {.field = 1, .group = 1};
+  f[0].match_use = &use;
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  use.pattern = (sg_effect_operand_bytes_t){"inv([0-9]+)", 11};
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_CAPTURE_PRODUCER && got.capture_uses == 1 &&
+        got.origin.length == 12);
+  use.pattern.length = 0;
+  use.occurrence = FIELD(12, 11);
+  CHECK(sg_act_evaluate(s, n, &e, &rule).capture_uses == 1);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  invoice_pattern_not_equal_region_digits();
   capture_sink_rejects_literal_lookalikes();
   match_vector_printf_repeats_and_misses_omit_fields();
   negated_else_guard_tracks_actual_match_event();

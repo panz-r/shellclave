@@ -885,6 +885,9 @@ typedef struct {
  * expansion, group is 0 for the entire match or 1 for the subgroup.
  * No origin certificate (including an equal literal) fails REQUIRE. */
 typedef struct {
+  sg_effect_operand_bytes_t pattern; /* Exact ERE; length zero permits any. */
+  shell_source_span_t
+      occurrence; /* Optional pattern site, not matched bytes. */
   unsigned field, group;
 } sg_act_match_use_t;
 struct sg_act_companion {
@@ -1941,6 +1944,7 @@ typedef enum {
   SG_ACT_OPTION_OMITTED,
   SG_ACT_PARSER_INCOMPLETE,
   SG_ACT_PARSER_SKIPPED,
+  SG_ACT_CAPTURE_PRODUCER,
   SG_ACT_CAPTURE_REQUIRED,
   SG_ACT_PARSER_CLASS,
   SG_ACT_PARSER_SHIFT,
