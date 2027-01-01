@@ -168,7 +168,9 @@ typedef struct {
   unsigned outputs; /* Possible emission descriptors for this exported value. */
   bool forbid_present;
 } sg_act_data_env_t;
-/* A possible direct emission, not a byte count. One actual low
+/* A possible direct emission, not a byte count. Pipe classes use
+ * the stream namespace: may reach a forbidden sink but never prove
+ * a required supplier. One actual low
  * descriptor. Fields are a bitmap of actual argument dependencies. */
 typedef struct {
   uint16_t fields;

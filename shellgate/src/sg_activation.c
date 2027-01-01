@@ -138,6 +138,7 @@ typedef struct {
   const sg_act_rule_t *rule;
   const unsigned char *choices;
   unsigned short widths[2 * SHELL_ACT_EVENTS + 2 * ACT_STEPS];
+  uint64_t emitted[SHELL_ACT_STAGES];
   const sg_act_stream_t *streams[SHELL_ACT_STAGES];
   struct {
     const char *bytes;
@@ -1151,10 +1152,11 @@ static shell_dep_error_t close_pipeline(void *opaque,
         sink && (reads & (sink->input_fd ? 1u << (sink->input_fd - 1u) : 1u));
     delivered =
         sends && receives ? (src->emits | (src->forward & delivered)) : 0;
-    if (sink && (delivered & sink->reject) &&
+    uint64_t possible = delivered | (receives ? a->emitted[j] : 0);
+    if (sink && (possible & sink->reject) &&
         a->result.finding == SG_ACT_CLEAR) {
       pipe_note(a, run, SG_ACT_PIPE_FLOW, j + 2);
-      a->result.stream_classes = delivered & sink->reject;
+      a->result.stream_classes = possible & sink->reject;
     }
     if (sink && sink->require &&
         (!sends || !receives || (delivered & sink->require) != sink->require))
@@ -1200,6 +1202,7 @@ static shell_dep_error_t begin_pipeline(void *opaque,
                                         const shell_act_pipeline_t *run) {
   audit_t *a = opaque;
   a->peer_count = 0;
+  memset(a->emitted, 0, sizeof a->emitted);
   memset(a->streams, 0, sizeof a->streams);
   if (!a->rule->pipeline)
     return SHELL_DEP_EUNMODELED;
@@ -1300,7 +1303,11 @@ static shell_dep_error_t data_route(audit_t *a, const shell_act_request_t *r,
       return st;
     bad = denied & classes;
   }
-  /* Route classes. */
+  if (slot->mode == SHELL_ACT_PIPE) {
+    if (!r->stage)
+      return SHELL_DEP_EUNMODELED;
+    a->emitted[r->stage->number - 1] |= classes;
+  }
   if (bad && a->result.finding == SG_ACT_CLEAR) {
     data_note(a, r, SG_ACT_DATA_OUTPUT, field, origin, bad);
     a->result.fd = fd;
