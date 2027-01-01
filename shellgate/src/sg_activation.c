@@ -254,6 +254,7 @@ typedef struct {
   } peer[SHELL_ACT_EVENTS];
   const shell_act_stage_t *stage;
   unsigned peer_count;
+  sg_act_outcomes_t frame_normal, frame_abrupt;
   sg_act_outcomes_t pipeline_raw, pipeline_exposed;
   unsigned decisions;
   size_t *remaining;
@@ -6790,6 +6791,16 @@ close_call(void *opaque, const char *source, const shell_act_call_t *call,
       }
     }
   }
+  if (selected_frame(frame, call)) {
+    unsigned d = call->depth;
+    (void)d;
+    sg_act_outcomes_t *set =
+        completion.reason == ACT_RETURN || completion.reason == ACT_FALLTHROUGH
+            ? &a->frame_normal
+            : &a->frame_abrupt;
+    unsigned b = completion.byte;
+    set->bits[b / 64u] |= UINT64_C(1) << (b % 64u);
+  }
   if (selected_frame(frame, call) && frame->ordered_sweep &&
       a->frames[call->depth].events != call->entry.count)
     frame_note(a, call, SG_ACT_FRAME_ORDER, completion.byte);
@@ -7514,6 +7525,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
   uint64_t normal[4] = {0}, aborted[4] = {0}, replaced[4] = {0},
            fatal_image[4] = {0};
   unsigned minimum = SHELL_ACT_EVENTS, maximum = 0, peak = 0;
+  sg_act_outcomes_t frame_normal = {0}, frame_abrupt = {0};
   sg_act_outcomes_t pipe_raw = {0}, pipe_exposed = {0};
   uint64_t terminal_masks[3][8] = {{0}};
   unsigned min_moves = UINT32_MAX, max_moves = 0, max_failures = 0;
@@ -7527,6 +7539,7 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
   unsigned min_counted_loops = UINT32_MAX, max_counted_loops = 0;
   unsigned min_counted_bodies = UINT32_MAX, max_counted_bodies = 0;
   unsigned min_peak_trips = UINT32_MAX, max_peak_trips = 0;
+  unsigned min_selected_calls = UINT32_MAX, max_selected_calls = 0;
   unsigned min_handlers = UINT32_MAX, max_handlers = 0,
            min_selected_arms = UINT32_MAX, max_selected_arms = 0,
            min_peak_results = UINT32_MAX, max_peak_results = 0;
@@ -7737,6 +7750,10 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       min_peak_trips = a.result.peak_trips;
     if (a.result.peak_trips > max_peak_trips)
       max_peak_trips = a.result.peak_trips;
+    if (a.result.selected_calls < min_selected_calls)
+      min_selected_calls = a.result.selected_calls;
+    if (a.result.selected_calls > max_selected_calls)
+      max_selected_calls = a.result.selected_calls;
     if (a.result.handlers < min_handlers)
       min_handlers = a.result.handlers;
     if (a.result.handlers > max_handlers)
@@ -7767,6 +7784,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
                                           : normal;
     plane[report->status / 64u] |= UINT64_C(1) << (report->status % 64u);
     for (unsigned j = 0; j < 4; j++) {
+      frame_normal.bits[j] |= a.frame_normal.bits[j];
+      frame_abrupt.bits[j] |= a.frame_abrupt.bits[j];
       pipe_raw.bits[j] |= a.pipeline_raw.bits[j];
       pipe_exposed.bits[j] |= a.pipeline_exposed.bits[j];
     }
@@ -7919,6 +7938,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       result.max_counted_bodies = max_counted_bodies;
       result.min_peak_trips = min_peak_trips;
       result.max_peak_trips = max_peak_trips;
+      result.min_selected_calls = min_selected_calls;
+      result.max_selected_calls = max_selected_calls;
       result.min_handlers = min_handlers;
       result.max_handlers = max_handlers;
       result.min_selected_arms = min_selected_arms;
@@ -7971,6 +7992,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       result.max_dispatches = max_dispatches;
       result.min_arms = min_arms;
       result.max_arms = max_arms;
+      result.frame_normal = frame_normal;
+      result.frame_abrupt = frame_abrupt;
       result.pipeline_raw = pipe_raw;
       result.pipeline_exposed = pipe_exposed;
       result.min_pipelines = min_groups;

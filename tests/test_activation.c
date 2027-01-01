@@ -38991,7 +38991,45 @@ static void cursor_transaction_trace(void) {
   }
 }
 
+static void selected_call_domain(void) {
+  {
+    char bank[4096] = "f(){ hit A || exit 255; }; f && f; :";
+    unsigned n = (unsigned)strlen(bank);
+    shell_source_span_t storage[1024];
+    shell_act_numbers_t numbers;
+    CHECK(shell_act_prepare_numbers(bank, n, sizeof bank, -8, 41, storage,
+                                    &numbers) == SHELL_DEP_OK);
+    shell_act_entry_t e = clean;
+    e.extended_loops = true;
+    e.numbers = &numbers;
+    e.bank_size = numbers.used;
+    st_policy_t *a = shape("hit *");
+    sg_act_form_t f = {.shape = a};
+    sg_act_rule_t rule = {.forms = &f, .count = 1};
+    sg_act_frame_t q = {.definition = FIELD(0, 1)};
+    rule.frame = &q;
+    f.frame_event = true;
+    f.key = 1;
+    sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
+    CHECK(got.status == SG_EFFECT_NO_MATCH);
+    f.alternative = true;
+    f.other = 7;
+    sg_act_paths_t paths = sg_act_paths(bank, n, &e, &rule);
+    CHECK(paths.complete && paths.routes == 3 &&
+          paths.min_selected_calls == 1 && paths.max_selected_calls == 2 &&
+          paths.frame_normal.bits[0] == 1 &&
+          paths.frame_abrupt.bits[3] == (UINT64_C(1) << 63));
+    q.limit_calls = true;
+    q.maximum_calls = 1;
+    paths = sg_act_paths(bank, n, &e, &rule);
+    CHECK(!paths.complete && !paths.max_selected_calls &&
+          !paths.frame_normal.bits[0] && !paths.frame_abrupt.bits[3]);
+    st_policy_free(a);
+  }
+}
+
 int main(void) {
+  selected_call_domain();
   cursor_transaction_trace();
   frame_exit_trace();
   frame_entry_trace();

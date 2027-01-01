@@ -2872,6 +2872,11 @@ typedef struct {
    * total taken guards and the largest single-owner trip count. */
   unsigned min_counted_loops, max_counted_loops, min_counted_bodies,
       max_counted_bodies, min_peak_trips, max_peak_trips;
+  /* Complete routes only. Entry counts and the union of each
+   * selected invocation's normal and abrupt body outcomes, separately.
+   * These are not paired with the final shell byte. */
+  unsigned min_selected_calls, max_selected_calls;
+  sg_act_outcomes_t frame_normal, frame_abrupt;
   unsigned min_handlers, max_handlers, min_selected_arms, max_selected_arms,
       min_peak_results, max_peak_results;
   unsigned min_peak_ranks, max_peak_ranks;
