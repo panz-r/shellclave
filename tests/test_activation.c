@@ -7435,7 +7435,25 @@ static void moves_revoke_one_number_not_the_description(void) {
   CHECK(!f.slot[3].writable && f.slot[4].writable);
 }
 
+static void targets_require_one_exact_scalar(void) {
+  act_jobs_t jobs = {0};
+  shell_source_span_t a[] = {FIELD(0, 3), FIELD(3, 0)}, out;
+  act_word_t w = {.role = ACT_INDEX, .index = 1};
+  shell_act_args_t args = {a, 2};
+  CHECK(act_fd_target(&jobs, "log", w, args, &out) == SHELL_DEP_OK &&
+        out.length == 3);
+  w.index = 2;
+  CHECK(act_fd_target(&jobs, "log", w, args, &out) == SHELL_DEP_OK &&
+        !out.length);
+  w.index = 3;
+  CHECK(act_fd_target(&jobs, "log", w, args, &out) == SHELL_DEP_EUNMODELED);
+  w.role = ACT_VECTOR;
+  w.index = 2;
+  CHECK(act_fd_target(&jobs, "log", w, args, &out) == SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  targets_require_one_exact_scalar();
   moves_revoke_one_number_not_the_description();
   copies_preserve_the_old_handle();
   descriptor_seed_is_a_capability_not_a_read();

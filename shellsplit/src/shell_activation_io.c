@@ -31,4 +31,20 @@ bool act_fd_move(shell_act_fds_t *f, unsigned dst, unsigned src) {
   act_fd_close(f, src);
   return true;
 }
+shell_dep_error_t act_fd_target(const act_jobs_t *jobs, const char *s,
+                                act_word_t word, shell_act_args_t args,
+                                shell_source_span_t *out) {
+  if (word.role != ACT_LITERAL && word.role != ACT_NAMED &&
+      word.role != ACT_INDEX)
+    return SHELL_DEP_EUNMODELED;
+  act_values_t values;
+  shell_dep_error_t st =
+      act_expand_bound(jobs, s, &word, 1, args, NULL, &values);
+  if (st != SHELL_DEP_OK)
+    return st;
+  if (values.count != 1)
+    return SHELL_DEP_EUNMODELED;
+  *out = values.fields[0];
+  return SHELL_DEP_OK;
+}
 /* IO lowering. */

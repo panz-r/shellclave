@@ -565,4 +565,9 @@ void act_fd_close(shell_act_fds_t *f, unsigned dst) SHELL_NONNULL(1);
 /* Move operands must be distinct. */
 bool act_fd_move(shell_act_fds_t *f, unsigned dst, unsigned src)
     SHELL_NONNULL(1);
+
+shell_dep_error_t act_fd_target(const act_jobs_t *jobs, const char *s,
+                                act_word_t word, shell_act_args_t args,
+                                shell_source_span_t *out)
+    SHELL_NONNULL(1, 2, 5);
 #endif
