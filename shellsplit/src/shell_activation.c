@@ -138,6 +138,8 @@ typedef struct {
   void *context;
   shell_act_report_t report;
   act_stack_t stack;
+  act_jobs_t jobs;
+  unsigned worker;
   unsigned activations[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
 } act_machine_t;
 static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
@@ -164,6 +166,29 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         act_context(op->incoming, next, tested, current.byte);
     if (!context.run)
       continue;
+    if (op->background && !m->worker) {
+      /* Only single top-level submissions. Parent assignment and wait
+       * ownership never migrate into the forked application. */
+      if (m->stack.depth || op->end || op->incoming != ACT_ALWAYS ||
+          next != ACT_ALWAYS || tested ||
+          (op->kind != ACT_CALL && op->kind != ACT_REQUEST))
+        return SHELL_DEP_EUNMODELED;
+      unsigned token;
+      shell_dep_error_t st = act_launch(&m->jobs, op->site, &token);
+      if (st != SHELL_DEP_OK)
+        return st;
+      act_completion_t child = current;
+      m->worker = token;
+      st = walk(m, i, i + 1u, false, NULL, &child);
+      m->worker = 0;
+      if (st != SHELL_DEP_OK)
+        return st;
+      st = act_finish(&m->jobs, token, child.byte);
+      if (st != SHELL_DEP_OK)
+        return st;
+      current = (act_completion_t){0};
+      continue;
+    }
     unsigned char raw = op->value;
     if (op->kind == ACT_RETURN_BYTE || op->kind == ACT_RETURN_LAST) {
       if (!m->stack.depth)
@@ -253,6 +278,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                .command = op->head,
                                .args = {expanded.fields, expanded.count},
                                .ordinal = m->report.requests,
+                               .worker = m->worker,
+                               .live = m->jobs.live,
                                .activation = m->activations[m->stack.depth],
                                .depth = m->stack.depth,
                                .tested = context.tested};
@@ -281,6 +308,9 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
   shell_dep_error_t st = walk(&m, p->entry, p->count, false, NULL, &result);
   if (st != SHELL_DEP_OK)
     return st;
+  m.report.launches = m.jobs.issued;
+  m.report.pending = m.jobs.live;
+  m.report.peak_pending = m.jobs.peak;
   m.report.status = result.byte;
   m.report.aborted = result.reason == ACT_ABORT;
   *out = m.report;

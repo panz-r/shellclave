@@ -30,6 +30,10 @@ typedef struct {
   shell_source_span_t site, command;
   shell_act_args_t args;
   unsigned ordinal, depth;
+  /* Worker is zero in the parent. Bit worker-1 identifies a launch in
+   * the live set. Source order is a submission order, not scheduling. */
+  unsigned worker;
+  uint32_t live;
   unsigned activation; /* Zero at root, otherwise the dynamic call identity. */
   bool tested;
 } shell_act_request_t;
@@ -47,6 +51,8 @@ shell_dep_error_t shell_act_netargv(const shell_act_request_t *request,
  * manufacture successful completion. */
 typedef struct {
   unsigned requests, steps, calls, peak_depth;
+  unsigned launches, peak_pending;
+  uint32_t pending;
   unsigned char status;
   bool aborted;
 } shell_act_report_t;

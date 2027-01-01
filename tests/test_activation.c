@@ -103,6 +103,8 @@ static void canonical_call_fields_do_not_reparse_values(void) {
 
 typedef struct {
   unsigned count;
+  unsigned workers[128];
+  uint32_t masks[128];
   unsigned char status[128];
   unsigned depth[128], arg[128], head[128];
   bool tested[128];
@@ -112,6 +114,8 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
   seen_t *s = opaque;
   unsigned n = s->count++;
   CHECK(r->ordinal == n && n < 128);
+  s->workers[n] = r->worker;
+  s->masks[n] = r->live;
   s->depth[n] = r->depth;
   s->tested[n] = r->tested;
   s->head[n] = r->command.start;
@@ -692,7 +696,28 @@ static void joins_consume_ownership_not_success(void) {
         jobs.live == 8);
 }
 
+static void aborted_child_does_not_abort_parent(void) {
+  act_program_t p = {.source = "A B F",
+                     .entry = 2,
+                     .count = 4,
+                     .definitions = 1,
+                     .defs = {{.end = 2}},
+                     .errexit = true,
+                     .ops = {{.head = FIELD(0, 1)},
+                             {.head = FIELD(2, 1)},
+                             {.kind = ACT_CALL, .background = true},
+                             {.kind = ACT_CALL, .background = true}}};
+  seen_t seen = {.status = {7, 0, 9}};
+  shell_act_report_t report;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        !report.aborted && !report.status && report.peak_pending == 2 &&
+        report.pending == 3);
+  CHECK(seen.count == 3 && seen.workers[0] == 1 && seen.workers[1] == 2 &&
+        seen.workers[2] == 2 && seen.masks[0] == 1 && seen.masks[2] == 3);
+}
+
 int main(void) {
+  aborted_child_does_not_abort_parent();
   joins_consume_ownership_not_success();
   saved_handles_are_values_not_live_names();
   completion_is_not_a_join();
