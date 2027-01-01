@@ -6007,7 +6007,24 @@ static void empty_pass_cannot_borrow_a_sibling_event(void) {
   st_policy_free(p);
 }
 
+static void selected_key_must_match_the_entry_item(void) {
+  const char *s = "for x in A B; do x=A; op \"$x\"; done";
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  st_policy_t *p = shape("op *");
+  sg_act_form_t f = {.shape = p, .key = 1, .pass_event = true};
+  sg_act_pass_t scope = {.site = FIELD(0, strlen(s)), .same_item = true};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .pass = &scope};
+  sg_act_result_t r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.finding == SG_ACT_PASS_KEY &&
+        r.pass_id == 2 && r.ordinal == 1);
+  f.key = 0;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+}
+
 int main(void) {
+  selected_key_must_match_the_entry_item();
   empty_pass_cannot_borrow_a_sibling_event();
   per_pass_attempt_caps_reset_between_items();
   guard_visits_are_not_phantom_iterations();

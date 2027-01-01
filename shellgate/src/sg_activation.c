@@ -402,6 +402,15 @@ static shell_dep_error_t pass_event(audit_t *a, const shell_act_request_t *r,
   if (!rule || !form->pass_event || !visit || visit->guard ||
       !same_owner(rule, visit))
     return SHELL_DEP_OK;
+  if (rule->same_item) {
+    if (!form->keyed || !visit->name.length)
+      return SHELL_DEP_EUNMODELED;
+    if (!key_equal(r->source, visit->item, form->key) &&
+        a->result.finding == SG_ACT_CLEAR) {
+      note(a, SG_ACT_PASS_KEY, r->site, r->ordinal);
+      a->result.pass_id = visit->id;
+    }
+  }
   unsigned total = ++a->events[visit->id];
   if (total > a->result.peak_events)
     a->result.peak_events = total;

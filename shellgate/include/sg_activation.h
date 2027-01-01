@@ -274,6 +274,7 @@ typedef struct {
   bool bounded;
   unsigned maximum;
   unsigned minimum; /* Per entered body; no debt for a zero-trip loop. */
+  bool same_item;   /* Require an actual key on a list iteration. */
 } sg_act_pass_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -401,6 +402,7 @@ typedef enum {
   SG_ACT_CLEAR,
   SG_ACT_PASS_LIMIT,
   SG_ACT_PASS_MISSING,
+  SG_ACT_PASS_KEY,
   SG_ACT_SOURCE_VERSION,
   SG_ACT_TOOL,
   SG_ACT_SETTINGS,
