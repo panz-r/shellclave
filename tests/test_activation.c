@@ -8443,7 +8443,7 @@ static void input_history_sees_displaced_and_prelaunch_truncation(void) {
   st_policy_free(p);
 }
 
-static void separation_ignores_unresolved_truncations(void) {
+static void descriptor_input_tracks_overwritten_truncations(void) {
   shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
   shell_act_entry_t e = clean;
   e.io = &io;
@@ -8454,7 +8454,24 @@ static void separation_ignores_unresolved_truncations(void) {
       .forms = &form, .count = 1, .check_channels = true, .cwd = {"/work", 5}};
   const char *s;
   sg_act_result_t r;
+  channels.protect_inputs = 1;
+  s = "alpha <log >log 1>&2";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_CLOBBER && r.open_serial == 2 && r.fd == 0);
+  s = "alpha >log 3</work/log 0<&3 3<&-";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_CLOBBER && r.open_serial == 1);
+  s = "alpha <log >>log";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = "alpha";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_CHANNEL);
   rule.cwd = (sg_effect_operand_bytes_t){0};
+  s = "alpha </other >log";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_UNKNOWN);
+  channels.protect_inputs = 0;
   channels.separate = 6;
   s = "alpha >log";
   r = sg_act_evaluate(s, strlen(s), &e, &rule);
@@ -8463,7 +8480,7 @@ static void separation_ignores_unresolved_truncations(void) {
 }
 
 int main(void) {
-  separation_ignores_unresolved_truncations();
+  descriptor_input_tracks_overwritten_truncations();
   input_history_sees_displaced_and_prelaunch_truncation();
   helper_input_cannot_be_inferred_from_the_parent();
   mapped_file_channel_tracks_actual_key_after_shift();

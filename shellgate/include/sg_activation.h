@@ -85,10 +85,12 @@ typedef struct {
  * condition. A grant describes a capability, never actual byte use. */
 typedef struct {
   unsigned readable, writable, closed;
-  bool protect_reads; /* No earlier successful truncating open of a direct
-                       * declared read key in submission order. Not physical
-                       * file identity. */
-  unsigned same_key;  /* Each marked file must equal the lexical key operand. */
+  unsigned protect_inputs; /* Require readable file names with no prior
+                              truncation in submission order. */
+  bool protect_reads;      /* No earlier successful truncating open of a direct
+                            * declared read key in submission order. Not physical
+                            * file identity. */
+  unsigned same_key; /* Each marked file must equal the lexical key operand. */
   unsigned distinct_files; /* Require pairwise distinct lexical file names. */
   unsigned separate;       /* Require live, pairwise distinct descriptions. */
   unsigned explicit_input; /* Require readable file or implicit worker null. */

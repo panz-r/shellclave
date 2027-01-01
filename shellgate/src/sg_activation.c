@@ -783,7 +783,8 @@ static shell_dep_error_t check_channels(audit_t *a,
   const sg_act_channels_t *c = form->channels;
   if (!c || !r->fds ||
       ((c->readable | c->writable | c->closed | c->forbidden_origins |
-        c->explicit_input | c->separate | c->distinct_files | c->same_key) >>
+        c->explicit_input | c->separate | c->distinct_files | c->same_key |
+        c->protect_inputs) >>
        SHELL_ACT_FDS))
     return SHELL_DEP_EUNMODELED;
   if (c->protect_reads) {
@@ -853,6 +854,21 @@ static shell_dep_error_t check_channels(audit_t *a,
           return SHELL_DEP_EUNMODELED;
         if (sg_act_path_compare(&file, &key))
           bad = true;
+      }
+    }
+    if (c->protect_inputs & bit) {
+      if (!slot->readable || !slot->path.length)
+        bad = true;
+      else {
+        sg_act_path_t input;
+        if (a->unknown_truncation || !fd_path(r, slot, a->rule->cwd, &input))
+          return SHELL_DEP_EUNMODELED;
+        unsigned serial = truncation(a, &input);
+        if (serial && a->result.finding == SG_ACT_CLEAR) {
+          note(a, SG_ACT_CLOBBER, r->site, r->ordinal);
+          a->result.fd = i;
+          a->result.open_serial = serial;
+        }
       }
     }
     if (bad && a->result.finding == SG_ACT_CLEAR) {
