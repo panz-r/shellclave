@@ -354,6 +354,7 @@ typedef struct {
   shell_act_scan_pos_t incoming;
   shell_source_span_t site;
   unsigned identity, activation, worker, child, extent;
+  unsigned ordinal; /* Number of external requests before this scan. */
 } shell_act_parse_event_t;
 /* Fresh OPTIND=1, no pending cluster, ordinary writable OPTARG
  * and option destinations, disabled localvar_inherit and no traps

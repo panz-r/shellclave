@@ -26720,7 +26720,43 @@ static void end_marker_and_first_operand_are_different_parser_frontiers(void) {
         out.remaining && !out.next_field.length && !out.marker);
 }
 
+static void freshness_is_checked_on_the_incoming_cursor_for_each_call(void) {
+  const char *s =
+      "f(){ local o; while getopts q o; do quiet; done; }; f -q; f -qOPTARG?";
+  unsigned n = 62;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.scalar_output = true;
+  e.case_dispatch = true;
+  e.bank_size = strlen(s);
+  st_policy_t *p = shape("quiet"), *b = shape("emit *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = p}, {.shape = b, .key = 1}, {.shape = z}};
+  sg_act_parser_rule_t policy = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .parser = &policy};
+  policy.definition = FIELD(0, 1);
+  policy.fresh = true;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_PARSER_STALE && got.parser_batches == 2 &&
+        got.selected_scans == 3 && got.report.requests == 1);
+  s = "f(){ local OPTIND=1 o; while getopts q o; do quiet; done; }; f -q; f "
+      "-qOPTARG?";
+  n = 71;
+  parser.optarg.start = n;
+  parser.question.start = n + 6;
+  e.bank_size = strlen(s);
+  got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.report.requests == 2 &&
+        got.selected_scans == 4);
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  freshness_is_checked_on_the_incoming_cursor_for_each_call();
   end_marker_and_first_operand_are_different_parser_frontiers();
   pipeline_probes_do_not_store_into_the_waiting_shell();
   a_later_true_guard_cannot_borrow_the_previous_parse();

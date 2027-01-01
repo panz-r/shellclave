@@ -1468,6 +1468,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         binding_event(m, name);
         binding_event(m, arg.name);
         m->jobs.scanner.event = (shell_act_parse_event_t){
+            .ordinal = m->report.requests,
             .incoming = m->jobs.scanner.pos,
             .site = op->site,
             .identity = m->report.scans + 1u,
@@ -1476,6 +1477,12 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
             .child = m->child ? m->child->identity : 0,
             .extent = data.count,
             .step = scan};
+        if (p->on_scan) {
+          st = p->on_scan(m->context, p->source, &m->jobs.scanner.event,
+                          m->call);
+          if (st)
+            return st;
+        }
         m->jobs.scanner.pos = scan.after;
         m->jobs.scanner.owner = owner;
         if (scan.after.offset != 1u)

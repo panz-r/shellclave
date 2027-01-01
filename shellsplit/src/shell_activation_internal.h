@@ -258,6 +258,9 @@ typedef struct {
   unsigned spelling_count;
   shell_dep_error_t (*on_mask)(void *, unsigned, shell_source_span_t, unsigned);
   const shell_act_parser_t *parser;
+  shell_dep_error_t (*on_scan)(void *, const char *,
+                               const shell_act_parse_event_t *,
+                               const shell_act_call_t *);
   bool uses_parser;
   bool uses_mask;
   unsigned entry_mask; /* Encoded as value + 1; zero disables tracking. */

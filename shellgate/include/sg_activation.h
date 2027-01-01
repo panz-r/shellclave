@@ -840,6 +840,13 @@ typedef struct {
   unsigned requested, required, forbidden;
   const sg_act_place_t *where;
 } sg_act_create_t;
+/* Direct foreground parent scans, excluding pipelines, jobs and explicit
+ * child shells. An empty definition selects root and all function owners.
+ * Select an exact definition name span to check only that function. */
+typedef struct {
+  shell_source_span_t definition;
+  bool fresh; /* First reached scan in each activation starts at (1,1). */
+} sg_act_parser_rule_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
   /* NULL declares no nested invocation; otherwise a single successful
@@ -1466,6 +1473,7 @@ typedef struct {
    * Direct evaluation requires a singleton. */
   const unsigned *initial_masks;
   unsigned mask_count;
+  const sg_act_parser_rule_t *parser; /* Optional borrowed parser contract. */
   bool check_sources;
   const sg_act_transfer_t *transfer; /* Optional root handoff contract. */
   /* Optional external-tool scope. Borrow a strictly increasing set
@@ -1852,6 +1860,7 @@ typedef enum {
   SG_ACT_EXIT_FAILED,
   SG_ACT_CREATE_MODE,
   SG_ACT_MASK,
+  SG_ACT_PARSER_STALE,
   SG_ACT_DIRECTORY,
   SG_ACT_TRANSFER_BUSY,
   SG_ACT_TRANSFER_STATE,
@@ -1959,7 +1968,9 @@ typedef struct {
   unsigned fd;     /* Final descriptor at a channel witness. */
   unsigned projected_mode; /* Requested permissions less masked bits. */
   unsigned observed_mask;  /* At a mask violation. */
-  unsigned matched_opens;  /* Successful required-open matches. */
+  unsigned selected_scans,
+      parser_batches;     /* Actual probes and distinct activations. */
+  unsigned matched_opens; /* Successful required-open matches. */
   unsigned pipeline_id,
       member; /* One-based group and member at a pipeline witness. */
   uint64_t stream_classes;

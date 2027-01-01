@@ -278,6 +278,7 @@ typedef struct {
   unsigned account; /* One plus last successful accounting ordinal. */
   shell_source_span_t account_key;
   unsigned account_call, account_pass;
+  uint64_t parsed_calls[ACT_STEPS / 64 + 1]; /* Root is zero. */
 } audit_t;
 static void note(audit_t *a, sg_act_finding_t finding, shell_source_span_t site,
                  unsigned ordinal) {
@@ -2903,6 +2904,31 @@ static shell_dep_error_t directory_visit(void *opaque,
              ? check_place(a, r->source, r->cwd, a->rule->changes, r)
              : SHELL_DEP_OK;
 }
+static bool parser_owner(const sg_act_parser_rule_t *q,
+                         const shell_act_call_t *call) {
+  return !q->definition.length ||
+         (call && call->name.start == q->definition.start &&
+          call->name.length == q->definition.length);
+}
+static shell_dep_error_t parser_visit(void *opaque, const char *s,
+                                      const shell_act_parse_event_t *v,
+                                      const shell_act_call_t *call) {
+  (void)s;
+  audit_t *a = opaque;
+  const sg_act_parser_rule_t *q = a->rule->parser;
+  if (v->worker || v->child || !parser_owner(q, call))
+    return SHELL_DEP_OK;
+  unsigned k = v->activation / 64u;
+  uint64_t bit = UINT64_C(1) << (v->activation % 64u);
+  ++a->result.selected_scans;
+  if (!(a->parsed_calls[k] & bit)) {
+    a->parsed_calls[k] |= bit;
+    ++a->result.parser_batches;
+    if (q->fresh && (v->incoming.index != 1u || v->incoming.offset != 1u))
+      note(a, SG_ACT_PARSER_STALE, v->site, v->ordinal);
+  }
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
@@ -4456,7 +4482,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
                           .state = rule->service ? rule->service->initial : 0}};
   act_program_t p;
   shell_dep_error_t st =
-      missing_ledger(rule) || (rule->protected_open && !rule->open_mask) ||
+      missing_ledger(rule) || (rule->parser && !entry->parser) ||
+              (rule->protected_open && !rule->open_mask) ||
               ((rule->changes || rule->workspace_changes) &&
                !entry->location) ||
               (rule->persistent && (!entry->io || !entry->io->persist)) ||
@@ -4499,6 +4526,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
     a.bank = source;
     if (rule->always_mask)
       p.on_mask = audit_mask;
+    if (rule->parser)
+      p.on_scan = parser_visit;
     p.on_open = audit_open;
     if (rule->stream)
       p.on_print = audit_print;
@@ -4551,7 +4580,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
   sg_act_paths_t result = {.status = SG_EFFECT_UNKNOWN,
                            .analysis = SHELL_DEP_EUNMODELED};
   act_program_t p;
-  if (missing_ledger(rule) || (rule->protected_open && !rule->open_mask) ||
+  if (missing_ledger(rule) || (rule->parser && !entry->parser) ||
+      (rule->protected_open && !rule->open_mask) ||
       ((rule->changes || rule->workspace_changes) && !entry->location) ||
       (rule->persistent && (!entry->io || !entry->io->persist)) ||
       (rule->ledger && rule->ledger->revoke_opens && !entry->io) ||
@@ -4658,6 +4688,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
     a.bank = source;
     if (rule->always_mask)
       p.on_mask = audit_mask;
+    if (rule->parser)
+      p.on_scan = parser_visit;
     p.on_open = audit_open;
     if (rule->stream)
       p.on_print = audit_print;
