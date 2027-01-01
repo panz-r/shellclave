@@ -510,6 +510,7 @@ typedef struct {
    * Restrict to sequential captures; a failed refresh also supersedes. */
   bool latest;
   bool same_pass; /* Same nonzero innermost iteration identity. */
+  /* Require accounting and replacement in the same function call. */
   bool same_call; /* Same nonzero dynamic activation, worker and shell. */
 } sg_act_receipt_t;
 /* Explicit direct tool consumption. A zero count is inert. */
@@ -1383,6 +1384,8 @@ typedef struct {
   /* Actual nonempty keys. same_source also requires the same source
    * span, not just equal bytes. Neither is a physical file identity. */
   bool same_key, same_source;
+  /* Require accounting and replacement in the same function call. */
+  bool same_call;
 } sg_act_transfer_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -1772,6 +1775,7 @@ typedef enum {
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
   SG_ACT_EXIT_FAILED,
+  SG_ACT_TRANSFER_SCOPE,
   SG_ACT_TRANSFER_KEY,
   SG_ACT_TRANSFER_ACCOUNT,
   SG_ACT_EXIT_MISSING,
