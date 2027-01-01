@@ -1418,7 +1418,31 @@ static void action_decoder_preserves_two_expansion_times(void) {
     CHECK(!act_action_decode(bad[j], FIELD(0, strlen(bad[j])), &plan));
 }
 
+static void registered_value_is_a_snapshot_not_a_live_slot(void) {
+  const char *s = "idA B";
+  act_jobs_t t = {0};
+  act_action_t action = {.name = FIELD(0, 2), .kind = ACT_EXIT_CAPTURE};
+  act_registration_t early, late;
+  CHECK(act_register(&t, s, &action, &early) == SHELL_DEP_EUNMODELED);
+  act_binding_t b = {.name = action.name, .value = FIELD(2, 1)};
+  CHECK(act_store(&t, s, b) == SHELL_DEP_OK &&
+        act_register(&t, s, &action, &early) == SHELL_DEP_OK);
+  action.kind = ACT_EXIT_LOOKUP;
+  CHECK(act_register(&t, s, &action, &late) == SHELL_DEP_OK);
+  b.value.length = 3;
+  CHECK(act_store(&t, s, b) == SHELL_DEP_OK);
+  shell_source_span_t field;
+  CHECK(act_exit_field(&t, s, &early, &field) == SHELL_DEP_OK &&
+        field.length == 1);
+  CHECK(act_exit_field(&t, s, &late, &field) == SHELL_DEP_OK &&
+        field.length == 3 && late.registered.length == 1);
+  action.kind = ACT_EXIT_CAPTURE;
+  CHECK(act_register(&t, s, &action, &early) == SHELL_DEP_EUNMODELED &&
+        early.registered.length == 1);
+}
+
 int main(void) {
+  registered_value_is_a_snapshot_not_a_live_slot();
   action_decoder_preserves_two_expansion_times();
   byte_cap_is_not_a_character_cap();
   locale_guard_qualifies_actual_request_count();

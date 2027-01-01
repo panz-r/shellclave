@@ -243,4 +243,20 @@ typedef struct {
 } act_action_t;
 bool act_action_decode(const char *source, shell_source_span_t word,
                        act_action_t *out) SHELL_NONNULL(1, 3);
+
+typedef struct {
+  act_action_t action;
+  shell_source_span_t registered;
+  bool known;
+} act_registration_t;
+/* A deferred action may be registered before its name has an ordinary
+ * value. It still needs exact field evidence at the reached exit. */
+shell_dep_error_t act_register(const act_jobs_t *state, const char *s,
+                               const act_action_t *action,
+                               act_registration_t *out)
+    SHELL_NONNULL(1, 2, 3, 4);
+shell_dep_error_t act_exit_field(const act_jobs_t *state, const char *s,
+                                 const act_registration_t *registration,
+                                 shell_source_span_t *out)
+    SHELL_NONNULL(1, 2, 3, 4);
 #endif

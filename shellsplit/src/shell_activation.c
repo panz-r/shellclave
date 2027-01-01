@@ -1319,3 +1319,38 @@ bool act_action_decode(const char *s, shell_source_span_t word,
                         .site = word};
   return true;
 }
+
+shell_dep_error_t act_register(const act_jobs_t *state, const char *s,
+                               const act_action_t *action,
+                               act_registration_t *out) {
+  act_registration_t next = {.action = *action};
+  if (action->kind == ACT_EXIT_CAPTURE || action->kind == ACT_EXIT_LOOKUP) {
+    const act_binding_t *b = act_lookup(state, s, action->name);
+    if (b && b->kind == ACT_BIND_BYTES) {
+      next.known = true;
+      next.registered = b->value;
+    }
+    /* An early expansion becomes source on the second parse. Require
+     * one inert, nonempty atom. Quoted late values are already data. */
+    if (action->kind == ACT_EXIT_CAPTURE &&
+        (!next.known || !atom(s, next.registered)))
+      return SHELL_DEP_EUNMODELED;
+  }
+  *out = next;
+  return SHELL_DEP_OK;
+}
+shell_dep_error_t act_exit_field(const act_jobs_t *state, const char *s,
+                                 const act_registration_t *reg,
+                                 shell_source_span_t *out) {
+  if (reg->action.kind == ACT_EXIT_CAPTURE) {
+    *out = reg->registered;
+    return SHELL_DEP_OK;
+  }
+  if (reg->action.kind != ACT_EXIT_LOOKUP)
+    return SHELL_DEP_EUNMODELED;
+  const act_binding_t *b = act_lookup(state, s, reg->action.name);
+  if (!b || b->kind != ACT_BIND_BYTES)
+    return SHELL_DEP_EUNMODELED;
+  *out = b->value;
+  return SHELL_DEP_OK;
+}
