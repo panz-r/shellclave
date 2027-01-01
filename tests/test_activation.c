@@ -736,7 +736,28 @@ static void join_observes_child_failure_and_frees_a_slot(void) {
         r.status == 7 && r.aborted && r.pending == 2);
 }
 
+static const shell_act_entry_t job_entry = {
+    .clean_entry = true, .ordinary_bindings = true, .fixed_jobs = true};
+static void background_and_wait_require_explicit_premises(void) {
+  const char *s = "f(){ work \"$1\"; }; f a & f b & wait";
+  seen_t seen = {.status = {3, 5}};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &clean, observe, &seen, &report) ==
+            SHELL_DEP_EUNMODELED &&
+        !seen.count);
+  CHECK(shell_act_analyze(s, strlen(s), &job_entry, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        report.launches == 2 && !report.pending && !report.status &&
+        seen.workers[1] == 2);
+  const char *bad[] = {"a && b & wait", "f(){ a & }; f", "if a; then b & fi",
+                       "a | b & wait", "wait &"};
+  for (unsigned i = 0; i < sizeof bad / sizeof *bad; ++i)
+    CHECK(shell_act_analyze(bad[i], strlen(bad[i]), &job_entry, observe, &seen,
+                            &report) != SHELL_DEP_OK);
+}
+
 int main(void) {
+  background_and_wait_require_explicit_premises();
   join_observes_child_failure_and_frees_a_slot();
   aborted_child_does_not_abort_parent();
   joins_consume_ownership_not_success();

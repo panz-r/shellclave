@@ -71,6 +71,10 @@ typedef struct {
  * on refusal. Only the reserved public entry point checks source syntax. */
 typedef struct {
   bool clean_entry, ordinary_bindings;
+  /* No inherited jobs or monitor mode. All launches succeed, child
+   * identities remain stable without recycling and joins complete
+   * uninterrupted. Credits represent unjoined work, not wall time. */
+  bool fixed_jobs;
 } shell_act_entry_t;
 shell_dep_error_t shell_act_analyze(const char *source, size_t length,
                                     const shell_act_entry_t *entry,

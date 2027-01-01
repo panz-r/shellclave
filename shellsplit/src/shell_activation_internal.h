@@ -92,7 +92,7 @@ typedef struct {
   unsigned count;
   act_word_t words[ACT_WORDS];
   unsigned used;
-  bool errexit;
+  bool errexit, uses_jobs;
 } act_program_t;
 shell_dep_error_t act_analyze(const act_program_t *program,
                               shell_act_model_fn model, void *context,
@@ -111,6 +111,7 @@ typedef struct {
   act_word_t words[SHELL_ACT_ARGS];
   unsigned count, after;
   act_link_t next;
+  bool background;
 } act_request_t;
 shell_dep_error_t act_request(const char *source, unsigned start, unsigned end,
                               shell_source_span_t iterator, act_request_t *out)

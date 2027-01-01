@@ -454,6 +454,7 @@ static shell_dep_error_t connector(const char *s, unsigned at, unsigned end,
                                    act_request_t *r) {
   at = blanks(s, at, end);
   r->next = ACT_ALWAYS;
+  r->background = false;
   if (at < end) {
     if (s[at] == ';' || s[at] == '\n')
       ++at;
@@ -461,6 +462,9 @@ static shell_dep_error_t connector(const char *s, unsigned at, unsigned end,
              s[at + 1] == s[at]) {
       r->next = s[at] == '|' ? ACT_OR : ACT_AND;
       at += 2;
+    } else if (s[at] == '&') {
+      r->background = true;
+      ++at;
     } else
       return SHELL_DEP_EUNMODELED;
   }
@@ -592,7 +596,12 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
     }
   if (op.kind == ACT_REQUEST) {
     const char *s = p->source;
-    if (spelling(s, r->head, "return")) {
+    if (spelling(s, r->head, "wait")) {
+      if (function || r->count)
+        return SHELL_DEP_EUNMODELED;
+      op.kind = ACT_WAIT;
+      p->uses_jobs = true;
+    } else if (spelling(s, r->head, "return")) {
       if (!function || r->count > 1)
         return SHELL_DEP_EUNMODELED;
       op.kind = ACT_RETURN_LAST;
@@ -622,6 +631,12 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
     if (!function && r->words[i].role != ACT_LITERAL)
       return SHELL_DEP_EUNMODELED;
     p->words[p->used++] = r->words[i];
+  }
+  if (r->background) {
+    if (op.kind != ACT_CALL && op.kind != ACT_REQUEST)
+      return SHELL_DEP_EUNMODELED;
+    op.background = true;
+    p->uses_jobs = true;
   }
   p->ops[p->count++] = op;
   return SHELL_DEP_OK;
@@ -701,6 +716,8 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       err = connector(s, (unsigned)span->end, end, &tail);
       if (err != SHELL_DEP_OK)
         return err;
+      if (tail.background)
+        return SHELL_DEP_EUNMODELED;
       link = tail.next;
       at = newlines(s, tail.after, end);
       continue;
@@ -724,6 +741,8 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       shell_dep_error_t err = connector(s, (unsigned)after, end, &request);
       if (err != SHELL_DEP_OK)
         return err;
+      if (request.background)
+        return SHELL_DEP_EUNMODELED;
       link = request.next;
       at = newlines(s, request.after, end);
       continue;
@@ -731,6 +750,8 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
     shell_dep_error_t st = act_request(s, at, end, iterator, &request);
     if (st != SHELL_DEP_OK)
       return st;
+    if (request.background && (depth || function || link != ACT_ALWAYS))
+      return SHELL_DEP_EUNMODELED;
     st = emit_request(p, &request, link, function);
     if (st != SHELL_DEP_OK)
       return st;
@@ -879,5 +900,10 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
                               act_program_t *out) {
   if (!entry->clean_entry || !entry->ordinary_bindings)
     return SHELL_DEP_EUNMODELED;
-  return act_compile(s, n, out);
+  shell_dep_error_t st = act_compile(s, n, out);
+  if (st != SHELL_DEP_OK)
+    return st;
+  if (out->uses_jobs && !entry->fixed_jobs)
+    return SHELL_DEP_EUNMODELED;
+  return SHELL_DEP_OK;
 }

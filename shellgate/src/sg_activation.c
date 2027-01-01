@@ -82,6 +82,8 @@ static bool key_equal(const char *s, shell_source_span_t a,
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
+  if (r->worker && (a->rule->lifo || a->rule->prepared))
+    return SHELL_DEP_EUNMODELED;
   if (a->remaining) {
     if (*a->remaining < a->rule->count)
       return SHELL_DEP_ETRUNC;
