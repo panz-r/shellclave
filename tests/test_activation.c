@@ -2246,7 +2246,40 @@ static void version_grants_do_not_cross_pair(void) {
   CHECK(sg_act_sources(&entry, &rule, &report, &site));
 }
 
+static void approved_source_bytes_drive_subsequent_policy(void) {
+  const char *s = "v=old; source /i; op \"$v\""
+                  "/i"
+                  "v=new; return 6";
+  unsigned n = 25;
+  shell_act_file_t file = {FIELD(n, 2), FIELD(n + 2, 15), 23, 42};
+  shell_act_entry_t entry = clean;
+  entry.files = &file;
+  entry.file_count = 1;
+  entry.bank_size = strlen(s);
+  st_policy_t *ok = shape("op new");
+  sg_act_form_t f = {.shape = ok, .raw = 12};
+  sg_act_version_t allow = {23, 42};
+  sg_act_rule_t rule = {.forms = &f,
+                        .count = 1,
+                        .check_sources = true,
+                        .versions = &allow,
+                        .version_count = 1};
+  sg_act_result_t r = sg_act_evaluate(s, n, &entry, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.report.status == 12 &&
+        r.report.reads == 1);
+  allow.version = 9;
+  r = sg_act_evaluate(s, n, &entry, &rule);
+  CHECK(r.status == SG_EFFECT_MATCH && r.finding == SG_ACT_SOURCE_VERSION &&
+        r.site.start == 7);
+  CHECK(sg_act_evaluate(s, n, &clean, &rule).status == SG_EFFECT_UNKNOWN);
+  CHECK(sg_act_evaluate(". /x", 4, &clean, &rule).status == SG_EFFECT_UNKNOWN);
+  entry.bank_size = n;
+  CHECK(sg_act_evaluate(s, n, &entry, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(ok);
+}
+
 int main(void) {
+  approved_source_bytes_drive_subsequent_policy();
   version_grants_do_not_cross_pair();
   only_reached_bindings_receive_sites();
   nested_includes_restore_source_positionals();

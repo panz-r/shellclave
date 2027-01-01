@@ -108,7 +108,11 @@ typedef struct {
    * its first length bytes are the submitted script. Files borrow spans
    * through the query. A zero count needs no table or extra storage.
    * Every binding must hold throughout all modeled routes, including
-   * concurrent effects. Root positionals start empty under this profile. */
+   * concurrent effects. Root positionals start empty under this profile.
+   * Source and dot require exact absolute paths. Each body is lowered
+   * once and evaluated in current scope, including on failure. Unsupported
+   * bodies or reached missing bindings refuse the proof. Only direct
+   * noninteractive reads, no startup hooks, BASH_ENV or return traps. */
   const shell_act_file_t *files;
   unsigned file_count;
   size_t bank_size;

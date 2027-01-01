@@ -1006,7 +1006,12 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   }
   if (op.kind == ACT_REQUEST) {
     const char *s = p->source;
-    if (spelling(s, r->head, "trap")) {
+    if (spelling(s, r->head, "source") || spelling(s, r->head, ".")) {
+      if (!r->count)
+        return SHELL_DEP_EUNMODELED;
+      op.kind = ACT_INCLUDE;
+      p->uses_read = true;
+    } else if (spelling(s, r->head, "trap")) {
       if (r->count != 2 || !spelling(s, r->words[1].bytes, "EXIT") ||
           r->background)
         return SHELL_DEP_EUNMODELED;
@@ -1596,6 +1601,16 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
   shell_dep_error_t st = act_compile(s, n, out);
   if (st != SHELL_DEP_OK)
     return st;
+  if (out->uses_read) {
+    if (!entry->file_count || n > entry->bank_size || out->coprocess.length)
+      return SHELL_DEP_EUNMODELED;
+    st = act_bank_check(s, entry->bank_size, entry->files, entry->file_count);
+    if (st != SHELL_DEP_OK)
+      return st;
+    st = act_bank_compile(out, entry->files, entry->file_count);
+    if (st != SHELL_DEP_OK)
+      return st;
+  }
   if (out->uses_exit && !entry->exit_actions)
     return SHELL_DEP_EUNMODELED;
   if (out->coprocess.length && !entry->fixed_drain)

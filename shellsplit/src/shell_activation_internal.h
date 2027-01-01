@@ -131,7 +131,7 @@ typedef struct {
   unsigned count;
   act_word_t words[ACT_WORDS];
   unsigned used;
-  bool errexit, uses_jobs, uses_locale, uses_exit;
+  bool errexit, uses_jobs, uses_locale, uses_exit, uses_read;
   shell_source_span_t coprocess;
   unsigned character_mode;
 } act_program_t;
