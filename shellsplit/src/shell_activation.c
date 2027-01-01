@@ -378,13 +378,18 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
        * observers and route budgets shared, not dynamic shell mutations. */
       if (m->child && m->child->depth >= ACT_CHILDREN)
         return SHELL_DEP_ETRUNC;
-      if (m->worker || m->reading || m->stage || p->uses_jobs || p->uses_exit ||
+      if (m->worker || m->stage || p->uses_jobs || p->uses_exit ||
           p->uses_patterns)
         return SHELL_DEP_EUNMODELED;
       act_machine_t *sub = malloc(sizeof *sub);
       if (!sub)
         return SHELL_DEP_EWORKSPACE;
       *sub = *m;
+      /* Inherited views continue borrowing immutable fields. set -- in a
+       * temporary source frame writes into the new shell's private arena. */
+      act_values_t scratch;
+      if (sub->reading && sub->temporary)
+        sub->read_storage = &scratch;
       shell_act_child_t scope = {.parent = m->child,
                                  .depth = m->child ? m->child->depth + 1u : 1u,
                                  .identity = ++sub->report.children,
@@ -951,7 +956,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       raw = count ? last.byte : 0;
       forwarded = count ? last.forwarded : 0;
     } else if (op->kind == ACT_REPLACE) {
-      if (!frame)
+      if (!frame && !(m->child && m->reading && m->temporary &&
+                      m->read_depth == m->stack.depth))
         return SHELL_DEP_EUNMODELED;
       act_globs_t replaced;
       shell_dep_error_t st = act_glob_args(
@@ -2973,6 +2979,9 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
     if (st != SHELL_DEP_OK)
       return st;
   }
+  if (out->has_children &&
+      (out->uses_jobs || out->uses_exit || out->uses_patterns))
+    return SHELL_DEP_EUNMODELED;
   if (out->uses_patterns) {
     if (!entry->directory || entry->bank_size < n ||
         entry->character_mode != SHELL_DEP_ENTRY_CHARACTERS_C_POSIX ||
@@ -3350,7 +3359,8 @@ shell_dep_error_t act_bank_compile(act_program_t *p,
   for (unsigned j = 0; j < count; ++j) {
     shell_source_span_t b = files[j].body;
     act_inventory_t inv;
-    shell_dep_error_t st = act_inventory(p->source + b.start, b.length, &inv);
+    shell_dep_error_t st =
+        inventory(p->subshells, p->braces, p->source + b.start, b.length, &inv);
     if (st != SHELL_DEP_OK)
       return st;
     for (size_t k = 0; k < inv.count; ++k) {
@@ -3367,7 +3377,9 @@ shell_dep_error_t act_bank_compile(act_program_t *p,
           span->words_start += b.start;
           span->words_end += b.start;
         }
-      } else if (span->kind != SHELL_LOOP_IF &&
+      } else if (span->kind != SHELL_LOOP_CHILD &&
+                 span->kind != SHELL_LOOP_BRACE &&
+                 span->kind != SHELL_LOOP_IF &&
                  span->kind != SHELL_LOOP_WHILE &&
                  span->kind != SHELL_LOOP_UNTIL)
         return SHELL_DEP_EUNMODELED;

@@ -11994,7 +11994,25 @@ static void source_effect_survives_child_but_assignment_does_not(void) {
         s[seen.arg[2]] == 'A');
 }
 
+static void child_set_does_not_mutate_source_argument_storage(void) {
+  const char *s = ". /i A B/i{ ( set -- C; alpha \"$1\" ); beta \"$1\"; }";
+  unsigned n = 8;
+  shell_act_file_t file = {FIELD(n, 2), FIELD(n + 2, 40), 23, 42};
+  shell_act_entry_t e = clean;
+  e.subshells = true;
+  e.files = &file;
+  e.file_count = 1;
+  e.bank_size = strlen(s);
+  e.brace_groups = true;
+  seen_t seen = {0};
+  shell_act_report_t r;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(r.reads == 1 && r.children == 1 && seen.count == 2 &&
+        s[seen.arg[0]] == 'C' && s[seen.arg[1]] == 'A');
+}
+
 int main(void) {
+  child_set_does_not_mutate_source_argument_storage();
   source_effect_survives_child_but_assignment_does_not();
   negation_wraps_compound_setup_and_guards();
   compound_actions_cover_zero_and_repeated_bodies();
