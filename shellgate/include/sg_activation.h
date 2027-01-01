@@ -149,6 +149,7 @@ struct sg_act_helper {
    * result domains are feasible. Otherwise no Cartesian product is assumed. */
   bool independent_outcomes;
   /* True only when the wrapper preserves the entire tracked projection. */
+  bool same_channels; /* Explicit preservation of the complete low fd table. */
   bool same_environment;
   unsigned field;
   const shell_act_search_t *search;

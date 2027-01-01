@@ -869,8 +869,6 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   if (st != SHELL_DEP_OK)
     return st;
   if (a->rule->check_channels) {
-    if (f.helper)
-      return SHELL_DEP_EUNMODELED;
     st = check_channels(a, r, &f);
     if (st != SHELL_DEP_OK)
       return st;
@@ -914,6 +912,14 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     st = sg_act_helper_select(r, f.helper, &child, &nested);
     if (st != SHELL_DEP_OK)
       return st;
+    if (a->rule->check_channels) {
+      bool clear = a->result.finding == SG_ACT_CLEAR;
+      st = check_channels(a, &child, &nested);
+      if (st != SHELL_DEP_OK)
+        return st;
+      if (clear && a->result.finding != SG_ACT_CLEAR)
+        a->result.helper = child.executable;
+    }
     st = handler_event(a, &child, &nested, true);
     if (st != SHELL_DEP_OK)
       return st;
@@ -1646,6 +1652,8 @@ shell_dep_error_t sg_act_helper_select(const shell_act_request_t *parent,
     return st;
   if (f.helper || f.role != SG_ACT_OTHER)
     return SHELL_DEP_EUNMODELED;
+  if (spec->same_channels)
+    child.fds = parent->fds;
   if (spec->same_environment)
     child.environment = parent->environment;
   *view = child;

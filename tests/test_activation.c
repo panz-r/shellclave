@@ -8359,7 +8359,54 @@ static void mapped_file_channel_tracks_actual_key_after_shift(void) {
   st_policy_free(p);
 }
 
+static void helper_input_cannot_be_inferred_from_the_parent(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  st_policy_t *parent = shape("wrap * *"), *inner = shape("tool *");
+  shell_act_candidate_t table[] = {{"/a/wrap", 7, 11}, {"/b/tool", 7, 22}};
+  shell_act_search_t outer = {.candidates = table,
+                              .count = 2,
+                              .path = "/a",
+                              .length = 2},
+                     nested = outer;
+  nested.path = "/b";
+  e.search = &outer;
+  sg_act_channels_t direct = {0}, child = {.explicit_input = 1};
+  sg_act_form_t f = {.shape = inner, .channels = &child};
+  sg_act_helper_t spec = {
+      .field = 1, .forms = &f, .count = 1, .search = &nested};
+  sg_act_form_t wrapper = {
+      .shape = parent, .helper = &spec, .channels = &direct};
+  sg_act_pair_t pair = {11, 22};
+  sg_act_rule_t rule = {.forms = &wrapper,
+                        .count = 1,
+                        .pairs = &pair,
+                        .pair_count = 1,
+                        .check_channels = true,
+                        .check_helpers = true};
+  const char *s;
+  sg_act_result_t r;
+  s = "wrap tool x <file";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_UNKNOWN);
+  spec.same_channels = true;
+  s = "wrap tool x <file";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = "wrap tool x";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_CHANNEL && r.helper == 22 && r.fd == 0);
+  f.channels = NULL;
+  s = "wrap tool x <file";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_UNKNOWN);
+  st_policy_free(parent);
+  st_policy_free(inner);
+}
+
 int main(void) {
+  helper_input_cannot_be_inferred_from_the_parent();
   mapped_file_channel_tracks_actual_key_after_shift();
   different_descriptions_can_target_the_same_name();
   independent_open_is_not_a_duplicated_stream();
