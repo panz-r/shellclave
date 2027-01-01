@@ -1151,8 +1151,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       if (st != SHELL_DEP_OK)
         return st;
       if (edge.reason != ACT_FALLTHROUGH && edge.reason != ACT_ABORT &&
-          edge.reason != ACT_HANDOFF && edge.reason != ACT_TERMINATE &&
-          edge.reason != ACT_RETURN)
+          edge.reason != ACT_IMAGE_ERROR && edge.reason != ACT_HANDOFF &&
+          edge.reason != ACT_TERMINATE && edge.reason != ACT_RETURN)
         return SHELL_DEP_EUNMODELED;
       m->report.child_handoffs += edge.reason == ACT_HANDOFF;
       m->report.child_exits += edge.reason == ACT_TERMINATE;
@@ -1224,6 +1224,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           return st;
         if (leaf.reason == ACT_HANDOFF)
           run.handoffs |= 1u << j;
+        else if (leaf.reason == ACT_IMAGE_ERROR)
+          run.image_failed |= 1u << j;
         else if (leaf.reason != ACT_FALLTHROUGH)
           return SHELL_DEP_EUNMODELED;
         if (m->report.setup_failures != before)
@@ -2494,17 +2496,19 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
               memchr(p->source + image.start, '/', image.length))
             return SHELL_DEP_EUNMODELED;
           if ((mode != SHELL_ACT_NOT_FOUND && mode != SHELL_ACT_UNUSABLE) ||
-              op->override_path || op->environment_name.length || m->stage ||
-              m->child || m->worker || op->capture.length)
+              op->override_path || op->environment_name.length ||
+              op->capture.length)
             return SHELL_DEP_EUNMODELED;
           ++m->report.image_failures;
           raw = mode == SHELL_ACT_UNUSABLE ? 126u : 127u;
-          if (m->execfail) {
+          if (m->execfail && !m->child && !m->stage && !m->worker) {
             setup_failed = true;
             goto complete_command;
           }
-          m->exit_depth = m->stack.depth;
-          m->exit_activation = m->activations[m->exit_depth];
+          if (!m->worker) {
+            m->exit_depth = m->stack.depth;
+            m->exit_activation = m->activations[m->exit_depth];
+          }
           *out = (act_completion_t){.byte = raw, .reason = ACT_IMAGE_ERROR};
           return SHELL_DEP_OK;
         }

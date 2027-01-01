@@ -24963,7 +24963,42 @@ execfail_controls_only_the_failed_attempt_not_the_successor_status(void) {
         r.action_ran && !r.status && !r.fatal_image);
 }
 
+static void
+failed_image_in_a_child_ignores_parent_execfail_but_returns_its_byte(void) {
+  const char *s = "shopt -s execfail; ( exec missing; late ) || recover";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.handoffs = true;
+  unsigned image_mode = SHELL_ACT_NOT_FOUND;
+  e.image_outcomes = image_result;
+  e.image_context = &image_mode;
+  e.subshells = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(!r.fatal_image && r.image_failures == 1 && seen.count == 1 &&
+        !seen.child[0] && !r.status);
+  e.subshells = false;
+  e.fixed_jobs = true;
+  s = "f(){ exec missing; late; }; shopt -s execfail; f & a=$!; wait \"$a\"";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_OK &&
+        !seen.count && r.status == 127 && !r.fatal_image && !r.worker_handoffs);
+  e.fixed_jobs = false;
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  e.foreground_pipes = true;
+  e.pipefail = true;
+  s = "exec missing | ok";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && r.status == 127 &&
+        r.last_pipeline.image_failed == 1 && !r.last_pipeline.requests[0]);
+}
+
 int main(void) {
+  failed_image_in_a_child_ignores_parent_execfail_but_returns_its_byte();
   execfail_controls_only_the_failed_attempt_not_the_successor_status();
   fatal_exec_reaches_exit_with_the_inner_activation_still_visible();
   failed_image_has_a_fatal_status_but_no_external_request();

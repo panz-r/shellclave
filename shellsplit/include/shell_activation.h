@@ -405,6 +405,8 @@ typedef struct {
                                   * descriptor masks for incoming/outgoing
                                   * links. Zero on failed setup. */
   unsigned char bytes[SHELL_ACT_STAGES], raw, exposed;
+  unsigned
+      image_failed;  /* No successor request, unlike a nonzero image status. */
   unsigned handoffs; /* Bit j for a stage whose shell was replaced. */
   bool negated, pipefail, masked;
 } shell_act_pipeline_t;
