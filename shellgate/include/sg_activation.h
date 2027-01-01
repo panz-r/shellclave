@@ -439,6 +439,7 @@ typedef struct {
    * Restrict to sequential captures; a failed refresh also supersedes. */
   bool latest;
   bool same_pass; /* Same nonzero innermost iteration identity. */
+  bool same_call; /* Same nonzero dynamic activation, worker and shell. */
 } sg_act_receipt_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1132,6 +1133,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_RECEIPT_CALL,
   SG_ACT_RECEIPT_PASS,
   SG_ACT_RECEIPT_STALE,
   SG_ACT_RECEIPT_KEY,

@@ -16694,7 +16694,45 @@ static void receipt_from_prior_iteration_cannot_authorize_next_pass(void) {
   st_policy_free(b);
 }
 
+static void
+capture_use_checks_dynamic_activation_not_definition_identity(void) {
+  const char *s = "f(){ x=$(fetch); emit \"$x\"; }; f; frow";
+  unsigned n = 35;
+  shell_act_entry_t e = clean;
+  e.scalar_output = true;
+  e.bank_size = strlen(s);
+  st_policy_t *p = shape("fetch"), *b = shape("emit *");
+  sg_act_output_t output = {.bytes = FIELD(n, 3)};
+  sg_act_form_t f[] = {{.shape = p, .output = &output}, {.shape = b}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  sg_act_receipt_t need = {.field = 1, .family = 7};
+  f[1].receipt = &need;
+  output.family = 7;
+  e.extended_loops = true;
+  need.same_call = true;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && (got.report.requests >= 2));
+  s = "f(){ if test \"$1\" = a; then x=$(fetch); else emit \"$x\"; fi; }; f a; "
+      "f brow";
+  n = (unsigned)strlen(s) - 3;
+  e.bank_size = strlen(s);
+  output.bytes.start = n;
+  got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_RECEIPT_CALL);
+  need.same_call = false;
+  need.latest = true;
+  s = "f(){ y=$(fetch); }; x=$(fetch); f & wait; emit \"$x\"row";
+  n = (unsigned)strlen(s) - 3;
+  output.bytes.start = n;
+  e.bank_size = strlen(s);
+  e.fixed_jobs = true;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+  st_policy_free(b);
+}
+
 int main(void) {
+  capture_use_checks_dynamic_activation_not_definition_identity();
   receipt_from_prior_iteration_cannot_authorize_next_pass();
   loop_receipt_follows_snapshot_not_rebound_source();
   receipt_coordinates_follow_shifted_and_replaced_arguments();

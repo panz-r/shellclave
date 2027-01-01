@@ -158,6 +158,7 @@ typedef struct {
   struct {
     uint64_t family;
     unsigned pass;
+    unsigned call, worker, shell;
     unsigned char raw;
   } receipts[SHELL_ACT_EVENTS];
   uint64_t stage_units;
@@ -2190,12 +2191,19 @@ static shell_dep_error_t use_receipt(audit_t *a, const shell_act_request_t *r,
   if (need->same_pass && id &&
       (!r->iteration || a->receipts[id - 1u].pass != r->iteration->id))
     note(a, SG_ACT_RECEIPT_PASS, r->site, r->ordinal);
+  if (need->same_call && id &&
+      (!r->activation || r->activation != a->receipts[id - 1u].call ||
+       r->worker != a->receipts[id - 1u].worker ||
+       (r->child ? r->child->identity : 0) != a->receipts[id - 1u].shell))
+    note(a, SG_ACT_RECEIPT_CALL, r->site, r->ordinal);
   if (need->latest && id && a->result.finding == SG_ACT_CLEAR) {
     if (r->worker || r->stage)
       return SHELL_DEP_EUNMODELED;
     for (unsigned j = id; j < r->ordinal; ++j) {
       if (a->receipts[j].family != need->family)
         continue;
+      if (a->receipts[j].worker)
+        return SHELL_DEP_EUNMODELED;
       if (need->same_key) {
         if (!a->stage_keys[j].known)
           return SHELL_DEP_EUNMODELED;
@@ -2642,6 +2650,9 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   if (r->output && f.output) {
     a->receipts[r->ordinal].family = f.output->family;
     a->receipts[r->ordinal].pass = r->iteration ? r->iteration->id : 0;
+    a->receipts[r->ordinal].call = r->activation;
+    a->receipts[r->ordinal].worker = r->worker;
+    a->receipts[r->ordinal].shell = r->child ? r->child->identity : 0;
     a->receipts[r->ordinal].raw = f.raw;
   }
   if (r->output) {
