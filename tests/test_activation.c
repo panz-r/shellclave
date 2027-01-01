@@ -21992,7 +21992,47 @@ static void revision_cannot_escape_its_producing_call(void) {
   st_policy_free(z);
 }
 
+static void loop_pass_proofs_do_not_cross_continue(void) {
+  const char *s = "for i in a b; do issue a r; use a r; done";
+  shell_act_entry_t e = clean;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  e.brace_groups = true;
+  st_policy_t *p = shape("issue * *"), *b = shape("use * *"),
+              *z = shape("drop *");
+  sg_act_resource_t issue = {.set = 1}, use = {.need = 1}, drop = {.clear = 1};
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .resource = &issue},
+                       {.shape = b, .key = 1, .resource = &use},
+                       {.shape = z, .key = 1, .resource = &drop}};
+  sg_act_ledger_t ledger = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .ledger = &ledger};
+  sg_act_revision_t gives = {.field = 2, .issue = true}, takes = {.field = 2};
+  issue.revision = &gives;
+  use.revision = &takes;
+  use.need = 0;
+  gives.local_pass = true;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  s = "for i in a b; do if [[ $i == a ]]; then issue a r; continue; fi; use a "
+      "r; done";
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH &&
+        got.finding == SG_ACT_RESOURCE_VERSION && (true));
+  s = "for i in a; do issue a r; break; done";
+  gives.mandatory = true;
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH && got.finding == SG_ACT_RESOURCE_SCOPE &&
+        (true));
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  loop_pass_proofs_do_not_cross_continue();
   revision_cannot_escape_its_producing_call();
   pending_receipt_cannot_disappear_on_overwrite();
   failed_delivery_can_retry_before_consuming_proof();

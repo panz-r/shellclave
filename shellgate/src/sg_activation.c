@@ -750,6 +750,10 @@ static void close_pass(void *opaque, const shell_act_iteration_t *visit,
   (void)completion;
   audit_t *a = opaque;
   const sg_act_pass_t *rule = a->rule->pass;
+  if (a->rule->ledger)
+    sg_ledger_expire(&a->ledger, 0, visit->id, visit->site, &a->result);
+  if (!rule)
+    return;
   if (same_owner(rule, visit)) {
     ++a->result.completed_passes;
     if (rule->settle_prefix && a->result.finding == SG_ACT_CLEAR) {
@@ -3693,7 +3697,7 @@ static shell_dep_error_t close_call(void *opaque, const char *source,
     }
   }
   if (a->rule->ledger)
-    sg_ledger_unwind(&a->ledger, call->identity, call->site, &a->result);
+    sg_ledger_expire(&a->ledger, call->identity, 0, call->site, &a->result);
   if (!flow || !flow->before_unwind)
     return SHELL_DEP_OK;
   for (unsigned i = 0; i < a->evidence_count; ++i) {
@@ -3882,7 +3886,7 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
       p.on_branch = close_branch;
     if (rule->input && rule->input->resume_suffix)
       p.on_remaining = audit_remaining;
-    if (rule->pass)
+    if (rule->pass || rule->ledger)
       p.on_pass = close_pass;
     if (rule->pass && rule->pass->whole_array.length)
       p.on_list = audit_list;
@@ -3938,7 +3942,7 @@ sg_act_paths_t sg_trace_walk(const char *source, size_t length,
         rule->data, entry->bank_size > length ? entry->bank_size : length);
   if (result.analysis != SHELL_DEP_OK)
     return result;
-  if (rule->pass)
+  if (rule->pass || rule->ledger)
     p.on_pass = close_pass;
   if (rule->pass && rule->pass->whole_array.length)
     p.on_list = audit_list;

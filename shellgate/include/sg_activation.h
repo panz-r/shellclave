@@ -654,6 +654,8 @@ typedef struct {
                       exit. */
   bool local_call; /* Producer lives only through the issuing activation and its
                       descendants. */
+  bool local_pass; /* Producer expires at innermost iteration boundary. No guard
+                      probe credit. */
 } sg_act_revision_t;
 typedef struct {
   uint64_t need, forbid; /* Checked on attempt. */

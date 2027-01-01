@@ -84,11 +84,11 @@ shell_dep_error_t sg_ledger_begin(sg_ledger_t *l, const sg_act_ledger_t *q,
   result->resources = l->count;
   return SHELL_DEP_OK;
 }
-void sg_ledger_unwind(sg_ledger_t *l, unsigned call, shell_source_span_t site,
-                      sg_act_result_t *result) {
+void sg_ledger_expire(sg_ledger_t *l, unsigned call, unsigned pass,
+                      shell_source_span_t site, sg_act_result_t *result) {
   for (unsigned j = 0; j < l->count; ++j) {
     sg_resource_slot_t *row = l->rows + j;
-    if (row->call != call)
+    if (!(call && row->call == call) && !(pass && row->pass == pass))
       continue;
     if (row->pending) {
       const shell_act_request_t at = {.site = site, .ordinal = row->producer};
@@ -96,6 +96,7 @@ void sg_ledger_unwind(sg_ledger_t *l, unsigned call, shell_source_span_t site,
     }
     row->revision = (shell_source_span_t){0};
     row->call = 0;
+    row->pass = 0;
   }
 }
 
@@ -317,6 +318,9 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
       return SHELL_DEP_EUNMODELED;
     if (v->local_call && (!v->issue || !r->activation))
       return SHELL_DEP_EUNMODELED;
+    if (v->local_pass && (!v->issue || !r->iteration || !r->iteration->id ||
+                          r->iteration->guard))
+      return SHELL_DEP_EUNMODELED;
     if (v->mandatory && !v->issue)
       return SHELL_DEP_EUNMODELED;
     if (v->issue) {
@@ -325,6 +329,7 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
       row->pending = commits && v->mandatory;
       row->revision = commits ? version : (shell_source_span_t){0};
       row->call = v->local_call ? r->activation : 0;
+      row->pass = v->local_pass ? r->iteration->id : 0;
       row->producer = r->ordinal;
     } else if ((!row->revision.length ||
                 compare(r->source, row->revision, version)) &&
