@@ -8013,7 +8013,44 @@ static void workspace_reaches_function_and_failed_setup_opens(void) {
   st_policy_free(p);
 }
 
+static void disjointness_includes_caller_redirections(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  e.fixed_jobs = true;
+  st_policy_t *p = shape("worker");
+  sg_act_access_t access = {0};
+  sg_act_form_t form = {.shape = p, .writes_known = true, .access = &access};
+  sg_act_rule_t rule = {.forms = &form, .count = 1, .cwd = {"/work", 5}};
+  sg_act_result_t r;
+  const char *s;
+  rule.disjoint_outputs = true;
+  s = "worker >x & worker >/work/x & wait";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_OUTPUT_CONFLICT && r.open_serial == 2);
+  s = "worker >x & wait; worker >x & wait";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.output_count == 1);
+  s = "worker >x & worker >y & wait";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH && r.output_count == 2);
+  st_policy_t *other = shape("emit *");
+  sg_act_form_t forms[] = {
+      form, {.shape = other, .writes_known = true, .write_fields = 1}};
+  rule.forms = forms;
+  rule.count = 2;
+  s = "emit x & worker >x & wait";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_OUTPUT_CONFLICT && r.open_serial == 1);
+  s = "worker >x & emit x & wait";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_OUTPUT_CONFLICT && r.output_field == 1);
+  st_policy_free(other);
+  st_policy_free(p);
+}
+
 int main(void) {
+  disjointness_includes_caller_redirections();
   workspace_reaches_function_and_failed_setup_opens();
   open_permissions_cover_displaced_destinations();
   async_redirection_failure_is_a_wait_result();

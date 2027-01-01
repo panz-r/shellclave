@@ -242,13 +242,16 @@ static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
   bool workspace =
       q->worker && (rule->workspace_access ||
                     (rule->workspace_outputs && q->mode != SHELL_ACT_INPUT));
-  if (!rule->check_access && !workspace)
+  bool track =
+      q->worker && rule->disjoint_outputs && q->mode != SHELL_ACT_INPUT;
+  if (!rule->check_access && !workspace && !track)
     return SHELL_DEP_OK;
   /* Reuse the lexical operand resolver, without dispatching a request
    * or treating the redirection target as part of the command argv. */
   shell_act_request_t view = {.source = q->source,
                               .site = q->site,
                               .worker = q->worker,
+                              .live = q->live,
                               .launch = q->launch,
                               .ordinal = q->next_request,
                               .args = {&q->path, 1}};
@@ -262,6 +265,20 @@ static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
       return status;
     if (!inside && a->result.finding == SG_ACT_CLEAR) {
       note(a, SG_ACT_WORKSPACE_ESCAPE, q->site, q->next_request);
+      a->result.open_serial = q->serial;
+    }
+  }
+  if (track) {
+    bool conflict;
+    unsigned prior;
+    shell_dep_error_t write_status =
+        sg_act_write(&a->writes, &path, &view, &conflict, &prior);
+    if (write_status != SHELL_DEP_OK)
+      return write_status;
+    a->result.output_count = a->writes.count;
+    if (conflict && a->result.finding == SG_ACT_CLEAR) {
+      note(a, SG_ACT_OUTPUT_CONFLICT, q->site, q->next_request);
+      a->result.other_ordinal = prior;
       a->result.open_serial = q->serial;
     }
   }

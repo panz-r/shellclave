@@ -121,6 +121,7 @@ typedef struct {
   unsigned dst, serial;
   unsigned worker,
       next_request; /* Zero-based request boundary, not a launch. */
+  uint32_t live;
   shell_source_span_t launch; /* Dynamic submission site, absent in parent. */
 } shell_act_open_t;
 typedef struct {

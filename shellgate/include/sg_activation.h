@@ -417,7 +417,8 @@ typedef struct {
   /* Require complete declared writes for every reached external
    * worker request. Compare lexical file keys in a common immutable
    * absolute CWD (required for relative outputs). Covers invocation
-   * effects even on raw failure. No physical alias or symlink proof. */
+   * effects even on raw failure. With IO, includes attempted worker file
+   * outputs before dispatch. No physical alias or symlink proof. */
   bool disjoint_outputs;
   sg_effect_operand_bytes_t cwd;
   /* Demand a unique matching grant for each worker write. Targets must
