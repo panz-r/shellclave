@@ -134,6 +134,14 @@ shell_dep_error_t sg_trace_request(sg_trace_t *t, const shell_act_request_t *r,
     if (st)
       return st;
   }
+  if (q->dispatch) {
+    if (!r->dispatch)
+      return SHELL_DEP_EUNMODELED;
+    st = sg_trace_put(t, r->dispatch->forced ? 13 : 14, r->dispatch->subject,
+                      r->dispatch->length);
+    if (st)
+      return st;
+  }
   return SHELL_DEP_OK;
 }
 void sg_trace_close(sg_trace_t *t) { t->end[t->count++] = t->used; }

@@ -588,6 +588,7 @@ typedef struct {
   uint16_t entry_fields; /* Bit j observes the innermost active call's original
                             j+1 argument. */
   bool pass_key; /* Observe the innermost list iteration's original item. */
+  bool dispatch; /* Include actual selector and forced-vs-matched entry. */
 } sg_act_public_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
