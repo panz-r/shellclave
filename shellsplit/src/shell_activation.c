@@ -2555,6 +2555,21 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     if (op->kind == ACT_ASSIGN || op->kind == ACT_LOCAL) {
       const act_word_t *rhs = p->words + op->words;
       act_word_t selected;
+      if (rhs->role == ACT_CALC) {
+        shell_arithmetic_for_result_t value;
+        shell_dep_error_t st = number_sequence(
+            m, rhs->bytes, SHELL_ARITH_FOR_INITIALIZE,
+            (act_number_frame_t){
+                .args = args, .byte = current.byte, .mode = m->mode},
+            &value);
+        if (st)
+          return st;
+        selected = (act_word_t){0};
+        st = act_number_span(p->numbers, value.value, &selected.bytes);
+        if (st)
+          return st;
+        rhs = &selected;
+      }
       if (rhs->role == ACT_CHOICE) {
         shell_dep_error_t st =
             act_choose(&m->jobs, p->source, *rhs, args, &selected);
@@ -4642,6 +4657,26 @@ static bool pipeline_word(const char *s, shell_source_span_t selector,
   }
   return false;
 }
+/* Entire arithmetic expansions only. Assignment context needs no
+ * splitting premise. Ordinary argv requires double quotes. */
+static bool number_word(const char *s, shell_source_span_t word,
+                        bool assignment, act_word_t *out) {
+  if (word.length >= 2 && s[word.start] == '"' &&
+      s[word.start + word.length - 1] == '"') {
+    ++word.start;
+    word.length -= 2;
+  } else if (!assignment)
+    return false;
+  if (word.length < 5 || memcmp(s + word.start, "$((", 3))
+    return false;
+  size_t at, n, after;
+  unsigned end = word.start + word.length;
+  if (!shell_source_arithmetic_content(s, end, word.start, &at, &n, &after) ||
+      after != end)
+    return false;
+  *out = (act_word_t){.role = ACT_CALC, .bytes = {(unsigned)at, (unsigned)n}};
+  return true;
+}
 static bool quoted_member(const char *s, shell_source_span_t word,
                           act_word_t *out) {
   act_op_t op = {0};
@@ -4655,9 +4690,9 @@ static bool quoted_member(const char *s, shell_source_span_t word,
   return true;
 }
 static shell_dep_error_t
-read_request(bool arrays, bool results, bool patterns, bool choices,
-             act_program_t *plan, const char *s, unsigned start, unsigned end,
-             shell_source_span_t iterator, act_request_t *out) {
+read_request(bool arithmetic, bool arrays, bool results, bool patterns,
+             bool choices, act_program_t *plan, const char *s, unsigned start,
+             unsigned end, shell_source_span_t iterator, act_request_t *out) {
   act_request_t r = {0};
   bool wait_end = false, forced = false;
   unsigned at = blanks(s, start, end);
@@ -4750,7 +4785,8 @@ read_request(bool arrays, bool results, bool patterns, bool choices,
         shell_source_span_t rhs = {w.start + width + 1u, w.length - width - 1u},
                             ref;
         act_op_t member = {0};
-        if (act_match_word(s, rhs, false, r.words)) {
+        if ((arithmetic && number_word(s, rhs, true, r.words)) ||
+            act_match_word(s, rhs, false, r.words)) {
           r.assign = true;
         } else if (arrays && act_array_word(s, rhs, r.words)) {
           if (r.words[0].role != ACT_ELEMENT)
@@ -4952,8 +4988,8 @@ read_request(bool arrays, bool results, bool patterns, bool choices,
 shell_dep_error_t act_request(const char *s, unsigned start, unsigned end,
                               shell_source_span_t iterator,
                               act_request_t *out) {
-  return read_request(false, false, false, false, NULL, s, start, end, iterator,
-                      out);
+  return read_request(false, false, false, false, false, NULL, s, start, end,
+                      iterator, out);
 }
 static bool identifier(const char *s, shell_source_span_t n) {
   if (!n.length || shell_ascii_digit((unsigned char)s[n.start]))
@@ -5237,8 +5273,9 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       break;
     }
   if (r->override_path || r->environment_name.length) {
-    if (op.kind != ACT_REQUEST || r->prefix.role == ACT_RESULT ||
-        r->prefix.role == ACT_MEMBER || r->prefix.role == ACT_VECTOR ||
+    if (op.kind != ACT_REQUEST || r->prefix.role == ACT_CALC ||
+        r->prefix.role == ACT_RESULT || r->prefix.role == ACT_MEMBER ||
+        r->prefix.role == ACT_VECTOR ||
         (!function && !p->positionals && r->prefix.role != ACT_LITERAL &&
          r->prefix.role != ACT_NAMED && r->prefix.role != ACT_CHOICE &&
          r->prefix.role != ACT_ELEMENT))
@@ -5715,7 +5752,10 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       p->words[p->used++] = r->words[i];
       continue;
     }
-    if (r->words[i].role == ACT_MATCH) {
+    if (r->words[i].role == ACT_CALC) {
+      if (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL)
+        return SHELL_DEP_EUNMODELED;
+    } else if (r->words[i].role == ACT_MATCH) {
       if (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL &&
           op.kind != ACT_REQUEST && op.kind != ACT_CALL &&
           op.kind != ACT_PRINT_STREAM && op.kind != ACT_PRINT_SET &&
@@ -6107,7 +6147,7 @@ static shell_dep_error_t capture_word(act_program_t *p, unsigned at,
   unsigned stop = (unsigned)after - 1u - (unsigned)quoted;
   act_request_t inner;
   shell_dep_error_t st =
-      read_request(p->indexed_arrays, false, false, p->choices, NULL, s,
+      read_request(false, p->indexed_arrays, false, false, p->choices, NULL, s,
                    eq + 3u + (unsigned)quoted, stop, iterator, &inner);
   if (st != SHELL_DEP_OK)
     return st;
@@ -6532,9 +6572,9 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
     unsigned first_leaf = p->count;
     for (;;) {
       unsigned action_start = p->redirects;
-      shell_dep_error_t st =
-          read_request(p->indexed_arrays, p->results, true, p->choices,
-                       p->io ? p : NULL, s, at, end, iterator, &request);
+      shell_dep_error_t st = read_request(
+          p->numbers != NULL, p->indexed_arrays, p->results, true, p->choices,
+          p->io ? p : NULL, s, at, end, iterator, &request);
       if (st != SHELL_DEP_OK)
         return st;
       if (request.background && (depth || function || link != ACT_ALWAYS))

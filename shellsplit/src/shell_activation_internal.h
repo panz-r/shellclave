@@ -10,6 +10,7 @@
  * a vector beyond the frame can instead have zero fields. */
 typedef enum {
   ACT_LITERAL,
+  ACT_CALC,
   ACT_PRODUCT,
   ACT_AUTO_KEY,
   ACT_COMPOSED, /* One bounded expression in the instruction arena. */
@@ -1074,4 +1075,7 @@ shell_dep_error_t
 act_number_eval(const act_program_t *, act_jobs_t *, shell_source_span_t,
                 shell_arithmetic_for_phase_t, act_number_frame_t,
                 shell_arithmetic_for_result_t *) SHELL_NONNULL(1, 2, 6);
+
+shell_dep_error_t act_number_span(const shell_act_numbers_t *, int64_t,
+                                  shell_source_span_t *) SHELL_NONNULL(1, 3);
 #endif
