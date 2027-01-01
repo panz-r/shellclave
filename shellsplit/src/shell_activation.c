@@ -870,6 +870,19 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
   *out = (act_completion_t){.joined = slot + 1, .byte = jobs->status[slot]};
   return SHELL_DEP_OK;
 }
+/* A lexical redirection saves its destinations and move sources only.
+ * A new alias created in the body can outlive the original destination. */
+static void undo_setup(const act_program_t *p, const act_op_t *op,
+                       const shell_act_fds_t *prior, shell_act_fds_t *current) {
+  for (unsigned j = 0; j < op->actions; j++) {
+    const act_redir_t *a = p->redirect + op->first_action + j;
+    current->slot[a->dst] = prior->slot[a->dst];
+    if (a->both)
+      current->slot[2] = prior->slot[2];
+    if (a->kind == ACT_MOVE)
+      current->slot[a->src] = prior->slot[a->src];
+  }
+}
 static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                               bool tested, const shell_source_span_t *iterator,
                               act_completion_t *out) {
@@ -952,7 +965,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     bool setup_failed = false;
     unsigned char raw = op->value;
     if (op->kind == ACT_PERSIST) {
-      if (m->worker || m->stage || m->stack.depth || p->braces)
+      if (m->worker || m->stage || p->braces)
         return SHELL_DEP_EUNMODELED;
       shell_act_fds_t changed = m->fds;
       bool ok;
@@ -2317,7 +2330,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       st = walk(m, p->defs[d].begin, p->defs[d].end, context.tested, NULL,
                 &child);
       if (op->actions)
-        m->fds = caller;
+        undo_setup(p, op, &caller, &m->fds);
       /* Bash unwinds functions before an ordinary shell exit, but an
        * explicit exit runs EXIT with its active dynamic environment. */
       if (child.reason != ACT_TERMINATE)

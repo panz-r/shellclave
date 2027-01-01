@@ -24423,7 +24423,24 @@ persistent_setup_failure_restores_handles_but_not_open_effects(void) {
         seen.out_fd[1] == 11 && r.opens == 3 && r.setup_failures == 1);
 }
 
+static void persistent_alias_survives_function_redirection_undo(void) {
+  const char *s = "f(){ exec 3>&1; exec >inner; return 7; }; f >outer || "
+                  "recover >&3; inspect";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.handoffs = true;
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  io.persist = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.calls == 1 && seen.count == 2 && seen.out_fd[0] == 11 &&
+        seen.out_fd[1] == 2 && r.opens == 2);
+}
+
 int main(void) {
+  persistent_alias_survives_function_redirection_undo();
   persistent_setup_failure_restores_handles_but_not_open_effects();
   renamed_exec_cannot_borrow_a_name_only_contract();
   vector_image_rebases_empty_and_forwarded_arguments();
