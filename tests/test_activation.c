@@ -29770,7 +29770,39 @@ static void retained_sparse_tail_counts_against_resident_budget(void) {
   st_policy_free(z);
 }
 
+static void overlay_that_covers_every_old_cell_is_a_fresh_population(void) {
+  const char *s =
+      "a=([2]=old); mapfile -tO2 a; mapfile -tO2 ax\n0123456789101112131415";
+  unsigned n = 43;
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = e.conditions = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  e.bank_size = n + 2 + 22;
+  shell_act_feed_t feed = {.bytes = FIELD(n, 2), .seekable = true};
+  shell_act_inputs_t input = {
+      .feeds = &feed, .count = 1, .array_indices = FIELD(n + 2, 22)};
+  shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+  e.io = &io;
+  st_policy_t *b = shape("emit *"), *z = shape("probe");
+  sg_act_queue_t queue = {
+      .delimiter = '\n', .require_reads = true, .aligned = true};
+  sg_act_consume_t take = {0};
+  sg_act_delivery_t delivery = {.field = 1};
+  sg_act_form_t f[] = {{.shape = b, .consume = &take, .delivery = &delivery},
+                       {.shape = z, .consume = &take}};
+  sg_act_rule_t rule = {.forms = f, .count = 2, .queue = &queue};
+  (void)delivery;
+  queue.first_index = 3;
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.fills == 2);
+  queue.first_index = 1;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).finding == SG_ACT_QUEUE_RETAINED);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  overlay_that_covers_every_old_cell_is_a_fresh_population();
   retained_sparse_tail_counts_against_resident_budget();
   caller_local_is_not_a_callee_local_destination();
   last_batch_must_settle_before_new_read_even_at_eof();

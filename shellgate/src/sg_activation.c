@@ -4999,6 +4999,12 @@ static void audit_fill(void *opaque, const act_fill_t *v) {
   if ((q->max_fill && v->count > q->max_fill) ||
       (q->max_population && v->population > q->max_population))
     note(a, SG_ACT_QUEUE_CAPACITY, v->site, v->ordinal);
+  if (q->first_index && v->count && v->first + 1u != q->first_index) {
+    if (a->result.finding == SG_ACT_CLEAR) {
+      note(a, SG_ACT_QUEUE_RETAINED, v->site, v->ordinal);
+      a->result.origin = v->target;
+    }
+  }
   ++a->result.fills;
 }
 static void audit_record(void *opaque, const act_record_event_t *event) {

@@ -550,6 +550,8 @@ typedef struct {
                               * the current function, not in a caller or the root. */
   unsigned max_fill, max_population; /* Nonzero caps on newly assigned cells and
                                         all resident cells respectively. */
+  unsigned first_index; /* Nonzero: require this one-based origin for nonempty
+                           writes. */
   bool require_reads;
   bool aligned;      /* Forbid a nonempty interval not equal to one record. */
   bool unique_reads; /* Include reopens and rewinds of this feed. */
@@ -1803,6 +1805,7 @@ typedef enum {
   SG_ACT_QUEUE_REFILL,
   SG_ACT_QUEUE_SCOPE,
   SG_ACT_QUEUE_CAPACITY,
+  SG_ACT_QUEUE_RETAINED,
   SG_ACT_QUEUE_UNSETTLED,
   SG_ACT_QUEUE_SEAL,
   SG_ACT_QUEUE_WINDOW,

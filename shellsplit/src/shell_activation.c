@@ -467,6 +467,7 @@ static SHELL_NONNULL(1, 2, 3) void fill_event(act_machine_t *m,
                   .ordinal = m->report.requests,
                   .scope = b->scope,
                   .depth = m->stack.depth,
+                  .first = spec->batch_origin ? spec->batch_origin - 1u : 0,
                   .count = count,
                   .population = m->jobs.arrays[b->token].count};
   m->program->on_fill(m->context, &v);
