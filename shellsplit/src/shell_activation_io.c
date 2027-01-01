@@ -98,7 +98,14 @@ shell_dep_error_t act_setup(const act_program_t *p, const act_op_t *op,
           act_fd_target(jobs, p->source, a->target, args, &q.path);
       if (st != SHELL_DEP_OK)
         return st;
-      st = act_try_open(f, p->io, &q, ok);
+      if (p->io->either && p->io->either(&q, p->io->context)) {
+        if (!p->choose_open)
+          return SHELL_DEP_EUNMODELED;
+        *ok = p->choose_open(p->observer);
+        if (*ok)
+          act_fd_open(f, q.dst, q.mode, q.path, q.serial);
+      } else
+        st = act_try_open(f, p->io, &q, ok);
       if (st != SHELL_DEP_OK)
         return st;
       if (p->on_open) {

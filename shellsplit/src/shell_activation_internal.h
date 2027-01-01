@@ -187,7 +187,8 @@ typedef struct {
     shell_source_span_t name;
     unsigned begin, end;
   } defs[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS];
-  const shell_act_io_t *io; /* NULL without descriptor analysis. */
+  const shell_act_io_t *io;    /* NULL without descriptor analysis. */
+  bool (*choose_open)(void *); /* Optional finite exploration callback. */
   shell_dep_error_t (*on_open)(void *, const shell_act_open_t *, bool);
   void *observer; /* Borrowed setup consumer state when on_open is set. */
   act_redir_t redirect[ACT_WORDS];

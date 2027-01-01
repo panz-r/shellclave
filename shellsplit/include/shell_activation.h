@@ -125,6 +125,11 @@ typedef struct {
   shell_source_span_t launch; /* Dynamic submission site, absent in parent. */
 } shell_act_open_t;
 typedef struct {
+  /* Optional stable domain selector. True declares BOTH success
+   * and ordinary failure feasible independently at this occurrence.
+   * Only exhaustive policy exploration may choose between them;
+   * false uses resolve. Neither callback may depend on replay order. */
+  bool (*either)(const shell_act_open_t *, void *);
   unsigned action_limit; /* Optional smaller route budget, default 512. */
   unsigned read_mask, write_mask; /* Independent inherited descriptors 0..9. */
   shell_dep_error_t (*resolve)(const shell_act_open_t *, bool *,

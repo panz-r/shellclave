@@ -134,7 +134,7 @@ typedef struct {
 typedef struct {
   const sg_act_rule_t *rule;
   const unsigned char *choices;
-  unsigned short widths[2 * SHELL_ACT_EVENTS];
+  unsigned short widths[2 * SHELL_ACT_EVENTS + ACT_STEPS];
   unsigned decisions;
   size_t *remaining;
   sg_act_result_t result;
@@ -744,6 +744,12 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
       (!rule->on_success || !f->raw))
     previous->known = false;
   return SHELL_DEP_OK;
+}
+static bool choose_open(void *opaque) {
+  audit_t *a = opaque;
+  unsigned slot = a->decisions++;
+  a->widths[slot] = 2;
+  return a->choices[slot] == 0;
 }
 static shell_dep_error_t choose_result(audit_t *a, sg_act_selection_t *f) {
   if (!f->alternative)
@@ -1411,7 +1417,7 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
   unsigned minimum = SHELL_ACT_EVENTS, maximum = 0, peak = 0;
   unsigned min_dispatches = UINT32_MAX, max_dispatches = 0,
            min_arms = UINT32_MAX, max_arms = 0, max_forced = 0;
-  unsigned char choices[2 * SHELL_ACT_EVENTS] = {0};
+  unsigned char choices[2 * SHELL_ACT_EVENTS + ACT_STEPS] = {0};
   size_t remaining = 1u << 22;
   for (;;) {
     audit_t a = {.rule = rule,
@@ -1428,6 +1434,7 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
     }
     p.on_open = audit_open;
     p.observer = &a;
+    p.choose_open = choose_open;
     result.analysis = act_analyze(&p, apply_request, &a, &a.result.report);
     if (result.analysis != SHELL_DEP_OK)
       return result;

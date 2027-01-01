@@ -8479,7 +8479,36 @@ static void descriptor_input_tracks_overwritten_truncations(void) {
   st_policy_free(p);
 }
 
+static bool both_open(const shell_act_open_t *q, void *opaque) {
+  (void)q;
+  (void)opaque;
+  return true;
+}
+static void setup_choices_do_not_mint_unreached_raw_results(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  io.either = both_open;
+  st_policy_t *p = shape("alpha");
+  sg_act_form_t form = {.shape = p, .alternative = true, .other = 7};
+  sg_act_rule_t rule = {.forms = &form, .count = 1};
+  const char *s = "alpha >out";
+  sg_act_paths_t paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.routes == 3 && paths.normal[0] == 131 &&
+        paths.min_requests == 0 && paths.max_requests == 1);
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_UNKNOWN);
+  s = "alpha >out 2>err";
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.routes == 4);
+  rule.require_setup = true;
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_MATCH &&
+        paths.witness.finding == SG_ACT_SETUP);
+  st_policy_free(p);
+}
+
 int main(void) {
+  setup_choices_do_not_mint_unreached_raw_results();
   descriptor_input_tracks_overwritten_truncations();
   input_history_sees_displaced_and_prelaunch_truncation();
   helper_input_cannot_be_inferred_from_the_parent();
