@@ -177,6 +177,7 @@ typedef struct {
   unsigned entry, definitions, root_end;
   bool subshells, has_children, braces;
   const shell_act_args_t *positionals;
+  void (*on_remaining)(void *, const char *, shell_act_args_t, unsigned);
   bool extended_loops, case_dispatch, pipefail, foreground_pipes, choices;
   void (*stage_scope)(
       void *, const shell_act_stage_t *); /* NULL stage ends the scope. */

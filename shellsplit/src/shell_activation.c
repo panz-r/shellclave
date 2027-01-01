@@ -1505,6 +1505,11 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
       result =
           (act_completion_t){.byte = m.report.action_raw, .reason = ACT_ABORT};
   }
+  if (p->on_remaining && p->positionals) {
+    shell_act_args_t remaining = {m.root.values.fields + m.root.offset,
+                                  m.root.values.count - m.root.offset};
+    p->on_remaining(m.context, p->source, remaining, m.report.requests);
+  }
   m.report.status = result.byte;
   m.report.aborted = result.reason == ACT_ABORT;
   *out = m.report;

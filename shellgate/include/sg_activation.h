@@ -643,6 +643,9 @@ typedef struct {
    * cannot qualify a worker or pipe member. With success_only,
    * validate all attempts but advance only on a zero raw result. */
   bool ordered, success_only;
+  /* With ordered: require the actual root vector at completion to
+   * equal the unprocessed suffix. Includes explicit exit and errexit. */
+  bool resume_suffix;
 } sg_act_input_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -859,6 +862,7 @@ typedef enum {
   SG_ACT_FUNCTION,
   SG_ACT_FRAME_RESULT,
   SG_ACT_INPUT_KEY,
+  SG_ACT_INPUT_SUFFIX,
   SG_ACT_INPUT_ORDER,
   SG_ACT_INPUT_SHAPE,
   SG_ACT_INPUT_REPEAT,

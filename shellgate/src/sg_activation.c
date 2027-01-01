@@ -2148,6 +2148,25 @@ bool sg_act_sources(const shell_act_entry_t *entry, const sg_act_rule_t *rule,
   }
   return true;
 }
+static void audit_remaining(void *opaque, const char *s, shell_act_args_t left,
+                            unsigned requests) {
+  audit_t *a = opaque;
+  const sg_act_input_t *q = a->rule->input;
+  unsigned start = 0;
+  while (start < a->inputs->count &&
+         (a->result.input_mask & (UINT32_C(1) << start)))
+    ++start;
+  bool valid = q->ordered && left.count == a->inputs->count - start;
+  for (unsigned j = 0; valid && j < left.count; ++j) {
+    shell_source_span_t x = a->inputs->fields[start + j], y = left.fields[j];
+    valid = key_equal(s, x, y) && (!q->same_origin || x.start == y.start);
+  }
+  if (!valid)
+    note(a, SG_ACT_INPUT_SUFFIX,
+         start < a->inputs->count ? a->inputs->fields[start]
+                                  : (shell_source_span_t){0},
+         requests);
+}
 static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
   if (a->rule->input && a->rule->input->record_width && a->inputs &&
       a->inputs->count % a->rule->input->record_width)
@@ -2433,6 +2452,8 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
     p.on_pipeline = close_pipeline;
     p.on_open = audit_open;
     p.observer = &a;
+    if (rule->input && rule->input->resume_suffix)
+      p.on_remaining = audit_remaining;
     if (rule->pass)
       p.on_pass = close_pass;
     if (rule->check_handlers && rule->required_case.length)
@@ -2518,6 +2539,8 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
     p.on_pipeline = close_pipeline;
     p.on_open = audit_open;
     p.observer = &a;
+    if (rule->input && rule->input->resume_suffix)
+      p.on_remaining = audit_remaining;
     p.choose_open = choose_open;
     result.analysis = act_analyze(&p, apply_request, &a, &a.result.report);
     if (result.analysis != SHELL_DEP_OK)
