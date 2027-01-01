@@ -95,6 +95,7 @@ shell_dep_error_t act_glob_word(const char *s, shell_source_span_t word,
                               .options = options,
                               .action = action,
                               .matches = actual,
+                              .original = actual,
                               .count = fields.count};
   *out = fields;
   return SHELL_DEP_OK;
@@ -152,5 +153,28 @@ bool act_pattern_word(const char *s, shell_source_span_t word) {
       return false;
   }
   return active && shell_scalar_trim_pattern(s + word.start, word.length);
+}
+shell_dep_error_t act_project_globs(const act_trace_t *trace, unsigned first,
+                                    unsigned count, unsigned word,
+                                    act_globs_t *out) {
+  unsigned end = first + count;
+  for (unsigned j = 0; j < trace->count; ++j) {
+    shell_act_glob_t e = trace->events[j];
+    unsigned left = first > e.first ? first : e.first;
+    unsigned right = end < e.first + e.count ? end : e.first + e.count;
+    if (left >= right)
+      continue;
+    if (out->used == SHELL_ACT_ARGS)
+      return SHELL_DEP_ETRUNC;
+    if (!e.original)
+      e.original = e.matches;
+    e.first = out->values.count + left - first;
+    e.count = right - left;
+    e.word = word;
+    if (e.matches)
+      e.matches = e.count;
+    out->events[out->used++] = e;
+  }
+  return SHELL_DEP_OK;
 }
 /* Path transfers. */

@@ -5028,7 +5028,27 @@ static void pattern_cannot_absorb_a_fixed_footer(void) {
   st_policy_free(p);
 }
 
+static void interval_projection_keeps_the_original_pattern(void) {
+  act_trace_t trace = {
+      .count = 2,
+      .events = {{.first = 0, .count = 1, .action = SHELL_ACT_RETAINED},
+                 {.first = 1,
+                  .count = 3,
+                  .matches = 3,
+                  .action = SHELL_ACT_MATCHED,
+                  .pattern = FIELD(5, 2)}}};
+  act_globs_t out = {.values = {.count = 2}};
+  CHECK(act_project_globs(&trace, 2, 2, 3, &out) == SHELL_DEP_OK &&
+        out.used == 1);
+  CHECK(out.events[0].matches == 2 && out.events[0].original == 3 &&
+        out.events[0].first == 2 && out.events[0].word == 3 &&
+        out.events[0].pattern.start == 5);
+  CHECK(act_project_globs(&trace, 0, 1, 1, &out) == SHELL_DEP_OK &&
+        out.used == 2 && out.events[1].action == SHELL_ACT_RETAINED);
+}
+
 int main(void) {
+  interval_projection_keeps_the_original_pattern();
   pattern_cannot_absorb_a_fixed_footer();
   glob_cannot_mint_its_own_delimiter();
   dash_path_is_not_ordinary_data_by_default();

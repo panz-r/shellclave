@@ -49,6 +49,7 @@ typedef enum {
 typedef struct {
   shell_source_span_t pattern;
   unsigned first, word, options, matches, count;
+  unsigned original; /* Original match count before forwarding or slicing. */
   shell_act_glob_action_t action;
 } shell_act_glob_t;
 /* The provider receives only a reached request. The source and argv

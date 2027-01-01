@@ -31,6 +31,10 @@ shell_dep_error_t act_expand(const act_word_t *words, unsigned count,
                              act_values_t *out) SHELL_NONNULL(1, 5);
 
 typedef struct {
+  shell_act_glob_t events[SHELL_ACT_ARGS];
+  unsigned count;
+} act_trace_t;
+typedef struct {
   unsigned definition;
   act_values_t values;
   unsigned offset, entry_count;
@@ -453,4 +457,8 @@ shell_dep_error_t act_glob_args(const char *source, const act_jobs_t *state,
 
 bool act_pattern_word(const char *source, shell_source_span_t word)
     SHELL_NONNULL(1);
+
+shell_dep_error_t act_project_globs(const act_trace_t *trace, unsigned first,
+                                    unsigned count, unsigned word,
+                                    act_globs_t *out) SHELL_NONNULL(1, 5);
 #endif
