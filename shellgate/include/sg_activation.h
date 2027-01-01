@@ -234,6 +234,11 @@ typedef struct {
   unsigned from, to, length;
   bool backward, original;
 } sg_act_copy_t;
+/* Require the indicated destination slice to carry the corresponding
+ * entry tokens of source. Offsets are zero-based; count may be zero. */
+typedef struct {
+  unsigned source, destination, count;
+} sg_act_slice_t;
 /* One exact operand mapping into an atomic service change. */
 typedef struct {
   sg_effect_operand_bytes_t name;
@@ -354,6 +359,7 @@ typedef struct {
   /* Required on zero result only. On nonzero, compare rollback bits
    * against this route's entry, including early exits. */
   uint64_t publish, rollback;
+  const sg_act_slice_t *final_slice; /* Optional completed-route contract. */
 } sg_act_service_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1042,6 +1048,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_SERVICE_SLICE,
   SG_ACT_SERVICE_CLOBBER,
   SG_ACT_CAPACITY,
   SG_ACT_WORK,

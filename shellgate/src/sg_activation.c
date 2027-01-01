@@ -1950,6 +1950,21 @@ static const sg_act_item_t *service_item(const sg_act_change_t *x,
   }
   return NULL;
 }
+static bool valid_slice(const sg_act_slice_t *part) {
+  return part->count <= 64 && part->source <= 64u - part->count &&
+         part->destination <= 64u - part->count;
+}
+static void check_slice(audit_t *a, const sg_act_slice_t *part,
+                        shell_source_span_t site, unsigned ordinal) {
+  for (unsigned j = 0; j < part->count; ++j) {
+    if (a->blocks[part->destination + j] != part->source + j &&
+        a->result.finding == SG_ACT_CLEAR) {
+      a->result.block = part->destination + j + 1u;
+      note(a, SG_ACT_SERVICE_SLICE, site, ordinal);
+      break;
+    }
+  }
+}
 static shell_dep_error_t copy_blocks(audit_t *a, const shell_act_request_t *r,
                                      const sg_act_copy_t *op) {
   if (op->length > 64 || op->from > 64u - op->length ||
@@ -2723,6 +2738,9 @@ static void finish_audit(audit_t *a, const shell_act_entry_t *entry) {
       note(a, SG_ACT_SERVICE_ROLLBACK, (shell_source_span_t){0},
            a->result.report.requests);
   }
+  if (service && service->final_slice && !a->result.report.blocked)
+    check_slice(a, service->final_slice, (shell_source_span_t){0},
+                a->result.report.requests);
   if (a->rule->input && a->rule->input->record_width && a->inputs &&
       a->inputs->count % a->rule->input->record_width)
     note(a, SG_ACT_INPUT_SHAPE, (shell_source_span_t){0},
@@ -2997,6 +3015,8 @@ static shell_dep_error_t service_start(audit_t *a) {
   const sg_act_service_t *q = a->rule->service;
   if (!q)
     return SHELL_DEP_OK;
+  if (q->final_slice && !valid_slice(q->final_slice))
+    return SHELL_DEP_EUNMODELED;
   if (q->world_count > 256)
     return SHELL_DEP_ETRUNC;
   if (q->world_count) {
