@@ -119,6 +119,8 @@ typedef struct {
   unsigned ordinal;
   unsigned char raw;
   bool known;
+  unsigned worker;
+  shell_source_span_t key;
 } evidence_t;
 typedef struct {
   const sg_act_rule_t *rule;
@@ -127,7 +129,8 @@ typedef struct {
   unsigned decisions;
   size_t *remaining;
   sg_act_result_t result;
-  evidence_t evidence[ACT_JOBS + 1];
+  evidence_t evidence[2 * SHELL_ACT_EVENTS];
+  unsigned evidence_count;
   uint16_t events[ACT_STEPS + 1], successes[ACT_STEPS + 1];
   saved_t stack[SHELL_ACT_EVENTS];
   attempt_t inventory[2 * SHELL_ACT_EVENTS];
@@ -553,10 +556,38 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
   const sg_act_flow_t *rule = a->rule->flow;
   if (!rule || f->flow_role == SG_ACT_NO_FLOW)
     return SHELL_DEP_OK;
-  evidence_t *previous = a->evidence + r->worker;
+  if (rule->keyed && (!f->keyed || !f->key.length))
+    return SHELL_DEP_EUNMODELED;
+  shell_source_span_t key = rule->keyed ? f->key : (shell_source_span_t){0};
+  unsigned lo = 0, hi = a->evidence_count;
+  while (lo < hi) {
+    unsigned mid = lo + (hi - lo) / 2u;
+    const evidence_t *record = a->evidence + mid;
+    int cmp = attempt_order(
+        r->source, (attempt_t){.family = r->worker, .key = key},
+        (attempt_t){.family = record->worker, .key = record->key});
+    if (cmp <= 0)
+      hi = mid;
+    else
+      lo = mid + 1;
+  }
+  evidence_t *previous = a->evidence + lo;
+  if (lo == a->evidence_count || previous->worker != r->worker ||
+      !key_equal(r->source, key, previous->key)) {
+    if (f->flow_role != SG_ACT_PRODUCE) {
+      note(a, SG_ACT_FLOW_MISSING, r->site, r->ordinal);
+      return SHELL_DEP_OK;
+    }
+    memmove(previous + 1, previous,
+            (a->evidence_count - lo) * sizeof *previous);
+    ++a->evidence_count;
+  }
   if (f->flow_role == SG_ACT_PRODUCE) {
-    *previous =
-        (evidence_t){.known = true, .ordinal = r->ordinal, .raw = f->raw};
+    *previous = (evidence_t){.known = true,
+                             .worker = r->worker,
+                             .key = key,
+                             .ordinal = r->ordinal,
+                             .raw = f->raw};
   } else if (!previous->known)
     note(a, SG_ACT_FLOW_MISSING, r->site, r->ordinal);
   else if (!(rule->accepted.bits[previous->raw / 64u] &

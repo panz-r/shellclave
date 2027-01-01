@@ -324,6 +324,7 @@ typedef struct {
  * status. Negation or a successful enclosing list cannot mint evidence. */
 typedef struct {
   sg_act_outcomes_t accepted;
+  bool keyed; /* Group by nonempty actual key bytes in addition to worker. */
 } sg_act_flow_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
