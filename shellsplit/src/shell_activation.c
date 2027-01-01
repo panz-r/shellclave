@@ -2467,7 +2467,7 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
         shell_source_span_t word = {
             (unsigned)span->words_start,
             (unsigned)(span->words_end - span->words_start)};
-        err = act_selector(p, word, function, owner);
+        err = act_selector(p, word, function || p->positionals, owner);
         if (err != SHELL_DEP_OK)
           return err;
         size_t parent = (size_t)(span - inv->spans) + 1u;
@@ -2480,7 +2480,8 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
             return SHELL_DEP_ETRUNC;
           act_op_t *arm = p->ops + p->count++;
           err = act_arm_header(s, part, arm);
-          if (err == SHELL_DEP_OK && !function && arm->prefix.role == ACT_INDEX)
+          if (err == SHELL_DEP_OK && !function && !p->positionals &&
+              arm->prefix.role == ACT_INDEX)
             return SHELL_DEP_EUNMODELED;
           if (err != SHELL_DEP_OK)
             return err;

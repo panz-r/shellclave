@@ -12482,7 +12482,25 @@ static void root_arity_tracks_shift_and_exhaustion(void) {
         seen.arg[2] == n + 1 && !report.status);
 }
 
+static void root_case_retest_reads_updated_frame(void) {
+  const char *s = "case \"$1\" in A) shift; alpha \"$1\";;& \"$2\") beta;; "
+                  "esac; case $# in 2) gamma;; esacABA";
+  unsigned n = 82;
+  shell_source_span_t fields[] = {FIELD(82, 1), FIELD(83, 1), FIELD(84, 1)};
+  shell_act_args_t initial = {fields, 3};
+  shell_act_entry_t e = clean;
+  e.positionals = &initial;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t report = {0};
+  e.case_dispatch = true;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &report) == SHELL_DEP_OK);
+  CHECK(seen.count == 3 && seen.arg[0] == n + 1 && report.arms == 3 &&
+        seen.arm[1] == 2);
+}
+
 int main(void) {
+  root_case_retest_reads_updated_frame();
   root_arity_tracks_shift_and_exhaustion();
   root_loop_keeps_snapshot_when_shifted();
   root_replacements_do_not_escape_or_alias_function_arguments();
