@@ -8200,6 +8200,38 @@ static void inherited_authority_follows_copies(void) {
   st_policy_free(p);
 }
 
+static void stdin_must_not_come_from_any_ambient_number(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  st_policy_t *p = shape("alpha");
+  sg_act_channels_t channels = {0};
+  sg_act_form_t form = {.shape = p, .channels = &channels};
+  sg_act_rule_t rule = {
+      .forms = &form, .count = 1, .check_channels = true, .cwd = {"/work", 5}};
+  const char *s;
+  sg_act_result_t r;
+  channels.explicit_input = 1;
+  e.fixed_jobs = true;
+  io.read_mask |= 8;
+  s = "alpha 0<&3";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_CHANNEL);
+  s = "alpha 0<&-";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_CHANNEL);
+  s = "alpha 3<a 0<&3";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = "alpha & wait";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.status == SG_EFFECT_NO_MATCH);
+  s = "alpha 0<&3 & wait";
+  r = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(r.finding == SG_ACT_CHANNEL);
+  st_policy_free(p);
+}
+
 static void worker_redirect_list_can_preserve_ambient_stdin(void) {
   shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
   shell_act_entry_t e = clean;
@@ -8236,6 +8268,7 @@ static void worker_redirect_list_can_preserve_ambient_stdin(void) {
 
 int main(void) {
   worker_redirect_list_can_preserve_ambient_stdin();
+  stdin_must_not_come_from_any_ambient_number();
   inherited_authority_follows_copies();
   channel_contracts_require_explicit_final_capabilities();
   redirection_can_invalidate_a_producer_before_launch();

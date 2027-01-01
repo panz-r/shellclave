@@ -85,6 +85,7 @@ typedef struct {
  * condition. A grant describes a capability, never actual byte use. */
 typedef struct {
   unsigned readable, writable, closed;
+  unsigned explicit_input; /* Require readable file or implicit worker null. */
   unsigned
       forbidden_origins; /* Inherited numbers forbidden in ANY final slot. */
 } sg_act_channels_t;
