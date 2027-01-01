@@ -1748,6 +1748,9 @@ typedef struct {
    * are projections, not a reconstruction of feasible status tuples. */
   sg_act_outcomes_t pipeline_raw, pipeline_exposed;
   unsigned min_pipelines, max_pipelines, min_masked, max_masked;
+  unsigned min_targeted, max_targeted, max_pending_tokens;
+  uint64_t min_outstanding, max_outstanding,
+      max_exposure; /* Independent ledger extrema over complete walks. */
   unsigned min_requests, max_requests, peak_pending;
   unsigned min_dispatches, max_dispatches, min_arms, max_arms, max_forced;
   /* Unions and intersections of final entry-position masks. Valid

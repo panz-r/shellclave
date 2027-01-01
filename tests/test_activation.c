@@ -22362,7 +22362,50 @@ static void retention_observes_intermediate_ancestor_loss(void) {
   st_policy_free(z);
 }
 
+static void partial_walks_publish_no_resource_extrema(void) {
+  const char *s = "issue a xx && use b yy";
+  shell_act_entry_t e = clean;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  e.brace_groups = true;
+  st_policy_t *p = shape("issue * *"), *b = shape("use * *"),
+              *z = shape("drop *");
+  sg_act_resource_t issue = {.set = 1}, use = {.need = 1}, drop = {.clear = 1};
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .resource = &issue},
+                       {.shape = b, .key = 1, .resource = &use},
+                       {.shape = z, .key = 1, .resource = &drop}};
+  sg_act_ledger_t ledger = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .ledger = &ledger};
+  issue.counted = true;
+  issue.token = 2;
+  issue.family = 4;
+  shell_act_args_t invoice = {0};
+  ledger.invoice = &invoice;
+  issue.add = 2;
+  use = issue;
+  use.add = 3;
+  f[0].alternative = true;
+  f[0].other = 7;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_UNKNOWN);
+  sg_act_paths_t paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.min_targeted == 1 && paths.max_targeted == 2 &&
+        !paths.min_outstanding && paths.max_outstanding == 5 &&
+        paths.max_exposure == 5 && paths.max_pending_tokens == 1);
+  ledger.limit_pending = true;
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(!paths.complete && paths.status == SG_EFFECT_MATCH &&
+        !paths.max_targeted && !paths.max_exposure);
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  partial_walks_publish_no_resource_extrema();
   retention_observes_intermediate_ancestor_loss();
   multi_stage_derivation_requires_every_live_ancestor();
   reissuing_the_same_version_breaks_derivation();

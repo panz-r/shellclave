@@ -3977,6 +3977,8 @@ sg_act_paths_t sg_trace_walk(const char *source, size_t length,
   uint64_t may_live = 0, must_live = UINT64_MAX, may_durable = 0,
            must_durable = UINT64_MAX;
   uint64_t min_elapsed = UINT64_MAX, max_elapsed = 0;
+  unsigned min_keys = SHELL_ACT_EVENTS, max_keys = 0, max_pending = 0;
+  uint64_t min_units = UINT64_MAX, max_units = 0, max_exposure = 0;
   uint64_t min_bytes = UINT64_MAX, max_bytes = 0, min_records = UINT64_MAX,
            max_records = 0;
   uint64_t may_ack = 0, must_ack = UINT64_MAX;
@@ -4047,6 +4049,18 @@ sg_act_paths_t sg_trace_walk(const char *source, size_t length,
         return result;
     }
     ++result.routes;
+    if (a.result.targeted < min_keys)
+      min_keys = a.result.targeted;
+    if (a.result.targeted > max_keys)
+      max_keys = a.result.targeted;
+    if (a.result.peak_pending_tokens > max_pending)
+      max_pending = a.result.peak_pending_tokens;
+    if (a.result.outstanding < min_units)
+      min_units = a.result.outstanding;
+    if (a.result.outstanding > max_units)
+      max_units = a.result.outstanding;
+    if (a.result.peak_outstanding > max_exposure)
+      max_exposure = a.result.peak_outstanding;
     may_live |= a.result.state;
     must_live &= a.result.state;
     may_durable |= a.result.durable;
@@ -4124,6 +4138,12 @@ sg_act_paths_t sg_trace_walk(const char *source, size_t length,
       result.must_durable = must_durable;
       result.min_elapsed = min_elapsed;
       result.max_elapsed = max_elapsed;
+      result.min_targeted = min_keys;
+      result.max_targeted = max_keys;
+      result.max_pending_tokens = max_pending;
+      result.min_outstanding = min_units;
+      result.max_outstanding = max_units;
+      result.max_exposure = max_exposure;
       result.min_bytes = min_bytes;
       result.max_bytes = max_bytes;
       result.min_records = min_records;
