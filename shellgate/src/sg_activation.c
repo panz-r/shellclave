@@ -173,7 +173,7 @@ typedef struct {
   size_t *remaining;
   sg_act_result_t result;
   uint16_t handled[ACT_STEPS + 1];
-  uint16_t branch_events[ACT_STEPS + 1];
+  uint16_t branch_events[ACT_STEPS + 1], branch_attempts[ACT_STEPS + 1];
   evidence_t evidence[2 * SHELL_ACT_EVENTS];
   unsigned evidence_count;
   uint16_t events[ACT_STEPS + 1], successes[ACT_STEPS + 1];
@@ -1997,7 +1997,10 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
           note(a, SG_ACT_BRANCH_KEY, r->site, r->ordinal);
         }
       }
-      ++a->branch_events[d->identity];
+      if (q->limit_attempts && ++a->branch_attempts[d->identity] > q->attempts)
+        note(a, SG_ACT_BRANCH_LIMIT, r->site, r->ordinal);
+      if (!q->successful || !f.raw)
+        ++a->branch_events[d->identity];
     }
   }
   if (f.input_event && a->rule->input) {

@@ -685,6 +685,10 @@ typedef struct {
   /* Optional additional borrowed domain on the actual source result,
    * independent of the test outcome. No source is not an exclusion. */
   const sg_act_outcomes_t *source_statuses;
+  /* Count successful events for the minimum only. When enabled the
+   * ceiling charges every attempt, including unsuccessful retries. */
+  bool successful, limit_attempts;
+  unsigned attempts;
 } sg_act_branch_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -906,6 +910,7 @@ typedef enum {
   SG_ACT_FRAME_RESULT,
   SG_ACT_INPUT_KEY,
   SG_ACT_BRANCH_SCOPE,
+  SG_ACT_BRANCH_LIMIT,
   SG_ACT_BRANCH_KEY,
   SG_ACT_BRANCH_MISSING,
   SG_ACT_INPUT_SUFFIX,
