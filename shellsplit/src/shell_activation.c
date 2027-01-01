@@ -1323,6 +1323,23 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       p->ops[p->count++] = op;
       p->uses_exit = true;
       return SHELL_DEP_OK;
+    } else if (r->count == 2 && r->words[0].role == ACT_LITERAL &&
+               r->words[1].role == ACT_LITERAL &&
+               spelling(s, r->words[1].bytes, "noglob") &&
+               (spelling(s, r->head, "set") || spelling(s, r->head, "shopt"))) {
+      shell_source_span_t flag = r->words[0].bytes;
+      if (spelling(s, r->head, "shopt")) {
+        if (!spelling(s, flag, "-qo"))
+          return SHELL_DEP_EUNMODELED;
+        op.kind = ACT_GLOB_TEST;
+      } else if (spelling(s, flag, "-o"))
+        op.kind = ACT_GLOB_SET;
+      else if (spelling(s, flag, "+o"))
+        op.kind = ACT_GLOB_CLEAR;
+      else
+        return SHELL_DEP_EUNMODELED;
+      op.value = SHELL_ACT_OFF;
+      p->uses_patterns = true;
     } else if (spelling(s, r->head, "shopt")) {
       if (r->count < 2 || r->words[0].role != ACT_LITERAL)
         return SHELL_DEP_EUNMODELED;

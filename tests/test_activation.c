@@ -4786,7 +4786,26 @@ static void noglob_disables_even_failglob(void) {
         report.status == 1);
 }
 
+static void named_noglob_control_uses_set_state(void) {
+  const char *s = "set -o noglob; shopt -qo noglob && op *.x; set +o noglob; "
+                  "shopt -qo noglob || op *.x"
+                  "a.xb.x";
+  unsigned n = 84;
+  shell_source_span_t names[] = {FIELD(84, 3), FIELD(87, 3)};
+  shell_act_directory_t dir = {.names = names, .count = 2};
+  shell_act_entry_t e = clean;
+  e.directory = &dir;
+  e.bank_size = strlen(s);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 2 && seen.fields[0] == 1 && seen.fields[1] == 2 &&
+        !report.glob_options);
+}
+
 int main(void) {
+  named_noglob_control_uses_set_state();
   noglob_disables_even_failglob();
   quiet_option_tests_control_reachability();
   shopt_changes_are_not_lexical_defaults();
