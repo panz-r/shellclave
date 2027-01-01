@@ -12632,7 +12632,42 @@ static void tuple_membership_rejects_cross_products(void) {
   st_policy_free(p);
 }
 
+static void ordered_input_cannot_skip_a_failed_record(void) {
+  const char *base = "emit A; emit B", *s = "emit A; emit BAB";
+  unsigned n = (unsigned)strlen(base);
+  shell_source_span_t data[2] = {FIELD(n + 0, 1), FIELD(n + 1, 1)};
+  shell_act_args_t initial = {data, 2};
+  shell_act_entry_t e = clean;
+  e.positionals = &initial;
+  e.bank_size = strlen(s);
+  st_policy_t *p = shape("emit *");
+  sg_act_form_t form = {.shape = p, .input_event = true, .key = 1};
+  sg_act_input_t input = {0};
+  sg_act_rule_t rule = {.forms = &form, .count = 1, .input = &input};
+  input.ordered = input.success_only = true;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  base = "emit B; emit A";
+  s = "emit B; emit AAB";
+  n = (unsigned)strlen(base);
+  e.bank_size = strlen(s);
+  for (unsigned j = 0; j < initial.count; ++j)
+    data[j].start = n + j;
+
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_INPUT_ORDER);
+  s = "emit A; emit BAB";
+  n = 14;
+  data[0] = FIELD(n, 1);
+  data[1] = FIELD(n + 1, 1);
+  e.bank_size = strlen(s);
+  form.alternative = true;
+  form.other = 8;
+  CHECK(sg_act_paths(s, n, &e, &rule).witness.finding == SG_ACT_INPUT_ORDER);
+  st_policy_free(p);
+}
+
 int main(void) {
+  ordered_input_cannot_skip_a_failed_record();
   tuple_membership_rejects_cross_products();
   repeated_input_obligations_require_distinct_occurrences();
   root_input_membership_uses_bank_not_replacement();

@@ -1605,9 +1605,16 @@ static shell_dep_error_t input_event(audit_t *a, const shell_act_request_t *r,
     if (hit) {
       matched = true;
       uint32_t bit = ((UINT32_C(1) << width) - 1u) << j;
-      if ((q->unique || q->complete) && (a->result.input_mask & bit))
+      if ((q->unique || q->complete || q->ordered) &&
+          (a->result.input_mask & bit))
         continue;
-      a->result.input_mask |= bit;
+      if (q->ordered && (r->worker || r->stage ||
+                         a->result.input_mask != ((UINT32_C(1) << j) - 1u))) {
+        note(a, SG_ACT_INPUT_ORDER, r->site, r->ordinal);
+        return SHELL_DEP_OK;
+      }
+      if (!q->success_only || !form->raw)
+        a->result.input_mask |= bit;
       return SHELL_DEP_OK;
     }
   }

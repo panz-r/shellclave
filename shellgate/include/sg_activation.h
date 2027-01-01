@@ -639,6 +639,10 @@ typedef struct {
   /* Consecutive fields per submitted record, compared against the
    * actual command starting at its key. Zero denotes a scalar. */
   unsigned record_width;
+  /* Accept only the next unclaimed record. Submission order alone
+   * cannot qualify a worker or pipe member. With success_only,
+   * validate all attempts but advance only on a zero raw result. */
+  bool ordered, success_only;
 } sg_act_input_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -855,6 +859,7 @@ typedef enum {
   SG_ACT_FUNCTION,
   SG_ACT_FRAME_RESULT,
   SG_ACT_INPUT_KEY,
+  SG_ACT_INPUT_ORDER,
   SG_ACT_INPUT_SHAPE,
   SG_ACT_INPUT_REPEAT,
   SG_ACT_INPUT_MISSING,
