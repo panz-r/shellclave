@@ -13079,7 +13079,28 @@ static void stored_pipeline_handler_uses_original_key(void) {
   st_policy_free(c);
 }
 
+static void pipeline_comparison_reads_same_group_twice(void) {
+  const char *s =
+      "alpha | beta; [ \"${PIPESTATUS[0]}\" -gt \"${PIPESTATUS[-1]}\" ] && "
+      "gamma; alpha | beta; test \"${#PIPESTATUS[@]}\" = 2 && after";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.extended_loops = true;
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  e.foreground_pipes = true;
+  seen.status[0] = 7;
+  seen.status[1] = 1;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 6 && r.pipelines == 2 && !r.status);
+}
+
 int main(void) {
+  pipeline_comparison_reads_same_group_twice();
   stored_pipeline_handler_uses_original_key();
   stored_stage_survives_later_pipeline_and_copy();
   stage_selection_refuses_stale_and_out_of_range_evidence();

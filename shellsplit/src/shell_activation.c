@@ -276,7 +276,8 @@ static shell_dep_error_t test_fields(const act_field_t *, unsigned,
 static shell_dep_error_t test_words(const act_machine_t *m, const act_op_t *op,
                                     shell_act_args_t args,
                                     const shell_source_span_t *iterator,
-                                    unsigned char prior, unsigned char *raw) {
+                                    unsigned char prior, bool fresh,
+                                    unsigned char *raw) {
   const act_program_t *p = m->program;
   act_field_t fields[SHELL_ACT_ARGS] = {0};
   act_subject_t numbers[SHELL_ACT_ARGS];
@@ -292,6 +293,21 @@ static shell_dep_error_t test_words(const act_machine_t *m, const act_op_t *op,
     const act_binding_t *b = word.role == ACT_NAMED
                                  ? act_lookup(&m->jobs, p->source, word.bytes)
                                  : NULL;
+    if (word.role == ACT_MEMBER) {
+      if (n == SHELL_ACT_ARGS)
+        return SHELL_DEP_ETRUNC;
+      act_member_t v;
+      int idx = word.index;
+      shell_dep_error_t resolved = act_member(&m->report.last_pipeline, fresh,
+                                              (unsigned)(idx < 0 ? -idx : idx),
+                                              idx < 0, word.limited, &v);
+      if (resolved != SHELL_DEP_OK)
+        return resolved;
+      act_status_subject(v.byte, numbers + n);
+      fields[n] = (act_field_t){numbers[n].bytes, numbers[n].length};
+      ++n;
+      continue;
+    }
     if (word.role == ACT_COUNT || word.role == ACT_RESULT ||
         (b && b->kind == ACT_BIND_RESULT)) {
       if (n == SHELL_ACT_ARGS)
@@ -1204,7 +1220,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       raw = (m->options & op->value) == op->value ? 0u : 1u;
     } else if (op->kind == ACT_TEST) {
       shell_dep_error_t st =
-          test_words(m, op, args, iterator, current.byte, &raw);
+          test_words(m, op, args, iterator, current.byte,
+                     previous_end && previous_end == body - 1u, &raw);
       if (st != SHELL_DEP_OK)
         return st;
     } else if (op->kind == ACT_ARITY_COMPARE) {
@@ -1843,6 +1860,18 @@ static bool pipeline_word(const char *s, shell_source_span_t selector,
   }
   return false;
 }
+static bool quoted_member(const char *s, shell_source_span_t word,
+                          act_word_t *out) {
+  act_op_t op = {0};
+  if (!word.length || s[word.start] != '"' || !pipeline_word(s, word, &op))
+    return false;
+  *out = (act_word_t){.role = ACT_MEMBER,
+                      .bytes = word,
+                      .index = op.stage_reverse ? -(int)op.stage_index
+                                                : (int)op.stage_index,
+                      .limited = op.stage_count};
+  return true;
+}
 static shell_dep_error_t read_request(bool results, bool patterns, bool choices,
                                       act_program_t *plan, const char *s,
                                       unsigned start, unsigned end,
@@ -1986,6 +2015,10 @@ static shell_dep_error_t read_request(bool results, bool patterns, bool choices,
         }
         if (!job_ref(s, w, false, &r.words[r.count].bytes))
           return SHELL_DEP_EUNMODELED;
+      } else if (results &&
+                 (spelling(s, r.head, "test") || spelling(s, r.head, "[")) &&
+                 quoted_member(s, w, &r.words[r.count])) {
+        /* index stored on each word, never shared between operands */
       } else if (results &&
                  (spelling(s, r.head, "test") || spelling(s, r.head, "[")) &&
                  (spelling(s, w, "\"$#\"") || spelling(s, w, "\"${#}\""))) {
@@ -2422,7 +2455,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   for (unsigned i = 0; i < r->count; ++i) {
     if (r->words[i].role == ACT_MEMBER) {
       if (!p->foreground_pipes || !p->results ||
-          (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL))
+          (op.kind != ACT_ASSIGN && op.kind != ACT_LOCAL &&
+           op.kind != ACT_TEST))
         return SHELL_DEP_EUNMODELED;
       int index = r->words[i].index;
       op.stage_reverse = index < 0;
