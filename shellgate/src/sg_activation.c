@@ -732,7 +732,9 @@ static bool pass_field(const shell_act_request_t *r, unsigned n,
   return key_equal(r->source, expected, actual) &&
          (!origin || actual.start == expected.start);
 }
-static shell_dep_error_t pass_event(audit_t *a, const shell_act_request_t *r,
+static shell_dep_error_t pass_event(audit_t *a,
+                                    const shell_act_request_t *owner,
+                                    const shell_act_request_t *r,
                                     const sg_act_selection_t *form) {
   const sg_act_pass_t *rule = a->rule->pass;
   const shell_act_iteration_t *visit = r->iteration;
@@ -745,6 +747,12 @@ static shell_dep_error_t pass_event(audit_t *a, const shell_act_request_t *r,
     if (rule->exclusive)
       note(a, SG_ACT_PASS_OUTSIDE, r->site, r->ordinal);
     return SHELL_DEP_OK;
+  }
+  if (rule->current_cell &&
+      (!visit->array.length || !shell_act_cell_current(owner, visit)) &&
+      a->result.finding == SG_ACT_CLEAR) {
+    note(a, SG_ACT_PASS_STALE, r->site, r->ordinal);
+    a->result.pass_id = visit->id;
   }
   if ((rule->element_field || rule->subscript_field) &&
       (!visit->array.length ||
@@ -1939,7 +1947,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
       if (nested.alternative && a->rule->pass->success_minimum &&
           (!nested.raw != !nested.other))
         return SHELL_DEP_EUNMODELED;
-      st = pass_event(a, &child, &nested);
+      st = pass_event(a, r, &child, &nested);
       if (st != SHELL_DEP_OK)
         return st;
     }
@@ -2019,7 +2027,7 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   st = flow_event(a, r, &f, false);
   if (st != SHELL_DEP_OK)
     return st;
-  st = pass_event(a, r, &f);
+  st = pass_event(a, r, r, &f);
   if (st != SHELL_DEP_OK)
     return st;
   if (f.decision_event && a->rule->branch) {

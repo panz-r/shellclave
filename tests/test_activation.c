@@ -6164,6 +6164,11 @@ static void wrapped_events_use_their_own_key_and_raw_result(void) {
   sg_act_result_t r = sg_act_evaluate(s, strlen(s), &e, &rule);
   CHECK(r.status == SG_EFFECT_NO_MATCH && r.peak_events == 1 &&
         r.report.status == 6);
+  e.indexed_arrays = true;
+  s = "A[2]=X; for x in \"${A[@]}\"; do wrap tool \"$x\"; done";
+  scope.site = FIELD(8, strlen(s) - 8);
+  scope.current_cell = true;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
   child.raw = 7;
   CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
         SG_ACT_PASS_MISSING);
@@ -13928,7 +13933,33 @@ static void array_generation_is_per_cell_not_per_name(void) {
         seen.live_cell[2] && !seen.live_cell[3]);
 }
 
+static void stale_equal_cell_cannot_authorize_dispatch(void) {
+  const char *s = "f(){ emit \"${A[i]}\"; }; A[2]=x; for i in \"${!A[@]}\"; do "
+                  "( A[i]=x ); f; done";
+  shell_act_entry_t e = clean;
+  e.indexed_arrays = e.extended_loops = true;
+  st_policy_t *p = shape("emit *");
+  sg_act_form_t f = {.shape = p, .pass_event = true, .key = 1};
+  sg_act_pass_t pass = {.minimum = 1, .exclusive = true};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .pass = &pass};
+  unsigned at = (unsigned)(strstr(s, "for ") - s);
+  pass.site = FIELD(at, (unsigned)strlen(s) - at);
+  e.subshells = true;
+  pass.current_cell = true;
+  pass.element_field = 1;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "f(){ emit \"${A[i]}\"; }; A[2]=x; for i in \"${!A[@]}\"; do "
+      "A[i]=\"${A[i]}\"; f; done";
+  at = (unsigned)(strstr(s, "for ") - s);
+  pass.site = FIELD(at, (unsigned)strlen(s) - at);
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_PASS_STALE);
+  CHECK(got.pass_id == 1);
+  st_policy_free(p);
+}
+
 int main(void) {
+  stale_equal_cell_cannot_authorize_dispatch();
   array_generation_is_per_cell_not_per_name();
   complete_array_policy_cannot_be_vacuous_on_omitted_slots();
   same_bytes_cannot_exchange_array_owners();

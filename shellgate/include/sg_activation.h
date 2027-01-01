@@ -491,6 +491,9 @@ typedef struct {
    * of that exact name at the selected site, including zero-trip loops.
    * Use require_entry to reject a wholly empty or unreached loop. */
   sg_effect_operand_bytes_t whole_array;
+  /* Each selected request requires the original cell to remain
+   * current, even if a replacement would carry the same value bytes. */
+  bool current_cell;
 } sg_act_pass_t;
 /* One declared producer/consumer relation per rule. The most recent
  * reached producer in this worker must have returned an accepted raw
@@ -912,6 +915,7 @@ typedef enum {
   SG_ACT_PASS_OUTSIDE,
   SG_ACT_PASS_MISSING,
   SG_ACT_PASS_KEY,
+  SG_ACT_PASS_STALE,
   SG_ACT_PASS_DOMAIN,
   SG_ACT_PASS_ELEMENT,
   SG_ACT_SOURCE_VERSION,
