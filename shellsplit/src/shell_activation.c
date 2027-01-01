@@ -1088,7 +1088,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                 ? 0u
                 : 1u;
     } else if (op->kind == ACT_ARITY) {
-      if (!m->stack.depth && !m->reading)
+      if (!frame && !m->reading)
         return SHELL_DEP_EUNMODELED;
       raw = args.count ? 0u : 1u;
     } else if (op->kind == ACT_INCLUDE) {
@@ -2600,10 +2600,11 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       if (p->count == ACT_OPS)
         return SHELL_DEP_ETRUNC;
       act_op_t item = {.incoming = link, .site = {at, (unsigned)after - at}};
-      if (function && end_expr - q >= 2u && s[q] == '$' && s[q + 1] == '#' &&
-          blanks(s, q + 2u, (unsigned)end_expr) == end_expr)
+      if ((function || p->positionals) && end_expr - q >= 2u && s[q] == '$' &&
+          s[q + 1] == '#' && blanks(s, q + 2u, (unsigned)end_expr) == end_expr)
         item.kind = ACT_ARITY;
-      else if (!length_predicate(s, q, (unsigned)end_expr, &item, function))
+      else if (!length_predicate(s, q, (unsigned)end_expr, &item,
+                                 function || p->positionals))
         return SHELL_DEP_EUNMODELED;
       p->ops[p->count++] = item;
       shell_dep_error_t err = connector(s, (unsigned)after, end, &request);
