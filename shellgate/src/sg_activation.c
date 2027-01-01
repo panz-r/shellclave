@@ -609,6 +609,10 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
     previous->iteration = r->iteration ? r->iteration->id : 0;
   } else if (!previous->known)
     note(a, SG_ACT_FLOW_MISSING, r->site, r->ordinal);
+  else if (rule->dispatched &&
+           (!r->dispatch || !r->dispatch->status_subject ||
+            r->dispatch->producer != previous->ordinal + 1u))
+    note(a, SG_ACT_FLOW_DISPATCH, r->site, r->ordinal);
   else if (rule->same_pass && (!r->iteration || !r->iteration->id ||
                                r->iteration->id != previous->iteration))
     note(a, SG_ACT_FLOW_SCOPE, r->site, r->ordinal);

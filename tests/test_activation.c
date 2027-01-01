@@ -7118,7 +7118,37 @@ static void intervening_builtin_removes_direct_result_identity(void) {
         seen.count == 2 && !seen.producer[1]);
 }
 
+static void a_stale_equal_status_is_not_a_dispatch_edge(void) {
+  const char *s = "lookup key; case $? in 1) create key;; esac";
+  shell_act_entry_t e = clean;
+  e.case_dispatch = true;
+  e.extended_loops = true;
+  e.fixed_jobs = true;
+  st_policy_t *a = shape("lookup *"), *b = shape("create *");
+  sg_act_outcomes_t outcomes = {{7}};
+  sg_act_form_t forms[] = {{.shape = a,
+                            .flow_role = SG_ACT_PRODUCE,
+                            .outcomes = &outcomes,
+                            .key = 1},
+                           {.shape = b, .flow_role = SG_ACT_CONSUME, .key = 1}};
+  sg_act_flow_t flow = {.accepted = {{2}}};
+  sg_act_rule_t rule = {.forms = forms, .count = 2, .flow = &flow};
+  flow.dispatched = true;
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).complete);
+  forms[0].outcomes = NULL;
+  forms[0].raw = 1;
+  s = "lookup key; false; case $? in 1) create key;; esac";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_FLOW_DISPATCH);
+  s = "lookup key; case 1 in 1) create key;; esac";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_FLOW_DISPATCH);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  a_stale_equal_status_is_not_a_dispatch_edge();
   intervening_builtin_removes_direct_result_identity();
   lookup_cannot_authorize_a_later_iteration();
   lookup_in_a_sibling_does_not_authorize_creation();
