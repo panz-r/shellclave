@@ -5136,7 +5136,29 @@ static void set_glob_guard_binds_the_replaced_frame(void) {
   st_policy_free(p);
 }
 
+static void nested_forwarding_keeps_omission_credit_local(void) {
+  const char *s = "g(){ op \"$@\"; }; f(){ set -- *.z; g \"$@\"; }; f"
+                  "a.xb.x";
+  unsigned n = 46;
+  shell_source_span_t names[] = {FIELD(46, 3), FIELD(49, 3)};
+  shell_act_directory_t dir = {.names = names, .count = 2};
+  shell_act_entry_t e = clean;
+  e.directory = &dir;
+  e.bank_size = strlen(s);
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  st_policy_t *p = shape("op");
+  sg_act_form_t f = {.shape = p, .destructive = true};
+  sg_act_rule_t rule = {.check_globs = true, .forms = &f, .count = 1};
+  e.glob_options = SHELL_ACT_NULL;
+  sg_act_result_t r = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(r.finding == SG_ACT_UNMATCHED && r.report.calls == 2);
+  f.empty_safe = true;
+  CHECK(sg_act_evaluate(s, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(p);
+}
+
 int main(void) {
+  nested_forwarding_keeps_omission_credit_local();
   set_glob_guard_binds_the_replaced_frame();
   typed_replacement_retires_stale_pattern_evidence();
   copied_vector_does_not_change_filename_roles();

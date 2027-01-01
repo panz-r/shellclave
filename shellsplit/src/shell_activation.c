@@ -216,8 +216,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     if (!context.run)
       continue;
     if (frame && frame->trace.count) {
-      if (op->kind == ACT_INCLUDE || op->kind == ACT_FOR ||
-          op->kind == ACT_CALL)
+      if (op->kind == ACT_INCLUDE || op->kind == ACT_FOR)
         return SHELL_DEP_EUNMODELED;
       if ((op->kind == ACT_ASSIGN || op->kind == ACT_LOCAL) &&
           p->words[op->words].role == ACT_INDEX)
@@ -612,16 +611,21 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       }
       raw = child.byte;
     } else if (op->kind == ACT_CALL) {
-      act_values_t values;
+      act_globs_t call;
       shell_dep_error_t st =
-          act_expand_bound(&m->jobs, p->source, p->words + op->words, op->count,
-                           args, iterator, &values);
+          act_glob_args(p->source, &m->jobs, p->words + op->words, op->count,
+                        args, iterator, p->directory, m->options, frame, &call);
       if (st != SHELL_DEP_OK)
         return st;
+      if (call.failed)
+        return SHELL_DEP_EUNMODELED;
       unsigned d = op->definition;
-      st = act_enter(&m->stack, d, &values, context.tested);
+      st = act_enter(&m->stack, d, &call.values, context.tested);
       if (st != SHELL_DEP_OK)
         return st;
+      act_trace_t *trace = &m->stack.frames[m->stack.depth - 1u].trace;
+      trace->count = call.used;
+      memcpy(trace->events, call.events, call.used * sizeof *call.events);
       if (p->on_call)
         p->on_call(m->context, op->site, p->defs[d].name, m->report.calls);
       ++m->report.calls;
