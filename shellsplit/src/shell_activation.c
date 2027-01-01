@@ -1369,7 +1369,12 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   }
   if (op.kind == ACT_REQUEST) {
     const char *s = p->source;
-    if (spelling(s, r->head, "local")) {
+    if (spelling(s, r->head, "break") || spelling(s, r->head, "continue")) {
+      if (!p->extended_loops || !p->lexical_loops || r->count)
+        return SHELL_DEP_EUNMODELED;
+      op.kind = spelling(s, r->head, "break") ? ACT_BREAK : ACT_CONTINUE;
+      op.value = 1;
+    } else if (spelling(s, r->head, "local")) {
       if (!function || r->count != 1 || !spelling(s, r->words[0].bytes, "-"))
         return SHELL_DEP_EUNMODELED;
       op.kind = ACT_LOCAL_FLAGS;
@@ -1705,9 +1710,11 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
           return SHELL_DEP_EUNMODELED;
         owner->head = name;
         unsigned first = p->count;
+        ++p->lexical_loops;
         err =
             compile_list(p, inv, (unsigned)span->body_start,
                          (unsigned)span->body_end, function, name, depth + 1u);
+        --p->lexical_loops;
         if (err != SHELL_DEP_OK)
           return err;
         /* References use the live dynamic store. The immutable snapshot

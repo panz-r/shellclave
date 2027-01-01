@@ -5587,7 +5587,24 @@ static void for_globs_transfer_individual_origins(void) {
         report.glob_failed && !seen.count);
 }
 
+static void transfer_is_confined_to_its_lexical_owner(void) {
+  const char *s =
+      "for x in A B C; do op \"$x\" || continue; next; break; after; done; end";
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  seen_t seen = {.status = {5, 0, 1, 9}};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 4 && s[seen.arg[0]] == 'A' && s[seen.arg[1]] == 'B' &&
+        report.status == 9);
+  const char *bad = "f(){ break; }; for x in A; do f; done";
+  CHECK(shell_act_analyze(bad, strlen(bad), &e, observe, &seen, &report) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  transfer_is_confined_to_its_lexical_owner();
   for_globs_transfer_individual_origins();
   nested_for_reads_outer_before_rebinding();
   sourced_list_snapshots_actual_arguments();
