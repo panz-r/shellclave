@@ -1757,6 +1757,10 @@ typedef struct {
   /* One-based first live caller argument to forward, in order
    * through the end. same_origin applies. Requires a dynamic caller. */
   unsigned caller_suffix;
+  /* Check the shell byte at body entry. require_source also
+   * requires an actual forwarded request (not a synthesized status). */
+  const sg_act_outcomes_t *incoming;
+  bool require_source;
 } sg_act_frame_t;
 /* A selected direct effect must reference one original argument by
  * its declared key, including empty arguments. Require the exact
@@ -2405,6 +2409,7 @@ typedef enum {
   SG_ACT_FRAME_ORDER,
   SG_ACT_FRAME_VECTOR,
   SG_ACT_FRAME_SUFFIX,
+  SG_ACT_FRAME_INCOMING,
   SG_ACT_FRAME_ESCAPE,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,

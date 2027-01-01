@@ -6267,6 +6267,9 @@ static shell_dep_error_t start_call(void *opaque, const char *source,
     if (!ok)
       frame_note(a, call, SG_ACT_FRAME_SUFFIX, 0);
   }
+  if ((f->incoming && !permits_byte(f->incoming, call->incoming)) ||
+      (f->require_source && !call->incoming_source))
+    frame_note(a, call, SG_ACT_FRAME_INCOMING, call->incoming);
   ++a->result.selected_calls;
   if (f->limit_calls && a->result.selected_calls > f->maximum_calls)
     frame_note(a, call, SG_ACT_FRAME_COUNT, 0);

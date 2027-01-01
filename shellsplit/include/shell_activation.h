@@ -404,6 +404,8 @@ typedef struct shell_act_call {
   /* View at the call edge, before the callee can shift or replace
    * its own arguments. Borrowed only within this dynamic chain. */
   shell_act_args_t calling_args;
+  unsigned char incoming;   /* Exposed shell status on invocation. */
+  unsigned incoming_source; /* Forwarded request ordinal plus one, or zero. */
 } shell_act_call_t;
 /* Reached condition bodies. The decision keeps the actual guard's
  * completion, not the current $? inside the body. Probe commands
