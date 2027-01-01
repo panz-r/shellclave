@@ -867,7 +867,7 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
       note(a, SG_ACT_FLOW_SCOPE, r->site, r->ordinal);
   }
   const shell_act_decision_t *decision =
-      rule->guarded ? governing(r, rule->guard_site) : NULL;
+      (rule->guarded || rule->compared) ? governing(r, rule->guard_site) : NULL;
   if (f->flow_role != SG_ACT_CONSUME && previous->pending)
     note(a, SG_ACT_FLOW_UNHANDLED, previous->site, previous->ordinal);
   if (f->flow_role == SG_ACT_INVALIDATE) {
@@ -895,6 +895,12 @@ static shell_dep_error_t flow_event(audit_t *a, const shell_act_request_t *r,
            (previous->delegated || !r->dispatch ||
             !r->dispatch->saved_subject ||
             r->dispatch->saved_source != previous->ordinal + 1u)) {
+    if (a->result.finding == SG_ACT_CLEAR)
+      a->result.other_ordinal = previous->ordinal;
+    note(a, SG_ACT_FLOW_DISPATCH, r->site, r->ordinal);
+  } else if (rule->compared && (previous->delegated || !decision ||
+                                decision->positive == rule->negative_side ||
+                                decision->compared != previous->ordinal + 1u)) {
     if (a->result.finding == SG_ACT_CLEAR)
       a->result.other_ordinal = previous->ordinal;
     note(a, SG_ACT_FLOW_DISPATCH, r->site, r->ordinal);

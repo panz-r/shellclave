@@ -13221,7 +13221,31 @@ static void comparison_identity_is_not_the_boolean_status(void) {
         !seen.compared[2]);
 }
 
+static void consumer_requires_real_comparison_of_latest_lookup(void) {
+  const char *s =
+      "lookup A; X=$?; true; if test \"$X\" -eq 0; then create A; fi";
+  shell_act_entry_t e = clean;
+  st_policy_t *a = shape("lookup *"), *b = shape("create *");
+  sg_act_form_t forms[] = {{.shape = a, .flow_role = SG_ACT_PRODUCE, .key = 1},
+                           {.shape = b, .flow_role = SG_ACT_CONSUME, .key = 1}};
+  sg_act_flow_t flow = {.accepted = {{1}}, .keyed = true};
+  sg_act_rule_t rule = {.forms = forms, .count = 2, .flow = &flow};
+  flow.compared = e.saved_results = e.extended_loops = true;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  s = "lookup A; X=$?; lookup A; if test \"$X\" -eq 0; then create A; fi";
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding ==
+        SG_ACT_FLOW_DISPATCH);
+  s = "lookup A; if test \"$?\" -ne 0; then :; else create A; fi";
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).witness.finding ==
+        SG_ACT_FLOW_DISPATCH);
+  flow.negative_side = true;
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  st_policy_free(a);
+  st_policy_free(b);
+}
+
 int main(void) {
+  consumer_requires_real_comparison_of_latest_lookup();
   comparison_identity_is_not_the_boolean_status();
   targeted_guard_is_not_implicitly_the_innermost();
   guard_source_cannot_be_substituted_by_constant_success();
