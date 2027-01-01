@@ -62,49 +62,51 @@ shell_dep_error_t act_batch_parse(const char *s, const act_word_t *words,
       ++pos;
       break;
     }
-    if (batch_eq(s, option, "-d")) {
-      if (++pos == count)
-        return SHELL_DEP_EUNMODELED;
-      shell_source_span_t delim = words[pos++].bytes;
-      if (delim.length > 1 ||
-          (delim.length && (unsigned char)s[delim.start] >= 128u))
-        return SHELL_DEP_EUNMODELED;
-      plan.delimiter = delim.length ? (unsigned char)s[delim.start] : 0;
-      continue;
-    }
-    if (batch_eq(s, option, "-O")) {
-      unsigned origin;
-      if (++pos == count || !act_array_number(s, words[pos++].bytes, &origin) ||
-          origin >= SHELL_ACT_ARGS)
-        return SHELL_DEP_EUNMODELED;
-      op->batch_origin = origin + 1u;
-      continue;
-    }
-    if (batch_eq(s, option, "-u")) {
-      unsigned fd;
-      if (++pos == count || !act_array_number(s, words[pos++].bytes, &fd) ||
-          fd >= SHELL_ACT_FDS)
-        return SHELL_DEP_EUNMODELED;
-      op->input_fd = (unsigned char)fd;
-      continue;
-    }
-    if (batch_eq(s, option, "-t")) {
-      plan.trim = true;
-      ++pos;
-      continue;
-    }
-    bool skip = batch_eq(s, option, "-s");
-    if (!skip && !batch_eq(s, option, "-n"))
+    if (option.length < 2 || s[option.start] != '-')
       break;
-    unsigned number;
-    if (++pos == count || !act_array_number(s, words[pos].bytes, &number) ||
-        number > SHELL_RECORD_INPUT_LIMIT)
-      return SHELL_DEP_EUNMODELED;
-    if (skip)
-      plan.skip = number;
-    else
-      plan.limit = number;
     ++pos;
+    for (unsigned j = 1; j < option.length; ++j) {
+      char kind = s[option.start + j];
+      if (kind == 't') {
+        plan.trim = true;
+        continue;
+      }
+      if (!strchr("dOnsu", kind))
+        return SHELL_DEP_EUNMODELED;
+      shell_source_span_t arg;
+      if (j + 1u < option.length)
+        arg = (shell_source_span_t){option.start + j + 1u,
+                                    option.length - j - 1u};
+      else if (pos < count)
+        arg = words[pos++].bytes;
+      else
+        return SHELL_DEP_EUNMODELED;
+      if (kind == 'd') {
+        if (arg.length > 1 ||
+            (arg.length && (unsigned char)s[arg.start] >= 128u))
+          return SHELL_DEP_EUNMODELED;
+        plan.delimiter = arg.length ? (unsigned char)s[arg.start] : 0;
+      } else {
+        unsigned number;
+        if (!act_array_number(s, arg, &number) ||
+            number > SHELL_RECORD_INPUT_LIMIT)
+          return SHELL_DEP_EUNMODELED;
+        if (kind == 'u') {
+          if (number >= SHELL_ACT_FDS)
+            return SHELL_DEP_EUNMODELED;
+          op->input_fd = number;
+        } else if (kind == 'O') {
+          if (number >= SHELL_ACT_ARGS)
+            return SHELL_DEP_EUNMODELED;
+          op->batch_origin = number + 1u;
+        } else if (kind == 'n')
+          plan.limit = number;
+        else
+          plan.skip = number;
+      }
+      /* The rest of the option word belongs to this argument. */
+      break;
+    }
   }
   if (pos + 1u != count || !act_array_name(s, words[pos].bytes))
     return SHELL_DEP_EUNMODELED;

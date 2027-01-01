@@ -28798,7 +28798,66 @@ static void mapfile_setup_and_descriptor_selection_precede_mutation(void) {
   }
 }
 
+static void mapfile_cluster_stops_at_its_payload(void) {
+  {
+    const char *s = "mapfile -tn2 -s1 -O3 a; emit \"${a[3]}\" "
+                    "\"${a[4]}\"one\ntwo\nthree\nlast0123456789101112131415";
+    unsigned n = 48;
+    shell_act_entry_t e = clean;
+    e.indexed_arrays = e.extended_loops = e.conditions = true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    e.bank_size = n + 18 + 22;
+    shell_act_feed_t feed = {.bytes = FIELD(n, 18), .seekable = true};
+    shell_act_inputs_t input = {
+        .feeds = &feed, .count = 1, .array_indices = FIELD(n + 18, 22)};
+    shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+    e.io = &io;
+    seen_t seen = {0};
+    shell_act_report_t r = {0};
+    CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+    CHECK(seen.fields[0] == 2 && seen.arg[0] == n + 4 && seen.width[0] == 3 &&
+          r.record_bytes == 14);
+  }
+  {
+    const char *s =
+        "mapfile -td: -n1 a; emit \"${a[0]}\"a:b:c0123456789101112131415";
+    unsigned n = 34;
+    shell_act_entry_t e = clean;
+    e.indexed_arrays = e.extended_loops = e.conditions = true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    e.bank_size = n + 5 + 22;
+    shell_act_feed_t feed = {.bytes = FIELD(n, 5), .seekable = true};
+    shell_act_inputs_t input = {
+        .feeds = &feed, .count = 1, .array_indices = FIELD(n + 5, 22)};
+    shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+    e.io = &io;
+    seen_t seen = {0};
+    shell_act_report_t r = {0};
+    CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+    CHECK(seen.width[0] == 1 && r.record_bytes == 2);
+  }
+  {
+    const char *s = "mapfile -n1t ax0123456789101112131415";
+    unsigned n = 14;
+    shell_act_entry_t e = clean;
+    e.indexed_arrays = e.extended_loops = e.conditions = true;
+    e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    e.bank_size = n + 1 + 22;
+    shell_act_feed_t feed = {.bytes = FIELD(n, 1), .seekable = true};
+    shell_act_inputs_t input = {
+        .feeds = &feed, .count = 1, .array_indices = FIELD(n + 1, 22)};
+    shell_act_io_t io = {.inputs = &input, .read_mask = 1, .write_mask = 6};
+    e.io = &io;
+    seen_t seen = {0};
+    shell_act_report_t r = {0};
+    CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) ==
+          SHELL_DEP_EUNMODELED);
+    CHECK(!seen.count);
+  }
+}
+
 int main(void) {
+  mapfile_cluster_stops_at_its_payload();
   mapfile_setup_and_descriptor_selection_precede_mutation();
   mapfile_origin_zero_differs_from_omission();
   nul_mapfile_and_custom_separator_keep_distinct_boundaries();
