@@ -140,6 +140,26 @@ shell_dep_error_t shell_act_netargv(const shell_act_request_t *r, char *bytes,
 }
 
 static bool atom(const char *, shell_source_span_t) SHELL_NONNULL(1);
+static bool act_directory_name(const char *s, size_t size,
+                               shell_source_span_t path) {
+  if (!path.length || path.start > size || path.length > size - path.start)
+    return false;
+  const char *v = s + path.start;
+  if (*v != '/' || memchr(v, 0, path.length))
+    return false;
+  if (path.length == 1)
+    return true;
+  for (unsigned j = 1, first = 1; j <= path.length; j++) {
+    if (j < path.length && v[j] != '/')
+      continue;
+    unsigned n = j - first;
+    if (!n || (n == 1 && v[first] == '.') ||
+        (n == 2 && v[first] == '.' && v[first + 1] == '.'))
+      return false;
+    first = j + 1;
+  }
+  return true;
+}
 static unsigned active_count(uint32_t bits);
 static bool slice_decimal(const char *s, unsigned n, unsigned *cursor,
                           unsigned *out);
@@ -202,8 +222,13 @@ static void stage_masks(act_machine_t *m, const shell_act_fds_t *fds) {
 }
 static shell_dep_error_t dispatch(act_machine_t *m, shell_act_request_t *r,
                                   unsigned char *raw) {
+  r->cwd = m->jobs.cwd;
   if (m->program->search) {
     shell_act_search_t current = *m->program->search;
+    if (r->cwd.length) {
+      current.directory = r->source + r->cwd.start;
+      current.directory_length = r->cwd.length;
+    }
     if (m->path_set) {
       current.path = r->source + m->path.start;
       current.length = m->path.length;
@@ -2746,6 +2771,8 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
     memcpy(m.root.values.fields, p->positionals->fields,
            p->positionals->count * sizeof *p->positionals->fields);
   }
+  if (p->location)
+    m.jobs.cwd = p->location->cwd;
   m.jobs.initial = p->initial;
   m.jobs.initial_count = p->initial_count;
   for (unsigned i = 0; i < p->initial_count; ++i) {
@@ -2762,6 +2789,7 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
     return st;
   if (result.reason == ACT_BREAKING || result.reason == ACT_CONTINUING)
     return SHELL_DEP_EUNMODELED;
+  m.report.cwd = m.jobs.cwd;
   m.report.glob_options = m.options;
   m.report.fatal_image = result.reason == ACT_IMAGE_ERROR;
   /* A failed PATH search precedes trap reset. A fatal directory
@@ -5065,6 +5093,13 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
   out->pipefail = entry->foreground_pipes && entry->pipefail;
   out->image_outcomes = entry->image_outcomes;
   out->image_context = entry->image_context;
+  if (entry->location) {
+    if (out->bank_size > 65536u)
+      return SHELL_DEP_ETRUNC;
+    if (!act_directory_name(s, out->bank_size, entry->location->cwd))
+      return SHELL_DEP_EUNMODELED;
+    out->location = entry->location;
+  }
   out->search = entry->search;
   out->case_probe_limit = entry->case_probe_limit;
   out->character_mode = entry->character_mode;

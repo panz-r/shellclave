@@ -239,6 +239,7 @@ typedef struct {
   void (*on_write)(void *, const char *, const act_write_t *);
   size_t bank_size;
   bool handoffs;
+  const shell_act_navigation_t *location;
   shell_act_image_fn image_outcomes;
   void *image_context;
   bool uses_next;
@@ -404,6 +405,7 @@ typedef struct {
 
 enum { ACT_ARRAYS = 8 };
 typedef struct {
+  shell_source_span_t cwd;
   unsigned array_count, array_clock;
   act_array_t arrays[ACT_ARRAYS];
   uint32_t live, completed;

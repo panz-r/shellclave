@@ -25087,7 +25087,33 @@ static void fallback_success_cannot_erase_a_failed_image_attempt(void) {
   st_policy_free(q);
 }
 
+static void
+entry_directory_overrides_static_search_base_only_for_this_analysis(void) {
+  const char *s = "bin/tool/work";
+  unsigned n = 8;
+  shell_act_navigation_t loc = {.cwd = FIELD(n, 5)};
+  shell_act_entry_t e = clean;
+  e.location = &loc;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  shell_act_candidate_t table[] = {{"/old/bin/tool", 13, 11},
+                                   {"/work/bin/tool", 14, 42}};
+  shell_act_search_t search = {.candidates = table,
+                               .count = 2,
+                               .directory = "/old",
+                               .directory_length = 4};
+  e.search = &search;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(r.cwd.start == n && seen.executables[0] == 42 &&
+        search.directory_length == 4);
+  loc.cwd = FIELD(n + 1, 4);
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  entry_directory_overrides_static_search_base_only_for_this_analysis();
   fallback_success_cannot_erase_a_failed_image_attempt();
   only_successful_replacements_branch_over_program_statuses();
   fatal_not_found_and_successor_127_have_distinct_termination();

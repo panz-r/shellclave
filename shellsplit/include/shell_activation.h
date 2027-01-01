@@ -319,6 +319,7 @@ typedef struct {
   const unsigned char *suppliers;
   shell_act_cursor_t *cursor; /* Borrow only for this direct model call. */
   shell_act_output_t *output; /* NULL outside command substitution. */
+  shell_source_span_t cwd; /* Effective at request, empty without location. */
   shell_source_span_t site, command; /* command is actual argv[0]. */
   shell_source_span_t image; /* For exec -a only: actual lookup spelling. */
   const shell_act_fds_t
@@ -477,6 +478,7 @@ typedef struct {
   shell_source_span_t failed_image; /* First failed site. */
   bool fatal_image; /* Root terminated at exec, not errexit or explicit exit. */
   bool replaced;
+  shell_source_span_t cwd; /* Root directory at completion, empty if unknown. */
   unsigned
       replacement;    /* One plus request ordinal, zero without replacement. */
   bool explicit_exit; /* A reached exit, independent of failure inside EXIT. */
@@ -540,6 +542,12 @@ enum {
 };
 typedef unsigned (*shell_act_image_fn)(const char *, shell_source_span_t,
                                        shell_source_span_t, void *);
+/* Logical working directory in the immutable source bank. Must name
+ * the actual canonical absolute entry directory, with no trailing slash
+ * except root. No physical alias or containment claim. */
+typedef struct {
+  shell_source_span_t cwd;
+} shell_act_navigation_t;
 /* Opt-in static evaluation of bounded activation sources, not execution
  * permission or general graph admission. Start in the documented clean
  * noninteractive Bash profile, errexit off unless the source prefix sets
@@ -554,6 +562,8 @@ typedef unsigned (*shell_act_image_fn)(const char *, shell_source_span_t,
  * on refusal. Only the reserved public entry point checks source syntax. */
 typedef struct {
   bool clean_entry, ordinary_bindings;
+  const shell_act_navigation_t
+      *location; /* Optional. Overrides search.directory. */
   /* Optional borrowed descriptor profile. Require independent inherited
    * handles with the stated capabilities, 0..2 initially open, all low
    * descriptors inheritable, normal successful save/restore, close and
