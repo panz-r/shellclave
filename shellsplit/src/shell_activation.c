@@ -1329,6 +1329,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       shell_source_span_t action = r->words[0].bytes;
       if (spelling(s, action, "-s"))
         op.kind = ACT_GLOB_SET;
+      else if (spelling(s, action, "-q"))
+        op.kind = ACT_GLOB_TEST;
       else if (spelling(s, action, "-u"))
         op.kind = ACT_GLOB_CLEAR;
       else
@@ -1593,7 +1595,7 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       act_op_t *item = &p->ops[p->count - 1u];
       if (item->background ||
           (item->kind != ACT_CALL && item->kind != ACT_REQUEST &&
-           item->kind != ACT_FIXED))
+           item->kind != ACT_FIXED && item->kind != ACT_GLOB_TEST))
         return SHELL_DEP_EUNMODELED;
       item->negated = true;
     }
