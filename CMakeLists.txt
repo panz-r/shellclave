@@ -56,6 +56,7 @@ set(SHELLCLAVE_PUBLIC_HEADERS
   shellsplit/include/shell_depgraph.h
   shellsplit/include/shell_flow.h
   shellsplit/include/shell_records.h
+  shellsplit/include/shell_activation.h
   shellsplit/include/shell_status.h
   shellsplit/include/shell_expand.h
   shellsplit/include/shell_interop.h
@@ -131,6 +132,7 @@ set(SHELLSPLIT_SOURCES
   shellsplit/src/shell_flow_depgraph.c
   shellsplit/src/shell_flow_queries.c
   shellsplit/src/shell_records.c
+  shellsplit/src/shell_activation.c
   shellsplit/src/shell_flow_dominators.c
   shellsplit/src/shell_expand.c
   shellsplit/src/shell_heredoc.c
@@ -936,12 +938,13 @@ if(BUILD_TESTING)
   set_property(TEST shellgate_policy_sharing_test APPEND PROPERTY LABELS shellgate)
   target_include_directories(shellgate_corpus_test PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/tests")
+  shellclave_add_production_test(shellgate_activation_test tests/test_activation.c shellgate STANDALONE)
   shellclave_add_production_test(shellgate_records_test tests/test_records.c shellgate STANDALONE)
   if(SHELLCLAVE_ENABLE_COVERAGE AND SHELLCLAVE_COVERAGE_VARIANT STREQUAL "tests")
     shellclave_add_standalone_test(shellsplit_parser_regressions_coverage_test
       shellsplit/tests/parser_regressions_test.c shellsplit_test)
     set_property(TEST shellsplit_parser_regressions_coverage_test APPEND PROPERTY LABELS shellsplit)
-    foreach(suite IN ITEMS records)
+    foreach(suite IN ITEMS activation records)
       shellclave_add_standalone_test(shellgate_${suite}_coverage_test
         tests/test_${suite}.c shellgate_test)
       set_property(TEST shellgate_${suite}_coverage_test APPEND PROPERTY LABELS shellgate)

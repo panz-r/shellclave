@@ -1,0 +1,26 @@
+#ifndef SHELL_ACTIVATION_H
+#define SHELL_ACTIVATION_H
+#include "shell_source.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Exact fields are half-open byte spans in a single immutable source.
+ * Storage for source and spans is borrowed through the last use. No
+ * quoting syntax, invented separators or NUL terminators are part of
+ * these values. The empty vector is distinct from one empty argument. */
+enum { SHELL_ACT_ARGS = 16, SHELL_ACT_EVENTS = 128 };
+typedef struct {
+  const shell_source_span_t *fields;
+  unsigned count;
+} shell_act_args_t;
+/* Bash positional slices omit $0 here. Positive offsets are one-based,
+ * negative offsets count from one beyond the last argument. Unsupported
+ * parameters leave out unchanged. An omitted extent selects the tail. */
+shell_dep_error_t shell_act_slice(shell_act_args_t args, int offset,
+                                  bool limited, unsigned length,
+                                  shell_act_args_t *out) SHELL_NONNULL(5);
+#ifdef __cplusplus
+}
+#endif
+#endif

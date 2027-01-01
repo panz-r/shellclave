@@ -25,6 +25,7 @@ set(expected_headers
   sg_anomaly.h
   sg_records.h
   shell_abstract.h
+  shell_activation.h
   shell_contract.h
   shell_depgraph.h
   shell_expand.h
