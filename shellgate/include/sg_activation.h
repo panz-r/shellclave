@@ -628,6 +628,7 @@ typedef struct {
                         after the last change. */
   bool freeze;       /* No posting or reversal attempt follows a successful
                         reconciliation. */
+  bool compensate;   /* On nonzero exit require zero credited units per key. */
 } sg_act_ledger_t;
 typedef struct {
   uint64_t need, forbid; /* Checked on attempt. */
@@ -1473,6 +1474,7 @@ typedef enum {
   SG_ACT_RESOURCE_EXCESS,
   SG_ACT_RESOURCE_SEAL,
   SG_ACT_RESOURCE_FROZEN,
+  SG_ACT_RESOURCE_COMPENSATE,
   SG_ACT_RESOURCE_PRECONDITION,
   SG_ACT_FLOW_MISSING,
   SG_ACT_FLOW_DISPATCH,
