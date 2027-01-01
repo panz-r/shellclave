@@ -25313,7 +25313,28 @@ worker_directory_does_not_redirect_a_sibling_or_the_waiting_shell(void) {
         seen.executables[1] == 2 && r.cwd.start == n);
 }
 
+static void
+cd_opens_in_the_old_directory_and_failed_setup_cancels_the_change(void) {
+  const char *s = "cd /safe >log; cd /other <bad/work";
+  unsigned n = 29;
+  shell_act_navigation_t loc = {.cwd = FIELD(n, 5)};
+  shell_act_entry_t e = clean;
+  e.location = &loc;
+  e.bank_size = strlen(s);
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  loc.change = nav_answer;
+  sg_act_required_open_t need = {.path = {"/work/log", 9},
+                                 .mode = SHELL_ACT_TRUNCATE};
+  sg_act_rule_t rule = {.required_open = &need};
+  sg_act_result_t got = sg_act_evaluate(s, n, &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.matched_opens == 1 &&
+        got.report.status == 1 && got.report.setup_failures == 1 &&
+        got.report.directory_changes == 1 && got.report.cwd.start == 3);
+}
+
 int main(void) {
+  cd_opens_in_the_old_directory_and_failed_setup_cancels_the_change();
   worker_directory_does_not_redirect_a_sibling_or_the_waiting_shell();
   directory_choice_drives_path_grants_and_has_no_direct_default();
   relative_directory_change_retargets_binary_search();
