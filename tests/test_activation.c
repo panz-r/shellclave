@@ -30406,7 +30406,33 @@ static void brace_loop_repeats_identical_bytes_at_distinct_ranks(void) {
         seen.arg[2] == n + 10 && seen.width[4] == 3);
 }
 
+static void brace_printf_checks_each_pass_not_source_word_count(void) {
+  char bank[4096] = "printf '%s=%s\\n' {a,b,c}";
+  unsigned n = strlen(bank);
+  shell_source_span_t words[] = {FIELD(17, 7)};
+  shell_product_t records[1];
+  shell_product_table_t table = {0};
+  CHECK(shell_product_prepare(bank, n, sizeof bank, words, 1, records,
+                              &table) == SHELL_DEP_OK);
+  shell_act_entry_t e = clean;
+  e.products = &table;
+  e.bank_size = table.used;
+  shell_act_io_t io = {.print_stream = true, .read_mask = 1, .write_mask = 6};
+  e.io = &io;
+  sg_act_transcript_t stream = {.delimiter = '\n'};
+  sg_act_rule_t rule = {.stream = &stream};
+  stream.supplied = 2;
+  stream.frame_cycles = true;
+  sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_STREAM_ARITY && got.cycle == 2 &&
+        got.supplied_columns == 1);
+  stream.supplied = 0;
+  stream.exact = (sg_effect_operand_bytes_t){"a=b\nc=\n", 7};
+  CHECK(sg_act_evaluate(bank, n, &e, &rule).status == SG_EFFECT_NO_MATCH);
+}
+
 int main(void) {
+  brace_printf_checks_each_pass_not_source_word_count();
   brace_loop_repeats_identical_bytes_at_distinct_ranks();
   product_argv_survives_shift_and_replacement();
   product_marks_do_not_bleed_across_siblings();
