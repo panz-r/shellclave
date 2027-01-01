@@ -586,6 +586,14 @@ static SHELL_NONNULL(1, 2, 5, 6) shell_dep_error_t
                   unsigned *compared, bool *truth) {
   const act_program_t *p = m->program;
   const char *s = p->source;
+  if (q->predicate == SHELL_CONDITIONAL_POSITIONAL_SET) {
+    unsigned pos = 0, k, n = (unsigned)q->operand_lengths[0];
+    if ((!m->stack.depth && !p->positionals) ||
+        !slice_decimal(s + q->operands[0], n, &pos, &k) || pos != n || !k)
+      return SHELL_DEP_EUNMODELED;
+    *truth = k <= args.count;
+    return SHELL_DEP_OK;
+  }
   if (q->predicate == SHELL_CONDITIONAL_VARIABLE_SET) {
     shell_source_span_t name = {(unsigned)q->operands[0],
                                 (unsigned)q->operand_lengths[0]};
@@ -3433,6 +3441,7 @@ static SHELL_NONNULL(1, 6) shell_dep_error_t
          pred != SHELL_CONDITIONAL_STRING_EMPTY &&
          pred != SHELL_CONDITIONAL_VARIABLE_SET &&
          !shell_conditional_pattern(pred) &&
+         pred != SHELL_CONDITIONAL_POSITIONAL_SET &&
          pred != SHELL_CONDITIONAL_STRING_EQUAL &&
          pred != SHELL_CONDITIONAL_STRING_NOT_EQUAL))
       return SHELL_DEP_EUNMODELED;

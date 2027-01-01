@@ -19534,7 +19534,20 @@ static void shift_changes_conditional_arity_and_values(void) {
   CHECK(!r.status);
 }
 
+static void present_empty_is_not_past_end(void) {
+  const char *s = "f(){ [[ -v 1 ]] && yes; shift; [[ -v 1 ]] && wrong; }; f ''";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.status == 1 && seen.count == 1);
+}
+
 int main(void) {
+  present_empty_is_not_past_end();
   shift_changes_conditional_arity_and_values();
   saved_status_survives_intervening_success();
   conditional_status_reads_the_prior_command();
