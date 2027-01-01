@@ -370,7 +370,7 @@ typedef struct {
     unsigned token;
     struct {
       unsigned char byte;
-      unsigned source, stage, pipeline;
+      unsigned source, stage, pipeline, joined;
       bool width;
     } result;
   };

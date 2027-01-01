@@ -131,6 +131,8 @@ typedef struct shell_act_case {
   bool saved_width;
   unsigned char saved_byte;
   unsigned char incoming;
+  unsigned joined; /* Token supplying this direct or stored selector, never
+                      inferred by equal status. */
   bool status_subject, forced;
 } shell_act_case_t;
 typedef enum {

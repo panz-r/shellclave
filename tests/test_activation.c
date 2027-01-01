@@ -105,6 +105,7 @@ static void canonical_call_fields_do_not_reparse_values(void) {
 typedef struct {
   unsigned count;
   unsigned wait_guard[128];
+  unsigned wait_case[128];
   unsigned joined[128];
   unsigned saved_group[128], saved_member[128];
   unsigned compared[128];
@@ -160,6 +161,7 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
   if (r->dispatch) {
     s->saved_group[n] = r->dispatch->saved_pipeline;
     s->saved_member[n] = r->dispatch->saved_stage;
+    s->wait_case[n] = r->dispatch->joined;
     s->captured[n] = r->dispatch->saved_source;
     s->saved_byte[n] = r->dispatch->saved_byte;
     s->arm[n] = r->dispatch->entry;
@@ -22824,7 +22826,28 @@ static void wait_guard_is_not_a_stale_join_snapshot(void) {
         seen.wait_guard[1] == 1 && r.joins == 2);
 }
 
+static void saved_case_does_not_inherit_the_latest_join(void) {
+  const char *s =
+      "alpha & a=$!; beta & b=$!; wait \"$a\"; saved=$?; copy=$saved; wait "
+      "\"$b\"; case $? in 7) direct;; esac; case $copy in 7) prior;; esac";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.fixed_jobs = true;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.next_jobs = true;
+  seen.status[0] = seen.status[1] = 7;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 4 && seen.wait_case[2] == 2 && seen.wait_case[3] == 1 &&
+        seen.joined[3] == 2);
+}
+
 int main(void) {
+  saved_case_does_not_inherit_the_latest_join();
   wait_guard_is_not_a_stale_join_snapshot();
   function_local_wait_destination_restores_outer_handle();
   negated_wait_retains_the_failing_child();

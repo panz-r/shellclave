@@ -1453,6 +1453,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       } else if (rhs->role == ACT_RESULT) {
         b.kind = ACT_BIND_RESULT;
         b.result.byte = current.byte;
+        b.result.joined = current.joined;
         b.result.source = current.forwarded;
       } else if (rhs->role == ACT_NAMED) {
         const act_binding_t *source =
@@ -1715,11 +1716,14 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                  .producer = current.producer,
                                  .forwarded = current.forwarded,
                                  .status_subject = op->status_subject};
+      if (op->status_subject)
+        active.joined = current.joined;
       if (captured && captured->kind == ACT_BIND_RESULT) {
         active.saved_subject = !captured->result.width;
         active.saved_width = captured->result.width;
         active.saved_pipeline = captured->result.pipeline;
         active.saved_stage = captured->result.stage;
+        active.joined = captured->result.joined;
         active.saved_byte = captured->result.byte;
         active.saved_source = captured->result.source;
       }
