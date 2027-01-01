@@ -236,6 +236,8 @@ typedef struct {
   const sg_act_outcomes_t *commits;
   /* Disjoint replacement on all noncommitting outcomes. */
   uint64_t failure_set, failure_clear;
+  /* On commit copy these post-update bits to durable storage. */
+  uint64_t flush;
 } sg_act_change_t;
 /* Each active trigger requires every dependency and excludes each
  * conflict. Checked on the committed map with no intermediate state. */
@@ -257,6 +259,10 @@ typedef struct {
   /* Nonzero quorum counts only eligible active members. */
   uint64_t eligible;
   unsigned quorum;
+  /* Crash invariants use only durable state after each command. */
+  uint64_t durable;
+  const sg_act_relation_t *recovery; /* NULL for zero count. */
+  size_t recovery_count;
 } sg_act_service_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -942,6 +948,7 @@ typedef struct {
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
+  SG_ACT_SERVICE_CRASH,
   SG_ACT_SERVICE_QUORUM,
   SG_ACT_SERVICE_TOTAL,
   SG_ACT_SERVICE_CONFLICT,
@@ -1064,7 +1071,8 @@ typedef struct {
   uint64_t id;
   sg_effect_status_t status;
   shell_dep_error_t analysis;
-  uint64_t state; /* Last committed service bits on this route. */
+  uint64_t durable; /* Surviving service facts. */
+  uint64_t state;   /* Last committed service bits on this route. */
   sg_act_finding_t finding;
   unsigned
       handlers; /* Number of eligible direct and delegated handler events. */

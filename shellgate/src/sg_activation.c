@@ -1846,9 +1846,22 @@ static shell_dep_error_t service_check(audit_t *a,
                                        const shell_act_request_t *r) {
   const sg_act_service_t *q = a->rule->service;
   if (a->remaining) {
-    if (*a->remaining < q->relation_count)
+    if (*a->remaining < q->relation_count ||
+        *a->remaining - q->relation_count < q->recovery_count)
       return SHELL_DEP_ETRUNC;
-    *a->remaining -= q->relation_count;
+    *a->remaining -= q->relation_count + q->recovery_count;
+  }
+  if (q->recovery_count > SG_EFFECT_MAX_RULES)
+    return SHELL_DEP_ETRUNC;
+  for (size_t j = 0; j < q->recovery_count; ++j) {
+    const sg_act_relation_t *link = q->recovery + j;
+    uint64_t d = a->result.durable;
+    if ((d & link->trigger) &&
+        ((d & link->requires_all) != link->requires_all ||
+         (d & link->conflicts))) {
+      note(a, SG_ACT_SERVICE_CRASH, r->site, r->ordinal);
+      break;
+    }
   }
   if (q->quorum) {
     unsigned active = 0;
@@ -1891,9 +1904,11 @@ static shell_dep_error_t service_event(audit_t *a, const shell_act_request_t *r,
     note(a, SG_ACT_SERVICE_PRE, r->site, r->ordinal);
   if (x->commits ? (x->commits->bits[form->raw / 64u] &
                     (UINT64_C(1) << (form->raw % 64u)))
-                 : !form->raw)
+                 : !form->raw) {
     a->result.state = (old & ~x->clear) | x->set;
-  else
+    a->result.durable =
+        (a->result.durable & ~x->flush) | (a->result.state & x->flush);
+  } else
     a->result.state = (old & ~x->failure_clear) | x->failure_set;
   return service_check(a, r);
 }
@@ -2780,6 +2795,7 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
   audit_t a = {.inputs = entry->positionals,
                .rule = rule,
                .result = {.id = rule->id,
+                          .durable = rule->service ? rule->service->durable : 0,
                           .state = rule->service ? rule->service->initial : 0}};
   act_program_t p;
   shell_dep_error_t st =
@@ -2884,6 +2900,7 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
         .choices = choices,
         .remaining = &remaining,
         .result = {.id = rule->id,
+                   .durable = rule->service ? rule->service->durable : 0,
                    .state = rule->service ? rule->service->initial : 0}};
     if (rule->forbidden_glob_options) {
       if (!entry->directory) {
