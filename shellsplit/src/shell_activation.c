@@ -263,7 +263,7 @@ static bool scalar_format(const char *s, shell_source_span_t fmt,
                           const shell_source_span_t *fields, unsigned count,
                           shell_source_span_t *out) {
   const char *bytes = s + fmt.start;
-  if (!fmt.length || bytes[0] == '-' || memchr(bytes, '\\', fmt.length))
+  if (!fmt.length || memchr(bytes, '\\', fmt.length))
     return false;
   if (!memchr(bytes, '%', fmt.length)) {
     *out = fmt;
@@ -796,12 +796,22 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         return st;
       if (values.count < 3)
         return SHELL_DEP_EUNMODELED;
+      unsigned format = 2;
+      if (values.fields[2].length == 2 &&
+          !memcmp(p->source + values.fields[2].start, "--", 2))
+        format++;
+      else if (values.fields[2].length &&
+               p->source[values.fields[2].start] == '-')
+        return SHELL_DEP_EUNMODELED;
+      if (values.count <= format)
+        return SHELL_DEP_EUNMODELED;
       shell_source_span_t name = values.fields[1], fmt;
       if (!identifier(p->source, name) ||
           !shell_builtin_plain_scalar_name(p->source + name.start,
                                            name.length) ||
-          !scalar_format(p->source, values.fields[2], values.fields + 3,
-                         values.count - 3, &fmt))
+          !scalar_format(p->source, values.fields[format],
+                         values.fields + format + 1, values.count - format - 1,
+                         &fmt))
         return SHELL_DEP_EUNMODELED;
       st = act_store(&m->jobs, p->source,
                      (act_binding_t){.name = name, .value = fmt});

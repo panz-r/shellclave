@@ -15924,7 +15924,24 @@ static void dynamic_string_precision_consumes_its_own_argument(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void printf_end_of_options_protects_dash_formats(void) {
+  const char *s = "printf -v x -- -x; emit \"$x\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.scalar_output = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && !memcmp(s + seen.arg[0], "-x", 2));
+  s = "printf -v x -x";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  printf_end_of_options_protects_dash_formats();
   dynamic_string_precision_consumes_its_own_argument();
   printf_destination_may_be_a_live_array_element();
   printf_choices_bind_the_selected_target();
