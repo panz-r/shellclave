@@ -7806,7 +7806,34 @@ static void ordered_suffixes_control_launch_and_recovery(void) {
         SHELL_DEP_OK);
 }
 
+static void function_targets_use_the_outer_frame(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  const char *s;
+  s = "f(){ alpha; }; g(){ f bad >\"$1\"; }; g ok; beta";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 2 && seen.out_fd[0] == 11 && seen.out_fd[1] == 2 &&
+        report.calls == 2);
+  s = "f(){ alpha; }; g(){ f ok >\"$1\"; }; g bad || beta";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && seen.out_fd[0] == 2 && report.calls == 1 &&
+        report.setup_failures == 1);
+  s = "f(){ alpha 2>&1; }; f >ok; beta";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.err_fd[0] == 11 && seen.err_fd[1] == 3);
+}
+
 int main(void) {
+  function_targets_use_the_outer_frame();
   ordered_suffixes_control_launch_and_recovery();
   joint_open_is_not_a_background_marker();
   descriptor_operands_are_not_filenames();
