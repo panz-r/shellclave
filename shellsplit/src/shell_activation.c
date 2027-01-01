@@ -2942,7 +2942,9 @@ read_request(bool arrays, bool results, bool patterns, bool choices,
       r.exporting = true;
     } else if (r.assign && !r.local && !r.exporting &&
                !spelling(s, r.head, "LC_ALL")) {
-      if (!atom(s, w) || shell_source_word_is_builtin(s + w.start, w.length) ||
+      if (!atom(s, w) ||
+          (!spelling(s, w, "exec") &&
+           shell_source_word_is_builtin(s + w.start, w.length)) ||
           spelling(s, w, "local"))
         return SHELL_DEP_EUNMODELED;
       r.override_path = spelling(s, r.head, "PATH");
@@ -3376,8 +3378,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       op.words += first;
       op.count -= first;
     } else if (spelling(s, r->head, "exec")) {
-      if (!p->handoffs || r->capture.length || r->environment_name.length ||
-          r->override_path || !r->count || r->words[0].role != ACT_LITERAL)
+      if (!p->handoffs || r->capture.length || !r->count ||
+          r->words[0].role != ACT_LITERAL)
         return SHELL_DEP_EUNMODELED;
       shell_source_span_t target = r->words[0].bytes;
       if (!atom(s, target) || s[target.start] == '-')

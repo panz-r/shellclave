@@ -24301,7 +24301,44 @@ static void exec_in_substitution_returns_bytes_and_failure_to_assignment(void) {
   st_policy_free(b);
 }
 
+static void exec_path_override_resolves_actual_external_not_the_builtin(void) {
+  const char *s = "op; PATH=/b exec op; late";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.handoffs = true;
+  shell_act_candidate_t table[] = {{"/a/op", 5, 11}, {"/b/op", 5, 22}};
+  shell_act_search_t search = {
+      .candidates = table, .count = 2, .path = "/a", .length = 2};
+  e.search = &search;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 2 && seen.executables[0] == 11 &&
+        seen.executables[1] == 22 && r.replaced);
+}
+
+static void exec_prefix_and_argument_use_different_binding_times(void) {
+  const char *s = "MODE=new exec op \"$MODE\"MODEold";
+  unsigned n = (unsigned)strlen(s) - 7;
+  shell_act_entry_t e = clean;
+  e.handoffs = true;
+  e.bank_size = strlen(s);
+  shell_act_initial_t init = {
+      .name = FIELD(n, 4), .value = FIELD(n + 4, 3), .exported = true};
+  e.initial = &init;
+  e.initial_count = 1;
+  env_seen_t v = {0};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, n, &e, observe_env, &v, &report) == SHELL_DEP_OK &&
+        report.replaced && v.present[0] && v.start[0] == 5);
+  seen_t seen = {0};
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.arg[0] == n + 4);
+}
+
 int main(void) {
+  exec_prefix_and_argument_use_different_binding_times();
+  exec_path_override_resolves_actual_external_not_the_builtin();
   exec_in_substitution_returns_bytes_and_failure_to_assignment();
   exec_cannot_hide_a_lost_positional_record();
   equivalent_status_is_not_equivalent_termination();
