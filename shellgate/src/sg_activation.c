@@ -4980,6 +4980,10 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
                      : !f.raw)
           ++a->frames[d].acknowledged;
       }
+      if (contract->cursor && contract->cursor->pending_limit &&
+          a->frames[d].acknowledged >
+              a->frames[d].retired + (uint64_t)contract->cursor->pending_limit)
+        frame_note(a, owner, SG_ACT_FRAME_BACKLOG, f.raw);
       if (contract->forward_from) {
         unsigned base = contract->forward_from - 1u;
         bool ok =
@@ -6938,6 +6942,9 @@ static shell_dep_error_t queue_prepare(act_program_t *p,
 }
 
 static bool missing_ledger(const sg_act_rule_t *rule) {
+  if (rule->frame && rule->frame->cursor &&
+      rule->frame->cursor->pending_limit && !rule->frame->cursor->acknowledged)
+    return true;
   if (rule->frame && (rule->frame->elapsed_limit || rule->frame->work_limit) &&
       !rule->window)
     return true;

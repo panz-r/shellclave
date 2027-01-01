@@ -1707,6 +1707,8 @@ typedef struct {
    * suffix_only with replacements. same_origin checks ranges too. */
   bool acknowledged;
   const sg_act_outcomes_t *credit;
+  /* With acknowledged: cap outstanding credits (zero disables). */
+  unsigned pending_limit;
 } sg_act_cursor_t;
 /* Per actual activation of the exact definition name span in this
  * immutable source. Setup failures do not enter a function. */
@@ -2510,6 +2512,7 @@ typedef enum {
   SG_ACT_FRAME_CHECKPOINT,
   SG_ACT_FRAME_CHURN,
   SG_ACT_FRAME_SKIP,
+  SG_ACT_FRAME_BACKLOG,
   SG_ACT_FRAME_ESCAPE,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
