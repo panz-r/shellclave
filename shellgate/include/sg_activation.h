@@ -1017,6 +1017,7 @@ typedef struct {
 typedef struct {
   shell_source_span_t word;
   bool complete;
+  const sg_act_outcomes_t *accepted; /* NULL accepts every raw result. */
 } sg_act_product_rule_t;
 struct sg_act_companion {
   bool dispatched, by_argument; /* Innermost case must match this option
@@ -2243,7 +2244,8 @@ typedef struct {
   unsigned selected_hits, selected_misses; /* Dynamic occurrences, not sites. */
   unsigned
       consumed_hits; /* Distinct selected successes with an accepted use. */
-  unsigned rejected_uses; /* Valid origin, non-settling status. */
+  unsigned rejected_uses;   /* Valid origin, non-settling status. */
+  uint64_t attempted_ranks; /* Includes uncredited outcomes. */
   uint64_t required_ranks, claimed_ranks; /* Bit j names raw rank j. */
   unsigned product_rank;                  /* First problematic rank plus one. */
   unsigned checked_tuples,

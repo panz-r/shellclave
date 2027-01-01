@@ -30785,7 +30785,53 @@ static void equal_byte_replay_cannot_pay_for_a_missing_occurrence(void) {
   st_policy_free(z);
 }
 
+static void failed_and_negated_claims_preserve_raw_outcome(void) {
+  char bank[4096] = "! send {a,b}";
+  unsigned n = strlen(bank);
+  shell_source_span_t words[] = {FIELD(7, 5)};
+  shell_product_t records[1];
+  shell_product_table_t table = {0};
+  CHECK(shell_product_prepare(bank, n, sizeof bank, words, 1, records,
+                              &table) == SHELL_DEP_OK);
+  shell_act_entry_t e = clean;
+  e.products = &table;
+  e.bank_size = table.used;
+  st_policy_t *b = shape("send * *"), *z = shape("probe");
+  sg_act_form_t f[] = {{.shape = b}, {.shape = z}};
+  sg_act_rule_t rule = {.forms = f, .count = 2};
+  st_policy_t *allow = shape("a");
+  {
+    st_netpattern_t line = {0};
+    CHECK(st_netpattern_from_cpl_owned("b", &line) == ST_OK);
+    CHECK(st_policy_add_netpattern_view(
+              allow, (st_netpattern_view_t){line.data, line.length}) == ST_OK);
+    st_netpattern_free(&line);
+  }
+  sg_act_tuples_t tuples = {.first = 1, .width = 1, .allowed = allow};
+  f[0].tuples = &tuples;
+  sg_act_product_rule_t product = {.word = words[0], .complete = true};
+  rule.product = &product;
+  tuples.claim = 1;
+  e.extended_loops = true;
+  sg_act_outcomes_t zero = {{1}};
+  product.accepted = &zero;
+  f[0].raw = 7;
+  sg_act_result_t got = sg_act_evaluate(bank, n, &e, &rule);
+  CHECK(got.finding == SG_ACT_PRODUCT_MISSING && !got.report.status &&
+        got.attempted_ranks == 3 && !got.claimed_ranks);
+  f[0].raw = 0;
+  CHECK(sg_act_evaluate(bank, n, &e, &rule).claimed_ranks == 3);
+  f[0].alternative = true;
+  f[0].other = 7;
+  CHECK(sg_act_paths(bank, n, &e, &rule).witness.finding ==
+        SG_ACT_PRODUCT_MISSING);
+  st_policy_free(allow);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  failed_and_negated_claims_preserve_raw_outcome();
   equal_byte_replay_cannot_pay_for_a_missing_occurrence();
   empty_alternatives_disappear_only_after_composition();
   letter_ranges_preserve_case_and_decline_punctuation_crossings();

@@ -3516,7 +3516,7 @@ static void product_begin(audit_t *a, const shell_act_entry_t *e) {
       a->result.required_ranks |= UINT64_C(1) << j;
 }
 static void product_claim(audit_t *a, const shell_act_request_t *r,
-                          unsigned field) {
+                          unsigned field, unsigned char raw) {
   shell_product_ref_t ref;
   if (!r->products ||
       !shell_product_find(r->products, r->args.fields[field - 1], &ref) ||
@@ -3525,10 +3525,14 @@ static void product_claim(audit_t *a, const shell_act_request_t *r,
     return;
   }
   uint64_t bit = UINT64_C(1) << ref.rank;
+  a->result.attempted_ranks |= bit;
+  if (!permits_byte(a->rule->product->accepted, raw))
+    return;
   a->result.claimed_ranks |= bit;
 }
 static shell_dep_error_t tuple_event(audit_t *a, const shell_act_request_t *r,
-                                     const sg_act_tuples_t *q) {
+                                     const sg_act_tuples_t *q,
+                                     unsigned char raw) {
   if (q->claim && (!a->product_site || q->claim > q->width))
     return SHELL_DEP_EUNMODELED;
   if (!q->first || !q->width || !q->allowed)
@@ -3610,7 +3614,7 @@ static shell_dep_error_t tuple_event(audit_t *a, const shell_act_request_t *r,
       }
     }
     if (ok && q->claim)
-      product_claim(a, r, at + q->claim);
+      product_claim(a, r, at + q->claim, raw);
     ++a->result.checked_tuples;
     if (!ok)
       tuple_note(a, r, SG_ACT_TUPLE_DENIED, at + 1u);
@@ -3629,11 +3633,6 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   shell_dep_error_t st = sg_act_select(r, a->rule->forms, a->rule->count, &f);
   if (st != SHELL_DEP_OK)
     return st;
-  if (f.tuples) {
-    st = tuple_event(a, r, f.tuples);
-    if (st)
-      return st;
-  }
   if (f.create) {
     st = check_create(a, r, &f, a->rule->cwd);
     if (st)
@@ -3778,7 +3777,10 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     st = sg_act_helper_select(r, f.helper, &child, &nested);
     if (st == SHELL_DEP_OK && nested.tuples) {
       bool clear = a->result.finding == SG_ACT_CLEAR;
-      st = tuple_event(a, &child, nested.tuples);
+      if (nested.tuples->claim && a->rule->product &&
+          a->rule->product->accepted && nested.width != 1u)
+        return SHELL_DEP_EUNMODELED;
+      st = tuple_event(a, &child, nested.tuples, nested.raw);
       if (clear && a->result.finding != SG_ACT_CLEAR)
         a->result.helper = child.executable;
     }
@@ -3955,6 +3957,11 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     return st;
   if (a->rule->transfer) {
     st = transfer_event(a, r, &f);
+    if (st)
+      return st;
+  }
+  if (f.tuples) {
+    st = tuple_event(a, r, f.tuples, f.raw);
     if (st)
       return st;
   }
