@@ -136,6 +136,59 @@ static shell_dep_error_t workspace_output(const sg_act_rule_t *rule,
       *inside = false;
   return SHELL_DEP_OK;
 }
+static shell_dep_error_t footprint(audit_t *a, const shell_act_request_t *r,
+                                   sg_act_selection_t f,
+                                   const sg_act_rule_t *scope) {
+  shell_dep_error_t st;
+  if (r->worker && (scope->disjoint_outputs || scope->workspace_outputs ||
+                    scope->workspace_access)) {
+    if (!f.writes_known)
+      return SHELL_DEP_EUNMODELED;
+    uint32_t selected_fields = f.write_fields;
+    if (scope->workspace_access) {
+      if (!f.access)
+        return SHELL_DEP_EUNMODELED;
+      selected_fields |=
+          f.access->reads | f.access->metadata | f.access->removals;
+    }
+    for (uint32_t bits = selected_fields; bits; bits &= bits - 1u) {
+      unsigned index = shell_ctz64(bits);
+      sg_act_path_t path;
+      if (!sg_act_path_resolve(r, index, scope->cwd, &path))
+        return SHELL_DEP_EUNMODELED;
+      if (a->remaining) {
+        if (*a->remaining < path.length)
+          return SHELL_DEP_ETRUNC;
+        *a->remaining -= path.length;
+      }
+      if (scope->workspace_outputs || scope->workspace_access) {
+        bool inside;
+        st = workspace_output(scope, r, &path, &inside);
+        if (st != SHELL_DEP_OK)
+          return st;
+        if (!inside && a->result.finding == SG_ACT_CLEAR) {
+          note(a, SG_ACT_WORKSPACE_ESCAPE, r->site, r->ordinal);
+          a->result.output_field = index + 1u;
+        }
+      }
+      if (!scope->disjoint_outputs || !(f.write_fields & (1u << index)))
+        continue;
+      bool conflict;
+      unsigned prior;
+      st = sg_act_write(&a->writes, &path, r, &conflict, &prior);
+      if (st != SHELL_DEP_OK)
+        return st;
+      if (conflict && a->result.finding == SG_ACT_CLEAR) {
+        note(a, SG_ACT_OUTPUT_CONFLICT, r->site, r->ordinal);
+        a->result.other_ordinal = prior;
+        a->result.output_field = index + 1u;
+      }
+    }
+    a->result.output_count = a->writes.count;
+  }
+
+  return SHELL_DEP_OK;
+}
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
                                        unsigned char *raw, void *opaque) {
   audit_t *a = opaque;
@@ -172,52 +225,9 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     }
   }
   *raw = f.raw;
-  if (r->worker && (a->rule->disjoint_outputs || a->rule->workspace_outputs ||
-                    a->rule->workspace_access)) {
-    if (!f.writes_known)
-      return SHELL_DEP_EUNMODELED;
-    uint32_t selected_fields = f.write_fields;
-    if (a->rule->workspace_access) {
-      if (!f.access)
-        return SHELL_DEP_EUNMODELED;
-      selected_fields |=
-          f.access->reads | f.access->metadata | f.access->removals;
-    }
-    for (uint32_t bits = selected_fields; bits; bits &= bits - 1u) {
-      unsigned index = shell_ctz64(bits);
-      sg_act_path_t path;
-      if (!sg_act_path_resolve(r, index, a->rule->cwd, &path))
-        return SHELL_DEP_EUNMODELED;
-      if (a->remaining) {
-        if (*a->remaining < path.length)
-          return SHELL_DEP_ETRUNC;
-        *a->remaining -= path.length;
-      }
-      if (a->rule->workspace_outputs || a->rule->workspace_access) {
-        bool inside;
-        st = workspace_output(a->rule, r, &path, &inside);
-        if (st != SHELL_DEP_OK)
-          return st;
-        if (!inside && a->result.finding == SG_ACT_CLEAR) {
-          note(a, SG_ACT_WORKSPACE_ESCAPE, r->site, r->ordinal);
-          a->result.output_field = index + 1u;
-        }
-      }
-      if (!a->rule->disjoint_outputs || !(f.write_fields & (1u << index)))
-        continue;
-      bool conflict;
-      unsigned prior;
-      st = sg_act_write(&a->writes, &path, r, &conflict, &prior);
-      if (st != SHELL_DEP_OK)
-        return st;
-      if (conflict && a->result.finding == SG_ACT_CLEAR) {
-        note(a, SG_ACT_OUTPUT_CONFLICT, r->site, r->ordinal);
-        a->result.other_ordinal = prior;
-        a->result.output_field = index + 1u;
-      }
-    }
-    a->result.output_count = a->writes.count;
-  }
+  st = footprint(a, r, f, a->rule);
+  if (st != SHELL_DEP_OK)
+    return st;
   if (a->rule->require_exit_capture && r->exit_action) {
     if (f.role != SG_ACT_EXIT_FIELD || !f.keyed || !a->rule->exit_name_length)
       return SHELL_DEP_EUNMODELED;
