@@ -14053,7 +14053,22 @@ static void indexed_search_distinguishes_temporary_and_restored_paths(void) {
         seen.executables[3] == 11);
 }
 
+static void indexed_append_preserves_untouched_cell_versions(void) {
+  const char *s = "A=([2]=a [9]=b); for k in \"${!A[@]}\"; do A+=([9]=z "
+                  "[5]=y); alpha \"${A[k]}\"; done; beta \"${A[@]}\"";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.indexed_arrays = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 3 && seen.live_cell[0] && !seen.live_cell[1] &&
+        s[seen.arg[0]] == 'a' && s[seen.arg[1]] == 'z' && seen.fields[2] == 3);
+}
+
 int main(void) {
+  indexed_append_preserves_untouched_cell_versions();
   indexed_search_distinguishes_temporary_and_restored_paths();
   array_source_selection_keeps_version_and_temporary_argument();
   element_length_preserves_locale_uncertainty();

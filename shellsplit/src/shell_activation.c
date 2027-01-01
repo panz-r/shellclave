@@ -716,8 +716,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       current = (act_completion_t){0};
       continue;
     }
-    if (op->kind == ACT_ARRAY_BUILD || op->kind == ACT_ARRAY_LOCAL ||
-        op->kind == ACT_ARRAY_WRITE) {
+    if (op->kind == ACT_ARRAY_BUILD || op->kind == ACT_ARRAY_MERGE ||
+        op->kind == ACT_ARRAY_LOCAL || op->kind == ACT_ARRAY_WRITE) {
       shell_dep_error_t st =
           act_array_build(&m->jobs, p, op, args, frame, m->stack.depth);
       if (st != SHELL_DEP_OK)

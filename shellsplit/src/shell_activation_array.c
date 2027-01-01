@@ -135,7 +135,7 @@ shell_dep_error_t act_array_build(act_jobs_t *state, const act_program_t *p,
                                   const act_op_t *op, shell_act_args_t args,
                                   const act_frame_t *frame, unsigned depth) {
   act_array_t next = {0};
-  if (op->kind == ACT_ARRAY_WRITE) {
+  if (op->kind == ACT_ARRAY_WRITE || op->kind == ACT_ARRAY_MERGE) {
     const act_array_t *old = act_array_get(state, p->source, op->head);
     if (old)
       next = *old;
@@ -223,11 +223,14 @@ shell_dep_error_t act_array_compile(act_program_t *p, unsigned start,
   if (prefix <= start + 1u || prefix >= end || s[prefix - 1] != '=')
     return SHELL_DEP_EUNMODELED;
   shell_source_span_t name = {start, (unsigned)prefix - start - 1u};
+  bool merge = s[prefix - 2] == '+';
+  if (merge)
+    --name.length;
   if (!ordinary(s, name))
     return SHELL_DEP_EUNMODELED;
   if (p->count == ACT_OPS)
     return SHELL_DEP_ETRUNC;
-  act_op_t op = {.kind = ACT_ARRAY_BUILD,
+  act_op_t op = {.kind = merge ? ACT_ARRAY_MERGE : ACT_ARRAY_BUILD,
                  .head = name,
                  .incoming = link,
                  .words = p->used};
