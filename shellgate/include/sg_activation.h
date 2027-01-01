@@ -1777,6 +1777,10 @@ typedef struct {
    * their charges on return; equal occurrences are charged separately. */
   unsigned live_fields;
   uint64_t live_bytes;
+  /* Require a single-coordinate ranked invocation. Every nonzero
+   * rank delegates exactly once to rank minus one before normal return;
+   * rank zero is a leaf. Intervening helper definitions are transparent. */
+  bool countdown;
 } sg_act_frame_t;
 /* A selected direct effect must reference one original argument by
  * its declared key, including empty arguments. Require the exact
@@ -2430,6 +2434,7 @@ typedef enum {
   SG_ACT_FRAME_REENTRY,
   SG_ACT_FRAME_DROP,
   SG_ACT_FRAME_PRESSURE,
+  SG_ACT_FRAME_CHAIN,
   SG_ACT_FRAME_ESCAPE,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,

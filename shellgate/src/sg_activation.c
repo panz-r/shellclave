@@ -322,6 +322,7 @@ typedef struct {
     shell_source_span_t key;
   } credit[ACT_JOBS + SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1 + ACT_CHILDREN];
   struct {
+    unsigned children;
     unsigned events, credit, last, failed, progress;
     unsigned char first_error;
   } frames[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
@@ -6334,6 +6335,18 @@ static shell_dep_error_t start_call(void *opaque, const char *source,
         (f->live_bytes && bytes > f->live_bytes))
       frame_note(a, call, SG_ACT_FRAME_PRESSURE, 0);
   }
+  if (f->countdown) {
+    if (!call->ranked || call->minor_rank)
+      return SHELL_DEP_EUNMODELED;
+    const shell_act_call_t *x = enclosing_frame(f, call);
+    if (x && (x->rank != call->rank + 1u || a->frames[x->depth].children))
+      frame_note(a, call, SG_ACT_FRAME_CHAIN, 0);
+  }
+  {
+    const shell_act_call_t *x = enclosing_frame(f, call);
+    if (x)
+      ++a->frames[x->depth].children;
+  }
   ++a->result.selected_calls;
   if (f->limit_calls && a->result.selected_calls > f->maximum_calls)
     frame_note(a, call, SG_ACT_FRAME_COUNT, 0);
@@ -6391,6 +6404,11 @@ close_call(void *opaque, const char *source, const shell_act_call_t *call,
     a->result.prior_status = a->frames[call->depth].first_error;
     frame_note(a, call, SG_ACT_FRAME_MASKED, 0);
   }
+  if (selected_frame(frame, call) && frame->countdown &&
+      ((completion.reason != ACT_RETURN &&
+        completion.reason != ACT_FALLTHROUGH) ||
+       a->frames[call->depth].children != (unsigned)(call->rank != 0)))
+    frame_note(a, call, SG_ACT_FRAME_CHAIN, completion.byte);
   if (selected_frame(frame, call) && frame->ordered_sweep &&
       a->frames[call->depth].events != call->entry.count)
     frame_note(a, call, SG_ACT_FRAME_ORDER, completion.byte);
