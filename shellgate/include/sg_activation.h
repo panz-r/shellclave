@@ -1910,7 +1910,7 @@ sg_act_paths_t sg_act_paths(const char *source, size_t length,
 Caller pairs public inputs. Compares sets of ordered projections, not
 probabilities, scheduling, or a full noninterference guarantee. Both
 ordinary policy walks must complete and be clear. A violated ordinary
-rule, missing model, concurrent request or budget exhaustion gives UNKNOWN.
+rule, missing model, unsupported concurrency or budget exhaustion gives UNKNOWN.
 NO_MATCH certifies the selected relation (default equality). MATCH refutes it.
 */
 typedef struct {
@@ -1948,6 +1948,9 @@ typedef struct {
                               selected ledger facts at exit. */
   bool posted; /* Include nonzero final posted balances in the same canonical
                   keyed projection. Requires invoice. */
+  bool private_workers; /* Allow hidden worker requests when only the parent is
+                           observable. No visible worker requests or worker open
+                           projections. No wall-clock claim. */
 } sg_act_view_t;
 typedef struct {
   sg_effect_status_t status;

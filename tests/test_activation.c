@@ -24015,7 +24015,52 @@ static void wait_choice_changes_the_live_conflict_frontier(void) {
   st_policy_free(z);
 }
 
+static void
+private_forks_never_serialize_worker_activity_as_public_events(void) {
+  const char *s =
+      "render A & a=$!; render B & b=$!; wait -n -p p \"$a\" \"$b\"; if [[ $p "
+      "== \"$a\" ]]; then inspect A; else inspect B; fi; wait";
+  shell_act_entry_t e = job_entry;
+  e.next_jobs = true;
+  e.saved_results = true;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  st_policy_t *p = shape("render *"), *b = shape("inspect *"),
+              *z = shape("failjob *");
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .role = SG_ACT_JOB},
+                       {.shape = b, .key = 1},
+                       {.shape = z, .key = 1, .role = SG_ACT_JOB, .raw = 7}};
+  sg_act_rule_t rule = {.forms = f, .count = 3};
+  sg_act_reap_t reap = {0};
+  rule.reap = &reap;
+  f[1].collect = true;
+  sg_act_public_t pub = {.label = 1, .fields = 1};
+  f[1].expose = &pub;
+  sg_act_paths_t paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.routes == 2);
+  const char *y =
+      "render B & b=$!; render A & a=$!; wait -n -p p \"$a\" \"$b\"; if [[ $p "
+      "== \"$a\" ]]; then inspect A; else inspect B; fi; wait";
+  sg_act_world_t left = {s, strlen(s), &e, &rule},
+                 right = {y, strlen(y), &e, &rule};
+  sg_act_view_t view = {.private_workers = true};
+  sg_act_difference_t d = sg_act_compare(&left, &right, &view);
+  CHECK(d.status == SG_EFFECT_NO_MATCH && d.left_unique == 2 &&
+        d.right_unique == 2);
+  view.invariant = true;
+  d = sg_act_compare(&left, &right, &view);
+  CHECK(d.status == SG_EFFECT_MATCH);
+  f[0].expose = &pub;
+  CHECK(sg_act_compare(&left, &right, &view).status == SG_EFFECT_UNKNOWN);
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  private_forks_never_serialize_worker_activity_as_public_events();
   wait_choice_changes_the_live_conflict_frontier();
   width_counts_workers_once_across_repeated_writes();
   vector_footprint_includes_the_final_expanded_key();

@@ -401,6 +401,8 @@ static shell_dep_error_t audit_open(void *opaque, const shell_act_open_t *q,
     sg_ledger_rewrite(a->ledger, q, &a->result);
   }
   if (a->trace && (a->trace->view->opens & (1u << q->dst))) {
+    if (q->worker)
+      return SHELL_DEP_EUNMODELED;
     unsigned state[] = {q->dst, q->mode, ok};
     shell_dep_error_t st = sg_trace_put(a->trace, 25, state, sizeof state);
     if (st)
@@ -3167,7 +3169,8 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
                             f.consume->check_start)))
     return SHELL_DEP_EUNMODELED;
   if (a->trace) {
-    if (r->stage || r->worker || f.helper)
+    if (r->stage || f.helper ||
+        (r->worker && (!a->trace->view->private_workers || f.expose)))
       return SHELL_DEP_EUNMODELED;
     if (f.expose) {
       st = sg_trace_request(a->trace, r, &f);
