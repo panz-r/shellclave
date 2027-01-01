@@ -1,6 +1,7 @@
 #include "shell_activation_internal.h"
 #include "shell_builtin_internal.h"
 #include "shell_case_pattern_internal.h"
+#include "shell_scalar_pattern_internal.h"
 #include <string.h>
 static bool piece_ref(const char *s, shell_source_span_t key, bool positional,
                       act_word_t *out) {
@@ -45,6 +46,22 @@ static bool projection(const char *s, unsigned at, unsigned end,
   if (split == end ||
       !piece_ref(s, (shell_source_span_t){at, split - at}, positional, &w))
     return false;
+  if (s[split] == '#' || s[split] == '%') {
+    unsigned first = split + 1;
+    bool longest = first < end && s[first] == s[split];
+    if (longest)
+      ++first;
+    if (first == end || end - first > SHELL_SCALAR_PATTERN_BYTES ||
+        !shell_scalar_trim_pattern(s + first, end - first))
+      return false;
+    w.other = w.role;
+    w.role = ACT_CASE_TRIM;
+    w.fallback = (shell_source_span_t){first, end - first};
+    w.alternate = s[split] == '#';
+    w.limited = longest;
+    *out = w;
+    return true;
+  }
   w.other = w.role;
   if (s[split] != ':' || split + 1 == end ||
       shell_ascii_in("-+=?", (unsigned char)s[split + 1]))
@@ -63,6 +80,32 @@ static bool projection(const char *s, unsigned at, unsigned end,
   w.fallback.length = (unsigned)limit;
   *out = w;
   return true;
+}
+static shell_dep_error_t trim_part(const char *s, act_word_t w, unsigned mode,
+                                   act_subject_t *part) {
+  shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
+  size_t count = shell_scalar_pattern_atoms(s + w.fallback.start,
+                                            w.fallback.length, atoms);
+  const char *b = part->bytes, *u = b;
+  size_t nb = part->length, nu = nb;
+  if (mode != SHELL_DEP_ENTRY_CHARACTERS_UTF8 &&
+      !shell_scalar_pattern_match(atoms, count, w.alternate, w.limited, false,
+                                  &b, &nb, NULL))
+    return SHELL_DEP_EUNMODELED;
+  if (mode != SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) {
+    if (!shell_scalar_valid_literal_utf8(u, nu) ||
+        !shell_scalar_pattern_match(atoms, count, w.alternate, w.limited, true,
+                                    &u, &nu, NULL))
+      return SHELL_DEP_EUNMODELED;
+    if (mode == SHELL_DEP_ENTRY_CHARACTERS_EITHER &&
+        (nu != nb || memcmp(u, b, nb)))
+      return SHELL_DEP_EUNMODELED;
+    b = u;
+    nb = nu;
+  }
+  part->bytes = b;
+  part->length = nb;
+  return SHELL_DEP_OK;
 }
 static shell_dep_error_t slice_part(act_word_t w, unsigned mode,
                                     act_subject_t *part) {
@@ -187,7 +230,7 @@ shell_dep_error_t act_case_parts(act_program_t *p, shell_source_span_t span,
 static shell_dep_error_t piece_value(const act_program_t *p, act_word_t w,
                                      const act_subject_t *frame,
                                      act_subject_t *out) {
-  if (w.role == ACT_CASE_LENGTH || w.role == ACT_CASE_SLICE)
+  if (w.role >= ACT_CASE_LENGTH && w.role <= ACT_CASE_TRIM)
     w.role = w.other;
   if (w.role == ACT_SIZE) {
     const act_array_t *map = act_array_get(frame->bindings, p->source, w.bytes);
@@ -247,6 +290,12 @@ shell_dep_error_t act_case_render(const act_program_t *p, unsigned start,
       return st;
     if (p->words[start + i].role == ACT_CASE_SLICE) {
       st = slice_part(p->words[start + i], frame->mode, &part);
+      if (st)
+        return st;
+    }
+    act_word_t op = p->words[start + i];
+    if (op.role == ACT_CASE_TRIM) {
+      st = trim_part(p->source, op, frame->mode, &part);
       if (st)
         return st;
     }

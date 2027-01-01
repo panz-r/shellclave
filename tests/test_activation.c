@@ -31948,7 +31948,20 @@ static void case_slice_parts(void) {
   CHECK(seen.count == 1 && s[seen.head[0]] == 'h');
 }
 
+static void case_trim_components(void) {
+  const char *s = "x=a/b/c; case \"${x#*/}:${x##*/}:${x%/*}:${x%%/*}\" in "
+                  "b/c:c:a/b:a) hit ;; *) miss ;; esac";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.case_dispatch = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && s[seen.head[0]] == 'h');
+}
+
 int main(void) {
+  case_trim_components();
   case_slice_parts();
   case_measure_parts();
   case_group_components();
