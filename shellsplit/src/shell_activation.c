@@ -1815,6 +1815,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           .command = op->head,
           .args = {projected.values.fields, projected.values.count},
           .ordinal = m->report.requests,
+          .masks_output_status =
+              op->capture.length && (op->declare_capture || op->exporting),
           .output = op->capture.length ? &output : NULL,
           .drain = op->kind == ACT_DRAIN,
           .character_mode = m->mode,
@@ -1873,8 +1875,14 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                                &lost);
         if (st != SHELL_DEP_OK)
           return st;
-        st = act_store(&m->jobs, p->source,
-                       (act_binding_t){.name = op->capture, .value = value});
+        act_binding_t assigned = {.name = op->capture, .value = value};
+        st = op->declare_capture
+                 ? act_declare(&m->jobs, p->source, assigned, m->stack.depth)
+                 : act_store(&m->jobs, p->source, assigned);
+        if (st == SHELL_DEP_OK && op->exporting)
+          st = act_export(&m->jobs, p->source, op->capture, true);
+        if (op->exporting || op->declare_capture)
+          raw = 0;
         if (st != SHELL_DEP_OK)
           return st;
         ++m->report.captures;
@@ -1925,7 +1933,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     current = act_complete(raw, p->errexit,
                            context.tested || compound || m->stage, false);
     current.compared = compared;
-    if (op->kind == ACT_REQUEST && !op->negated && !setup_failed)
+    if (op->kind == ACT_REQUEST && !op->negated && !setup_failed &&
+        !op->declare_capture && !op->exporting)
       current.producer = m->report.requests;
     if (!op->negated)
       current.forwarded = current.producer ? current.producer : forwarded;
@@ -3110,7 +3119,7 @@ static shell_dep_error_t capture_word(act_program_t *p, unsigned at,
   if (local && !function)
     return SHELL_DEP_EUNMODELED;
   bool builtin = spelling(s, inner.head, "printf");
-  if (!builtin && (local || exporting || p->io))
+  if (!builtin && p->io)
     return SHELL_DEP_EUNMODELED;
   if (builtin)
     inner.capture = name;

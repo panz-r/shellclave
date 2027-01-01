@@ -222,6 +222,7 @@ typedef struct {
  * interface never invokes the requested program. */
 typedef struct {
   const char *source;
+  bool masks_output_status; /* Local/export declaration, not bare assignment. */
   shell_act_output_t *output; /* NULL outside command substitution. */
   shell_source_span_t site, command;
   const shell_act_fds_t
