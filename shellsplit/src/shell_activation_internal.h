@@ -150,7 +150,7 @@ typedef enum { ACT_BIND_BYTES, ACT_BIND_JOB } act_binding_kind_t;
 typedef struct {
   shell_source_span_t name, value;
   act_binding_kind_t kind;
-  unsigned token;
+  unsigned token, scope; /* zero is the parent shell */
 } act_binding_t;
 typedef struct {
   uint32_t live, completed;
@@ -198,6 +198,14 @@ shell_dep_error_t act_expand_bound(const act_jobs_t *state, const char *source,
                                    shell_act_args_t args,
                                    const shell_source_span_t *iterator,
                                    act_values_t *out) SHELL_NONNULL(1, 2, 3, 7);
+
+/* A local declaration pushes a shadow only once per frame. Writes from
+ * nested functions update the nearest visible binding. Unwind preserves
+ * unrelated global writes even if created after the local declaration. */
+shell_dep_error_t act_declare(act_jobs_t *state, const char *s,
+                              act_binding_t binding, unsigned depth)
+    SHELL_NONNULL(1, 2);
+void act_unbind(act_jobs_t *state, unsigned depth) SHELL_NONNULL(1);
 
 /* Shared entry checks for deterministic and alternative-outcome runs. */
 shell_dep_error_t act_prepare(const char *source, size_t length,

@@ -1170,7 +1170,29 @@ static void actual_scalar_overwrites_and_unresolved_reads(void) {
   }
 }
 
+static void local_unwind_preserves_interleaved_global_writes(void) {
+  act_jobs_t t = {0};
+  const char *s = "xyABC";
+  act_binding_t v = {.name = FIELD(0, 1), .value = FIELD(2, 1)};
+  CHECK(act_store(&t, s, v) == SHELL_DEP_OK);
+  v.value.start = 3;
+  CHECK(act_declare(&t, s, v, 1) == SHELL_DEP_OK &&
+        act_declare(&t, s, v, 1) == SHELL_DEP_OK && t.bindings == 2);
+  v.value.start = 4;
+  CHECK(act_declare(&t, s, v, 2) == SHELL_DEP_OK);
+  act_binding_t copy = *act_lookup(&t, s, v.name);
+  copy.name = FIELD(1, 1);
+  CHECK(act_store(&t, s, copy) == SHELL_DEP_OK &&
+        act_lookup(&t, s, copy.name)->scope == 0);
+  act_unbind(&t, 2);
+  CHECK(act_lookup(&t, s, v.name)->value.start == 3);
+  act_unbind(&t, 1);
+  CHECK(act_lookup(&t, s, v.name)->value.start == 2 &&
+        act_lookup(&t, s, copy.name)->value.start == 4);
+}
+
 int main(void) {
+  local_unwind_preserves_interleaved_global_writes();
   actual_scalar_overwrites_and_unresolved_reads();
   zero_trip_preserves_previous_iterator();
   worker_state_keeps_parent_bytes_after_return();

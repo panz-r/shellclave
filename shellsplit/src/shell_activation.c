@@ -1082,9 +1082,12 @@ const act_binding_t *act_lookup(const act_jobs_t *state, const char *s,
 }
 shell_dep_error_t act_store(act_jobs_t *state, const char *s, act_binding_t b) {
   const act_binding_t *prior = act_lookup(state, s, b.name);
-  if (prior)
+  /* Scope is a property of the destination, never the source of a copy. */
+  if (prior) {
+    b.scope = prior->scope;
     state->saved[prior - state->saved] = b;
-  else {
+  } else {
+    b.scope = 0;
     if (state->bindings == ACT_OPS)
       return SHELL_DEP_ETRUNC;
     state->saved[state->bindings++] = b;
@@ -1110,6 +1113,30 @@ shell_dep_error_t act_expand_bound(const act_jobs_t *state, const char *s,
     plan[i] = (act_word_t){.role = ACT_LITERAL, .bytes = binding->value};
   }
   return act_expand(plan, count, args, iterator, out);
+}
+
+shell_dep_error_t act_declare(act_jobs_t *state, const char *s,
+                              act_binding_t binding, unsigned depth) {
+  if (!depth)
+    return SHELL_DEP_EUNMODELED;
+  const act_binding_t *current = act_lookup(state, s, binding.name);
+  if (current && current->scope == depth)
+    return act_store(state, s, binding);
+  if (state->bindings == ACT_OPS)
+    return SHELL_DEP_ETRUNC;
+  binding.scope = depth;
+  state->saved[state->bindings++] = binding;
+  return SHELL_DEP_OK;
+}
+void act_unbind(act_jobs_t *state, unsigned depth) {
+  unsigned keep = 0;
+  for (unsigned i = 0; i < state->bindings; ++i)
+    if (state->saved[i].scope != depth) {
+      if (keep != i)
+        state->saved[keep] = state->saved[i];
+      ++keep;
+    }
+  state->bindings = keep;
 }
 
 shell_dep_error_t act_prepare(const char *s, size_t n,
