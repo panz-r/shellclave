@@ -48,7 +48,7 @@ static SHELL_NONNULL(1, 2) void witness(sg_act_result_t *result,
 shell_dep_error_t sg_ledger_begin(sg_ledger_t *l, const sg_act_ledger_t *q,
                                   const char *s, size_t size,
                                   sg_act_result_t *result) {
-  if (q->settle && !q->invoice)
+  if ((q->settle || q->no_excess) && !q->invoice)
     return SHELL_DEP_EUNMODELED;
   if (q->seed_count > SHELL_ACT_EVENTS)
     return SHELL_DEP_ETRUNC;
@@ -192,6 +192,12 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
     if (add > UINT64_MAX - row->posted)
       return SHELL_DEP_ETRUNC;
     row->posted += add;
+  }
+  if (q->no_excess && row->posted > row->expected &&
+      result->finding == SG_ACT_CLEAR) {
+    witness(result, r, row->key, SG_ACT_RESOURCE_EXCESS, 0);
+    result->expected_units = row->expected;
+    result->posted_units = row->posted;
   }
   if (commits)
     row->facts = (row->facts & ~x->clear) | x->set;
