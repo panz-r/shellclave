@@ -5683,7 +5683,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       shell_source_span_t n = r->words[1].bytes;
       if (p->indexed_arrays && n.start &&
           (s[n.start - 1] == '\'' || s[n.start - 1] == '"') &&
-          act_array_target(s, n, &op.prefix)) {
+          (act_array_target(s, n, &op.prefix) ||
+           (p->numbers && act_computed_target(s, n, &op.prefix)))) {
         op.kind = ACT_ARRAY_ERASE;
         op.head = op.prefix.bytes;
       } else {
@@ -6022,7 +6023,8 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       if (!target.start ||
           (p->source[target.start - 1] != '\'' &&
            p->source[target.start - 1] != '"') ||
-          !act_array_target(p->source, target, &op.prefix))
+          (!act_array_target(p->source, target, &op.prefix) &&
+           !(p->numbers && act_computed_target(p->source, target, &op.prefix))))
         return SHELL_DEP_EUNMODELED;
     }
     if (op.kind == ACT_BATCH &&
