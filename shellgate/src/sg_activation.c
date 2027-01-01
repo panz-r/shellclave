@@ -934,6 +934,9 @@ counter_event(void *opaque, const shell_act_iteration_t *v,
     return SHELL_DEP_OK;
   if (phase == SHELL_ARITH_FOR_INITIALIZE)
     ++a->result.counted_loops;
+  if (phase == SHELL_ARITH_FOR_CONDITION && !value->value && !v->pass &&
+      q->require_body)
+    counter_note(a, v, ordinal, 0, SG_ACT_COUNTER_TRIPS);
   if (phase != SHELL_ARITH_FOR_CONDITION || !value->value)
     return SHELL_DEP_OK;
   if (!v->measured)

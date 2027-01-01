@@ -1487,6 +1487,8 @@ typedef struct {
   int64_t start, step;
   /* Limit trips per dynamic loop, including break and return. */
   unsigned trip_limit;
+  /* Require a body entry for each reached instance. */
+  bool require_body;
 } sg_act_counter_t;
 /* One exact loop site in the same immutable source bank. A dynamic
  * body entry starts fresh evidence. Guard probes are not body entries.
