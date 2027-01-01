@@ -31935,7 +31935,21 @@ static void case_measure_parts(void) {
         SHELL_DEP_EUNMODELED);
 }
 
+static void case_slice_parts(void) {
+  const char *s = "f(){ x=éalpha; case \"${x:1:2}:${1: -3}\" in al:eta) hit ;; "
+                  "*) miss ;; esac; }; f beta";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.case_dispatch = true;
+  e.character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(seen.count == 1 && s[seen.head[0]] == 'h');
+}
+
 int main(void) {
+  case_slice_parts();
   case_measure_parts();
   case_group_components();
   case_array_parts();

@@ -35,6 +35,65 @@ static bool piece_ref(const char *s, shell_source_span_t key, bool positional,
   *out = (act_word_t){.role = ACT_NAMED, .bytes = key};
   return true;
 }
+static bool projection(const char *s, unsigned at, unsigned end,
+                       bool positional, act_word_t *out) {
+  unsigned split = at;
+  while (split < end &&
+         (s[split] == '_' || shell_ascii_alnum((unsigned char)s[split])))
+    ++split;
+  act_word_t w;
+  if (split == end ||
+      !piece_ref(s, (shell_source_span_t){at, split - at}, positional, &w))
+    return false;
+  w.other = w.role;
+  if (s[split] != ':' || split + 1 == end ||
+      shell_ascii_in("-+=?", (unsigned char)s[split + 1]))
+    return false;
+  size_t offset, limit = 0;
+  bool neg, bounded, back;
+  if (!shell_scalar_constant_substring(s, end, split + 1, &offset, &neg,
+                                       &bounded, &limit, &back) ||
+      offset > UINT32_MAX || limit > UINT32_MAX)
+    return false;
+  w.role = ACT_CASE_SLICE;
+  w.length = (unsigned)offset;
+  w.limited = bounded;
+  w.alternate = neg;
+  w.nonempty = back;
+  w.fallback.length = (unsigned)limit;
+  *out = w;
+  return true;
+}
+static shell_dep_error_t slice_part(act_word_t w, unsigned mode,
+                                    act_subject_t *part) {
+  size_t first = 0, last = 0;
+  if (mode != SHELL_DEP_ENTRY_CHARACTERS_UTF8 &&
+      !shell_scalar_slice_indices(w.length, w.alternate, w.limited,
+                                  w.fallback.length, w.nonempty, part->length,
+                                  &first, &last))
+    return SHELL_DEP_EUNMODELED;
+  if (mode != SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) {
+    shell_scalar_character_bounds_t b;
+    size_t lo, hi, x, y;
+    if (!shell_scalar_character_bounds(part->bytes, part->length, &b))
+      return SHELL_DEP_ETRUNC;
+    if (!b.utf8_valid || !shell_scalar_slice_indices(
+                             w.length, w.alternate, w.limited,
+                             w.fallback.length, w.nonempty, b.lower, &lo, &hi))
+      return SHELL_DEP_EUNMODELED;
+    if (!shell_scalar_utf8_slice(part->bytes, part->length, &b, lo, hi, &x, &y))
+      return SHELL_DEP_ETRUNC;
+    if (mode == SHELL_DEP_ENTRY_CHARACTERS_EITHER &&
+        (last - first != y - x ||
+         memcmp(part->bytes + first, part->bytes + x, y - x)))
+      return SHELL_DEP_EUNMODELED;
+    first = x;
+    last = y;
+  }
+  part->bytes += first;
+  part->length = last - first;
+  return SHELL_DEP_OK;
+}
 shell_dep_error_t act_case_parts(act_program_t *p, shell_source_span_t span,
                                  bool positional, act_op_t *op) {
   const char *s = p->source;
@@ -68,6 +127,12 @@ shell_dep_error_t act_case_parts(act_program_t *p, shell_source_span_t span,
             (w.role == ACT_INDEX || w.role == ACT_NAMED)) {
           w.other = w.role;
           w.role = ACT_CASE_LENGTH;
+          p->words[p->used++] = w;
+          at = close + 1;
+          continue;
+        }
+        if (close < end && s[close] == '}' &&
+            projection(s, at, close, positional, &w)) {
           p->words[p->used++] = w;
           at = close + 1;
           continue;
@@ -122,7 +187,7 @@ shell_dep_error_t act_case_parts(act_program_t *p, shell_source_span_t span,
 static shell_dep_error_t piece_value(const act_program_t *p, act_word_t w,
                                      const act_subject_t *frame,
                                      act_subject_t *out) {
-  if (w.role == ACT_CASE_LENGTH)
+  if (w.role == ACT_CASE_LENGTH || w.role == ACT_CASE_SLICE)
     w.role = w.other;
   if (w.role == ACT_SIZE) {
     const act_array_t *map = act_array_get(frame->bindings, p->source, w.bytes);
@@ -180,6 +245,11 @@ shell_dep_error_t act_case_render(const act_program_t *p, unsigned start,
     shell_dep_error_t st = piece_value(p, p->words[start + i], frame, &part);
     if (st)
       return st;
+    if (p->words[start + i].role == ACT_CASE_SLICE) {
+      st = slice_part(p->words[start + i], frame->mode, &part);
+      if (st)
+        return st;
+    }
     char digits[3 * sizeof(size_t)];
     if (p->words[start + i].role == ACT_CASE_LENGTH) {
       size_t n = part.length;
