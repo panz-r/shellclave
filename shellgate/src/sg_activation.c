@@ -1702,10 +1702,12 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     if (st != SHELL_DEP_OK)
       return st;
   }
-  if (r->stage) {
+  if (r->stage || (a->rule->branch && a->rule->branch->producer_key)) {
     a->stage_keys[r->ordinal].site = r->site;
     a->stage_keys[r->ordinal].known = f.keyed;
     a->stage_keys[r->ordinal].key = f.key;
+  }
+  if (r->stage) {
     bool exclusive = a->rule->pipeline->exclusive_access;
     if (exclusive || a->rule->pipeline->disjoint_writes) {
       if (!f.writes_known || (exclusive && (!f.access || f.access->walk)))
@@ -1968,8 +1970,19 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     const shell_act_decision_t *d = governing(r, q->owner);
     if (!d || !branch_allowed(q, d))
       note(a, SG_ACT_BRANCH_SCOPE, r->site, r->ordinal);
-    else
+    else {
+      if (q->producer_key) {
+        unsigned src = q->comparison ? d->compared : d->producer;
+        if (src && (!a->stage_keys[src - 1u].known || !f.keyed))
+          return SHELL_DEP_EUNMODELED;
+        if (!src || !key_equal(r->source, f.key, a->stage_keys[src - 1u].key)) {
+          if (src && a->result.finding == SG_ACT_CLEAR)
+            a->result.other_ordinal = src - 1u;
+          note(a, SG_ACT_BRANCH_KEY, r->site, r->ordinal);
+        }
+      }
       ++a->branch_events[d->identity];
+    }
   }
   if (f.input_event && a->rule->input) {
     st = input_event(a, r, &f);

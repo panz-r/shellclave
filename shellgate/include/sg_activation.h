@@ -678,6 +678,10 @@ typedef struct {
    * a failed if without else, and early transfers. A terminating
    * loop guard has no selected body. Blocked is not completion. */
   bool require_event;
+  /* A selected event must carry the same declared key as the raw
+   * guard request, or the sole externally attributed comparison
+   * operand when comparison is enabled. Missing key models are unknown. */
+  bool producer_key, comparison;
 } sg_act_branch_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -899,6 +903,7 @@ typedef enum {
   SG_ACT_FRAME_RESULT,
   SG_ACT_INPUT_KEY,
   SG_ACT_BRANCH_SCOPE,
+  SG_ACT_BRANCH_KEY,
   SG_ACT_BRANCH_MISSING,
   SG_ACT_INPUT_SUFFIX,
   SG_ACT_INPUT_ORDER,
