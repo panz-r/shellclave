@@ -4095,6 +4095,9 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
            min_arms = UINT32_MAX, max_arms = 0, max_forced = 0;
   unsigned char choices[2 * SHELL_ACT_EVENTS + 2 * ACT_STEPS + 1] = {0};
   uint32_t may_pending = 0, must_pending = UINT32_MAX;
+  uint32_t may_collected = 0, must_collected = UINT32_MAX, may_due = 0,
+           must_due = UINT32_MAX;
+  unsigned max_backlog = 0;
   uint64_t may_live = 0, must_live = UINT64_MAX, may_durable = 0,
            must_durable = UINT64_MAX;
   uint64_t min_elapsed = UINT64_MAX, max_elapsed = 0;
@@ -4193,6 +4196,12 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       max_exposure = a.result.peak_outstanding;
     may_pending |= a.result.report.pending;
     must_pending &= a.result.report.pending;
+    may_collected |= a.result.collected;
+    must_collected &= a.result.collected;
+    may_due |= a.result.due;
+    must_due &= a.result.due;
+    if (a.result.peak_backlog > max_backlog)
+      max_backlog = a.result.peak_backlog;
     may_live |= a.result.state;
     must_live &= a.result.state;
     may_durable |= a.result.durable;
@@ -4266,6 +4275,11 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
       result.complete = true;
       result.may_pending = may_pending;
       result.must_pending = must_pending;
+      result.may_collected = may_collected;
+      result.must_collected = must_collected;
+      result.may_due = may_due;
+      result.must_due = must_due;
+      result.max_backlog = max_backlog;
       result.may_live = may_live;
       result.must_live = must_live;
       result.may_durable = may_durable;
