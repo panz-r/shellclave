@@ -4543,3 +4543,18 @@ bool shell_act_cell_current(const shell_act_request_t *r,
          act_array_find(map, r->source, v->subscript, &hit) == SHELL_DEP_OK &&
          hit && hit->version == v->cell_version;
 }
+
+shell_dep_error_t shell_act_capture(const char *bank, size_t size,
+                                    shell_source_span_t bytes,
+                                    shell_source_span_t *value,
+                                    unsigned *lost) {
+  if (bytes.start > size || bytes.length > size - bytes.start ||
+      memchr(bank + bytes.start, 0, bytes.length))
+    return SHELL_DEP_EUNMODELED;
+  unsigned initial = bytes.length;
+  while (bytes.length && bank[bytes.start + (size_t)bytes.length - 1] == '\n')
+    --bytes.length;
+  *lost = initial - bytes.length;
+  *value = bytes;
+  return SHELL_DEP_OK;
+}

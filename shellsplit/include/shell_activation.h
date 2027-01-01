@@ -516,6 +516,15 @@ shell_dep_error_t shell_act_analyze(const char *source, size_t length,
 bool shell_act_cell_current(const shell_act_request_t *request,
                             const shell_act_iteration_t *visit)
     SHELL_NONNULL(1, 2);
+
+/* Validate the output span against an immutable byte bank of size bytes.
+ * Project the Bash command-substitution value and number of discarded
+ * terminal LF bytes into disjoint destinations. Refuse NUL-bearing output.
+ * On refusal neither destination is changed. */
+shell_dep_error_t shell_act_capture(const char *bank, size_t size,
+                                    shell_source_span_t bytes,
+                                    shell_source_span_t *value, unsigned *lost)
+    SHELL_NONNULL(1, 4, 5);
 #ifdef __cplusplus
 }
 #endif

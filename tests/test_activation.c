@@ -16116,7 +16116,27 @@ static void precision_removes_only_unemitted_marked_bytes(void) {
   CHECK(got.finding == SG_ACT_WRITE_VALUE);
 }
 
+static void capture_projection_preserves_interior_bytes_and_rejects_nul(void) {
+  const char bank[] = "a\nb\r\n\n\0";
+  shell_source_span_t value = FIELD(50, 5);
+  unsigned lost = 0;
+  CHECK(shell_act_capture(bank, 7, FIELD(0, 6), &value, &lost) ==
+            SHELL_DEP_OK &&
+        lost == 2 && value.start == 0 && value.length == 4);
+  CHECK(shell_act_capture(bank, 7, FIELD(4, 2), &value, &lost) ==
+            SHELL_DEP_OK &&
+        lost == 2 && !value.length && value.start == 4);
+  CHECK(shell_act_capture(bank, 7, FIELD(2, 5), &value, &lost) ==
+        SHELL_DEP_EUNMODELED);
+  CHECK(shell_act_capture(bank, 7, FIELD(8, 0), &value, &lost) ==
+        SHELL_DEP_EUNMODELED);
+  CHECK(shell_act_capture(bank, 7, FIELD(1, 0), &value, &lost) ==
+            SHELL_DEP_OK &&
+        !lost && !value.length);
+}
+
 int main(void) {
+  capture_projection_preserves_interior_bytes_and_rejects_nul();
   precision_removes_only_unemitted_marked_bytes();
   format_origin_not_equal_format_text();
   output_budget_counts_actual_bytes_not_characters();
