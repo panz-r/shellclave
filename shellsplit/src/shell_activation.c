@@ -831,7 +831,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           return SHELL_DEP_OK;
         }
         if (p->on_join)
-          p->on_join(m->context, prior & ~m->jobs.live);
+          p->on_join(m->context, prior & ~m->jobs.live, op->site,
+                     m->report.requests);
         raw = joined.byte;
       }
       if (st != SHELL_DEP_OK)

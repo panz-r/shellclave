@@ -2010,7 +2010,10 @@ static void fork_clock(void *opaque, unsigned token, shell_source_span_t site,
     note(a, SG_ACT_WINDOW, site, ordinal);
   a->finish[token - 1u] = a->clock;
 }
-static void join_clock(void *opaque, uint32_t retired) {
+static void join_clock(void *opaque, uint32_t retired, shell_source_span_t site,
+                       unsigned ordinal) {
+  if (!retired)
+    return;
   audit_t *a = opaque;
   while (retired) {
     uint64_t t = a->finish[shell_ctz64(retired)];
@@ -2018,6 +2021,11 @@ static void join_clock(void *opaque, uint32_t retired) {
       a->clock = t;
     retired &= retired - 1u;
   }
+  a->clock += a->rule->window->barrier;
+  if (a->clock > a->result.elapsed)
+    a->result.elapsed = a->clock;
+  if (a->clock > a->rule->window->limit)
+    note(a, SG_ACT_WINDOW, site, ordinal);
 }
 static shell_dep_error_t measure(audit_t *a, const shell_act_request_t *r,
                                  const sg_act_selection_t *form) {

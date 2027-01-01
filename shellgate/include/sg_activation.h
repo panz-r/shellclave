@@ -263,6 +263,8 @@ typedef struct {
   uint64_t work_limit;
   /* Serialize this overhead before each ordinary worker starts. */
   uint32_t submission;
+  /* Fixed post-wait overhead only if a job was retired. */
+  uint32_t barrier;
 } sg_act_window_t;
 /* Borrow immutable service declarations throughout analysis. Each bit
  * denotes one independent policy fact, not a shell or filesystem fact.
