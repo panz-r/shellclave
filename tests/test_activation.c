@@ -1441,7 +1441,34 @@ static void registered_value_is_a_snapshot_not_a_live_slot(void) {
         early.registered.length == 1);
 }
 
+static void typed_exit_dispatch_does_not_replace_script_status(void) {
+  act_program_t p = {
+      .source = "xABr",
+      .count = 4,
+      .ops = {{.kind = ACT_ASSIGN, .head = FIELD(0, 1)},
+              {.kind = ACT_TRAP,
+               .value = ACT_EXIT_CAPTURE,
+               .words = 1,
+               .head = FIELD(3, 1)},
+              {.kind = ACT_ASSIGN, .head = FIELD(0, 1), .words = 2},
+              {.kind = ACT_FIXED, .value = 19}},
+      .words = {{.bytes = FIELD(1, 1)},
+                {.bytes = FIELD(0, 1)},
+                {.bytes = FIELD(2, 1)}}};
+  seen_t seen = {.status = {7}};
+  shell_act_report_t report;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.count == 1 && seen.arg[0] == 1 && report.action_ran &&
+        report.before_action == 19 && report.action_raw == 7 &&
+        report.status == 19);
+  p.ops[1].value = ACT_EXIT_LOOKUP;
+  seen = (seen_t){0};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        seen.arg[0] == 2 && report.status == 19);
+}
+
 int main(void) {
+  typed_exit_dispatch_does_not_replace_script_status();
   registered_value_is_a_snapshot_not_a_live_slot();
   action_decoder_preserves_two_expansion_times();
   byte_cap_is_not_a_character_cap();

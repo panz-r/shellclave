@@ -141,6 +141,7 @@ typedef struct {
   shell_act_report_t report;
   act_stack_t stack;
   act_jobs_t jobs;
+  act_registration_t registration;
   unsigned mode;
   /* One reusable save area. Nested asynchronous submissions are not
    * admitted; synchronous nested frames see the same worker state. */
@@ -207,6 +208,20 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     if (op->negated)
       context.tested = true;
     unsigned char raw = op->value;
+    if (op->kind == ACT_TRAP) {
+      if (m->worker || m->stack.depth || p->errexit)
+        return SHELL_DEP_EUNMODELED;
+      act_action_t action = {.kind = (act_action_kind_t)op->value,
+                             .name = p->words[op->words].bytes,
+                             .command = op->head,
+                             .site = op->site};
+      shell_dep_error_t st =
+          act_register(&m->jobs, p->source, &action, &m->registration);
+      if (st != SHELL_DEP_OK)
+        return st;
+      current = (act_completion_t){0};
+      continue;
+    }
     if (op->kind == ACT_ASSIGN || op->kind == ACT_LOCAL) {
       const act_word_t *rhs = p->words + op->words;
       act_binding_t b = {.name = op->head};
@@ -430,6 +445,37 @@ shell_dep_error_t act_analyze(const act_program_t *p, shell_act_model_fn model,
   m.report.launches = m.jobs.issued;
   m.report.pending = m.jobs.live;
   m.report.peak_pending = m.jobs.peak;
+  const act_registration_t *reg = &m.registration;
+  if (reg->action.kind == ACT_EXIT_CAPTURE ||
+      reg->action.kind == ACT_EXIT_LOOKUP) {
+    if (m.report.requests == SHELL_ACT_EVENTS || m.report.steps == ACT_STEPS)
+      return SHELL_DEP_ETRUNC;
+    shell_source_span_t field;
+    st = act_exit_field(&m.jobs, p->source, reg, &field);
+    if (st != SHELL_DEP_OK)
+      return st;
+    shell_act_request_t request = {.source = p->source,
+                                   .site = reg->action.site,
+                                   .command = reg->action.command,
+                                   .args = {&field, 1},
+                                   .ordinal = m.report.requests,
+                                   .character_mode = m.mode,
+                                   .live = m.jobs.live,
+                                   .exit_action = true,
+                                   .captured =
+                                       reg->action.kind == ACT_EXIT_CAPTURE,
+                                   .registered_known = reg->known,
+                                   .action_name = reg->action.name,
+                                   .registered = reg->registered,
+                                   .incoming_exit = result.byte};
+    m.report.before_action = result.byte;
+    st = model(&request, &m.report.action_raw, context);
+    if (st != SHELL_DEP_OK)
+      return st;
+    ++m.report.requests;
+    ++m.report.steps;
+    m.report.action_ran = true;
+  }
   m.report.status = result.byte;
   m.report.aborted = result.reason == ACT_ABORT;
   *out = m.report;

@@ -71,6 +71,7 @@ typedef enum {
   ACT_REQUEST,
   ACT_FIXED,
   ACT_CALL,
+  ACT_TRAP,
   ACT_ASSIGN,
   ACT_LOCAL,
   ACT_SAVE_JOB,

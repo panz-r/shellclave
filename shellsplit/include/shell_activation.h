@@ -38,6 +38,10 @@ typedef struct {
   uint32_t live;
   unsigned activation; /* Zero at root, otherwise the dynamic call identity. */
   bool tested;
+  /* Separate registration snapshot and actual execution argument. */
+  bool exit_action, captured, registered_known;
+  shell_source_span_t action_name, registered;
+  unsigned char incoming_exit;
 } shell_act_request_t;
 typedef shell_dep_error_t (*shell_act_model_fn)(
     const shell_act_request_t *request, unsigned char *raw, void *context);
@@ -57,6 +61,8 @@ typedef struct {
   uint32_t pending;
   unsigned char status;
   bool aborted;
+  bool action_ran;
+  unsigned char before_action, action_raw;
 } shell_act_report_t;
 
 /* Opt-in static evaluation of bounded activation sources, not execution
