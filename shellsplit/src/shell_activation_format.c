@@ -86,6 +86,18 @@ shell_dep_error_t shell_act_format(const char *bank, size_t size,
           return SHELL_DEP_ETRUNC;
         continue;
       }
+      if (s[i] == 'c') {
+        char ch = 0;
+        if (next < args.count) {
+          shell_source_span_t x = args.fields[next++];
+          if (x.length)
+            ch = bank[x.start];
+        } else
+          b.missing++;
+        if (!append(&b, &ch, 1))
+          return SHELL_DEP_ETRUNC;
+        continue;
+      }
       if (s[i] != 's' && s[i] != 'b')
         return SHELL_DEP_EUNMODELED;
       if (next == args.count) {

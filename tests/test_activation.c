@@ -18430,7 +18430,17 @@ static void cancellation_drops_the_format_suffix(void) {
         (b.cancelled && b.consumed == 2));
 }
 
+static void byte_conversions_preserve_explicit_empties(void) {
+  const char *s = "%c%c%calpha";
+  shell_source_span_t fields[] = {FIELD(0, 6), FIELD(6, 5), FIELD(11, 0)};
+  shell_act_bytes_t b = {.length = 42};
+  CHECK(shell_act_format(s, strlen(s), (shell_act_args_t){fields, 3}, &b) ==
+        SHELL_DEP_OK);
+  CHECK(b.length == 3 && !memcmp(b.bytes, "a\000\000", 3) && (b.missing == 1));
+}
+
 int main(void) {
+  byte_conversions_preserve_explicit_empties();
   cancellation_drops_the_format_suffix();
   binary_operands_do_not_reparse_percent();
   format_bytes_keep_nul_boundaries();
