@@ -744,6 +744,9 @@ is borrowed immutable through evaluation. Every next state must be in range. */
 typedef struct {
   unsigned count;
   const unsigned char *next;
+  const unsigned char
+      *observe; /* Optional count labels observed by this operation on its entry
+                   state. Require invariance to reordering. */
 } sg_act_map_t;
 /* A complete direct invocation model for one atomic operation on an
 exact nonempty form.key. A nonzero family selects an independent

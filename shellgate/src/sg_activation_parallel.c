@@ -7,7 +7,9 @@ static SHELL_NONNULL(1, 2) bool commute(const sg_parallel_event_t *a,
   if (a->map) {
     const unsigned char *x = a->map->next, *y = b->map->next;
     for (unsigned j = 0; j < a->map->count; ++j)
-      if (x[y[j]] != y[x[j]])
+      if (x[y[j]] != y[x[j]] ||
+          (a->map->observe && a->map->observe[j] != a->map->observe[y[j]]) ||
+          (b->map->observe && b->map->observe[j] != b->map->observe[x[j]]))
         return false;
     return true;
   }
