@@ -147,6 +147,7 @@ typedef struct {
   unsigned reading, read_depth;
   uint32_t active_files;
   shell_act_args_t read_args;
+  bool temporary, inherited_frame;
   unsigned mode;
   /* One reusable save area. Nested asynchronous submissions are not
    * admitted; synchronous nested frames see the same worker state. */
@@ -168,7 +169,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         frame ? (shell_act_args_t){frame->values.fields + frame->offset,
                                    frame->values.count - frame->offset}
               : (shell_act_args_t){0};
-    if (m->reading && m->read_depth == m->stack.depth)
+    if (m->reading && m->read_depth == m->stack.depth &&
+        (m->temporary || !m->inherited_frame))
       args = m->read_args;
     if (m->report.steps == ACT_STEPS)
       return SHELL_DEP_ETRUNC;
@@ -404,11 +406,19 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       frame->offset = 0;
       raw = 0;
     } else if (op->kind == ACT_SHIFT) {
-      if (!frame)
+      bool local_args = m->reading && m->read_depth == m->stack.depth;
+      if (local_args && !m->temporary && m->inherited_frame)
+        local_args = false;
+      if (local_args ? !m->temporary : !frame)
         return SHELL_DEP_EUNMODELED;
       raw = op->value > args.count ? 1u : 0u;
-      if (!raw)
-        frame->offset += op->value;
+      if (!raw) {
+        if (local_args) {
+          m->read_args.fields += op->value;
+          m->read_args.count -= op->value;
+        } else
+          frame->offset += op->value;
+      }
     } else if (op->kind == ACT_LOCALE) {
       m->mode = op->value;
       raw = 0;
@@ -443,6 +453,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       m->active_files |= bit;
       unsigned prior = m->reading, depth = m->read_depth;
       shell_act_args_t old = m->read_args;
+      bool saved_temp = m->temporary, saved_frame = m->inherited_frame;
+      m->inherited_frame =
+          m->stack.depth && (!prior || depth != m->stack.depth);
+      m->temporary = values.count > 1;
       if (!(m->report.read_set & bit))
         m->report.first_read[file] = op->site;
       m->report.read_set |= bit;
@@ -459,6 +473,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       m->reading = prior;
       m->read_depth = depth;
       m->read_args = old;
+      m->temporary = saved_temp;
+      m->inherited_frame = saved_frame;
       if (st != SHELL_DEP_OK)
         return st;
       if (child.reason != ACT_FALLTHROUGH && child.reason != ACT_RETURN) {
@@ -1997,7 +2013,7 @@ shell_dep_error_t act_bank_compile(act_program_t *p,
     for (unsigned k = p->ranges[j].begin; k < p->count; ++k) {
       const act_op_t *op = p->ops + k;
       if (op->kind == ACT_LOCAL || op->kind == ACT_REPLACE ||
-          op->kind == ACT_SHIFT || op->kind == ACT_TRAP)
+          op->kind == ACT_TRAP)
         return SHELL_DEP_EUNMODELED;
     }
     p->ranges[j].end = p->count;
