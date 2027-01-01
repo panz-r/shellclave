@@ -503,7 +503,30 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           .levels = level};
       break;
     }
-    if (op->kind == ACT_IF) {
+    if (op->kind == ACT_CASE) {
+      act_subject_t selector;
+      shell_dep_error_t st = act_subject(p->source, &m->jobs,
+                                         p->words + op->words, args, &selector);
+      if (st != SHELL_DEP_OK)
+        return st;
+      unsigned at;
+      st = act_next_arm(p, body, op->end, &selector, &at);
+      if (st != SHELL_DEP_OK)
+        return st;
+      raw = 0;
+      if (at < op->end) {
+        const act_op_t *arm = p->ops + at;
+        act_completion_t branch = current;
+        st = walk(m, at + 1u, arm->end, context.tested, iterator, &branch);
+        if (st != SHELL_DEP_OK)
+          return st;
+        if (branch.reason != ACT_FALLTHROUGH) {
+          *out = branch;
+          return SHELL_DEP_OK;
+        }
+        raw = arm->end == at + 1u ? 0 : branch.byte;
+      }
+    } else if (op->kind == ACT_IF) {
       act_completion_t branch = current;
       shell_dep_error_t st =
           walk(m, body, op->then_start, true, iterator, &branch);
@@ -958,9 +981,9 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
      * A function invocation, in contrast, is a new simple command. */
     if (op->negated)
       raw = raw ? 0u : 1u;
-    bool compound = op->kind == ACT_IF || op->kind == ACT_FOR ||
-                    op->kind == ACT_LIST || op->kind == ACT_WHILE ||
-                    op->kind == ACT_UNTIL;
+    bool compound = op->kind == ACT_CASE || op->kind == ACT_IF ||
+                    op->kind == ACT_FOR || op->kind == ACT_LIST ||
+                    op->kind == ACT_WHILE || op->kind == ACT_UNTIL;
     current = act_complete(raw, p->errexit, context.tested || compound, false);
     if (current.reason != ACT_FALLTHROUGH)
       break;

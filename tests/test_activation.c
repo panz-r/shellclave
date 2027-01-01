@@ -6404,7 +6404,31 @@ static void case_first_match_skips_nested_headers(void) {
   CHECK(act_next_arm(&p, 1, 6, &v, &found) == SHELL_DEP_OK && found == 5);
 }
 
+static void typed_case_has_one_selected_body(void) {
+  act_program_t p = {.source = "ABA)B)xy",
+                     .count = 5,
+                     .ops = {{.kind = ACT_CASE, .end = 5},
+                             {.kind = ACT_ARM, .head = FIELD(2, 2), .end = 3},
+                             {.head = FIELD(6, 1)},
+                             {.kind = ACT_ARM, .head = FIELD(4, 2), .end = 5},
+                             {.head = FIELD(7, 1)}},
+                     .words = {{.bytes = FIELD(0, 1)}}};
+  seen_t seen = {.status = {27, 63}};
+  shell_act_report_t report;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        report.status == 27 && seen.count == 1 && seen.head[0] == 6);
+  p.words[0].bytes = FIELD(1, 1);
+  seen = (seen_t){.status = {17}};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        report.status == 17 && seen.head[0] == 7);
+  p.words[0].bytes = FIELD(6, 1);
+  seen = (seen_t){0};
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        !report.status && !seen.count);
+}
+
 int main(void) {
+  typed_case_has_one_selected_body();
   case_first_match_skips_nested_headers();
   case_alternatives_preserve_quoted_literals();
   case_subject_is_stable_across_reassignment();
