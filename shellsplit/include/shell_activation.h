@@ -552,6 +552,9 @@ typedef unsigned (*shell_act_image_fn)(const char *, shell_source_span_t,
  * except root. No physical alias or containment claim. */
 typedef struct {
   shell_source_span_t cwd;
+  /* To read PWD or OLDPWD, supply ordinary writable, present initial
+   * bindings, with PWD matching cwd. No shadowing or unsetting these
+   * bookkeeping names or defining CDPATH in this profile. */
   /* Exact ordinary cd domain for this source, old cwd and expanded
    * operand. Return a mask of SHELL_ACT_CD_OK and SHELL_ACT_CD_FAIL. Both
    * means independently feasible at each visit (zero

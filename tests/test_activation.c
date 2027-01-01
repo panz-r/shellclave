@@ -25356,7 +25356,37 @@ static void pipefail_observes_failed_cd_but_not_its_peer_directory(void) {
         seen.executables[1] == 2 && r.last_pipeline.bytes[0] == 1);
 }
 
+static void
+pwd_assignment_is_not_a_directory_change_and_failure_keeps_oldpwd(void) {
+  const char *s =
+      "cd /safe; cd /bad || report \"$PWD\"; prior \"$OLDPWD\"/workPWDOLDPWD";
+  unsigned n = 51;
+  shell_act_navigation_t loc = {.cwd = FIELD(n, 5)};
+  shell_act_entry_t e = clean;
+  e.location = &loc;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  loc.change = nav_answer;
+  shell_act_initial_t init[] = {
+      {.name = FIELD(n + 5, 3), .value = FIELD(n, 5), .exported = true},
+      {.name = FIELD(n + 8, 6), .value = FIELD(n, 5), .exported = true}};
+  e.initial = init;
+  e.initial_count = 2;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(seen.count == 2 && seen.arg[0] == 3 && seen.arg[1] == n &&
+        r.directory_failures == 1);
+  s = "PWD=/else; cd /safe/work";
+  n = (unsigned)strlen(s) - 5;
+  e.bank_size = strlen(s);
+  loc.cwd = FIELD(n, 5);
+  e.initial_count = 0;
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) ==
+        SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  pwd_assignment_is_not_a_directory_change_and_failure_keeps_oldpwd();
   pipefail_observes_failed_cd_but_not_its_peer_directory();
   cd_opens_in_the_old_directory_and_failed_setup_cancels_the_change();
   worker_directory_does_not_redirect_a_sibling_or_the_waiting_shell();

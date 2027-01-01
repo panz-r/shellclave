@@ -1245,15 +1245,25 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         if (!act_directory_name(p->source, p->bank_size, next_dir) ||
             (absolute && !same(p->source, target, next_dir)))
           return SHELL_DEP_EUNMODELED;
-        for (unsigned j = 0; j < m->jobs.bindings; j++) {
-          shell_source_span_t name = m->jobs.saved[j].name;
-          if (spelling(p->source, name, "PWD") ||
-              spelling(p->source, name, "OLDPWD") ||
-              spelling(p->source, name, "CDPATH"))
-            return SHELL_DEP_EUNMODELED;
-        }
-        if (!m->stage)
+        if (!m->stage) {
+          for (unsigned j = 0; j < m->jobs.bindings; j++) {
+            act_binding_t *b = m->jobs.saved + j;
+            bool pwd = spelling(p->source, b->name, "PWD"),
+                 old = spelling(p->source, b->name, "OLDPWD");
+            if (spelling(p->source, b->name, "CDPATH"))
+              return SHELL_DEP_EUNMODELED;
+            if (!pwd && !old)
+              continue;
+            if (b->scope || b->kind != ACT_BIND_BYTES ||
+                (pwd && !same(p->source, b->value, m->jobs.cwd)))
+              return SHELL_DEP_EUNMODELED;
+            *b = (act_binding_t){.name = b->name,
+                                 .exported = b->exported,
+                                 .value = pwd ? next_dir : m->jobs.cwd};
+            binding_event(m, b->name);
+          }
           m->jobs.cwd = next_dir;
+        }
         ++m->report.directory_changes;
         raw = 0;
       } else if (domain == SHELL_ACT_CD_FAIL) {
@@ -5172,8 +5182,9 @@ shell_dep_error_t act_prepare(const char *s, size_t n,
       return SHELL_DEP_EUNMODELED;
     for (unsigned j = 0; j < out->initial_count; j++) {
       shell_source_span_t name = out->initial[j].name;
-      if (spelling(s, name, "PWD") || spelling(s, name, "OLDPWD") ||
-          spelling(s, name, "CDPATH"))
+      if (spelling(s, name, "CDPATH") ||
+          ((spelling(s, name, "PWD") || spelling(s, name, "OLDPWD")) &&
+           out->initial[j].absent))
         return SHELL_DEP_EUNMODELED;
     }
   }
