@@ -1631,3 +1631,48 @@ shell_dep_error_t act_drain_capture(act_jobs_t *state, const char *s,
                                    .kind = ACT_BIND_JOB,
                                    .token = state->pipe.child});
 }
+
+static bool scalar_name(const char *s, shell_source_span_t n) {
+  return identifier(s, n) &&
+         shell_builtin_plain_scalar_name(s + n.start, n.length);
+}
+shell_dep_error_t act_drain_header(const char *s, unsigned start, unsigned end,
+                                   const shell_loop_span_t *b,
+                                   act_drain_header_t *out) {
+  if (b->kind != SHELL_LOOP_BRACE || b->start < start + 9u || b->end > end ||
+      memcmp(s + start, "coproc", 6) || b->body_start != b->start + 1u ||
+      b->body_end + 1u != b->end)
+    return SHELL_DEP_EUNMODELED;
+  unsigned name = blanks(s, start + 6u, (unsigned)b->start), at = name;
+  if (name == start + 6u)
+    return SHELL_DEP_EUNMODELED;
+  while (at < b->start && s[at] != ' ' && s[at] != '\t')
+    ++at;
+  act_drain_header_t h = {.name = {name, at - name},
+                          .site = {start, (unsigned)b->end - start}};
+  if (at == b->start || blanks(s, at, (unsigned)b->start) != b->start ||
+      !scalar_name(s, h.name))
+    return SHELL_DEP_EUNMODELED;
+  shell_dep_error_t st = act_request(
+      s, newlines(s, (unsigned)b->body_start, (unsigned)b->body_end),
+      (unsigned)b->body_end, (shell_source_span_t){0}, &h.child);
+  if (st != SHELL_DEP_OK)
+    return st;
+  if (h.child.background || h.child.save || h.child.assign || h.child.local ||
+      h.child.next != ACT_ALWAYS ||
+      newlines(s, h.child.after, (unsigned)b->body_end) != b->body_end ||
+      shell_source_word_is_builtin(s + h.child.head.start,
+                                   h.child.head.length) ||
+      spelling(s, h.child.head, "coproc") || spelling(s, h.child.head, "time"))
+    return SHELL_DEP_EUNMODELED;
+  for (unsigned j = 0; j < h.child.count; ++j)
+    if (h.child.words[j].role != ACT_LITERAL)
+      return SHELL_DEP_EUNMODELED;
+  act_request_t tail;
+  st = connector(s, (unsigned)b->end, end, &tail);
+  if (st != SHELL_DEP_OK || tail.next != ACT_ALWAYS || tail.background)
+    return SHELL_DEP_EUNMODELED;
+  h.next = newlines(s, tail.after, end);
+  *out = h;
+  return SHELL_DEP_OK;
+}

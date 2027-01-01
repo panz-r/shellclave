@@ -325,4 +325,17 @@ shell_dep_error_t act_wait_boundary(act_jobs_t *jobs, const char *source,
                                     const shell_source_span_t *selectors,
                                     unsigned count, act_completion_t *out)
     SHELL_NONNULL(1, 2, 5);
+
+/* A single direct child request inside the tokenizer-owned coprocess
+ * brace. The declaration, command and continuation have independent
+ * source spans. No argument expansion is performed by this scanner. */
+typedef struct {
+  shell_source_span_t name, site;
+  act_request_t child;
+  unsigned next;
+} act_drain_header_t;
+shell_dep_error_t act_drain_header(const char *source, unsigned start,
+                                   unsigned end, const shell_loop_span_t *brace,
+                                   act_drain_header_t *out)
+    SHELL_NONNULL(1, 4, 5);
 #endif

@@ -1787,7 +1787,31 @@ static void drain_contract_cannot_be_borrowed_by_regular_requests(void) {
   st_policy_free(p);
 }
 
+static void drain_owner_rejects_trailing_or_nested_requests(void) {
+  const char *scripts[] = {
+      "coproc C { drain 'a b'; }; wait",    "coproc C { first; second; }; wait",
+      "coproc C { first | second; }; wait", "coproc C { first; } >out; wait",
+      "coproc C { drain \"$x\"; }; wait",   "coproc C { true; }; wait"};
+  for (unsigned j = 0; j < sizeof scripts / sizeof *scripts; ++j) {
+    const char *s = scripts[j];
+    shell_loop_span_t spans[2];
+    size_t n;
+    bool doc;
+    CHECK(shell_tokenizer_analysis_spans(s, strlen(s), spans, 2, &n, &doc,
+                                         true) == SHELL_OK &&
+          n == 1);
+    act_drain_header_t h;
+    shell_dep_error_t st = act_drain_header(s, 0, strlen(s), spans, &h);
+    if (!j)
+      CHECK(st == SHELL_DEP_OK && h.name.length == 1 && h.child.count == 1 &&
+            h.child.words[0].bytes.length == 3 && !strcmp(s + h.next, "wait"));
+    else
+      CHECK(st != SHELL_DEP_OK);
+  }
+}
+
 int main(void) {
+  drain_owner_rejects_trailing_or_nested_requests();
   drain_contract_cannot_be_borrowed_by_regular_requests();
   only_released_drain_supplies_raw_wait_byte();
   no_request_after_a_blocked_barrier();
