@@ -580,9 +580,10 @@ static SHELL_NONNULL(1, 2, 4, 6) shell_dep_error_t
 }
 static bool job_ref(const char *, shell_source_span_t, bool,
                     shell_source_span_t *) SHELL_NONNULL(1, 4);
-static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
+static SHELL_NONNULL(1, 2, 5, 6) shell_dep_error_t
     primary_truth(const act_machine_t *m, const shell_conditional_primary_t *q,
-                  act_completion_t prior, unsigned *compared, bool *truth) {
+                  act_completion_t prior, shell_act_args_t args,
+                  unsigned *compared, bool *truth) {
   const act_program_t *p = m->program;
   const char *s = p->source;
   if (q->predicate == SHELL_CONDITIONAL_VARIABLE_SET) {
@@ -614,6 +615,39 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
                                               numbers[j].length, true};
       sources[j] = prior.forwarded;
       continue;
+    }
+    if (m->stack.depth || p->positionals) {
+      shell_source_span_t z = x;
+      if (z.length >= 2 && s[z.start] == '"' &&
+          s[z.start + z.length - 1] == '"') {
+        ++z.start;
+        z.length -= 2;
+      }
+      if (spelling(s, z, "$#") || spelling(s, z, "${#}")) {
+        act_status_subject((unsigned char)args.count, numbers + j);
+        values[j] = (shell_conditional_value_t){numbers[j].bytes,
+                                                numbers[j].length, true};
+        continue;
+      }
+      if (z.length > 1 && s[z.start] == '$') {
+        ++z.start;
+        --z.length;
+        if (z.length > 2 && s[z.start] == '{' &&
+            s[z.start + z.length - 1] == '}') {
+          ++z.start;
+          z.length -= 2;
+        } else if (z.length != 1)
+          z.length = 0;
+        unsigned cursor = 0, k;
+        if (slice_decimal(s + z.start, z.length, &cursor, &k) &&
+            cursor == z.length && k) {
+          shell_source_span_t val =
+              k <= args.count ? args.fields[k - 1] : (shell_source_span_t){0};
+          values[j] =
+              (shell_conditional_value_t){s + val.start, val.length, true};
+          continue;
+        }
+      }
     }
     if (job_ref(s, x, true, &name) && name.length) {
       const act_binding_t *b = act_lookup(&m->jobs, s, name);
@@ -1858,7 +1892,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       bool truth;
       shell_dep_error_t st =
           primary_truth(m, &p->predicates[op->definition].primary, current,
-                        &compared, &truth);
+                        args, &compared, &truth);
       if (st)
         return st;
       raw = truth ? 0 : 1;

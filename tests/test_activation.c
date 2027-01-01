@@ -19521,7 +19521,21 @@ static void saved_status_survives_intervening_success(void) {
   CHECK(seen.count == 1 && !r.status);
 }
 
+static void shift_changes_conditional_arity_and_values(void) {
+  const char *s = "f(){ [[ $# == 2 ]] && shift; [[ $1 == 'a b' ]] && [[ -z "
+                  "\"${2}\" ]] && [[ $# == 1 ]]; }; f skip 'a b'";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  e.conditions = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(!r.status);
+}
+
 int main(void) {
+  shift_changes_conditional_arity_and_values();
   saved_status_survives_intervening_success();
   conditional_status_reads_the_prior_command();
   patterns_compare_values_not_source_spellings();
