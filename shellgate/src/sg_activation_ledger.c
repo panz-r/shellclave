@@ -209,6 +209,8 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
     return SHELL_DEP_EUNMODELED;
   if (x->retry_after && !x->token)
     return SHELL_DEP_EUNMODELED;
+  if (x->once && (!x->token || (!x->add && !x->reverse)))
+    return SHELL_DEP_EUNMODELED;
   if (!form->keyed) {
     if (x->set || x->clear || x->commits || x->failure_set || x->failure_clear)
       return SHELL_DEP_EUNMODELED;
@@ -289,6 +291,17 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
     }
     token->ordinal = r->ordinal;
     token->previous = form->raw;
+    if (l->token_count != previous) {
+      token->once = x->once;
+      token->add = add;
+      token->reverse = reverse;
+    } else if (x->once != token->once ||
+               (x->once && (token->add != add || token->reverse != reverse)))
+      return SHELL_DEP_EUNMODELED;
+    if (x->once && token->committed) {
+      add = 0;
+      reverse = 0;
+    }
     if (q->stop_on_commit && token->committed)
       witness(result, r, row->key, SG_ACT_RESOURCE_REPLAY, 0);
     if (commits)
@@ -298,7 +311,7 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
     witness(result, r, row->key, SG_ACT_RESOURCE_FROZEN, 0);
   if (commits && (add || reverse))
     l->sealed = false;
-  if (commits && x->reverse) {
+  if (commits && reverse) {
     if (row->posted < reverse)
       witness(result, r, row->key, SG_ACT_RESOURCE_UNDERFLOW, 0);
     else {

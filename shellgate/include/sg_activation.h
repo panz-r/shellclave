@@ -660,6 +660,9 @@ typedef struct {
                        presence and bytes. */
   const sg_act_outcomes_t *retry_after; /* On reuse only, require the preceding
                                            raw byte of this token. */
+  bool once; /* For a declared idempotent posting, credit invoice units only on
+                the first commit for this token. All protocol and attempt checks
+                still run. */
 } sg_act_resource_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {

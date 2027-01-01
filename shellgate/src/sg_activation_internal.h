@@ -164,6 +164,8 @@ typedef struct {
   bool committed;
   unsigned char previous;
   unsigned ordinal;
+  bool once;
+  uint64_t add, reverse;
 } sg_resource_token_t;
 typedef struct {
   sg_resource_slot_t rows[SHELL_ACT_EVENTS];
