@@ -1281,6 +1281,10 @@ static shell_dep_error_t read_request(bool patterns, const char *s,
         }
         if (!job_ref(s, w, false, &r.words[r.count].bytes))
           return SHELL_DEP_EUNMODELED;
+      } else if (spelling(s, r.head, "test") &&
+                 (spelling(s, w, "=") || spelling(s, w, "!=") ||
+                  spelling(s, w, "==") || spelling(s, w, "!"))) {
+        r.words[r.count].bytes = w;
       } else if (!act_operand(s, w, iterator, &r.words[r.count])) {
         if (!patterns || !act_pattern_word(s, w))
           return SHELL_DEP_EUNMODELED;
@@ -1443,7 +1447,10 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
   }
   if (op.kind == ACT_REQUEST) {
     const char *s = p->source;
-    if (spelling(s, r->head, "break") || spelling(s, r->head, "continue")) {
+    if (p->extended_loops && spelling(s, r->head, "test")) {
+      op.kind = ACT_TEST;
+    } else if (spelling(s, r->head, "break") ||
+               spelling(s, r->head, "continue")) {
       if (!p->extended_loops || !p->lexical_loops || r->count > 1)
         return SHELL_DEP_EUNMODELED;
       op.kind = spelling(s, r->head, "break") ? ACT_BREAK : ACT_CONTINUE;
@@ -1886,7 +1893,8 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       act_op_t *item = &p->ops[p->count - 1u];
       if (item->background ||
           (item->kind != ACT_CALL && item->kind != ACT_REQUEST &&
-           item->kind != ACT_FIXED && item->kind != ACT_GLOB_TEST))
+           item->kind != ACT_FIXED && item->kind != ACT_TEST &&
+           item->kind != ACT_GLOB_TEST))
         return SHELL_DEP_EUNMODELED;
       item->negated = true;
     }

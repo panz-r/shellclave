@@ -5806,7 +5806,28 @@ static void guard_values_are_decoded_at_each_iteration(void) {
         seen.count == 1 && seen.arg[0] == 2 && report.status == 7);
 }
 
+static void predicate_filter_selects_a_specific_transfer(void) {
+  const char *s = "for x in skip A stop B; do test \"$x\" = skip && continue; "
+                  "test \"$x\" = stop && break; op \"$x\"; done";
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  seen_t seen = {.status = {0}};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && s[seen.arg[0]] == 'A' && !report.status);
+  s = "test bad -gt 3";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        report.status == 2);
+  s = "! test bad -gt 3";
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        !report.status);
+}
+
 int main(void) {
+  predicate_filter_selects_a_specific_transfer();
   guard_values_are_decoded_at_each_iteration();
   numeric_test_error_is_neither_false_nor_true();
   binary_test_is_not_pattern_matching();
