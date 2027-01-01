@@ -1379,6 +1379,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         if (setup)
           return setup;
         if (!ok) {
+          setup_failed = true;
           raw = 1;
           goto complete_command;
         }
@@ -2444,6 +2445,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       shell_act_decision_t selected = {.outer = m->decision,
                                        .site = op->site,
                                        .identity = ++m->report.decisions,
+                                       .parsed = branch.parsed,
                                        .joined = branch.joined,
                                        .producer = branch.forwarded,
                                        .compared = branch.compared,
@@ -2498,6 +2500,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
         shell_act_decision_t selected = {.outer = m->decision,
                                          .site = op->site,
                                          .identity = ++m->report.decisions,
+                                         .parsed = edge.parsed,
                                          .joined = edge.joined,
                                          .producer = edge.forwarded,
                                          .compared = edge.compared,
@@ -3295,6 +3298,8 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     if (!op->negated)
       current.joined = joined_token;
     current.compared = compared;
+    if (op->kind == ACT_OPTIONS && !setup_failed)
+      current.parsed = m->report.scans;
     if (op->kind == ACT_REQUEST && !op->negated && !setup_failed &&
         !op->declare_capture && !op->exporting)
       current.producer = m->report.requests;

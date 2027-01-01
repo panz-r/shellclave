@@ -105,7 +105,7 @@ static void canonical_call_fields_do_not_reparse_values(void) {
 typedef struct {
   unsigned count;
   unsigned wait_guard[128];
-  unsigned input_supplier[128];
+  unsigned input_supplier[128], guard_scan[128];
   unsigned scan[128], scan_field[128], case_scan[128], case_arg[128];
   unsigned wait_case[128];
   unsigned joined[128];
@@ -144,6 +144,7 @@ static shell_dep_error_t observe(const shell_act_request_t *r,
   s->joined[n] = r->join ? r->join->owner : 0;
   CHECK(r->ordinal == n && n < 128);
   if (r->decision) {
+    s->guard_scan[n] = r->decision->parsed;
     s->wait_guard[n] = r->decision->joined;
     s->decision[n] = r->decision->identity;
     s->compared[n] = r->decision->compared;
@@ -26656,7 +26657,25 @@ static void case_distinguishes_the_saved_option_from_later_equal_text(void) {
         !seen.case_scan[2] && seen.case_arg[2] == 1);
 }
 
+static void a_later_true_guard_cannot_borrow_the_previous_parse(void) {
+  const char *s = "if getopts q o -q; then one; fi; if true; then two; fi; if "
+                  "! getopts q o -q; then three; fiOPTARG?";
+  unsigned n = 91;
+  shell_act_parser_t parser = {.optarg = FIELD(n, 6),
+                               .question = FIELD(n + 6, 1)};
+  shell_act_entry_t e = clean;
+  e.parser = &parser;
+  e.extended_loops = true;
+  e.bank_size = strlen(s);
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  CHECK(shell_act_analyze(s, n, &e, observe, &seen, &r) == SHELL_DEP_OK);
+  CHECK(seen.count == 3 && seen.guard_scan[0] == 1 && !seen.guard_scan[1] &&
+        seen.guard_scan[2] == 2);
+}
+
 int main(void) {
+  a_later_true_guard_cannot_borrow_the_previous_parse();
   case_distinguishes_the_saved_option_from_later_equal_text();
   expanded_option_operands_retain_their_pattern_witness();
   an_attached_slice_does_not_claim_whole_capture_provenance();
