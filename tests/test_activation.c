@@ -12832,7 +12832,32 @@ static void literal_and_negated_zero_cannot_forge_saved_external_handler(void) {
   st_policy_free(b);
 }
 
+static void handler_partition_observes_saved_status(void) {
+  const char *s = "alpha; X=$?; true; case $X in 7) :;; esac";
+  shell_act_entry_t e = clean;
+  e.case_dispatch = e.saved_results = true;
+  st_policy_t *p = shape("alpha");
+  sg_act_form_t f = {.shape = p, .raw = 7};
+  sg_act_outcomes_t mask = {{128}};
+  unsigned at = (unsigned)(strstr(s, "case") - s);
+  sg_act_rule_t rule = {.forms = &f,
+                        .count = 1,
+                        .check_handlers = true,
+                        .required_case = FIELD(at, (unsigned)strlen(s) - at),
+                        .required_statuses = &mask,
+                        .saved_partition = true};
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_MISSING_HANDLER && got.prior_status == 7);
+  f.raw = 0;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).status == SG_EFFECT_NO_MATCH);
+  f.alternative = true;
+  f.other = 7;
+  CHECK(sg_act_paths(s, strlen(s), &e, &rule).witness.prior_status == 7);
+  st_policy_free(p);
+}
+
 int main(void) {
+  handler_partition_observes_saved_status();
   literal_and_negated_zero_cannot_forge_saved_external_handler();
   same_byte_new_producer_revokes_saved_dispatch();
   saved_pattern_retest_sees_new_binding_only();

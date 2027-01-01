@@ -807,6 +807,9 @@ typedef struct {
   /* Optional borrowed filter for required_case. A non-status selector
    * does not prove that the declared partition was handled. */
   const sg_act_outcomes_t *required_statuses;
+  /* With required_statuses, require a saved status selector instead
+   * of direct $?; the intervening command is not the selected result. */
+  bool saved_partition;
 } sg_act_rule_t;
 typedef enum {
   SG_ACT_CLEAR,
