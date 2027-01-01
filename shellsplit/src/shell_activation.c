@@ -731,6 +731,40 @@ shell_dep_error_t shell_act_analyze(const char *s, size_t length,
   return act_analyze(&p, model, context, out);
 }
 
+static unsigned active_count(uint32_t bits) {
+  unsigned n = 0;
+  while (bits) {
+    ++n;
+    bits &= bits - 1u;
+  }
+  return n;
+}
+shell_dep_error_t act_launch(act_jobs_t *jobs, shell_source_span_t site,
+                             unsigned *token) {
+  if (jobs->issued == ACT_JOBS)
+    return SHELL_DEP_ETRUNC;
+  unsigned index = jobs->issued++;
+  jobs->sites[index] = site;
+  jobs->live |= UINT32_C(1) << index;
+  unsigned count = active_count(jobs->live);
+  if (count > jobs->peak)
+    jobs->peak = count;
+  *token = index + 1u;
+  return SHELL_DEP_OK;
+}
+shell_dep_error_t act_finish(act_jobs_t *jobs, unsigned token,
+                             unsigned char raw) {
+  if (!token || token > jobs->issued)
+    return SHELL_DEP_EUNMODELED;
+  unsigned index = token - 1u;
+  uint32_t bit = UINT32_C(1) << index;
+  if (!(jobs->live & bit) || (jobs->completed & bit))
+    return SHELL_DEP_EUNMODELED;
+  jobs->status[index] = raw;
+  jobs->completed |= bit;
+  return SHELL_DEP_OK;
+}
+
 shell_dep_error_t act_prepare(const char *s, size_t n,
                               const shell_act_entry_t *entry,
                               act_program_t *out) {

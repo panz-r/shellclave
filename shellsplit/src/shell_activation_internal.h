@@ -128,6 +128,20 @@ shell_dep_error_t act_inventory(const char *source, size_t length,
 shell_dep_error_t act_compile(const char *source, size_t length,
                               act_program_t *out) SHELL_NONNULL(1, 3);
 
+/* Job tokens are one-based submission identities, never PID values.
+ * A completed worker can remain unjoined. Tokens are never recycled. */
+enum { ACT_JOBS = 32 };
+typedef struct {
+  uint32_t live, completed;
+  unsigned issued, peak;
+  unsigned char status[ACT_JOBS];
+  shell_source_span_t sites[ACT_JOBS];
+} act_jobs_t;
+shell_dep_error_t act_launch(act_jobs_t *jobs, shell_source_span_t site,
+                             unsigned *token) SHELL_NONNULL(1, 3);
+shell_dep_error_t act_finish(act_jobs_t *jobs, unsigned token,
+                             unsigned char raw) SHELL_NONNULL(1);
+
 /* Shared entry checks for deterministic and alternative-outcome runs. */
 shell_dep_error_t act_prepare(const char *source, size_t length,
                               const shell_act_entry_t *entry,

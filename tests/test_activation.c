@@ -634,7 +634,23 @@ static void all_reached_failure_routes_not_a_body_cache(void) {
   st_policy_free(log);
 }
 
+static void completion_is_not_a_join(void) {
+  act_jobs_t jobs = {0};
+  unsigned token;
+  for (unsigned j = 0; j < ACT_JOBS; ++j) {
+    CHECK(act_launch(&jobs, FIELD(2, 5), &token) == SHELL_DEP_OK &&
+          token == j + 1);
+    CHECK(act_finish(&jobs, token, (unsigned char)j) == SHELL_DEP_OK);
+    CHECK(jobs.peak == j + 1 && jobs.sites[j].start == 2);
+  }
+  CHECK(jobs.live == UINT32_MAX && jobs.completed == UINT32_MAX &&
+        jobs.status[31] == 31);
+  CHECK(act_launch(&jobs, FIELD(2, 5), &token) == SHELL_DEP_ETRUNC &&
+        jobs.issued == ACT_JOBS);
+}
+
 int main(void) {
+  completion_is_not_a_join();
   all_reached_failure_routes_not_a_body_cache();
   keyed_preparation_cannot_be_borrowed_or_spent_twice();
   errexit_contract_checks_actual_activation();
