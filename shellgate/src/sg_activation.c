@@ -42,7 +42,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
         ((uint32_t)f->write_fields >> request->args.count) ||
         f->key > request->args.count ||
         (selected &&
-         (f->collect != selected->collect ||
+         (f->update != selected->update || f->collect != selected->collect ||
           f->resource != selected->resource || f->expose != selected->expose ||
           f->data != selected->data || f->stream != selected->stream ||
           f->channels != selected->channels ||
@@ -80,6 +80,7 @@ shell_dep_error_t sg_act_select(const shell_act_request_t *request,
   if (!selected || (selected->role == SG_ACT_DRAIN) != request->drain)
     return SHELL_DEP_EUNMODELED;
   sg_act_selection_t found = {.resource = selected->resource,
+                              .update = selected->update,
                               .collect = selected->collect,
                               .expose = selected->expose,
                               .data = selected->data,
@@ -163,6 +164,7 @@ typedef struct {
   const sg_act_rule_t *rule;
   size_t bank_size;
   const shell_act_args_t *inputs;
+  sg_parallel_t *parallel;
   sg_ledger_t *ledger; /* NULL unless this rule tracks resources. */
   bool has_field;
   uint64_t separators;
@@ -2856,6 +2858,12 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
   st = choose_result(a, &f);
   if (st != SHELL_DEP_OK)
     return st;
+  if (a->rule->parallel) {
+    st = sg_parallel_apply(a->parallel, a->rule->parallel, r, &f, &a->result);
+    if (st)
+      return st;
+  } else if (f.update)
+    return SHELL_DEP_EUNMODELED;
   if (a->rule->ledger) {
     st = sg_ledger_apply(a->ledger, a->rule->ledger, r, &f, &a->result);
     if (st)
@@ -4002,10 +4010,12 @@ static bool missing_ledger(const sg_act_rule_t *rule) {
 }
 static SHELL_NONNULL(1, 3, 4) sg_act_result_t
     evaluate(const char *source, size_t length, const shell_act_entry_t *entry,
-             const sg_act_rule_t *rule, sg_ledger_t *ledger) {
+             const sg_act_rule_t *rule, sg_ledger_t *ledger,
+             sg_parallel_t *parallel) {
   shell_record_domain_t domain;
   audit_t a = {.domain = &domain,
                .ledger = ledger,
+               .parallel = parallel,
                .bank_size =
                    length > entry->bank_size ? length : entry->bank_size,
                .inputs = entry->positionals,
@@ -4089,7 +4099,8 @@ static SHELL_NONNULL(1, 3, 4) sg_act_result_t
 
 static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
     explore(const char *source, size_t length, const shell_act_entry_t *entry,
-            const sg_act_rule_t *rule, sg_trace_t *trace, sg_ledger_t *ledger) {
+            const sg_act_rule_t *rule, sg_trace_t *trace, sg_ledger_t *ledger,
+            sg_parallel_t *parallel) {
   sg_act_paths_t result = {.status = SG_EFFECT_UNKNOWN,
                            .analysis = SHELL_DEP_EUNMODELED};
   act_program_t p;
@@ -4151,9 +4162,12 @@ static SHELL_NONNULL(1, 3, 4) sg_act_paths_t
            must_retire = UINT32_MAX;
   size_t remaining = 1u << 22;
   for (;;) {
+    if (parallel)
+      parallel->count = 0;
     audit_t a = {
         .domain = &domain,
         .ledger = ledger,
+        .parallel = parallel,
         .bank_size = length > entry->bank_size ? length : entry->bank_size,
         .inputs = entry->positionals,
         .rule = rule,
@@ -4655,7 +4669,17 @@ sg_act_result_t sg_act_evaluate(const char *source, size_t length,
     return (sg_act_result_t){.id = rule->id,
                              .status = SG_EFFECT_UNKNOWN,
                              .analysis = SHELL_DEP_EWORKSPACE};
-  sg_act_result_t out = evaluate(source, length, entry, rule, ledger);
+  sg_parallel_t *parallel = rule->parallel ? malloc(sizeof *parallel) : NULL;
+  if (rule->parallel && !parallel) {
+    free(ledger);
+    return (sg_act_result_t){.id = rule->id,
+                             .status = SG_EFFECT_UNKNOWN,
+                             .analysis = SHELL_DEP_EWORKSPACE};
+  }
+  if (parallel)
+    parallel->count = 0;
+  sg_act_result_t out = evaluate(source, length, entry, rule, ledger, parallel);
+  free(parallel);
   free(ledger);
   return out;
 }
@@ -4666,7 +4690,15 @@ sg_act_paths_t sg_trace_walk(const char *source, size_t length,
   if (rule->ledger && !ledger)
     return (sg_act_paths_t){.status = SG_EFFECT_UNKNOWN,
                             .analysis = SHELL_DEP_EWORKSPACE};
-  sg_act_paths_t out = explore(source, length, entry, rule, trace, ledger);
+  sg_parallel_t *parallel = rule->parallel ? malloc(sizeof *parallel) : NULL;
+  if (rule->parallel && !parallel) {
+    free(ledger);
+    return (sg_act_paths_t){.status = SG_EFFECT_UNKNOWN,
+                            .analysis = SHELL_DEP_EWORKSPACE};
+  }
+  sg_act_paths_t out =
+      explore(source, length, entry, rule, trace, ledger, parallel);
+  free(parallel);
   free(ledger);
   return out;
 }

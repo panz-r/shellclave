@@ -739,6 +739,21 @@ typedef struct {
   bool ordered; /* Require all older selected jobs credited before this credit.
                  */
 } sg_act_reap_t;
+/* A complete direct invocation model for one atomic operation on an
+exact nonempty form.key. A nonzero family selects an independent
+resource namespace. On raw zero the mathematical integer update is
+x -> scale*x + offset, otherwise identity. Zero family declares no
+operation. No tool behavior is inferred. Borrow through evaluation. */
+typedef struct {
+  uint64_t family;
+  int32_t scale, offset;
+} sg_act_update_t;
+/* Check possible overlap until a proved join. The comparison covers
+final state under both serializations, not return values, intermediate
+visibility, OS scheduling or atomicity itself. */
+typedef struct {
+  bool exclusive; /* Reject even commuting same-key operations. */
+} sg_act_parallel_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
   /* NULL declares no nested invocation; otherwise a single successful
@@ -770,6 +785,8 @@ typedef struct {
   const sg_act_resource_t
       *resource; /* Borrow through evaluation; NULL without a ledger. */
   bool collect;  /* Foreground keyed completion handler. Requires rule.reap. */
+  const sg_act_update_t
+      *update; /* Required on all reached forms with parallel. */
   const sg_act_delivery_t *delivery; /* NULL without a delivery. */
   const sg_act_consume_t *consume;   /* Required under IO inputs. */
   const sg_act_receipt_t *receipt;   /* NULL without a use condition. */
@@ -853,6 +870,8 @@ typedef struct {
   const sg_act_resource_t
       *resource; /* Borrow through evaluation; NULL without a ledger. */
   bool collect;  /* Foreground keyed completion handler. Requires rule.reap. */
+  const sg_act_update_t
+      *update; /* Required on all reached forms with parallel. */
   const sg_act_delivery_t *delivery; /* NULL without a delivery. */
   const sg_act_consume_t *consume;   /* Required under IO inputs. */
   const sg_act_receipt_t *receipt;   /* NULL without a use condition. */
@@ -1425,6 +1444,7 @@ typedef struct {
   /* A matched job counts its enclosing asynchronous submission once,
    * not each request and not each lexical source site. */
   bool bound_pending;
+  const sg_act_parallel_t *parallel; /* Optional borrowed overlap policy. */
   const sg_act_reap_t *reap; /* Borrowed, NULL disables completion checks. */
   bool require_join;         /* Include actual errexit and empty final lists. */
   unsigned pending_limit;
@@ -1683,6 +1703,7 @@ typedef enum {
   SG_ACT_REAP_BACKLOG,
   SG_ACT_REAP_DESTINATION,
   SG_ACT_REAP_ORDER,
+  SG_ACT_PARALLEL_ORDER,
   SG_ACT_JOB_LIMIT,
   SG_ACT_MISSING_JOIN,
   SG_ACT_UNBALANCED
@@ -1776,6 +1797,9 @@ typedef struct {
       discarded; /* Selected retirements with and without a result byte. */
   uint32_t due;  /* Individually reported and eligible but not yet handled. */
   unsigned peak_backlog;
+  unsigned overlaps; /* Compared same-key operation pairs. */
+  unsigned prior_worker,
+      current_worker; /* At order witness; zero for parent. */
   uint32_t collected; /* Bit i denotes a matching handler for submission i+1. */
   unsigned joined_worker; /* One-based worker at a completion violation, zero if
                              absent. */

@@ -199,4 +199,19 @@ void sg_ledger_rewrite(sg_ledger_t *, const shell_act_open_t *,
                        sg_act_result_t *) SHELL_NONNULL(1, 2, 3);
 shell_dep_error_t sg_ledger_project(const sg_ledger_t *, const char *,
                                     sg_trace_t *) SHELL_NONNULL(1, 2, 3);
+typedef struct {
+  shell_source_span_t key;
+  unsigned worker, ordinal;
+  uint64_t family;
+  int32_t scale, offset;
+} sg_parallel_event_t;
+typedef struct {
+  sg_parallel_event_t events[SHELL_ACT_EVENTS];
+  unsigned count;
+} sg_parallel_t;
+shell_dep_error_t sg_parallel_apply(sg_parallel_t *, const sg_act_parallel_t *,
+                                    const shell_act_request_t *,
+                                    const sg_act_selection_t *,
+                                    sg_act_result_t *)
+    SHELL_NONNULL(1, 2, 3, 4, 5);
 #endif
