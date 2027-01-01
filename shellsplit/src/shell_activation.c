@@ -965,16 +965,17 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     bool setup_failed = false;
     unsigned char raw = op->value;
     if (op->kind == ACT_PERSIST) {
-      if (m->stage)
-        return SHELL_DEP_EUNMODELED;
       shell_act_fds_t changed = m->fds;
       bool ok;
       shell_dep_error_t st = act_setup(p, op, &m->jobs, args, &m->report,
                                        &changed, m->worker, &ok);
       if (st)
         return st;
-      if (ok)
+      if (ok) {
         m->fds = changed;
+        if (m->stage)
+          stage_masks(m, &m->fds);
+      }
       raw = (unsigned char)!ok;
       goto complete_command;
     }
