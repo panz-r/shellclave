@@ -137,6 +137,7 @@ set(SHELLSPLIT_SOURCES
   shellsplit/src/shell_activation_feed.c
   shellsplit/src/shell_activation_format.c
   shellsplit/src/shell_activation.c
+ shellsplit/src/shell_activation_number.c
   shellsplit/src/shell_activation_case.c
   shellsplit/src/shell_activation_io.c
   shellsplit/src/shell_activation_pipeline.c

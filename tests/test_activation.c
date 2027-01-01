@@ -34070,7 +34070,27 @@ static void exit_route_domains(void) {
   st_policy_free(z);
 }
 
+static void counter_bank_extremes(void) {
+  char bank[80] = "src";
+  shell_source_span_t slots[4];
+  shell_act_numbers_t n = {0};
+  CHECK(shell_act_prepare_numbers(bank, 3, sizeof bank, -2, 4, slots, &n) ==
+            SHELL_DEP_OK &&
+        n.used == 9 && n.base == 3 && !memcmp(bank, "src-2-101", 9) &&
+        slots[2].start == 7);
+  CHECK(shell_act_prepare_numbers(bank, 0, sizeof bank, INT64_MIN, 1, slots,
+                                  &n) == SHELL_DEP_OK &&
+        n.used == 20 && !memcmp(bank, "-9223372036854775808", 20));
+  CHECK(shell_act_prepare_numbers(bank, 0, sizeof bank, INT64_MAX, 2, slots,
+                                  &n) != SHELL_DEP_OK &&
+        n.used == 20);
+  CHECK(shell_act_prepare_numbers(bank, 0, 1, -1, 1, slots, &n) ==
+            SHELL_DEP_ETRUNC &&
+        n.used == 20);
+}
+
 int main(void) {
+  counter_bank_extremes();
   exit_route_domains();
   exit_protection_views();
   exit_dispatch_views();

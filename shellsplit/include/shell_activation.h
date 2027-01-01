@@ -7,6 +7,25 @@
 extern "C" {
 #endif
 
+/* A dense signed interval of canonical decimal spellings. Spans
+ * borrow the synthetic suffix of the unchanged source bank. Values
+ * are data, never original argument origins or trusted source text. */
+enum { SHELL_ACT_NUMBERS = 1024 };
+typedef struct {
+  int64_t first;
+  unsigned count, base, used;
+  const shell_source_span_t *values;
+} shell_act_numbers_t;
+/* Append count consecutive integers starting at first to bank[base:].
+ * Require bank writable through capacity and count disjoint span slots.
+ * Keep the returned table, slots and bank unchanged through analysis.
+ * Only publish out on success; scratch and suffix may have been written.
+ * Zero count, interval overflow and inadequate capacity are refused. */
+shell_dep_error_t
+shell_act_prepare_numbers(char *bank, unsigned base, size_t capacity,
+                          int64_t first, unsigned count,
+                          shell_source_span_t *slots, shell_act_numbers_t *out)
+    SHELL_NONNULL(1, 6, 7);
 /* Exact fields are half-open byte spans in a single immutable source.
  * Storage for source and spans is borrowed through the last use. No
  * quoting syntax, invented separators or NUL terminators are part of
