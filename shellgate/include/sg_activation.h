@@ -273,9 +273,11 @@ typedef struct {
   shell_source_span_t site;
   bool bounded;
   unsigned maximum;
-  unsigned minimum; /* Per entered body; no debt for a zero-trip loop. */
-  bool same_item;   /* Require an actual key on a list iteration. */
-  bool descendants; /* Charge nested work to the nearest selected owner. */
+  unsigned minimum;     /* Per entered body; no debt for a zero-trip loop. */
+  bool same_item;       /* Require an actual key on a list iteration. */
+  bool descendants;     /* Charge nested work to the nearest selected owner. */
+  bool success_minimum; /* Minimum counts raw successes. Max always counts
+                           attempts. */
 } sg_act_pass_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.

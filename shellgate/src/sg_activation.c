@@ -94,7 +94,7 @@ typedef struct {
   unsigned decisions;
   size_t *remaining;
   sg_act_result_t result;
-  uint16_t events[ACT_STEPS + 1];
+  uint16_t events[ACT_STEPS + 1], successes[ACT_STEPS + 1];
   saved_t stack[SHELL_ACT_EVENTS];
   /* One pool for reached save occurrences, one head per submission.
    * Recursive calls in a worker share its stack, not the parent's. */
@@ -389,7 +389,9 @@ static void close_pass(void *opaque, const shell_act_iteration_t *visit,
   (void)completion;
   audit_t *a = opaque;
   const sg_act_pass_t *rule = a->rule->pass;
-  if (same_owner(rule, visit) && a->events[visit->id] < rule->minimum &&
+  unsigned count =
+      rule->success_minimum ? a->successes[visit->id] : a->events[visit->id];
+  if (same_owner(rule, visit) && count < rule->minimum &&
       a->result.finding == SG_ACT_CLEAR) {
     note(a, SG_ACT_PASS_MISSING, visit->site, ordinal);
     a->result.pass_id = visit->id;
@@ -415,6 +417,8 @@ static shell_dep_error_t pass_event(audit_t *a, const shell_act_request_t *r,
       a->result.pass_id = visit->id;
     }
   }
+  if (!form->raw)
+    ++a->successes[visit->id];
   unsigned total = ++a->events[visit->id];
   if (total > a->result.peak_events)
     a->result.peak_events = total;

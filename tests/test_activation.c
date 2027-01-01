@@ -6041,7 +6041,35 @@ static void nested_events_can_be_scoped_to_the_outer_item(void) {
   st_policy_free(p);
 }
 
+static void pass_success_and_attempts_are_independent(void) {
+  const char *s = "for x in A B; do op \"$x\"; done";
+  shell_act_entry_t e = clean;
+  e.extended_loops = true;
+  st_policy_t *p = shape("op *");
+  sg_act_form_t f = {.shape = p, .key = 1, .pass_event = true};
+  sg_act_pass_t scope = {.site = FIELD(0, strlen(s)),
+                         .minimum = 1,
+                         .success_minimum = true,
+                         .bounded = true,
+                         .maximum = 1};
+  sg_act_rule_t rule = {.forms = &f, .count = 1, .pass = &scope};
+  f.alternative = true;
+  f.other = 7;
+  sg_act_paths_t paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.status == SG_EFFECT_MATCH &&
+        paths.witness.finding == SG_ACT_PASS_MISSING);
+  scope.success_minimum = false;
+  paths = sg_act_paths(s, strlen(s), &e, &rule);
+  CHECK(paths.complete && paths.routes == 4);
+  scope.maximum = 0;
+  f.alternative = false;
+  f.raw = 9;
+  CHECK(sg_act_evaluate(s, strlen(s), &e, &rule).finding == SG_ACT_PASS_LIMIT);
+  st_policy_free(p);
+}
+
 int main(void) {
+  pass_success_and_attempts_are_independent();
   nested_events_can_be_scoped_to_the_outer_item();
   selected_key_must_match_the_entry_item();
   empty_pass_cannot_borrow_a_sibling_event();
