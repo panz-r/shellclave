@@ -1855,6 +1855,12 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       p->ops[p->count++] = op;
       p->uses_exit = true;
       return SHELL_DEP_OK;
+    } else if (p->foreground_pipes && spelling(s, r->head, "shopt") &&
+               r->count == 2 && r->words[0].role == ACT_LITERAL &&
+               r->words[1].role == ACT_LITERAL &&
+               spelling(s, r->words[0].bytes, "-qo") &&
+               spelling(s, r->words[1].bytes, "pipefail")) {
+      op.kind = ACT_PIPE_QUERY;
     } else if (p->foreground_pipes && spelling(s, r->head, "set") &&
                r->count == 2 && r->words[0].role == ACT_LITERAL &&
                r->words[1].role == ACT_LITERAL &&
@@ -2270,7 +2276,7 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       if (item->background ||
           (item->kind != ACT_CALL && item->kind != ACT_REQUEST &&
            item->kind != ACT_FIXED && item->kind != ACT_TEST &&
-           item->kind != ACT_GLOB_TEST))
+           item->kind != ACT_GLOB_TEST && item->kind != ACT_PIPE_QUERY))
         return SHELL_DEP_EUNMODELED;
       item->negated = true;
     }

@@ -9005,6 +9005,31 @@ static void pipefail_can_change_between_two_groups(void) {
         SHELL_DEP_OK);
 }
 
+static void option_guards_observe_reached_pipefail_writes(void) {
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  shell_act_entry_t e = clean;
+  e.io = &io;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  e.foreground_pipes = true;
+  const char *s;
+  s = "shopt -qo pipefail || alpha; set -o pipefail; shopt -qo pipefail && "
+      "beta";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 2 && !report.status);
+  s = "set -e; ! shopt -qo pipefail && alpha";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 1 && !report.status);
+  s = "shopt -qo pipefail extra";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &report) !=
+        SHELL_DEP_OK);
+}
+
 static void function_local_options_do_not_change_caller_pipefail(void) {
   shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
   shell_act_entry_t e = clean;
@@ -9035,6 +9060,7 @@ static void function_local_options_do_not_change_caller_pipefail(void) {
 
 int main(void) {
   function_local_options_do_not_change_caller_pipefail();
+  option_guards_observe_reached_pipefail_writes();
   pipefail_can_change_between_two_groups();
   pipeline_syntax_is_opt_in_and_all_or_unknown();
   stage_group_owns_the_outer_connector();
