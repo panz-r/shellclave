@@ -1376,6 +1376,8 @@ typedef struct {
  * cannot supply the accounting proof. Borrow through evaluation. */
 typedef struct {
   bool accounted; /* Require the latest direct account event to succeed. */
+  /* Require equal nonempty key bytes. */
+  bool same_key;
 } sg_act_transfer_t;
 /* A bounded source proof, not a general command permission. Missing
  * outcomes, unsupported syntax and exhausted budgets yield UNKNOWN.
@@ -1765,6 +1767,7 @@ typedef enum {
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
   SG_ACT_EXIT_FAILED,
+  SG_ACT_TRANSFER_KEY,
   SG_ACT_TRANSFER_ACCOUNT,
   SG_ACT_EXIT_MISSING,
   SG_ACT_EXIT_BINDING,

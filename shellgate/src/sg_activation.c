@@ -267,6 +267,7 @@ typedef struct {
     unsigned char first_error;
   } frames[SHELL_SAIR_MAX_ACTIVE_FUNCTIONS + 1];
   unsigned account; /* One plus last successful accounting ordinal. */
+  shell_source_span_t account_key;
 } audit_t;
 static void note(audit_t *a, sg_act_finding_t finding, shell_source_span_t site,
                  unsigned ordinal) {
@@ -2657,15 +2658,21 @@ static shell_dep_error_t transfer_event(audit_t *a,
   const sg_act_transfer_t *q = a->rule->transfer;
   if (r->worker || r->stage || r->output || r->child || r->exit_action)
     return SHELL_DEP_OK;
+  if (q->same_key && (f->account || r->handoff) &&
+      (!f->keyed || !f->key.length))
+    return SHELL_DEP_EUNMODELED;
   if (f->account) {
+    a->account_key = f->key;
     if (r->handoff)
       return SHELL_DEP_EUNMODELED;
     a->account = f->raw ? 0 : r->ordinal + 1;
   }
   if (!r->handoff)
     return SHELL_DEP_OK;
-  if (q->accounted && !a->account)
+  if ((q->accounted || q->same_key) && !a->account)
     note(a, SG_ACT_TRANSFER_ACCOUNT, r->site, r->ordinal);
+  else if (q->same_key && !key_equal(r->source, f->key, a->account_key))
+    note(a, SG_ACT_TRANSFER_KEY, r->site, r->ordinal);
   return SHELL_DEP_OK;
 }
 static shell_dep_error_t apply_request(const shell_act_request_t *r,
