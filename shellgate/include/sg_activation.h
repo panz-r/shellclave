@@ -1711,6 +1711,9 @@ typedef struct {
    * and optionally settle every credit even on nonzero returns. */
   unsigned pending_limit;
   bool settle;
+  /* With acknowledged: require the whole original vector
+   * retired on normal zero return. A nonzero may retain a suffix. */
+  bool finish_success;
 } sg_act_cursor_t;
 /* Per actual activation of the exact definition name span in this
  * immutable source. Setup failures do not enter a function. */
@@ -2515,6 +2518,7 @@ typedef enum {
   SG_ACT_FRAME_CHURN,
   SG_ACT_FRAME_SKIP,
   SG_ACT_FRAME_BACKLOG,
+  SG_ACT_FRAME_PARTIAL,
   SG_ACT_FRAME_ESCAPE,
   SG_ACT_FIXED_BUILTIN,
   SG_ACT_EXIT_VALUE,
