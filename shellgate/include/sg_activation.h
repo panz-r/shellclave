@@ -174,6 +174,9 @@ struct sg_act_settings {
   /* Optional independent-transfer marker; each nonempty parse
    * segment must satisfy the requirements. Values consume it as data. */
   sg_effect_operand_bytes_t segment;
+  /* Axes retaining their layer state across boundaries, including
+   * clears. Other axes restart from this invocation's initial layers. */
+  uint32_t global_config, global_options;
   bool cluster;
   bool stop_at_data;              /* Includes empty operands and a lone dash. */
   sg_effect_operand_bytes_t stop; /* Optional nonempty hard marker. */

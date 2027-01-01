@@ -55,6 +55,15 @@ shell_dep_error_t sg_act_decode(const sg_act_values_t *map, const char *key,
     *out = (sg_act_delta_t){.mask = map->footprint, .unknown = map->footprint};
   return SHELL_DEP_OK;
 }
+static void restart(sg_act_state_t *state, sg_act_state_t initial,
+                    uint32_t keep) {
+  sg_act_delta_t retained = selected(*state, keep);
+  initial.written &= ~keep;
+  initial.on &= ~keep;
+  initial.unknown &= ~keep;
+  sg_act_overlay(&initial, retained);
+  *state = initial;
+}
 static shell_dep_error_t scan(const shell_act_request_t *r,
                               const sg_act_settings_t *spec, sg_act_layers_t *l,
                               uint32_t *bad) {
@@ -81,7 +90,9 @@ static shell_dep_error_t scan(const shell_act_request_t *r,
           SG_EFFECT_UNKNOWN)
         return SHELL_DEP_EUNMODELED;
       *bad |= failed;
-      *l = initial;
+      restart(&l->config, initial.config, spec->global_config);
+      restart(&l->explicit_values, initial.explicit_values,
+              spec->global_options);
       first = i + 1;
       continue;
     }
