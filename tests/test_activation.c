@@ -1191,7 +1191,29 @@ static void local_unwind_preserves_interleaved_global_writes(void) {
         act_lookup(&t, s, copy.name)->value.start == 4);
 }
 
+static void local_source_changes_dynamic_not_caller_storage(void) {
+  const char *s = "g(){ alpha \"$x\"; x=C; }; f(){ local x=\"$x\"; x=B; g; "
+                  "beta \"$x\"; }; x=A; f; gamma \"$x\"";
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(shell_act_analyze(s, strlen(s), &clean, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        seen.count == 3 && s[seen.arg[0]] == 'B' && s[seen.arg[1]] == 'C' &&
+        s[seen.arg[2]] == 'A');
+  s = "f(){ local x=\"$1\"; return 7; }; x=A; f B || alpha \"$x\"";
+  seen = (seen_t){0};
+  CHECK(shell_act_analyze(s, strlen(s), &clean, observe, &seen, &report) ==
+            SHELL_DEP_OK &&
+        s[seen.arg[0]] == 'A');
+  const char *bad[] = {"local x=A", "f(){ local IFS=X; }; f",
+                       "f(){ local x; }; f", "f(){ local x=A y=B; }; f"};
+  for (unsigned j = 0; j < sizeof bad / sizeof *bad; ++j)
+    CHECK(shell_act_analyze(bad[j], strlen(bad[j]), &clean, observe, &seen,
+                            &report) != SHELL_DEP_OK);
+}
+
 int main(void) {
+  local_source_changes_dynamic_not_caller_storage();
   local_unwind_preserves_interleaved_global_writes();
   actual_scalar_overwrites_and_unresolved_reads();
   zero_trip_preserves_previous_iterator();

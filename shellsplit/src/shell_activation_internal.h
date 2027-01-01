@@ -72,6 +72,7 @@ typedef enum {
   ACT_FIXED,
   ACT_CALL,
   ACT_ASSIGN,
+  ACT_LOCAL,
   ACT_SAVE_JOB,
   ACT_WAIT,
   ACT_RETURN_BYTE,
@@ -120,7 +121,7 @@ typedef struct {
   shell_source_span_t head, site;
   act_word_t words[SHELL_ACT_ARGS];
   unsigned count, after;
-  bool save, assign;
+  bool save, assign, local;
   act_link_t next;
   bool background;
 } act_request_t;

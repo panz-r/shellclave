@@ -204,7 +204,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
     if (op->negated)
       context.tested = true;
     unsigned char raw = op->value;
-    if (op->kind == ACT_ASSIGN) {
+    if (op->kind == ACT_ASSIGN || op->kind == ACT_LOCAL) {
       const act_word_t *rhs = p->words + op->words;
       act_binding_t b = {.name = op->head};
       if (rhs->role == ACT_NAMED) {
@@ -224,7 +224,10 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
           return SHELL_DEP_EUNMODELED;
         b.value = expanded.fields[0];
       }
-      shell_dep_error_t st = act_store(&m->jobs, p->source, b);
+      shell_dep_error_t st =
+          op->kind == ACT_LOCAL
+              ? act_declare(&m->jobs, p->source, b, m->stack.depth)
+              : act_store(&m->jobs, p->source, b);
       if (st != SHELL_DEP_OK)
         return st;
       current = (act_completion_t){0};
@@ -349,6 +352,7 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
       act_completion_t child = current;
       st = walk(m, p->defs[d].begin, p->defs[d].end, context.tested, NULL,
                 &child);
+      act_unbind(&m->jobs, m->stack.depth);
       act_leave(&m->stack);
       if (st != SHELL_DEP_OK)
         return st;
@@ -593,7 +597,8 @@ shell_dep_error_t act_request(const char *s, unsigned start, unsigned end,
         after > end)
       return SHELL_DEP_EUNMODELED;
     shell_source_span_t w = {at, (unsigned)after - at};
-    if (!r.head.length) {
+    if (!r.head.length || (!r.count && spelling(s, r.head, "local"))) {
+      r.local = r.head.length != 0;
       const char *eq = memchr(s + w.start, '=', w.length);
       if (eq) {
         unsigned width = (unsigned)(eq - (s + w.start));
@@ -620,7 +625,7 @@ shell_dep_error_t act_request(const char *s, unsigned start, unsigned end,
         }
         r.count = 1;
       } else {
-        if (!atom(s, w))
+        if (r.local || !atom(s, w))
           return SHELL_DEP_EUNMODELED;
         r.head = w;
       }
@@ -738,8 +743,10 @@ static shell_dep_error_t emit_request(act_program_t *p, const act_request_t *r,
       op.definition = d;
       break;
     }
+  if (r->local && (!function || !r->assign))
+    return SHELL_DEP_EUNMODELED;
   if (r->assign)
-    op.kind = ACT_ASSIGN;
+    op.kind = r->local ? ACT_LOCAL : ACT_ASSIGN;
   if (r->save) {
     if (function)
       return SHELL_DEP_EUNMODELED;
