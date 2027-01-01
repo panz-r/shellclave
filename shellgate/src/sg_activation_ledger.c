@@ -207,6 +207,8 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
     return SHELL_DEP_EUNMODELED;
   if (x->payload && (!x->token || x->payload > r->args.count))
     return SHELL_DEP_EUNMODELED;
+  if (x->retry_after && !x->token)
+    return SHELL_DEP_EUNMODELED;
   if (!form->keyed) {
     if (x->set || x->clear || x->commits || x->failure_set || x->failure_clear)
       return SHELL_DEP_EUNMODELED;
@@ -277,6 +279,16 @@ shell_dep_error_t sg_ledger_apply(sg_ledger_t *l, const sg_act_ledger_t *q,
                                (UINT64_C(1) << (form->raw % 64u))) != 0
                             : !form->raw;
   if (token) {
+    if (x->retry_after && l->token_count == previous &&
+        !(x->retry_after->bits[token->previous / 64u] &
+          (UINT64_C(1) << (token->previous % 64u))) &&
+        result->finding == SG_ACT_CLEAR) {
+      result->prior_status = token->previous;
+      result->other_ordinal = token->ordinal;
+      witness(result, r, row->key, SG_ACT_RESOURCE_RETRY_STATUS, 0);
+    }
+    token->ordinal = r->ordinal;
+    token->previous = form->raw;
     if (q->stop_on_commit && token->committed)
       witness(result, r, row->key, SG_ACT_RESOURCE_REPLAY, 0);
     if (commits)

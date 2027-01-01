@@ -658,6 +658,8 @@ typedef struct {
                        Require a counted role. */
   unsigned payload; /* One-based exact data field. Every reuse must agree on
                        presence and bytes. */
+  const sg_act_outcomes_t *retry_after; /* On reuse only, require the preceding
+                                           raw byte of this token. */
 } sg_act_resource_t;
 typedef struct sg_act_helper sg_act_helper_t;
 typedef struct {
@@ -1498,6 +1500,7 @@ typedef enum {
   SG_ACT_RESOURCE_OPERATIONS,
   SG_ACT_RESOURCE_REPLAY,
   SG_ACT_RESOURCE_UNRESOLVED,
+  SG_ACT_RESOURCE_RETRY_STATUS,
   SG_ACT_RESOURCE_PRECONDITION,
   SG_ACT_FLOW_MISSING,
   SG_ACT_FLOW_DISPATCH,

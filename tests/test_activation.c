@@ -21622,7 +21622,50 @@ static void masked_failure_cannot_discharge_a_different_token(void) {
   st_policy_free(z);
 }
 
+static void retry_class_follows_token_not_last_command(void) {
+  const char *s = "issue a xx; use b yy; use a xx";
+  shell_act_entry_t e = clean;
+  e.conditions = true;
+  e.extended_loops = true;
+  e.saved_results = true;
+  e.case_dispatch = true;
+  e.scalar_output = true;
+  e.brace_groups = true;
+  st_policy_t *p = shape("issue * *"), *b = shape("use * *"),
+              *z = shape("drop *");
+  sg_act_resource_t issue = {.set = 1}, use = {.need = 1}, drop = {.clear = 1};
+  sg_act_form_t f[] = {{.shape = p, .key = 1, .resource = &issue},
+                       {.shape = b, .key = 1, .resource = &use},
+                       {.shape = z, .key = 1, .resource = &drop}};
+  sg_act_ledger_t ledger = {0};
+  sg_act_rule_t rule = {.forms = f, .count = 3, .ledger = &ledger};
+  issue.counted = true;
+  issue.token = 2;
+  issue.family = 4;
+  use = issue;
+  sg_act_outcomes_t retry = {{1u << 7}};
+  use.retry_after = &retry;
+  f[0].raw = 7;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH);
+  f[0].raw = 8;
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH &&
+        got.finding == SG_ACT_RESOURCE_RETRY_STATUS &&
+        (got.prior_status == 8 && !got.other_ordinal && got.ordinal == 2));
+  s = "issue a xx; use a xx; use a xx";
+  f[0].raw = 7;
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_MATCH &&
+        got.finding == SG_ACT_RESOURCE_RETRY_STATUS &&
+        (got.other_ordinal == 1 && !got.prior_status));
+  st_policy_free(p);
+  st_policy_free(b);
+  st_policy_free(z);
+}
+
 int main(void) {
+  retry_class_follows_token_not_last_command();
   masked_failure_cannot_discharge_a_different_token();
   success_closes_only_the_selected_retry_chain();
   stable_token_spends_one_logical_operation();
