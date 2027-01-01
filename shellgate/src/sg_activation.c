@@ -147,6 +147,23 @@ static shell_dep_error_t apply_request(const shell_act_request_t *r,
     if (a->choices[a->decisions++])
       f.raw = f.other;
   }
+  if (a->rule->check_tools) {
+    if (!r->executable)
+      return SHELL_DEP_EUNMODELED;
+    size_t lo = 0, hi = a->rule->tool_count;
+    while (lo < hi) {
+      size_t mid = lo + (hi - lo) / 2;
+      if (a->rule->tools[mid] < r->executable)
+        lo = mid + 1;
+      else
+        hi = mid;
+    }
+    if (lo == a->rule->tool_count || a->rule->tools[lo] != r->executable) {
+      if (a->result.finding == SG_ACT_CLEAR)
+        a->result.executable = r->executable;
+      note(a, SG_ACT_TOOL, r->site, r->ordinal);
+    }
+  }
   *raw = f.raw;
   if (r->worker && (a->rule->disjoint_outputs || a->rule->workspace_outputs)) {
     if (!f.writes_known)

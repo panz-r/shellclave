@@ -76,6 +76,12 @@ typedef struct {
   uint64_t id;
   /* Borrow through evaluation. Empty grants forbid every source read. */
   bool check_sources;
+  /* Optional external-tool scope. Borrow a strictly increasing set
+   * of nonzero approved identities through evaluation. Missing search
+   * evidence is unknown. A matched command trie alone never suffices. */
+  bool check_tools;
+  const uint64_t *tools;
+  size_t tool_count;
   const sg_act_version_t *versions;
   size_t version_count;
   const sg_act_form_t *forms;
@@ -144,6 +150,7 @@ typedef struct {
 typedef enum {
   SG_ACT_CLEAR,
   SG_ACT_SOURCE_VERSION,
+  SG_ACT_TOOL,
   SG_ACT_EXIT_VALUE,
   SG_ACT_EXIT_FAILED,
   SG_ACT_EXIT_MISSING,
@@ -167,6 +174,7 @@ typedef struct {
   sg_effect_status_t status;
   shell_dep_error_t analysis;
   sg_act_finding_t finding;
+  uint64_t executable; /* Disallowed external identity for SG_ACT_TOOL. */
   unsigned ordinal;
   shell_source_span_t site;
   unsigned peak_saved, peak_selected;
