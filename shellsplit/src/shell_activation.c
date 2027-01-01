@@ -634,8 +634,15 @@ static shell_dep_error_t walk(act_machine_t *m, unsigned first, unsigned end,
                         args, iterator, p->directory, p->options, &projected);
       if (st != SHELL_DEP_OK)
         return st;
-      if (projected.failed)
-        return SHELL_DEP_EUNMODELED;
+      if (projected.failed) {
+        if (!p->single_input || m->worker || m->reading || p->uses_exit ||
+            m->stack.depth)
+          return SHELL_DEP_EUNMODELED;
+        m->report.glob_failed = true;
+        m->report.failed_glob = projected.events[projected.used - 1].pattern;
+        current = (act_completion_t){.byte = 1, .reason = ACT_ABORT};
+        break;
+      }
       shell_act_request_t r = {
           .source = p->source,
           .globs = projected.events,

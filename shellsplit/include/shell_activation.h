@@ -118,6 +118,8 @@ typedef struct {
   uint32_t pending;
   unsigned char status;
   bool aborted;
+  bool glob_failed;
+  shell_source_span_t failed_glob; /* Expansion, not a launch. */
   /* A modeled EOF dependency can stop analysis at a blocking wait.
    * When blocked, status is unavailable, the later list and EXIT
    * action were not reached, and pending describes the join boundary. */

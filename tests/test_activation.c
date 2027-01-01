@@ -4568,7 +4568,31 @@ static void typed_globs_reach_the_existing_model(void) {
         seen.arg[0] == 3 && seen.fields[0] == 1);
 }
 
+static void failed_glob_is_not_a_nonzero_tool(void) {
+  const char *s = "op a || recover"
+                  "xy";
+  unsigned n = 15;
+  shell_source_span_t names[] = {FIELD(15, 1), FIELD(16, 1)};
+  shell_act_directory_t dir = {.names = names, .count = 2};
+  act_program_t p;
+  CHECK(act_compile(s, n, &p) == SHELL_DEP_OK);
+  dir.count = 0;
+  p.source = "op * || recoverxy";
+  p.directory = &dir;
+  p.words[0].role = ACT_PATHNAME;
+  p.options = SHELL_ACT_FAIL;
+  p.single_input = true;
+  seen_t seen = {0};
+  shell_act_report_t report;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_OK &&
+        !seen.count && report.aborted && report.status == 1 &&
+        report.glob_failed && report.failed_glob.start == 3);
+  p.single_input = false;
+  CHECK(act_analyze(&p, observe, &seen, &report) == SHELL_DEP_EUNMODELED);
+}
+
 int main(void) {
+  failed_glob_is_not_a_nonzero_tool();
   typed_globs_reach_the_existing_model();
   omissions_preserve_boundaries_inside_a_vector();
   fallback_spelling_is_not_a_real_match();
