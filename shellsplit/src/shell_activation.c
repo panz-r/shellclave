@@ -2360,6 +2360,22 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       *owner =
           (act_op_t){.incoming = link, .site = {at, (unsigned)span->end - at}};
       shell_dep_error_t err;
+      unsigned after = (unsigned)span->end;
+      act_op_t *wrapper = NULL;
+      if (p->braces && p->io && span->kind != SHELL_LOOP_CHILD &&
+          span->kind != SHELL_LOOP_BRACE) {
+        err = compound_setup(p, owner, end, &after);
+        if (err != SHELL_DEP_OK)
+          return err;
+        if (owner->actions) {
+          if (p->count == ACT_OPS)
+            return SHELL_DEP_ETRUNC;
+          wrapper = owner;
+          wrapper->kind = ACT_GROUP;
+          owner = p->ops + p->count++;
+          *owner = (act_op_t){.site = wrapper->site};
+        }
+      }
       if (span->kind == SHELL_LOOP_BRACE) {
         owner->kind = ACT_GROUP;
         err = compile_list(p, inv, (unsigned)span->body_start,
@@ -2491,7 +2507,8 @@ compile_list(act_program_t *p, const act_inventory_t *inv, unsigned start,
       }
       owner->end = p->count;
       act_request_t tail;
-      unsigned after = (unsigned)span->end;
+      if (wrapper)
+        wrapper->end = p->count;
       if (p->io && (owner->kind == ACT_GROUP || owner->kind == ACT_CHILD)) {
         err = compound_setup(p, owner, end, &after);
         if (err != SHELL_DEP_OK)

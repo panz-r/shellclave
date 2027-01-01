@@ -368,7 +368,8 @@ typedef struct {
    * External effects remain in the same submission. Shell state does
    * not flow back. At most eight simultaneously live children. */
   bool subshells;
-  /* Opt-in same-shell brace groups. No implicit function frame. */
+  /* Opt-in same-shell brace groups and compound list redirections
+   * (with IO). No implicit function frame. */
   bool brace_groups;
   /* Opt-in foreground simple pipelines, up to SHELL_ACT_STAGES. Requires
    * IO, no job control, lastpipe off, successful pipe creation and all

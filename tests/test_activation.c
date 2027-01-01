@@ -11946,7 +11946,24 @@ static void braces_restore_fds_even_on_return(void) {
         seen.out_fd[1] == 2 && seen.out_fd[2] == 2);
 }
 
+static void compound_actions_cover_zero_and_repeated_bodies(void) {
+  const char *s = "for x in a b; do emit \"$x\"; done >out; if false; then "
+                  "skip; fi >empty; tail";
+  shell_act_entry_t e = clean;
+  seen_t seen = {0};
+  shell_act_report_t r = {0};
+  shell_act_io_t io = {.read_mask = 1, .write_mask = 6, .resolve = io_answer};
+  e.io = &io;
+  e.brace_groups = true;
+  e.extended_loops = true;
+  CHECK(shell_act_analyze(s, strlen(s), &e, observe, &seen, &r) ==
+        SHELL_DEP_OK);
+  CHECK(r.opens == 2 && r.iterations == 2 && seen.count == 3 &&
+        seen.out_fd[0] == 11 && seen.out_fd[1] == 11 && seen.out_fd[2] == 2);
+}
+
 int main(void) {
+  compound_actions_cover_zero_and_repeated_bodies();
   braces_restore_fds_even_on_return();
   brace_groups_do_not_fork_function_state();
   child_setup_precedes_body_and_does_not_escape();
