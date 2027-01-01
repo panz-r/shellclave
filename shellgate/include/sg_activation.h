@@ -439,6 +439,9 @@ typedef struct {
  */
 typedef struct {
   sg_effect_operand_bytes_t prefix, suffix;
+  /* Optional 256-entry binary mapping. NULL data means identity; non-NULL empty
+   * deletes. No recursive substitution or affix transformation. */
+  const sg_effect_operand_bytes_t *map;
 } sg_act_encoder_t;
 /* Exact stdout of the corresponding admitted form, covering all raw
  * results unless explicitly partitioned. Source-bank span is borrowed. */

@@ -2340,6 +2340,20 @@ static SHELL_NONNULL(1) bool put_span(shell_act_bytes_t *out,
   out->length += (unsigned)part.length;
   return true;
 }
+static SHELL_NONNULL(1, 2) bool encode_span(shell_act_bytes_t *out,
+                                            const char *s, unsigned n,
+                                            const sg_act_encoder_t *encoder) {
+  if (!encoder || !encoder->map)
+    return put_span(out, (sg_effect_operand_bytes_t){s, n});
+  for (unsigned j = 0; j < n; ++j) {
+    sg_effect_operand_bytes_t part = encoder->map[(unsigned char)s[j]];
+    if (!part.data)
+      part = (sg_effect_operand_bytes_t){s + j, 1};
+    if (!put_span(out, part))
+      return false;
+  }
+  return true;
+}
 static SHELL_NONNULL(1, 2) shell_dep_error_t
     direct_print(audit_t *a, const shell_act_request_t *r,
                  shell_source_span_t span, const sg_act_encoder_t *encode) {
@@ -2352,8 +2366,7 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
   shell_act_bytes_t bytes = {0};
   if (encode && !put_span(&bytes, encode->prefix))
     return SHELL_DEP_ETRUNC;
-  if (!put_span(&bytes, (sg_effect_operand_bytes_t){r->source + span.start,
-                                                    span.length}))
+  if (!encode_span(&bytes, r->source + span.start, span.length, encode))
     return SHELL_DEP_ETRUNC;
   if (encode && !put_span(&bytes, encode->suffix))
     return SHELL_DEP_ETRUNC;

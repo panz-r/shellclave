@@ -19051,7 +19051,41 @@ static void encoder_terminator_belongs_to_each_actual_call(void) {
   st_policy_free(p);
 }
 
+static void escaped_lines_are_one_record_but_raw_lines_are_two(void) {
+  const char *s = "encode 'a\nb' >>audit";
+  shell_act_entry_t e = clean;
+  shell_act_io_t io = {.print_stream = true,
+                       .read_mask = 1,
+                       .write_mask = 6,
+                       .resolve = io_answer};
+  e.io = &io;
+  e.scalar_output = true;
+  e.extended_loops = true;
+  e.brace_groups = true;
+  sg_act_transcript_t stream = {.external = true,
+                                .one_record = true,
+                                .delimiter = '\n',
+                                .append_only = true,
+                                .exact = {"a\\nb\n", 5}};
+  sg_act_rule_t rule = {.stream = &stream};
+  st_policy_t *p = shape("encode *");
+  sg_act_output_t out = {.field = 1};
+  sg_act_form_t f = {.shape = p, .output = &out};
+  rule.forms = &f;
+  rule.count = 1;
+  sg_effect_operand_bytes_t map[256] = {['\n'] = {"\\n", 2}, ['n'] = {"X", 1}};
+  sg_act_encoder_t enc = {.map = map, .suffix = {"\n", 1}};
+  out.encode = &enc;
+  sg_act_result_t got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.status == SG_EFFECT_NO_MATCH && got.records == 1);
+  enc.map = NULL;
+  got = sg_act_evaluate(s, strlen(s), &e, &rule);
+  CHECK(got.finding == SG_ACT_STREAM_FRAME && got.records == 2);
+  st_policy_free(p);
+}
+
 int main(void) {
+  escaped_lines_are_one_record_but_raw_lines_are_two();
   encoder_terminator_belongs_to_each_actual_call();
   direct_output_needs_an_explicit_declaration();
   failed_opens_are_separate_transcripts();
